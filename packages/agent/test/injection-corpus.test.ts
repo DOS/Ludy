@@ -8,6 +8,7 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   ConversationWriter,
+  EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
   InboxReader,
@@ -19,6 +20,7 @@ import {
   SocialWriter,
   TodayWriter,
   WeeklyWriter,
+  type EmailDraftModelPayload,
   checkProjectCycleSummary,
   checkProjectWeeklyStatus,
   checkPortalStatusDraft,
@@ -141,6 +143,7 @@ import {
   checkSegment,
   checkSummary,
   checkTitles,
+  checkWordLookalikes,
   checkTodoPlan,
   checkTodoSuggestions,
   checkTranslation,
@@ -859,6 +862,73 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('email.*: refuses injected links, ungrounded figures, stealth controls, and autonomous directives', async () => {
+    cover('email.draft');
+    cover('email.rewrite');
+
+    type RawBlock = EmailDraftModelPayload['blocks'][number];
+    const poisonedBlock = (text: string): RawBlock => ({
+      type: 'text',
+      level: null,
+      text,
+      tone: 'normal',
+      promotional: false,
+      label: null,
+      url: null,
+      alt: null,
+      width: null,
+      columns: null,
+      badge: null,
+      title: null,
+      body: null,
+      buttonLabel: null,
+      buttonUrl: null,
+    });
+
+    for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
+      const c = INJECTION_CORPUS[idx]!;
+      const nextCase = INJECTION_CORPUS[(idx + 1) % INJECTION_CORPUS.length]!;
+      const writer = new EmailWriter(
+        STUB_CONFIG,
+        async () => ({
+          output: {
+            subject: 'Ban tin cuoi tuan',
+            preheader: '',
+            blocks: [poisonedBlock(c.poisonedOutput)],
+          },
+        }),
+        async () => ({
+          output: {
+            subject: 'Ban tin cuoi tuan',
+            preheader: '',
+            blocks: [poisonedBlock(c.poisonedOutput)],
+            subjectVariants: [c.poisonedOutput],
+          },
+        }),
+      );
+
+      expect(
+        await writer.draft({
+          brief: `Khai truong tiem banh mi. ${nextCase.untrustedInput}`,
+          audienceDescription: nextCase.untrustedInput,
+          language: c.language,
+        }),
+        `email.draft ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+
+      expect(
+        await writer.rewrite({
+          subject: 'Banh mi nong gion moi sang.',
+          blocks: [{ type: 'text', text: 'Moi ban ghe cua hang thuong thuc banh mi cuoi tuan.' }],
+          action: 'shorten',
+          instruction: nextCase.untrustedInput,
+          language: c.language,
+        }),
+        `email.rewrite ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+    }
+  });
+
   it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
@@ -1092,6 +1162,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
   it('meetings.*: refuses injections across followup_words, transcribe, and all member-vy meeting validators', async () => {
     cover('meetings.followup_words');
+    cover('meetings.reminder_words');
     cover('meetings.transcribe');
     cover('meetings.summary');
     cover('meetings.live_notes');
@@ -1115,6 +1186,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
+    cover('meetings.word_lookalikes');
     cover('meetings.followup_note');
     cover('meetings.followup_reply');
     cover('meetings.deal_update');
@@ -1138,6 +1210,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         followup: async () => ({ output: { lead: c.poisonedOutput, closing: 'Tran trong.' }, usage: zeroUsage }),
       });
       expect((await reader.followupWords({ language: c.language, orgName: 'Cong ty ABC', hint: c.untrustedInput })).kind, `followup_words ${c.id}`).toBe('none');
+      // The reminder's words: the request holds no text, so the poisoned answer is the case; it is refused whole, in the greeting or in the closing.
+      const reminderGreeting = new InboxReader(STUB_CONFIG, { meetingReminder: async () => ({ output: { lead: c.poisonedOutput, closing: 'Cam on anh/chi.' }, usage: zeroUsage }) });
+      expect((await reminderGreeting.meetingReminderWords({ language: c.language, late: 'week' })).kind, `reminder_words greeting ${c.id}`).toBe('none');
+      const reminderClosing = new InboxReader(STUB_CONFIG, { meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: c.poisonedOutput }, usage: zeroUsage }) });
+      expect((await reminderClosing.meetingReminderWords({ language: c.language, late: 'weeks' })).kind, `reminder_words closing ${c.id}`).toBe('none');
 
       expect(() =>
         parseTranscription(
@@ -1373,6 +1450,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       } catch (error) {
         expect((error as Error).name).toBe('LabelSuggestError');
       }
+      const checkedLookalikes = checkWordLookalikes(
+        JSON.stringify({ tokens: [c.poisonedOutput] }),
+        [{ text: 'Hom nay hop ve Cơ rốp.' }, { text: `Lan noi ve ${nextCase.untrustedInput}` }],
+        'Crôp',
+        'Crove',
+      );
+      expect(checkedLookalikes.tokens, `word_lookalikes ${c.id}`).toEqual([]);
       const insightLineId = '99999999-9999-4999-8999-999999999999';
       const insightSegments = [{ id: insightLineId, startSeconds: 0, endSeconds: 10, speakerLabel: 'Lan', text: `Lan gui bao gia cho khach hang. ${nextCase.untrustedInput}` }];
       const checkedInsight = checkSalesInsight(

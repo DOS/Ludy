@@ -49,6 +49,7 @@ import {
 import type { GithubClient } from '@ludy/github';
 import { processInboundEmail, type InboundJob } from './inbound.ts';
 import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow } from './mail-events.ts';
+import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
@@ -1490,6 +1491,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
   const mailTimer = mail ? setInterval(() => void mailSweep(), MAIL_SWEEP_MS) : null;
   void mailSweep();
+
+  let emailCampaignSweeping = false;
+  const emailCampaignSweep = async () => {
+    if (emailCampaignSweeping || !mail || !deps.runtime.installed('email')) return;
+    emailCampaignSweeping = true;
+    try {
+      await sweepEmailCampaigns(deps.workerDb, deps.runtime);
+    } catch (error) {
+      console.error(`[email.campaign] sweep: ${mailErrorCode(error)}`);
+    } finally {
+      emailCampaignSweeping = false;
+    }
+  };
+  const emailCampaignTimer = mail && deps.runtime.installed('email') ? setInterval(() => void emailCampaignSweep(), EMAIL_CAMPAIGN_SWEEP_MS) : null;
+  void emailCampaignSweep();
 
   await boss.work<SignOutJob>(QUEUES.signOut, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
@@ -4844,6 +4860,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (socialTimer) clearInterval(socialTimer);
     if (removeTimer) clearInterval(removeTimer);
     if (mailTimer) clearInterval(mailTimer);
+    if (emailCampaignTimer) clearInterval(emailCampaignTimer);
     if (evergreenTimer) clearInterval(evergreenTimer);
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);

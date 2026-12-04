@@ -253,7 +253,8 @@ describe('HR Stage 7F public careers, scorecards, Ly C1 summary, and Offer Lette
     expect(metaVi).toContain('91/2025/QH15');
 
     const scorecardsVi = wrap(<InterviewScorecardsPanel candidate={sampleCandidate} interviewers={interviewers} />, 'vi');
-    expect(scorecardsVi).toContain('4.33');
+    // The average follows the reader's separator (#6262).
+    expect(scorecardsVi).toContain('4,33');
     expect(scorecardsVi).toContain(viMessages.hrRecruiting.stage7f.scorecards.lySummaryTitle);
     expect(scorecardsVi).toContain('C1');
 

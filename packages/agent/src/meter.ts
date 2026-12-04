@@ -43,6 +43,8 @@ export const AI_FEATURES = {
   'finance.payment_reminder': 'finance',
   // The meetings coworker's wording of a follow-up email after a meeting (L3, #2590): the lead-in and the closing only, told none of the meeting's content.
   'meetings.followup_words': 'meetings',
+  // The meetings coworker's wording of the reminder for an overdue action item (#6055 step 2): the greeting and the closing only, told no content of the meeting, the item or the business.
+  'meetings.reminder_words': 'meetings',
   // The finance coworker's sentence on the Kế toán overview (#2631): written from the aggregated figures only, and dropped when it states a number they do not hold.
   'finance.overview_explain': 'finance',
   // The finance coworker's note on the month-close checklist: it puts the open items in the order to do them and says why, told which items are open and no count or date; refused when it states a number, a date, a link, a promise or a done step, or when its order is not exactly the open items.
@@ -174,6 +176,8 @@ export const AI_FEATURES = {
   'meetings.sales_insight': 'meetings',
   // The recorder's Vy suggesting up to three labels for one meeting from its title and the labels the recorder already reads (#5010): one short call, no transcript, the recorder waiting for it, through their own meter.
   'meetings.label_suggest': 'meetings',
+  // The recorder's Vy suggesting up to five misheard look-alike tokens from the same draft transcript (#6190): one short foreground call over the draft, verified against exact transcript tokens, through their own meter.
+  'meetings.word_lookalikes': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
   'projects.weekly_status': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
@@ -274,6 +278,9 @@ export const AI_FEATURES = {
   'notes.todo_plan': 'notes',
   // Member-scoped Vy inbox organizer proposing notebooks & #tags for unfiled notes (notes v2 E5b, #3563, ADR-0049): stores counts only; caller confirms every move/tag update.
   'notes.organize': 'notes',
+  // Email E9 (#546, email plan section 3.10): AI campaign drafting and rewrites, tainted and always landing as drafts for human approval.
+  'email.draft': 'email',
+  'email.rewrite': 'email',
 } as const satisfies Record<string, string>;
 export type AiFeature = keyof typeof AI_FEATURES;
 export const AI_FEATURE_KEYS = Object.keys(AI_FEATURES) as AiFeature[];

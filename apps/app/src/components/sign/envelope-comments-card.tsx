@@ -15,6 +15,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from '../ui.tsx';
+import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
 import { signApi } from '../../lib/sign-api.ts';
@@ -340,7 +341,8 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap gap-2">
-                        <Button
+                        <AiActionButton
+                          aiModule="sign"
                           type="button"
                           variant="outline"
                           size="sm"
@@ -351,7 +353,7 @@ export function EnvelopeCommentsCard(props: EnvelopeCommentsCardProps) {
                           data-testid={`envelope-comment-vy-draft-${root.id}`}
                         >
                           {draftingCommentId === root.id ? t('vyDraftingButton') : t('vyDraftButton')}
-                        </Button>
+                        </AiActionButton>
                         <Button
                           type="button"
                           variant="outline"

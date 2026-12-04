@@ -124,6 +124,8 @@ describe('meetings redaction contracts and definitions (#4001 Slice 2)', () => {
         droppedTranslations: 1,
         droppedQueuedMails: 0,
         tasksKeepTitle: 0,
+        taskIds: [],
+        tasksOpenable: 0,
       }).success,
     ).toBe(true);
   });

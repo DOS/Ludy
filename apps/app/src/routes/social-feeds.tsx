@@ -10,7 +10,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
-import { Empty, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { providerName } from '../lib/social.ts';
@@ -145,7 +145,7 @@ export function SocialFeedsPage() {
       {feeds.isLoading ? (
         <Spinner />
       ) : feeds.error ? (
-        <ErrorText>{errorMessage(feeds.error)}</ErrorText>
+        <LoadError error={feeds.error} refetch={feeds.refetch} isFetching={feeds.isFetching} />
       ) : (feeds.data ?? []).length === 0 ? (
         <Empty
           title={t('empty')}

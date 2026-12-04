@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>So sánh Ludy Nhân sự với 27 đối thủ &amp; Đề xuất Giai đoạn 9 (v7, 2026-12-02)</title>
+  <title>So sánh Ludy Nhân sự với 27 đối thủ &amp; Đề xuất Giai đoạn 10 (v8, 2026-12-04)</title>
   <style>
     :root {
       --bg: #0f1113;
@@ -650,43 +650,42 @@
   <div class="page">
     <header class="panel hero">
       <div class="hero-top">
-        <p class="eyebrow">Ludy Nhân sự (HRM) · Đối chiếu thị trường v7 · 02/12/2026</p>
+        <p class="eyebrow">Ludy Nhân sự (HRM) · Đối chiếu thị trường v8 · 04/12/2026</p>
         <div class="badge-row">
-          <span class="pill pill-ok">main v0.3.18 (#5895): Đã đóng trọn 10/10 mục GĐ 7 &amp; 8</span>
-          <span class="pill pill-info">41 bảng ludy_hr.* · 7+1 màn hình · 22 AI có đồng hồ + 2 luồng 0 LLM</span>
-          <span class="pill pill-warn">pilot giữ tag đang chạy (v0.3.11) chờ đợt phát hành mới</span>
+          <span class="pill pill-ok">origin/main (#6271, #6304): Đã đóng trọn GĐ 1-9 &amp; #5914</span>
+          <span class="pill pill-info">46 bảng ludy_hr.* · 7+2 màn hình · 22 AI có đồng hồ + 2 luồng 0 LLM</span>
+          <span class="pill pill-warn">pilot giữ v0.3.11 chờ duyệt thẻ rollout mới</span>
         </div>
       </div>
 
-      <h1>So sánh Ludy Nhân sự với 27 đối thủ, Thiết kế #5914 &amp; Đề xuất Giai đoạn 9 (v7)</h1>
+      <h1>So sánh Ludy Nhân sự với 27 đối thủ, Đóng GĐ 9A-9D &amp; Đề xuất Giai đoạn 10 (v8)</h1>
 
       <p class="lead">
-        Kiểm tra trực tiếp mã nguồn thật trên <code>origin/dev</code> (<code>951ee0780</code>) và
-        <code>origin/main</code> (<code>v0.3.18</code>, PR <code>#5895</code>):
-        toàn bộ <strong>10 khoảng trống Giai đoạn 7 (A1-A6) và Giai đoạn 8 (B1-B4) đã hợp nhất lên main</strong>,
-        bổ sung thiết kế liên tuyến <strong>#5914 / ADR-0063</strong> (PR <code>#5915</code>, chờ luật sư <code>#5916</code>),
-        và đề xuất <strong>4 ứng viên Giai đoạn 9 cho SME hàng tháng</strong> (đề xuất chờ chủ sở hữu phê duyệt, chưa cam kết backlog).
+        Kiểm tra trực tiếp mã nguồn thật trên <code>origin/dev</code> (<code>69c801cde9</code>) và
+        <code>origin/main</code> (<code>189c9040f6</code> qua PR <code>#6271</code> &amp; <code>#6304</code>):
+        toàn bộ <strong>10 mục Giai đoạn 7-8 (v0.3.18), 4 mục Giai đoạn 9 (9A-9D) và 3 phần #5914 (ADR-0063, khóa tắt chờ #5916) đã hợp nhất lên main</strong>,
+        đồng thời tổng hợp <strong>Những tính năng đối thủ có mà Ludy chưa có</strong> với <strong>4 đề xuất SME cho Giai đoạn 10</strong> (chờ chủ sở hữu duyệt, chưa cam kết backlog).
       </p>
 
       <div class="doc-links">
         <span>Tài liệu liên quan:</span>
-        <a href="hrm-competitors-and-ai-2026.vi.md">Báo cáo đầy đủ tiếng Việt (Markdown v7)</a>
-        <a href="hrm-competitors-and-ai-2026.md">English full benchmark + 30 sources (v7)</a>
+        <a href="hrm-competitors-and-ai-2026.vi.md">Báo cáo đầy đủ tiếng Việt (Markdown v8)</a>
+        <a href="hrm-competitors-and-ai-2026.md">English full benchmark + 30 sources (v8)</a>
         <a href="../product/scope.md">Ranh giới sản phẩm OPC/SME (scope.md)</a>
       </div>
 
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-value ok">24 / 24 đã có</div>
-          <div class="stat-label">14 nền tảng cốt lõi + 10 mục Giai đoạn 7-8 đã gộp lên main v0.3.18</div>
+          <div class="stat-value ok">29 / 29 đã có</div>
+          <div class="stat-label">14 nền tảng GĐ 1-6 + 10 GĐ 7-8 + 4 GĐ 9 + #5914 (khóa chờ #5916) trên main</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value warn">1 thiết kế + 4 đề xuất</div>
-          <div class="stat-label">#5914 ADR-0063 đang thiết kế (#5915) + 4 đề xuất Stage 9 chờ chủ duyệt</div>
+          <div class="stat-value warn">4 đề xuất S10 + 4 cổng</div>
+          <div class="stat-label">S10-1..S10-4 chờ chủ duyệt + 4 cổng ngoài (#2535, #2536, #2537, #5916)</div>
         </div>
         <div class="stat-card">
           <div class="stat-value info">22 + 2 AI</div>
-          <div class="stat-label">17 hr.* + 5 finance.* có đồng hồ + Vy 0đ + OCR CCCD 0 LLM, tắt AI chạy 100%</div>
+          <div class="stat-label">17 hr.* + 5 finance.* có đồng hồ + Vy 0đ + OCR 0 LLM, tắt AI chạy 100%</div>
         </div>
         <div class="stat-card">
           <div class="stat-value fg">27 đối thủ</div>
@@ -698,10 +697,10 @@
     <nav class="toolbar" aria-label="Điều hướng và tìm kiếm báo cáo">
       <div class="tablist" role="tablist">
         <button type="button" role="tab" id="tab-btn-gaps" aria-selected="true" aria-controls="tab-gaps" data-tab="gaps" class="tab-btn is-active">
-          1. Đề xuất Stage 9, #5914 &amp; Đã đóng 7-8 (20)
+          1. Đề xuất Stage 10, Đã đóng GĐ 7-9 &amp; Nhóm C (24)
         </button>
         <button type="button" role="tab" id="tab-btn-matrix" aria-selected="false" aria-controls="tab-matrix" data-tab="matrix" class="tab-btn">
-          2. Ma trận 29 tính năng
+          2. Ma trận 33 tính năng
         </button>
         <button type="button" role="tab" id="tab-btn-ai" aria-selected="false" aria-controls="tab-ai" data-tab="ai" class="tab-btn">
           3. Kiểm kê 22 AI Ly + 2 luồng 0 LLM
@@ -726,13 +725,13 @@
       <div class="filter-bar">
         <div class="filter-pills" id="gapFilterBar">
           <button type="button" data-gap-filter="all" aria-pressed="true" class="filter-btn gap-filter-btn is-active">
-            Tất cả (20)
+            Tất cả (24)
           </button>
-          <button type="button" data-gap-filter="S9" aria-pressed="false" class="filter-btn gap-filter-btn">
-            Đề xuất Stage 9 chờ duyệt (4)
+          <button type="button" data-gap-filter="S10" aria-pressed="false" class="filter-btn gap-filter-btn">
+            Đề xuất Stage 10 chờ duyệt (4)
           </button>
-          <button type="button" data-gap-filter="DESIGN" aria-pressed="false" class="filter-btn gap-filter-btn">
-            Đang thiết kế #5914 (1)
+          <button type="button" data-gap-filter="SHIPPED9" aria-pressed="false" class="filter-btn gap-filter-btn">
+            Đã có trên main - GĐ 9 &amp; #5914 (5)
           </button>
           <button type="button" data-gap-filter="SHIPPED78" aria-pressed="false" class="filter-btn gap-filter-btn">
             Đã có trên main - GĐ 7 &amp; 8 (10)
@@ -741,16 +740,24 @@
             Nhóm C: Chủ động loại trừ (5)
           </button>
         </div>
-        <span id="gapCountLabel" class="count-label">Hiển thị 20 mục</span>
+        <span id="gapCountLabel" class="count-label">Hiển thị 24 mục</span>
       </div>
 
-      <div class="callout warn">
-        <div class="callout-title">Ranh giới quản trị: Đã có trên main v0.3.18 vs Đang thiết kế (#5914) vs Đề xuất Stage 9</div>
-        <p>
-          Trọn bộ <strong>10 mục Giai đoạn 7-8 (A1-A6, B1-B4)</strong> đã gộp lên <code>main</code> (<code>v0.3.18</code> qua PR <code>#5895</code>; <code>pilot</code> giữ nguyên tag đang chạy tới khi triển khai bản mới).
-          Mục liên tuyến <strong>D1 (#5914 / ADR-0063)</strong> đã được chủ sở hữu duyệt chủ trương ngày 02/12/2026 và đang mở thiết kế ở PR <code>#5915</code> (tắt mặc định chờ luật sư <code>#5916</code>).
-          <strong>4 mục S9-1..S9-4 chỉ là đề xuất nghiên cứu theo cổng scope.md trình chủ sở hữu xem xét</strong> (chưa cam kết backlog, chưa mở issue), giữ nguyên 5 nhóm loại trừ C1-C5.
-        </p>
+      <div class="two-col">
+        <div class="callout warn">
+          <div class="callout-title">Những tính năng đối thủ có mà Ludy Nhân sự chưa có (Góc nhìn SME tần suất cao)</div>
+          <ul>
+            <li><strong>(a) 4 đề xuất Stage 10 (S10-1 đến S10-4, chờ chủ duyệt, CHƯA cam kết backlog):</strong> gửi phiếu lương &amp; <code>03/TNCN</code> qua Email E1-E4 (<code>#2539</code> chờ <code>#2536</code>); tự đề xuất ứng lương có trần luật định &amp; bù trừ đa kỳ; sổ cái cấp phát/thu hồi tài sản nối Nhận việc và Nghỉ việc <code>8D</code>; theo dõi khóa đào tạo &amp; chứng chỉ/giấy phép hết hạn.</li>
+            <li><strong>(b) Chủ động loại trừ (Nhóm C1-C5) &amp; 4 cổng ngoài:</strong> giữ ngoài phạm vi FaceID phần cứng, LMS nặng, đánh giá 360/9-box, cào cổng thuế T-VAN khi chưa rõ pháp lý, EOR đa quốc gia; các cổng người thật vẫn nằm tại <code>#5916</code>, <code>#2535</code>, <code>#2536</code>, <code>#2537</code> (<code>#2539</code> ở Icebox).</li>
+          </ul>
+        </div>
+        <div class="callout">
+          <div class="callout-title">Hiện trạng mã nguồn đã hợp nhất trên origin/main (189c9040f6) &amp; origin/dev (69c801cde9)</div>
+          <ul>
+            <li><strong>Giai đoạn 7-8 (v0.3.18 #5895) + Giai đoạn 9A-9D (#6065, #6066, #6034, #6069):</strong> toàn bộ 14/14 hạng mục đối thủ ở bản v6/v7 đã hoàn thành từ DB (<code>46</code> bảng <code>ludy_hr.*</code>), server, UI (<code>7+2</code> màn hình) tới kiểm thử và gộp lên <code>main</code> qua <code>#6271</code> &amp; <code>#6304</code> (chờ duyệt thẻ rollout lên <code>pilot</code>).</li>
+            <li><strong>Liên tuyến #5914 (ADR-0063, PRs #5915, #6029, #6174):</strong> đã hợp nhất lên <code>main</code> (<code>0</code> gọi AI), giữ khóa kép tắt sau <code>HR_MINUTES_APPROVED_NOTICE_VERSIONS = []</code> + <code>hr_minutes_attach = false</code> tới khi luật sư duyệt <code>#5916</code>.</li>
+          </ul>
+        </div>
       </div>
 
       <div id="gapCardsContainer" class="cards-grid"></div>
@@ -760,7 +767,7 @@
       <div class="filter-bar">
         <div class="filter-pills" id="matrixFilterBar">
           <button type="button" data-matrix-filter="all" aria-pressed="true" class="filter-btn matrix-filter-btn is-active">
-            Tất cả (29)
+            Tất cả (33)
           </button>
           <button type="button" data-matrix-filter="has" aria-pressed="false" class="filter-btn matrix-filter-btn">
             Nền tảng GĐ 1-6 (14)
@@ -768,11 +775,14 @@
           <button type="button" data-matrix-filter="shipped78" aria-pressed="false" class="filter-btn matrix-filter-btn">
             Đã có trên main - GĐ 7 &amp; 8 (10)
           </button>
+          <button type="button" data-matrix-filter="shipped9" aria-pressed="false" class="filter-btn matrix-filter-btn">
+            Đã có trên main - GĐ 9 &amp; #5914 (5)
+          </button>
           <button type="button" data-matrix-filter="next" aria-pressed="false" class="filter-btn matrix-filter-btn">
-            Thiết kế #5914 &amp; Đề xuất Stage 9 (5)
+            Đề xuất Stage 10 (4)
           </button>
         </div>
-        <span id="matrixCountLabel" class="count-label">Hiển thị 29 dòng</span>
+        <span id="matrixCountLabel" class="count-label">Hiển thị 33 dòng</span>
       </div>
 
       <div class="table-card">
@@ -781,7 +791,7 @@
             <thead>
               <tr>
                 <th class="sticky-col">Tính năng / Yêu cầu thực tế</th>
-                <th>Ludy (main v0.3.18 / origin/dev)</th>
+                <th>Ludy (origin/main &amp; dev)</th>
                 <th>MISA AMIS</th>
                 <th>Base.vn</th>
                 <th>1Office</th>
@@ -802,19 +812,19 @@
     <section id="tab-ai" role="tabpanel" aria-labelledby="tab-btn-ai" class="tab-panel hidden">
       <div class="two-col">
         <div class="callout">
-          <div class="callout-title">4 cổng chờ chuyên gia ngoài (owner-action)</div>
+          <div class="callout-title">4 cổng chờ chuyên gia ngoài (owner-action) &amp; Icebox</div>
           <ul>
             <li><strong>#2535:</strong> Kế toán đối tác #61 xác nhận bộ quy tắc tính lương và gửi ví dụ đối chiếu.</li>
-            <li><strong>#2536:</strong> Luật sư chốt Luật Dữ liệu cá nhân (PDPL), thời hạn lưu trữ, phân loại Luật AI và lược đồ XSD HTKK (mở khóa email phiếu lương #2539).</li>
+            <li><strong>#2536:</strong> Luật sư chốt Luật Dữ liệu cá nhân (PDPL), thời hạn lưu trữ, phân loại Luật AI và lược đồ XSD HTKK (mở khóa email phiếu lương #2539 / S10-1).</li>
             <li><strong>#2537:</strong> Doanh nghiệp nhỏ cung cấp dữ liệu bảng lương 1 tháng đã ẩn danh và hồ sơ đã nộp để đối chiếu.</li>
-            <li><strong>#5916:</strong> Luật sư rà soát thông báo đồng ý riêng, thời hạn lưu trữ và quyền xóa cho bản sao biên bản họp HR (ADR-0063 / #5914).</li>
+            <li><strong>#5916:</strong> Luật sư rà soát thông báo đồng ý riêng, thời hạn lưu trữ và quyền xóa để mở khóa <code>HR_MINUTES_APPROVED_NOTICE_VERSIONS</code> cho bản sao biên bản họp HR (#5914).</li>
           </ul>
         </div>
         <div class="callout warn">
           <div class="callout-title">Nguyên tắc AI bắt buộc ở cả 22 lệnh có đồng hồ &amp; 2 luồng 0 LLM</div>
           <ul>
-            <li>Đi qua đồng hồ ngân sách AI (<code>withAiScope</code> + <code>metered()</code>); tắt AI hoặc hết hạn mức vẫn chạy <strong>100%</strong> theo quy tắc.</li>
-            <li>Ẩn danh chủ thể (<code>P1/C1/E1..En/D1..Dn</code>), quét CCCD/BHXH ngoại tuyến <code>0</code> LLM không lưu ảnh gốc, AI không bao giờ tự bịa số hay tự duyệt tiền, tuyển dụng, hợp đồng, lịch ca, thuế.</li>
+            <li>Đi qua đồng hồ ngân sách AI (<code>withAiScope</code> + <code>metered()</code>); tắt AI hoặc hết hạn mức vẫn chạy <strong>100%</strong> theo quy tắc (bao gồm toàn bộ mở rộng Stage 9A-9D).</li>
+            <li>Ẩn danh chủ thể (<code>P1/C1/E1..En/D1..Dn</code>), quét CCCD/BHXH/giấy khai sinh ngoại tuyến <code>0</code> LLM không lưu ảnh gốc, AI không bao giờ tự bịa số hay tự duyệt tiền, tuyển dụng, hợp đồng, lịch ca, thuế.</li>
           </ul>
         </div>
       </div>
@@ -826,7 +836,7 @@
               <tr>
                 <th style="width:56px;text-align:center">STT</th>
                 <th style="width:230px">Mã tính năng &amp; Đồng nghiệp AI</th>
-                <th style="width:130px">Giai đoạn &amp; PR</th>
+                <th style="width:140px">Giai đoạn &amp; PR</th>
                 <th>Vai trò trong Ludy &amp; Rào bảo vệ</th>
                 <th style="width:190px">Trạng thái (main / pilot)</th>
                 <th>Đối chiếu MISA AVA &amp; Base AgentHub</th>
@@ -866,7 +876,7 @@
                 <th style="width:220px">Trọng tâm / Ngách</th>
                 <th style="width:240px">Cách làm AI</th>
                 <th style="width:190px">Giá tham khảo (2026)</th>
-                <th>Mạnh hơn Ludy / Tham chiếu Stage 9</th>
+                <th>Mạnh hơn Ludy / Tham chiếu Stage 10</th>
                 <th>Yếu hơn Ludy / Lý do tránh</th>
               </tr>
             </thead>
@@ -877,77 +887,125 @@
     </section>
 
     <footer class="site-footer">
-      <span>Nguồn kiểm chứng: <code>origin/dev</code> (<code>951ee0780</code>) &amp; <code>main v0.3.18</code> (<code>#5895</code>: 41 bảng <code>ludy_hr.*</code>, 7+1 màn hình, 22 lệnh AI có đồng hồ + 2 luồng 0 LLM) và 27 đối thủ HRM (2026-11-22 đến 2026-12-02).</span>
-      <span>Xem bản Markdown: <a href="hrm-competitors-and-ai-2026.vi.md">Tiếng Việt (v7)</a> · <a href="hrm-competitors-and-ai-2026.md">English (v7)</a> · <a href="../product/scope.md">scope.md</a></span>
+      <span>Nguồn kiểm chứng: <code>origin/dev</code> (<code>69c801cde9</code>) &amp; <code>origin/main</code> (<code>189c9040f6</code>, 46 bảng <code>ludy_hr.*</code>, 7+2 màn hình, 22 lệnh AI có đồng hồ + 2 luồng 0 LLM) và 27 đối thủ HRM (2026-11-22 đến 2026-12-04).</span>
+      <span>Xem bản Markdown: <a href="hrm-competitors-and-ai-2026.vi.md">Tiếng Việt (v8)</a> · <a href="hrm-competitors-and-ai-2026.md">English (v8)</a> · <a href="../product/scope.md">scope.md</a></span>
     </footer>
   </div>
 
   <script>
     const GAPS = [
       {
-        id: 'S9-1',
-        group: 'S9',
-        badge: 'Đề xuất Stage 9 (Chờ chủ duyệt)',
-        title: 'S9-1. Đơn giải trình / bổ sung chấm công tự phục vụ & Quỹ nghỉ bù (Comp-Off) từ tăng ca',
-        freq: 'Hàng tuần / trước kỳ chốt công tháng',
+        id: 'S10-1',
+        group: 'S10',
+        badge: 'Đề xuất Stage 10 (Chờ chủ duyệt · #2539)',
+        title: 'S10-1. Gửi phiếu lương & thông báo chứng từ thuế 03/TNCN qua Email E1-E4 đã xác thực',
+        freq: 'Hàng tháng khi chốt lương & 03/TNCN',
         effort: 'Nhỏ - Trung bình (S-M)',
-        rivals: 'MISA AMIS Chấm công, Base Checkin/Timesheet, 1Office, Lark Attendance, Zoho People, Gusto, Rippling (Một phần ở BambooHR)',
-        whyValued: 'Mỗi kỳ chốt công SME đều có nhân sự quên bấm check-out, đi gặp khách ngoài văn phòng hoặc đổi giờ OT cuối tuần sang ngày nghỉ bù theo Điều 98/113 BLLĐ.',
-        ludyNow: 'Hiện tại hr.self.attendance (attendance.ts) mới cho nhân viên bấm check_in / check_out / list trực tiếp (quên chấm công phải nhờ admin sửa tay trên /hr/attendance); HR_LEAVE_REQUEST_KINDS mới có phép năm, việc riêng hưởng lương và nghỉ không lương, chưa có quỹ nghỉ bù (comp_off).',
-        smeDesign: 'Đề xuất chờ duyệt: nút Giải trình / bổ sung công ngay trên dòng chấm công tại /hr/my (duyệt L1 -> admin) + tùy chọn tích lũy OT đã duyệt vào quỹ nghỉ bù để chọn khi xin nghỉ (0 màn hình mới). Đồng nghiệp AI Ly mở rộng hr.request_draft (100% dự phòng regex khi tắt AI) điền nháp từ câu chat và gom nhóm đơn hợp lệ khớp lịch công tác/ca trực qua hr.attendance_anomaly.'
+        rivals: 'MISA AMIS Tiền lương, Base Me, 1Office, Zoho People, BambooHR, Gusto, Rippling',
+        whyValued: 'Nhân viên SME quen nhận thông báo ngay qua email công ty/cá nhân khi phát hành phiếu lương tháng hoặc chứng từ khấu trừ thuế TNCN cuối năm.',
+        ludyNow: 'Stage 7E (#5405) đã phát hành phiếu lương nội bộ trên /hr/my (payslip_receipt), màn hình hr-payroll.tsx chỉ hỗ trợ in PDF cục bộ, còn Email E1-E4 (mail-queue.ts, mail-events.ts, email-domain-check.ts, email-preview-ticket.ts) đã có ở kernel; riêng #2539 đang chờ cổng pháp lý PDPL #2536.',
+        smeDesign: 'Đề xuất chờ duyệt (tái kích hoạt #2539 sau khi #2536 thông qua): gửi phiếu lương & thông báo 03/TNCN qua kênh Email E1-E4 đã xác thực tên miền, bảo vệ PDPL (ẩn số tiền trên tiêu đề/nội dung mail khi dùng link ký tên /hr/my hoặc PDF khóa mật khẩu/OTP, ghi nhận bounce/suppression E2). AI Ly (finance.payroll_explain / finance.payroll_flag ẩn danh E1) tóm tắt biến động phiếu lương kèm 100% dự phòng khi tắt AI; HR duyệt đợt gửi.'
+      },
+      {
+        id: 'S10-2',
+        group: 'S10',
+        badge: 'Đề xuất Stage 10 (Chờ chủ duyệt)',
+        title: 'S10-2. Tự đề xuất ứng lương có kiểm tra trần luật định & Khấu trừ bù trừ đa kỳ trên bảng lương',
+        freq: 'Giữa kỳ & khi chốt lương hàng tháng',
+        effort: 'Nhỏ - Trung bình (S-M)',
+        rivals: 'MISA AMIS Tiền lương, 1Office, Gusto, Rippling, Base Payroll (Một phần ở Zoho)',
+        whyValued: 'Nhân viên SME thường ứng lương giữa tháng khi có việc gấp; kế toán cần hệ thống chặn vượt quá ngày công thực tế hoặc trần luật định và tự trừ dần nếu vượt thực lĩnh 1 tháng.',
+        ludyNow: 'Stage 6B (#4527, salary-advance.ts) đã có hr.self.salary_advance.submit/cancel/list duyệt 2 cấp và sync 1 dòng advance vào kỳ lương nháp, cộng finance.payroll_flag cảnh báo ứng >50% lương cơ bản. Chưa có kiểm tra cứng trần ngày công / Điều 101 BLLĐ & NĐ 145/2020 trước khi nộp, chưa hiển thị tác động thực lĩnh, chưa chia kỳ bù trừ nhiều tháng, và hr.request_draft chưa parse câu chat ứng lương.',
+        smeDesign: 'Đề xuất chờ duyệt: bổ sung bộ kiểm tra decimal.js trần ứng lương theo ngày công / giới hạn luật định ngay lúc nộp & duyệt trên /hr/my, xem trước số thực lĩnh còn lại, và sổ lịch khấu trừ bù trừ 1 hoặc nhiều kỳ lương (payroll_adjustment_item / salary_advance_request). AI Ly (hr.request_draft & finance.payroll_flag ẩn danh P1) giải thích kiểm tra trần & tác động thực lĩnh với 100% dự phòng quy tắc; con người duyệt chi.'
+      },
+      {
+        id: 'S10-3',
+        group: 'S10',
+        badge: 'Đề xuất Stage 10 (Chờ chủ duyệt)',
+        title: 'S10-3. Sổ cái cấp phát & thu hồi tài sản nhân viên nối Nhận việc và Nghỉ việc Stage 8D',
+        freq: 'Khi nhận người mới, đổi máy & nghỉ việc',
+        effort: 'Nhỏ - Trung bình (S-M)',
+        rivals: 'MISA AMIS Thông tin NS, 1Office, Zoho People, BambooHR, Rippling (Một phần ở Base, Gusto)',
+        whyValued: 'Laptop, màn hình, thẻ từ và đồng phục dễ thất lạc nếu chỉ ghi chú rời ở từng hồ sơ mà không có sổ tổng hợp toàn công ty và xác nhận bàn giao hai chiều.',
+        ludyNow: 'Stage 6C (#4528, addendum-assets.ts) đã có employee_asset_handover theo từng nhân viên và Stage 8D (#5425, stage8d.ts) đã nối offboarding_task.linked_asset_id. Chưa có sổ cái tài sản đang cấp phát toàn công ty trên /hr/employees, chưa có nút nhân viên tự xác nhận đã nhận/tình trạng máy trên /hr/my, chưa nối checklist nhận việc 5B và chưa cảnh báo quá hạn thu hồi.',
+        smeDesign: 'Đề xuất chờ duyệt: nâng cấp employee_asset_handover thành sổ cái cấp phát & thu hồi tài sản trong /hr/employees và /hr/my (0 màn hình mới): tình trạng tài sản/bảo hành, nhân viên xác nhận nhận đồ trên /hr/my, nối checklist nhận việc onboarding_submission, bộ lọc tài sản đang giữ toàn công ty và khóa hoàn tất nghỉ việc 8D cho tới khi thu hồi/bồi thường. AI Ly thêm nhắc hạn trả trên hr.today (0đ AI) & nhắc tài sản chưa thu hồi trước quyết toán (100% AI-off parity).'
+      },
+      {
+        id: 'S10-4',
+        group: 'S10',
+        badge: 'Đề xuất Stage 10 (Chờ chủ duyệt)',
+        title: 'S10-4. Theo dõi khóa đào tạo & Chứng chỉ / Giấy phép hết hạn (ATLĐ, PCCC, VSATTP, CPA)',
+        freq: 'Kiểm tra tuân thủ hàng tháng & nhận việc',
+        effort: 'Trung bình (M)',
+        rivals: 'MISA AMIS, 1Office, Zoho People, BambooHR, Rippling, FPT.iHRP, Lạc Việt (Một phần ở Base, Lark, Gusto)',
+        whyValued: 'SME sản xuất, kho vận, F&B, dịch vụ kế toán thường bị phạt nếu thiếu chứng chỉ an toàn lao động, PCCC, bằng lái xe nâng, thẻ an toàn thực phẩm hay chứng chỉ hành nghề hết hạn.',
+        ludyNow: 'modules/hr/src/ hiện chưa có bảng hay luồng nào theo dõi khóa đào tạo nội bộ hoặc chứng chỉ/giấy phép bắt buộc (mới chỉ nhắc hạn work_permit_expires_on của lao động nước ngoài và con 18 tuổi ở 9B trên hr.today).',
+        smeDesign: 'Đề xuất chờ duyệt: thêm nhật ký khóa đào tạo & chứng chỉ/giấy phép ngay trong /hr/employees và /hr/my (0 màn hình mới, tách hẳn LMS nặng C5): ghi nhận khóa hoàn thành, loại chứng chỉ/giấy phép, ngày cấp/hết hạn và cảnh báo hàng tháng trên hr.today trước 30/60 ngày (0đ AI). AI Ly soạn nháp checklist gia hạn chứng chỉ & đào tạo hội nhập theo vai trò (100% dự phòng danh sách đến hạn khi tắt AI; HR kiểm chứng bản gia hạn).'
+      },
+      {
+        id: 'S9-1',
+        group: 'SHIPPED9',
+        badge: 'Đã có trên main (Stage 9A · PR #6065 -> #6304)',
+        title: 'S9-1 (9A). Đơn giải trình / bổ sung chấm công tự phục vụ & Quỹ nghỉ bù (Comp-Off) từ tăng ca (#6009)',
+        freq: 'Hàng tuần / trước kỳ chốt công tháng',
+        effort: 'Đã gộp main (#6065 -> #6304)',
+        rivals: 'MISA AMIS Chấm công, Base Checkin/Timesheet, 1Office, Lark Attendance, Zoho People, Gusto, Rippling',
+        whyValued: 'Xử lý triệt để quên check-out, đi gặp khách ngoài văn phòng và quy đổi giờ OT cuối tuần/lễ sang ngày nghỉ bù theo Điều 98/113 BLLĐ.',
+        ludyNow: 'Đã hoàn thành trong attendance-corrections.ts, comp-off.ts + 2 bảng (attendance_correction_request, comp_off_entry) và UI /hr/my + /hr/attendance: duyệt L1 -> cuối có khóa chặn kỳ lương đã chốt, cùng tùy chọn credit_to_comp_off mở khóa loại nghỉ comp_off (PR #6065 -> main #6304).',
+        smeDesign: 'AI Ly mở rộng hr.request_draft (100% dự phòng regex khi tắt AI) đọc chat tiếng Việt điền nháp giải trình công/nghỉ bù, và hr.attendance_anomaly gom nhóm đơn hợp lệ khớp lịch công tác/ca trực.'
       },
       {
         id: 'S9-2',
-        group: 'S9',
-        badge: 'Đề xuất Stage 9 (Chờ chủ duyệt)',
-        title: 'S9-2. Đơn nghỉ ốm/thai sản BHXH & Đăng ký người phụ thuộc TNCN tự phục vụ + Bảng kê 01B-HSB / 20-ĐK-TH-TCT',
+        group: 'SHIPPED9',
+        badge: 'Đã có trên main (Stage 9B · PR #6066 -> #6271)',
+        title: 'S9-2 (9B). Đơn nghỉ ốm/thai sản BHXH & Tự khai NPT TNCN + Bảng kê 01B-HSB / 20-ĐK-TH-TCT (#6010)',
         freq: 'Hàng tháng & khi nhận người mới',
-        effort: 'Trung bình (M)',
-        rivals: 'MISA AMIS BHXH & Thuế TNCN, Base Payroll, 1Office; tương đương tự khai thuế/phụ thuộc Mỹ ở Gusto, Rippling (Không có ở Lark, Zoho, BambooHR)',
-        whyValued: 'SME Việt Nam phát sinh nghỉ ốm/con ốm/thai sản hưởng BHXH và đăng ký giảm trừ người phụ thuộc (4,4 triệu/tháng) đều đặn hàng tháng.',
-        ludyNow: 'Công thức lương đã hỗ trợ sicknessBhxhDays / maternityBhxhDays nhưng nhân viên chưa tự nộp được đơn nghỉ ốm/thai sản BHXH trên /hr/my; payroll_dependent mới cho admin nhập tay, chưa nhắc con đủ 18 tuổi trên hr.today, và /hr/declarations chưa xuất bảng kê 01B-HSB hay 20-ĐK-TH-TCT.',
-        smeDesign: 'Đề xuất chờ duyệt: thêm loại đơn sickness_bhxh & maternity_bhxh trên /hr/my (duyệt xong tự đồng bộ vào lương nháp & D02-LT), form tự gửi đăng ký NPT trên /hr/my (tái sử dụng quét giấy tờ hộp cát ludy-extract 0 LLM không lưu ảnh gốc), nhắc con đủ 18 tuổi trên hr.today (0đ AI), và xuất 2 Bảng kê để khai báo XLSX (01B-HSB & 20-ĐK-TH-TCT, gắn nhãn chờ #2535). AI Ly (finance.labor_check ẩn danh P1) rà thiếu số BHXH/ngày giấy ra viện/mã số thuế NPT trước khi xuất.'
+        effort: 'Đã gộp main (#6066 -> #6271)',
+        rivals: 'MISA AMIS BHXH & Thuế TNCN, Base Payroll, 1Office, Gusto, Rippling',
+        whyValued: 'Khép kín nghỉ ốm/con ốm/thai sản hưởng BHXH, nhân viên tự gửi hồ sơ người phụ thuộc và xuất sẵn bảng kê đối chiếu.',
+        ludyNow: 'Đã hoàn thành trong dependents.ts, declarations.ts, declaration-export.ts + bảng dependent_request: đơn sickness_bhxh & maternity_bhxh tự đồng bộ vào lương & D02-LT, nhân viên tự khai NPT trên /hr/my, và xuất 2 XLSX 01B-HSB & 20-ĐK-TH-TCT (PR #6066 -> main #6271).',
+        smeDesign: 'hr.today nhắc con NPT sắp đủ 18 tuổi (0đ AI), tái sử dụng proposeIdOcrDraft (0 LLM quét CCCD/giấy khai sinh) và finance.labor_check (P1) rà thiếu mã số BHXH/ngày giấy ra viện/MST NPT.'
       },
       {
         id: 'S9-3',
-        group: 'S9',
-        badge: 'Đề xuất Stage 9 (Chờ chủ duyệt)',
-        title: 'S9-3. Luồng 1 bấm Gia hạn HĐLĐ & Chuyển chính thức sau thử việc -> Xuất HĐ PDF sang Ludy Ký kết eSign',
+        group: 'SHIPPED9',
+        badge: 'Đã có trên main (Stage 9C · PR #6034 -> #6271)',
+        title: 'S9-3 (9C). Luồng 1 bấm Gia hạn HĐLĐ & Chuyển chính thức sau thử việc -> PDF ký số (#6011)',
         freq: 'Hàng tháng theo cảnh báo hết hạn',
-        effort: 'Nhỏ - Trung bình (S-M)',
+        effort: 'Đã gộp main (#6034 -> #6271)',
         rivals: 'MISA AMIS Thông tin nhân sự, Base HRM, 1Office (1Sign), Zoho People, BambooHR, Gusto, Rippling',
-        whyValued: 'Khép kín cảnh báo hết hạn HĐLĐ và hết thử việc hàng tháng mà không phải nhập tay lại điều khoản hay tải file PDF rời sang phân hệ ký số.',
-        ludyNow: 'hr.today đã nhắc HĐLĐ sắp hết hạn (<=30 ngày) và thử việc sắp hết (<=7 ngày), 6C đã xuất PDF phụ lục và 7F đã lưu sign_envelope_id cho Offer, nhưng chuyển chính thức hoặc gia hạn HĐLĐ vẫn cần tạo dòng payroll_employment thủ công rồi tải PDF lên eSign riêng.',
-        smeDesign: 'Đề xuất chờ duyệt: ngăn Chuyển chính thức / Gia hạn HĐ mở thẳng từ hr.today, probation_review và /hr/employees, tự kiểm tra giới hạn tối đa 2 lần HĐ xác định thời hạn theo Điều 20 BLLĐ (1 -> 2 -> không thời hạn), xuất PDF Hợp đồng lao động có thẻ ký {{signature, r1}}/{{signature, r2}} và tạo phong bì nháp Ludy Ký kết khi HR bấm xác nhận. AI Ly (hr.addendum_check ẩn danh P1) tóm tắt thay đổi lương/thời hạn và giải thích kiểm tra Điều 20 (tắt AI chạy 100%).'
+        whyValued: 'Chuyển đổi ngay từ cảnh báo hết thử việc / hết hạn HĐLĐ sang Hợp đồng mới đúng Điều 20 BLLĐ và tạo phong bì ký số trong 1 luồng.',
+        ludyNow: 'Đã hoàn thành trong contract-renewal.ts, labor-contracts.ts, hr-contract-renewal-drawer.tsx (0 bảng mới): tự kiểm tra cứng Điều 20 BLLĐ (fixed_term_sequence 1 -> 2 -> không xác định), sinh PDF HĐLĐ và tạo nháp Ludy Ký kết (PR #6034 -> main #6271).',
+        smeDesign: 'Link mở thẳng từ hr.today (0đ AI) + mở rộng hr.addendum_check (P1 ẩn danh) tóm tắt thay đổi lương/thời hạn và giải thích kiểm tra Điều 20 (tắt AI chạy 100%).'
       },
       {
         id: 'S9-4',
-        group: 'S9',
-        badge: 'Đề xuất Stage 9 (Chờ chủ duyệt)',
-        title: 'S9-4. Link ứng viên tự chọn khung giờ phỏng vấn & Nhận diện hồ sơ ứng tuyển lại có đồng ý PDPL',
+        group: 'SHIPPED9',
+        badge: 'Đã có trên main (Stage 9D · PR #6069 -> #6271)',
+        title: 'S9-4 (9D). Link ứng viên tự chọn giờ phỏng vấn & Nhận diện hồ sơ ứng tuyển lại PDPL (#6012)',
         freq: 'Hàng tuần trong các đợt tuyển dụng',
-        effort: 'Nhỏ - Trung bình (S-M)',
-        rivals: 'Lark, Base E-Hiring, MISA Tuyển dụng, 1Office, Zoho Recruit, Rippling, Ashby (Một phần ở BambooHR, Gusto)',
-        whyValued: 'Loại bỏ việc nhắn qua lại nhiều vòng trên Zalo/email để chốt giờ phỏng vấn và giúp HR nhận ra ngay ứng viên từng nộp hồ sơ trước đó.',
-        ludyNow: 'recruiting.ts đã tính khung giờ trống của người phỏng vấn nội bộ (hr.recruiting.interview.slots) và 7F đã có /careers/:orgSlug, nhưng chưa tạo được link 1 lần cho ứng viên tự bấm chọn giờ và chưa tự gắn huy hiệu khớp ứng viên cũ còn lưu hợp lệ (erased_at IS NULL).',
-        smeDesign: 'Đề xuất chờ duyệt: nút tạo link chọn lịch phỏng vấn dùng 1 lần có hạn sử dụng (3 đến 5 khung giờ rảnh, 0 bắt đăng nhập, 0 CAPTCHA, sự kiện lịch chỉ ghi tên vị trí không lộ PII ứng viên) + huy hiệu khớp email/SĐT xác định trên tập ứng viên chưa xóa cùng pháp nhân. AI Ly (hr.recruiting_brief ẩn danh C1) tóm tắt điểm mới giữa hồ sơ/phiếu chấm lần trước và lần ứng tuyển này (người chốt lịch & quyết định tuyển).'
+        effort: 'Đã gộp main (#6069 -> #6271)',
+        rivals: 'Lark, Base E-Hiring, MISA Tuyển dụng, 1Office, Zoho Recruit, Rippling, Ashby',
+        whyValued: 'Ứng viên tự chọn 1 trong các khung giờ rảnh qua link dùng 1 lần, đồng thời HR nhận ra ngay hồ sơ từng nộp còn hiệu lực lưu trữ.',
+        ludyNow: 'Đã hoàn thành trong recruiting.ts, interview-booking-public.tsx, hr-interview-booking-http.ts + bảng interview_booking_link: trang công khai /-/interview#<token> (0 đăng nhập, 0 CAPTCHA, sự kiện lịch chỉ ghi tên vị trí) + đối chiếu email/SĐT trên tập erased_at IS NULL (PR #6069 -> main #6271).',
+        smeDesign: 'Mở rộng hr.recruiting_brief (C1 ẩn danh) tóm tắt điểm mới giữa CV/phiếu chấm lần trước và lần ứng tuyển này (autoRejected: false; người quyết định tuyển).'
       },
       {
         id: 'D1',
-        group: 'DESIGN',
-        badge: 'Đã duyệt chủ trương · Đang thiết kế (#5915)',
+        group: 'SHIPPED9',
+        badge: 'Đã gộp main (#6271) · Khóa tắt chờ luật sư #5916',
         title: 'D1 (#5914 / ADR-0063). Đính kèm bản chụp biên bản họp phỏng vấn & 1:1 vào hồ sơ HR kèm đồng ý riêng',
         freq: 'Mỗi buổi phỏng vấn / họp 1:1 hàng tháng',
-        effort: 'Liên tuyến Họp + HR (PR #5915, cổng pháp lý #5916)',
-        rivals: 'Lark Minutes (liên kết tài liệu chung, không tách đồng ý PDPL riêng), Zoho, Rippling (ghi chú rời); MISA/Base/1Office chưa có ghi biên bản họp gắn hồ sơ HR có khóa đồng ý riêng',
+        effort: 'Slices A-C đã gộp (#5915, #6029, #6174)',
+        rivals: 'Lark Minutes (liên kết tài liệu chung, không tách đồng ý PDPL riêng), Zoho, Rippling',
         whyValued: 'Chủ doanh nghiệp phỏng vấn ứng viên hoặc họp 1:1 trên Ludy Họp có thể lưu bản chốt biên bản sang đúng hồ sơ HR mà không làm lộ bản ghi âm hay lời thoại.',
-        ludyNow: 'Chủ sở hữu đã quyết định ngày 02/12/2026 ("Làm, kèm đồng ý riêng", tắt mặc định chờ luật sư). PR thiết kế #5915 (docs/adr/0063-hr-copy-of-meeting-minutes.md) đã có đồng thuận M1-M6 (PO Họp) và H1-H5 (PO Nhân sự); chưa gộp mã chạy hay migration.',
-        smeDesign: 'Sao chép đóng băng chỉ phần tóm tắt, quyết định và đầu việc đã công bố từ cuộc họp attendees sang bảng ludy_hr.record_minutes (chủ/admin xem), lưu bản ghi đồng ý riêng ngay trên bản sao HR; xóa cuộc họp không xóa bản sao HR nhưng xóa PDPL ứng viên/nhân sự sẽ xóa trắng bản sao. Khóa kép tắt mặc định tới khi luật sư chốt #5916; không gọi mô hình AI (H5).'
+        ludyNow: 'Đã hoàn thành trọn 3 phần ADR-0063 (#5915), DB/RLS ludy_hr.record_minutes (#6029) và luồng đính kèm/gỡ UI+RPC (#6174 -> main #6271). Tiếp tục khóa kép tắt ở production sau hằng số rỗng HR_MINUTES_APPROVED_NOTICE_VERSIONS = [] và công tắc hr_minutes_attach = false chờ luật sư duyệt #5916.',
+        smeDesign: 'Không gọi mô hình AI (H5); giữ nhãn nguồn gốc khi biên bản có Vy hỗ trợ, chưa cho AI Ly đọc record_minutes; xóa cuộc họp không xóa bản sao HR nhưng xóa PDPL ứng viên/nhân sự sẽ xóa trắng bản sao.'
       },
       {
         id: 'A1',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 7A · PR #5222)',
+        badge: 'Đã đóng trên main (Stage 7A · PR #5222)',
         title: 'A1. Ca làm việc & Lịch trực gọn cho SME + AI Ly gợi ý trám ca (#5216)',
         freq: 'Hàng ngày / Hàng tuần',
         effort: 'Đã gộp main (eabf823fb)',
@@ -959,55 +1017,55 @@
       {
         id: 'A2',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 7B · PR #5393)',
+        badge: 'Đã đóng trên main (Stage 7B · PR #5393 + #6017)',
         title: 'A2. Lịch vắng mặt nhóm, Sơ đồ tổ chức, Danh bạ RBAC & Sinh nhật/Kỷ niệm (#5379)',
         freq: 'Hàng ngày',
         effort: 'Đã gộp main (098d0a0eb)',
         rivals: 'BambooHR, HiBob, Rippling, Base.vn, MISA AMIS, Gusto',
         whyValued: 'Quản lý thấy ngay ai nghỉ phép/công tác để tránh hụt người khi duyệt đơn; nhân viên tra cứu đồng nghiệp không lộ lương/CCCD.',
-        ludyNow: 'Đã hoàn thành trong modules/hr/src/team-directory.ts (0 bảng mới) + mở rộng modules/hr/src/today.ts nhắc sinh nhật và kỷ niệm làm việc 7 ngày tới (PR #5393 -> main v0.3.18 #5895).',
+        ludyNow: 'Đã hoàn thành trong modules/hr/src/team-directory.ts (0 bảng mới) + mở rộng modules/hr/src/today.ts nhắc sinh nhật và kỷ niệm làm việc 7 ngày tới (PR #5393 + #6017 -> main).',
         smeDesign: 'Nhắc sinh nhật/thâm niên trên hr.today tốn 0đ AI + AI Ly (hr.absence_coverage_summary) tóm tắt độ phủ nhân sự phòng ban theo bí danh E1..En / D1..Dk khi duyệt đơn.'
       },
       {
         id: 'A3',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 7C · PR #5392)',
+        badge: 'Đã đóng trên main (Stage 7C · PR #5392 + #5981)',
         title: 'A3. Bảng điều khiển Nhân sự & Quỹ lương + Ly tóm tắt điều hành tháng (#5380)',
         freq: 'Hàng tháng / Hàng quý',
         effort: 'Đã gộp main (8280b0f0d)',
         rivals: 'MISA AMIS HRM, Base.vn, BambooHR, HiBob, Rippling, Ashby, Workday',
         whyValued: 'Chủ doanh nghiệp nhìn 1 nơi thấy ngay quân số, tỷ lệ nghỉ việc, xu hướng quỹ lương/employer_cost 6-12 tháng theo phòng ban và dự phòng phép tồn.',
-        ludyNow: 'Đã hoàn thành trong modules/hr/src/executive-dashboard.ts (0 bảng mới, toàn bộ số liệu tính bằng decimal.js) kèm xuất Excel chống formula injection và PDF chuẩn phông Việt (PR #5392 -> main v0.3.18 #5895).',
+        ludyNow: 'Đã hoàn thành trong modules/hr/src/executive-dashboard.ts (0 bảng mới, toàn bộ số liệu tính bằng decimal.js) kèm xuất Excel chống formula injection và PDF chuẩn phông Việt (PR #5392 + #5981 -> main).',
         smeDesign: 'AI Ly (hr.executive_digest) chỉ đọc số tổng hợp phòng ban ẩn danh D1..Dn (0 tên nhân viên, 0 PII) để viết các gạch đầu dòng nhận xét biến động điều hành.'
       },
       {
         id: 'A4',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 7D · PR #5396)',
+        badge: 'Đã đóng trên main (Stage 7D · PR #5396 + #5975)',
         title: 'A4. Nhập/xuất nhân sự Excel/CSV 2 bước & Quét OCR CCCD/BHXH an toàn PDPL (#5381)',
         freq: 'Khi chuyển hệ thống & nhận người mới',
         effort: 'Đã gộp main (22f44362d)',
         rivals: 'Lạc Việt SureHCS (LV-AI.Docs), MISA AMIS, Base.vn, 1Office, Gusto, Zoho People',
         whyValued: 'Đưa danh sách 20-200 nhân sự từ Excel vào Ludy trong vài phút và tự điền nháp thông tin CCCD/BHXH khi nhận việc.',
-        ludyNow: 'Đã hoàn thành trong modules/hr/src/employee-bulk-io.ts (tải mẫu -> xem trước lỗi từng dòng -> lưu nguyên tử mã hóa ludy:s1: + xuất CSV/XLSX phân quyền cột) và packages/agent/src/hr-id-ocr.ts (PR #5396 -> main v0.3.18 #5895).',
+        ludyNow: 'Đã hoàn thành trong modules/hr/src/employee-bulk-io.ts (tải mẫu -> xem trước lỗi từng dòng -> lưu nguyên tử mã hóa ludy:s1: + xuất CSV/XLSX phân quyền cột) và packages/agent/src/hr-id-ocr.ts (PR #5396 + #5975 -> main).',
         smeDesign: 'Quét CCCD/BHXH qua hộp cát ludy-extract + bộ lọc ngoại tuyến proposeIdOcrDraft với 0 cuộc gọi LLM ra ngoài và 0 lưu ảnh gốc trên máy chủ, bảo vệ tối đa dữ liệu định danh theo Luật 91/2025/QH15.'
       },
       {
         id: 'A5',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 7E · PR #5405)',
+        badge: 'Đã đóng trên main (Stage 7E · PR #5405 + #6018)',
         title: 'A5. Phát hành phiếu lương nội bộ 1 bấm (xem/xác nhận/thắc mắc) & Xác nhận đọc nội quy (#5382)',
         freq: 'Hàng tháng & khi ban hành quy chế',
         effort: 'Đã gộp main (32aa30a8f)',
         rivals: 'MISA AMIS Tiền lương, Base Me, BambooHR, Gusto, Rippling',
         whyValued: 'Phát hành phiếu lương nội bộ ngay mà không bị chặn bởi email (#2539), theo dõi ai đã xác nhận hoặc đang thắc mắc và lưu bằng chứng đã đọc quy chế.',
-        ludyNow: 'Đã hoàn thành trong modules/hr/src/payslip-policy.ts + 2 bảng (payslip_receipt, policy_acknowledgement nối Ludy Ghi chú), làm sạch ghi chú khi xóa PDPL (PR #5405 -> main v0.3.18 #5895).',
+        ludyNow: 'Đã hoàn thành trong modules/hr/src/payslip-policy.ts + 2 bảng (payslip_receipt, policy_acknowledgement nối Ludy Ghi chú), làm sạch ghi chú khi xóa PDPL (PR #5405 + #6018 -> main).',
         smeDesign: 'Kết hợp mượt với AI Ly (finance.payroll_explain) giải thích từng dòng phiếu lương trên /hr/my trước khi nhân viên bấm gửi thắc mắc cho kế toán.'
       },
       {
         id: 'A6',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 7F · PR #5706)',
+        badge: 'Đã đóng trên main (Stage 7F · PR #5706)',
         title: 'A6. Trang tuyển dụng công khai (/careers/:orgSlug), Phiếu chấm phỏng vấn, Referral & Offer PDF (#5383)',
         freq: 'Hàng tuần / mỗi đợt tuyển dụng',
         effort: 'Đã gộp main (3c1e7b2b8)',
@@ -1019,31 +1077,31 @@
       {
         id: 'B1',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 8A · PR #5704)',
+        badge: 'Đã đóng trên main (Stage 8A · PR #5704 + #5983)',
         title: 'B1. Hoàn ứng công tác phí & Quét OCR hóa đơn/biên lai trong hộp cát (#5420)',
         freq: 'Hàng tuần / Hàng tháng',
         effort: 'Đã gộp main (1b127759c)',
         rivals: 'Rippling Spend, MISA AMIS, Base Request, 1Office, Zoho Expense, Deel',
         whyValued: 'Nối tiếp đơn công tác 6B: nhân viên nộp biên lai khách sạn/vé xe sau chuyến đi để hoàn ứng qua lương hoặc phiếu chi Kế toán.',
-        ludyNow: 'Đã hoàn thành trong modules/hr/src/business-trip-expenses.ts + 1 bảng (business_trip_expense), quyết toán chính xác decimal.js vào kỳ lương nháp (expenseReimbursement miễn thuế) hoặc đề nghị chứng từ Kế toán (PR #5704 -> main v0.3.18 #5895).',
+        ludyNow: 'Đã hoàn thành trong modules/hr/src/business-trip-expenses.ts + 1 bảng (business_trip_expense), quyết toán chính xác decimal.js vào kỳ lương nháp (expenseReimbursement miễn thuế) hoặc đề nghị chứng từ Kế toán (PR #5704 + #5983 -> main).',
         smeDesign: 'AI Ly (hr.receipt_ocr) đọc văn bản biên lai từ hộp cát ludy-extract, kiểm chứng mọi con số/ngày qua decimal.js và trả về bản nháp tainted để người duyệt.'
       },
       {
         id: 'B2',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 8B · PR #5452)',
+        badge: 'Đã đóng trên main (Stage 8B · PR #5452 + #6026)',
         title: 'B2. Chấm công GPS / WiFi văn phòng tùy chọn có rào địa lý, không dùng FaceID (#5423)',
         freq: 'Hàng ngày',
         effort: 'Đã gộp main (f3e70fdd9)',
         rivals: 'MISA AMIS, Base Checkin, Lark Attendance, FastWork, Zoho People, Tanca AI',
         whyValued: 'Xác thực nhân sự chấm công trong bán kính văn phòng/điểm hẹn hoặc WiFi công ty mà không cần lắp máy sinh trắc học.',
-        ludyNow: 'Đã hoàn thành với bảng workplace_geofence + cột trạng thái/khoảng cách trên attendance_log: chỉ kiểm tra lúc bấm nút, không lưu tọa độ GPS thô hay BSSID trên dòng công nhân viên, không theo dõi nền (PR #5452 -> main v0.3.18 #5895).',
+        ludyNow: 'Đã hoàn thành với bảng workplace_geofence + cột trạng thái/khoảng cách trên attendance_log: chỉ kiểm tra lúc bấm nút, không lưu tọa độ GPS thô hay BSSID trên dòng công nhân viên, không theo dõi nền (PR #5452 + #6026 -> main).',
         smeDesign: 'Ngoại lệ ngoài vùng đi vào luồng duyệt ngoại lệ chấm công của quản lý và bản tóm tắt bất thường ẩn danh E1..En của Ly (hr.attendance_anomaly).'
       },
       {
         id: 'B3',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 8C · PR #5711)',
+        badge: 'Đã đóng trên main (Stage 8C · PR #5711)',
         title: 'B3. Phụ cấp định kỳ tách thuế TNCN, Thưởng KPI/Hoa hồng & Mô phỏng tăng lương (#5424)',
         freq: 'Hàng tháng / Hàng quý',
         effort: 'Đã gộp main (4bacf49b7)',
@@ -1055,7 +1113,7 @@
       {
         id: 'B4',
         group: 'SHIPPED78',
-        badge: 'Đã đóng trên main v0.3.18 (Stage 8D · PR #5722)',
+        badge: 'Đã đóng trên main (Stage 8D · PR #5722)',
         title: 'B4. Checklist nghỉ việc đầy đủ + Biên bản PDF, Ghi chú 1:1 gắn OKR & Khảo sát ẩn danh Pulse eNPS >= 5 (#5425)',
         freq: 'Theo kỳ đánh giá / khi nghỉ việc',
         effort: 'Đã gộp main (f2cfe69bc -> #5895)',
@@ -1085,7 +1143,7 @@
         effort: 'Ngoài phạm vi',
         rivals: 'MISA AMIS (FaceID), Base Camera AI, Tanca AI, 1Office, Darwinbox',
         whyValued: 'Quen thuộc ở xưởng sản xuất cần chống chấm công hộ bằng sinh trắc học.',
-        ludyNow: 'Chủ động không lưu dữ liệu sinh trắc học khuôn mặt/vân tay; đã có Web/PWA + QR xoay vòng (5C) + GPS/WiFi geofence tùy chọn (8B).',
+        ludyNow: 'Chủ động không lưu dữ liệu sinh trắc học khuôn mặt/vân tay; đã có Web/PWA + QR xoay vòng (5C) + GPS/WiFi geofence tùy chọn (8B) + giải trình công (9A).',
         smeDesign: 'Tránh rủi ro xử lý dữ liệu sinh trắc học nhạy cảm theo Luật Bảo vệ dữ liệu cá nhân 91/2025/QH15 và tránh trói doanh nghiệp vào phần cứng độc quyền.'
       },
       {
@@ -1097,20 +1155,20 @@
         effort: 'Ngoài phạm vi',
         rivals: 'Rippling IT, Warp IT',
         whyValued: 'Khóa máy, xóa dữ liệu từ xa và vận chuyển laptop xuyên biên giới.',
-        ludyNow: 'Ludy quản lý gọn bằng checklist bàn giao tài sản (6C) nối thẳng checklist thu hồi nghỉ việc (8D).',
+        ludyNow: 'Ludy quản lý gọn bằng checklist bàn giao tài sản (6C) nối thẳng checklist thu hồi nghỉ việc (8D) và đề xuất sổ tài sản S10-3.',
         smeDesign: 'Đủ đáp ứng kiểm soát tài sản SME mà không phải tích hợp kho vận hay quyền quản trị thiết bị cấp hệ điều hành.'
       },
       {
         id: 'C4',
         group: 'C',
         badge: 'Nhóm C - Chủ động loại trừ (Luật AI 134/2025)',
-        title: 'C4. AI phỏng vấn video chấm rớt tự động / Giám sát webcam / Tự nộp thuế',
-        freq: 'Tuyển mass tự động hoặc thuế Mỹ',
+        title: 'C4. AI phỏng vấn video chấm rớt tự động / Giám sát webcam / Tự cào & nộp cổng thuế T-VAN',
+        freq: 'Tuyển mass tự động hoặc nộp cổng thuế tự động',
         effort: 'Ngoài phạm vi',
         rivals: 'Mercor AI, micro1 Zara AI (proctoring), Warp Mỹ',
-        whyValued: 'Tiết kiệm nhân công sàng lọc ứng viên số lượng rất lớn hoặc tự nộp thuế.',
-        ludyNow: 'Cấm AI tự loại ứng viên, cấm giám sát webcam và cấm AI tự bấm nộp tờ khai hoặc chi tiền.',
-        smeDesign: 'Giữ đúng ranh giới Luật AI 134/2025/QH15 và nguyên tắc con người duyệt mọi quyết định ảnh hưởng quyền lợi lao động.'
+        whyValued: 'Tiết kiệm nhân công sàng lọc ứng viên số lượng rất lớn hoặc tự nộp cổng thuế.',
+        ludyNow: 'Cấm AI tự loại ứng viên, cấm giám sát webcam và cấm AI tự bấm nộp tờ khai T-VAN hoặc chi tiền khi chưa có pháp lý và người duyệt.',
+        smeDesign: 'Giữ đúng ranh giới Luật AI 134/2025/QH15 và nguyên tắc con người duyệt mọi quyết định ảnh hưởng quyền lợi lao động và nghĩa vụ thuế.'
       },
       {
         id: 'C5',
@@ -1120,14 +1178,14 @@
         freq: 'Doanh nghiệp >500 nhân sự',
         effort: 'Ngoài phạm vi',
         rivals: 'FPT.iHRP, Lạc Việt, SAP SuccessFactors, Workday, MISA Đánh giá Pro',
-        whyValued: 'Phù hợp khối nhân sự đông có bộ phận L&D và hiệu chỉnh xếp hạng hàng năm.',
-        ludyNow: 'Ludy đã giải quyết gọn cho SME bằng Đánh giá thử việc (5B) + OKR quý (6D) + Ghi chú 1:1 & Khảo sát eNPS (8D).',
+        whyValued: 'Phù hợp khối nhân sự đông có bộ phận L&D chuyên trách và hiệu chỉnh xếp hạng hàng năm.',
+        ludyNow: 'Ludy đã giải quyết gọn cho SME bằng Đánh giá thử việc (5B) + OKR quý (6D) + Ghi chú 1:1 & Khảo sát eNPS (8D), cùng đề xuất theo dõi hạn chứng chỉ gọn (S10-4).',
         smeDesign: 'Không làm phình giao diện cho công ty 5 đến 200 người; giữ gọn trong 7 màn hình nội bộ hiện tại.'
       }
     ];
 
     const MATRIX = [
-      { cat: 'has', name: '1. Hồ sơ, HĐLĐ PDF/Ký số & xóa dữ liệu PDPL 91/2025', ludy: 'Có (41 bảng main, xóa ludy:s1:)', misa: 'Có (SaaS đóng)', base: 'Có (SaaS)', one: 'Có (+1Sign)', lark: 'Một phần', zoho: 'Có', bamboo: 'Có', gusto: 'Có (Mỹ)', rippling: 'Có', other: 'Có' },
+      { cat: 'has', name: '1. Hồ sơ, HĐLĐ PDF/Ký số & xóa dữ liệu PDPL 91/2025', ludy: 'Có (46 bảng main, xóa ludy:s1:)', misa: 'Có (SaaS đóng)', base: 'Có (SaaS)', one: 'Có (+1Sign)', lark: 'Một phần', zoho: 'Có', bamboo: 'Có', gusto: 'Có (Mỹ)', rippling: 'Có', other: 'Có' },
       { cat: 'has', name: '2. Chấm công Web / PWA / QR & rà lỗi công', ludy: 'Có (5C + Ly + lịch lễ #4753)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Có', zoho: 'Có', bamboo: 'Một phần', gusto: 'Có', rippling: 'Có', other: 'Một phần / Có' },
       { cat: 'has', name: '3. Máy chấm công FaceID / Vân tay / Ca nhà máy', ludy: 'Không (tránh 91/2025, C2)', misa: 'Có (FaceID)', base: 'Có (Cam AI)', one: 'Có (FaceID)', lark: 'Không', zoho: 'Có (FaceID)', bamboo: 'Không', gusto: 'Một phần', rippling: 'Một phần', other: 'Không / Có' },
       { cat: 'has', name: '4. Đơn Nghỉ phép & OT duyệt 2 cấp nối Lương', ludy: 'Có (5B + #5059)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Một phần', zoho: 'Có', bamboo: 'Có', gusto: 'Có (Mỹ)', rippling: 'Có', other: 'Một phần / Có' },
@@ -1141,77 +1199,81 @@
       { cat: 'has', name: '12. Phụ lục HĐ tự động PDF -> eSign & Bàn giao tài sản', ludy: 'Có (6C + #4750)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Không', zoho: 'Có', bamboo: 'Có', gusto: 'Một phần', rippling: 'Có', other: 'Có' },
       { cat: 'has', name: '13. Mục tiêu quý / OKR gọn gắn đầu việc Dự án', ludy: 'Có (6D + #4828)', misa: 'Có (gói Pro)', base: 'Có (Base Goal)', one: 'Có (1Work)', lark: 'Có', zoho: 'Có', bamboo: 'Một phần', gusto: 'Không', rippling: 'Có', other: 'Một phần / Có' },
       { cat: 'has', name: '14. Mã mở tự cài AGPL-3.0, 0đ bản quyền & 100% tắt AI', ludy: 'Có (0đ + Docker)', misa: 'Không (37,8-54M+)', base: 'Không', one: 'Không', lark: 'Free <=20', zoho: 'Free <=5', bamboo: 'Không', gusto: 'Không', rippling: 'Không', other: 'Không' },
-      { cat: 'shipped78', name: '15. [A1] Ca làm việc & Lịch trực SME + đổi ca', ludy: 'Đã có (main v0.3.18 · 7A #5222)', misa: 'Có', base: 'Có (Timesheet)', one: 'Có', lark: 'Có', zoho: 'Có', bamboo: 'Có (Shift)', gusto: 'Có', rippling: 'Có', other: 'Không / Có' },
-      { cat: 'shipped78', name: '16. [A2] Lịch vắng mặt nhóm, Sơ đồ tổ chức & Danh bạ nội bộ', ludy: 'Đã có (main v0.3.18 · 7B #5393)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Có', zoho: 'Có', bamboo: 'Có (rất khen)', gusto: 'Có', rippling: 'Có', other: 'Có' },
-      { cat: 'shipped78', name: '17. [A3] Dashboard phân tích nhân sự, turnover & quỹ lương', ludy: 'Đã có (main v0.3.18 · 7C #5392)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Một phần', zoho: 'Có', bamboo: 'Có', gusto: 'Có', rippling: 'Có', other: 'Có' },
-      { cat: 'shipped78', name: '18. [A4] Nhập Excel nhân sự hàng loạt & Quét OCR CCCD/BHXH', ludy: 'Đã có (main v0.3.18 · 7D #5396, 0 LLM)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Một phần', zoho: 'Có (OCR)', bamboo: 'Có (CSV)', gusto: 'Có', rippling: 'Có', other: 'Có' },
-      { cat: 'shipped78', name: '19. [A5] Phát hành phiếu lương nội bộ 1 bấm & Xác nhận đọc nội quy', ludy: 'Đã có (main v0.3.18 · 7E #5405)', misa: 'Có', base: 'Có (Base Me)', one: 'Có', lark: 'Một phần', zoho: 'Có', bamboo: 'Có (Sign/Read)', gusto: 'Có', rippling: 'Có', other: 'Có' },
-      { cat: 'shipped78', name: '20. [A6] Trang tuyển dụng công khai, Phiếu phỏng vấn & Offer PDF', ludy: 'Đã có (main v0.3.18 · 7F #5706)', misa: 'Có (add-on)', base: 'Có (E-Hiring)', one: 'Có', lark: 'Một phần', zoho: 'Có', bamboo: 'Có', gusto: 'Có', rippling: 'Có', other: 'Có' },
-      { cat: 'shipped78', name: '21. [B1] Hoàn ứng công tác phí & OCR hóa đơn chi phí', ludy: 'Đã có (main v0.3.18 · 8A #5704)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Có', zoho: 'Có (Expense)', bamboo: 'Không', gusto: 'Một phần', rippling: 'Có (Spend)', other: 'Có' },
-      { cat: 'shipped78', name: '22. [B2] Chấm công GPS / WiFi có rào địa lý (không FaceID)', ludy: 'Đã có (main v0.3.18 · 8B #5452)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Có', zoho: 'Có', bamboo: 'Không', gusto: 'Có', rippling: 'Có', other: 'Không / Có' },
-      { cat: 'shipped78', name: '23. [B3] Phụ cấp định kỳ tách thuế, Hoa hồng & Mô phỏng tăng lương', ludy: 'Đã có (main v0.3.18 · 8C #5711)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Không', zoho: 'Không', bamboo: 'Một phần', gusto: 'Có', rippling: 'Có', other: 'Có (Workday)' },
-      { cat: 'shipped78', name: '24. [B4] Checklist nghỉ việc đầy đủ, 1:1 gắn OKR & Khảo sát eNPS', ludy: 'Đã có (main v0.3.18 · 8D #5722)', misa: 'Một phần', base: 'Có (Review)', one: 'Một phần', lark: 'Một phần', zoho: 'Có', bamboo: 'Có (rất khen)', gusto: 'Một phần', rippling: 'Có', other: 'Có' },
-      { cat: 'next', name: '25. [D1] Đính kèm biên bản họp phỏng vấn / 1:1 vào hồ sơ HR (đồng ý riêng)', ludy: 'Đang thiết kế (#5915 · tắt chờ #5916)', misa: 'Không', base: 'Không', one: 'Không', lark: 'Một phần (Minutes)', zoho: 'Một phần', bamboo: 'Không', gusto: 'Không', rippling: 'Một phần', other: 'Một phần' },
-      { cat: 'next', name: '26. [S9-1] Đơn giải trình / bổ sung công tự phục vụ & Quỹ nghỉ bù', ludy: 'Đề xuất (Stage 9 · chờ chủ duyệt)', misa: 'Có', base: 'Có (Checkin)', one: 'Có', lark: 'Có', zoho: 'Có', bamboo: 'Một phần', gusto: 'Có', rippling: 'Có', other: 'Không / Có' },
-      { cat: 'next', name: '27. [S9-2] Đơn nghỉ ốm/thai sản BHXH & Đăng ký NPT (01B-HSB, 20-ĐK-TH-TCT)', ludy: 'Đề xuất (Stage 9 · chờ chủ duyệt)', misa: 'Có (sâu nhất)', base: 'Có', one: 'Có', lark: 'Không', zoho: 'Không', bamboo: 'Không', gusto: 'Có (Mỹ)', rippling: 'Có (Mỹ)', other: 'EOR / Có' },
-      { cat: 'next', name: '28. [S9-3] Gia hạn HĐLĐ & Chuyển chính thức 1 bấm -> HĐ PDF ký số', ludy: 'Đề xuất (Stage 9 · chờ chủ duyệt)', misa: 'Có', base: 'Có', one: 'Có (1Sign)', lark: 'Không', zoho: 'Có', bamboo: 'Có', gusto: 'Có', rippling: 'Có', other: 'Có' },
-      { cat: 'next', name: '29. [S9-4] Link ứng viên tự chọn giờ phỏng vấn & Nhận diện ứng tuyển lại', ludy: 'Đề xuất (Stage 9 · chờ chủ duyệt)', misa: 'Có (Tuyển dụng)', base: 'Có (E-Hiring)', one: 'Có', lark: 'Có', zoho: 'Có (Recruit)', bamboo: 'Một phần', gusto: 'Một phần', rippling: 'Có', other: 'Add-on / Có' }
+      { cat: 'shipped78', name: '15. [A1] Ca làm việc & Lịch trực SME + đổi ca', ludy: 'Đã có (main · 7A #5222)', misa: 'Có', base: 'Có (Timesheet)', one: 'Có', lark: 'Có', zoho: 'Có', bamboo: 'Có (Shift)', gusto: 'Có', rippling: 'Có', other: 'Không / Có' },
+      { cat: 'shipped78', name: '16. [A2] Lịch vắng mặt nhóm, Sơ đồ tổ chức & Danh bạ nội bộ', ludy: 'Đã có (main · 7B #5393)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Có', zoho: 'Có', bamboo: 'Có (rất khen)', gusto: 'Có', rippling: 'Có', other: 'Có' },
+      { cat: 'shipped78', name: '17. [A3] Dashboard phân tích nhân sự, turnover & quỹ lương', ludy: 'Đã có (main · 7C #5392)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Một phần', zoho: 'Có', bamboo: 'Có', gusto: 'Có', rippling: 'Có', other: 'Có' },
+      { cat: 'shipped78', name: '18. [A4] Nhập Excel nhân sự hàng loạt & Quét OCR CCCD/BHXH', ludy: 'Đã có (main · 7D #5396, 0 LLM)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Một phần', zoho: 'Có (OCR)', bamboo: 'Có (CSV)', gusto: 'Có', rippling: 'Có', other: 'Có' },
+      { cat: 'shipped78', name: '19. [A5] Phát hành phiếu lương nội bộ 1 bấm & Xác nhận đọc nội quy', ludy: 'Đã có (main · 7E #5405)', misa: 'Có', base: 'Có (Base Me)', one: 'Có', lark: 'Một phần', zoho: 'Có', bamboo: 'Có (Sign/Read)', gusto: 'Có', rippling: 'Có', other: 'Có' },
+      { cat: 'shipped78', name: '20. [A6] Trang tuyển dụng công khai, Phiếu phỏng vấn & Offer PDF', ludy: 'Đã có (main · 7F #5706)', misa: 'Có (add-on)', base: 'Có (E-Hiring)', one: 'Có', lark: 'Một phần', zoho: 'Có', bamboo: 'Có', gusto: 'Có', rippling: 'Có', other: 'Có' },
+      { cat: 'shipped78', name: '21. [B1] Hoàn ứng công tác phí & OCR hóa đơn chi phí', ludy: 'Đã có (main · 8A #5704)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Có', zoho: 'Có (Expense)', bamboo: 'Không', gusto: 'Một phần', rippling: 'Có (Spend)', other: 'Có' },
+      { cat: 'shipped78', name: '22. [B2] Chấm công GPS / WiFi có rào địa lý (không FaceID)', ludy: 'Đã có (main · 8B #5452)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Có', zoho: 'Có', bamboo: 'Không', gusto: 'Có', rippling: 'Có', other: 'Không / Có' },
+      { cat: 'shipped78', name: '23. [B3] Phụ cấp định kỳ tách thuế, Hoa hồng & Mô phỏng tăng lương', ludy: 'Đã có (main · 8C #5711)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Không', zoho: 'Không', bamboo: 'Một phần', gusto: 'Có', rippling: 'Có', other: 'Có (Workday)' },
+      { cat: 'shipped78', name: '24. [B4] Checklist nghỉ việc đầy đủ, 1:1 gắn OKR & Khảo sát eNPS', ludy: 'Đã có (main · 8D #5722)', misa: 'Một phần', base: 'Có (Review)', one: 'Một phần', lark: 'Một phần', zoho: 'Có', bamboo: 'Có (rất khen)', gusto: 'Một phần', rippling: 'Có', other: 'Có' },
+      { cat: 'shipped9', name: '25. [D1] Đính kèm biên bản họp phỏng vấn / 1:1 vào hồ sơ HR (đồng ý riêng)', ludy: 'Đã có (main, khóa chờ #5916 · #6271)', misa: 'Không', base: 'Không', one: 'Không', lark: 'Một phần (Minutes)', zoho: 'Một phần', bamboo: 'Không', gusto: 'Không', rippling: 'Một phần', other: 'Một phần' },
+      { cat: 'shipped9', name: '26. [S9-1] Đơn giải trình / bổ sung công tự phục vụ & Quỹ nghỉ bù', ludy: 'Đã có (main · 9A #6065 -> #6304)', misa: 'Có', base: 'Có (Checkin)', one: 'Có', lark: 'Có', zoho: 'Có', bamboo: 'Một phần', gusto: 'Có', rippling: 'Có', other: 'Không / Có' },
+      { cat: 'shipped9', name: '27. [S9-2] Đơn nghỉ ốm/thai sản BHXH & Đăng ký NPT (01B-HSB, 20-ĐK-TH-TCT)', ludy: 'Đã có (main · 9B #6066 -> #6271)', misa: 'Có (sâu nhất)', base: 'Có', one: 'Có', lark: 'Không', zoho: 'Không', bamboo: 'Không', gusto: 'Có (Mỹ)', rippling: 'Có (Mỹ)', other: 'EOR / Có' },
+      { cat: 'shipped9', name: '28. [S9-3] Gia hạn HĐLĐ & Chuyển chính thức 1 bấm -> HĐ PDF ký số', ludy: 'Đã có (main · 9C #6034 -> #6271)', misa: 'Có', base: 'Có', one: 'Có (1Sign)', lark: 'Không', zoho: 'Có', bamboo: 'Có', gusto: 'Có', rippling: 'Có', other: 'Có' },
+      { cat: 'shipped9', name: '29. [S9-4] Link ứng viên tự chọn giờ phỏng vấn & Nhận diện ứng tuyển lại', ludy: 'Đã có (main · 9D #6069 -> #6271)', misa: 'Có (Tuyển dụng)', base: 'Có (E-Hiring)', one: 'Có', lark: 'Có', zoho: 'Có (Recruit)', bamboo: 'Một phần', gusto: 'Một phần', rippling: 'Có', other: 'Add-on / Có' },
+      { cat: 'next', name: '30. [S10-1] Gửi phiếu lương & 03/TNCN qua Email E1-E4 (#2539)', ludy: 'Đề xuất (Stage 10 · chờ #2536 & chủ duyệt)', misa: 'Có', base: 'Có (Base Me)', one: 'Có', lark: 'Không', zoho: 'Có', bamboo: 'Có', gusto: 'Có', rippling: 'Có', other: 'Có' },
+      { cat: 'next', name: '31. [S10-2] Tự ứng lương có trần luật định & Khấu trừ đa kỳ', ludy: 'Đề xuất (Stage 10 · nền 6B sẵn)', misa: 'Có', base: 'Có', one: 'Có', lark: 'Không', zoho: 'Một phần', bamboo: 'Không', gusto: 'Có', rippling: 'Có', other: 'Một phần / Có' },
+      { cat: 'next', name: '32. [S10-3] Sổ cái cấp phát & thu hồi tài sản nối Nhận việc và 8D', ludy: 'Đề xuất (Stage 10 · nền 6C/8D sẵn)', misa: 'Có', base: 'Một phần', one: 'Có', lark: 'Không', zoho: 'Có', bamboo: 'Có', gusto: 'Một phần', rippling: 'Có (IT)', other: 'Có' },
+      { cat: 'next', name: '33. [S10-4] Theo dõi khóa đào tạo & Chứng chỉ/giấy phép hết hạn', ludy: 'Đề xuất (Stage 10 · chờ chủ duyệt)', misa: 'Có (add-on)', base: 'Một phần', one: 'Có', lark: 'Một phần', zoho: 'Có (LMS)', bamboo: 'Có', gusto: 'Một phần', rippling: 'Có', other: 'Có' }
     ];
 
     const AI_FEATURES = [
-      { id: '0a', code: 'hr.today (Vy Hôm nay)', stage: '5A (#4459) + 7B (#5393)', desc: 'Nhắc hạn HĐLĐ, thử việc, giấy phép ngoại kiều, 01/PLI, hàng đợi đơn L1/cuối và sinh nhật/kỷ niệm 7 ngày tới (0đ AI, 0 PII trong tham số).', status: 'Đã có main v0.3.18 (5A chạy pilot)', vs: 'Ngang MISA AVA / Base về nhắc hạn & sinh nhật nhưng 0đ token AI và phân quyền chặt tới từng quản lý L1.' },
-      { id: '0b', code: 'proposeIdOcrDraft (OCR CCCD 0 LLM)', stage: '7D (#5396)', desc: 'Quét ảnh/PDF CCCD & BHXH chỉ trong bộ nhớ qua hộp cát ludy-extract không nối mạng + bộ lọc quy tắc hr-id-ocr.ts (0 gọi LLM, 0 lưu ảnh gốc).', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Đạt tiện ích tự điền CCCD/BHXH như Lạc Việt LV-AI.Docs / MISA / Zoho mà không gửi số định danh ra API AI ngoài.' },
-      { id: '1', code: 'hr.recruiting_brief (Ly Tuyển dụng)', stage: '3 / 4 / 5D', desc: 'Tóm tắt mức sẵn sàng ứng viên, khoảng trống kỹ năng và gợi ý câu hỏi phỏng vấn trên bí danh C1 (không tự chấm rớt).', status: 'Đã có main v0.3.18 & Chạy pilot', vs: 'MISA Tuyển dụng & Base E-Hiring tính phí add-on riêng; Ludy tích hợp sẵn và ẩn danh C1 trước khi gọi AI.' },
-      { id: '2', code: 'hr.cv_extract (Ly Bóc CV)', stage: '5D (#4465 -> #4827)', desc: 'Bóc tách PDF/DOCX trong hộp cát ludy-extract không nối mạng + điền nháp form ứng viên (aiSummary tách khỏi notes).', status: 'Đã có main v0.3.18 (lõi chạy pilot)', vs: 'Ngang MISA / Base về đọc CV tự động, an toàn hơn nhờ tách hộp cát parse file không nối mạng ngoài.' },
-      { id: '3', code: 'hr.attendance_anomaly (Ly Rà công)', stage: '5C (#4463 -> #4753)', desc: 'Diễn giải các ca bất thường do SQL tính sẵn (thiếu check-out, <4h, >10h, cuối tuần, ngày lễ, lệch vùng GPS) bằng bí danh E1..En.', status: 'Đã có main v0.3.18 (lõi chạy pilot)', vs: 'Ngang Base AgentHub / MISA ở rà lỗi công nhưng không ép camera FaceID, giữ an toàn Luật 91/2025.' },
-      { id: '4', code: 'hr.probation_summary (Ly Thử việc)', stage: '5B (#4468 -> #4852)', desc: 'Gom đầu việc đã xong từ Ludy Công tác + số liệu chấm công trên bí danh P1 thành bản nháp nhận xét hết thử việc (người tự quyết).', status: 'Đã có main v0.3.18 (lõi chạy pilot)', vs: 'Lấy thẳng bằng chứng công việc thật giống Lattice AI ngay trong cùng hệ thống.' },
-      { id: '5', code: 'hr.request_draft (Ly Chat nộp đơn)', stage: '6A (#4575)', desc: 'Hiểu câu chat tiếng Việt/Anh trên /hr/my thành nháp đơn nghỉ phép / OT / công tác (100% có bộ phân tích quy tắc khi tắt AI).', status: 'Đã có main v0.3.18 & Chạy pilot', vs: 'Đối trọng trực tiếp MISA AVA AI nộp đơn & Base AgentHub, kèm chế độ chạy 100% không cần AI.' },
-      { id: '6', code: 'hr.policy_qa (Ly Hỏi đáp nội quy)', stage: '6A (#4575)', desc: 'Trả lời hỏi đáp nội quy HR chỉ dựa trên ghi chú tổ chức mà người hỏi được xem trong Ludy Ghi chú, kèm trích dẫn xác thực.', status: 'Đã có main v0.3.18 & Chạy pilot', vs: 'Đối trọng trực tiếp MISA AVA Hỏi đáp chấm công & Rippling AI, giữ chặt RBAC không lộ tài liệu sếp.' },
-      { id: '7', code: 'hr.addendum_check (Ly Soát phụ lục)', stage: '6C (#4604 -> #4750)', desc: 'Rà soát đủ trường luật định trên phụ lục hợp đồng đã ẩn danh (P1) trước khi xuất PDF sang Ludy Ký kết (eSign).', status: 'Đã có main v0.3.18 (lõi chạy pilot)', vs: 'Khớp khả năng tạo phụ lục của MISA, thêm lớp kiểm tra ẩn danh trước khi ký số ngay trong cùng hệ thống.' },
-      { id: '8', code: 'hr.okr_checkin_draft (Ly Nháp OKR)', stage: '6D (#4673 -> #4828)', desc: 'Tổng hợp tiến độ đầu việc Ludy Công tác đúng quyền người xem dưới bí danh P1 thành nháp báo cáo OKR quý (cấm tự chấm điểm).', status: 'Đã có main v0.3.18 (lõi chạy pilot)', vs: 'Nối thẳng việc làm thực tế vào OKR không phải nâng cấp lên gói Pro (54M/năm của MISA) hay mua thêm Base Goal.' },
-      { id: '9', code: 'hr.shift_coverage_suggest (Ly Xếp ca)', stage: '7A (#5222)', desc: 'Đọc bí danh E1..En và danh sách xung đột/nghỉ giữa ca do mã tính để gợi ý người thay ca trống; không tự sửa lịch trực.', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Ngang Tanca AI / Bamboo AI / Base Timesheet về gợi ý trám ca kèm dự phòng quy tắc 100% khi tắt AI.' },
-      { id: '10', code: 'hr.absence_coverage_summary (Ly Độ phủ nghỉ)', stage: '7B (#5393)', desc: 'Tóm tắt trùng lịch vắng mặt theo E1..En / D1..Dk, ngày và quân số phòng ban khi duyệt đơn nghỉ/công tác; không tự duyệt.', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Bổ sung nhận định độ phủ nhân sự trực tiếp lên lịch Who is Out kiểu BambooHR / HiBob.' },
-      { id: '11', code: 'hr.executive_digest (Ly Điều hành tháng)', stage: '7C (#5392)', desc: 'Chỉ đọc tổng hợp theo phòng ban đã ẩn danh D1..Dn (quỹ lương, employer_cost, OT, nghỉ việc, 0 PII) để viết tóm tắt điều hành.', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Báo cáo điều hành ngắn gọn ngang Workday / Rippling / MISA mà giấu tuyệt đối tên và lương cá nhân.' },
-      { id: '12', code: 'hr.job_description_draft (Ly Soạn JD)', stage: '7F (#5706)', desc: 'Soạn nháp mô tả công việc, trách nhiệm, yêu cầu và quyền lợi từ dữ liệu vị trí tuyển dụng; HR duyệt lưu trước khi bật /careers.', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Ngang MISA AVA / Odoo AI / HiBob về soạn JD nhanh mà không tốn thêm phí phân hệ ATS.' },
-      { id: '13', code: 'hr.scorecard_summary (Ly Tổng hợp phỏng vấn)', stage: '7F (#5706)', desc: 'Tổng hợp nhiều phiếu chấm phỏng vấn dưới bí danh C1 từ điểm trung bình decimal.js & số khuyến nghị (autoRejected: false).', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Khớp tổng hợp hội đồng phỏng vấn của Ashby / Lattice, giữ nghiêm giám sát con người theo Luật AI 134/2025.' },
-      { id: '14', code: 'hr.receipt_ocr (Ly Đọc biên lai công tác)', stage: '8A (#5704)', desc: 'Đọc văn bản biên lai công tác đã làm sạch từ ludy-extract, kiểm chứng mọi con số/ngày qua decimal.js thành nháp hoàn ứng tainted.', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Khớp Rippling Spend / Zoho Expense / MISA và đổ thẳng sang kỳ lương hoặc đề nghị phiếu chi Kế toán.' },
-      { id: '15', code: 'hr.raise_impact_summary (Ly Mô phỏng tăng lương)', stage: '8C (#5711)', desc: 'Tóm tắt tác động ngân sách của kịch bản tăng lương & phụ cấp tách thuế TNCN trên chênh lệch phòng ban D1..Dn; người duyệt áp dụng.', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Đưa công cụ mô phỏng ngân sách lương kiểu HiBob / Lattice về đúng luật BHXH/TNCN cho SME Việt Nam.' },
-      { id: '16', code: 'hr.one_on_one_summary (Ly Tóm tắt 1:1)', stage: '8D (#5722)', desc: 'Nháp tóm tắt trao đổi 1:1 & đầu việc hành động gắn OKR dưới bí danh P1; chặn mọi từ ngữ chấm điểm, xếp loại hay thưởng/phạt.', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Khớp tóm tắt 1:1 của Lattice AI ngay cạnh OKR quý và đầu việc dự án Ludy Công tác.' },
-      { id: '17', code: 'hr.pulse_summary (Ly Chủ đề eNPS)', stage: '8D (#5722)', desc: 'Tóm tắt chủ đề khảo sát ẩn danh Pulse eNPS chỉ khi khảo sát đã đóng và có ít nhất 5 phản hồi (0 định danh người trả lời).', status: 'Đã có main v0.3.18 (chờ pilot)', vs: 'Ngang BambooHR / Lattice / HiBob về đo gắn kết đội ngũ với khóa ẩn danh cứng ngay tầng CSDL.' },
-      { id: '18', code: 'finance.payroll_prepare (Ly Chuẩn bị lương)', stage: '2 / 5 (#2534)', desc: 'Đọc chênh lệch kỳ lương trước trên bảng ẩn danh (E1..En, nhãn cố định) để tóm tắt các điểm cần kế toán kiểm tra trước khi tính.', status: 'Đã có main v0.3.18 & Chạy pilot', vs: 'Tương đương bước đồng nghiệp chuẩn bị kỳ lương trong MISA AVA / Base AgentHub nhưng giấu danh tính nhân sự.' },
-      { id: '19', code: 'finance.payroll_flag (Ly Gắn cờ lương)', stage: '2 / 5E / 6B (#4759)', desc: 'Gắn cờ giải thích biến động lương tháng trước vs tháng này và cảnh báo ngưỡng bất thường tạm ứng/bù trừ 6B.', status: 'Đã có main v0.3.18 (lõi chạy pilot)', vs: 'Khớp cảnh báo bất thường của MISA AVA & Base AgentHub, mọi số tiền do decimal.js tính, AI không tự tính số.' },
-      { id: '20', code: 'finance.payroll_explain (Ly Giải thích phiếu lương)', stage: '2 / 5F / 7E (#5405)', desc: 'Giải thích từng dòng phiếu lương dễ hiểu trên /hr/my (kể cả trước khi gửi thắc mắc phiếu lương 7E); tự rớt về diễn giải chuẩn khi tắt AI.', status: 'Đã có main v0.3.18 & Chạy pilot', vs: 'Giúp nhân sự hiểu cấu trúc lương/BHXH/TNCN ngay trên /hr/my tương tự MISA AVA / Base Me, cấm AI bịa số.' },
-      { id: '21', code: 'finance.labor_check (Ly Rà 01/PLI)', stage: '2b (#3372)', desc: 'Đọc các lỗi thiếu CCCD, số BHXH, hợp đồng chưa ký, hạn HĐ trước khi xuất Sổ quản lý lao động & 01/PLI.', status: 'Đã có main v0.3.18 & Chạy pilot', vs: 'Điểm mạnh chuyên sâu tuân thủ LĐ VN mà Base / Lark / Zoho không có sẵn.' },
-      { id: '22', code: 'finance.bank_match_explain (Ly Khớp sao kê lương)', stage: '2 (#2532)', desc: 'Tại màn Ngân hàng, giải thích 1 câu vì sao dòng chi sao kê khớp khoản chi lương/BHXH/CĐ/TNCN mà không lộ tên hay số TK.', status: 'Đã có main v0.3.18 & Chạy pilot', vs: 'Khác biệt độc tôn với Base: nối trực tiếp sao kê ngân hàng & Kế toán kép TT133/TT99 trong 1 DB mà vẫn giấu lương cá nhân.' }
+      { id: '0a', code: 'hr.today (Vy Hôm nay)', stage: '5A (#4459) + 7B (#5393) + 9B (#6066) + 9C (#6034)', desc: 'Nhắc hạn HĐLĐ kèm link gia hạn 9C, thử việc, giấy phép ngoại kiều, 01/PLI, hàng đợi đơn L1/cuối, sinh nhật/kỷ niệm 7 ngày và nhắc con NPT đủ 18 tuổi ở 9B (0đ AI, 0 PII).', status: 'Đã có main (5A chạy pilot)', vs: 'Ngang MISA AVA / Base về nhắc hạn, sinh nhật & tuổi 18 NPT nhưng 0đ token AI và phân quyền chặt tới từng quản lý L1.' },
+      { id: '0b', code: 'proposeIdOcrDraft (OCR CCCD 0 LLM)', stage: '7D (#5396) + 9B (#6066)', desc: 'Quét ảnh/PDF CCCD, BHXH & giấy khai sinh chỉ trong bộ nhớ qua hộp cát ludy-extract không nối mạng + bộ lọc quy tắc hr-id-ocr.ts (0 gọi LLM, 0 lưu ảnh gốc).', status: 'Đã có main (chờ pilot)', vs: 'Đạt tiện ích tự điền CCCD/BHXH/NPT như Lạc Việt LV-AI.Docs / MISA / Zoho mà không gửi số định danh ra API AI ngoài.' },
+      { id: '1', code: 'hr.recruiting_brief (Ly Tuyển dụng)', stage: '3 / 4 / 5D + 9D (#6069)', desc: 'Tóm tắt mức sẵn sàng ứng viên, khoảng trống kỹ năng, câu hỏi phỏng vấn và điểm mới khi ứng viên cũ (erased_at IS NULL) nộp lại ở 9D trên bí danh C1 (không tự chấm rớt).', status: 'Đã có main (5D chạy pilot; 9D main)', vs: 'MISA Tuyển dụng & Base E-Hiring tính phí add-on riêng; Ludy tích hợp sẵn, ẩn danh C1 và đối chiếu hồ sơ cũ an toàn PDPL.' },
+      { id: '2', code: 'hr.cv_extract (Ly Bóc CV)', stage: '5D (#4465 -> #4827)', desc: 'Bóc tách PDF/DOCX trong hộp cát ludy-extract không nối mạng + điền nháp form ứng viên (aiSummary tách khỏi notes).', status: 'Đã có main (lõi chạy pilot)', vs: 'Ngang MISA / Base về đọc CV tự động, an toàn hơn nhờ tách hộp cát parse file không nối mạng ngoài.' },
+      { id: '3', code: 'hr.attendance_anomaly (Ly Rà công)', stage: '5C (#4463 -> #4753) + 9A (#6065)', desc: 'Diễn giải các ca bất thường do SQL tính sẵn (thiếu check-out, <4h, >10h, cuối tuần, ngày lễ, lệch vùng GPS) và phân loại đơn giải trình công 9A khớp ca/công tác bằng bí danh E1..En.', status: 'Đã có main (5C chạy pilot; 9A main)', vs: 'Ngang Base AgentHub / MISA ở rà lỗi công & đơn giải trình nhưng không ép camera FaceID, giữ an toàn Luật 91/2025.' },
+      { id: '4', code: 'hr.probation_summary (Ly Thử việc)', stage: '5B (#4468 -> #4852)', desc: 'Gom đầu việc đã xong từ Ludy Công tác + số liệu chấm công trên bí danh P1 thành bản nháp nhận xét hết thử việc (người tự quyết).', status: 'Đã có main (lõi chạy pilot)', vs: 'Lấy thẳng bằng chứng công việc thật giống Lattice AI ngay trong cùng hệ thống.' },
+      { id: '5', code: 'hr.request_draft (Ly Chat nộp đơn)', stage: '6A (#4575) + 9A (#6065)', desc: 'Hiểu câu chat tiếng Việt/Anh trên /hr/my thành nháp đơn nghỉ phép / OT / công tác / giải trình công & nghỉ bù 9A (100% có bộ phân tích quy tắc khi tắt AI).', status: 'Đã có main (6A chạy pilot; 9A main)', vs: 'Đối trọng trực tiếp MISA AVA AI nộp đơn & Base AgentHub, kèm chế độ chạy 100% không cần AI.' },
+      { id: '6', code: 'hr.policy_qa (Ly Hỏi đáp nội quy)', stage: '6A (#4575)', desc: 'Trả lời hỏi đáp nội quy HR chỉ dựa trên ghi chú tổ chức mà người hỏi được xem trong Ludy Ghi chú, kèm trích dẫn xác thực.', status: 'Đã có main & Chạy pilot', vs: 'Đối trọng trực tiếp MISA AVA Hỏi đáp chấm công & Rippling AI, giữ chặt RBAC không lộ tài liệu sếp.' },
+      { id: '7', code: 'hr.addendum_check (Ly Soát phụ lục & Gia hạn)', stage: '6C (#4604 -> #4750) + 9C (#6034)', desc: 'Rà soát đủ trường luật định trên phụ lục hợp đồng đã ẩn danh (P1) và kiểm tra gia hạn HĐLĐ / chuyển chính thức theo Điều 20 BLLĐ (9C) trước khi xuất PDF sang Ludy Ký kết.', status: 'Đã có main (6C chạy pilot; 9C main)', vs: 'Khớp khả năng tạo phụ lục & gia hạn của MISA, thêm lớp kiểm tra ẩn danh Điều 20 trước khi ký số ngay trong cùng hệ thống.' },
+      { id: '8', code: 'hr.okr_checkin_draft (Ly Nháp OKR)', stage: '6D (#4673 -> #4828)', desc: 'Tổng hợp tiến độ đầu việc Ludy Công tác đúng quyền người xem dưới bí danh P1 thành nháp báo cáo OKR quý (cấm tự chấm điểm).', status: 'Đã có main (lõi chạy pilot)', vs: 'Nối thẳng việc làm thực tế vào OKR không phải nâng cấp lên gói Pro (54M/năm của MISA) hay mua thêm Base Goal.' },
+      { id: '9', code: 'hr.shift_coverage_suggest (Ly Xếp ca)', stage: '7A (#5222)', desc: 'Đọc bí danh E1..En và danh sách xung đột/nghỉ giữa ca do mã tính để gợi ý người thay ca trống; không tự sửa lịch trực.', status: 'Đã có main (chờ pilot)', vs: 'Ngang Tanca AI / Bamboo AI / Base Timesheet về gợi ý trám ca kèm dự phòng quy tắc 100% khi tắt AI.' },
+      { id: '10', code: 'hr.absence_coverage_summary (Ly Độ phủ nghỉ)', stage: '7B (#5393)', desc: 'Tóm tắt trùng lịch vắng mặt theo E1..En / D1..Dk, ngày và quân số phòng ban khi duyệt đơn nghỉ/công tác; không tự duyệt.', status: 'Đã có main (chờ pilot)', vs: 'Bổ sung nhận định độ phủ nhân sự trực tiếp lên lịch Who is Out kiểu BambooHR / HiBob.' },
+      { id: '11', code: 'hr.executive_digest (Ly Điều hành tháng)', stage: '7C (#5392)', desc: 'Chỉ đọc tổng hợp theo phòng ban đã ẩn danh D1..Dn (quỹ lương, employer_cost, OT, nghỉ việc, 0 PII) để viết tóm tắt điều hành.', status: 'Đã có main (chờ pilot)', vs: 'Báo cáo điều hành ngắn gọn ngang Workday / Rippling / MISA mà giấu tuyệt đối tên và lương cá nhân.' },
+      { id: '12', code: 'hr.job_description_draft (Ly Soạn JD)', stage: '7F (#5706)', desc: 'Soạn nháp mô tả công việc, trách nhiệm, yêu cầu và quyền lợi từ dữ liệu vị trí tuyển dụng; HR duyệt lưu trước khi bật /careers.', status: 'Đã có main (chờ pilot)', vs: 'Ngang MISA AVA / Odoo AI / HiBob về soạn JD nhanh mà không tốn thêm phí phân hệ ATS.' },
+      { id: '13', code: 'hr.scorecard_summary (Ly Tổng hợp phỏng vấn)', stage: '7F (#5706)', desc: 'Tổng hợp nhiều phiếu chấm phỏng vấn dưới bí danh C1 từ điểm trung bình decimal.js & số khuyến nghị (autoRejected: false).', status: 'Đã có main (chờ pilot)', vs: 'Khớp tổng hợp hội đồng phỏng vấn của Ashby / Lattice, giữ nghiêm giám sát con người theo Luật AI 134/2025.' },
+      { id: '14', code: 'hr.receipt_ocr (Ly Đọc biên lai công tác)', stage: '8A (#5704)', desc: 'Đọc văn bản biên lai công tác đã làm sạch từ ludy-extract, kiểm chứng mọi con số/ngày qua decimal.js thành nháp hoàn ứng tainted.', status: 'Đã có main (chờ pilot)', vs: 'Khớp Rippling Spend / Zoho Expense / MISA và đổ thẳng sang kỳ lương hoặc đề nghị phiếu chi Kế toán.' },
+      { id: '15', code: 'hr.raise_impact_summary (Ly Mô phỏng tăng lương)', stage: '8C (#5711)', desc: 'Tóm tắt tác động ngân sách của kịch bản tăng lương & phụ cấp tách thuế TNCN trên chênh lệch phòng ban D1..Dn; người duyệt áp dụng.', status: 'Đã có main (chờ pilot)', vs: 'Đưa công cụ mô phỏng ngân sách lương kiểu HiBob / Lattice về đúng luật BHXH/TNCN cho SME Việt Nam.' },
+      { id: '16', code: 'hr.one_on_one_summary (Ly Tóm tắt 1:1)', stage: '8D (#5722)', desc: 'Nháp tóm tắt trao đổi 1:1 & đầu việc hành động gắn OKR dưới bí danh P1; chặn mọi từ ngữ chấm điểm, xếp loại hay thưởng/phạt.', status: 'Đã có main (chờ pilot)', vs: 'Khớp tóm tắt 1:1 của Lattice AI ngay cạnh OKR quý và đầu việc dự án Ludy Công tác.' },
+      { id: '17', code: 'hr.pulse_summary (Ly Chủ đề eNPS)', stage: '8D (#5722)', desc: 'Tóm tắt chủ đề khảo sát ẩn danh Pulse eNPS chỉ khi khảo sát đã đóng và có ít nhất 5 phản hồi (0 định danh người trả lời).', status: 'Đã có main (chờ pilot)', vs: 'Ngang BambooHR / Lattice / HiBob về đo gắn kết đội ngũ với khóa ẩn danh cứng ngay tầng CSDL.' },
+      { id: '18', code: 'finance.payroll_prepare (Ly Chuẩn bị lương)', stage: '2 / 5 (#2534)', desc: 'Đọc chênh lệch kỳ lương trước trên bảng ẩn danh (E1..En, nhãn cố định) để tóm tắt các điểm cần kế toán kiểm tra trước khi tính.', status: 'Đã có main & Chạy pilot', vs: 'Tương đương bước đồng nghiệp chuẩn bị kỳ lương trong MISA AVA / Base AgentHub nhưng giấu danh tính nhân sự.' },
+      { id: '19', code: 'finance.payroll_flag (Ly Gắn cờ lương)', stage: '2 / 5E / 6B (#4759)', desc: 'Gắn cờ giải thích biến động lương tháng trước vs tháng này và cảnh báo ngưỡng bất thường tạm ứng/bù trừ 6B.', status: 'Đã có main (lõi chạy pilot)', vs: 'Khớp cảnh báo bất thường của MISA AVA & Base AgentHub, mọi số tiền do decimal.js tính, AI không tự tính số.' },
+      { id: '20', code: 'finance.payroll_explain (Ly Giải thích phiếu lương)', stage: '2 / 5F / 7E (#5405)', desc: 'Giải thích từng dòng phiếu lương dễ hiểu trên /hr/my (kể cả trước khi gửi thắc mắc phiếu lương 7E); tự rớt về diễn giải chuẩn khi tắt AI.', status: 'Đã có main & Chạy pilot', vs: 'Giúp nhân sự hiểu cấu trúc lương/BHXH/TNCN ngay trên /hr/my tương tự MISA AVA / Base Me, cấm AI bịa số.' },
+      { id: '21', code: 'finance.labor_check (Ly Rà 01/PLI & 01B-HSB/NPT)', stage: '2b (#3372) + 9B (#6066)', desc: 'Đọc các lỗi thiếu CCCD, số BHXH, hợp đồng, ngày giấy ra viện (01B-HSB) và MST người phụ thuộc (20-ĐK-TH-TCT) trước khi xuất bảng kê.', status: 'Đã có main (2b chạy pilot; 9B main)', vs: 'Điểm mạnh chuyên sâu tuân thủ LĐ/BHXH/NPT VN mà Base / Lark / Zoho không có sẵn.' },
+      { id: '22', code: 'finance.bank_match_explain (Ly Khớp sao kê lương)', stage: '2 (#2532)', desc: 'Tại màn Ngân hàng, giải thích 1 câu vì sao dòng chi sao kê khớp khoản chi lương/BHXH/CĐ/TNCN mà không lộ tên hay số TK.', status: 'Đã có main & Chạy pilot', vs: 'Khác biệt độc tôn với Base: nối trực tiếp sao kê ngân hàng & Kế toán kép TT133/TT99 trong 1 DB mà vẫn giấu lương cá nhân.' }
     ];
 
     const COMPETITORS = [
-      { group: 'VN', name: 'MISA AMIS HRM', focus: 'Đủ 8 mảng HR, Lương, Thuế, BHXH, FaceID, Đánh giá, Mục tiêu', ai: 'MISA AVA: AI nộp đơn, hỏi đáp chấm công, soạn JD, quét CV, rà lương', price: 'Standard 37,8M/năm; Pro 54M/năm (<=200 người), chưa gồm Tuyển dụng & Kế toán', better: 'Nộp trực tiếp hồ sơ điện tử BHXH/Thuế & Bankhub, app di động native, FaceID, đơn giải trình công & bảng kê BHXH/NPT (S9-1/S9-2)', worse: 'Đắt khi cộng thêm Tuyển dụng & Kế toán; SaaS đóng; 360/9-box nặng cho SME nhỏ' },
-      { group: 'VN', name: 'Base.vn HRM+', focus: 'Bộ app rời: HRM, Checkin, Timesheet ca gãy, Payroll, Base Me, E-Hiring, Goal', ai: 'Base AgentHub: rà sai lệch lương, nhắc hạn HĐ, chatbot nội quy, luồng duyệt', price: '~450k đ/tháng trở lên; gói AI cao ~149k-169k đ/user/tháng + app lẻ', better: 'Luật ca gãy phức tạp chuỗi F&B (Timesheet), app Base Me, đơn giải trình công/nghỉ bù (S9-1)', worse: 'Thiếu sổ Kế toán kép VN TT133/TT99; dữ liệu chia 6-8 app con; phí cộng dồn cao' },
-      { group: 'VN', name: '1Office HRM', focus: '1HRM + 1Work + 1CRM + 1Sign, FaceID, lương hoa hồng sales', ai: '1AI Timekeeper & 1AI Salary: quét lỗi công/lương, tự động luồng duyệt', price: '~40k-150k đ/user/tháng + phí cài đặt 5M-30M+ đ', better: 'Nối CRM/Dự án/Tài sản/Ký số 1Sign đóng gói sẵn, hỗ trợ FaceID và gia hạn HĐLĐ -> ký số (S9-3)', worse: 'Bắt buộc phí triển khai ban đầu 5M-30M+ đ; SaaS đóng; Kế toán không sâu bằng Ludy/MISA' },
+      { group: 'VN', name: 'MISA AMIS HRM', focus: 'Đủ 8 mảng HR, Lương, Thuế, BHXH, FaceID, Đánh giá, Mục tiêu, Tài sản, Đào tạo', ai: 'MISA AVA: AI nộp đơn, hỏi đáp chấm công, soạn JD, quét CV, rà lương', price: 'Standard 37,8M/năm; Pro 54M/năm (<=200 người), chưa gồm Tuyển dụng & Kế toán', better: 'Nộp trực tiếp hồ sơ điện tử BHXH/Thuế & Bankhub, app di động native, FaceID, email phiếu lương (S10-1), sổ tài sản (S10-3) & đào tạo (S10-4)', worse: 'Đắt khi cộng thêm Tuyển dụng & Kế toán; SaaS đóng; 360/9-box nặng cho SME nhỏ' },
+      { group: 'VN', name: 'Base.vn HRM+', focus: 'Bộ app rời: HRM, Checkin, Timesheet ca gãy, Payroll, Base Me, E-Hiring, Goal', ai: 'Base AgentHub: rà sai lệch lương, nhắc hạn HĐ, chatbot nội quy, luồng duyệt', price: '~450k đ/tháng trở lên; gói AI cao ~149k-169k đ/user/tháng + app lẻ', better: 'Luật ca gãy phức tạp chuỗi F&B (Timesheet), app Base Me, gửi email thông báo phiếu lương (S10-1)', worse: 'Thiếu sổ Kế toán kép VN TT133/TT99; dữ liệu chia 6-8 app con; phí cộng dồn cao' },
+      { group: 'VN', name: '1Office HRM', focus: '1HRM + 1Work + 1CRM + 1Sign, FaceID, lương hoa hồng, tài sản & đào tạo', ai: '1AI Timekeeper & 1AI Salary: quét lỗi công/lương, tự động luồng duyệt', price: '~40k-150k đ/user/tháng + phí cài đặt 5M-30M+ đ', better: 'Nối CRM/Dự án/Tài sản (S10-3)/Đào tạo (S10-4)/Ký số 1Sign đóng gói sẵn, hỗ trợ FaceID', worse: 'Bắt buộc phí triển khai ban đầu 5M-30M+ đ; SaaS đóng; Kế toán không sâu bằng Ludy/MISA' },
       { group: 'VN', name: 'Terra HR Vietnam', focus: 'HRIS + Tính lương SME/FDI kèm dịch vụ thuê ngoài BPaaS', ai: 'Tự động hóa luồng duyệt & chống gian lận GPS (chưa mạnh AI hội thoại)', price: '~5M phí cài đặt + ~50k đ/người/tháng + phí BPaaS', better: 'Có phương án khoán đội ngũ kế toán tính lương BPaaS đi kèm cho doanh nghiệp FDI', worse: 'Tốn phí cài đặt & phí tháng; không có Kế toán TT133/99 chung DB; ít đồng nghiệp AI' },
       { group: 'VN', name: 'FastWork HRM+', focus: 'Đội hiện trường, công trình, bán lẻ GPS + FaceID, lương gắn KPI', ai: 'Nhận diện khuôn mặt AI chống gian lận hiện trường', price: '~10k-100k đ/user/tháng + 2M-10M+ đ cài đặt', better: 'Chấm công FaceID di động chống chấm công hộ ngoài công trình', worse: 'Thiếu Kế toán kép & kê khai thuế VN chuẩn; tốn phí cài đặt; SaaS đóng' },
       { group: 'VN', name: 'Tanca AI', focus: 'Camera AI, GPS/WiFi, lương công thức từ khóa, lịch ca thông minh', ai: 'Tanca AI Agents: AI tự xếp ca đúng luật LĐ, Chatbot 24/7, lọc CV', price: 'Free khởi đầu; mua trọn đời lõi; gói AI ~500k-647k đ/tháng+', better: 'Có gói mua trọn đời lõi & tích hợp Camera AI chuỗi cửa hàng (ca trực & GPS SME đã đóng ở Ludy 7A/8B)', worse: 'Cloud đóng; thiếu sổ Kế toán kép TT133/99 và hóa đơn điện tử' },
-      { group: 'VN', name: 'FPT.iHRP', focus: 'Giải pháp HR & Lương cho tập đoàn lớn & FDI tại VN', ai: 'FPT AI Mentor gợi ý lộ trình học, AI Agents hỏi đáp & dự báo nghỉ việc', price: 'Báo giá dự án doanh nghiệp riêng', better: 'Độ sâu pháp lý FDI, đa chi nhánh, LMS đào tạo & triển khai dự án lớn', worse: 'Quá nặng và đắt cho OPC/SME 5-200 người; không tự bật dùng ngay' },
-      { group: 'VN', name: 'Lạc Việt SureHCS', focus: 'HRM kỳ cựu cho nhà máy/tập đoàn >500 nhân sự', ai: 'LV-AI.Docs (OCR CCCD, BHXH, bằng cấp), LV-AI.Resume, LV-AI.Help', price: 'Báo giá theo dự án / phân hệ (>500 nhân sự)', better: 'Bề dày nhà máy lớn & OCR bằng cấp (OCR CCCD/BHXH nhận việc đã đóng ở Ludy 7D với 0 gọi LLM)', worse: 'Thiết kế & chi phí cho khối >500 người; thiếu Kế toán TT133/99 chung gói gọn' },
+      { group: 'VN', name: 'FPT.iHRP', focus: 'Giải pháp HR & Lương cho tập đoàn lớn & FDI tại VN', ai: 'FPT AI Mentor gợi ý lộ trình học, AI Agents hỏi đáp & dự báo nghỉ việc', price: 'Báo giá dự án doanh nghiệp riêng', better: 'Độ sâu pháp lý FDI, đa chi nhánh, LMS đào tạo (S10-4) & triển khai dự án lớn', worse: 'Quá nặng và đắt cho OPC/SME 5-200 người; không tự bật dùng ngay' },
+      { group: 'VN', name: 'Lạc Việt SureHCS', focus: 'HRM kỳ cựu cho nhà máy/tập đoàn >500 nhân sự', ai: 'LV-AI.Docs (OCR CCCD, BHXH, bằng cấp), LV-AI.Resume, LV-AI.Help', price: 'Báo giá theo dự án / phân hệ (>500 nhân sự)', better: 'Bề dày nhà máy lớn & OCR bằng cấp/đào tạo (S10-4); OCR CCCD/BHXH nhận việc đã đóng ở Ludy 7D với 0 gọi LLM', worse: 'Thiết kế & chi phí cho khối >500 người; thiếu Kế toán TT133/99 chung gói gọn' },
       { group: 'VN', name: 'Odoo 19 (+ Viindoo VN)', focus: 'ERP mã mở đa phân hệ + addon lương Viindoo VN', ai: 'Ask Odoo AI phân tích bảng lương (chỉ bản trả phí Enterprise)', price: 'Community free (thiếu Lương/AI); Enterprise ~13,4-24,9 USD/user + addon', better: 'Hệ sinh thái Kho, Sản xuất, Mua bán dùng chung 1 CSDL', worse: 'Bản chuẩn không có sẵn lương/BHXH/TNCN VN, bắt buộc trả tiền Enterprise + addon' },
-      { group: 'VN', name: 'Lark Suite', focus: 'Siêu app Chat + Họp + Attendance GPS/WiFi + OKR', ai: 'Lark Minutes tóm tắt họp giao việc, dịch đa ngôn ngữ, tìm kiếm AI', price: 'Free <=20; Basic ~6 USD; Pro ~12 USD/user/tháng', better: 'Siêu app Chat + Họp di động mượt, ứng viên tự chọn giờ phỏng vấn (S9-4) & bổ sung công (S9-1)', worse: 'Không có Tính lương VN, BHXH, TNCN, 01/PLI hay Kế toán TT133/99' },
+      { group: 'VN', name: 'Lark Suite', focus: 'Siêu app Chat + Họp + Attendance GPS/WiFi + OKR', ai: 'Lark Minutes tóm tắt họp giao việc, dịch đa ngôn ngữ, tìm kiếm AI', price: 'Free <=20; Basic ~6 USD; Pro ~12 USD/user/tháng', better: 'Siêu app Chat + Họp di động mượt (tự chọn giờ PV & giải trình công đã đóng ở Ludy 9A/9D và #5914)', worse: 'Không có Tính lương VN, BHXH, TNCN, 01/PLI hay Kế toán TT133/99' },
       { group: 'GLOBAL', name: 'Workday', focus: 'Tập đoàn lớn 500-100.000+ người (HCM + Finance + Paradox)', ai: 'Workday Illuminate & Sana AI: AI Agent tự xử lý HR, Skills Cloud', price: 'Báo giá PEPM + Flex Credits', better: 'Chuẩn đo tiêu thụ AI bằng tín dụng (tương đồng meter.ts 22 tính năng của Ludy)', worse: 'Đắt, triển khai nhiều tháng; không có lương/BHXH/TT133 SME Việt Nam' },
       { group: 'GLOBAL', name: 'SAP SuccessFactors', focus: 'Tập đoàn đa quốc gia gắn sâu SAP ERP', ai: 'Joule AI + HCM Audit Agent kiểm toán quyền & hồ sơ', price: 'Báo giá PEPM + AI Units', better: 'Kiểm toán phân quyền sâu & hiệu chỉnh lương thưởng tập đoàn', worse: 'Quá phức tạp cho SME VN; không có sẵn thuế/BHXH cho SME Việt Nam' },
       { group: 'GLOBAL', name: 'ADP', focus: 'Tính lương & thuế số 1 toàn cầu (140+ nước)', ai: 'ADP Assist nhúng trong Teams/M365 rà tuân thủ & hỏi đáp phúc lợi', price: 'Báo giá PEPM theo quy mô & khu vực', better: 'Độ tin cậy trả lương quy mô lớn và tự động hóa nộp thuế nhiều bang/nước', worse: 'Giá ẩn; không hỗ trợ sổ sách Kế toán TT133/99 SME Việt Nam' },
-      { group: 'GLOBAL', name: 'Rippling', focus: 'SME công nghệ - Mid-market trên Employee Graph + Spend + IT', ai: 'Rippling AI: hỏi đáp có trích dẫn giữ chặt RBAC, Excel -> luồng lương', price: 'Từ ~8 USD/user/tháng + từng phân hệ; EOR ~499 USD', better: 'Gia hạn HĐ & tự chọn giờ phỏng vấn (S9-3/S9-4); Sơ đồ tổ chức, Dashboard & Hoàn ứng đã đóng ở Ludy 7B/7C/8A', worse: 'Quản trị laptop/MDM ngoài phạm vi SME VN; không hỗ trợ TT133/99' },
-      { group: 'GLOBAL', name: 'Zoho People', focus: 'Siêu nhỏ & SME giá rẻ + hệ sinh thái Zoho', ai: 'Zia AI & Zia Agents: chatbot, quét OCR giấy tờ, dựng agent bằng ví token', price: 'Miễn phí <=5 người; ~1,25-4,50+ USD/người/tháng', better: 'Giá mềm, đơn bổ sung công & link đặt lịch phỏng vấn (S9-1/S9-4); Ca/OCR/Hoàn ứng đã đóng ở Ludy 7A/7D/8A', worse: 'Không có sẵn Tính lương, BHXH, TNCN và Kế toán TT133/99 Việt Nam' },
+      { group: 'GLOBAL', name: 'Rippling', focus: 'SME công nghệ - Mid-market trên Employee Graph + Spend + IT', ai: 'Rippling AI: hỏi đáp có trích dẫn giữ chặt RBAC, Excel -> luồng lương', price: 'Từ ~8 USD/user/tháng + từng phân hệ; EOR ~499 USD', better: 'Sổ tài sản & theo dõi đào tạo (S10-3/S10-4); Gia hạn HĐ & tự chọn giờ PV đã đóng ở Ludy 9C/9D', worse: 'Quản trị laptop/MDM ngoài phạm vi SME VN; không hỗ trợ TT133/99' },
+      { group: 'GLOBAL', name: 'Zoho People', focus: 'Siêu nhỏ & SME giá rẻ + hệ sinh thái Zoho', ai: 'Zia AI & Zia Agents: chatbot, quét OCR giấy tờ, dựng agent bằng ví token', price: 'Miễn phí <=5 người; ~1,25-4,50+ USD/người/tháng', better: 'Sổ tài sản & theo dõi chứng chỉ/LMS (S10-3/S10-4); Giải trình công & link PV đã đóng ở Ludy 9A/9D', worse: 'Không có sẵn Tính lương, BHXH, TNCN và Kế toán TT133/99 Việt Nam' },
       { group: 'GLOBAL', name: 'Darwinbox', focus: 'Enterprise APAC / Đông Nam Á (1.000+ nhân sự)', ai: 'Darwinbox Sense: lọc CV, dự báo nghỉ việc, tự động luồng duyệt', price: 'Báo giá riêng (ước tính ~10-100+ USD/người/tháng)', better: 'Giao diện mobile-first APAC hiện đại cho tập đoàn lớn', worse: 'Giá và mô hình cho khối >1.000 người; dư thừa nhiều tính năng với SME' },
       { group: 'GLOBAL', name: 'Deel', focus: 'Đội ngũ xuyên biên giới, EOR 130+ nước, CTV 120+ tiền tệ', ai: 'Deel AI rà luật lao động từng nước, tự soạn HĐ, lọc tuyển dụng', price: 'HR 0-5 USD; CTV ~49 USD; Global Payroll ~29 USD; EOR ~599 USD', better: 'Thuê nhân sự xuyên biên giới hợp pháp không cần lập công ty con', worse: 'Phí EOR rất cao; không phục vụ Kế toán thuế nội địa TT133/99' },
-      { group: 'GLOBAL', name: 'Gusto', focus: 'Siêu nhỏ & SME Mỹ 1-100+ người (sát tệp OPC/SME nhất)', ai: 'Gus AI: soạn tài liệu onboarding/ký số, dò lỗi trước chốt lương', price: '~49+6 đến ~180+22 USD/tháng (tích hợp sẵn AI)', better: 'Tự sửa quên chấm công, tự khai người phụ thuộc & gia hạn HĐ (S9-1..S9-3); CSV & phiếu lương đã đóng ở 7D/7E', worse: 'Chỉ phục vụ lương và thuế tại Mỹ; không dùng cho thuế/BHXH Việt Nam' },
-      { group: 'GLOBAL', name: 'BambooHR', focus: 'SME 20-300 người tối giản (rất được khen trên G2)', ai: 'Bamboo AI: hỏi đáp chính sách, xếp ca, xuất báo cáo, rà lỗi lương', price: '~10 / 17 / 25 USD/người/tháng (tối thiểu 250-650 USD/tháng)', better: 'Chuẩn UX tối giản; toàn bộ Who is Out, Sơ đồ tổ chức, Danh bạ, Sinh nhật, Offboarding & eNPS đã đóng ở Ludy 7B/7E/8D', worse: 'Không có tính lương VN, BHXH, TNCN hay Kế toán TT133/TT99' },
+      { group: 'GLOBAL', name: 'Gusto', focus: 'Siêu nhỏ & SME Mỹ 1-100+ người (sát tệp OPC/SME nhất)', ai: 'Gus AI: soạn tài liệu onboarding/ký số, dò lỗi trước chốt lương', price: '~49+6 đến ~180+22 USD/tháng (tích hợp sẵn AI)', better: 'Gửi email phiếu lương/thuế & kiểm tra ứng lương (S10-1/S10-2); Giải trình công, NPT & gia hạn HĐ đã đóng ở 9A/9B/9C', worse: 'Chỉ phục vụ lương và thuế tại Mỹ; không dùng cho thuế/BHXH Việt Nam' },
+      { group: 'GLOBAL', name: 'BambooHR', focus: 'SME 20-300 người tối giản (rất được khen trên G2)', ai: 'Bamboo AI: hỏi đáp chính sách, xếp ca, xuất báo cáo, rà lỗi lương', price: '~10 / 17 / 25 USD/người/tháng (tối thiểu 250-650 USD/tháng)', better: 'Sổ tài sản & theo dõi khóa đào tạo (S10-3/S10-4); Who is Out, Sơ đồ, Offboarding & Gia hạn HĐ đã đóng ở Ludy 7B/8D/9C', worse: 'Không có tính lương VN, BHXH, TNCN hay Kế toán TT133/TT99' },
       { group: 'GLOBAL', name: 'HiBob', focus: 'SME tăng trưởng 100-1.500 người (văn hóa & mô phỏng lương)', ai: 'Bob AI Companion chat trong Slack/Teams đúng quyền RBAC', price: 'Báo giá PEPM theo phân hệ', better: 'Chuẩn văn hóa đội ngũ; Dashboard, Sơ đồ tổ chức, Mô phỏng tăng lương & Pulse eNPS đã đóng ở Ludy 7B/7C/8C/8D', worse: 'Định giá cho công ty >100 người; không có lương/thuế SME Việt Nam' },
-      { group: 'AINATIVE', name: 'Warp (warp.co)', focus: 'Lương & tuân thủ thuế tự động cho startup Mỹ', ai: 'Warp Agent tự mở mã thuế, rà lỗi bảng lương, trả lời thông báo thuế', price: '~19-35 USD/user/tháng', better: 'Tự động hóa nhắc hạn hành chính (Ludy đã đóng cảnh báo Vy 5A, ca 7A, OCR biên lai 8A, GPS 8B)', worse: 'Để AI tự nộp thuế/khai báo không qua người duyệt vi phạm nguyên tắc an toàn VN' },
-      { group: 'AINATIVE', name: 'Ashby', focus: 'ATS + CRM + BI tuyển dụng sâu nhất thị trường', ai: 'Tìm ứng viên ngôn ngữ tự nhiên, phễu BI tỷ lệ rớt & ROI từng nguồn', price: '~300-400 USD/tháng (<100 nhân sự)', better: 'Link ứng viên tự chọn giờ phỏng vấn & nhận diện ứng tuyển lại (S9-4); Scorecard, /careers & Offer đã đóng ở 7F', worse: 'Chi phí cao cho riêng mảng tuyển dụng; không có HRIS/Lương' },
+      { group: 'AINATIVE', name: 'Warp (warp.co)', focus: 'Lương & tuân thủ thuế tự động cho startup Mỹ', ai: 'Warp Agent tự mở mã thuế, rà lỗi bảng lương, trả lời thông báo thuế', price: '~19-35 USD/user/tháng', better: 'Tự động hóa nhắc hạn hành chính (Ludy đã đóng cảnh báo Vy 5A/9B, ca 7A, OCR biên lai 8A, GPS 8B)', worse: 'Để AI tự nộp thuế/khai báo không qua người duyệt vi phạm nguyên tắc an toàn VN' },
+      { group: 'AINATIVE', name: 'Ashby', focus: 'ATS + CRM + BI tuyển dụng sâu nhất thị trường', ai: 'Tìm ứng viên ngôn ngữ tự nhiên, phễu BI tỷ lệ rớt & ROI từng nguồn', price: '~300-400 USD/tháng (<100 nhân sự)', better: 'Ludy đã đóng trọn Scorecard, /careers, Offer PDF (7F), link tự chọn giờ PV & nhận diện ứng tuyển lại (9D #6069)', worse: 'Chi phí cao cho riêng mảng tuyển dụng; không có HRIS/Lương' },
       { group: 'AINATIVE', name: 'Mercor AI', focus: 'Sàn nhân tài & Phỏng vấn video bằng AI 20-45 phút', ai: 'AI phỏng vấn sâu 1:1 qua video để đánh giá năng lực & khớp dự án', price: 'Thu phí biên lợi nhuận từ doanh nghiệp thuê', better: 'Sàng lọc kỹ năng quy mô toàn cầu tự động hoàn toàn', worse: 'Tránh chủ động: AI phỏng vấn chấm rớt trái mô hình SME và Luật AI 134/2025' },
-      { group: 'AINATIVE', name: 'Juicebox (PeopleGPT)', focus: 'Tìm nguồn ứng viên bằng AI Agent 24/7', ai: 'Precision search trên hàng trăm triệu hồ sơ, agent lọc shortlist đa kênh', price: 'Starter ~119 USD; Growth ~199 USD; Agent +199 USD/tháng', better: 'Gợi ý đối chiếu ứng viên cũ đã đồng ý lưu trữ trong kho nội bộ (S9-4)', worse: 'Tránh quét dữ liệu cá nhân công khai không đồng ý theo Luật 91/2025/QH15' },
+      { group: 'AINATIVE', name: 'Juicebox (PeopleGPT)', focus: 'Tìm nguồn ứng viên bằng AI Agent 24/7', ai: 'Precision search trên hàng trăm triệu hồ sơ, agent lọc shortlist đa kênh', price: 'Starter ~119 USD; Growth ~199 USD; Agent +199 USD/tháng', better: 'Ludy 9D (#6069) đã đóng đối chiếu ứng viên cũ trên kho hồ sơ nội bộ đã đồng ý lưu (erased_at IS NULL)', worse: 'Tránh quét dữ liệu cá nhân công khai không đồng ý theo Luật 91/2025/QH15' },
       { group: 'AINATIVE', name: 'micro1 (Zara AI)', focus: 'Sàng lọc kỹ thuật đa ngôn ngữ có chống gian lận', ai: 'Zara AI phỏng vấn kỹ thuật kèm webcam proctoring, đồng bộ 50+ ATS', price: '~89-399 USD/tháng', better: 'Khung tiêu chí kỹ thuật có cấu trúc (Ludy 7F đã đóng phiếu chấm phỏng vấn chuẩn hóa cho người thật)', worse: 'Tránh chủ động: giám sát webcam và để AI tự đánh giá ứng viên thay người' },
-      { group: 'AINATIVE', name: 'Paradox (Olivia)', focus: 'Tuyển dụng số lượng lớn qua tin nhắn (Workday mua)', ai: 'Ứng tuyển qua SMS/Messenger/QR, sàng lọc cơ bản 24/7 & đặt lịch', price: 'Từ ~1.000 USD/tháng (doanh nghiệp lớn)', better: 'Tốc độ tự chọn lịch phỏng vấn nhanh (S9-4); Ludy đã có Zalo/FB Engage (5D) + /careers không cần tạo tài khoản (7F)', worse: 'Giá tập đoàn rất cao' },
+      { group: 'AINATIVE', name: 'Paradox (Olivia)', focus: 'Tuyển dụng số lượng lớn qua tin nhắn (Workday mua)', ai: 'Ứng tuyển qua SMS/Messenger/QR, sàng lọc cơ bản 24/7 & đặt lịch', price: 'Từ ~1.000 USD/tháng (doanh nghiệp lớn)', better: 'Ludy đã đóng Zalo/FB Engage (5D) + /careers không cần tạo tài khoản (7F) + link tự chọn giờ /-/interview (9D)', worse: 'Giá tập đoàn rất cao' },
       { group: 'AINATIVE', name: 'Lattice AI', focus: 'Hiệu suất, OKR, 1:1 & Khảo sát eNPS', ai: 'Gom ghi chú 1:1 & mục tiêu thành nháp đánh giá, tóm tắt khảo sát eNPS', price: '4-13 USD/người/tháng (tối thiểu 4.000 USD/năm)', better: 'Ludy 5B, 6D, 8C và 8D (#5722) đã đóng trọn 1:1 gắn OKR, mô phỏng lương và Pulse eNPS >= 5 ngay trong cùng hệ thống', worse: 'Đã bỏ hẳn mảng HRIS/lương; đắt tối thiểu 4.000 USD/năm' }
     ];
 
@@ -1231,40 +1293,36 @@
     }
 
     function badgeClass(group) {
-      if (group === 'S9') return 'pill-warn';
-      if (group === 'DESIGN') return 'pill-info';
-      if (group === 'SHIPPED78') return 'pill-ok';
+      if (group === 'S10') return 'pill-warn';
+      if (group === 'SHIPPED9' || group === 'SHIPPED78') return 'pill-ok';
       return 'pill-muted';
     }
 
     function nowLabel(group) {
-      if (group === 'SHIPPED78') return 'Đã hợp nhất trên main v0.3.18:';
-      if (group === 'DESIGN') return 'Quyết định chủ sở hữu & PR thiết kế #5915:';
-      if (group === 'S9') return 'Hiện trạng mã nguồn xác minh (origin/dev):';
+      if (group === 'SHIPPED9' || group === 'SHIPPED78') return 'Đã hợp nhất trên origin/main & origin/dev:';
+      if (group === 'S10') return 'Hiện trạng mã nguồn xác minh (origin/dev):';
       return 'Hiện trạng Ludy:';
     }
 
     function nowClass(group) {
-      if (group === 'SHIPPED78') return 'gap-now is-ok';
-      if (group === 'DESIGN') return 'gap-now is-info';
+      if (group === 'SHIPPED9' || group === 'SHIPPED78') return 'gap-now is-ok';
       return 'gap-now';
     }
 
     function proposalLabel(group) {
-      if (group === 'SHIPPED78') return 'Vai trò đồng nghiệp AI Ly / Vy đã đóng:';
-      if (group === 'DESIGN') return 'Kiến trúc an toàn PDPL & Ranh giới AI:';
-      if (group === 'S9') return 'Đề xuất lát cắt SME 0 cấu hình + Vai trò Ly (chờ chủ duyệt):';
+      if (group === 'SHIPPED9' || group === 'SHIPPED78') return 'Vai trò đồng nghiệp AI Ly / Vy đã đóng:';
+      if (group === 'S10') return 'Đề xuất lát cắt SME 0 cấu hình + Vai trò Ly (chờ chủ duyệt):';
       return 'Lý do giữ ngoài phạm vi SME:';
     }
 
     function proposalClass(group) {
-      if (group === 'S9') return 'gap-proposal is-warn';
+      if (group === 'S10') return 'gap-proposal is-warn';
       return 'gap-proposal';
     }
 
     function cellClass(text) {
       if (text.startsWith('Đề xuất')) return 'cell-warn';
-      if (text.startsWith('Đang thiết kế')) return 'cell-info';
+      if (text.includes('khóa chờ')) return 'cell-info';
       if (text.startsWith('Có') || text.startsWith('Đã có')) return 'cell-ok';
       if (text.startsWith('Không')) return 'cell-bad';
       return 'cell-muted';

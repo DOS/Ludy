@@ -34,7 +34,7 @@ import { NewFromTemplateButton, NoteVersionHistoryButton, SaveAsTemplateButton }
 import { NoteVyPanel } from '../components/note-vy-panel.tsx';
 import { NotesVyOrganizerPanel, NotesVyOrganizerTrigger } from '../components/notes-vy-organizer.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
-import { Empty, ErrorText, ListSkeleton, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { Markdown, toggleMarkdownTaskLine, type WikiLinkResolver } from '../lib/markdown.tsx';
@@ -1063,7 +1063,7 @@ export function NotesPage() {
             </p>
           )}
           <div className="mt-3">
-            {notes.error && <ErrorText>{errorMessage(notes.error)}</ErrorText>}
+            {notes.error && <LoadError error={notes.error} refetch={notes.refetch} isFetching={notes.isFetching} />}
             {notes.isPending && !notes.error ? (
               <ListSkeleton />
             ) : notes.data && notes.data.length === 0 ? (
@@ -1103,7 +1103,7 @@ export function NotesPage() {
           {!search.note ? (
             <Empty title={t('pick')} />
           ) : open.error ? (
-            <ErrorText>{errorMessage(open.error)}</ErrorText>
+            <LoadError error={open.error} refetch={open.refetch} isFetching={open.isFetching} />
           ) : open.data ? (
             <Editor
               key={open.data.id}

@@ -1195,6 +1195,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Per-recipient template merge values staged for bulk .docx rendering; cleared to NULL on personal data erasure and after 30 days on abandoned or failed rows',
   },
+  'ludy_email.campaign.recipient_snapshot_done': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean marker indicating whether campaign recipient rows were snapshotted; contains no personal data',
+  },
+  'ludy_email.campaign.total_recipients': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Integer count of snapshotted campaign recipients; contains no personal data',
+  },
 } as const satisfies Record<string, PersonalDataColumn>;
 
 export type PersonalDataColumnKey = keyof typeof PERSONAL_DATA_COLUMNS;

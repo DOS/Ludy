@@ -792,4 +792,150 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
       await runtime.execute('sign.bulk.cancel', { bulkSendId: id }, { actor: asUser(ownerA), orgId: orgA });
     }
   });
+
+  it('voids the orphaned draft envelope via mark_recipient_failed when send_merged_recipient throws DomainError', async () => {
+    const pdfFile = await ingestPdf(ownerA, orgA, 'docx-fail-void-pdf');
+    const docxBytes = Uint8Array.from(Buffer.from('PK\x03\x04fake-docx-fail-void', 'utf8'));
+    const docxSha = sha256Hex(docxBytes);
+    const { fileId: docxFileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'bulk-fail-void.docx',
+        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        sizeBytes: docxBytes.byteLength,
+        sha256: docxSha,
+        storageKey: fileKey(orgA, docxSha),
+        generation: contentGeneration(docxSha),
+        source: 'sign_template_docx',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const tpl = await runtime.execute<{ templateId: string }>(
+      'sign.template.create',
+      { title: 'Docx Fail Void Template', routingMode: 'parallel', sourceFileId: pdfFile.fileId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await adminPool!.query(
+      `UPDATE ludy_sign.template
+       SET source_docx_file_id = $3,
+           source_docx_storage_key = $4,
+           source_docx_generation = $5,
+           source_docx_sha256 = $6,
+           merge_variables_json = '["company_name"]'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [orgA, tpl.templateId, docxFileId, fileKey(orgA, docxSha), contentGeneration(docxSha), docxSha],
+    );
+    await adminPool!.query(
+      `UPDATE ludy_sign.template_document
+       SET source_docx_file_id = $3,
+           source_docx_storage_key = $4,
+           source_docx_generation = $5,
+           source_docx_sha256 = $6,
+           merge_variables_json = '["company_name"]'::jsonb
+       WHERE org_id = $1 AND template_id = $2 AND doc_index = 1`,
+      [orgA, tpl.templateId, docxFileId, fileKey(orgA, docxSha), contentGeneration(docxSha), docxSha],
+    );
+
+    await workerRuntime.execute(
+      'sign.template.inspect_complete',
+      {
+        templateId: tpl.templateId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [
+          { roleOrder: 1, roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.2, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, label: null, required: true },
+        ],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.template.roles_set',
+      {
+        templateId: tpl.templateId,
+        roles: [{ roleKey: 'r1', signerRole: 'signer', roleLabel: 'Khach hang', routingOrder: 1, deliveryMode: 'email', requireEmailOtp: false }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.template.fields_set',
+      {
+        templateId: tpl.templateId,
+        fields: [{ roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.2, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.template.update',
+      { templateId: tpl.templateId, status: 'active' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const created = await runtime.execute<{ bulkSendId: string }>(
+      'sign.bulk.create',
+      {
+        templateId: tpl.templateId,
+        title: 'Fail Void Batch',
+        deliveryMode: 'email',
+        confirmedCount: 1,
+        recipients: [{ name: 'Corp Void', email: 'void@docx.test', mergeValues: { company_name: 'Cty Void' } }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const pending = await workerRuntime.query<{
+      recipients: Array<{ recipientId: string }>;
+    }>(
+      'sign.bulk.pending_recipients',
+      { bulkSendId: created.bulkSendId },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    const proc = await workerRuntime.execute<{ status: string; envelopeId: string }>(
+      'sign.bulk.process_recipient',
+      { bulkSendId: created.bulkSendId, recipientId: pending.recipients[0]!.recipientId },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    expect(proc.status).toBe('merging');
+
+    const mergedPdf = await ingestPdf(ownerA, orgA, 'merged-fail-void');
+    await workerRuntime.execute(
+      'sign.docx_merge.complete',
+      {
+        envelopeId: proc.envelopeId,
+        sourceDocxSha256: docxSha,
+        outcome: 'passed',
+        fileId: mergedPdf.fileId,
+        storageKey: mergedPdf.storageKey,
+        generation: mergedPdf.generation,
+        sha256: mergedPdf.sha256,
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [
+          { roleOrder: 1, roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.2, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, label: null, required: true },
+        ],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+
+    await adminPool!.query('DELETE FROM ludy_sign.field WHERE org_id = $1 AND envelope_id = $2', [orgA, proc.envelopeId]);
+    await expect(
+      workerRuntime.execute(
+        'sign.bulk.send_merged_recipient',
+        { bulkSendId: created.bulkSendId, envelopeId: proc.envelopeId, outcome: 'passed' },
+        { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_SIGNATURE_FIELD_REQUIRED', status: 409 });
+
+    await workerRuntime.execute(
+      'sign.bulk.mark_recipient_failed',
+      { bulkSendId: created.bulkSendId, recipientId: pending.recipients[0]!.recipientId, errorCode: 'SIGN_BULK_DISPATCH_FAILED' },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+
+    const envRow = await adminPool!.query<{ status: string; void_reason: string | null }>(
+      'SELECT status, void_reason FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
+      [orgA, proc.envelopeId],
+    );
+    expect(envRow.rows[0]).toEqual({ status: 'voided', void_reason: 'bulk_send_failed' });
+  });
 });

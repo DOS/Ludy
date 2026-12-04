@@ -151,6 +151,8 @@ const PENDING: Record<string, string> = {
     'meeting bot grant exchange (#6081, L4b-3, ADR-0052): not behind a browser session; the bot proves itself with the single-use capture grant of #6089 (stored only as a hash, spent once under a row lock, one meeting, short expiry) and gets a short-lived session token stored only as a hash; behind the MEETINGS_BOT flag, a per-IP rate limit and a small body cap, one refusal for every reason with no hint',
   '/api/bot/chunk':
     'meeting bot audio piece (#6081, L4b-3, ADR-0052): not behind a browser session; authenticated by the session token the exchange issued (checked against its stored hash in the same transaction: claimed, unexpired, capture open, recorder still an active member), the actor is the recorder with the bot facet and reaches only meetings.bot.chunk; 401 with no hint for every reason, piece size, count and rate caps, behind the MEETINGS_BOT flag',
+  '/-/c/:token':
+    'public Email campaign click-count and safe-redirect endpoint (#545, Email E8, ADR-0034): GET only verifies the HMAC-SHA256 token against the dedicated click/unsubscribe key ring (zero PII in the token), gates via publicPageAllowed (org_app_on + billing entitlement), resolves target_url and revision strictly from ludy_email.campaign_link in the database so no open redirect is possible, refuses tampered, unknown, expired, or off-org tokens with a generic 404 without mutating state or redirecting, sets strict CSP, no-store, no-referrer, and noindex headers, and increments click_count only when marketing_setting.click_tracking_enabled is true',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -260,6 +262,13 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     expect(Object.keys(PUBLIC).filter((path) => !paths.has(path))).toEqual([]);
     // A pending route leaves PENDING when it moves into PUBLIC.
     expect(Object.keys(PENDING).filter((path) => Object.hasOwn(PUBLIC, path))).toEqual([]);
+  });
+
+  it('keeps /-/c/:token GET-only once registered (#545)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/-/c/:token');
+    for (const route of registered) {
+      expect(['GET', 'HEAD'], `/-/c/:token must be GET-only, found ${route.method}`).toContain(route.method);
+    }
   });
 
   it('catches a download route registered ahead of the check', async () => {

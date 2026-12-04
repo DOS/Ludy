@@ -40,6 +40,8 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { EmailTemplatesPanel } = await import('../src/components/email-templates-panel.tsx');
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
+const { EmailCampaignsPanel } = await import('../src/components/email-campaigns-panel.tsx');
+const { EmailLintChecklist } = await import('../src/components/email-lint-checklist.tsx');
 const { CsvImportTab, hostedSignupFormUrl } = await import('../src/routes/email.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
@@ -200,5 +202,62 @@ describe('Email E4 UI panels (#541)', () => {
     const enHtml = renderWithIntl('en', <CsvImportTab topics={[]} initialConsentMode="import_attested" />);
     expect(enHtml).toContain('Front desk');
     expect(enHtml).toContain('Trade show / event');
+  });
+
+  it('renders deterministic email lint checklist and campaign composer AI controls in vi and en (#546)', () => {
+    const cleanVi = renderWithIntl('vi', <EmailLintChecklist issues={[]} />);
+    expect(cleanVi).toContain('email-lint-checklist');
+
+    const issuesEn = renderWithIntl(
+      'en',
+      <EmailLintChecklist
+        issues={[
+          { code: 'ALL_CAPS_SUBJECT', severity: 'warning', path: 'subject', detail: 'Subject is all uppercase' },
+          { code: 'LINK_SHORTENER', severity: 'warning', path: 'blocks[0].url', detail: 'Avoid bit.ly links' },
+          {
+            code: 'PROMOTIONAL_IN_TRANSACTIONAL',
+            severity: 'error',
+            path: 'blocks[1]',
+            detail: 'Promotional block not allowed in transactional template',
+          },
+        ]}
+      />,
+    );
+    expect(issuesEn).toContain('Subject is all uppercase');
+    expect(issuesEn).toContain('Avoid bit.ly links');
+    expect(issuesEn).toContain('Promotional block not allowed in transactional template');
+
+    client.current.setQueryData(['email', 'marketingStatus'], {
+      setting: {
+        qcLabelEnabled: true,
+        fourEyesEnabled: true,
+        fourEyesAbove: 500,
+        warmupDailyCap: 200,
+        maxDailyCap: 5000,
+        guardPausedAt: null,
+        guardPauseReason: null,
+        guardResumedAt: null,
+        guardResumeReason: null,
+      },
+      metrics: {
+        windowDays: 7,
+        sentCount: 0,
+        complaintCount: 0,
+        hardBounceCount: 0,
+        complaintRate: 0,
+        hardBounceRate: 0,
+        sentToday: 0,
+        effectiveDailyCap: 200,
+        complaintsSupported: true,
+      },
+    });
+    client.current.setQueryData(['email', 'audiences', { includeArchived: false }], { audiences: [] });
+    client.current.setQueryData(['email', 'campaigns', {}], { campaigns: [] });
+
+    const campaignVi = renderWithIntl('vi', <EmailCampaignsPanel topics={[]} role="owner" />);
+    expect(campaignVi).toContain('email-campaign-lint-checklist');
+
+    const campaignEn = renderWithIntl('en', <EmailCampaignsPanel topics={[]} role="owner" />);
+    expect(campaignEn).toContain('email-campaign-lint-checklist');
   });
 });

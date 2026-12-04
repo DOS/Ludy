@@ -104,6 +104,7 @@ export function HrPayslipPublishPanel({ runId }: { runId: string }) {
         <Empty title={t('stage7e.emptyReceipts')} />
       ) : (
         <DataTable
+          stacked
           head={[t('stage7e.colEmployee'), t('stage7e.colStatus'), t('stage7e.colTimestamps'), t('stage7e.colNotes')]}
         >
           {receipts.map((r) => {
@@ -111,19 +112,19 @@ export function HrPayslipPublishPanel({ runId }: { runId: string }) {
             return (
               <TableRow key={r.id} data-testid="hr-payslip-receipt-row">
                 <TableCell className="font-medium">{r.employeeName ?? '-'}</TableCell>
-                <TableCell>
+                <TableCell data-label={t('stage7e.colStatus')}>
                   <Badge variant={receiptBadgeVariant(r.status)} data-testid="hr-payslip-receipt-status">
                     {t(`stage7e.receiptStatus.${r.status}`)}
                   </Badge>
                 </TableCell>
-                <TableCell className="space-y-0.5 text-xs text-muted-foreground">
+                <TableCell data-label={t('stage7e.colTimestamps')} className="space-y-0.5 text-xs text-muted-foreground">
                   <p>{t('stage7e.publishedAtLabel', { at: f.dateTime(r.publishedAt) })}</p>
                   {r.viewedAt && <p>{t('stage7e.viewedAtLabel', { at: f.dateTime(r.viewedAt) })}</p>}
                   {r.confirmedAt && <p>{t('stage7e.confirmedAtLabel', { at: f.dateTime(r.confirmedAt) })}</p>}
                   {r.disputedAt && <p>{t('stage7e.disputedAtLabel', { at: f.dateTime(r.disputedAt) })}</p>}
                   {r.resolvedAt && <p>{t('stage7e.resolvedAtLabel', { at: f.dateTime(r.resolvedAt) })}</p>}
                 </TableCell>
-                <TableCell className="space-y-2 text-xs">
+                <TableCell data-label={t('stage7e.colNotes')} className="space-y-2 text-xs">
                   {r.disputeReason && (
                     <p className="text-foreground" data-testid="hr-payslip-receipt-dispute">
                       {t('stage7e.disputeReasonPrefix', { reason: r.disputeReason })}
@@ -303,21 +304,22 @@ export function HrPolicyPublishPanel() {
         <Empty title={t('stage7e.policyEmpty')} />
       ) : (
         <DataTable
+          stacked
           head={[t('stage7e.colEmployee'), t('stage7e.colPolicy'), t('stage7e.colStatus'), t('stage7e.colAckAt')]}
         >
           {acks.map((a) => (
             <TableRow key={a.id} data-testid="hr-policy-ack-row">
               <TableCell className="font-medium">{a.employeeName ?? '-'}</TableCell>
-              <TableCell>
+              <TableCell data-label={t('stage7e.colPolicy')}>
                 <span>{a.policyTitle}</span>{' '}
                 <Badge variant="outline">{a.policyVersion}</Badge>
               </TableCell>
-              <TableCell>
+              <TableCell data-label={t('stage7e.colStatus')}>
                 <Badge variant={policyBadgeVariant(a.status)} data-testid="hr-policy-ack-status">
                   {t(`stage7e.policyStatus.${a.status}`)}
                 </Badge>
               </TableCell>
-              <TableCell className="text-xs text-muted-foreground tabular-nums">
+              <TableCell data-label={t('stage7e.colAckAt')} className="text-xs text-muted-foreground tabular-nums">
                 {a.acknowledgedAt ? f.dateTime(a.acknowledgedAt) : '-'}
               </TableCell>
             </TableRow>

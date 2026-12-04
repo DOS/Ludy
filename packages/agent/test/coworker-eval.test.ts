@@ -6,6 +6,7 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   ConversationWriter,
+  EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
   InboxReader,
@@ -105,6 +106,8 @@ function createStubRuntime() {
         text = JSON.stringify({ template: 'customer', reason: 'Gui bao gia cho khach.', second: 0 });
       } else if (feature === 'meetings.label_suggest') {
         text = JSON.stringify({ labels: ['Ke hoach ban hang'] });
+      } else if (feature === 'meetings.word_lookalikes') {
+        text = JSON.stringify({ tokens: ['Cơ rốp'] });
       } else if (feature === 'meetings.open_points') {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
       } else if (feature === 'meetings.decision_conflict') {
@@ -301,6 +304,7 @@ function createStubRuntime() {
     intents: async () => ({ output: { items: [{ n: 1, intent: 'question' }] }, usage: zeroUsage }),
     rank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     followup: async () => ({ output: { lead: 'Cam on quy khach da tham du cuoc hop.', closing: 'Tran trong.' }, usage: zeroUsage }),
+    meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: 'Cam on anh/chi nhieu.' }, usage: zeroUsage }),
     projectWeeklyStatus: async () => ({
       output: {
         sentences: [
@@ -620,6 +624,62 @@ function createStubRuntime() {
       async () => ({ altText: 'Anh minh hoa san pham tai cua hang.' }),
       async () => ({ ideas: [{ title: 'Ca phe sang cuoi tuan', note: 'Gioi thieu huong vi rang xay moi' }] }),
       async () => ({ summary: 'Tong cong co 4 bai viet da dang tren Trang Banh trong ky.' }),
+    ),
+    email: new EmailWriter(
+      STUB_CONFIG,
+      async () => ({
+        output: {
+          subject: 'Banh mi nong gion cuoi tuan',
+          preheader: 'Moi ban ghe cua hang',
+          blocks: [
+            {
+              type: 'text',
+              level: null,
+              text: 'Gioi thieu banh mi nong gion cuoi tuan tai cua hang.',
+              tone: 'normal',
+              promotional: false,
+              label: null,
+              url: null,
+              alt: null,
+              width: null,
+              columns: null,
+              badge: null,
+              title: null,
+              body: null,
+              buttonLabel: null,
+              buttonUrl: null,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          subject: 'Banh mi cuoi tuan',
+          preheader: 'Cap nhat moi',
+          blocks: [
+            {
+              type: 'text',
+              level: null,
+              text: 'Moi ban ghe cua hang thuong thuc banh mi nong gion.',
+              tone: 'normal',
+              promotional: false,
+              label: null,
+              url: null,
+              alt: null,
+              width: null,
+              columns: null,
+              badge: null,
+              title: null,
+              body: null,
+              buttonLabel: null,
+              buttonUrl: null,
+            },
+          ],
+          subjectVariants: ['Banh mi cuoi tuan tu {{brand_name}}'],
+        },
+        usage: zeroUsage,
+      }),
     ),
     conversation: new ConversationWriter(STUB_CONFIG, async () => ({
       output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },

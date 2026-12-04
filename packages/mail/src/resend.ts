@@ -5,7 +5,7 @@
 //   (SES signs through SNS, whose certificate must be fetched; Postmark offers only basic auth).
 // Requests go to api.resend.com only (the FQDN allowlist, until the egress policy of ADR-0016 exists).
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { buildUnsubscribeHeaders } from './headers.ts';
+import { buildOutboundHeaders, isSafeSenderAddress } from './headers.ts';
 import { type MailEvent, type MailEventKind, type MailProvider, type SendResult, WebhookRejected, type WebhookRequest } from './types.ts';
 
 const API = 'https://api.resend.com/emails';
@@ -136,13 +136,14 @@ export function createResendProvider(options: ResendOptions): MailProvider {
     enabled: true,
     sendRetrySafety: 'idempotent',
     async send(mail) {
-      const unsubscribeHeaders = buildUnsubscribeHeaders(mail);
+      const outboundHeaders = buildOutboundHeaders(mail);
       const customHeaders = {
         ...(mail.messageId ? { 'Message-ID': mail.messageId } : {}),
         ...(mail.inReplyTo ? { 'In-Reply-To': mail.inReplyTo } : {}),
         ...(mail.references?.length ? { References: mail.references.join(' ') } : {}),
-        ...unsubscribeHeaders,
+        ...outboundHeaders,
       };
+      const baseFrom = mail.fromAddress && isSafeSenderAddress(mail.fromAddress) ? mail.fromAddress : options.from;
       let response: Response;
       try {
         response = await fetchImpl(url, {
@@ -155,7 +156,7 @@ export function createResendProvider(options: ResendOptions): MailProvider {
             ...(mail.messageId ? { 'idempotency-key': idempotencyKey(mail.messageId) } : {}),
           },
           body: JSON.stringify({
-            from: mail.fromName ? resendFrom(options.from, mail.fromName) : options.from,
+            from: mail.fromName ? resendFrom(baseFrom, mail.fromName) : baseFrom,
             to: [mail.to],
             subject: mail.subject,
             text: mail.text,
