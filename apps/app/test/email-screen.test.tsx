@@ -255,7 +255,7 @@ describe('Email E4 UI panels (#541)', () => {
     expect(parseEmailCsv(multilineCsv)).toEqual([
       { email: 'alice@example.com', name: 'Nguyen\nThi Lan', basis: 'form' },
       { email: 'bob@example.com', name: 'Tran "Bob"\nVan, Jr.', basis: 'in_person' },
-      { email: 'carol@example.com', name: 'Carol' },
+      { email: 'carol@example.com', name: 'Carol', basis: 'none' },
     ]);
 
     expect(parseEmailCsv('alice@example.com,"Line 1\nLine 2"\nbob@example.com,Bob')).toEqual([
