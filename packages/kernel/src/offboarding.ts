@@ -222,7 +222,7 @@ export const EXPORT_TABLES = {
   'ads.ad_account': { from: 'ludy_ads.ad_account', omit: ['granted_by_hash', 'write_granted_by_hash'] },
   'ads.ad_spend_day': { from: 'ludy_ads.ad_spend_day', omit: [] },
   'ads.ad_sync_run': { from: 'ludy_ads.ad_sync_run', omit: [] },
-  // Email (#540, #541, #542, email plan 3.4-3.6, 3.12): sender domains, templates/versions, topics, signup forms, subscriptions, and append-only consent events. The DKIM private keys (ludy_email.dkim_key) and opt-in token hashes (ludy_email.opt_in_token) are sealed/definer machinery and stay out.
+  // Email (#540, #541, #542, #544, email plan 3.4-3.7, 3.12): sender domains, templates/versions, topics, signup forms, subscriptions, consent events, audiences, campaigns, recipients, and marketing settings. The DKIM private keys (ludy_email.dkim_key), opt-in token hashes (ludy_email.opt_in_token), and unsubscribe revocations (ludy_email.unsubscribe_revocation) are sealed/definer machinery and stay out; campaign_approval (AUTHOR_ONLY) is in OWNER_RUN_EXPORT_TABLES.
   'email.sender_domain': { from: 'ludy_email.sender_domain', omit: [] },
   'email.template': { from: 'ludy_email.template', omit: [] },
   'email.template_version': { from: 'ludy_email.template_version', omit: [] },
@@ -230,6 +230,11 @@ export const EXPORT_TABLES = {
   'email.signup_form': { from: 'ludy_email.signup_form', omit: [] },
   'email.subscription': { from: 'ludy_email.subscription', omit: [] },
   'email.consent_event': { from: 'ludy_email.consent_event', omit: [] },
+  'email.audience': { from: 'ludy_email.audience', omit: [] },
+  'email.audience_member': { from: 'ludy_email.audience_member', omit: [] },
+  'email.campaign': { from: 'ludy_email.campaign', omit: [] },
+  'email.campaign_recipient': { from: 'ludy_email.campaign_recipient', omit: [] },
+  'email.marketing_setting': { from: 'ludy_email.marketing_setting', omit: [] },
   // Notes (#1671, #3559, #3561, #3562, ADR-0037 §6): the shared notes, attachments, shared notebooks, shared templates and links, which the system context's row
   // policies let the snapshot read, without their folded search words; private items stay out,
   // and private_count / private_notebook_count / private_template_count record how many each author had (counts only).
@@ -669,6 +674,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   // The glossary the org keeps for Vy's spelling (#4043): plain text an owner or admin wrote (no personal data by its rules). Its owner_admin policy shows the system actor nothing, so the snapshot would
   // export an empty table: the owner's own session reads it here.
   'meetings.glossary_term': { from: 'ludy_meetings.glossary_term', omit: [] },
+  // Human-only R2 campaign review decisions (#544): user-context AUTHOR_ONLY RLS blocks the system context, so the owner exports them in their own session.
+  'email.campaign_approval': { from: 'ludy_email.campaign_approval', omit: [] },
 } as const satisfies Record<string, { from: string; omit: readonly string[] }>;
 export type OwnerRunExportTable = keyof typeof OWNER_RUN_EXPORT_TABLES;
 export const OWNER_RUN_EXPORT_TABLE_NAMES = Object.keys(OWNER_RUN_EXPORT_TABLES) as [OwnerRunExportTable, ...OwnerRunExportTable[]];

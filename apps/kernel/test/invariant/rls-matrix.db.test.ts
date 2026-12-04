@@ -140,18 +140,10 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #544 (Email E7, step 1 of 2): campaign audiences (lists and segments), memberships, campaigns, append-only approvals, recipient snapshots, and org marketing settings.
-  'ludy_email.audience',
-  'ludy_email.audience_member',
-  'ludy_email.campaign',
-  'ludy_email.campaign_approval',
   // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII, system-inserted, definer-incremented, tenant-SELECTable).
   'ludy_email.campaign_link',
-  'ludy_email.campaign_recipient',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
-  // #544 (Email E7, step 1 of 2): org-level marketing settings and guard state.
-  'ludy_email.marketing_setting',
   'ludy_email.opt_in_token',
   'ludy_email.signup_form',
   'ludy_email.subscription',

@@ -2,7 +2,7 @@
 // key, so a send whose reply was lost may have been delivered: its retry safety is 'never'. A connection that never
 // reached the server, and a 4xx reply, are the server asking to try again later.
 import nodemailer from 'nodemailer';
-import { buildUnsubscribeHeaders } from './headers.ts';
+import { buildOutboundHeaders, isSafeSenderAddress } from './headers.ts';
 import type { MailErrorKind, MailProvider, SendResult } from './types.ts';
 
 export interface SmtpOptions {
@@ -77,10 +77,16 @@ export function createSmtpProvider(options: SmtpOptions): MailProvider {
     enabled: true,
     sendRetrySafety: 'never',
     async send(mail) {
-      const unsubscribeHeaders = buildUnsubscribeHeaders(mail);
+      const outboundHeaders = buildOutboundHeaders(mail);
+      const effectiveFrom = mail.fromAddress && isSafeSenderAddress(mail.fromAddress) ? mail.fromAddress : options.from;
+      const resolvedFrom = mail.fromName
+        ? withDisplayName(effectiveFrom, mail.fromName)
+        : mail.fromAddress && isSafeSenderAddress(mail.fromAddress)
+          ? { name: options.senderName ?? 'Ludy', address: mail.fromAddress }
+          : from;
       try {
         await transport.sendMail({
-          from: mail.fromName ? withDisplayName(options.from, mail.fromName) : from,
+          from: resolvedFrom,
           to: mail.to,
           subject: mail.subject,
           text: mail.text,
@@ -89,7 +95,8 @@ export function createSmtpProvider(options: SmtpOptions): MailProvider {
           ...(mail.replyTo ? { replyTo: mail.replyTo } : {}),
           ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}),
           ...(mail.references?.length ? { references: [...mail.references] } : {}),
-          ...(Object.keys(unsubscribeHeaders).length > 0 ? { headers: unsubscribeHeaders } : {}),
+          ...(Object.keys(outboundHeaders).length > 0 ? { headers: outboundHeaders } : {}),
+          ...(mail.dkim ? { dkim: mail.dkim } : {}),
           ...(mail.attachments?.length ? { attachments: mail.attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, content: typeof a.content === 'string' ? a.content : Buffer.from(a.content) })) } : {}),
           // The From header stays; only the envelope sender, where bounce reports go, changes.
           ...(mail.returnPath ? { envelope: { from: mail.returnPath, to: mail.to } } : {}),
