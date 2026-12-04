@@ -85,6 +85,10 @@ function roundOneDecimal(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+function toEpochMs(value: Date | string): number {
+  return value instanceof Date ? value.getTime() : Date.parse(value);
+}
+
 export function percentileHours(sortedAsc: readonly number[], quantile: number): number | null {
   if (sortedAsc.length === 0) return null;
   if (sortedAsc.length === 1) return roundOneDecimal(sortedAsc[0]!);
@@ -173,8 +177,8 @@ async function computeScopeCreep(
   const allTaskIds = new Set<string>([...historyByTask.keys(), ...currentMembers.keys()]);
   const commitCutoffMs =
     selectedCycle.startedAt !== null
-      ? Date.parse(selectedCycle.startedAt)
-      : Date.parse(`${selectedCycle.startsOn}T00:00:00+07:00`);
+      ? toEpochMs(selectedCycle.startedAt)
+      : toEpochMs(`${selectedCycle.startsOn}T00:00:00+07:00`);
 
   let committedTasks = 0;
   let committedPoints = 0;
@@ -193,7 +197,10 @@ async function computeScopeCreep(
     const effectiveStatus = member?.taskStatus ?? firstInterval?.live_status ?? null;
     if (effectiveStatus === 'cancelled') continue;
 
-    const currentPoints = Math.max(0, member?.storyPoints ?? lastInterval?.story_points ?? firstInterval?.story_points ?? 0);
+    const currentPoints = Math.max(
+      0,
+      member ? (member.storyPoints ?? 0) : (lastInterval?.story_points ?? firstInterval?.story_points ?? 0),
+    );
 
     if (selectedCycle.status === 'upcoming') {
       if (member) {
@@ -204,15 +211,15 @@ async function computeScopeCreep(
     }
 
     const commitInterval = intervals.find((iv) => {
-      const joinedMs = Date.parse(String(iv.joined_at));
+      const joinedMs = toEpochMs(iv.joined_at);
       if (Number.isNaN(joinedMs) || joinedMs > commitCutoffMs) return false;
       if (iv.left_at === null) return true;
-      const leftMs = Date.parse(String(iv.left_at));
+      const leftMs = toEpochMs(iv.left_at);
       return !Number.isNaN(leftMs) && leftMs > commitCutoffMs;
     });
 
     if (!member) {
-      const leftMs = lastInterval?.left_at ? Date.parse(String(lastInterval.left_at)) : Number.NaN;
+      const leftMs = lastInterval?.left_at ? toEpochMs(lastInterval.left_at) : Number.NaN;
       if (!lastInterval || lastInterval.left_at === null || Number.isNaN(leftMs) || leftMs <= commitCutoffMs) {
         continue;
       }
@@ -238,10 +245,10 @@ async function computeScopeCreep(
 
     if (commitInterval || intervals.length === 0) {
       committedTasks += 1;
-      committedPoints += Math.max(0, commitInterval?.story_points ?? member.storyPoints ?? 0);
+      committedPoints += Math.max(0, commitInterval ? (commitInterval.story_points ?? 0) : (member.storyPoints ?? 0));
     } else {
       addedMidSprintTasks += 1;
-      addedMidSprintPoints += Math.max(0, member.storyPoints ?? lastInterval?.story_points ?? 0);
+      addedMidSprintPoints += Math.max(0, member.storyPoints ?? 0);
     }
 
     if (selectedCycle.status === 'completed' && (member.carriedOver === true || lastInterval?.left_reason === 'carryover')) {
@@ -307,8 +314,8 @@ async function computeLeadTime(trx: Trx, orgId: string, projectId: string): Prom
 
   const durationsHours: number[] = [];
   for (const row of rows) {
-    const startMs = Date.parse(String(row.created_at));
-    const endMs = Date.parse(String(row.done_at ?? row.updated_at));
+    const startMs = toEpochMs(row.created_at);
+    const endMs = toEpochMs(row.done_at ?? row.updated_at);
     if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
     durationsHours.push(Math.max(0, (endMs - startMs) / 3_600_000));
   }
@@ -410,7 +417,7 @@ async function computeDistribution(
     const points = Math.max(0, row.story_points ?? 0);
 
     if (!isDone && row.due !== null) {
-      const dueMs = Date.parse(String(row.due));
+      const dueMs = toEpochMs(row.due);
       if (!Number.isNaN(dueMs) && dueMs < nowMs) overdueCount += 1;
     }
 
@@ -510,7 +517,7 @@ async function buildDeliveryAnalytics(
     PROJECT_DELIVERY_ANALYTICS_WINDOW_MAX,
     Math.max(1, input.windowCycles ?? PROJECT_DELIVERY_ANALYTICS_WINDOW_DEFAULT),
   );
-  const nowMs = Date.parse(String(nowTs));
+  const nowMs = toEpochMs(nowTs);
 
   const cycleMetrics = await computeMetricsForProject(trx, orgId, project.id, input.cycleId, nowTs, windowCycles);
 
