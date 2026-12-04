@@ -17,6 +17,7 @@
 import { sql, type RawBuilder } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  bankAccountRuleKey,
   CASH_FORECAST_ITEM_LABEL_MAX,
   FOLLOWUP_MAIL_SOURCE,
   TRACKER_ALERT_MAIL_SOURCE,
@@ -450,6 +451,19 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'account_number',
     handling: 'keep_legal',
     reason: "The other side's account number (its digits) on an imported bank statement line (#2402); evidence for the books, append-only and kept by law (Accounting Law 88/2015, Art. 41). Found by a code of 8 to 20 digits: an account of 6 or 7 digits cannot be searched, since such a short value would also match amounts in free text. The learned rule that points at a party by it holds only a keyed hash, and goes when the erasure reaches the party",
+  },
+  // The learned rule behind a statement line (#2402, #2484): only a keyed HMAC of a payer's name or of a counterparty account number, never the value. Found by no probe (kind 'other' matches nothing),
+  // removed by the erasure in two ways: with the party it points at, and by the digits of an account number (8 to 20, the finder's own gate), which also drops a rule whose party never matched.
+  'ludy_finance.bank_party_rule.key_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: "Keyed HMAC-SHA256 of the payer name or the counterparty account number a learned bank-line rule points at a party by (never the value itself). The erasure deletes the rules of a party it removes, and the rule of an account number it is given (8 to 20 digits); it appears in no export and no audit detail",
+  },
+  // The result of an extraction (#2484): the text and figures read from an uploaded file. Staged bank statement versions are the ones that hold a person's data (payer names and account numbers) before a person decides them.
+  'ludy_kernel.extraction.result': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: "The result of reading an uploaded file. For a bank statement a version is staged until a person decides it (or the org leaves) and the staged version is deleted 90 days after the decision (#2195, finance.bank.statement_rows_purge); the erasure does not search or remove a staged version, and its answer never says it found or removed one. Other extraction kinds (invoice parses) are tracked in a separate follow-up issue (#6389)",
   },
   'ludy_finance.journal_line.memo': {
     kind: 'free_text',
@@ -2527,6 +2541,17 @@ export const personalDataErase = defineCommand({
       add('ludy_finance.misa_amis_match.candidate_name', nameMatches.filter((r) => r.proposal).length);
       // Always, not only when a row went: a job may have read the party's name and not yet recorded a proposal for it, and that proposal is exactly what must not land after this erasure.
       await sql`UPDATE ludy_finance.misa_amis_match_check SET requested_at = pg_catalog.clock_timestamp() WHERE org_id = ${ctx.orgId}::uuid AND state = 'requested'`.execute(ctx.trx);
+    }
+    // The learned rule of a counterparty ACCOUNT NUMBER (#2484): an erasure by the number itself (a probe of 8 to 20 digits, the finder's own gate) removes the rules that point it at a party, even when
+    // no party matched the probe. The rule holds only the keyed hash of "<version>:<digits>", built here by the same function the learner uses (kernel-contract), so no digits are read back, compared in
+    // SQL or written to the audit trail. An owner's context always carries the whole-org le_scope (enter_context gives owner and admin '*'), so no rule of an entity is hidden from this delete.
+    if (probe.kind === 'digits') {
+      const { rows: accountRules } = await sql<{ id: string }>`
+        DELETE FROM ludy_finance.bank_party_rule
+         WHERE org_id = ${ctx.orgId}::uuid AND kind = 'account'
+           AND key_hash = ludy_finance.bank_party_rule_hash('account', ${bankAccountRuleKey(probe.digits)})
+         RETURNING id`.execute(ctx.trx);
+      add('ludy_finance.bank_party_rule.key_hash', accountRules.length);
     }
 
     // Contact points and email consent ledger (ADR-0017, #542): erase matching contact points (matched by email probe or erased party),
