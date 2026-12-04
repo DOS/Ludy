@@ -21142,7 +21142,7 @@ export const vi = {
       other: 'MST người mua {taxCode} khác MST của tổ chức; kiểm tra trước khi duyệt',
     },
     issue_date: { invalid: 'Ngày lập hóa đơn không hợp lệ', future: 'Ngày lập hóa đơn ở tương lai', ok: 'Ngày lập {date}' },
-    tax_authority_code: { present: 'Có mã của cơ quan thuế', missing: 'Không có mã của cơ quan thuế' },
+    tax_authority_code: { present: 'Có mã của cơ quan thuế', non_coded: 'Hóa đơn không có mã của cơ quan thuế', missing: 'Không có mã của cơ quan thuế' },
     signature: {
       unverified: 'Có chữ ký số, chưa xác minh với nguồn chính thức',
       missing: 'Không có chữ ký số',
@@ -22422,6 +22422,7 @@ export const vi = {
       EINVOICE_ORIGINAL_REPLACED: 'Hóa đơn này đã được thay thế; hãy điều chỉnh hoặc thay thế hóa đơn thay thế nó.',
       EINVOICE_CORRECTION_OPEN: 'Hóa đơn này đã có một hóa đơn điều chỉnh hoặc thay thế đang làm dở.',
       EINVOICE_CORRECTION_METHOD: 'Các lần sửa sau phải dùng cùng cách với lần sửa đầu: đã điều chỉnh thì tiếp tục điều chỉnh, đã thay thế thì tiếp tục thay thế.',
+      EINVOICE_CASH_REGISTER_REPLACE_ONLY: 'Hóa đơn khởi tạo từ máy tính tiền chỉ được lập hóa đơn thay thế, không lập hóa đơn điều chỉnh.',
       EINVOICE_REASON_CODE_INVALID: 'Mã lý do điều chỉnh hoặc thay thế chưa hợp lệ, hoặc danh sách mã lý do chưa được nhập nên chưa lập được.',
       EINVOICE_AGREEMENT_REQUIRED: 'Người mua là tổ chức, hộ kinh doanh hoặc cá nhân kinh doanh (hoặc chưa rõ là cá nhân không kinh doanh): hãy đính kèm biên bản thỏa thuận đã ký của hai bên trước khi điều chỉnh hoặc thay thế.',
       EINVOICE_AGREEMENT_FILE_NOT_FOUND: 'Không tìm thấy tệp biên bản thỏa thuận.',

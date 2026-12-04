@@ -11,7 +11,7 @@
 // - finance.einvoice.correction_rate (owners, admins, members; read only): the proposal for a nature, with the fixed reason and the precedent note (#3709).
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
+import { classifyEInvoiceSeries, computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { ADJUST_REPLACE_REASON_CODES, isReasonCode, type ReasonCode } from '@ludy/einvoice';
 import { agreementRequirement, zEInvoiceCorrectionRateInput, zEInvoiceReasonSourceInput, zEInvoiceStartCorrection, type EInvoiceCorrectionOptions, type EInvoiceCorrectionRate, type EInvoiceDraft, type EInvoiceRateNature, type EInvoiceReasonSource } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -62,6 +62,22 @@ export const einvoiceStartCorrection = defineCommand({
     if (original.state !== 'issued' || original.issued_number === null) throw new DomainError('EINVOICE_ORIGINAL_NOT_ISSUED', 409, 'Chỉ điều chỉnh hoặc thay thế được hóa đơn đã phát hành');
     if (original.correction_kind === 'adjustment') {
       throw new DomainError('EINVOICE_ORIGINAL_IS_ADJUSTMENT', 409, 'Đây là hóa đơn điều chỉnh; hãy điều chỉnh hoặc thay thế hóa đơn mà nó điều chỉnh');
+    }
+    // Circular 91/2026/TT-BTC Art. 10(1)(c): cash-register e-invoices (series type M) can only be corrected by replacement, never by adjustment.
+    if (original.series_id && input.kind === 'adjustment') {
+      const series = await ctx.trx
+        .selectFrom('ludy_finance.einvoice_series')
+        .select('symbol')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', original.series_id)
+        .executeTakeFirst();
+      if (series && classifyEInvoiceSeries(series.symbol) === 'cash_register') {
+        throw new DomainError(
+          'EINVOICE_CASH_REGISTER_REPLACE_ONLY',
+          422,
+          'Hóa đơn khởi tạo từ máy tính tiền chỉ được lập hóa đơn thay thế, không lập hóa đơn điều chỉnh',
+        );
+      }
     }
 
     const others = await ctx.trx

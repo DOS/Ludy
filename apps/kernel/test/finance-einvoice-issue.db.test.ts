@@ -93,7 +93,10 @@ suite('issuing a sales e-invoice (#2502)', () => {
     return { orgId, owner, admin: adminUser, member, viewer };
   }
   const execute = <T>(o: Pick<Org, 'orgId' | 'owner'>, name: string, input: unknown, user = o.owner) => rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
-  const sync = async (o: Org) => (await execute<{ series: Series[] }>(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' })).series[0]?.id ?? null;
+  const sync = async (o: Org) => {
+    const series = (await execute<{ series: Series[] }>(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' })).series;
+    return series.find((s) => s.isDefault)?.id ?? series[0]?.id ?? null;
+  };
   const save = (o: Org, seriesId: string | null, extra: Record<string, unknown> = {}, user = o.owner) => execute<Draft>(o, 'finance.einvoice_draft.save', form(seriesId, extra), user);
   const request = (o: Org, draftId: string, user = o.owner) => execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.einvoice.issue', input: { draftId } }, user);
   const approve = (o: Org, proposalId: string, user = o.owner) => execute<{ draftId: string; state: string }>(o, 'kernel.proposal.approve', { id: proposalId, revision: 1 }, user);

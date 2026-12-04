@@ -110,8 +110,8 @@ suite('the issue job of a sales e-invoice (#2502)', () => {
       });
     }
     const o = { orgId, owner, admin: adminUser, entityId: entity, seriesId: '' };
-    const synced = await execute<{ series: Array<{ id: string }> }>(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' });
-    o.seriesId = synced.series[0]?.id ?? '';
+    const synced = await execute<{ series: Array<{ id: string; isDefault: boolean }> }>(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' });
+    o.seriesId = synced.series.find((s) => s.isDefault)?.id ?? synced.series[0]?.id ?? '';
     return o;
   }
   const execute = <T>(o: { orgId: string; owner: string }, name: string, input: unknown, user = o.owner) => rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
@@ -611,6 +611,71 @@ suite('the issue job of a sales e-invoice (#2502)', () => {
     expect(issued.signed_file_id).toEqual(expect.any(String));
     const storageKey = (await rows<{ storage_key: string }>('SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [o.orgId, issued.signed_file_id]))[0]?.storage_key ?? '';
     expect(new TextDecoder().decode(await store.get(storageKey))).toContain(`<Ten>${originalName}</Ten>`);
+  });
+
+  it('issues non-coded (K) with null authority_code and no missing-code warning, and issues cash-register (M) cleanly', async () => {
+    const o = await org();
+    const seriesList = await rt.query<Array<{ id: string; symbol: string }>>('finance.einvoice_series.list', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    const nonCodedSeries = seriesList.find((s) => s.symbol === 'K26TSB');
+    const cashRegisterSeries = seriesList.find((s) => s.symbol === 'C26MSB');
+    expect(nonCodedSeries).toBeDefined();
+    expect(cashRegisterSeries).toBeDefined();
+
+    const { provider } = createSandboxEInvoiceProvider();
+
+    // Non-coded (K26TSB): authority_code is null, XML omits <MCCQT>, intake emits tax_authority_code.non_coded (pass).
+    const kDraft = await execute<{ id: string }>(o, 'finance.einvoice_draft.save', { ...form(o), seriesId: nonCodedSeries!.id });
+    const kReq = await execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.einvoice.issue', input: { draftId: kDraft.id } });
+    await execute(o, 'kernel.proposal.approve', { id: kReq.proposalId, revision: 1 }, o.admin);
+    expect(await run(o, kDraft.id, provider)).toEqual({ action: 'issue', state: 'issued' });
+
+    const kRow = await draftRow(o, kDraft.id);
+    expect(kRow).toMatchObject({ state: 'issued', authority_code: null, error_code: null });
+    expect(kRow.signed_file_id).toEqual(expect.any(String));
+    const kKey = (await rows<{ storage_key: string }>('SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [o.orgId, kRow.signed_file_id]))[0]?.storage_key ?? '';
+    const kXml = new TextDecoder().decode(await store.get(kKey));
+    expect(kXml).toContain('<KHHDon>K26TSB</KHHDon>');
+    expect(kXml).not.toContain('<MCCQT>');
+
+    const kRead = await extractAndPropose({ runtime: worker, store, extractor: null, extract, today: () => today() }, o.orgId, String(kRow.signed_file_id));
+    const kProposal = (
+      await rows<{
+        command: string;
+        payload: { invoice?: { taxAuthorityCode?: string | null }; checks?: Array<{ id: string; status: string; code?: string }> };
+      }>('SELECT command, payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, kRead.proposalId])
+    )[0];
+    expect(kProposal).toMatchObject({ command: 'finance.purchase.record', payload: { invoice: { taxAuthorityCode: null } } });
+    expect(kProposal?.payload.checks).toContainEqual(expect.objectContaining({ id: 'tax_authority_code', status: 'pass', code: 'tax_authority_code.non_coded' }));
+    expect(kProposal?.payload.checks?.some((c) => c.code === 'tax_authority_code.missing')).toBe(false);
+
+    // Cash-register (C26MSB): issued cleanly, stores XML with M1 code, intake recognizes cash_register signature.
+    const mDraft = await execute<{ id: string }>(o, 'finance.einvoice_draft.save', {
+      ...form(o),
+      seriesId: cashRegisterSeries!.id,
+      buyer: { kind: 'consumer', partyId: null, taxCode: null, name: null, address: null, email: null },
+    });
+    const mReq = await execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.einvoice.issue', input: { draftId: mDraft.id } });
+    await execute(o, 'kernel.proposal.approve', { id: mReq.proposalId, revision: 1 }, o.admin);
+    expect(await run(o, mDraft.id, provider)).toEqual({ action: 'issue', state: 'issued' });
+
+    const mRow = await draftRow(o, mDraft.id);
+    expect(mRow.state).toBe('issued');
+    expect(mRow.authority_code).toMatch(/^M1-26-[0-9A-F]{5}-00000000001$/);
+    expect(mRow.signed_file_id).toEqual(expect.any(String));
+    const mKey = (await rows<{ storage_key: string }>('SELECT storage_key FROM ludy_kernel.file WHERE org_id = $1 AND id = $2', [o.orgId, mRow.signed_file_id]))[0]?.storage_key ?? '';
+    const mXml = new TextDecoder().decode(await store.get(mKey));
+    expect(mXml).toContain('<KHHDon>C26MSB</KHHDon>');
+    expect(mXml).toContain(`<MCCQT>${mRow.authority_code}</MCCQT>`);
+
+    const mRead = await extractAndPropose({ runtime: worker, store, extractor: null, extract, today: () => today() }, o.orgId, String(mRow.signed_file_id));
+    const mProposal = (
+      await rows<{
+        command: string;
+        payload: { checks?: Array<{ id: string; status: string; code?: string }>; signature?: { status: string; reason: string | null } };
+      }>('SELECT command, payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, mRead.proposalId])
+    )[0];
+    expect(mProposal).toMatchObject({ command: 'finance.purchase.record', payload: { signature: { status: 'unverified', reason: 'cash_register' } } });
+    expect(mProposal?.payload.checks).toContainEqual(expect.objectContaining({ id: 'tax_authority_code', status: 'pass', code: 'tax_authority_code.present' }));
   });
 });
 

@@ -37,6 +37,11 @@ const VARIANTS: ParsedInvoice[] = [
     i.taxAuthorityCode = null;
     i.hasSignature = false;
   }),
+  // A non-coded e-invoice (series prefix K) legitimately carries no tax authority code.
+  invoice((i) => {
+    i.series = 'K26TSB';
+    i.taxAuthorityCode = null;
+  }),
   // A VND invoice with an amount below one dong (#1282) that cannot be rounded: its total is not its rounded subtotal plus VAT.
   invoice((i) => {
     i.total = `${i.total}.5`;

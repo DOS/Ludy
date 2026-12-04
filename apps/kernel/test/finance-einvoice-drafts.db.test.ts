@@ -32,6 +32,8 @@ interface Draft {
   legalEntityId: string;
   state: string;
   seriesId: string | null;
+  seriesSymbol: string | null;
+  seriesKind: string | null;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -181,13 +183,18 @@ suite('sales e-invoice drafts (#2500)', () => {
     const o = await org();
     expect(await query<Series[]>(o, 'finance.einvoice_series.list', {})).toEqual([]);
     const first = await sync(o);
-    expect(first.added).toBe(2);
-    expect(first.series.map((s) => `${s.templateNo}/${s.symbol}:${s.isDefault}`)).toEqual(['1/C26TSB:true', '2/C26TSM:false']);
+    expect(first.added).toBe(4);
+    expect(first.series.map((s) => `${s.templateNo}/${s.symbol}:${s.isDefault}`)).toEqual([
+      '1/C26MSB:false',
+      '1/C26TSB:true',
+      '1/K26TSB:false',
+      '2/C26TSM:false',
+    ]);
     expect((await sync(o, null)).added).toBe(0);
     expect((await execute<{ added: number }>(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' }, o.admin)).added).toBe(0);
     for (const who of [o.member, o.viewer]) await expect(execute(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' }, who)).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    for (const who of [o.owner, o.admin, o.member, o.viewer]) expect(await query<Series[]>(o, 'finance.einvoice_series.list', {}, who)).toHaveLength(2);
-    expect(await auditOf(o, 'finance.einvoice_series.sync')).toMatchObject([{ detail: { provider: 'sandbox', added: 2 } }, { detail: { added: 0 } }, { detail: { added: 0 } }]);
+    for (const who of [o.owner, o.admin, o.member, o.viewer]) expect(await query<Series[]>(o, 'finance.einvoice_series.list', {}, who)).toHaveLength(4);
+    expect(await auditOf(o, 'finance.einvoice_series.sync')).toMatchObject([{ detail: { provider: 'sandbox', added: 4 } }, { detail: { added: 0 } }, { detail: { added: 0 } }]);
   });
 
   it('saves a draft with amounts computed by the server, to the whole dong, and refuses a typed total', async () => {
@@ -202,6 +209,9 @@ suite('sales e-invoice drafts (#2500)', () => {
     ]);
     expect([saved.subtotal, saved.vatAmount, saved.total]).toEqual(['250000', '24000', '274000']);
     expect(saved.issues).toEqual([]);
+    expect(saved).toMatchObject({ seriesSymbol: series?.symbol ?? null, seriesKind: 'cash_register' });
+    const bare = await execute<Draft>(o, 'finance.einvoice_draft.save', form(null));
+    expect(bare).toMatchObject({ seriesSymbol: null, seriesKind: null });
     // The strict input has no place for a total, an amount or a VAT figure.
     await expect(execute(o, 'finance.einvoice_draft.save', { ...form(series?.id ?? null), total: '1' })).rejects.toBeDefined();
     await expect(
@@ -252,8 +262,11 @@ suite('sales e-invoice drafts (#2500)', () => {
     expect(edited.id).toBe(saved.id);
     expect(edited.lines).toHaveLength(1);
     expect([edited.subtotal, edited.vatAmount, edited.total]).toEqual(['3000', '0', '3000']);
-    expect(await query<Array<{ id: string; total: string }>>(o, 'finance.einvoice_draft.list', {}, o.viewer)).toMatchObject([{ id: saved.id, total: '3000' }]);
+    expect(await query<Array<{ id: string; total: string; seriesSymbol: string | null; seriesKind: string | null }>>(o, 'finance.einvoice_draft.list', {}, o.viewer)).toMatchObject([
+      { id: saved.id, total: '3000', seriesSymbol: series?.symbol ?? null, seriesKind: 'cash_register' },
+    ]);
     expect((await query<Draft>(o, 'finance.einvoice_draft.get', { draftId: saved.id }, o.viewer)).lines).toHaveLength(1);
+    expect(await query<Draft>(o, 'finance.einvoice_draft.get', { draftId: saved.id }, o.viewer)).toMatchObject({ seriesSymbol: series?.symbol ?? null, seriesKind: 'cash_register' });
     expect(await execute(o, 'finance.einvoice_draft.delete', { draftId: saved.id }, o.member)).toEqual({ deleted: true });
     expect(await query<unknown[]>(o, 'finance.einvoice_draft.list', {})).toEqual([]);
     await expect(query(o, 'finance.einvoice_draft.get', { draftId: saved.id })).rejects.toMatchObject({ code: 'EINVOICE_DRAFT_NOT_FOUND' });
@@ -282,7 +295,7 @@ suite('sales e-invoice drafts (#2500)', () => {
     const main = (await sync(o)).series;
     const branchSeries = (await sync(o, branch)).series;
     expect(branchSeries.every((s) => s.legalEntityId === branch)).toBe(true);
-    expect(branchSeries.map((s) => s.isDefault)).toEqual([true, false]);
+    expect(branchSeries.map((s) => `${s.symbol}:${s.isDefault}`)).toEqual(['C26MSB:false', 'C26TSB:true', 'K26TSB:false', 'C26TSM:false']);
     const mainSeriesId = main[0]?.id as string;
     // A draft of the branch with a series of the main entity.
     await expect(execute(o, 'finance.einvoice_draft.save', form(mainSeriesId, { legalEntityId: branch }))).rejects.toMatchObject({ code: 'EINVOICE_SERIES_ENTITY' });
@@ -570,9 +583,9 @@ suite('sales e-invoice drafts (#2500)', () => {
     ).rejects.toMatchObject({ code: 'EINVOICE_TOTAL_TOO_LARGE' });
     const p = await org();
     const both = await Promise.all([sync(p), sync(p, null)]);
-    expect(both.map((r) => r.added).sort()).toEqual([0, 2]);
+    expect(both.map((r) => r.added).sort()).toEqual([0, 4]);
     const rows = await query<Series[]>(p, 'finance.einvoice_series.list', {});
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(4);
     expect(rows.filter((s) => s.isDefault)).toHaveLength(1);
   });
 
@@ -586,6 +599,9 @@ suite('sales e-invoice drafts (#2500)', () => {
     const saved = await execute<Draft & { buyer: { taxCode: string | null } }>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { buyer: { kind: 'business', partyId: null, taxCode: branchCode, name: 'Chi nhánh mua', address: '2 Phố Thử', email: null } }));
     expect(saved.buyer.taxCode).toBe(`${VALID_TAX_CODE}-001`);
     expect(saved.issues).toEqual([]);
+    expect(saved).toMatchObject({ seriesSymbol: series?.symbol ?? null, seriesKind: 'cash_register' });
+    const bare = await execute<Draft>(o, 'finance.einvoice_draft.save', form(null));
+    expect(bare).toMatchObject({ seriesSymbol: null, seriesKind: null });
     const spaced = await execute<Draft & { buyer: { taxCode: string | null } }>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { buyer: { kind: 'business', partyId: null, taxCode: ` ${VALID_TAX_CODE.slice(0, 4)} ${VALID_TAX_CODE.slice(4)} `, name: 'Công ty có dấu cách', address: '3 Phố Thử', email: null } }));
     expect(spaced.buyer.taxCode).toBe(VALID_TAX_CODE);
     // A consumer carries nothing of what the form held before the kind was chosen.
