@@ -54,7 +54,8 @@ export function isListedDayOfPolicy(date: string, policy: DayOffPolicy): boolean
   let days = ofPolicy.get(key);
   if (!days) {
     const kinds: readonly DayOffKind[] = DAY_OFF_POLICIES[policy];
-    days = new Set(daysOffOfYear(year)?.days.filter((d) => kinds.includes(d.kind)).map((d) => d.date));
+    const file = daysOffOfYear(year);
+    days = new Set(file ? file.days.filter((d) => kinds.includes(d.kind)).map((d) => d.date) : []);
     ofPolicy.set(key, days);
   }
   return days.has(date);

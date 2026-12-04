@@ -57,7 +57,9 @@ export function reviewWindow(month: string, chartFrom: string): ReviewWindow {
  */
 export function holidaysIn(month: string): string[] {
   const year = Number(month.slice(0, 4));
-  const dates = new Set<string>([...vietnamHolidays(year).map((h) => h.date), ...(daysOffOfYear(year)?.days.map((d) => d.date) ?? [])]);
+  const file = daysOffOfYear(year);
+  const fileDates = file ? file.days.map((d) => d.date) : [];
+  const dates = new Set<string>([...vietnamHolidays(year).map((h) => h.date), ...fileDates]);
   return [...dates].filter((date) => date.startsWith(`${month}-`)).sort();
 }
 
