@@ -509,8 +509,9 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
     });
 
     const listAAfter = await o.query<HrAssetView[]>(o.admin, 'hr.assets.list', { employeeId: empA });
-    expect(listAAfter[0]?.conditionOnReturn).toBe('Tốt, trầy nhẹ vỏ ngoài');
-    expect(listAAfter[0]?.overdue).toBe(false);
+    const laptopAfter = listAAfter.find((r) => r.id === laptopA.assetId);
+    expect(laptopAfter?.conditionOnReturn).toBe('Tốt, trầy nhẹ vỏ ngoài');
+    expect(laptopAfter?.overdue).toBe(false);
 
     const todayAfterReturn = await o.query<TodayItem[]>(o.owner, 'hr.today', {});
     expect(todayAfterReturn.find((item) => item.id === 'assets-overdue-return')).toBeUndefined();
