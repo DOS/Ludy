@@ -172,7 +172,7 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     expect((await refusal(run(COMMAND, draft(), { actor: claimed, orgId: orgA }))).status).toBe(403);
     // A plain member's company grant is no longer valid (the grant needs an owner or admin seat), so it is answered 401 as the rest of the endpoint answers a grant that has lapsed, as in engage-mcp-write.db.test.ts.
     const lapsed = await refusal(run(COMMAND, draft(), await uy('member')));
-    expect([lapsed.status, lapsed.code]).toEqual([401, 'UNAUTHENTICATED']);
+    expect([lapsed.status, lapsed.code]).toEqual([401, 'MCP_GRANT_INVALID']);
     // A topic of another org is not found, and an unknown key is refused by the strict input.
     expect((await refusal(run(COMMAND, draft({ topicId: topicB }), g))).code).toBe('TOPIC_NOT_FOUND');
     expect((await refusal(run(COMMAND, draft({ status: 'approved' }), g))).status).toBe(422);
