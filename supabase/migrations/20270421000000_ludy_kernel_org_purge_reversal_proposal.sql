@@ -6,6 +6,9 @@
 --            proposal) was deleted with the org, 30 days after offboarding, while the reversal entry it approved is kept with the books.
 --   Now      v_keep_proposal also holds each executed finance.journal.reverse proposal whose payload.entryId is the reverses_entry_id of a 'reversal' entry of the org. A rejected,
 --            failed or pending reversal proposal is still deleted. The tasks, runs and agents a kept proposal names follow it through the existing keep chain.
+--            And the set is closed over proposal.resubmitted_from: that column references another proposal with no delete action, so a kept proposal that resubmits an expired
+--            one keeps it too, along the whole chain (found by the independent review: without it the DELETE of the others stops on the foreign key and the purge fails on every
+--            retry; the same latent stop existed for a voucher proposal that resubmits an expired one).
 -- The function is replaced whole from ludy_kernel.org_purge in 20270420020000 (same signature, SECURITY DEFINER, search_path, owner); the grants are stated again as there.
 SET LOCAL lock_timeout = '2s';
 
@@ -216,21 +219,28 @@ BEGIN
   PERFORM pg_catalog.set_config('ludy.org_purge', '', true);
 
   v_keep_proposal := ARRAY(
-    SELECT d.proposal_id FROM ludy_finance.purchase_document d WHERE d.org_id = v_org AND d.proposal_id IS NOT NULL
-    UNION
-    SELECT c.proposal_id FROM ludy_finance.cash_voucher c WHERE c.org_id = v_org AND c.proposal_id IS NOT NULL
-    UNION
-    SELECT j.proposal_id FROM ludy_finance.journal_voucher j WHERE j.org_id = v_org AND j.proposal_id IS NOT NULL
-    UNION
-    SELECT e.source_id FROM ludy_finance.journal_entry e
-    WHERE e.org_id = v_org AND e.source_type = 'kernel.proposal' AND e.source_id IS NOT NULL
-    UNION
-    -- An executed reversal (finance.journal.reverse): its entry is posted with source_type 'reversal' and names the ORIGINAL entry, never the proposal, so the proposal is found by
-    -- the entry it reversed (payload.entryId, compared as text: no cast of a payload value, so a malformed one cannot stop the purge). One reversal per entry (journal_entry_reverses_uq).
-    SELECT p.id FROM ludy_kernel.proposal p
-    WHERE p.org_id = v_org AND p.command = 'finance.journal.reverse' AND p.status = 'executed'
-      AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry e
-                  WHERE e.org_id = v_org AND e.source_type = 'reversal' AND e.reverses_entry_id::pg_catalog.text = p.payload ->> 'entryId'));
+    WITH RECURSIVE k(id) AS (
+      SELECT d.proposal_id FROM ludy_finance.purchase_document d WHERE d.org_id = v_org AND d.proposal_id IS NOT NULL
+      UNION
+      SELECT c.proposal_id FROM ludy_finance.cash_voucher c WHERE c.org_id = v_org AND c.proposal_id IS NOT NULL
+      UNION
+      SELECT j.proposal_id FROM ludy_finance.journal_voucher j WHERE j.org_id = v_org AND j.proposal_id IS NOT NULL
+      UNION
+      SELECT e.source_id FROM ludy_finance.journal_entry e
+      WHERE e.org_id = v_org AND e.source_type = 'kernel.proposal' AND e.source_id IS NOT NULL
+      UNION
+      -- An executed reversal (finance.journal.reverse): its entry is posted with source_type 'reversal' and names the ORIGINAL entry, never the proposal, so the proposal is found by
+      -- the entry it reversed (payload.entryId, lower-cased and compared as text: no cast of a payload value, so a malformed one cannot stop the purge). One reversal per entry
+      -- (journal_entry_reverses_uq).
+      SELECT p.id FROM ludy_kernel.proposal p
+      WHERE p.org_id = v_org AND p.command = 'finance.journal.reverse' AND p.status = 'executed'
+        AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry e
+                    WHERE e.org_id = v_org AND e.source_type = 'reversal' AND e.reverses_entry_id::pg_catalog.text = pg_catalog.lower(p.payload ->> 'entryId'))
+      UNION
+      -- The earlier request a kept proposal resubmits (an expired one, then resubmitted and approved): proposal.resubmitted_from references it with no delete action, so the
+      -- parent is kept with its child, along the whole chain, or the DELETE below would stop on the foreign key and the purge could never finish.
+      SELECT r.resubmitted_from FROM ludy_kernel.proposal r JOIN k ON r.org_id = v_org AND r.id = k.id WHERE r.resubmitted_from IS NOT NULL
+    ) SELECT id FROM k);
 
   v_keep_task := ARRAY(
     WITH RECURSIVE k(id) AS (

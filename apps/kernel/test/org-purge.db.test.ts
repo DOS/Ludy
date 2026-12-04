@@ -277,10 +277,18 @@ suite('org purge on PostgreSQL (#1024)', () => {
         [org.orgId, reversal, ledgerParty],
       );
       const reversalPayload = JSON.stringify({ entryId: entry, entryDate: new Date().toISOString().slice(0, 10), reason: 'Hủy đơn' });
+      // The first request to reverse it expired and was resubmitted: the executed proposal below resubmits it (proposal.resubmitted_from, a foreign key with no delete action), so the
+      // expired one has to stay with it or the purge stops on the key.
+      const expiredReversal = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, status) VALUES ($1, 'finance.journal_reversal', 'finance.journal.reverse', 'Đảo bút toán bán hàng', $2::jsonb, 'expired') RETURNING id`,
+          [org.orgId, reversalPayload],
+        )
+      ).rows[0]?.id;
       const reversalProposal = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, status) VALUES ($1, 'finance.journal_reversal', 'finance.journal.reverse', 'Đảo bút toán bán hàng', $2::jsonb, 'executed') RETURNING id`,
-          [org.orgId, reversalPayload],
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, status, resubmitted_from) VALUES ($1, 'finance.journal_reversal', 'finance.journal.reverse', 'Đảo bút toán bán hàng', $2::jsonb, 'executed', $3) RETURNING id`,
+          [org.orgId, reversalPayload, expiredReversal],
         )
       ).rows[0]?.id;
       const rejectedReversal = (
@@ -368,7 +376,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
         [org.orgId, run, employee],
       );
       await c.query(`UPDATE ludy_hr.payroll_run SET status = 'approved', approved_at = now(), approved_by = $2, approval = '{}'::jsonb WHERE id = $1`, [run, owner]);
-      return { stray, position, parent, pinned, free, ledgerParty, imageKey, pendingKey, einvoiceDraft, noteAttachmentKey, reversalProposal, rejectedReversal };
+      return { stray, position, parent, pinned, free, ledgerParty, imageKey, pendingKey, einvoiceDraft, noteAttachmentKey, reversalProposal, expiredReversal, rejectedReversal };
     });
     // The first step, draft to submitting, is a person's approved issue (finance-einvoice-issue.db.test.ts); here it is set up as the database owner with the triggers off.
     await admin(async (c) => {
@@ -601,8 +609,9 @@ suite('org purge on PostgreSQL (#1024)', () => {
     // The kept person's company went with the purge and the link was cleared, not left to stop it.
     expect(await one('SELECT company_id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [s.org.orgId, s.ledgerParty])).toEqual({ company_id: null });
     // The booked invoice's proposal stays (the approval trail), and so does the executed reversal proposal of the sale (#6272: found through the original entry its payload names, as
-    // the reversal entry carries source_type 'reversal'); the stray one and the rejected request to reverse the same entry are deleted.
-    expect((await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.proposal WHERE org_id = $1', [s.org.orgId])).rows)).map((r) => r.id).sort()).toEqual([s.proposalId, s.reversalProposal].sort());
+    // the reversal entry carries source_type 'reversal') with the expired request it resubmits (the key has no delete action); the stray one and the rejected request to reverse
+    // the same entry are deleted.
+    expect((await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.proposal WHERE org_id = $1', [s.org.orgId])).rows)).map((r) => r.id).sort()).toEqual([s.proposalId, s.reversalProposal, s.expiredReversal].sort());
     expect(await admin(async (c) => (await c.query('SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [s.org.orgId, s.rejectedReversal])).rowCount)).toBe(0);
     // The reversal entry itself stays with the books.
     expect(await admin(async (c) => (await c.query("SELECT 1 FROM ludy_finance.journal_entry WHERE org_id = $1 AND source_type = 'reversal'", [s.org.orgId])).rowCount)).toBe(1);
@@ -637,8 +646,8 @@ suite('org purge on PostgreSQL (#1024)', () => {
     // The org's default legal entity stays with the tenant row (#1278).
     expect(after['ludy_kernel.legal_entity']).toBe(1);
     expect(before['ludy_kernel.tenant_member']).toBe(2);
-    // The booked invoice's, a stray one, an executed reversal and a rejected request to reverse (#6272).
-    expect(before['ludy_kernel.proposal']).toBe(4);
+    // The booked invoice's, a stray one, an executed reversal with the expired request it resubmits, and a rejected request to reverse (#6272).
+    expect(before['ludy_kernel.proposal']).toBe(5);
     expect(before['ludy_kernel.push_subscription']).toBe(1);
     expect(before['ludy_kernel.native_push_device']).toBe(1);
     expect(before['ludy_kernel.native_push_sent']).toBe(1);
@@ -702,7 +711,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
           anonymized: { 'ludy_kernel.party': 2 },
           keptFiles: 2,
           keptParties: 2,
-          keptProposals: 2,
+          keptProposals: 3,
         },
       },
     });
