@@ -7,6 +7,13 @@ import { SEPAY_SANDBOX_HOST } from '../../packages/bank-feed/src/index.ts';
 import { FakeSepay, type FakeAccount, type FakeTransaction } from '../../packages/bank-feed/test/sepay-fake.ts';
 import { assertSandboxHost, maskNumber, parseArgs, render, runChecks, scrub } from '../ops/sepay-uat-read.mjs';
 
+type Row = Awaited<ReturnType<typeof runChecks>>[number];
+const pick = (results: Row[], id: number): Row => {
+  const found = results.find((r) => r.id === id);
+  if (!found) throw new Error(`check ${id} missing from the results`);
+  return found;
+};
+
 const TOKEN = 'sepay-sandbox-fake-token-for-tests-0123456789abcdef';
 const NOW = '2026-11-20T03:00:00Z';
 const ACCOUNT_ID = '5d3c8a1e-0000-4000-8000-000000000001';
@@ -59,19 +66,18 @@ describe('sepay-uat-read', () => {
   it('runs checks 0 to 3 against a sandbox that behaves, in plain words, and judges what it can', async () => {
     const { run } = setup();
     const results = await run();
-    expect(results.map((r: { id: number }) => r.id)).toEqual([0, 1, 2, 3]);
-    const byId = Object.fromEntries(results.map((r: { id: number }) => [r.id, r]));
-    expect(byId[0]).toMatchObject({ held: true });
-    expect(byId[0].words).toContain('the token was accepted');
-    expect(byId[0].words).toContain('1 active bank account listed (****3344)');
-    expect(byId[0].words).toContain('a wrong token is refused as 401');
+    expect(results.map((r: Row) => r.id)).toEqual([0, 1, 2, 3]);
+    expect(pick(results, 0)).toMatchObject({ held: true });
+    expect(pick(results, 0).words).toContain('the token was accepted');
+    expect(pick(results, 0).words).toContain('1 active bank account listed (****3344)');
+    expect(pick(results, 0).words).toContain('a wrong token is refused as 401');
     // The references are facts for a person to compare with the bank's file: the helper does not judge them.
-    expect(byId[1]).toMatchObject({ held: null });
-    expect(byId[1].words).toContain('5 lines over the 31 days read');
-    expect(byId[2]).toMatchObject({ held: true });
-    expect(byId[2].words).toContain('the same 1 id on two reads');
-    expect(byId[3]).toMatchObject({ held: true });
-    expect(byId[3].words).toContain('5 lines over the first windows, oldest first: yes, no duplicate lines');
+    expect(pick(results, 1)).toMatchObject({ held: null });
+    expect(pick(results, 1).words).toContain('5 lines over the 31 days read');
+    expect(pick(results, 2)).toMatchObject({ held: true });
+    expect(pick(results, 2).words).toContain('the same 1 id on two reads');
+    expect(pick(results, 3)).toMatchObject({ held: true });
+    expect(pick(results, 3).words).toContain('5 lines over the first windows, oldest first: yes, no duplicate lines');
   });
 
   it('says a refused token plainly and stops reading', async () => {
@@ -85,13 +91,13 @@ describe('sepay-uat-read', () => {
   it('shows a reference that looks like SePay\'s own id, which a person must weigh', async () => {
     const { run } = setup({ transactions: [tx('2026-11-18 08:00:00', { reference_number: '' }), tx('2026-11-19 08:00:00')] });
     const results = await run();
-    expect((results.find((r: { id: number }) => r.id === 1) as { words: string } | undefined)?.words).toContain('2 lines over the 31 days read, 1 of them with a reference that looks like SePay\'s own id');
+    expect(pick(results, 1).words).toContain('2 lines over the 31 days read, 1 of them with a reference that looks like SePay\'s own id');
   });
 
   it('says it skipped checks 1 to 3 when the token reaches no active account', async () => {
     const { run } = setup({ accounts: [] });
     const results = await run();
-    expect(results.map((r: { id: number }) => r.id)).toEqual([0, 1, 2, 3]);
+    expect(results.map((r: Row) => r.id)).toEqual([0, 1, 2, 3]);
     expect(results[1]?.words).toContain('skipped: the token reaches no active bank account');
     expect(results[1]?.held).toBeNull();
   });
@@ -100,7 +106,7 @@ describe('sepay-uat-read', () => {
     // Check 0 is not asked for, so the wrong token only shows when the shared account read fails.
     const { run } = setup({ token: 'not-the-sandbox-token-at-all-0123456789', checks: [1, 2, 3] });
     const results = await run();
-    expect(results.map((r: { id: number }) => r.id)).toEqual([1, 2, 3]);
+    expect(results.map((r: Row) => r.id)).toEqual([1, 2, 3]);
     for (const r of results) {
       expect(r).toMatchObject({ held: false });
       expect(r.words).toContain('the account list failed: credentials');
@@ -109,7 +115,7 @@ describe('sepay-uat-read', () => {
 
   it('adds check 5 only on request: a burst from two adapters meets the 429 and the pause recovers', async () => {
     const plain = await setup().run();
-    expect(plain.some((r: { id: number }) => r.id === 5)).toBe(false);
+    expect(plain.some((r: Row) => r.id === 5)).toBe(false);
     const { run } = setup({ limits: true, checks: [] });
     const results = await run();
     expect(results).toHaveLength(1);

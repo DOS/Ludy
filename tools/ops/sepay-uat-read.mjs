@@ -17,6 +17,11 @@
 import { pathToFileURL } from 'node:url';
 import { SEPAY_SANDBOX_HOST, SepayError, allowlistedFetch, sepayBankFeed } from '../../packages/bank-feed/src/index.ts';
 
+/**
+ * One check's outcome: `held` null means "to be judged by a person".
+ * @typedef {{ id: number, title: string, held: boolean | null, words: string }} CheckResult
+ */
+
 export const TOKEN_VARIABLE = 'SEPAY_UAT_TOKEN';
 // A made-up token for the "a wrong token is refused" probe: it is not anyone's secret.
 const WRONG_TOKEN = 'uat-probe-not-a-real-token-0000000000';
@@ -54,7 +59,8 @@ function recordingFetch(inner, seen) {
   };
 }
 
-// The checks, in order. Each returns { id, title, held: true | false | null, words }: held null is "to be judged by a person" (the tool saw facts, it cannot compare them).
+// The checks, in order. Each returns a CheckResult: held null is "to be judged by a person" (the tool saw facts, it cannot compare them).
+/** @returns {Promise<CheckResult[]>} */
 export async function runChecks({ token, fetchImpl = fetch, now = () => new Date(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), checks = [0, 1, 2, 3], limits = false }) {
   const seen = [];
   const base = recordingFetch(fetchImpl, seen);
@@ -67,6 +73,7 @@ export async function runChecks({ token, fetchImpl = fetch, now = () => new Date
     if (!pulled.has(accountId)) pulled.set(accountId, await pullAll(shared, secret, accountId));
     return pulled.get(accountId);
   };
+  /** @type {CheckResult[]} */
   const results = [];
   const want = (id) => checks.includes(id);
   let accounts = null;
@@ -251,6 +258,10 @@ async function pullAll(adapter, secret, accountId) {
 }
 
 // The words of each check and the block to paste on #5492 (the table of the runbook), scrubbed.
+/**
+ * @param {CheckResult[]} results
+ * @param {{ token?: string, now?: () => Date }} [options]
+ */
 export function render(results, { token, now = () => new Date() } = {}) {
   const date = now().toISOString().slice(0, 10);
   const verdict = (held) => (held === true ? 'held' : held === false ? 'differs' : 'to be judged by a person');
