@@ -42,6 +42,29 @@ function bulkWorkerErrorLabel(error: unknown): string {
   return error instanceof DomainError ? error.code : error instanceof Error ? error.name : typeof error;
 }
 
+async function markBulkRecipientFailed(
+  runtime: Pick<Runtime, 'execute'>,
+  params: {
+    orgId: string;
+    bulkSendId: string;
+    recipientId: string;
+    errorCode: string;
+    expectedEnvelopeId: string | null;
+  },
+): Promise<boolean> {
+  const res = await runtime.execute<{ alreadyHandled?: boolean }>(
+    'sign.bulk.mark_recipient_failed',
+    {
+      bulkSendId: params.bulkSendId,
+      recipientId: params.recipientId,
+      errorCode: params.errorCode,
+      expectedEnvelopeId: params.expectedEnvelopeId,
+    },
+    { actor: SIGN_BULK_ACTOR, orgId: params.orgId },
+  );
+  return !res?.alreadyHandled;
+}
+
 export async function runSignBulkDispatchJob(
   deps: {
     runtime: Pick<Runtime, 'execute' | 'query' | 'appOn'>;
@@ -100,18 +123,18 @@ export async function runSignBulkDispatchJob(
           );
           throw queryError;
         }
-        const matched = pendingRows.recipients.find((row) => row.envelopeId === job.envelopeId);
+        const matched = pendingRows.recipients.find(
+          (row) => row.status === 'merging' && row.envelopeId === job.envelopeId,
+        );
         if (matched) {
-          await deps.runtime.execute(
-            'sign.bulk.mark_recipient_failed',
-            {
-              bulkSendId: job.bulkSendId,
-              recipientId: matched.recipientId,
-              errorCode: mapClosedBulkErrorCode(error.code),
-            },
-            { actor: SIGN_BULK_ACTOR, orgId: job.orgId },
-          );
-          return { status: 'completed', processed: 0, failed: 1 };
+          const markedFailed = await markBulkRecipientFailed(deps.runtime, {
+            orgId: job.orgId,
+            bulkSendId: job.bulkSendId,
+            recipientId: matched.recipientId,
+            errorCode: mapClosedBulkErrorCode(error.code),
+            expectedEnvelopeId: job.envelopeId,
+          });
+          return { status: 'completed', processed: 0, failed: markedFailed ? 1 : 0 };
         }
         return { status: 'completed', processed: 0, failed: 0 };
       }
@@ -168,33 +191,27 @@ export async function runSignBulkDispatchJob(
             if (error.code === 'FORBIDDEN' || error.code === 'SIGN_BULK_NOT_FOUND') {
               continue;
             }
-            await deps.runtime.execute(
-              'sign.bulk.mark_recipient_failed',
-              {
-                bulkSendId: job.bulkSendId,
-                recipientId: r.recipientId,
-                errorCode: mapClosedBulkErrorCode(error.code),
-              },
-              { actor: SIGN_BULK_ACTOR, orgId: job.orgId },
-            );
-            failed += 1;
+            const markedFailed = await markBulkRecipientFailed(deps.runtime, {
+              orgId: job.orgId,
+              bulkSendId: job.bulkSendId,
+              recipientId: r.recipientId,
+              errorCode: mapClosedBulkErrorCode(error.code),
+              expectedEnvelopeId: r.envelopeId,
+            });
+            if (markedFailed) failed += 1;
             continue;
           }
           throw error;
         }
       } else if (!r.envelopeId) {
-        await deps.runtime
-          .execute(
-            'sign.bulk.mark_recipient_failed',
-            {
-              bulkSendId: job.bulkSendId,
-              recipientId: r.recipientId,
-              errorCode: 'SIGN_DOCX_MERGE_FAILED',
-            },
-            { actor: SIGN_BULK_ACTOR, orgId: job.orgId },
-          )
-          .catch(() => {});
-        failed += 1;
+        const markedFailed = await markBulkRecipientFailed(deps.runtime, {
+          orgId: job.orgId,
+          bulkSendId: job.bulkSendId,
+          recipientId: r.recipientId,
+          errorCode: 'SIGN_DOCX_MERGE_FAILED',
+          expectedEnvelopeId: null,
+        }).catch(() => false);
+        if (markedFailed) failed += 1;
       }
       continue;
     }
@@ -220,20 +237,14 @@ export async function runSignBulkDispatchJob(
         if (error.code === 'MODULE_OFF') {
           return { status: 'skipped_app_off', processed, failed };
         }
-        const closedCode = mapClosedBulkErrorCode(error.code);
-        await deps.runtime.execute(
-          'sign.bulk.mark_recipient_failed',
-          {
-            bulkSendId: job.bulkSendId,
-            recipientId: r.recipientId,
-            errorCode: closedCode,
-          },
-          {
-            actor: SIGN_BULK_ACTOR,
-            orgId: job.orgId,
-          },
-        );
-        failed += 1;
+        const markedFailed = await markBulkRecipientFailed(deps.runtime, {
+          orgId: job.orgId,
+          bulkSendId: job.bulkSendId,
+          recipientId: r.recipientId,
+          errorCode: mapClosedBulkErrorCode(error.code),
+          expectedEnvelopeId: r.envelopeId,
+        });
+        if (markedFailed) failed += 1;
         continue;
       }
       throw error;
