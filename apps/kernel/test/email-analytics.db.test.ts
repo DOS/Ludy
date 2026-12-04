@@ -549,15 +549,21 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     };
     expect(await drainCampaignMail(mockMailer, ring, owner.orgId)).toBe(1);
     const html = sentMails[0]!.html;
+    const text = sentMails[0]!.text;
 
-    // Outbound links rewritten to https://api.ludy-test.example/-/c/<token>; unsubscribe link untouched; no open pixel.
+    // Outbound links rewritten in both HTML and plain-text bodies to /-/c/<token>; unsubscribe link untouched; no open pixel.
     expect(html).not.toContain('https://ludy.vn/pricing?plan=sme');
     expect(html).not.toContain('https://ludy.vn/docs/guide');
+    expect(text).not.toContain('https://ludy.vn/pricing?plan=sme');
+    expect(text).not.toContain('https://ludy.vn/docs/guide');
     expect(html).not.toMatch(/<img\b/i);
     const clickMatches = [...html.matchAll(/href="https:\/\/api\.ludy-test\.example\/-\/c\/([A-Za-z0-9_-]{162})"/g)];
     expect(clickMatches).toHaveLength(2);
+    expect(text).toContain(`https://api.ludy-test.example/-/c/${clickMatches[0]![1]!}`);
+    expect(text).toContain(`https://api.ludy-test.example/-/c/${clickMatches[1]![1]!}`);
     const unsubMatches = [...html.matchAll(/href="https:\/\/api\.ludy-test\.example\/-\/u\/([A-Za-z0-9_-]{140})"/g)];
     expect(unsubMatches.length).toBeGreaterThanOrEqual(1);
+    expect(text).toContain(`https://api.ludy-test.example/-/u/${unsubMatches[0]![1]!}`);
 
     // Query parameter open-redirect attempts are ignored; redirect strictly returns recorded URL + security headers.
     const firstToken = clickMatches[0]![1]!;
@@ -662,22 +668,68 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     const analyticsAfterHead = await api.query<EmailCampaignAnalytics>('email.campaign.analytics', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
     expect(analyticsAfterHead.totalClicks).toBe(4);
 
-    // System actors cannot initialize click_tracking_enabled = true on first insert into marketing_setting.
-    const systemSeedOrg = await seedOrg('E8SysGuard');
-    const cGuard = await workerPool.connect();
-    try {
-      await cGuard.query('BEGIN');
-      await cGuard.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [systemSeedOrg.orgId]);
-      await expect(
-        cGuard.query(
-          `INSERT INTO ludy_email.marketing_setting (org_id, click_tracking_enabled) VALUES ($1::uuid, true)`,
-          [systemSeedOrg.orgId],
-        ),
-      ).rejects.toMatchObject({ code: '42501' });
-      await cGuard.query('ROLLBACK');
-    } finally {
-      cGuard.release();
-    }
+    // Turning tracking on between dispatch (while off) and mail drain keeps queued messages consistent with dispatch.
+    const queuedToggleOrg = await seedOrg('E8QueuedToggle');
+    await verifyDomain(queuedToggleOrg.orgId, queuedToggleOrg.userId, 'e8-toggle.example.com');
+    const toggleTopic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Thông báo', preferenceText: 'Thông báo hệ thống', isDefault: true },
+      { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId },
+    );
+    const toggleContact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'queued@example.test', name: 'Queued', topicIds: [toggleTopic.id], consentBasis: 'in_person' },
+      { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId },
+    );
+    const toggleList = await api.execute<EmailAudience>(
+      'email.audience.create',
+      { kind: 'list', name: 'Toggle List' },
+      { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId },
+    );
+    await api.execute(
+      'email.audience.members.add',
+      { audienceId: toggleList.id, contactPointIds: [toggleContact.id] },
+      { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId },
+    );
+    const sharedBrandUrl = 'https://ludy.vn/promo?brand={{brand_name}}';
+    const toggleCamp = await api.execute<EmailCampaign>(
+      'email.campaign.create',
+      {
+        name: 'Snapshot Toggle',
+        topicId: toggleTopic.id,
+        audienceId: toggleList.id,
+        locale: 'vi',
+        fromLocalPart: 'news',
+        subject: 'Kiểm tra snapshot',
+        preheader: '',
+        blocks: [{ type: 'button', label: 'Mở', url: sharedBrandUrl }],
+      },
+      { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId },
+    );
+    await api.execute('email.campaign.submit', { id: toggleCamp.id }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });
+    await api.execute('email.campaign.decide', { id: toggleCamp.id, decision: 'approved' }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });
+    await api.execute('email.campaign.schedule', { id: toggleCamp.id }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });
+    expect(await sweepEmailCampaigns(workerDb, worker)).toBe(1);
+    // Flip setting on after dispatch, then drain queued mail.
+    await api.execute('email.marketing_setting.update', { clickTrackingEnabled: true }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });
+    const toggleMails: OutboundMail[] = [];
+    expect(
+      await drainCampaignMail(
+        {
+          name: 'resend',
+          enabled: true,
+          sendRetrySafety: 'idempotent',
+          async send(mail) {
+            toggleMails.push(mail);
+            return { status: 'accepted', providerMessageId: 'e8-toggle-1' };
+          },
+        },
+        ring,
+        queuedToggleOrg.orgId,
+      ),
+    ).toBe(1);
+    expect(toggleMails[0]!.html).not.toContain('/-/c/');
+    expect(toggleMails[0]!.html).toContain('brand=Ludy');
 
     // Org purge cleans up ludy_email.campaign_link cleanly.
     const dayMs = 86_400_000;

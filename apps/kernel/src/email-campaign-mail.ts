@@ -2,7 +2,7 @@
 // Mail templates for Email E7 marketing campaigns and member-only test sends (#544)
 // with opt-in E8 campaign click tracking link rewriting (#545).
 import type { CampaignRenderContextResult } from '@ludy/mod-email';
-import { rewriteCampaignClickHtmlLinks } from './email-click.ts';
+import { rewriteCampaignClickHtmlLinks, rewriteCampaignClickTextLinks } from './email-click.ts';
 import type { MailTemplate } from './mail-queue.ts';
 
 export const EMAIL_CAMPAIGN_TEMPLATE = 'email.campaign';
@@ -13,10 +13,13 @@ export const emailCampaignMailTemplate: MailTemplate = {
     if (!input.query || !input.sourceId) return null;
     const contactPointId = typeof input.payload.contactPointId === 'string' ? input.payload.contactPointId : undefined;
     const topicId = typeof input.payload.topicId === 'string' ? input.payload.topicId : undefined;
+    const clickTrackingSnapshot =
+      typeof input.payload.clickTrackingEnabled === 'boolean' ? input.payload.clickTrackingEnabled : undefined;
     const rendered = await input.query<CampaignRenderContextResult>('email.campaign.render_context', {
       campaignId: input.sourceId,
       ...(contactPointId ? { contactPointId } : {}),
       ...(topicId ? { topicId } : {}),
+      ...(clickTrackingSnapshot !== undefined ? { clickTrackingSnapshot } : {}),
       brandName: input.brand,
       publicUrl: input.publicUrl,
       unsubscribeUrl: input.unsubscribeUrl ?? null,
@@ -24,6 +27,7 @@ export const emailCampaignMailTemplate: MailTemplate = {
     if (!rendered.sendable) return null;
 
     let html = rendered.html;
+    let text = rendered.text;
     if (rendered.clickTrackingEnabled && rendered.clickLinks && rendered.clickLinks.length > 0 && input.campaignClickUrl) {
       const urlByTarget = new Map<string, string>();
       for (const link of rendered.clickLinks) {
@@ -37,16 +41,21 @@ export const emailCampaignMailTemplate: MailTemplate = {
         }
       }
       if (urlByTarget.size > 0) {
+        const resolveClickUrl = (targetUrl: string) => urlByTarget.get(targetUrl) ?? null;
         html = rewriteCampaignClickHtmlLinks(html, {
           unsubscribeUrl: input.unsubscribeUrl,
-          resolveClickUrl: (targetUrl) => urlByTarget.get(targetUrl) ?? null,
+          resolveClickUrl,
+        });
+        text = rewriteCampaignClickTextLinks(text, {
+          unsubscribeUrl: input.unsubscribeUrl,
+          resolveClickUrl,
         });
       }
     }
 
     return {
       subject: rendered.subject,
-      text: rendered.text,
+      text,
       html,
       fromName: rendered.fromName,
       fromAddress: rendered.fromAddress,

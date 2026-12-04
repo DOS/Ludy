@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { extractCampaignOutboundLinks, renderEmailTemplate } from '@ludy/mod-email';
 import { loadConfig } from '../src/config.ts';
-import { rewriteCampaignClickHtmlLinks } from '../src/email-click.ts';
+import { rewriteCampaignClickHtmlLinks, rewriteCampaignClickTextLinks } from '../src/email-click.ts';
 import {
   assertUnsubscribeKeySeparation,
   campaignClickUrl,
@@ -202,21 +202,34 @@ describe('email unsubscribe key ring and token codec (#543)', () => {
     expect(rewritten).toContain('data-href="https://ignored.example/x"');
     expect(rewritten).toContain(`href="${clickRedirectUrl}"`);
     expect(rewritten).toContain(`href="${unsubHref}"`);
+
+    const textBody = `CTA: ${url}.\nUnsubscribe: ${unsubHref}`;
+    const rewrittenText = rewriteCampaignClickTextLinks(textBody, {
+      unsubscribeUrl: unsubHref,
+      resolveClickUrl: (target) => (target === url ? clickRedirectUrl : null),
+    });
+    expect(rewrittenText).toContain(`CTA: ${clickRedirectUrl}.`);
+    expect(rewrittenText).toContain(`Unsubscribe: ${unsubHref}`);
   });
 
   it('extracts outbound links matching rendered shared fields while skipping recipient-specific template URLs (#545)', () => {
     const blocks = [
-      { type: 'button' as const, label: 'Shared', url: 'https://shop.example/news?topic={{topic_name}}' },
+      { type: 'button' as const, label: 'Shared', url: 'https://shop.example/news?topic={{topic_name}}&brand={{brand_name}}' },
       { type: 'promo' as const, badge: 'New', title: 'Personalized', body: 'Hello', buttonLabel: 'Profile', buttonUrl: 'https://shop.example/u?e={{recipient_email}}' },
       { type: 'button' as const, label: 'Unsub', url: '{{unsubscribe_url}}' },
     ];
-    const links = extractCampaignOutboundLinks(blocks, { org_name: 'Ludy Test', topic_name: 'Ưu đãi tháng' });
+    const links = extractCampaignOutboundLinks(blocks, {
+      org_name: 'Ludy Test',
+      brand_name: 'Ludy Brand',
+      topic_name: 'Ưu đãi tháng',
+    });
     expect(links).toHaveLength(1);
 
     const rendered = renderEmailTemplate(
       { kind: 'campaign', locale: 'vi', subject: 'S', preheader: '', blocks },
       {
         org_name: 'Ludy Test',
+        brand_name: 'Ludy Brand',
         topic_name: 'Ưu đãi tháng',
         recipient_name: 'An',
         recipient_email: 'an@example.com',
@@ -225,6 +238,7 @@ describe('email unsubscribe key ring and token codec (#543)', () => {
       },
     );
     expect(rendered.html).toContain(`href="${links[0]!.targetUrl.replaceAll('&', '&amp;')}"`);
+    expect(rendered.text).toContain(links[0]!.targetUrl);
     expect(rendered.html).toContain('e=an@example.com');
   });
 });

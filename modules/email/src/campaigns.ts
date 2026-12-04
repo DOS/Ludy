@@ -63,7 +63,7 @@ import {
 } from './domain/campaigns.ts';
 import { renderEmailTemplate, sampleMergeFields, type MarketingFooterContext } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
-import { complaintsSupported, deploymentSender } from './settings.ts';
+import { complaintsSupported, deploymentBrandName, deploymentSender } from './settings.ts';
 
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -2071,6 +2071,7 @@ export const emailCampaignDispatch = defineCommand({
       if (settingRow.click_tracking_enabled) {
         const outboundLinks = extractCampaignOutboundLinks(parseBlocks(campaign.blocks), {
           ...(from.orgName ? { org_name: from.orgName } : {}),
+          brand_name: deploymentBrandName(),
           topic_name: campaign.topic_name,
         });
         if (outboundLinks.length > 0) {
@@ -2106,6 +2107,7 @@ export const emailCampaignDispatch = defineCommand({
           payload: {
             contactPointId: item.contactPointId,
             topicId: campaign.topic_id,
+            clickTrackingEnabled: settingRow.click_tracking_enabled,
           },
         })),
       );
@@ -2357,6 +2359,7 @@ export const emailCampaignRenderContext = defineQuery({
     campaignId: zId,
     contactPointId: zId.optional(),
     topicId: zId.optional(),
+    clickTrackingSnapshot: z.boolean().optional(),
     testRecipientName: z.string().optional(),
     testRecipientEmail: z.string().optional(),
     brandName: z.string().default('Ludy'),
@@ -2523,7 +2526,8 @@ export const emailCampaignRenderContext = defineQuery({
       footer,
     );
 
-    const clickLinks: CampaignRenderContextLink[] = setting.clickTrackingEnabled
+    const trackingActive = setting.clickTrackingEnabled && (input.clickTrackingSnapshot ?? true);
+    const clickLinks: CampaignRenderContextLink[] = trackingActive
       ? (
           await ctx.trx
             .selectFrom('ludy_email.campaign_link')
@@ -2553,7 +2557,7 @@ export const emailCampaignRenderContext = defineQuery({
       feedbackId: `${campaign.id}:${ctx.orgId}:marketing:ludy`,
       senderDomainId: from.senderDomainId,
       dkimSelector: from.dkimSelector,
-      clickTrackingEnabled: setting.clickTrackingEnabled,
+      clickTrackingEnabled: trackingActive,
       clickLinks,
     };
   },

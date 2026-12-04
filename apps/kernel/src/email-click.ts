@@ -134,3 +134,34 @@ export function rewriteCampaignClickHtmlLinks(
     }),
   );
 }
+
+export function rewriteCampaignClickTextLinks(
+  text: string,
+  opts: {
+    unsubscribeUrl?: string | null | undefined;
+    resolveClickUrl: (targetUrl: string) => string | null;
+  },
+): string {
+  return text.replace(/https?:\/\/[^\s<>"')\]}]+/gi, (rawMatch) => {
+    const trimmed = rawMatch.replace(/[.,;:!?]+$/, '');
+    const suffix = rawMatch.slice(trimmed.length);
+    for (const candidate of trimmed !== rawMatch ? [rawMatch, trimmed] : [rawMatch]) {
+      let normalized: string;
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+        normalized = parsed.toString();
+      } catch {
+        continue;
+      }
+      if (isUnsubscribeOrPreferenceHref(normalized, opts.unsubscribeUrl)) {
+        return rawMatch;
+      }
+      const rewritten = opts.resolveClickUrl(normalized);
+      if (rewritten) {
+        return candidate === trimmed ? `${rewritten}${suffix}` : rewritten;
+      }
+    }
+    return rawMatch;
+  });
+}
