@@ -6,11 +6,18 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type Reac
 import { useTranslations } from 'use-intl';
 import {
   HR_PAYROLL_ADJUSTMENT_KINDS,
+  HR_SALARY_ADVANCE_CAP_MODES,
+  HR_SALARY_ADVANCE_REASON_KINDS,
   vietnamToday,
   type HrAdvanceRequestView,
+  type HrAdvanceSettings,
   type HrAdjustmentItemView,
   type HrPayrollAdjustmentKind,
+  type HrSalaryAdvanceCapMode,
+  type HrSalaryAdvanceReasonKind,
+  type HrSelfAdvancePreviewResult,
   type HrSelfAdvanceSubmitResult,
+  type HrSelfAdvanceSummaryResult,
   type HrSelfTripSubmitResult,
   type HrTripRequestView,
 } from '@ludy/kernel-contract';
@@ -25,7 +32,7 @@ import { HrApprovalPeekSheet } from './hr-approval-peek.tsx';
 import { HrManagerTripExpensesCard, HrSelfTripExpensesCard } from './hr-stage8a-trip-expenses.tsx';
 import { HrTeammateOverlapAlert } from './hr-team-directory-panel.tsx';
 import { ErrorText } from './ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -49,6 +56,16 @@ const optionalNote = (notes: Record<string, string>, id: string): { note?: strin
   const trimmed = notes[id]?.trim();
   return trimmed ? { note: trimmed } : {};
 };
+
+function findLockedAdvanceMonth(item: HrAdvanceRequestView, lockedRunMonths: Set<string>): string | null {
+  if (lockedRunMonths.has(`${item.legalEntityId}:${item.month}`)) return item.month;
+  const lockedInst = (item.installments ?? []).find((inst) =>
+    lockedRunMonths.has(`${item.legalEntityId}:${inst.month}`),
+  );
+  if (lockedInst) return lockedInst.month;
+  if (item.payrollRunLocked === true) return item.month;
+  return null;
+}
 
 function ApprovalQueueRow(props: {
   id: string;
@@ -171,10 +188,35 @@ function ApprovalQueueRow(props: {
   );
 }
 
-export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
+export interface HrSelfAdvancePrefill {
+  month: string;
+  amount: string;
+  installmentMonths: number;
+  advanceReasonKind: HrSalaryAdvanceReasonKind;
+  reason: string;
+  aiDrafted?: boolean;
+}
+
+export interface HrSelfAdvanceTripCardsProps {
+  linked: boolean;
+  prefill?: HrSelfAdvancePrefill | null;
+  initialPreview?: HrSelfAdvancePreviewResult | null;
+  initialLySummary?: HrSelfAdvanceSummaryResult | null;
+}
+
+const INSTALLMENT_MONTH_OPTIONS = [1, 2, 3, 4, 5, 6, 9, 12] as const;
+
+export function HrSelfAdvanceTripCards({
+  linked,
+  prefill = null,
+  initialPreview = null,
+  initialLySummary = null,
+}: HrSelfAdvanceTripCardsProps) {
   const t = useTranslations('hrMy.stage6b');
+  const tAi = useTranslations('hrMy.stage6b.aiStates');
   const th = useTranslations('hrEmployees');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
   const today = vietnamToday();
   const currentMonth = today.slice(0, 7);
   const advL1Ref = useRef<HTMLDivElement>(null);
@@ -183,9 +225,22 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
   // Salary advance state
   const [advMonth, setAdvMonth] = useState(currentMonth);
   const [advAmount, setAdvAmount] = useState('1000000');
+  const [advInstallmentMonths, setAdvInstallmentMonths] = useState('1');
+  const [advReasonKind, setAdvReasonKind] = useState<HrSalaryAdvanceReasonKind>('general');
   const [advReason, setAdvReason] = useState('');
+  const [advCapOverrideNote, setAdvCapOverrideNote] = useState('');
   const [advLastSubmit, setAdvLastSubmit] = useState<HrSelfAdvanceSubmitResult | null>(null);
+  const [lySummary, setLySummary] = useState<HrSelfAdvanceSummaryResult | null>(initialLySummary);
   const [advNotes, setAdvNotes] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!prefill) return;
+    setAdvMonth(prefill.month);
+    setAdvAmount(prefill.amount);
+    setAdvInstallmentMonths(String(prefill.installmentMonths));
+    setAdvReasonKind(prefill.advanceReasonKind);
+    setAdvReason(prefill.reason);
+  }, [prefill]);
 
   // Business trip state
   const [tripDestination, setTripDestination] = useState('');
@@ -206,16 +261,53 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
     ...ONCE,
   });
 
+  const advMonthTrimmedForPreview = advMonth.trim();
+  const validPreviewMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(advMonthTrimmedForPreview);
+  const normalizedPreviewAmount = /^\d{1,12}(\.\d{1,2})?$/.test(advAmount.trim()) ? advAmount.trim() : '0';
+  const parsedInstallmentMonths = Math.max(1, Math.min(12, Number.parseInt(advInstallmentMonths, 10) || 1));
+
+  const previewQ = useQuery({
+    ...orpc.hr.self.salaryAdvance.preview.queryOptions({
+      input: {
+        month: validPreviewMonth ? advMonthTrimmedForPreview : currentMonth,
+        amount: normalizedPreviewAmount,
+        installmentMonths: parsedInstallmentMonths,
+        advanceReasonKind: advReasonKind,
+      },
+    }),
+    ...ONCE,
+    enabled: linked && validPreviewMonth,
+  });
+  const preview = previewQ.data ?? initialPreview;
+
+  const lySummaryMut = useMutation({
+    mutationFn: () =>
+      client.hr.self.salaryAdvance.summary({
+        month: validPreviewMonth ? advMonthTrimmedForPreview : currentMonth,
+        amount: normalizedPreviewAmount,
+        installmentMonths: parsedInstallmentMonths,
+        advanceReasonKind: advReasonKind,
+        lang: locale === 'en' ? 'en' : 'vi',
+      }),
+    onSuccess: (res) => {
+      setLySummary(res);
+    },
+  });
+
   const submitAdvance = useMutation({
     mutationFn: () =>
       client.hr.self.salaryAdvance.submit({
         month: advMonth.trim(),
         amount: advAmount.trim(),
         reason: advReason.trim(),
+        installmentMonths: parsedInstallmentMonths,
+        advanceReasonKind: advReasonKind,
+        ...(advCapOverrideNote.trim() ? { capOverrideNote: advCapOverrideNote.trim() } : {}),
       }),
     onSuccess: async (res) => {
       setAdvLastSubmit(res);
       setAdvReason('');
+      setAdvCapOverrideNote('');
       await invalidateHr();
     },
   });
@@ -279,7 +371,19 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
   const advL1Queue = advList.data?.l1Queue ?? [];
   const lockedMonths = new Set(advList.data?.lockedMonths ?? []);
   const advMonthTrimmed = advMonth.trim();
-  const isAdvMonthLocked = /^\d{4}-(0[1-9]|1[0-2])$/.test(advMonthTrimmed) && lockedMonths.has(advMonthTrimmed);
+  const lockedScheduleMonths = new Set<string>(preview?.lockedInstallmentMonths ?? []);
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(advMonthTrimmed)) {
+    const [startY, startM] = advMonthTrimmed.split('-').map((part) => Number.parseInt(part, 10));
+    if (startY !== undefined && startM !== undefined) {
+      for (let idx = 0; idx < parsedInstallmentMonths; idx += 1) {
+        const d = new Date(Date.UTC(startY, startM - 1 + idx, 1));
+        const m = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        if (lockedMonths.has(m)) lockedScheduleMonths.add(m);
+      }
+    }
+  }
+  const isAdvMonthLocked = lockedScheduleMonths.size > 0 || Boolean(preview?.payrollRunLocked);
+  const advLockedMonthDisplay = [...lockedScheduleMonths][0] ?? advMonthTrimmed;
   const trips = tripList.data?.items ?? [];
   const tripL1Queue = tripList.data?.l1Queue ?? [];
 
@@ -309,7 +413,7 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
 
   return (
     <div className="space-y-6">
-      <Card className="p-6" data-testid="hr-self-advance-card">
+      <Card className="p-6" id="hr-self-advance-card" data-testid="hr-self-advance-card">
         <div className="mb-4">
           <h2 className="text-base font-semibold">{t('advanceTitle')}</h2>
           <p className="text-sm text-muted-foreground">{t('advanceSubtitle')}</p>
@@ -340,6 +444,43 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
                 data-testid="hr-self-advance-amount"
               />
             </div>
+            <div className={`space-y-1 ${PHONE_SELECT_TARGET}`}>
+              <Label htmlFor="adv-installments">{t('installmentMonthsLabel')}</Label>
+              <NativeSelect
+                id="adv-installments"
+                value={advInstallmentMonths}
+                onChange={(e) => setAdvInstallmentMonths(e.target.value)}
+                data-testid="hr-self-advance-installments"
+              >
+                {INSTALLMENT_MONTH_OPTIONS.map((n) => (
+                  <NativeSelectOption key={n} value={String(n)}>
+                    {t('installmentMonthOption', { count: String(n) })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5 sm:col-span-3">
+              <span className="text-xs font-medium text-foreground">{t('reasonKindLabel')}</span>
+              <div className="flex flex-wrap gap-2" role="group" aria-label={t('reasonKindLabel')}>
+                {HR_SALARY_ADVANCE_REASON_KINDS.map((kindOption) => {
+                  const pressed = advReasonKind === kindOption;
+                  return (
+                    <Button
+                      key={kindOption}
+                      type="button"
+                      size="sm"
+                      variant={pressed ? 'default' : 'outline'}
+                      aria-pressed={pressed}
+                      className={PHONE_TARGET}
+                      onClick={() => setAdvReasonKind(kindOption)}
+                      data-testid={`hr-self-advance-kind-${kindOption}`}
+                    >
+                      {kindOption === 'civic_duty' ? t('reasonKindCivicDuty') : t('reasonKindGeneral')}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="space-y-1 sm:col-span-3">
               <Label htmlFor="adv-reason">{t('advanceReasonLabel')}</Label>
               <Input
@@ -352,6 +493,92 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
                 data-testid="hr-self-advance-reason"
               />
             </div>
+            {preview?.exceedsStatutoryCap && (
+              <div className="space-y-1 sm:col-span-3">
+                <Label htmlFor="adv-cap-override-note">{t('capOverrideNoteLabel')}</Label>
+                <Input
+                  id="adv-cap-override-note"
+                  value={advCapOverrideNote}
+                  maxLength={500}
+                  onChange={(e) => setAdvCapOverrideNote(e.target.value)}
+                  placeholder={t('capOverrideNotePlaceholder')}
+                  className={PHONE_TARGET}
+                  data-testid="hr-self-advance-cap-note"
+                />
+              </div>
+            )}
+            {preview && (
+              <div className="space-y-2 rounded-md border bg-muted/30 p-3 sm:col-span-3" data-testid="hr-self-advance-preview">
+                <div className="text-xs font-semibold text-foreground">{t('previewTitle')}</div>
+                <dl className="grid gap-2 text-xs sm:grid-cols-3">
+                  <div>
+                    <dt className="text-muted-foreground">{t('previewMonthlyBasis')}</dt>
+                    <dd className="font-medium tabular-nums">{f.money(preview.monthlySalaryBasis, 'VND')}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">
+                      {t('previewPolicyCeiling', { percent: preview.capPolicyPercent })}
+                    </dt>
+                    <dd className="font-medium tabular-nums">{f.money(preview.statutoryMaxAmount, 'VND')}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">{t('previewActiveExposure')}</dt>
+                    <dd className="font-medium tabular-nums">{f.money(preview.activeUnOffsetBalance, 'VND')}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">{t('previewHeadroom')}</dt>
+                    <dd className="font-medium tabular-nums">{f.money(preview.remainingCapHeadroom, 'VND')}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">
+                      {t('previewEarnedWage', { earned: preview.earnedDays, std: preview.standardWorkingDays })}
+                    </dt>
+                    <dd className="font-medium tabular-nums">{f.money(preview.earnedSalaryEstimate, 'VND')}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">{t('previewNetImpact')}</dt>
+                    <dd className="font-medium tabular-nums">
+                      {f.money(preview.estimatedNetBeforeAdvance, 'VND')} -&gt; {f.money(preview.estimatedNetAfterFirstInstallment, 'VND')}
+                    </dd>
+                  </div>
+                </dl>
+                {preview.netBelowZero && (
+                  <p className="text-xs font-medium text-warning" data-testid="hr-self-advance-net-below-zero">
+                    {t('previewNetBelowZero')}
+                  </p>
+                )}
+                {preview.blockedByCap ? (
+                  <p role="alert" className="text-xs font-medium text-destructive" data-testid="hr-self-advance-cap-rejected">
+                    {t('previewCapRejected', { percent: preview.capPolicyPercent })}
+                  </p>
+                ) : preview.exceedsStatutoryCap ? (
+                  <p role="status" className="text-xs font-medium text-warning" data-testid="hr-self-advance-cap-warning">
+                    {t('previewCapWarning', { percent: preview.capPolicyPercent })}
+                  </p>
+                ) : null}
+                {preview.installmentSchedule.length > 0 && (
+                  <div className="space-y-1 border-t pt-2">
+                    <div className="text-xs font-medium text-muted-foreground">{t('previewScheduleTitle')}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {preview.installmentSchedule.map((row) => (
+                        <Badge
+                          key={`${row.installmentNo}-${row.month}`}
+                          variant="outline"
+                          className="tabular-nums"
+                          data-testid="hr-self-advance-schedule-row"
+                        >
+                          {t('previewInstallmentRow', {
+                            no: String(row.installmentNo),
+                            month: row.month,
+                            amount: f.money(row.amount, 'VND'),
+                          })}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {isAdvMonthLocked && (
               <p
                 id="adv-month-locked-notice"
@@ -359,7 +586,7 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
                 className="sm:col-span-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs font-medium text-warning"
                 data-testid="hr-self-advance-month-locked"
               >
-                {t('advanceMonthLockedNotice', { month: advMonthTrimmed })}
+                {t('advanceMonthLockedNotice', { month: advLockedMonthDisplay })}
               </p>
             )}
             <div className="sm:col-span-3 flex flex-wrap items-center gap-3">
@@ -367,11 +594,23 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
                 type="submit"
                 size="sm"
                 loading={submitAdvance.isPending}
-                disabled={advReason.trim() === '' || advAmount.trim() === '' || isAdvMonthLocked}
+                disabled={advReason.trim() === '' || advAmount.trim() === '' || isAdvMonthLocked || Boolean(preview?.blockedByCap)}
                 className={PHONE_TARGET}
                 data-testid="hr-self-advance-submit"
               >
                 {t('advanceSubmit')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                loading={lySummaryMut.isPending}
+                disabled={!validPreviewMonth || lySummaryMut.isPending}
+                className={PHONE_TARGET}
+                onClick={() => lySummaryMut.mutate()}
+                data-testid="hr-self-advance-ly-btn"
+              >
+                {lySummaryMut.isPending ? t('askingLy') : t('askLyBtn')}
               </Button>
               {advLastSubmit && (
                 <span className="text-xs text-muted-foreground">
@@ -379,7 +618,26 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
                 </span>
               )}
               {submitAdvance.error && <ErrorText>{errorMessage(submitAdvance.error)}</ErrorText>}
+              {lySummaryMut.error && <ErrorText>{errorMessage(lySummaryMut.error)}</ErrorText>}
             </div>
+            {lySummary && (
+              <div className="space-y-2 rounded-md border bg-muted/20 p-3 sm:col-span-3" data-testid="hr-self-advance-ly-summary">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">{t('lySummaryTitle')}</span>
+                  <Badge variant="secondary" data-testid="hr-self-advance-ly-state">
+                    {tAi(lySummary.status)}
+                  </Badge>
+                </div>
+                <p className="text-xs text-foreground">{lySummary.summary ?? lySummary.deterministicSummary}</p>
+                {lySummary.highlights.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+                    {lySummary.highlights.map((h, idx) => (
+                      <li key={idx}>{h}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </form>
         )}
 
@@ -397,10 +655,37 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
                   data-testid="hr-self-advance-item"
                 >
                   <div>
-                    <div className="font-medium">
-                      {item.month} | <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                      <span>
+                        {item.month} | <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                      </span>
+                      {(item.installmentMonths ?? 1) > 1 && (
+                        <Badge variant="outline">
+                          {t('itemInstallmentsCount', { count: String(item.installmentMonths ?? 1) })}
+                        </Badge>
+                      )}
+                      {item.capWarning && (
+                        <Badge variant="warning" data-testid="hr-self-advance-item-cap-warning">
+                          {t('capWarningBadge')}
+                        </Badge>
+                      )}
                     </div>
                     {item.reason && <p className="text-xs text-muted-foreground">{item.reason}</p>}
+                    {item.installments && item.installments.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {item.installments.map((inst) => (
+                          <Badge key={inst.id} variant="secondary" className="text-[11px] tabular-nums">
+                            {t('previewInstallmentRow', {
+                              no: String(inst.installmentNo),
+                              month: inst.month,
+                              amount: f.money(inst.amount, 'VND'),
+                            })}
+                            {' · '}
+                            {t(`installmentStatuses.${inst.status}`)}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
                     {item.decisionNote && (
                       <p className="text-xs text-muted-foreground">{t('decisionNotePrefix', { note: item.decisionNote })}</p>
                     )}
@@ -817,7 +1102,12 @@ export function HrSelfAdvanceTripCards({ linked }: { linked: boolean }) {
   );
 }
 
-export function HrStage6bApprovalQueues(props: { entities?: readonly { id: string; name: string }[] } = {}) {
+export function HrStage6bApprovalQueues(
+  props: {
+    entities?: readonly { id: string; name: string }[];
+    initialAdvanceSettings?: HrAdvanceSettings | null;
+  } = {},
+) {
   const t = useTranslations('hrEmployees.stage6bQueues');
   const th = useTranslations('hrEmployees');
   const tm = useTranslations('hrMy.stage6b');
@@ -826,10 +1116,38 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
   const [advNotes, setAdvNotes] = useState<Record<string, string>>({});
   const [tripNotes, setTripNotes] = useState<Record<string, string>>({});
   const [advSyncNotice, setAdvSyncNotice] = useState<'synced' | 'manual_override' | 'awaiting' | null>(null);
+  const [policyCapPercent, setPolicyCapPercent] = useState(props.initialAdvanceSettings?.capPercent ?? '50');
+  const [policyCapMode, setPolicyCapMode] = useState<HrSalaryAdvanceCapMode>(
+    props.initialAdvanceSettings?.capMode ?? 'reject',
+  );
+  const [policySavedNotice, setPolicySavedNotice] = useState(false);
   const advQueueRef = useRef<HTMLDivElement>(null);
   const tripQueueRef = useRef<HTMLDivElement>(null);
   const entities = props.entities ?? [];
   const entityInput = legalEntityId ? { legalEntityId } : {};
+
+  const advSettingsQ = useQuery({
+    ...orpc.hr.salaryAdvances.settings.get.queryOptions({ input: {} }),
+    ...ONCE,
+  });
+
+  useEffect(() => {
+    if (!advSettingsQ.data) return;
+    setPolicyCapPercent(advSettingsQ.data.capPercent);
+    setPolicyCapMode(advSettingsQ.data.capMode);
+  }, [advSettingsQ.data]);
+
+  const advPolicyMut = useMutation({
+    mutationFn: () =>
+      client.hr.salaryAdvances.settings.set({
+        capPercent: policyCapPercent.trim() || '50',
+        capMode: policyCapMode,
+      }),
+    onSuccess: async () => {
+      setPolicySavedNotice(true);
+      await invalidateHr();
+    },
+  });
 
   const advList = useQuery({
     ...orpc.hr.salaryAdvances.list.queryOptions({ input: { ...entityInput, limit: 100 } }),
@@ -958,6 +1276,70 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
             <h3 className="text-base font-semibold">{t('advanceTitle')}</h3>
             <p className="text-sm text-muted-foreground">{t('advanceSubtitle')}</p>
           </div>
+          <div className="mb-4 space-y-2 rounded-md border bg-muted/20 p-3" data-testid="hr-advance-policy-settings">
+            <div className="text-xs font-semibold text-foreground">{t('policyTitle')}</div>
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="space-y-1">
+                <Label htmlFor="hr-advance-cap-percent" className="text-xs">
+                  {t('policyCapPercentLabel')}
+                </Label>
+                <Input
+                  id="hr-advance-cap-percent"
+                  inputMode="decimal"
+                  value={policyCapPercent}
+                  onChange={(e) => {
+                    setPolicyCapPercent(normalizeAmount(e.target.value));
+                    setPolicySavedNotice(false);
+                  }}
+                  className={`w-24 ${PHONE_TARGET}`}
+                  data-testid="hr-advance-cap-percent"
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="block text-xs font-medium text-foreground">{t('policyModeLabel')}</span>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('policyModeLabel')}>
+                  {HR_SALARY_ADVANCE_CAP_MODES.map((modeOption) => {
+                    const pressed = policyCapMode === modeOption;
+                    return (
+                      <Button
+                        key={modeOption}
+                        type="button"
+                        size="sm"
+                        variant={pressed ? 'default' : 'outline'}
+                        aria-pressed={pressed}
+                        className={PHONE_TARGET}
+                        onClick={() => {
+                          setPolicyCapMode(modeOption);
+                          setPolicySavedNotice(false);
+                        }}
+                        data-testid={`hr-advance-policy-mode-${modeOption}`}
+                      >
+                        {modeOption === 'reject' ? t('policyModeReject') : t('policyModeWarn')}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                loading={advPolicyMut.isPending}
+                disabled={advPolicyMut.isPending || !policyCapPercent.trim()}
+                className={PHONE_TARGET}
+                onClick={() => advPolicyMut.mutate()}
+                data-testid="hr-advance-policy-save"
+              >
+                {t('policySaveBtn')}
+              </Button>
+            </div>
+            {policySavedNotice && (
+              <p className="text-xs text-muted-foreground" data-testid="hr-advance-policy-saved">
+                {t('policySaved')}
+              </p>
+            )}
+            {advPolicyMut.error && <ErrorText>{errorMessage(advPolicyMut.error)}</ErrorText>}
+          </div>
           {advList.error && <ErrorText>{errorMessage(advList.error)}</ErrorText>}
           {advSyncNotice && (
             <p
@@ -981,18 +1363,33 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
           ) : (
             <div ref={advQueueRef} className="space-y-3">
               {pendingAdvances.map((item) => {
-                const runLocked = item.payrollRunLocked === true || lockedRunMonths.has(`${item.legalEntityId}:${item.month}`);
+                const lockedMonth = findLockedAdvanceMonth(item, lockedRunMonths);
+                const runLocked = lockedMonth !== null;
                 return (
                   <ApprovalQueueRow
                     key={item.id}
                     id={item.id}
                     testId="hr-advance-queue-row"
                     title={
-                      <>
-                        {item.employeeName} | {item.month} | <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
-                      </>
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {item.employeeName} | {item.month} | <span className="tabular-nums">{f.money(item.amount, 'VND')}</span>
+                        </span>
+                        {item.capWarning && (
+                          <Badge variant="warning" data-testid="hr-advance-queue-cap-warning">
+                            {t('capWarningFlag', { percent: item.capPolicyPercent ?? '50' })}
+                          </Badge>
+                        )}
+                      </span>
                     }
-                    subtitle={item.reason ?? item.departmentName ?? ''}
+                    subtitle={
+                      item.installments && item.installments.length > 1
+                        ? `${item.reason ?? item.departmentName ?? ''} · ${t('installmentsSummary', {
+                            count: String(item.installments.length),
+                            schedule: item.installments.map((i) => `${i.month}: ${f.money(i.amount, 'VND')}`).join(', '),
+                          })}`
+                        : (item.reason ?? item.departmentName ?? '')
+                    }
                     status={item.status}
                     statusLabel={tm(`statuses.${item.status}`)}
                     noteValue={advNotes[item.id] ?? ''}
@@ -1000,7 +1397,7 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
                     onNoteChange={(val) => setAdvNotes((prev) => ({ ...prev, [item.id]: val }))}
                     canApproveL1={item.canApproveL1 && !runLocked}
                     canApproveFinal={item.canApproveFinal && !runLocked}
-                    lockedNotice={runLocked ? t('runLockedNotice', { month: item.month }) : undefined}
+                    lockedNotice={lockedMonth !== null ? t('runLockedNotice', { month: lockedMonth }) : undefined}
                     busy={advDecide.isPending}
                     l1Loading={advDecide.isPending && advDecide.variables?.requestId === item.id && advDecide.variables.action === 'l1'}
                     finalLoading={advDecide.isPending && advDecide.variables?.requestId === item.id && advDecide.variables.action === 'final'}
@@ -1029,7 +1426,8 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
           )}
           {advDecide.error && <ErrorText>{errorMessage(advDecide.error)}</ErrorText>}
           {activeAdvance ? (() => {
-            const runLocked = activeAdvance.payrollRunLocked === true || lockedRunMonths.has(`${activeAdvance.legalEntityId}:${activeAdvance.month}`);
+            const lockedMonth = findLockedAdvanceMonth(activeAdvance, lockedRunMonths);
+            const runLocked = lockedMonth !== null;
             return (
               <HrApprovalPeekSheet
                 peek={advPeek}
@@ -1048,9 +1446,9 @@ export function HrStage6bApprovalQueues(props: { entities?: readonly { id: strin
                   ...(activeAdvance.reason ? [{ label: th('peek.reason'), value: activeAdvance.reason, span2: true }] : []),
                 ]}
                 extraContent={
-                  runLocked ? (
+                  lockedMonth !== null ? (
                     <p className="text-xs font-medium text-warning" data-testid="hr-advance-peek-locked">
-                      {t('runLockedNotice', { month: activeAdvance.month })}
+                      {t('runLockedNotice', { month: lockedMonth })}
                     </p>
                   ) : null
                 }

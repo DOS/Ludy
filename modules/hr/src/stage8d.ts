@@ -312,7 +312,19 @@ async function buildChecklistState(
   const [assetRows, taskRows, profiles, settlement] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.employee_asset_handover')
-      .select(['id', 'asset_code', 'asset_name', 'status', 'handed_over_on', 'returned_on'])
+      .select([
+        'id',
+        'asset_code',
+        'asset_name',
+        'serial_number',
+        'condition_on_issue',
+        'condition_on_return',
+        'return_due_on',
+        'acknowledged_by_employee_at',
+        'status',
+        'handed_over_on',
+        'returned_on',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', emp.id)
       .orderBy('handed_over_on', 'asc')
@@ -336,6 +348,11 @@ async function buildChecklistState(
     id: a.id,
     assetCode: a.asset_code,
     assetName: a.asset_name,
+    serialNumber: emp.erased_at !== null ? null : a.serial_number,
+    conditionOnIssue: a.condition_on_issue,
+    conditionOnReturn: a.condition_on_return,
+    returnDueOn: a.return_due_on === null ? null : iso(a.return_due_on),
+    acknowledgedByEmployeeAt: isoTimestamp(a.acknowledged_by_employee_at),
     status: a.status,
     handedOverOn: iso(a.handed_over_on),
     returnedOn: a.returned_on === null ? null : iso(a.returned_on),
@@ -703,7 +720,7 @@ export const offboardingTaskUpdate = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.offboarding_task')
-      .select(['id', 'employee_id', 'status', 'linked_asset_id'])
+      .select(['id', 'employee_id', 'category', 'status', 'linked_asset_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.taskId)
       .forUpdate()
@@ -713,19 +730,39 @@ export const offboardingTaskUpdate = defineCommand({
     }
 
     const nextStatus = input.status ?? (existing.status as HrOffboardingTaskStatus);
-    if (nextStatus === 'completed' && existing.linked_asset_id !== null) {
-      const asset = await ctx.trx
-        .selectFrom('ludy_hr.employee_asset_handover')
-        .select('status')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.linked_asset_id)
-        .executeTakeFirst();
-      if (asset?.status === 'assigned') {
-        throw new DomainError(
-          'HR_UNRETURNED_ASSETS',
-          409,
-          'Tài sản liên kết vẫn đang ở trạng thái chưa trả. Hãy cập nhật trạng thái trả tài sản hoặc chọn Miễn trừ có ghi chú.',
-        );
+    if (nextStatus === 'completed') {
+      if (existing.linked_asset_id !== null) {
+        const asset = await ctx.trx
+          .selectFrom('ludy_hr.employee_asset_handover')
+          .select('status')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.linked_asset_id)
+          .executeTakeFirst();
+        if (asset?.status === 'assigned') {
+          throw new DomainError(
+            'HR_UNRETURNED_ASSETS',
+            409,
+            'Tài sản liên kết vẫn đang ở trạng thái chưa trả. Hãy cập nhật trạng thái trả tài sản hoặc chọn Miễn trừ có ghi chú.',
+          );
+        }
+      }
+      if (existing.category === 'settlement' || (existing.category === 'asset' && existing.linked_asset_id === null)) {
+        const unreturned = await ctx.trx
+          .selectFrom('ludy_hr.employee_asset_handover')
+          .select(['asset_code', 'asset_name'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', existing.employee_id)
+          .where('status', '=', 'assigned')
+          .limit(50)
+          .execute();
+        if (unreturned.length > 0) {
+          const codes = unreturned.map((a) => `${a.asset_code} (${a.asset_name})`).join(', ');
+          throw new DomainError(
+            'HR_UNRETURNED_ASSETS',
+            409,
+            `Nhân viên còn ${unreturned.length} tài sản chưa thu hồi (${codes}). Hãy thu hồi hoặc xử lý miễn trừ trước khi hoàn tất hạng mục ${existing.category === 'settlement' ? 'thanh toán cuối kỳ' : 'tài sản'}.`,
+          );
+        }
       }
     }
 

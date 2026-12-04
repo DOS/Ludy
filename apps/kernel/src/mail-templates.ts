@@ -5,6 +5,7 @@ import { bookingMailTemplate } from './booking-mail.ts';
 import { conversationReplyMailTemplate } from './conversation-reply-mail.ts';
 import { digestMailTemplate } from './digest-mail.ts';
 import { EINVOICE_NOTICE_MAIL_TEMPLATE, einvoiceNoticeMailTemplate } from './einvoice-notice-mail.ts';
+import { HR_PAYSLIP_EMAIL_TEMPLATE, hrPayslipEmailMailTemplate } from './hr-payslip-email-mail.ts';
 import { EMAIL_SIGNUP_CONFIRM_TEMPLATE, emailConfirmMailTemplate } from './email-confirm-mail.ts';
 import {
   EMAIL_CAMPAIGN_TEMPLATE,
@@ -51,6 +52,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   [PAYMENT_REMINDER_TEMPLATE]: paymentReminderMailTemplate,
   // Finance's e-invoice non-core error notice to the buyer, queued after human review (#3697).
   [EINVOICE_NOTICE_MAIL_TEMPLATE]: einvoiceNoticeMailTemplate,
+  // HR Stage 10A link-only PDPL-safe payslip and 03/TNCN notification (#2539).
+  [HR_PAYSLIP_EMAIL_TEMPLATE]: hrPayslipEmailMailTemplate,
   // An org over a daily abuse limit (#675).
   'kernel.usage.deferred': usageDeferredMailTemplate,
   // The daily "Hôm nay cần bạn" mail of a member who opted in, counts and links only (#2406).

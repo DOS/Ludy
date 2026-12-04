@@ -29,12 +29,13 @@ import { cn } from '@ludy/ui/lib/utils';
 import { HrApprovalPeekSheet } from '../components/hr-approval-peek.tsx';
 import { normalizeLeaveDaysInput } from '../components/hr-leave-panel.tsx';
 import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } from '../components/hr-onboarding-ot-card.tsx';
-import { HrSelfAdvanceTripCards } from '../components/hr-stage6b-cards.tsx';
+import { HrSelfAdvanceTripCards, type HrSelfAdvancePrefill } from '../components/hr-stage6b-cards.tsx';
 import {
   HrSelfCoworkerCard,
   type HrSelfCorrectionPrefill,
   type HrSelfLeavePrefill,
   type HrSelfOvertimePrefill,
+  type HrSelfSalaryAdvancePrefill,
 } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfCertificatesCard } from '../components/hr-certificates-panels.tsx';
@@ -281,6 +282,7 @@ export function HrSelfServicePage() {
   const [leaveAiDrafted, setLeaveAiDrafted] = useState(false);
   const [otPrefill, setOtPrefill] = useState<HrOvertimeCardPrefill | null>(null);
   const [correctionPrefill, setCorrectionPrefill] = useState<HrAttendanceCorrectionPrefill | null>(null);
+  const [advancePrefill, setAdvancePrefill] = useState<HrSelfAdvancePrefill | null>(null);
   const [lastSubmit, setLastSubmit] = useState<HrSelfLeaveSubmitResult | null>(null);
   const [teamNotes, setTeamNotes] = useState<Record<string, string>>({});
   const [openLineId, setOpenLineId] = useState<string | null>(null);
@@ -432,6 +434,20 @@ export function HrSelfServicePage() {
     }
   };
 
+  const handleApplySalaryAdvanceDraft = (draft: HrSelfSalaryAdvancePrefill) => {
+    setAdvancePrefill({
+      month: draft.month,
+      amount: draft.amount,
+      installmentMonths: draft.installmentMonths,
+      advanceReasonKind: draft.advanceReasonKind,
+      reason: draft.reason,
+      aiDrafted: true,
+    });
+    if (typeof document !== 'undefined') {
+      document.getElementById('hr-self-advance-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
   const allRequests: readonly HrLeaveRequestView[] = requestsQ.data ?? [];
   const managedDeptIds = new Set((profile?.managedDepartments ?? []).map((d) => d.id));
   const myRequests = profile?.employeeId ? allRequests.filter((r) => r.employeeId === profile.employeeId) : [];
@@ -457,6 +473,21 @@ export function HrSelfServicePage() {
   const receiptsByRunId = new Map<string, HrSelfPayslipReceiptView>(
     (payslipReceiptsQ.data ?? []).map((r) => [r.runId, r]),
   );
+  const deepLinkedRunId =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('runId') : null;
+  const deepLinkedRunHandledRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!deepLinkedRunId || payslipsQ.isPending) return;
+    if (deepLinkedRunHandledRef.current === deepLinkedRunId) return;
+    const matched = payslips.find((p) => p.runId === deepLinkedRunId);
+    if (matched) {
+      deepLinkedRunHandledRef.current = deepLinkedRunId;
+      setOpenLineId(matched.lineId);
+      if (typeof document !== 'undefined') {
+        document.getElementById('hr-my-payslips-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+  }, [deepLinkedRunId, payslips, payslipsQ.isPending]);
   const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
   const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
 
@@ -481,6 +512,7 @@ export function HrSelfServicePage() {
           onApplyLeave={handleApplyLeaveDraft}
           onApplyOvertime={handleApplyOvertimeDraft}
           onApplyCorrection={handleApplyCorrectionDraft}
+          onApplySalaryAdvance={handleApplySalaryAdvanceDraft}
         />
       )}
 
@@ -976,7 +1008,7 @@ export function HrSelfServicePage() {
       )}
 
       {profile && linked && (
-        <Card className="mb-6 block space-y-3 p-4" data-testid="hr-my-payslips">
+        <Card id="hr-my-payslips-section" className="mb-6 block space-y-3 p-4" data-testid="hr-my-payslips">
           <div>
             <h2 className="text-base font-medium text-foreground">{t('payslips.title')}</h2>
             <p className="mt-1 text-xs text-subtle-foreground">{t('payslips.subtitle')}</p>
@@ -1034,7 +1066,7 @@ export function HrSelfServicePage() {
       {profile && (linked || managesTeam) && <HrAttendanceCorrectionCard linked={linked} managesTeam={managesTeam} prefill={correctionPrefill} />}
       {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
-      {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} />}
+      {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} prefill={advancePrefill} />}
       {profile && linked && <HrSelfAssetsCard />}
       {profile && linked && <HrSelfCertificatesCard />}
       {profile && (linked || managesTeam) && <HrOkrPanel mode="self" />}

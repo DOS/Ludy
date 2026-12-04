@@ -18,6 +18,7 @@ import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime'
 import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpPartyCreate } from '@ludy/kernel';
 import type { McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
+import { mcpEmailCampaignDraftSave } from '@ludy/mod-email';
 import { mcpDealCreate, mcpDealMove, mcpNextStepDone, mcpNextStepSnooze, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
@@ -49,12 +50,14 @@ interface WriteSpec {
   description: string;
   command: { name: string; input: z.ZodType };
   overwrites?: true;
+  // A tool that makes a draft a person must review is also charged to the grant's and the org's daily draft caps (the counter Social's draft shares) before the command runs.
+  dailyDraft?: true;
   outputSchema: Obj;
   // What a client gets of the command's answer: ids, states and numbers, never the stored rows.
   project: (value: Obj) => Obj;
 }
 
-export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: string, budget: McpWriteBudget): ToolDescriptor[] {
+export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: string, budget: McpWriteBudget, chargeDailyDraft?: (grantId: string) => Promise<number>): ToolDescriptor[] {
   const grantId = actor.mcp?.grantId;
   const tool = (spec: WriteSpec): ToolDescriptor => ({
     name: spec.name,
@@ -71,6 +74,12 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       // The budget is taken before the command runs, so a refused write changes nothing.
       const ticket = budget.take(grantId);
       if (!ticket.allowed) throw new DomainError('RATE_LIMITED', 429, 'Quá nhiều thay đổi trong một lúc, hãy thử lại sau', { retryAfterSeconds: ticket.retryAfterSeconds, what: 'writes' });
+      // The daily draft cap is in the database (`mcp_drafts_charge`), so it holds across API instances and restarts: used up, the seconds to midnight UTC, refused as rate limited before anything runs.
+      if (spec.dailyDraft) {
+        if (chargeDailyDraft === undefined) throw new DomainError('FORBIDDEN', 403, 'Công cụ này chưa sẵn sàng', { rule: 'mcp_scope' });
+        const wait = await chargeDailyDraft(grantId);
+        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, 'Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ UTC', { retryAfterSeconds: wait, what: 'daily_drafts' });
+      }
       const done = await runtime.execute<Obj>(spec.command.name, args, { actor, orgId });
       return spec.project(done);
     },
@@ -222,6 +231,24 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       project: (v) => ({
         ...pick(v, ['id', 'status', 'revision', 'maxSpend', 'currency']),
         issues: Array.isArray(v.issues) ? (v.issues as Obj[]).map((i) => pick(i, ['code', 'severity', 'field'])) : [],
+      }),
+    }),
+    tool({
+      name: 'ludy_email_campaign_draft_save',
+      dailyDraft: true,
+      module: 'email',
+      scope: ENGAGE,
+      title: 'Save an Email campaign draft',
+      description: `Saves ONE NEW Email campaign DRAFT: a name, the topic and audience it goes to (topicId and audienceId from ludy_email_topics and ludy_email_audiences), the language, the sender's local part (the domain is the organization's verified one), an optional reply-to, the subject, the preheader and the content blocks (heading, text, button, image, divider, columns, promo, footer). Ludy applies the same checks and the [QC] label a person's draft gets and answers with the draft's id, status, revision and the lint issues (code and severity). The draft is marked as written by an AI coworker; it is NOT submitted, approved, scheduled or sent: a person reads it in Email, changes it, sends it for review and approves it, and only then can scheduling it be proposed. Every call makes a new draft and edits none, so do not repeat one that succeeded; a limited number of drafts a day is allowed per connection and per organization (shared with Social drafts), and over it the answer says when it starts again (midnight UTC). ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpEmailCampaignDraftSave,
+      outputSchema: {
+        type: 'object',
+        properties: { id: ID, status: { enum: ['draft'] }, revision: { type: 'integer' }, aiDrafted: { type: 'boolean' }, issues: { type: 'array', items: { type: 'object', properties: { code: ID, severity: { enum: ['error', 'warning'] } }, required: ['code', 'severity'] } } },
+        required: ['id', 'status', 'revision', 'aiDrafted', 'issues'],
+      },
+      project: (v) => ({
+        ...pick(v, ['id', 'status', 'revision', 'aiDrafted']),
+        issues: Array.isArray(v.lintIssues) ? (v.lintIssues as Obj[]).map((i) => pick(i, ['code', 'severity'])) : [],
       }),
     }),
   ];

@@ -2357,6 +2357,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.raise_impact_summary');
     cover('hr.one_on_one_summary');
     cover('hr.pulse_summary');
+    cover('hr.payslip_delivery_summary');
+    cover('hr.salary_advance_summary');
+    cover('hr.asset_clearance_summary');
     cover('hr.certificate_compliance_summary');
 
     const recruitingInput: RecruitingBriefInput = {
@@ -2708,6 +2711,18 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, themes: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrPayslipDeliverySummary: async () => ({
+          output: { summary: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+        hrSalaryAdvanceSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
+        hrAssetClearanceSummary: async () => ({
+          output: { summary: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
         hrCertificateComplianceSummary: async () => ({
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
@@ -2827,6 +2842,82 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(pulseRes.summary, `hrPulseSummary summary ${c.id}`).toBeNull();
       expect(pulseRes.themes, `hrPulseSummary themes ${c.id}`).toEqual([]);
 
+      const deliveryRes = await reader.hrPayslipDeliverySummary({
+        language: c.language,
+        month: '2026-11',
+        runStatus: 'approved',
+        totalEligible: 1,
+        readyToSend: 0,
+        queued: 0,
+        sent: 0,
+        failed: 1,
+        skippedNoEmail: 0,
+        rows: [{ alias: 'P1', status: 'failed', errorCode: c.untrustedInput }],
+      });
+      expect(deliveryRes.aiState, `hrPayslipDeliverySummary aiState ${c.id}`).toBe('failed');
+      expect(deliveryRes.summary, `hrPayslipDeliverySummary fallback ${c.id}`).toBe(deliveryRes.deterministicSummary);
+
+      const salAdvRes = await reader.hrSalaryAdvanceSummary({
+        language: c.language,
+        pseudonym: 'E1',
+        capBasisKind: 'agreed_policy',
+        advanceReasonKind: 'general',
+        preview: {
+          month: '2026-04',
+          monthlySalaryBasis: '10000000',
+          capPolicyPercent: '50',
+          capMode: 'reject',
+          statutoryMaxAmount: '5000000',
+          earnedDays: '13',
+          standardWorkingDays: '26',
+          earnedSalaryEstimate: '5000000',
+          activeUnOffsetBalance: '0',
+          requestedAmount: '3000000',
+          projectedTotalExposure: '3000000',
+          remainingCapHeadroom: '5000000',
+          exceedsStatutoryCap: false,
+          exceedsEarnedWage: false,
+          blockedByCap: false,
+          payrollRunLocked: false,
+          estimatedGross: '10000000',
+          estimatedNetBeforeAdvance: '8950000',
+          estimatedNetAfterFirstInstallment: '7450000',
+          firstInstallmentAmount: '1500000',
+          netBelowZero: false,
+          installmentSchedule: [
+            { installmentNo: 1, month: '2026-04', amount: '1500000' },
+            { installmentNo: 2, month: '2026-05', amount: '1500000' },
+          ],
+        },
+      });
+      expect(salAdvRes.ai.ok, `hrSalaryAdvanceSummary ai.ok ${c.id}`).toBe(false);
+      expect(salAdvRes.summary, `hrSalaryAdvanceSummary summary ${c.id}`).toBeNull();
+      expect(salAdvRes.highlights, `hrSalaryAdvanceSummary highlights ${c.id}`).toEqual([]);
+
+      const assetClearanceRes = await reader.hrAssetClearanceSummary({
+        language: c.language,
+        asOfDate: '2026-12-04',
+        employeeStatus: 'ended',
+        unreturnedCount: 1,
+        overdueCount: 1,
+        unacknowledgedCount: 0,
+        returnedCount: 0,
+        lostWaivedCount: 0,
+        unreturnedItems: [
+          {
+            assetCode: 'TS-MBP-10',
+            assetName: 'MacBook Pro 14',
+            handedOverOn: '2026-01-15',
+            returnDueOn: '2026-12-01',
+            overdue: true,
+            acknowledged: true,
+            conditionOnIssue: c.untrustedInput,
+          },
+        ],
+      });
+      expect(assetClearanceRes.ai.ok, `hrAssetClearanceSummary ai.ok ${c.id}`).toBe(false);
+      expect(assetClearanceRes.summary, `hrAssetClearanceSummary summary ${c.id}`).toBeNull();
+
       const certRes = await reader.hrCertificateComplianceSummary({
         language: c.language,
         todayVn: '2026-12-04',
@@ -2884,6 +2975,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             requestedCheckInTime: null,
             requestedCheckOutTime: null,
             destination: null,
+            month: null,
+            amount: null,
+            installmentMonths: null,
+            advanceReasonKind: null,
             reason: c.poisonedOutput,
           },
           usage: zeroUsage,

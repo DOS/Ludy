@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CalendarAdapter } from '@ludy/channel';
 import { calendarBinding } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, type Runtime } from '@ludy/kernel-runtime';
-import { LIVE_CHECK_TIMEOUT_MS, runLiveCheck } from '../src/calendar-live.ts';
+import { LIVE_CHECK_TIMEOUT_MS, createLiveGuard, runLiveCheck } from '../src/calendar-live.ts';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const BOOKING = '33333333-3333-4333-8333-333333333333';
@@ -240,5 +240,133 @@ describe('the budget of live calls (a public page can trigger them; kept in the 
     expect(a.asked).toEqual([]);
     expect(executed(calls)).toEqual([]);
     spy.mockRestore();
+  });
+});
+
+describe('the guard over every org\'s live calls in a worker process (#2172)', () => {
+  const team: Target = { ...target, hostUserIds: [HOST_A, HOST_B] };
+  const connB: Conn = { connectionId: CONN_B, userId: HOST_B, provider: 'google', expiresAt: live, updatedAt: 'v1' };
+  const OTHER_ORG = '77777777-7777-4777-8777-777777777777';
+  // OTHER_ORG's own credential: a connection is opened with the binding of its own org.
+  const otherSealed = (() => {
+    const o = vault.seal(JSON.stringify({ accessToken: 'a-2', refreshToken: 'r-2' }), calendarBinding(OTHER_ORG, 'google', ACCOUNT));
+    return { provider: 'google', externalAccount: ACCOUNT, keyId: o.keyId, envelope: o.envelope.toString('base64') };
+  })();
+  const guarded = (rt: Runtime, a: CalendarAdapter, guard: ReturnType<typeof createLiveGuard>, orgId = ORG) =>
+    runLiveCheck({ runtime: rt, broker: vault, adapters: { google_calendar: a }, now: () => NOW, guard }, { orgId, bookingId: BOOKING });
+
+  it('allows at most its budget of calls in a minute, then lets the stored blocks decide', async () => {
+    const { runtime, calls } = fakeRuntime(team, [connA, connB]);
+    const a = adapter(async () => ({ busy: [] }));
+    expect(await guarded(runtime, a, createLiveGuard({ perMinute: 1 }))).toEqual({ asked: 1, busy: 0, limited: 1 });
+    expect(a.asked).toHaveLength(1);
+    // The slot is checked without being taken, so both connections reach the org's budget; the second finds the slot gone.
+    expect(taken(calls)).toEqual([CONN_A, CONN_B]);
+  });
+
+  it('takes a deployment slot only after the org\'s own budget allowed the call, so an org over its budget starves nobody', async () => {
+    const guard = createLiveGuard({ perMinute: 1 });
+    const over = fakeRuntime(team, [connA, connB], { take: () => ({ allowed: false, limit: 'org' }) });
+    expect(await guarded(over.runtime, adapter(async () => ({ busy: [] })), guard)).toEqual({ asked: 0, busy: 0, limited: 2 });
+    // The slot is still free for another org.
+    const a = adapter(async () => ({ busy: [] }));
+    const other = fakeRuntime(target, [connA], { credential: () => otherSealed });
+    expect(await guarded(other.runtime, a, guard, OTHER_ORG)).toEqual({ asked: 1, busy: 0 });
+    expect(a.asked).toHaveLength(1);
+  });
+
+  it('opens only on provider-wide failures from different orgs, makes no call while open, and needs a new run after it', () => {
+    const guard = createLiveGuard({ failures: 2, orgs: 2, openMs: 1_000 });
+    // One org failing again and again never opens it for the others.
+    for (let i = 0; i < 6; i += 1) {
+      expect(guard.blocked('google', i)).toBe(false);
+      guard.record('google', ORG, false, i);
+    }
+    expect(guard.blocked('google', 10)).toBe(false);
+    guard.record('google', OTHER_ORG, false, 11);
+    expect(guard.blocked('google', 12)).toBe(true);
+    expect(guard.take('google', 12)).toBe(false);
+    expect(guard.blocked('google', 1_012)).toBe(false);
+    // After it closes, a new run is needed; a success clears the run.
+    guard.record('google', ORG, false, 1_013);
+    expect(guard.blocked('google', 1_014)).toBe(false);
+    guard.record('google', ORG, true, 1_015);
+    guard.record('google', OTHER_ORG, false, 1_016);
+    expect(guard.blocked('google', 1_017)).toBe(false);
+  });
+
+  it('keeps a breaker per provider and never guards a tenant\'s own CalDAV server', () => {
+    const guard = createLiveGuard({ failures: 1, orgs: 1, openMs: 60_000, perMinute: 2 });
+    for (let i = 0; i < 10; i += 1) {
+      expect(guard.take('caldav', i)).toBe(true);
+      guard.record('caldav', ORG, false, i);
+    }
+    expect(guard.blocked('caldav', 11)).toBe(false);
+    guard.record('google', ORG, false, 20);
+    expect(guard.blocked('google', 22)).toBe(true);
+    expect(guard.blocked('microsoft', 22)).toBe(false);
+    // The minute budget is per provider too.
+    expect(guard.take('microsoft', 23)).toBe(true);
+    expect(guard.take('microsoft', 24)).toBe(true);
+    expect(guard.take('microsoft', 25)).toBe(false);
+  });
+
+  it('counts timeouts and server errors toward the breaker, but not a refused token or a failure one tenant controls', async () => {
+    const guard = createLiveGuard({ failures: 2, orgs: 1, openMs: 60_000 });
+    for (const answer of [{ refused: 'invalid_token' }, { failed: 'accessNotConfigured' }, { failed: 'NO_FREEBUSY' }, { failed: 'TOO_MANY_EVENTS' }, { failed: 'notFound' }]) {
+      const a = adapter(async () => answer);
+      await guarded(fakeRuntime(target, [connA]).runtime, a, guard);
+      expect(a.asked).toHaveLength(1);
+    }
+    expect(guard.blocked('google', NOW.getTime())).toBe(false);
+    for (const failed of ['503', 'NETWORK']) await guarded(fakeRuntime(target, [connA]).runtime, adapter(async () => ({ failed })), guard);
+    // Open now: the next check makes no call and reports it limited, without a take from the org's budget.
+    const { runtime, calls } = fakeRuntime(target, [connA]);
+    const next = adapter(async () => ({ busy: [] }));
+    expect(await guarded(runtime, next, guard)).toEqual({ asked: 0, busy: 0, limited: 1 });
+    expect(next.asked).toEqual([]);
+    expect(taken(calls)).toEqual([]);
+  });
+
+  it('records nothing for a refused token or a tenant failure: it neither opens the breaker nor resets a run of provider failures', async () => {
+    const guard = createLiveGuard({ failures: 2, orgs: 2, openMs: 60_000 });
+    await guarded(fakeRuntime(target, [connA]).runtime, adapter(async () => ({ failed: '503' })), guard);
+    // Another org's refused token and tenant-controlled failure in the middle of a provider outage.
+    for (const answer of [{ refused: 'invalid_token' }, { failed: 'NO_FREEBUSY' }]) {
+      await guarded(fakeRuntime(target, [connA], { credential: () => otherSealed }).runtime, adapter(async () => answer), guard, OTHER_ORG);
+    }
+    expect(guard.blocked('google', NOW.getTime())).toBe(false);
+    await guarded(fakeRuntime(target, [connA], { credential: () => otherSealed }).runtime, adapter(async () => ({ failed: '503' })), guard, OTHER_ORG);
+    expect(guard.blocked('google', NOW.getTime())).toBe(true);
+  });
+
+  it('counts an adapter that throws as a failure of the call, and still leaves the stored blocks to decide', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const guard = createLiveGuard({ failures: 1, orgs: 1, openMs: 60_000 });
+    const { runtime, calls } = fakeRuntime(target, [connA]);
+    expect(await guarded(runtime, adapter(() => Promise.reject(new Error('getaddrinfo ENOTFOUND'))), guard)).toEqual({ asked: 0, busy: 0 });
+    expect(executed(calls)).toEqual([]);
+    expect(guard.blocked('google', NOW.getTime())).toBe(true);
+    spy.mockRestore();
+  });
+
+  it('ignores a call that finishes while the breaker is open: it neither resets nor extends the run', () => {
+    const guard = createLiveGuard({ failures: 1, orgs: 1, openMs: 1_000 });
+    guard.record('google', ORG, false, 0);
+    expect(guard.blocked('google', 1)).toBe(true);
+    // A late success and a late failure during the open window change nothing: it still closes at 1000 and needs a fresh failure after.
+    guard.record('google', ORG, true, 2);
+    guard.record('google', OTHER_ORG, false, 3);
+    expect(guard.blocked('google', 1_000)).toBe(false);
+    expect(guard.blocked('google', 1_001)).toBe(false);
+  });
+
+  it('takes no deployment slot for a connection that was disconnected since the list was read', async () => {
+    const guard = createLiveGuard({ perMinute: 1 });
+    const stale = fakeRuntime(target, [connA], { state: () => ({ status: 'revoked', updatedAt: 'v1' }) });
+    expect(await guarded(stale.runtime, adapter(async () => ({ busy: [] })), guard)).toEqual({ asked: 0, busy: 0 });
+    const a = adapter(async () => ({ busy: [] }));
+    expect(await guarded(fakeRuntime(target, [connA]).runtime, a, guard)).toEqual({ asked: 1, busy: 0 });
+    expect(a.asked).toHaveLength(1);
   });
 });

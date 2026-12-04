@@ -107,6 +107,7 @@ import {
 } from './attendance-coworker-ai.ts';
 import { draftProbationSummary, hrProbationAi, type HrProbationPorts } from './hr-probation-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
+import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
 import { draftOkrCheckinSummary, hrOkrAi, type HrOkrPorts } from './hr-okr-ai.ts';
 import {
@@ -115,6 +116,16 @@ import {
   summarizePulseSurveyThemes,
   type HrStage8dPorts,
 } from './hr-stage8d-ai.ts';
+import {
+  hrPayslipDeliveryAi,
+  summarizePayslipDelivery,
+  type HrPayslipDeliveryPorts,
+} from './hr-payslip-delivery-ai.ts';
+import {
+  hrAssetClearanceAi,
+  summarizeEmployeeAssetClearance,
+  type HrAssetClearancePorts,
+} from './hr-asset-clearance-ai.ts';
 import {
   hrCertificatesAi,
   summarizeEmployeeCertificates,
@@ -156,6 +167,7 @@ import type {
 } from '@ludy/kernel-contract';
 import type {
   HrAddendumCheckSource,
+  HrAssetClearanceAiSource,
   HrCandidateCvMeta,
   HrCertificateComplianceSource,
   HrContractRenewalCheckSource,
@@ -164,10 +176,12 @@ import type {
   HrLaborCheckSnapshot,
   HrOkrDraftSource,
   HrOneOnOneAiSource,
+  HrPayslipDeliveryAiSource,
   HrProbationBriefSource,
   HrPulseThemeAiSource,
   HrRaiseImpactSource,
   HrRecruitingBriefSnapshot,
+  HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
   HrSelfAiStatusContext,
   HrSelfPolicySearchContext,
@@ -930,6 +944,24 @@ export function createRpcHandler(
     suggestionBudget(),
     suggestionBudget(),
   );
+  const payslipDeliveryAi = hrPayslipDeliveryAi(
+    conversationReader?.hrPayslipDeliverySummary
+      ? { hrPayslipDeliverySummary: conversationReader.hrPayslipDeliverySummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const salaryAdvanceAi = hrSalaryAdvanceAi(
+    conversationReader?.hrSalaryAdvanceSummary
+      ? { hrSalaryAdvanceSummary: conversationReader.hrSalaryAdvanceSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const assetClearanceAi = hrAssetClearanceAi(
+    conversationReader?.hrAssetClearanceSummary
+      ? { hrAssetClearanceSummary: conversationReader.hrAssetClearanceSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const certificatesAi = hrCertificatesAi(
     conversationReader?.hrCertificateComplianceSummary
       ? {
@@ -1289,10 +1321,21 @@ export function createRpcHandler(
     isAiStopped: async (includeNotes = false) =>
       (await runtime.query<{ aiStopped: boolean }>('hr.self.ai_status', { includeNotes }, { actor, orgId })).aiStopped,
   });
+  const hrSalaryAdvancePorts = (orgId: string, actor: UserActor): HrSalaryAdvancePorts => ({
+    readSource: (input) => runtime.query<HrSalaryAdvanceAiSource>('hr.self.salary_advance.ai_source', input, { actor, orgId }),
+    readAiStatus: () => runtime.query<HrSelfAiStatusContext>('hr.self.ai_status', { includeNotes: false }, { actor, orgId }),
+    isAiStopped: async () =>
+      (await runtime.query<{ aiStopped: boolean }>('hr.self.ai_status', { includeNotes: false }, { actor, orgId })).aiStopped,
+  });
   const hrAddendumPorts = (orgId: string, actor: UserActor): HrAddendumPorts => ({
     read: (input) => runtime.query<HrAddendumCheckSource>('hr.addendum.check.read', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
     record: (input) => runtime.execute('hr.addendum.check.audit', input, { actor, orgId }),
+  });
+  const hrPayslipDeliveryPorts = (orgId: string, actor: UserActor): HrPayslipDeliveryPorts => ({
+    read: (input) => runtime.query<HrPayslipDeliveryAiSource>('hr.payslip.email.ai_source', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
+    record: (input) => runtime.execute('hr.payslip.email.ai_audit', input, { actor, orgId }),
   });
   const hrContractRenewalPorts = (orgId: string, actor: UserActor): HrContractRenewalPorts => ({
     read: (input) => runtime.query<HrContractRenewalCheckSource>('hr.contract.renewal_check.read', input, { actor, orgId }),
@@ -1321,6 +1364,11 @@ export function createRpcHandler(
     recordOneOnOneAudit: (input) => runtime.execute('hr.one_on_one.draft_audit', input, { actor, orgId }),
     readPulseSource: (input) => runtime.query<HrPulseThemeAiSource>('hr.pulse.survey.ai_source', input, { actor, orgId }),
     recordPulseAudit: (input) => runtime.execute('hr.pulse.survey.theme_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrAssetClearancePorts = (orgId: string, actor: UserActor): HrAssetClearancePorts => ({
+    readSource: (input) => runtime.query<HrAssetClearanceAiSource>('hr.assets.clearance_ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.assets.clearance_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
@@ -1860,6 +1908,21 @@ export function createRpcHandler(
         },
         salaryAdvance: {
           list: os.hr.self.salaryAdvance.list.handler(hrQuery('hr.self.salary_advance.list')),
+          preview: os.hr.self.salaryAdvance.preview.handler(hrQuery('hr.self.salary_advance.preview')),
+          summary: os.hr.self.salaryAdvance.summary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeSelfSalaryAdvance(
+                salaryAdvanceAi,
+                hrSalaryAdvancePorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
           submit: os.hr.self.salaryAdvance.submit.handler(hrCommand('hr.self.salary_advance.submit')),
           cancel: os.hr.self.salaryAdvance.cancel.handler(hrCommand('hr.self.salary_advance.cancel')),
         },
@@ -1923,6 +1986,7 @@ export function createRpcHandler(
         ),
         assets: {
           list: os.hr.self.assets.list.handler(hrQuery('hr.self.assets.list')),
+          acknowledge: os.hr.self.assets.acknowledge.handler(hrCommand('hr.self.assets.acknowledge')),
         },
         certificates: {
           list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
@@ -2031,6 +2095,10 @@ export function createRpcHandler(
         approveL1: os.hr.salaryAdvances.approveL1.handler(hrCommand('hr.salary_advance.approve_l1')),
         approveFinal: os.hr.salaryAdvances.approveFinal.handler(hrCommand('hr.salary_advance.approve_final')),
         reject: os.hr.salaryAdvances.reject.handler(hrCommand('hr.salary_advance.reject')),
+        settings: {
+          get: os.hr.salaryAdvances.settings.get.handler(hrQuery('hr.salary_advance.settings.get')),
+          set: os.hr.salaryAdvances.settings.set.handler(hrCommand('hr.salary_advance.settings.set')),
+        },
       },
       businessTrips: {
         list: os.hr.businessTrips.list.handler(hrQuery('hr.business_trip.list')),
@@ -2105,8 +2173,23 @@ export function createRpcHandler(
       },
       assets: {
         list: os.hr.assets.list.handler(hrQuery('hr.assets.list')),
+        ledger: os.hr.assets.ledger.handler(hrQuery('hr.assets.ledger')),
         assign: os.hr.assets.assign.handler(hrCommand('hr.assets.assign')),
         updateStatus: os.hr.assets.updateStatus.handler(hrCommand('hr.assets.update_status')),
+        clearanceSummary: os.hr.assets.clearanceSummary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeAssetClearance(
+              assetClearanceAi,
+              hrAssetClearancePorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       certificates: {
         list: os.hr.certificates.list.handler(hrQuery('hr.certificates.list')),
@@ -2293,6 +2376,22 @@ export function createRpcHandler(
           publish: os.hr.payroll.payslips.publish.handler(hrCommand('hr.payslip.publish')),
           receipts: os.hr.payroll.payslips.receipts.handler(hrQuery('hr.payslip.receipt.list')),
           resolveDispute: os.hr.payroll.payslips.resolveDispute.handler(hrCommand('hr.payslip.dispute.resolve')),
+          emailList: os.hr.payroll.payslips.emailList.handler(hrQuery('hr.payslip.email.list')),
+          emailSend: os.hr.payroll.payslips.emailSend.handler(hrCommand('hr.payslip.email.send')),
+          emailDeliverySummary: os.hr.payroll.payslips.emailDeliverySummary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizePayslipDelivery(
+                payslipDeliveryAi,
+                hrPayslipDeliveryPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
       },
       policies: {
