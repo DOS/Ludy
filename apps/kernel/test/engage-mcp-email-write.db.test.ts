@@ -201,5 +201,9 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     await exec('email.campaign.submit', { id: ids[0] });
     expect((await run<{ id: string }>(COMMAND, mine(52), g)).id).toBeTruthy();
     expect((await refusal(run(COMMAND, mine(53), g))).code).toBe('CAMPAIGN_AI_DRAFT_LIMIT');
+    // Cancelling one frees a place the same way.
+    await exec('email.campaign.cancel', { id: ids[1] });
+    expect((await run<{ id: string }>(COMMAND, mine(54), g)).id).toBeTruthy();
+    expect((await refusal(run(COMMAND, mine(55), g))).code).toBe('CAMPAIGN_AI_DRAFT_LIMIT');
   });
 });
