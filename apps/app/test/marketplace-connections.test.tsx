@@ -77,6 +77,7 @@ const connection = (over: Partial<MarketplaceConnection> = {}): MarketplaceConne
   ordersWaiting: 0,
   authorizeState: null,
   reauthorizeBy: null,
+  autoConfirm: false,
   ...over,
 });
 
@@ -243,7 +244,7 @@ describe('MarketplaceConnectionsCard', () => {
       connections: [connection()],
     });
     const labels = [...full.matchAll(/<label\b([^>]*)>/g)];
-    expect(labels).toHaveLength(5);
+    expect(labels).toHaveLength(6);
     const seenFor = new Set<string>();
     for (const match of labels) {
       const attrs = match[1] ?? '';
@@ -580,6 +581,40 @@ describe('MarketplaceConnectionsCard', () => {
     expect(html).toContain('Kết nối dùng được');
     expect(html).toContain('Lấy đơn ngay');
     expect(html).toContain('Kiểm tra kết nối');
+  });
+
+  it('renders the auto-confirm toggle for owners and admins on active connections with >=44px target and explains the first-confirm gate (#2802)', () => {
+    const viCatalog = catalog('vi').marketplaceConnections;
+    const unconfirmed = card('owner', { connections: [connection({ autoConfirm: false, platformConfirmed: false })] });
+    expect(unconfirmed).toContain('data-testid="marketplace-auto-confirm-toggle"');
+    expect(unconfirmed).toContain(esc(en.marketplaceConnections.autoConfirmLabel));
+    expect(unconfirmed).toContain(esc(en.marketplaceConnections.autoConfirmNeedsManualNote));
+    expect(unconfirmed).not.toContain(esc(en.marketplaceConnections.autoConfirmReadyNote));
+    const labelMatch = new RegExp(`<label\\b([^>]*)>([\\s\\S]*?${rx(esc(en.marketplaceConnections.autoConfirmLabel))}[\\s\\S]*?)<\\/label>`).exec(unconfirmed);
+    const toggleLabel = labelMatch?.[1] ?? '';
+    const toggleFor = /\bfor="([^"]+)"/.exec(toggleLabel)?.[1] ?? '';
+    expect(toggleFor).not.toBe('');
+    expect(unconfirmed).toMatch(new RegExp(`<input\\b[^>]*\\bid="${rx(toggleFor)}"[^>]*type="checkbox"|<input\\b[^>]*type="checkbox"[^>]*\\bid="${rx(toggleFor)}"`));
+    expect(toggleLabel).toContain('min-h-11');
+    expect(toggleLabel).toContain('data-slot="label"');
+    expect(toggleLabel).toContain('font-normal');
+    expect(labelMatch?.[2] ?? '').not.toContain('marketplace-auto-confirm-toggle');
+
+    const readyVi = card('admin', { locale: 'vi', connections: [connection({ autoConfirm: true, platformConfirmed: true })] });
+    expect(readyVi).toContain(esc(viCatalog.autoConfirmLabel));
+    expect(readyVi).toContain(esc(viCatalog.autoConfirmReadyNote));
+    expect(readyVi).not.toContain(esc(viCatalog.autoConfirmNeedsManualNote));
+
+    // Members and viewers never see the toggle; they only see a read-only note when enabled, and nothing when off.
+    for (const role of ['member', 'viewer'] as const) {
+      expect(card(role, { connections: [connection({ autoConfirm: false })] })).not.toContain('marketplace-auto-confirm-toggle');
+      expect(card(role, { connections: [connection({ autoConfirm: false })] })).not.toContain(esc(en.marketplaceConnections.autoConfirmReadOnlyOn));
+      expect(card(role, { connections: [connection({ autoConfirm: true })] })).not.toContain('marketplace-auto-confirm-toggle');
+      expect(card(role, { connections: [connection({ autoConfirm: true })] })).toContain(esc(en.marketplaceConnections.autoConfirmReadOnlyOn));
+    }
+
+    // Inactive connections never show the toggle.
+    expect(card('owner', { connections: [connection({ status: 'expired', autoConfirm: true })] })).not.toContain('marketplace-auto-confirm-toggle');
   });
 });
 

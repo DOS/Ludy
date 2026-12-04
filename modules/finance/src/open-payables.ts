@@ -6,6 +6,7 @@ import type { QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, PAYABLE_ACCOUNT } from '@ludy/l10n-vn';
 import { canonical } from './domain/money.ts';
 import type { PayableDocument } from './domain/cash-forecast.ts';
+import { settledFxAmountsByDocument } from './fx-settlement.ts';
 
 // Who the entity owes on 331 as of `today`: the credit minus the debit per supplier (a party and the parties marked as its duplicates are one), positive balances only, the largest first, at most `limit`.
 // Lines that name no party are not here: see partylessPayables.
@@ -68,6 +69,20 @@ export async function purchaseDocuments(ctx: QueryContext, entity: string, asOf:
     .orderBy('d.id')
     .limit(limit)
     .execute();
-  return rows.map((r) => ({ partyId: r.party_id, id: r.id, series: r.invoice_series, number: r.invoice_number, date: r.invoice_date, dueDate: r.due_date, total: r.total, currency: r.currency }));
+  const settled = await settledFxAmountsByDocument(ctx, rows.map((r) => r.id), asOf);
+  return rows.map((r) => {
+    const fx = settled.get(r.id.toLowerCase());
+    return {
+      partyId: r.party_id,
+      id: r.id,
+      series: r.invoice_series,
+      number: r.invoice_number,
+      date: r.invoice_date,
+      dueDate: r.due_date,
+      total: r.total,
+      currency: r.currency,
+      ...(fx ? { settledBookVnd: canonical(fx.settledBookVnd) } : {}),
+    };
+  });
 }
 

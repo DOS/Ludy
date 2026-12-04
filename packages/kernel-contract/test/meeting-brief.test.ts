@@ -14,6 +14,7 @@ const facts = (over: Partial<BriefFacts> = {}): BriefFacts => ({
   items: [item()],
   customer: { partyId: ID, name: 'Công ty A' },
   deals: [{ id: ID, title: 'Gói năm', stage: 'Mới', amount: '15000000.00', expectedClose: '2026-12-31' }],
+  supplier: null,
   empty: false,
   ...over,
 });
@@ -44,7 +45,54 @@ describe('the numbered facts', () => {
 
   it('list no decision and no item without a previous meeting the member read, and nothing for an empty brief', () => {
     expect(briefLines(facts({ previous: null, decisions: [], items: [] })).map((l) => l.kind)).toEqual(['deal']);
-    expect(briefLines(facts({ previous: null, decisions: [], items: [], customer: null, deals: [], empty: true }))).toEqual([]);
+    expect(briefLines(facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true }))).toEqual([]);
+  });
+
+  it('numbers supplier payables and recent bills after deals, omits payable line when count is zero, and caps at 27 lines', () => {
+    const supplierFacts = facts({
+      previous: null,
+      decisions: [],
+      items: [],
+      deals: [],
+      customer: { partyId: ID, name: 'NCC Minh Long' },
+      supplier: {
+        partyId: ID,
+        payableCount: 2,
+        payableTotals: [
+          { currency: 'VND', amount: '25000000' },
+          { currency: 'USD', amount: '1200.5' },
+        ],
+        oldestPayableDate: '2026-11-01',
+        recentBills: [
+          { id: ID, number: 'HD-003', date: '2026-11-25', total: '15000000', currency: 'VND', paid: false },
+          { id: ID, number: 'HD-002', date: '2026-11-01', total: '1200.5', currency: 'USD', paid: false },
+          { id: ID, number: 'HD-001', date: '2026-10-15', total: '8000000', currency: 'VND', paid: true },
+        ],
+      },
+    });
+    const lines = briefLines(supplierFacts);
+    expect(lines.map((l) => [l.n, l.kind])).toEqual([
+      [1, 'supplier_payable'],
+      [2, 'supplier_bill'],
+      [3, 'supplier_bill'],
+      [4, 'supplier_bill'],
+    ]);
+    expect(lines[0]?.source).toEqual({ type: 'supplier', id: ID });
+    expect(lines[0]?.text).toBe('Supplier payable for NCC Minh Long: 25.000.000 VND, 1.200,5 USD; 2 unpaid bills; since 2026-11-01');
+    expect(lines[1]?.text).toBe('Recent supplier bill for NCC Minh Long: number: HD-003; date: 2026-11-25; total: 15.000.000 VND; unpaid');
+    expect(lines[3]?.text).toBe('Recent supplier bill for NCC Minh Long: number: HD-001; date: 2026-10-15; total: 8.000.000 VND; paid');
+
+    const paidOnly = briefLines({
+      ...supplierFacts,
+      supplier: {
+        partyId: ID,
+        payableCount: 0,
+        payableTotals: [],
+        oldestPayableDate: null,
+        recentBills: [{ id: ID, number: 'HD-001', date: '2026-10-15', total: '8000000', currency: 'VND', paid: true }],
+      },
+    });
+    expect(paidOnly.map((l) => l.kind)).toEqual(['supplier_bill']);
   });
 });
 

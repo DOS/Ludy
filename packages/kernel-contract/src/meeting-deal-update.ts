@@ -4,7 +4,7 @@
 //   meetings.deal_update.status   whether the button shows (a deal linked, minutes published, the deal open, Vy allowed now)
 //   meetings.deal_update.propose  the one model call (apps/kernel member-vy-ports.ts), the answer checked by code, nothing stored but counts
 //   meetings.deal_update.confirm  the recorder's command: re-reads the minutes and the link, checks the texts again, then crm.deal.meeting_update.apply writes the next step as a task, the note
-//                                 as a comment of that task, and closes the stale-deal reminder
+//                                 as the description of that task, and closes the stale-deal reminder
 // The model never writes the day: it is the parsed date of the action item the next step is about.
 import { z } from 'zod';
 import { FOLLOWUP_NOTE_STATES, followupNoteProblem, type FollowupTextProblem } from './meeting-followup.ts';
@@ -36,7 +36,7 @@ export const zDealUpdateStatus = z.strictObject({
   deal: z.strictObject({ id: zId, title: z.string(), stage: z.string() }).nullable(),
   // The published minutes as they stand now (a hash), for a recorder who writes the update by hand: confirm refuses it when the minutes changed since.
   minutesKey: z.string().max(80).nullable(),
-  // Whether the meeting is open to the whole organization. False (an attendees-only meeting): the task and its comment a save makes can be read by every member, so the card asks for a tick first and confirm refuses without it (#6109).
+  // Whether the meeting is open to the whole organization. False (an attendees-only meeting): the task and its description a save makes can be read by every member, so the card asks for a tick first and confirm refuses without it (#6109).
   orgVisible: z.boolean(),
 });
 export type DealUpdateStatus = z.infer<typeof zDealUpdateStatus>;
@@ -90,7 +90,7 @@ export type DealMeetingUpdateApply = z.infer<typeof zDealMeetingUpdateApply>;
 
 export const zDealUpdateConfirmed = z.strictObject({
   dealId: zId,
-  // The task the update became (the next step, or a task of fixed title that holds the note as a comment).
+  // The task the update became (the next step, or a task of fixed title that holds the note as its description).
   taskId: zId,
   noteSaved: z.boolean(),
   // How many open stale-deal reminders the update closed.

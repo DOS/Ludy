@@ -15,6 +15,7 @@ import { ErrorText } from './ui.tsx';
 import { askBlocked } from './meeting-ask.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -93,6 +94,10 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
   const decisions = of('decision');
   const items = of('item');
   const deals = of('deal');
+  const supplierPayable = of('supplier_payable');
+  const supplierBills = of('supplier_bill');
+  const hasSupplier = facts.supplier !== null && (supplierPayable.length > 0 || supplierBills.length > 0);
+  const formatMoney = (amount: string, currency: string): string => f.money(amount, currency);
   return (
     <div className="space-y-3 text-sm">
       {decisions.length > 0 && (
@@ -141,7 +146,51 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           </ol>
         </section>
       )}
-      {facts.customer && deals.length === 0 && (
+      {hasSupplier && facts.supplier && (
+        <section className="space-y-1" data-testid="brief-supplier">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('supplier', { name: facts.customer.name }) : t('supplierNoName')}</h3>
+            <Link to="/o/$slug/vendors" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-vendor-link">
+              {t('openVendors')}
+            </Link>
+          </div>
+          {facts.supplier.payableCount === 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="brief-supplier-settled">
+              {t('supplierNoPayable')}
+            </p>
+          )}
+          <ol className="space-y-1">
+            {supplierPayable[0] && (
+              <li key={supplierPayable[0].n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                <FactNumber n={supplierPayable[0].n} />
+                <span className="font-medium">
+                  {t('supplierPayable', {
+                    totals: facts.supplier.payableTotals.map((total) => formatMoney(total.amount, total.currency)).join(', '),
+                    count: facts.supplier.payableCount,
+                  })}
+                </span>
+                {facts.supplier.oldestPayableDate !== null && (
+                  <span className="text-xs text-muted-foreground">{t('supplierPayableSince', { date: f.date(facts.supplier.oldestPayableDate) })}</span>
+                )}
+              </li>
+            )}
+            {supplierBills.map((line, index) => {
+              const bill = facts.supplier?.recentBills[index];
+              if (!bill) return null;
+              return (
+                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                  <FactNumber n={line.n} />
+                  <span className="font-medium">{bill.number !== '' ? bill.number : t('supplierBillNoNumber')}</span>
+                  <span className="text-xs text-muted-foreground">{f.date(bill.date)}</span>
+                  <span>{formatMoney(bill.total, bill.currency)}</span>
+                  <Badge variant={bill.paid ? 'success' : 'outline'}>{bill.paid ? t('billPaid') : t('billUnpaid')}</Badge>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
+      {facts.customer && deals.length === 0 && !hasSupplier && (
         <Link to="/o/$slug/contacts" params={{ slug }} className="text-sm text-link underline" title={t('openContacts')} data-testid="brief-customer-link">
           {facts.customer.name}
         </Link>

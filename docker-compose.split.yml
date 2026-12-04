@@ -31,6 +31,7 @@ x-ludy-env: &ludy-env
   PUBLIC_URL: http://localhost:${SPLIT_PORT:-18080}
   INBOUND_DOMAIN: inbound.ludy.test
   INBOUND_SECRET: split-stack-inbound-secret-0123456789abcdef
+  EMAIL_UNSUBSCRIBE_KEY: ${EMAIL_UNSUBSCRIBE_KEY:-73706c69742d737461636b2d756e7375627363726962652d6b65792d30313233}
   STORAGE: s3
   S3_ENDPOINT: http://minio:9000
   S3_REGION: us-east-1

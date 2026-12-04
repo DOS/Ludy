@@ -109,6 +109,21 @@ describe('allocateReceivable', () => {
     expect(allForeignAmountsOf(r.open, 'VND')).toBe(false);
   });
 
+  it('deducts direct FX settlements from specific invoices while keeping original invoice totals (#963)', () => {
+    const r = allocateReceivable(
+      [
+        { ...inv('1', '2026-08-01', '4950000', 'USD'), foreignTotal: '198' },
+        { ...inv('2', '2026-09-01', '4950000', 'USD'), foreignTotal: '198', settledBookVnd: '2500000', settledForeign: '100' },
+      ],
+      '7400000',
+      today,
+    );
+    expect(r.open.map((i) => [i.number, i.total, i.amountDue, i.foreignTotal, i.foreignAmountDue])).toEqual([
+      ['1', '4950000', '4950000', '198', '198'],
+      ['2', '4950000', '2450000', '198', '98'],
+    ]);
+  });
+
   it('sums foreign totals per currency accurately and sorts deterministically', () => {
     const r = allocateReceivable(
       [

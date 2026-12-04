@@ -92,17 +92,19 @@ vi.mock('../src/lib/api.ts', async () => {
                   }
                   const entityId = String(input.legalEntityId);
                   const effectiveFrom = String(input.effectiveFrom);
+                  const targetRegime = input.regime === 'tt133' ? 'tt133' : 'tt99';
                   testState.entities = testState.entities.map((e) =>
                     e.legalEntityId === entityId
                       ? {
                           ...e,
                           nextSwitchDate: null,
-                          scheduled: { effectiveFrom, cancellable: true },
-                          blockers: [{ code: 'ALREADY_TT99', effectiveFrom }],
+                          nextSwitchRegime: null,
+                          scheduled: { regime: targetRegime, effectiveFrom, cancellable: true },
+                          blockers: targetRegime === 'tt99' ? [{ code: 'ALREADY_TT99', effectiveFrom }] : [],
                         }
                       : e,
                   );
-                  return { legalEntityId: entityId, regime: 'tt99', chartVersion: '2026.1', effectiveFrom };
+                  return { legalEntityId: entityId, regime: targetRegime, chartVersion: '2026.1', effectiveFrom };
                 }
                 if (route === 'booksRegime.cancel') {
                   testState.cancelCalls.push(input);
@@ -116,17 +118,19 @@ vi.mock('../src/lib/api.ts', async () => {
                   }
                   const entityId = String(input.legalEntityId);
                   const effectiveFrom = String(input.effectiveFrom);
-                  testState.entities = testState.entities.map((e) =>
-                    e.legalEntityId === entityId
-                      ? {
-                          ...e,
-                          nextSwitchDate: effectiveFrom,
-                          scheduled: null,
-                          blockers: [],
-                        }
-                      : e,
-                  );
-                  return { legalEntityId: entityId, regime: 'tt99', chartVersion: '2026.1', effectiveFrom };
+                  let cancelledRegime = 'tt99';
+                  testState.entities = testState.entities.map((e) => {
+                    if (e.legalEntityId !== entityId) return e;
+                    cancelledRegime = e.scheduled?.regime ?? 'tt99';
+                    return {
+                      ...e,
+                      nextSwitchDate: effectiveFrom,
+                      nextSwitchRegime: cancelledRegime === 'tt133' ? 'tt133' : 'tt99',
+                      scheduled: null,
+                      blockers: [],
+                    };
+                  });
+                  return { legalEntityId: entityId, regime: cancelledRegime, chartVersion: '2026.1', effectiveFrom };
                 }
                 return {};
               },
@@ -174,6 +178,7 @@ const entity = (over: Partial<BooksRegimeEntity> = {}): BooksRegimeEntity => ({
   since: null,
   scheduled: null,
   nextSwitchDate: '2027-01-01',
+  nextSwitchRegime: 'tt99',
   blockers: [],
   ...over,
 });
@@ -357,7 +362,8 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     testState.entities = [
       entity({
         nextSwitchDate: null,
-        scheduled: { effectiveFrom: '2027-01-01', cancellable: true },
+        nextSwitchRegime: null,
+        scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: true },
         blockers: [{ code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' }],
       }),
     ];
@@ -423,7 +429,8 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     testState.entities = [
       entity({
         nextSwitchDate: null,
-        scheduled: { effectiveFrom: '2027-01-01', cancellable: true },
+        nextSwitchRegime: null,
+        scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: true },
         blockers: [
           { code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' },
           { code: 'PENDING_PROPOSALS', proposalIds: [PROP_A, PROP_B], nextSwitchDate: null, effectiveFrom: '2027-01-01' },
@@ -448,7 +455,8 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     testState.entities = [
       entity({
         nextSwitchDate: null,
-        scheduled: { effectiveFrom: '2027-01-01', cancellable: true },
+        nextSwitchRegime: null,
+        scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: true },
         blockers: [{ code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' }],
       }),
     ];
@@ -457,7 +465,8 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
       testState.entities = [
         entity({
           nextSwitchDate: null,
-          scheduled: { effectiveFrom: '2027-01-01', cancellable: true },
+          nextSwitchRegime: null,
+          scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: true },
           blockers: [
             { code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' },
             { code: 'PENDING_PROPOSALS', proposalIds: [PROP_A], nextSwitchDate: null, effectiveFrom: '2027-01-01' },
@@ -566,7 +575,8 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     testState.entities = [
       entity({
         nextSwitchDate: null,
-        scheduled: { effectiveFrom: '2027-01-01', cancellable: true },
+        nextSwitchRegime: null,
+        scheduled: { regime: 'tt99', effectiveFrom: '2027-01-01', cancellable: true },
         blockers: [{ code: 'ALREADY_TT99', effectiveFrom: '2027-01-01' }],
       }),
     ];
@@ -683,5 +693,60 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     expect(testState.setCalls).toHaveLength(2);
     expect(testState.setCalls[1]?.idempotencyKey).toBe(testState.setCalls[0]?.idempotencyKey);
     expect(container.querySelector('[data-testid="books-regime-done"]')?.textContent).toBe(en.booksRegime.doneChoose.replace('{date}', dateText));
+  });
+
+  it('submits regime: tt133 with step-up, announces switchback, and allows taking back the scheduled TT133 choice (#5310)', async () => {
+    testState.entities = [
+      entity({
+        regime: 'tt99',
+        since: '2026-01-01',
+        nextSwitchDate: '2027-01-01',
+        nextSwitchRegime: 'tt133',
+      }),
+    ];
+    const container = await mountCard('owner', 'en');
+    const dateText = formatDate('2027-01-01', 'en');
+    const choose133Label = en.booksRegime.choose133.replace('{date}', dateText);
+    const confirm133Label = en.booksRegime.confirmChoose133.replace('{date}', dateText);
+
+    await waitUntil(() => findButton(container, choose133Label) !== null, 'choose133 button rendered');
+    await act(async () => {
+      clickNode(findButton(container, choose133Label)!);
+    });
+    expect(container.querySelector('[data-testid="books-regime-conversion-draft-notice"]')?.textContent).toBe(en.booksRegime.chooseConversionDraftNotice);
+    expect(container.textContent).toContain(en.booksRegime.ack133);
+    await act(async () => {
+      setCheckboxChecked(container, true);
+    });
+    await act(async () => {
+      clickNode(findButton(container, confirm133Label)!);
+      await flushAsync();
+    });
+    await waitUntil(() => (container.querySelector('form')?.querySelector('input') ?? null) !== null, 'switchback step-up mounted');
+    const mfaForm = container.querySelector('form')!;
+    await act(async () => {
+      setInputValue(mfaForm.querySelector('input')!, '123456');
+    });
+    await act(async () => {
+      submitForm(mfaForm);
+      await flushAsync();
+    });
+    const takeBackLabel = en.booksRegime.takeBack.replace('{date}', dateText);
+    await waitUntil(() => findButton(container, takeBackLabel) !== null, 'switchback scheduled and take-back rendered');
+    expect(testState.setCalls[1]).toMatchObject({ legalEntityId: ENTITY_ID, effectiveFrom: '2027-01-01', regime: 'tt133', taxAuthorityNotified: true });
+    expect(container.querySelector('[data-testid="books-regime-done"]')?.textContent).toBe(en.booksRegime.doneChoose133.replace('{date}', dateText));
+    expect(container.querySelector('[data-testid="books-regime-status"]')?.textContent).toBe(en.booksRegime.statusScheduled133.replace('{date}', dateText));
+
+    // Take back the scheduled TT133 switchback (MFA already verified).
+    await act(async () => {
+      clickNode(findButton(container, takeBackLabel)!);
+    });
+    await act(async () => {
+      clickNode(findButton(container, en.booksRegime.confirmTakeBack)!);
+      await flushAsync();
+    });
+    await waitUntil(() => findButton(container, choose133Label) !== null, 'switchback taken back');
+    expect(container.querySelector('[data-testid="books-regime-done"]')?.textContent).toBe(en.booksRegime.doneTakeBack133);
+    expect(container.querySelector('[data-testid="books-regime-status"]')?.textContent).toBe(en.booksRegime.status99.replace('{date}', formatDate('2026-01-01', 'en')));
   });
 });

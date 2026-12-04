@@ -5,10 +5,19 @@
 import { setSpfInclude } from './domain.ts';
 
 let deploymentFrom: string | null = null;
+let webhookComplaintsSupported = false;
 
-export function configureEmail(settings: { spfInclude?: string | null | undefined; deploymentFrom?: string | null | undefined }): void {
+export function configureEmail(settings: {
+  spfInclude?: string | null | undefined;
+  deploymentFrom?: string | null | undefined;
+  complaintsSupported?: boolean | undefined;
+}): void {
   setSpfInclude(settings.spfInclude ?? null);
   deploymentFrom = settings.deploymentFrom ?? null;
+  if (settings.complaintsSupported !== undefined) {
+    webhookComplaintsSupported = settings.complaintsSupported;
+  }
 }
 
 export const deploymentSender = (): string | null => deploymentFrom;
+export const complaintsSupported = (): boolean => webhookComplaintsSupported;

@@ -54,7 +54,15 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
   if (item.withoutTaxCode && direction !== 'sale') notes.push(t('notes.withoutTaxCode'));
   if (item.duplicateInLudy) notes.push(t('notes.duplicateInLudy'));
   if (item.duplicateRows > 0) notes.push(t('notes.duplicateRows', { count: item.duplicateRows }));
-  for (const d of item.differences) notes.push(t(`differences.${d}`));
+  for (const d of item.differences) {
+    if (d === 'currency' && item.ludy?.foreignAmountsMissing) {
+      notes.push(t('differences.foreignAmountsMissing'));
+    } else if (d === 'currency' && item.portal && item.ludy) {
+      notes.push(t('differences.currencyMismatch', { portal: item.portal.currency, ludy: item.ludy.currency }));
+    } else {
+      notes.push(t(`differences.${d}`));
+    }
+  }
   return (
     <TableRow>
       <TableCell className="text-muted-foreground tabular-nums">{f.date(invoice.issueDate)}</TableCell>
@@ -66,7 +74,9 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
       <TableCell className="text-right text-foreground tabular-nums">
         {item.portal?.total != null ? f.money(item.portal.total, item.portal.currency) : <span className="text-subtle-foreground">{t('noAmount')}</span>}
       </TableCell>
-      <TableCell className="text-right text-foreground tabular-nums">{item.ludy ? f.money(item.ludy.total, item.ludy.currency) : '-'}</TableCell>
+      <TableCell className="text-right text-foreground tabular-nums">
+        {item.ludy ? f.money(item.ludy.total, item.ludy.foreignAmountsMissing ? 'VND' : item.ludy.currency) : '-'}
+      </TableCell>
       <TableCell>
         <div className="flex flex-wrap items-center gap-1">
           {item.portal?.statusLabel && <Badge variant={item.portal.status === 'cancelled' || item.portal.status === 'replaced' ? 'destructive' : 'outline'}>{item.portal.statusLabel}</Badge>}
