@@ -13,7 +13,10 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import type { Locale } from '../i18n/locale.ts';
 import { ClientError, clientForOrg, errorMessage, fetchNoteAttachmentBlob, uploadNoteAttachment } from '../lib/api.ts';
+import { extractClipboardFiles, triggerBlobDownload } from '../lib/attachments.ts';
 import { formatFileSize } from '../lib/format.ts';
+
+export { extractClipboardFiles };
 import { toast } from '../lib/toast.ts';
 import { refreshNotes } from './notes-panel.tsx';
 import { PdfCanvasViewer } from './sign/pdf-canvas-viewer.tsx';
@@ -45,13 +48,6 @@ export function nextNoteAttachmentPollDelayMs(attempt: number): number {
   return Math.min(NOTE_ATTACHMENT_POLL_MAX_MS, NOTE_ATTACHMENT_POLL_INITIAL_MS * 2 ** safeAttempt);
 }
 
-const EXT_BY_MIME: Readonly<Record<string, string>> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-};
-
 export function isSafeNoteRasterImage(contentType: string): boolean {
   return SAFE_RASTER_IMAGES.has(contentType.trim().toLowerCase());
 }
@@ -66,41 +62,6 @@ export function isNotePdf(contentType: string): boolean {
 
 export function formatAttachmentBytes(sizeBytes: number, locale: Locale = 'en'): string {
   return formatFileSize(sizeBytes, locale);
-}
-
-export interface ClipboardLike {
-  items?: ArrayLike<{ kind: string; type: string; getAsFile: () => File | null }> | null;
-  files?: ArrayLike<File> | null;
-}
-
-export function extractClipboardFiles(clipboardData: ClipboardLike | null | undefined, now = Date.now()): File[] {
-  if (!clipboardData) return [];
-  const raw: File[] = [];
-  if (clipboardData.items && clipboardData.items.length > 0) {
-    for (let i = 0; i < clipboardData.items.length; i++) {
-      const item = clipboardData.items[i];
-      if (!item || item.kind !== 'file') continue;
-      const file = item.getAsFile();
-      if (file) raw.push(file);
-    }
-  }
-  if (raw.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
-    for (let i = 0; i < clipboardData.files.length; i++) {
-      const file = clipboardData.files[i];
-      if (file) raw.push(file);
-    }
-  }
-  return raw.map((file, idx) => {
-    const trimmed = file.name.trim();
-    const genericImage = trimmed === '' || trimmed === 'image.png' || trimmed === 'blob';
-    if (!genericImage) return file;
-    const ext = EXT_BY_MIME[file.type.toLowerCase()] ?? 'png';
-    const stamp = idx === 0 ? `${now}` : `${now}-${idx + 1}`;
-    return new File([file], `anh-chup-${stamp}.${ext}`, {
-      type: file.type || 'image/png',
-      lastModified: file.lastModified || now,
-    });
-  });
 }
 
 export function validateNoteAttachmentFile(file: File): ClientError | null {
@@ -182,15 +143,6 @@ export function useNoteAttachmentUploader({
     uploadFiles,
     onEditorPaste,
   };
-}
-
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 function ImageAttachmentPreview({

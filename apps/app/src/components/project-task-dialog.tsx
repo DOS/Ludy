@@ -48,6 +48,8 @@ import { FormDialog } from './form-dialog.tsx';
 import { FormPanel } from './form-panel.tsx';
 import { ProjectDependencies } from './project-dependencies.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
+import { ProjectSubIssuesSection } from './project-sub-issues.tsx';
+import { ProjectTaskAttachmentsSection } from './project-task-attachments.tsx';
 import { TaskChecklistEditor, hasBlankChecklistStep, isTaskStaleRevision, normalizeChecklistSteps, taskRevisionPrecondition } from './task-checklist.tsx';
 import { ProjectTaskGithubLinks } from './project-task-github-links.tsx';
 import { TaskTimeTrackingPanel } from './project-time-panel.tsx';
@@ -768,11 +770,27 @@ export function EditProjectTaskPanel({
       )}
       outside={
         <div className="space-y-4 border-t border-border pt-4">
+          <ProjectSubIssuesSection
+            slug={slug}
+            projectId={projectId}
+            taskId={task.id}
+            canWrite={canWrite && !task.checkedOut}
+            projectTasks={projectTasks}
+            onChanged={refreshProjectQueries}
+          />
           <ProjectDependencies
             projectId={projectId}
             taskId={task.id}
             canWrite={canWrite && !task.checkedOut}
             projectTasks={projectTasks}
+            onChanged={refreshProjectQueries}
+          />
+          <ProjectTaskAttachmentsSection
+            slug={slug}
+            projectId={projectId}
+            taskId={task.id}
+            projectTaskId={task.projectTaskId}
+            canWrite={canWrite && !task.checkedOut}
             onChanged={refreshProjectQueries}
           />
           <TaskTimeTrackingPanel

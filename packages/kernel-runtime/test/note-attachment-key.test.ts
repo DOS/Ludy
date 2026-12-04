@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { assertStorageKey, noteAttachmentKey } from '../src/storage.ts';
+import { assertStorageKey, noteAttachmentKey, projectTaskAttachmentKey } from '../src/storage.ts';
 
 const ORG = '01a19b3a-2d5f-773b-a8ba-a1345bd79da7';
 
@@ -22,6 +22,29 @@ describe('noteAttachmentKey (#3561)', () => {
       `notes/${ORG}/../${id}`,
       `notes/${ORG}/${id}/extra`,
       `note/${ORG}/${id}`,
+    ]) {
+      expect(() => assertStorageKey(bad), bad).toThrow('invalid storage key');
+    }
+  });
+});
+
+describe('projectTaskAttachmentKey (#6340)', () => {
+  it('formats projects/<orgId>/<attachmentId> and passes assertStorageKey', () => {
+    const id = randomUUID();
+    const key = projectTaskAttachmentKey(ORG, id);
+    expect(key).toBe(`projects/${ORG}/${id}`);
+    expect(() => assertStorageKey(key)).not.toThrow();
+  });
+
+  it('refuses malformed, uppercase or traversal paths under projects/', () => {
+    const id = randomUUID();
+    for (const bad of [
+      `projects/bad/${id}`,
+      `projects/${ORG}/short`,
+      `projects/${ORG}/${id.toUpperCase()}`,
+      `projects/${ORG}/../${id}`,
+      `projects/${ORG}/${id}/extra`,
+      `project/${ORG}/${id}`,
     ]) {
       expect(() => assertStorageKey(bad), bad).toThrow('invalid storage key');
     }
