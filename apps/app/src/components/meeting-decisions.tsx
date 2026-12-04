@@ -13,9 +13,9 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect } from '@ludy/ui/components/native-select';
-import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { NO_FILTERS, decisionInput, type Filters } from '../lib/decision-filters.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { markMatches } from '../lib/search-fold.ts';
@@ -125,7 +125,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
         </div>
         <div className="space-y-1">
           <Label htmlFor="decisions-series">{t('series')}</Label>
-          <NativeSelect id="decisions-series" value={filters.seriesId} onChange={(e) => change({ seriesId: e.target.value })} className="max-md:min-h-11">
+          <NativeSelect id="decisions-series" value={filters.seriesId} onChange={(e) => change({ seriesId: e.target.value })} className="w-full max-md:min-h-11">
             <option value="">{t('anySeries')}</option>
             {(data?.series ?? []).map((s) => (
               <option key={s.seriesId} value={s.seriesId}>
@@ -137,7 +137,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
         {deals.length > 0 && (
           <div className="space-y-1">
             <Label htmlFor="decisions-deal">{t('deal')}</Label>
-            <NativeSelect id="decisions-deal" value={filters.dealId} onChange={(e) => change({ dealId: e.target.value })} className="max-md:min-h-11">
+            <NativeSelect id="decisions-deal" value={filters.dealId} onChange={(e) => change({ dealId: e.target.value })} className="w-full max-md:min-h-11">
               <option value="">{t('anyDeal')}</option>
               {deals.map((d) => (
                 <option key={d.id} value={d.id}>
@@ -150,7 +150,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
         {projects.length > 0 && (
           <div className="space-y-1">
             <Label htmlFor="decisions-project">{t('project')}</Label>
-            <NativeSelect id="decisions-project" value={filters.projectId} onChange={(e) => change({ projectId: e.target.value })} className="max-md:min-h-11">
+            <NativeSelect id="decisions-project" value={filters.projectId} onChange={(e) => change({ projectId: e.target.value })} className="w-full max-md:min-h-11">
               <option value="">{t('anyProject')}</option>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -180,11 +180,11 @@ export function MeetingDecisions({ slug }: { slug: string }) {
 
       {/* One short line is announced when a page arrives; the cards themselves are not read out again. */}
       <p role="status" className="sr-only">
-        {data ? t('status', { count: String(data.rows.length) }) : ''}
+        {!query.error && data ? t('status', { count: String(data.rows.length) }) : ''}
       </p>
       <div ref={listRef} tabIndex={-1} className="space-y-3 outline-none" data-testid="decision-region">
-        {query.error && !data ? (
-          <ErrorText>{errorMessage(query.error)}</ErrorText>
+        {query.error ? (
+          <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
         ) : !data ? (
           <ListSkeleton rows={3} />
         ) : data.rows.length === 0 ? (
@@ -196,7 +196,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
             ))}
           </ul>
         )}
-        {data && (page > 0 || data.hasMore) && (
+        {!query.error && data && (page > 0 || data.hasMore) && (
           <div className="flex items-center gap-2">
             <Button type="button" size="sm" variant="outline" disabled={page === 0} onClick={() => turn(-1)} className="max-md:min-h-11">
               {t('previous')}
