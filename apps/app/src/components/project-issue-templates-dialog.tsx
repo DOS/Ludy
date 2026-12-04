@@ -6,6 +6,7 @@ import {
   PROJECT_ISSUE_TEMPLATE_BODY_MAX,
   PROJECT_ISSUE_TEMPLATE_NAME_MAX,
   PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX,
+  PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_TITLE_MAX,
   type ProjectIssueTemplate,
   type ProjectLabel,
@@ -48,6 +49,7 @@ import {
 } from '../lib/projects.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
+import { ProjectIssueTriageCard, type ProjectIssueTriageApplySelection } from './project-issue-triage-card.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
 import { seatOptionLabel } from './project-task-dialog.tsx';
 import { ErrorText } from './ui.tsx';
@@ -536,6 +538,8 @@ export function ProjectIssueTemplatesDialog({
 }
 
 export function CreateProjectTaskWithTemplateDialog({
+  slug,
+  projectId,
   open,
   onOpenChange,
   templates,
@@ -546,6 +550,8 @@ export function CreateProjectTaskWithTemplateDialog({
   error = null,
   onCreate,
 }: {
+  slug?: string | undefined;
+  projectId?: string | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   templates: readonly ProjectIssueTemplate[];
@@ -589,6 +595,14 @@ export function CreateProjectTaskWithTemplateDialog({
   const [labelIds, setLabelIds] = useState<string[]>([]);
 
   const selectedTemplate = templates.find((tpl) => tpl.id === selectedTemplateId) ?? null;
+
+  const handleApplyAiTriage = (selection: ProjectIssueTriageApplySelection) => {
+    if (selection.priority !== undefined) setPriority(selection.priority);
+    if (selection.issueType !== undefined) setIssueType(selection.issueType);
+    if (selection.labelIds.length > 0) {
+      setLabelIds((prev) => Array.from(new Set([...prev, ...selection.labelIds])).slice(0, PROJECT_TASK_LABELS_MAX));
+    }
+  };
 
   const resetAll = () => {
     setSelectedTemplateId('');
@@ -803,6 +817,18 @@ export function CreateProjectTaskWithTemplateDialog({
               <span className="text-xs font-medium text-foreground">{t('softwareMeta.taskMeta.labels')}</span>
               <ProjectTaskLabelsSelector labels={labels} selectedIds={labelIds} onChange={setLabelIds} />
             </div>
+          )}
+
+          {projectId && (
+            <ProjectIssueTriageCard
+              slug={slug}
+              projectId={projectId}
+              draftTitle={title}
+              draftDescription={description}
+              resetKey={open ? 'open' : 'closed'}
+              onApply={handleApplyAiTriage}
+              testIdPrefix="create-template-ai-triage"
+            />
           )}
 
           <DialogFooter className="pt-2">

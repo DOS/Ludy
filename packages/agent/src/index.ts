@@ -127,6 +127,7 @@ export * from './project-cycle-summary.ts';
 export * from './project-portal.ts';
 export * from './project-roadmap.ts';
 export * from './project-triage.ts';
+export * from './project-issue-triage.ts';
 export * from './project-github.ts';
 export * from './project-workload.ts';
 export * from './transcribe.ts';

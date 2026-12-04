@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Kanban board and responsive compact list view for a project (#2591, ADR-0048).
 import {
+  PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_STORY_POINTS_MAX,
   PROJECT_TASK_STORY_POINTS_MIN,
   type ProjectColumn,
@@ -25,6 +26,11 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { applyIssueTemplateTitle } from './project-issue-templates-dialog.tsx';
+import {
+  ProjectIssueTriageCard,
+  hasValidIssueTriageDraftTitle,
+  type ProjectIssueTriageApplySelection,
+} from './project-issue-triage-card.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
 import { TaskChecklistBadge, TaskChecklistEditor, hasBlankChecklistStep, normalizeChecklistSteps } from './task-checklist.tsx';
 import { Empty } from './ui.tsx';
@@ -86,6 +92,8 @@ function seatDisplay(
 }
 
 function QuickAddTask({
+  slug,
+  projectId,
   status,
   columnId,
   seats,
@@ -95,6 +103,8 @@ function QuickAddTask({
   busy,
   onCreate,
 }: {
+  slug?: string | undefined;
+  projectId?: string | undefined;
   status: BoardColumnStatus;
   columnId?: string | undefined;
   seats: readonly ProjectSeat[];
@@ -275,6 +285,24 @@ function QuickAddTask({
         onChange={(e) => setTitle(e.target.value)}
         className="h-9 text-sm md:h-8"
       />
+      {projectId && hasValidIssueTriageDraftTitle(title) && (
+        <ProjectIssueTriageCard
+          slug={slug}
+          projectId={projectId}
+          draftTitle={title}
+          draftDescription={description}
+          resetKey={`${open ? 'open' : 'closed'}-${resetCount}`}
+          onApply={(selection: ProjectIssueTriageApplySelection) => {
+            if (selection.priority !== undefined) setPriority(selection.priority);
+            if (selection.issueType !== undefined) setIssueType(selection.issueType);
+            if (selection.labelIds.length > 0) {
+              setLabelIds((prev) => Array.from(new Set([...prev, ...selection.labelIds])).slice(0, PROJECT_TASK_LABELS_MAX));
+            }
+            setShowMore(true);
+          }}
+          testIdPrefix={columnId ? `quick-add-ai-triage-${columnId}` : `quick-add-ai-triage-${status}`}
+        />
+      )}
       {showMore && (
         <div className="grid gap-2">
           <NativeSelect
@@ -1058,6 +1086,7 @@ export function arrangeListTasksByHierarchy(
 
 export function ProjectBoardView({
   slug,
+  projectId,
   view,
   tasks,
   seats,
@@ -1083,6 +1112,7 @@ export function ProjectBoardView({
   onRemoveTask,
 }: {
   slug: string;
+  projectId?: string | undefined;
   view: ProjectViewMode;
   tasks: readonly ProjectTaskCard[];
   seats: readonly ProjectSeat[];
@@ -1442,6 +1472,8 @@ export function ProjectBoardView({
                 {canEdit && quickAddStatus && (
                   <div className="mt-2 pt-1">
                     <QuickAddTask
+                      slug={slug}
+                      projectId={projectId}
                       status={quickAddStatus}
                       columnId={quickAddColumnId}
                       seats={seats}
@@ -1478,6 +1510,8 @@ export function ProjectBoardView({
           {canEdit && (
             <div className="rounded-xl border border-border bg-muted/35 p-2">
               <QuickAddTask
+                slug={slug}
+                projectId={projectId}
                 status="todo"
                 seats={seats}
                 labels={labels}

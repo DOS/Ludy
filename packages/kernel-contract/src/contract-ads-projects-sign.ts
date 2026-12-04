@@ -163,6 +163,10 @@ import {
   zProjectIssueTemplateMutateResult,
   zProjectIssueTemplateDeleteInput,
   zProjectIssueTemplateDeleteResult,
+  validProjectIssueTriageSuggestInput,
+  PROJECT_ISSUE_TRIAGE_SUGGEST_SOURCE_ISSUE,
+  zProjectIssueTriageSuggestFields,
+  zProjectIssueTriageSuggestResult,
   zProjectTaskListSubIssuesInput,
   zProjectTaskListSubIssuesResult,
   zProjectTaskCreateSubIssueInput,
@@ -886,6 +890,11 @@ export const projectsContract = {
     attachmentsDelete: oc
       .input(zProjectTaskAttachmentDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectTaskAttachmentDeleteResult),
+  },
+  issue: {
+    triageSuggest: oc
+      .input(zProjectIssueTriageSuggestFields.refine(validProjectIssueTriageSuggestInput, PROJECT_ISSUE_TRIAGE_SUGGEST_SOURCE_ISSUE))
+      .output(zProjectIssueTriageSuggestResult),
   },
   issueTemplates: {
     list: oc.input(zProjectIssueTemplatesListInput).output(zProjectIssueTemplatesListResult),
