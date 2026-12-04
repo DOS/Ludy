@@ -375,10 +375,13 @@ suite('ask Vy about published decisions (#6257 slice 2)', () => {
     expect(await ask('attendee', { question: 'KhôngCóTừNàoKhớpHết999?' }, { budget })).toMatchObject({ state: 'none', hits: [] });
     expect((await ask('attendee', { question: 'GateCheck99 là gì?' }, { budget })).state).toBe('answered');
     expect(await refuses(ask('attendee', { question: 'GateCheck99 là gì?' }, { budget }))).toBe('ASK_BUSY');
+    expect(modelCalls).toBe(1);
 
     // VY_RUN_NOT_LIVE when run ends before store discards the answer and returns AI_STOPPED with hits
+    let cancelledModelCalls = 0;
     const cancelledModel: ModelPort = {
       generate: async () => {
+        cancelledModelCalls += 1;
         const running = await sqlAdmin<{ id: string }>(
           `SELECT id FROM ludy_kernel.ai_run WHERE org_id = $1 AND status = 'running' ORDER BY started_at DESC LIMIT 1`,
           [orgId],
@@ -391,6 +394,7 @@ suite('ask Vy about published decisions (#6257 slice 2)', () => {
     const stopped = await ask('attendee', { question: 'GateCheck99 là gì?' }, { model: cancelledModel });
     expect(stopped).toMatchObject({ state: 'failed', errorCode: 'AI_STOPPED', sentences: [], sources: [], dropped: 0 });
     expect(stopped.hits).toHaveLength(1);
-    expect(modelCalls).toBe(0);
+    expect(cancelledModelCalls).toBe(1);
+    expect(modelCalls).toBe(1);
   });
 });
