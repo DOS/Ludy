@@ -5279,6 +5279,8 @@ export const vi = {
     returnHint: 'Khi hóa đơn bán bị hủy, các lần trả lại của nó cũng bị đảo theo. Hàng thực sự đã về kho thì ghi nhận trả lại lại, trên lần xuất của hóa đơn thay thế.',
     returnConfirm: 'Xác nhận trả lại',
     reverseConfirm: 'Xác nhận đảo',
+    reverseReason: 'Lý do đảo phát sinh',
+    reverseReasonHint: 'Vì sao đảo?',
     reversed: 'Đã đảo',
     close: 'Đóng',
     reportTitle: 'Nhập xuất tồn',

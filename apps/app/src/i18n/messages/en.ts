@@ -5278,6 +5278,8 @@ export const en = {
     returnHint: 'When a sale invoice is voided, its returns are undone with it. Goods that really did come back are returned again, against the stock-out of the replacement invoice.',
     returnConfirm: 'Confirm return',
     reverseConfirm: 'Confirm reverse',
+    reverseReason: 'Reason for the reversal',
+    reverseReasonHint: 'Why is it undone?',
     reversed: 'Reversed',
     close: 'Close',
     reportTitle: 'Stock in, out and on hand',

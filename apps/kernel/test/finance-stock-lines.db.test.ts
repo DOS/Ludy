@@ -416,7 +416,7 @@ suite('stock from document lines (#2512)', () => {
     // A member assigns line 2 to the wrong item, then it is reversed: the line is unassigned again and nothing is lost from the history.
     const first = await execute<{ moveId: string }>(o, 'finance.stock.assign', { documentId: posted.documentId, lineNo: 2, itemId: wrong, teach: false }, o.member);
     expect((await unassigned(o)).map((l) => l.lineNo)).toEqual([1]);
-    await execute(o, 'finance.stock_move.reverse', { moveId: first.moveId });
+    await execute(o, 'finance.stock_move.reverse', { moveId: first.moveId, reason: 'Nhập nhầm' });
     expect((await unassigned(o)).map((l) => l.lineNo)).toEqual([1, 2]);
     expect(await onHand(o, wrong)).toBe('0');
     // Assigned again, to the right item: its own move, the second try of the line.
