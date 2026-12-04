@@ -201,14 +201,14 @@ function QuickAddTask({
     onCreate(
       {
         title: trimmed,
-        ...(trimmedDesc ? { description: trimmedDesc } : {}),
+        ...(trimmedDesc || templateId ? { description: trimmedDesc } : {}),
         assigneePositionId: assignee || null,
         ...(due ? { due } : {}),
         ...(nextChecklist.length > 0 ? { checklist: nextChecklist } : {}),
         priority,
         issueType,
         ...(milestoneId ? { milestoneId } : {}),
-        ...(labelIds.length > 0 ? { labelIds } : {}),
+        ...(labelIds.length > 0 || templateId ? { labelIds } : {}),
         ...(templateId ? { templateId } : {}),
         status,
         ...(columnId ? { columnId } : {}),

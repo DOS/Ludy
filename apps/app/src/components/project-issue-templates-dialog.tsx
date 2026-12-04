@@ -635,13 +635,13 @@ export function CreateProjectTaskWithTemplateDialog({
     onCreate(
       {
         title: trimmed,
-        ...(trimmedDesc ? { description: trimmedDesc } : {}),
+        ...(trimmedDesc || selectedTemplate ? { description: trimmedDesc } : {}),
         assigneePositionId: assignee || null,
         ...(due ? { due } : {}),
         priority,
         issueType,
         ...(milestoneId ? { milestoneId } : {}),
-        ...(labelIds.length > 0 ? { labelIds } : {}),
+        ...(labelIds.length > 0 || selectedTemplate ? { labelIds } : {}),
         ...(selectedTemplate ? { templateId: selectedTemplate.id } : {}),
       },
       () => {

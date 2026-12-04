@@ -736,7 +736,7 @@ export const projectTaskCreate = defineCommand({
 
     const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create', {
       title: input.title,
-      ...(effectiveDescription !== undefined ? { description: effectiveDescription } : {}),
+      ...(effectiveDescription !== undefined && effectiveDescription.trim().length > 0 ? { description: effectiveDescription } : {}),
       assigneePositionId: input.assigneePositionId,
       ...(input.due !== undefined ? { due: input.due } : {}),
       ...(input.checklist !== undefined ? { checklist: input.checklist } : {}),

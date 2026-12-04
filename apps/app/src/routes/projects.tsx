@@ -730,7 +730,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
       {
         projectId: project.id,
         title: input.title,
-        ...(input.description ? { description: input.description } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
         assigneePositionId: input.assigneePositionId,
         ...(input.due ? { due: input.due } : {}),
         ...(input.checklist?.length ? { checklist: input.checklist } : {}),
@@ -740,7 +740,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         ...(input.priority ? { priority: input.priority } : {}),
         ...(input.issueType ? { issueType: input.issueType } : {}),
         ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
-        ...(input.labelIds?.length ? { labelIds: input.labelIds } : {}),
+        ...(input.labelIds !== undefined ? { labelIds: input.labelIds } : {}),
         ...(input.templateId ? { templateId: input.templateId } : {}),
         idempotencyKey: crypto.randomUUID(),
       },
