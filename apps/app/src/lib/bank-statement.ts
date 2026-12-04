@@ -3,7 +3,7 @@
 // stored, amounts typed as text made plain by normalizeStatementAmount); the finance module decides every rule. The
 // header detection and the CSV reading are shared with the sandbox that reads a statement sent by email (#2142).
 import { BANK_IMPORT_MAX_ROWS, statementAmountText, type BankStatementRow, type SkippedStatementRow } from '@ludy/kernel-contract';
-import { parseCsv, readStatementSheet, type StatementMapping } from '@ludy/l10n-vn';
+import { parseCsv, readStatementSheet, type StatementCell, type StatementGrid, type StatementMapping } from '@ludy/l10n-vn';
 import { readFirstSheet, type SheetRows } from './xlsx.ts';
 
 export { STATEMENT_COLUMNS, findColumns, headerKey, headerLabels, parseCsv, type StatementColumn, type StatementMapping } from '@ludy/l10n-vn';
@@ -14,10 +14,36 @@ export interface ParsedStatementRows {
   skippedCount: number;
 }
 
+// An all-zero number format shows the leading zeros the stored digits lack (an account number, #2484, #6384); the
+// statement reader takes them for the counterparty account only.
+function statementGrid(rows: SheetRows): StatementGrid {
+  let hasPad = false;
+  for (const row of rows.values()) {
+    for (const cell of row.values()) {
+      if (cell.pad !== undefined) {
+        hasPad = true;
+        break;
+      }
+    }
+    if (hasPad) break;
+  }
+  if (!hasPad) return rows;
+  const grid = new Map<number, Map<number, StatementCell>>();
+  for (const [rowNo, row] of rows) {
+    const cells = new Map<number, StatementCell>();
+    for (const [col, cell] of row) {
+      const shown = cell.kind === 'number' && cell.pad !== undefined && /^\d+$/.test(cell.value) && cell.value.length < cell.pad ? cell.value.padStart(cell.pad, '0') : undefined;
+      cells.set(col, shown === undefined ? { kind: cell.kind, value: cell.value } : { kind: cell.kind, value: cell.value, shown });
+    }
+    grid.set(rowNo, cells);
+  }
+  return grid;
+}
+
 // The lines under the header: every row whose date cell holds a digit, plus bounded samples and the full count of
 // dateless rows that hold an amount (#2188). At most BANK_IMPORT_MAX_ROWS; null when the file has more.
 export function readStatementRows(rows: SheetRows, mapping: StatementMapping): ParsedStatementRows | null {
-  const sheet = readStatementSheet(rows, mapping, BANK_IMPORT_MAX_ROWS);
+  const sheet = readStatementSheet(statementGrid(rows), mapping, BANK_IMPORT_MAX_ROWS);
   if (sheet === null) return null;
   return {
     rows: sheet.lines.map((line) => ({
