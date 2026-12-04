@@ -1360,8 +1360,6 @@ export const emailImportCommit = defineCommand({
         const partyName = newPartyId
           ? (r.name ?? sanitizeContactText(emailNorm.split('@')[0], 200) ?? emailNorm.slice(0, 200))
           : null;
-        createdContacts += 1;
-        if (contactOnly) contactOnlyCount += 1;
         workItems.push({
           emailNorm,
           contactOnly,
@@ -1412,124 +1410,150 @@ export const emailImportCommit = defineCommand({
       }
     }
 
+    const attestedAtMs = att ? new Date(att.consentedAt).getTime() : Number.NaN;
+    const allWorkEmails = [...new Set(workItems.map((item) => item.emailNorm))];
+    const allHashMap = allWorkEmails.length > 0 ? await mailAddressHashes(ctx, allWorkEmails) : new Map<string, string>();
+    const allExistingCpIds = [...new Set(workItems.filter((item) => item.existingCpId !== null).map((item) => item.existingCpId!))].sort();
+    const aliveExistingCpIds = new Set<string>();
+    for (let i = 0; i < allExistingCpIds.length; i += IMPORT_CHUNK_SIZE) {
+      const cpChunk = allExistingCpIds.slice(i, i + IMPORT_CHUNK_SIZE);
+      const lockedCps = await ctx.trx
+        .selectFrom('ludy_kernel.contact_point')
+        .select(['id', 'erased_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', cpChunk)
+        .orderBy('id', 'asc')
+        .forNoKeyUpdate()
+        .execute();
+      for (const row of lockedCps) {
+        if (row.erased_at === null) aliveExistingCpIds.add(row.id);
+      }
+    }
+    const allUniqueHashes = [...new Set(allHashMap.values())].sort();
+    if (allUniqueHashes.length > 0) {
+      // Acquire contact_point -> mail_suppression:<org>:<hash> in strict ascending order across all chunks
+      // to prevent deadlocks and keep live suppression / unsubscribe_all / complaint history serializable.
+      await sql`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':' || u.h, 0)
+        )
+        FROM pg_catalog.unnest(${allUniqueHashes}::text[]) WITH ORDINALITY AS u(h, ord)
+        ORDER BY u.ord ASC
+      `.execute(ctx.trx);
+    }
+
     for (let offset = 0; offset < workItems.length; offset += IMPORT_CHUNK_SIZE) {
       const chunk = workItems.slice(offset, offset + IMPORT_CHUNK_SIZE);
-
-      const partyValues = chunk
-        .filter((item) => item.newPartyId !== null)
-        .map((item) => ({
-          org_id: ctx.orgId,
-          id: item.newPartyId!,
-          kind: 'person' as const,
-          name: item.partyName!,
-          email: item.emailNorm,
-          source_trust: 'user' as const,
-          created_at: ctx.now,
-          updated_at: ctx.now,
-        }));
-      if (partyValues.length > 0) {
-        // Pre-generated party.id avoids RETURNING under #1280 party_link_new RLS.
-        await ctx.trx.insertInto('ludy_kernel.party').values(partyValues).execute();
-      }
-
-      const cpValues = chunk
-        .filter((item) => item.newCpId !== null)
-        .map((item) => ({
-          org_id: ctx.orgId,
-          id: item.newCpId!,
-          party_id: item.newPartyId ?? item.existingPartyId!,
-          kind: 'email' as const,
-          value_norm: item.emailNorm,
-          source_trust: 'user' as const,
-          created_by: actorUserId,
-          created_at: ctx.now,
-          updated_at: ctx.now,
-        }));
-      if (cpValues.length > 0) {
-        await ctx.trx.insertInto('ludy_kernel.contact_point').values(cpValues).execute();
-      }
-
       const existingCpIds = chunk
         .filter((item) => item.existingCpId !== null && !item.contactOnly)
         .map((item) => item.existingCpId!)
         .sort();
-      const aliveExistingCpIds = new Set<string>();
+      const chunkUniqueHashes = [...new Set(chunk.map((item) => allHashMap.get(item.emailNorm)!).filter(Boolean))].sort();
       const existingSubStatusByCp = new Map<string, EmailSubscriptionStatus>();
       const lastOptOutMsByCp = new Map<string, number>();
-      const attestedHashByEmail = new Map<string, string>();
+      const liveSuppressedHashes = new Set<string>();
       const lastGlobalUnsubMsByHash = new Map<string, number>();
-      if (input.consentMode === 'import_attested' && att) {
-        const attestedEmails = [...new Set(chunk.filter((item) => !item.contactOnly).map((item) => item.emailNorm))];
-        if (attestedEmails.length > 0) {
-          const hashMap = await mailAddressHashes(ctx, attestedEmails);
-          for (const [emailNorm, hash] of hashMap.entries()) attestedHashByEmail.set(emailNorm, hash);
-          const uniqueHashes = [...new Set(hashMap.values())];
-          if (uniqueHashes.length > 0) {
-            const globalUnsubRows = await ctx.trx
-              .selectFrom('ludy_kernel.mail_suppression')
-              .select([
-                'to_hash',
-                sql<Date | string | null>`max(CASE WHEN reason IN ('unsubscribe_all', 'complaint') THEN COALESCE(last_unsubscribed_at, created_at) ELSE last_unsubscribed_at END)`.as(
-                  'last_global_unsub_at',
-                ),
-              ])
-              .where('org_id', '=', ctx.orgId)
-              .where('to_hash', 'in', uniqueHashes)
-              .where((eb) => eb.or([eb('reason', 'in', ['unsubscribe_all', 'complaint']), eb('last_unsubscribed_at', 'is not', null)]))
-              .groupBy('to_hash')
-              .execute();
-            for (const row of globalUnsubRows) {
-              if (!row.last_global_unsub_at) continue;
-              const ms = row.last_global_unsub_at instanceof Date ? row.last_global_unsub_at.getTime() : Date.parse(String(row.last_global_unsub_at));
-              if (Number.isFinite(ms)) lastGlobalUnsubMsByHash.set(row.to_hash, ms);
-            }
-          }
-        }
-      }
-      if (existingCpIds.length > 0) {
-        const lockedCps = await ctx.trx
-          .selectFrom('ludy_kernel.contact_point')
-          .select(['id', 'erased_at'])
+      const lastEventBlockMsByHash = new Map<string, number>();
+
+      if (chunkUniqueHashes.length > 0) {
+        const liveSups = await ctx.trx
+          .selectFrom('ludy_kernel.mail_suppression')
+          .select(['to_hash'])
           .where('org_id', '=', ctx.orgId)
-          .where('id', 'in', existingCpIds)
-          .orderBy('id', 'asc')
-          .forNoKeyUpdate()
+          .where('to_hash', 'in', chunkUniqueHashes)
+          .where('lifted_at', 'is', null)
           .execute();
-        for (const row of lockedCps) {
-          if (row.erased_at === null) aliveExistingCpIds.add(row.id);
-        }
-        if (topic) {
-          const existingSubs = await ctx.trx
-            .selectFrom('ludy_email.subscription')
-            .select(['contact_point_id', 'status'])
+        for (const s of liveSups) liveSuppressedHashes.add(s.to_hash);
+
+        if (input.consentMode === 'import_attested' && att) {
+          const globalUnsubRows = await ctx.trx
+            .selectFrom('ludy_kernel.mail_suppression')
+            .select([
+              'to_hash',
+              sql<Date | string | null>`max(CASE WHEN reason IN ('unsubscribe_all', 'complaint') THEN COALESCE(last_unsubscribed_at, created_at) ELSE last_unsubscribed_at END)`.as(
+                'last_global_unsub_at',
+              ),
+            ])
             .where('org_id', '=', ctx.orgId)
-            .where('topic_id', '=', topic.id)
-            .where('contact_point_id', 'in', existingCpIds)
-            .orderBy('contact_point_id', 'asc')
-            .forUpdate()
+            .where('to_hash', 'in', chunkUniqueHashes)
+            .where((eb) => eb.or([eb('reason', 'in', ['unsubscribe_all', 'complaint']), eb('last_unsubscribed_at', 'is not', null)]))
+            .groupBy('to_hash')
             .execute();
-          for (const sub of existingSubs) {
-            existingSubStatusByCp.set(sub.contact_point_id, sub.status);
+          for (const row of globalUnsubRows) {
+            if (!row.last_global_unsub_at) continue;
+            const ms = row.last_global_unsub_at instanceof Date ? row.last_global_unsub_at.getTime() : Date.parse(String(row.last_global_unsub_at));
+            if (Number.isFinite(ms)) lastGlobalUnsubMsByHash.set(row.to_hash, ms);
           }
-          if (input.consentMode === 'import_attested' && att) {
-            const optOutRows = await ctx.trx
-              .selectFrom('ludy_email.consent_event')
-              .select(['contact_point_id', sql<Date | string>`max(occurred_at)`.as('last_opt_out_at')])
-              .where('org_id', '=', ctx.orgId)
-              .where('topic_id', '=', topic.id)
-              .where('contact_point_id', 'in', existingCpIds)
-              .where('action', '=', 'opt_out')
-              .groupBy('contact_point_id')
-              .execute();
-            for (const row of optOutRows) {
-              const ms = row.last_opt_out_at instanceof Date ? row.last_opt_out_at.getTime() : Date.parse(String(row.last_opt_out_at));
-              if (Number.isFinite(ms)) lastOptOutMsByCp.set(row.contact_point_id, ms);
-            }
+
+          const eventBlockRows = await ctx.trx
+            .selectFrom('ludy_kernel.mail_message as mm')
+            .innerJoin('ludy_kernel.mail_event as me', (join) =>
+              join.onRef('me.org_id', '=', 'mm.org_id').onRef('me.message_id', '=', 'mm.id'),
+            )
+            .select(['mm.to_hash', sql<Date | string>`max(me.created_at)`.as('last_event_at')])
+            .where('mm.org_id', '=', ctx.orgId)
+            .where('mm.to_hash', 'in', chunkUniqueHashes)
+            .where('me.kind', 'in', ['complaint', 'bounce_hard'])
+            .groupBy('mm.to_hash')
+            .execute();
+          for (const row of eventBlockRows) {
+            const ms = row.last_event_at instanceof Date ? row.last_event_at.getTime() : Date.parse(String(row.last_event_at));
+            if (Number.isFinite(ms)) lastEventBlockMsByHash.set(row.to_hash, ms);
           }
         }
       }
 
-      const attestedAtMs = att ? new Date(att.consentedAt).getTime() : Number.NaN;
+      if (existingCpIds.length > 0 && topic) {
+        const existingSubs = await ctx.trx
+          .selectFrom('ludy_email.subscription')
+          .select(['contact_point_id', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('topic_id', '=', topic.id)
+          .where('contact_point_id', 'in', existingCpIds)
+          .orderBy('contact_point_id', 'asc')
+          .forUpdate()
+          .execute();
+        for (const sub of existingSubs) {
+          existingSubStatusByCp.set(sub.contact_point_id, sub.status);
+        }
+        if (input.consentMode === 'import_attested' && att) {
+          const optOutRows = await ctx.trx
+            .selectFrom('ludy_email.consent_event')
+            .select(['contact_point_id', sql<Date | string>`max(occurred_at)`.as('last_opt_out_at')])
+            .where('org_id', '=', ctx.orgId)
+            .where('topic_id', '=', topic.id)
+            .where('contact_point_id', 'in', existingCpIds)
+            .where('action', '=', 'opt_out')
+            .groupBy('contact_point_id')
+            .execute();
+          for (const row of optOutRows) {
+            const ms = row.last_opt_out_at instanceof Date ? row.last_opt_out_at.getTime() : Date.parse(String(row.last_opt_out_at));
+            if (Number.isFinite(ms)) lastOptOutMsByCp.set(row.contact_point_id, ms);
+          }
+        }
+      }
+
+      const partyValues: Array<{
+        org_id: string;
+        id: string;
+        kind: 'person';
+        name: string;
+        email: string;
+        source_trust: 'user';
+        created_at: Date;
+        updated_at: Date;
+      }> = [];
+      const cpValues: Array<{
+        org_id: string;
+        id: string;
+        party_id: string;
+        kind: 'email';
+        value_norm: string;
+        source_trust: 'user';
+        created_by: string | null;
+        created_at: Date;
+        updated_at: Date;
+      }> = [];
       const eventValues: Array<{
         org_id: string;
         contact_point_id: string;
@@ -1548,30 +1572,64 @@ export const emailImportCommit = defineCommand({
       const mailBatch: Parameters<typeof batchCreateMailMessages>[1][number][] = [];
 
       for (const item of chunk) {
-        if (item.contactOnly || !topic) continue;
         if (item.existingCpId) {
           if (!aliveExistingCpIds.has(item.existingCpId)) {
             throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
           }
-          if (existingSubStatusByCp.get(item.existingCpId) === 'subscribed') {
+          if (!item.contactOnly && existingSubStatusByCp.get(item.existingCpId) === 'subscribed') {
             continue;
           }
         }
-        if (input.consentMode === 'import_attested' && att) {
+        const itemHash = allHashMap.get(item.emailNorm);
+        if (itemHash && liveSuppressedHashes.has(itemHash)) {
+          skippedSuppressed += 1;
+          continue;
+        }
+        if (!item.contactOnly && input.consentMode === 'import_attested' && att) {
           const lastOptOutMs = item.existingCpId ? lastOptOutMsByCp.get(item.existingCpId) : undefined;
-          const itemHash = attestedHashByEmail.get(item.emailNorm);
           const lastGlobalUnsubMs = itemHash ? lastGlobalUnsubMsByHash.get(itemHash) : undefined;
+          const lastEventBlockMs = itemHash ? lastEventBlockMsByHash.get(itemHash) : undefined;
           if (
             (lastOptOutMs !== undefined && attestedAtMs <= lastOptOutMs) ||
-            (lastGlobalUnsubMs !== undefined && attestedAtMs <= lastGlobalUnsubMs)
+            (lastGlobalUnsubMs !== undefined && attestedAtMs <= lastGlobalUnsubMs) ||
+            (lastEventBlockMs !== undefined && attestedAtMs <= lastEventBlockMs)
           ) {
             skippedSuppressed += 1;
             continue;
           }
         }
-        if (item.existingCpId) {
+
+        if (item.newPartyId !== null) {
+          partyValues.push({
+            org_id: ctx.orgId,
+            id: item.newPartyId,
+            kind: 'person',
+            name: item.partyName!,
+            email: item.emailNorm,
+            source_trust: 'user',
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          });
+        }
+        if (item.newCpId !== null) {
+          cpValues.push({
+            org_id: ctx.orgId,
+            id: item.newCpId,
+            party_id: item.newPartyId ?? item.existingPartyId!,
+            kind: 'email',
+            value_norm: item.emailNorm,
+            source_trust: 'user',
+            created_by: actorUserId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          });
+          createdContacts += 1;
+          if (item.contactOnly) contactOnlyCount += 1;
+        } else if (!item.contactOnly && item.existingCpId !== null) {
           updatedContacts += 1;
         }
+
+        if (item.contactOnly || !topic) continue;
         if (input.consentMode === 'import_attested' && att) {
           eventValues.push({
             org_id: ctx.orgId,
@@ -1638,6 +1696,14 @@ export const emailImportCommit = defineCommand({
           });
           pendingConfirmCount += 1;
         }
+      }
+
+      if (partyValues.length > 0) {
+        // Pre-generated party.id avoids RETURNING under #1280 party_link_new RLS.
+        await ctx.trx.insertInto('ludy_kernel.party').values(partyValues).execute();
+      }
+      if (cpValues.length > 0) {
+        await ctx.trx.insertInto('ludy_kernel.contact_point').values(cpValues).execute();
       }
 
       if (eventValues.length > 0) {

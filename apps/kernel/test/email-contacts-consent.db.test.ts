@@ -28,7 +28,7 @@ import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
-import { emailConfirmMailTemplate } from '../src/email-confirm-mail.ts';
+import { EMAIL_SIGNUP_CONFIRM_TEMPLATE, emailConfirmMailTemplate } from '../src/email-confirm-mail.ts';
 import {
   computeSignupFormVersion,
   emailSignupConfirmCommit,
@@ -38,6 +38,7 @@ import {
   renderSignupFormPage,
 } from '../src/email-signup.ts';
 import { createHttpApp } from '../src/http.ts';
+import { runMailJob } from '../src/mail-queue.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -917,7 +918,73 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       },
       { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
     );
-    expect(blockedByGlobalUnsub).toMatchObject({ subscribedCount: 0, skippedSuppressed: 2 });
+    expect(blockedByGlobalUnsub).toMatchObject({
+      createdContacts: 0,
+      updatedContacts: 0,
+      subscribedCount: 0,
+      skippedSuppressed: 2,
+    });
+    const blockedAliasCps = await admin<{ id: string }>(
+      `SELECT id FROM ludy_kernel.contact_point
+        WHERE org_id = $1 AND value_norm = 'global-unsub-csv+alias@example.com'`,
+      [a.orgId],
+    );
+    expect(blockedAliasCps).toHaveLength(0);
+
+    // Second complaint mail_event (logged after an earlier marketing suppression existed and later lifted)
+    // must also block older import_attested CSV consent via mail_event recency.
+    const repeatComplaintContact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'repeat-complaint-csv@example.com', name: 'Repeat Complaint CSV', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const repeatCsvCompHash = (await admin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('repeat-complaint-csv@example.com') AS h"))[0]!.h;
+    const tFirstSup = new Date(Date.now() - 120_000);
+    const tSecondComplaint = new Date(Date.now() - 60_000);
+    await admin(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, created_at)
+       VALUES ($1, $2, 'marketing', 'unsubscribe_all', $3)`,
+      [a.orgId, repeatCsvCompHash, tFirstSup],
+    );
+    const repeatMsgId = randomUUID();
+    await admin(
+      `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, sent_at, created_at, updated_at)
+       VALUES ($1, $2, 'marketing', 'email.campaign', $3, 'email.campaign', 'repeat-complaint-csv@example.com', $4, 'Campaign', '{}'::jsonb, $5, 'sent', $6, $6, $6)`,
+      [a.orgId, repeatMsgId, randomUUID(), repeatCsvCompHash, `<${repeatMsgId}@ludy.test>`, tFirstSup],
+    );
+    await admin(
+      `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at, created_at, detail)
+       VALUES ($1, $2, 'smtp', $3, 'complaint', $4, $4, '{}'::jsonb)`,
+      [a.orgId, repeatMsgId, `ev-${repeatMsgId}`, tSecondComplaint],
+    );
+    await admin(
+      `UPDATE ludy_kernel.mail_suppression
+          SET lifted_at = $3, lifted_by = $4, lift_reason = 'double_opt_in'
+        WHERE org_id = $1 AND to_hash = $2 AND lifted_at IS NULL`,
+      [a.orgId, repeatCsvCompHash, new Date(tSecondComplaint.getTime() + 1000), a.userId],
+    );
+    const blockedByRepeatComplaint = await api.execute<EmailImportCommitResult>(
+      'email.import.commit',
+      {
+        topicId: topicB.id,
+        consentMode: 'import_attested',
+        attestation: {
+          source: 'front_desk',
+          basis: 'in_person',
+          consentedAt: new Date(tSecondComplaint.getTime() - 10_000).toISOString(),
+          legalConfirmed: true,
+        },
+        rows: [{ email: 'repeat-complaint-csv@example.com' }],
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(blockedByRepeatComplaint).toMatchObject({
+      createdContacts: 0,
+      updatedContacts: 0,
+      subscribedCount: 0,
+      skippedSuppressed: 1,
+    });
+    expect(repeatComplaintContact.id).toBeTruthy();
 
     // 2. signup_form_submit hard_bounce suppression guard (including scope='marketing') & complaint DOI re-subscription for subscribed contacts.
     const doiSlug = `guard-doi-${randomUUID().slice(0, 6)}`;
@@ -1182,6 +1249,19 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       [a.orgId, workerCp.id],
     );
     expect(unconsumedAfterOptOut[0]?.n).toBe('0');
+
+    // mail-queue must record OPT_IN_SUPERSEDED (not TEMPLATE_DATA) when an already-queued confirmation mail is superseded before send.
+    const supersededJobOutcome = await runMailJob(
+      {
+        runtime: worker,
+        mailer: fakeMailer,
+        templates: { [EMAIL_SIGNUP_CONFIRM_TEMPLATE]: emailConfirmMailTemplate },
+        publicUrl: 'https://ludy.test',
+        bounceDomain: null,
+      },
+      { orgId: a.orgId, messageId: workerMail.id },
+    );
+    expect(supersededJobOutcome).toEqual({ action: 'recorded', outcome: 'failed', code: 'OPT_IN_SUPERSEDED' });
 
     // Pre-upgrade queued CSV confirmation mails (lacking consentEventId) created <1s apart reject the older mail
     // via newer mail_message ordering while letting the latest mail issue its token.
