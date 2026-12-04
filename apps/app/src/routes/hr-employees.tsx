@@ -62,7 +62,7 @@ import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOffboardingPanel, HrOneOnOnePanel, HrPulseAdminPanel } from '../components/hr-stage8d-panels.tsx';
 import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
 import { SeveranceCalculatorPanel } from '../components/hr-severance-panel.tsx';
-import { HrAddendumPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
+import { HrAddendumPanel, HrAssetsLedgerPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
 import { HrCertificatesWorkspace, HrEmployeeCertificatesPanel } from '../components/hr-certificates-panels.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
 import { DependentRequestQueue, childAge18Status } from '../components/hr-dependents-cards.tsx';
@@ -3112,6 +3112,7 @@ export function HrEmployeesPage() {
       )}
       {manager && (
         <>
+          <HrAssetsLedgerPanel onOpenEmployee={(id) => setOpen(id)} />
           <HrCertificatesWorkspace employees={allRows} entities={entities} />
           <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
           <HrOkrPanel mode="manager" />

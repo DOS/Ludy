@@ -2677,6 +2677,13 @@ export interface HrEmployeeAssetHandoverTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  condition_on_issue: ColumnType<string | null, string | null, NotGranted>;
+  condition_on_return: string | null;
+  warranty_expires_on: ColumnType<string | null, string | null, NotGranted>;
+  return_due_on: ColumnType<string | null, string | null, NotGranted>;
+  acknowledged_by_employee_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  acknowledged_note: string | null;
+  onboarding_submission_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_hr.employee_certificate */

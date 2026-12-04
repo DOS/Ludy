@@ -646,7 +646,10 @@ suite('HR Stage 6C on PostgreSQL 17 (#4528)', () => {
     );
     const updatableCols = colPrivRows.filter((r) => r.can_update).map((r) => r.column_name);
     expect(updatableCols).toEqual([
+      'acknowledged_by_employee_at',
+      'acknowledged_note',
       'cleared_by',
+      'condition_on_return',
       'notes',
       'returned_on',
       'serial_number',

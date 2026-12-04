@@ -11,6 +11,7 @@ import {
   HR_OFFBOARDING_TASK_CATEGORIES,
   HR_PULSE_MIN_RESPONSES,
   vietnamToday,
+  type HrAssetClearanceSummaryResult,
   type HrDepartmentView,
   type HrOffboardingTaskCategory,
   type HrOffboardingTaskStatus,
@@ -88,7 +89,10 @@ export function HrOffboardingPanel({
   defaultEndedOn?: string | null;
 }) {
   const t = useTranslations('hrStage8d.offboarding');
+  const ta = useTranslations('hrEmployees.assets');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
+  const lang = locale === 'en' ? 'en' : 'vi';
 
   const [prevEmpId, setPrevEmpId] = useState(employeeId);
   const [targetEndedOn, setTargetEndedOn] = useState(defaultEndedOn ?? vietnamToday());
@@ -102,6 +106,7 @@ export function HrOffboardingPanel({
   const [revokeOnComplete, setRevokeOnComplete] = useState(true);
   const [overrideNote, setOverrideNote] = useState('');
   const [lastPdfSha256, setLastPdfSha256] = useState<string | null>(null);
+  const [assetClearanceSummary, setAssetClearanceSummary] = useState<HrAssetClearanceSummaryResult | null>(null);
 
   if (prevEmpId !== employeeId) {
     setPrevEmpId(employeeId);
@@ -116,6 +121,7 @@ export function HrOffboardingPanel({
     setRevokeOnComplete(true);
     setOverrideNote('');
     setLastPdfSha256(null);
+    setAssetClearanceSummary(null);
   }
 
   const checklistQ = useQuery({
@@ -206,6 +212,11 @@ export function HrOffboardingPanel({
     },
   });
 
+  const assetClearanceMut = useMutation({
+    mutationFn: () => client.hr.assets.clearanceSummary({ employeeId, lang }),
+    onSuccess: (res) => setAssetClearanceSummary(res),
+  });
+
   const amountValid = newAmount.trim() === '' || HR_OFFBOARDING_AMOUNT_RE.test(newAmount.trim());
   const canAddTask = newTitle.trim().length > 0 && amountValid && !addTaskMut.isPending;
 
@@ -227,7 +238,8 @@ export function HrOffboardingPanel({
     updateTaskMut.error ??
     revokeAccessMut.error ??
     completeTerminationMut.error ??
-    pdfMut.error;
+    pdfMut.error ??
+    assetClearanceMut.error;
 
   return (
     <Card className="space-y-4 p-4" data-testid="hr-offboarding-panel">
@@ -319,6 +331,43 @@ export function HrOffboardingPanel({
               </div>
             </div>
           </div>
+
+          {view.assets.length > 0 && (
+            <div className="space-y-2 rounded-md border p-3" data-testid="hr-offboarding-assets-gate">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">
+                  {t('assetsClearanceTitle', { count: String(view.unreturnedAssetsCount) })}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  loading={assetClearanceMut.isPending}
+                  onClick={() => assetClearanceMut.mutate()}
+                  data-testid="hr-offboarding-assets-ly-btn"
+                >
+                  {ta('lySummaryBtn')}
+                </Button>
+              </div>
+              {assetClearanceSummary && (
+                <p className="rounded bg-muted/30 p-2 text-xs text-foreground" data-testid="hr-offboarding-assets-ly-summary">
+                  {assetClearanceSummary.summary}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {view.assets.map((asset) => (
+                  <Badge
+                    key={asset.id}
+                    variant={asset.status === 'assigned' ? 'warning' : 'outline'}
+                    data-testid="hr-offboarding-asset-badge"
+                  >
+                    {`${asset.assetCode} - ${asset.assetName} (${ta(`statuses.${asset.status}`)})`}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          )}
 
           {view.linkedUserId && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3" data-testid="hr-offboarding-access-box">

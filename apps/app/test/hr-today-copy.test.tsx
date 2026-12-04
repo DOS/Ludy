@@ -46,6 +46,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'hr.contractsExpired', params: { count: 1 } },
   { key: 'hr.workPermitsExpiring', params: { count: 2 } },
   { key: 'hr.workPermitsExpired', params: { count: 1 } },
+  { key: 'hr.assetsOverdueReturn', params: { count: 2 } },
   { key: 'hr.certificatesExpiring', params: { count: 2 } },
   { key: 'hr.certificatesExpired', params: { count: 1 } },
   { key: 'hr.selfCertificatesExpiring', params: { count: 1 } },
