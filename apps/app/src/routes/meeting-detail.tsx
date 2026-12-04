@@ -15,6 +15,7 @@ import { MeetingLinks } from '../components/meeting-links.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
 import { MeetingResults, memberLabel } from '../components/meeting-results.tsx';
+import { MeetingBotCard } from '../components/meeting-bot.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingAdherence } from '../components/meeting-adherence.tsx';
 import { MeetingBrief } from '../components/meeting-brief.tsx';
@@ -507,6 +508,8 @@ export function MeetingDetailPage() {
 
       {/* The recorder's own calendar (B1, #3165): link this recording to the one event it overlaps, after a click */}
       {meeting.isRecorder && <AgendaAttach meetingId={id} />}
+
+      <MeetingBotCard key={`bot-${id}`} meetingId={id} isRecorder={meeting.isRecorder} meetingLanguage={meeting.language} />
 
       <MeetingLive meetingId={id} liveNotes={meeting.liveNotes} isRecorder={meeting.isRecorder} />
       {/* Each keyed child below has a key of its own: the same key on siblings makes React duplicate or drop children on a re-render (#4066) */}

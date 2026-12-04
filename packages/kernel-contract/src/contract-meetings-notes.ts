@@ -31,6 +31,7 @@ import {
   zMeetingsHrLinksResult,
 } from './hr-minutes-copy.ts';
 import { z } from 'zod';
+import { zBotConfirmNotice, zBotNoticeConfirmed, zBotStatus, zBotStop, zBotStopped } from './meeting-bot.ts';
 import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMeetingStatusInput } from './meeting-next.ts';
@@ -527,6 +528,12 @@ export const meetingsContract = {
   liveStop: oc.input(zLiveRef).output(zLiveStopped),
   // The running notes, made by the recorder's Vy from the new preview lines and the previous notes only; the answer says how it went in fixed words.
   liveNotes: oc.input(zLiveNotesAsk).output(zLiveNotesDone),
+  // Meeting bot consent, status, and one-click stop and delete (ADR-0052 L4b-5, #6083).
+  bot: {
+    status: oc.input(zMeetingRef).output(zBotStatus),
+    confirmNotice: oc.input(zBotConfirmNotice).output(zBotNoticeConfirmed),
+    stop: oc.input(zBotStop).output(zBotStopped),
+  },
   // Links to parties, a deal and the calendar event (L1, #2587): the recorder sets and removes them; a page reads only the meetings its viewer reads.
   links: {
     add: oc.input(zMeetingLinkAdd).output(zMeetingLink),
