@@ -59,6 +59,7 @@ BEGIN
          token_expires_at = pg_catalog.now() + interval '15300 seconds'
    WHERE s.grant_hash = p_grant_hash AND s.meeting_id = p_meeting AND s.status = 'waiting' AND s.expires_at > pg_catalog.now()
      AND s.token_hash IS NULL
+     AND ludy_kernel.org_app_on(s.org_id, 'meetings')
      AND EXISTS (
        SELECT 1
          FROM ludy_kernel.tenant_member tm
@@ -108,6 +109,7 @@ BEGIN
     SELECT s.org_id, s.id, s.meeting_id, s.recorder_user_id
       FROM ludy_meetings.bot_session s
      WHERE s.token_hash = p_token_hash AND s.status = 'claimed' AND s.token_expires_at > pg_catalog.clock_timestamp()
+       AND ludy_kernel.org_app_on(s.org_id, 'meetings')
        AND EXISTS (
          SELECT 1
            FROM ludy_kernel.tenant_member tm
@@ -148,7 +150,8 @@ BEGIN
   SELECT s.notice_confirmed_at INTO v_notice
     FROM ludy_meetings.bot_session s
    WHERE s.org_id = v_org AND s.id = p_session AND s.meeting_id = p_meeting AND s.recorder_user_id = v_user
-     AND s.status = 'claimed' AND s.token_expires_at > pg_catalog.clock_timestamp()
+     AND s.status = 'claimed' AND s.token_hash IS NOT NULL AND s.token_expires_at > pg_catalog.clock_timestamp()
+     AND ludy_kernel.org_app_on(s.org_id, 'meetings')
      AND EXISTS (
        SELECT 1
          FROM ludy_kernel.tenant_member tm

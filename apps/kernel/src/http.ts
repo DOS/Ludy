@@ -163,7 +163,7 @@ import {
   type SignupRules,
 } from './auth-signup-policy.ts';
 import { actorOf, bearerIssuedToOAuthClient, oauthClientRefused, type Authenticate, type AuthUser } from './auth.ts';
-import { BOT_PIECES_IN_FLIGHT_PER_SESSION, botActorOf, botTokenOf, exchangeBotGrant, isBotRefusal, verifyBotToken } from './auth-bot.ts';
+import { BOT_PIECES_IN_FLIGHT_PER_SESSION, botActorOf, botTokenOf, exchangeBotGrant, isBotRefusal, verifyBotToken, type BotBilling } from './auth-bot.ts';
 import { authorizeExtensionRoute, exchangeClientId, exchangeExtensionCode, newExtensionCode, voidUndeliveredExtensionToken, wellFormedExtensionCode, wellFormedVerifier } from './auth-extension.ts';
 import { ConcurrencyLimiter, type Semaphore } from './concurrency.ts';
 import { onepiece, sealMedia, sizeText, streamPieces } from './media-seal.ts';
@@ -4727,6 +4727,7 @@ export function createHttpApp(deps: HttpDeps) {
   // The meeting bot's two routes (L4b-3, #6081, ADR-0052). Neither takes a browser session or an extension token: the bot proves itself with the single-use capture grant (the exchange) and then with the session
   // token the exchange issued (every piece), each stored only as a hash. Both answer 404 while the deployment's bot switch (MEETINGS_BOT) is off, and the one 401 below, with no hint, for every other refusal. The token
   // makes the recorder's own user actor carrying the `bot` facet, which the runtime restricts to meetings.bot.chunk for the session's own meeting; the meeting comes from the verified session, never from the request.
+  const botBilling: BotBilling = deps.billing ?? { entitlements: async () => ['full'] };
   const botRefusals = new RateLimiter({ perMinute: BOT_REFUSALS_PER_MINUTE });
   const botExchanges = new RateLimiter({ perMinute: BOT_EXCHANGES_PER_MINUTE });
   const botChunks = new RateLimiter({ perMinute: BOT_CHUNKS_PER_MINUTE });
@@ -4750,7 +4751,7 @@ export function createHttpApp(deps: HttpDeps) {
       const body: unknown = await c.req.json().catch(() => null);
       const record = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
       if (!record || Object.keys(record).length !== 2) return botRefused(c);
-      const done = await runtime.orgless((db) => exchangeBotGrant(db, record.grant, record.meetingId));
+      const done = await runtime.orgless((db) => exchangeBotGrant(db, record.grant, record.meetingId, botBilling));
       if (!done) return botRefused(c);
       c.header('cache-control', 'no-store');
       return c.json({ token: done.token, sessionId: done.sessionId, meetingId: done.meetingId, expiresAt: done.expiresAt });
@@ -4765,7 +4766,7 @@ export function createHttpApp(deps: HttpDeps) {
       const refused = botRefusals.peek(bucket);
       if (!refused.allowed) return botTooMany(c, refused.retryAfterSeconds);
       const token = botTokenOf(c.req.header('authorization'));
-      const facts = token === null ? null : await runtime.orgless((db) => verifyBotToken(db, token));
+      const facts = token === null ? null : await runtime.orgless((db) => verifyBotToken(db, token, botBilling));
       if (!facts) return botRefused(c);
       const decision = botChunks.take(facts.sessionId);
       if (!decision.allowed) return botTooMany(c, decision.retryAfterSeconds);

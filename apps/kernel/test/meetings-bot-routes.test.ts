@@ -13,11 +13,11 @@ import { createHttpApp } from '../src/http.ts';
 const GRANT = 'g'.repeat(43);
 const MEETING = '01900000-0000-7000-8000-0000000000c1';
 
-// A database that answers every statement with no rows: a grant or token nobody holds.
-function emptyDb(): Kysely<unknown> {
+// A database that answers every statement with no rows, or a fixed row when given.
+function mockDb(rows: unknown[] = []): Kysely<unknown> {
   const connection: DatabaseConnection = {
     async executeQuery<R>(_query: CompiledQuery): Promise<QueryResult<R>> {
-      return { rows: [] as R[] };
+      return { rows: rows as R[] };
     },
     // oxlint-disable-next-line require-yield
     async *streamQuery() {
@@ -43,7 +43,7 @@ function emptyDb(): Kysely<unknown> {
   });
 }
 
-function build(botOn: boolean) {
+function build(botOn: boolean, options: { rows?: unknown[]; entitlements?: readonly string[] } = {}) {
   const calls = { authenticate: 0, orgless: 0 };
   const config = loadConfig({
     DATABASE_URL: 'postgres://localhost/x',
@@ -59,13 +59,13 @@ function build(botOn: boolean) {
         }
       : {}),
   });
-  // A runtime whose org-less database answers "no such grant or token" for every call and counts the calls.
+  // A runtime whose org-less database answers with the configured rows and counts the calls.
   const runtime = {
     installed: () => true,
     modules: () => ['kernel', 'meetings'],
     orgless: async (fn: (db: unknown) => Promise<unknown>) => {
       calls.orgless += 1;
-      return fn(emptyDb());
+      return fn(mockDb(options.rows ?? []));
     },
   } as unknown as Runtime;
   const app = createHttpApp({
@@ -78,6 +78,7 @@ function build(botOn: boolean) {
     },
     pool: {} as pg.Pool,
     aiEnabled: false,
+    ...(options.entitlements ? { billing: { entitlements: async () => options.entitlements! } } : {}),
   });
   const exchange = (body: unknown, headers: Record<string, string> = {}) =>
     app.request('/api/bot/exchange', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
@@ -151,5 +152,22 @@ describe('the meeting bot routes at the edge (#6081)', () => {
     expect(limited).not.toBeNull();
     expect(Number(limited?.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
     expect(await limited?.json()).toMatchObject({ code: 'RATE_LIMITED' });
+  });
+
+  it('answer the same 401 when the org is not entitled to meetings, even if SQL returned a session row', async () => {
+    const row = {
+      org_id: '01900000-0000-7000-8000-000000000001',
+      session_id: '01900000-0000-7000-8000-0000000000b1',
+      meeting_id: MEETING,
+      recorder_user_id: '01900000-0000-7000-8000-0000000000aa',
+      token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const { exchange, chunk } = build(true, { rows: [row], entitlements: [] });
+    const ex = await exchange({ grant: GRANT, meetingId: MEETING });
+    const ch = await chunk({ authorization: `Bearer ${GRANT}` });
+    expect(ex.status).toBe(401);
+    expect(ch.status).toBe(401);
+    expect(await ex.json()).toEqual({ code: 'UNAUTHENTICATED', message: 'Không hợp lệ' });
+    expect(await ch.json()).toEqual({ code: 'UNAUTHENTICATED', message: 'Không hợp lệ' });
   });
 });

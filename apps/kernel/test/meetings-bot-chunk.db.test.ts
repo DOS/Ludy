@@ -2,7 +2,7 @@
 // The meeting bot's audio pieces (L4b-3, #6081, ADR-0052) on a real database. The bot trades its single-use capture grant for a session token (bot_grant_exchange, the API login's alone), the edge turns the token
 // into the recorder's own user actor carrying the `bot` facet (bot_session_verify), and meetings.bot.chunk stores a piece exactly as the extension's meetings.live.chunk does, under the row lock of the session,
 // renewing the capture's heartbeat. The facet reaches that one command for its own meeting and nothing else, and a refusal never says why. No Zoom, no model, no audio.
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -14,8 +14,11 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { BotStarted } from '@ludy/kernel-contract';
 import { Runtime, defineCommand, fileKey, type UserActor } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries, setBotEnabled } from '@ludy/mod-meetings';
-import { botActorOf, exchangeBotGrant, hashBotSecret, verifyBotToken } from '../src/auth-bot.ts';
+import { botActorOf, exchangeBotGrant, hashBotSecret, verifyBotToken, type BotBilling } from '../src/auth-bot.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const FULL_BILLING: BotBilling = { entitlements: async () => ['full'] };
+const EMPTY_BILLING: BotBilling = { entitlements: async () => [] };
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -72,7 +75,7 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
   async function liveBot(who = 'recorder', over: { notice?: boolean } = {}) {
     const meetingId = await create(who);
     const started = await start(who, meetingId);
-    const done = await exchangeBotGrant(appDb, started.grant, meetingId);
+    const done = await exchangeBotGrant(appDb, started.grant, meetingId, FULL_BILLING);
     if (!done) throw new Error('the exchange of a fresh grant was refused');
     if (over.notice !== false) await sqlAdmin('UPDATE ludy_meetings.bot_session SET notice_confirmed_at = now() WHERE id = $1', [started.sessionId]);
     return { meetingId, started, done, actor: botActorOf(done) };
@@ -131,17 +134,17 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     const other = await create('recorder');
     const started = await start('recorder', meetingId);
     // Another meeting, a malformed grant and an unknown one are all the same nothing, and the grant stays good.
-    expect(await exchangeBotGrant(appDb, started.grant, other)).toBeNull();
-    expect(await exchangeBotGrant(appDb, 'x'.repeat(43), meetingId)).toBeNull();
-    expect(await exchangeBotGrant(appDb, 'short', meetingId)).toBeNull();
-    const done = await exchangeBotGrant(appDb, started.grant, meetingId);
+    expect(await exchangeBotGrant(appDb, started.grant, other, FULL_BILLING)).toBeNull();
+    expect(await exchangeBotGrant(appDb, 'x'.repeat(43), meetingId, FULL_BILLING)).toBeNull();
+    expect(await exchangeBotGrant(appDb, 'short', meetingId, FULL_BILLING)).toBeNull();
+    const done = await exchangeBotGrant(appDb, started.grant, meetingId, FULL_BILLING);
     expect(done).toMatchObject({ orgId, sessionId: started.sessionId, meetingId, userId: users.recorder });
     expect(done?.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const row = (await sqlAdmin<{ status: string; token_hash: string; token_expires_at: Date }>('SELECT status, token_hash, token_expires_at FROM ludy_meetings.bot_session WHERE id = $1', [started.sessionId])).rows[0];
     expect(row).toMatchObject({ status: 'claimed', token_hash: hashBotSecret(done?.token as string) });
     expect(new Date(row?.token_expires_at as Date).getTime() - Date.now()).toBeGreaterThan(4 * 3600 * 1000);
     // Spent: the same grant again gets nothing, and the token is nowhere in clear.
-    expect(await exchangeBotGrant(appDb, started.grant, meetingId)).toBeNull();
+    expect(await exchangeBotGrant(appDb, started.grant, meetingId, FULL_BILLING)).toBeNull();
     // The claim left exactly one audit row (the system's, naming the session, the meeting and the recorder), with no grant, token or hash in it.
     const claimed = (await sqlAdmin<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.bot.session_claimed' AND target_id = $2", [orgId, meetingId])).rows;
     expect(claimed).toHaveLength(1);
@@ -155,7 +158,7 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
   it('lets exactly one of concurrent exchanges of one grant win, and refuses the worker login and any member context', async () => {
     const meetingId = await create('recorder');
     const started = await start('recorder', meetingId);
-    const results = await Promise.all([1, 2, 3].map(() => exchangeBotGrant(appDb, started.grant, meetingId)));
+    const results = await Promise.all([1, 2, 3].map(() => exchangeBotGrant(appDb, started.grant, meetingId, FULL_BILLING)));
     expect(results.filter((r) => r !== null)).toHaveLength(1);
     // The worker login holds no execute on the definer: it never turns a hash into a session.
     const worker = await client(workerUrl, (c) => c.query('SELECT * FROM ludy_meetings.bot_grant_exchange($1, $2::uuid, $3)', ['0'.repeat(64), meetingId, '1'.repeat(64)]).then(() => 'ran', (e: { code?: string }) => e.code));
@@ -165,23 +168,23 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
   it('verifies a token only while the session is claimed, the token unexpired, the capture open and the recorder a member', async () => {
     const bot = await liveBot();
     const token = bot.done.token;
-    expect(await verifyBotToken(appDb, token)).toMatchObject({ sessionId: bot.started.sessionId, meetingId: bot.meetingId, userId: users.recorder });
-    expect(await verifyBotToken(appDb, 'y'.repeat(43))).toBeNull();
-    expect(await verifyBotToken(appDb, 'bad')).toBeNull();
+    expect(await verifyBotToken(appDb, token, FULL_BILLING)).toMatchObject({ sessionId: bot.started.sessionId, meetingId: bot.meetingId, userId: users.recorder });
+    expect(await verifyBotToken(appDb, 'y'.repeat(43), FULL_BILLING)).toBeNull();
+    expect(await verifyBotToken(appDb, 'bad', FULL_BILLING)).toBeNull();
     await sqlAdmin('UPDATE ludy_meetings.bot_session SET token_expires_at = now() - interval \'1 second\' WHERE id = $1', [bot.started.sessionId]);
-    expect(await verifyBotToken(appDb, token)).toBeNull();
+    expect(await verifyBotToken(appDb, token, FULL_BILLING)).toBeNull();
     await sqlAdmin('UPDATE ludy_meetings.bot_session SET token_expires_at = now() + interval \'1 hour\' WHERE id = $1', [bot.started.sessionId]);
-    expect(await verifyBotToken(appDb, token)).not.toBeNull();
+    expect(await verifyBotToken(appDb, token, FULL_BILLING)).not.toBeNull();
     await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'stopped' WHERE meeting_id = $1", [bot.meetingId]);
-    expect(await verifyBotToken(appDb, token)).toBeNull();
+    expect(await verifyBotToken(appDb, token, FULL_BILLING)).toBeNull();
     // A recorder who left the org, and one who was disabled, no longer have a bot: the token is dead at once.
     const leaver = await liveBot('leaver');
-    expect(await verifyBotToken(appDb, leaver.done.token)).not.toBeNull();
+    expect(await verifyBotToken(appDb, leaver.done.token, FULL_BILLING)).not.toBeNull();
     await sqlAdmin('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, users.leaver]);
-    expect(await verifyBotToken(appDb, leaver.done.token)).toBeNull();
+    expect(await verifyBotToken(appDb, leaver.done.token, FULL_BILLING)).toBeNull();
     const disabled = await liveBot('disabled');
     await sqlAdmin('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [users.disabled]);
-    expect(await verifyBotToken(appDb, disabled.done.token)).toBeNull();
+    expect(await verifyBotToken(appDb, disabled.done.token, FULL_BILLING)).toBeNull();
   });
 
   it('stores a piece as the recorder with the bot facet, renews the heartbeat, and audits the session and never audio', async () => {
@@ -237,12 +240,12 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     try {
       expect(await probe(bot.actor)).toEqual({ rows: 0 });
       // The edge refuses the same token too: the recorder is no longer an owner, admin or member.
-      expect(await verifyBotToken(appDb, bot.done.token)).toBeNull();
+      expect(await verifyBotToken(appDb, bot.done.token, FULL_BILLING)).toBeNull();
     } finally {
       await sqlAdmin("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, users.recorder]);
     }
     // And with the real command, a viewer is refused by its role list before any session is used.
-    expect(await verifyBotToken(appDb, bot.done.token)).not.toBeNull();
+    expect(await verifyBotToken(appDb, bot.done.token, FULL_BILLING)).not.toBeNull();
   });
 
   it('refuses the facet every other command and query, another meeting, and a facet beside an extension token, before the input is read', async () => {
@@ -277,7 +280,7 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     expect(again.grant).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect((await sqlAdmin<{ status: string }>('SELECT status FROM ludy_meetings.bot_session WHERE id = $1', [lost.started.sessionId])).rows[0]?.status).toBe('ended');
     // The old token is dead with its session.
-    expect(await verifyBotToken(appDb, lost.done.token)).toBeNull();
+    expect(await verifyBotToken(appDb, lost.done.token, FULL_BILLING)).toBeNull();
     // A capture with a stored piece is a recording: once it is silent it stays closed.
     // (Another recorder: the first is in the restarted call, and one recorder is in one call at a time.)
     const kept = await liveBot('other');
@@ -295,5 +298,36 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     setBotEnabled(false);
     expect(await refusal(send(bot.actor, piece(bot.meetingId)))).toMatchObject({ code: 'BOT_OFF' });
     expect(await chunks(bot.meetingId)).toBe(0);
+  });
+
+  it('refuses exchange (without spending the grant), verify, and use when meetings is turned off or unentitled', async () => {
+    const waitingMeeting = await create('recorder');
+    const waiting = await start('recorder', waitingMeeting);
+    const active = await liveBot('other');
+    const probe = (actor: UserActor, meetingId: string) => runtime.execute<{ rows: number }>('probe.bot.use', { meetingId }, { actor, orgId });
+
+    // Unentitled org gets null at the edge even while meetings is on.
+    expect(await verifyBotToken(appDb, active.done.token, EMPTY_BILLING)).toBeNull();
+    const unentitledMeeting = await create('third');
+    const unentitled = await start('third', unentitledMeeting);
+    expect(await exchangeBotGrant(appDb, unentitled.grant, unentitledMeeting, EMPTY_BILLING)).toBeNull();
+
+    await runtime.execute('kernel.org.set_app', { module: 'meetings', enabled: false }, { actor: asUser('owner'), orgId, idempotencyKey: randomUUID() });
+    try {
+      expect(await exchangeBotGrant(appDb, waiting.grant, waitingMeeting, FULL_BILLING)).toBeNull();
+      const stillWaiting = (await sqlAdmin<{ status: string; token_hash: string | null }>('SELECT status, token_hash FROM ludy_meetings.bot_session WHERE id = $1', [waiting.sessionId])).rows[0];
+      expect(stillWaiting).toEqual({ status: 'waiting', token_hash: null });
+      expect(await verifyBotToken(appDb, active.done.token, FULL_BILLING)).toBeNull();
+      // Under the sealed user context, bot_session_use itself returns 0 rows while meetings is off, and meetings.bot.chunk answers MODULE_OFF.
+      expect(await probe(active.actor, active.meetingId)).toEqual({ rows: 0 });
+      expect(await refusal(send(active.actor, piece(active.meetingId)))).toMatchObject({ code: 'MODULE_OFF' });
+    } finally {
+      await runtime.execute('kernel.org.set_app', { module: 'meetings', enabled: true }, { actor: asUser('owner'), orgId, idempotencyKey: randomUUID() });
+    }
+
+    // Once meetings is turned back on, the unspent waiting grant still exchanges and the active token works again.
+    expect(await verifyBotToken(appDb, active.done.token, FULL_BILLING)).not.toBeNull();
+    expect(await probe(active.actor, active.meetingId)).toEqual({ rows: 1 });
+    expect(await exchangeBotGrant(appDb, waiting.grant, waitingMeeting, FULL_BILLING)).not.toBeNull();
   });
 });

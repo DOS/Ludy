@@ -12,7 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import type { UserActor } from '@ludy/kernel-runtime';
-import { DomainError, toDomainError } from '@ludy/kernel-runtime';
+import { DomainError, entitledTo, toDomainError } from '@ludy/kernel-runtime';
 
 // 32 random bytes, base64url: 43 characters, the same shape as the grant of meetings.bot.start.
 export const BOT_SECRET_FORMAT = /^[A-Za-z0-9_-]{43}$/;
@@ -45,8 +45,12 @@ export interface BotExchanged extends BotSessionFacts {
   expiresAt: string;
 }
 
+export interface BotBilling {
+  entitlements(orgId: string): Promise<readonly string[]>;
+}
+
 // Trades a grant and the meeting it was issued for into a session token, once. null for every refusal alike. The grant and the token reach SQL only as SHA-256 hashes.
-export async function exchangeBotGrant(db: Db, grant: unknown, meetingId: unknown): Promise<BotExchanged | null> {
+export async function exchangeBotGrant(db: Db, grant: unknown, meetingId: unknown, billing: BotBilling): Promise<BotExchanged | null> {
   if (typeof grant !== 'string' || !BOT_SECRET_FORMAT.test(grant) || typeof meetingId !== 'string' || !UUID_FORMAT.test(meetingId)) return null;
   const token = newBotToken();
   try {
@@ -55,6 +59,8 @@ export async function exchangeBotGrant(db: Db, grant: unknown, meetingId: unknow
         FROM ludy_meetings.bot_grant_exchange(${hashBotSecret(grant)}::text, ${meetingId}::uuid, ${token.hash}::text)`.execute(db);
     const row = rows[0];
     if (!row) return null;
+    const entitlements = await billing.entitlements(row.org_id);
+    if (!entitledTo(entitlements, 'meetings')) return null;
     return {
       token: token.value,
       orgId: row.org_id,
@@ -69,13 +75,16 @@ export async function exchangeBotGrant(db: Db, grant: unknown, meetingId: unknow
 }
 
 // The session a bearer token belongs to, while it is in good standing, or null for every refusal alike.
-export async function verifyBotToken(db: Db, token: string): Promise<BotSessionFacts | null> {
+export async function verifyBotToken(db: Db, token: string, billing: BotBilling): Promise<BotSessionFacts | null> {
   if (!BOT_SECRET_FORMAT.test(token)) return null;
   try {
     const { rows } = await sql<{ org_id: string; session_id: string; meeting_id: string; recorder_user_id: string }>`
       SELECT org_id, session_id, meeting_id, recorder_user_id FROM ludy_meetings.bot_session_verify(${hashBotSecret(token)}::text)`.execute(db);
     const row = rows[0];
-    return row ? { orgId: row.org_id, sessionId: row.session_id, meetingId: row.meeting_id, userId: row.recorder_user_id } : null;
+    if (!row) return null;
+    const entitlements = await billing.entitlements(row.org_id);
+    if (!entitledTo(entitlements, 'meetings')) return null;
+    return { orgId: row.org_id, sessionId: row.session_id, meetingId: row.meeting_id, userId: row.recorder_user_id };
   } catch (error) {
     throw toDomainError(error);
   }

@@ -47,28 +47,7 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
-  [
-    'ludy_meetings.bot_grant_exchange(text,uuid,text)',
-    'org-less definer for the API login alone (no member context: the bot holds no session); takes SHA-256 hashes only, spends the single-use capture grant of one meeting in the statement that finds it and stores the hash of a session token; one row or none for every refusal alike',
-    { reason: 'Step 1 of 2 pre-registration for #6081 (the meeting bot trades its capture grant once for a session token)', expires: '2026-12-31' },
-  ],
-  [
-    'ludy_meetings.bot_session_verify(text)',
-    'org-less read-only definer for the API login alone (no member context); turns the SHA-256 of a bot session token into its session while the session is claimed, the token unexpired, the capture open and the recorder an active member; one row or none for every refusal alike',
-    { reason: 'Step 1 of 2 pre-registration for #6081 (the edge verifies the meeting bot session token before it makes the bot facet actor)', expires: '2026-12-31' },
-  ],
-  [
-    'ludy_meetings.bot_session_use(uuid,uuid)',
-    'sealed-context definer (requires ctx_org_id and ctx_user_id); reachable only after the Runtime has run meetings.bot.chunk for an actor with the bot facet; locks the session row, re-reads its standing and renews the capture heartbeat; no row for every refusal alike',
-    { reason: 'Step 1 of 2 pre-registration for #6081 (the bot piece command checks its session in its own transaction and renews the capture heartbeat)', expires: '2026-12-31' },
-  ],
-  [
-    'ludy_meetings.bot_capture_restart(uuid)',
-    'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start; removes a bot capture that went silent before any piece was stored and ends its sessions',
-    { reason: 'Step 1 of 2 pre-registration for #6081 (a bot start after a lost capture with no stored piece)', expires: '2026-12-31' },
-  ],
-];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
@@ -98,6 +77,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.booking_manage_request(text,text,text,text,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_manage_find(text,text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.minutes_link_view(text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'minutes-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_meetings.public_page_org(text,text)', app: 'meetings', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_meetings.bot_grant_exchange(text,uuid,text)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_meetings.bot_session_verify(text)', app: 'meetings', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'auth-bot.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_kernel.meeting_platform_ring(text,text)', app: 'meetings', mode: 'direct', entitlement: 'worker_gate', callerFile: 'zoom-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.bank_feed_notice_claim(integer)', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-webhook.ts', secdef: true, appExecutable: false },
   { fn: 'ludy_finance.bank_feed_notice_enqueue_capped(text,text[])', app: 'finance', mode: 'direct', entitlement: 'worker_gate', callerFile: 'bank-feed-webhook.ts', secdef: true, appExecutable: true },
@@ -448,7 +429,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.action_item_accept(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.action_item_redact_lock(uuid,uuid[])', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; locks accepted draft items and returns ids and stamps, no text'],
   ['ludy_meetings.action_item_redact_write(uuid,uuid[],timestamp with time zone[],jsonb)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; takes spans and stamps, never text, and writes only the fixed redaction mark into accepted draft items'],
+  ['ludy_meetings.bot_capture_restart(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start; removes a bot capture that went silent before any piece was stored and ends its sessions (#6081)'],
   ['ludy_meetings.bot_session_open(uuid,text,integer)', 'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start, which refuses without the consent record, takes the capture first and keeps the feature behind its env flag'],
+  ['ludy_meetings.bot_session_use(uuid,uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id and bot_session.token_hash IS NOT NULL); reachable only after the Runtime has run meetings.bot.chunk for an actor with the bot facet; locks the session row, checks org_app_on(s.org_id, meetings), re-reads its standing and renews the capture heartbeat; no row for every refusal alike (#6081)'],
   ['ludy_meetings.capture_beat(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.capture_detach(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.capture_open(uuid,text,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
@@ -1294,6 +1277,8 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
           blockGateRe = /\b(?:isEntitled|resolvePublicDirectLink)\s*\(/;
         } else if (entry.callerFile === 'sign-public-hub.ts') {
           blockGateRe = /\b(?:isEntitled|resolvePublicHubTemplate)\s*\(/;
+        } else if (entry.callerFile === 'auth-bot.ts') {
+          blockGateRe = entitledRe;
         } else {
           expect.unreachable(`unhandled edge_entitlement callerFile: ${entry.callerFile}`);
         }
