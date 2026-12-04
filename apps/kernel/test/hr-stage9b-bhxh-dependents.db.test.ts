@@ -833,6 +833,14 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
     });
     await o.exec(o.admin, 'hr.leave_request.approve_final', { requestId: sickOverrideReq.requestId });
 
+    const sickLedgerAfter = await adminPool.query<{ days: string; approved: boolean }>(
+      `SELECT days::text, approved
+       FROM ludy_hr.payroll_leave_entry
+       WHERE org_id = $1 AND employee_id = $2 AND month = $3 AND kind = 'sickness_bhxh'`,
+      [o.orgId, o.emp1, month],
+    );
+    expect(sickLedgerAfter.rows).toEqual([{ days: '6.00', approved: true }]);
+
     sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
     line1 = sheet.lines.find((l) => l.employeeId === o.emp1)!;
     expect(line1.inputs).toMatchObject({
