@@ -97,3 +97,5 @@ DROP TRIGGER IF EXISTS conversation_message_update_guard ON ludy_kernel.conversa
 CREATE TRIGGER conversation_message_update_guard
   BEFORE UPDATE OF body, attachments, platform_removed_at, send_state, send_attempt ON ludy_kernel.conversation_message
   FOR EACH ROW EXECUTE FUNCTION ludy_kernel.conversation_message_update_guard();
+-- Fires under session_replication_role = replica too, like the other guards.
+ALTER TABLE ludy_kernel.conversation_message ENABLE ALWAYS TRIGGER conversation_message_update_guard;
