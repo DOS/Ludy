@@ -216,6 +216,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.import.start',
       'meetings.import.discard_empty',
       'meetings.import.take_transcript',
+      'meetings.import.transcript_file',
       'meetings.sample.dismiss',
     ]);
 

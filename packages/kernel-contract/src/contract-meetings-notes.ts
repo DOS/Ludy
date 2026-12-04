@@ -35,6 +35,7 @@ import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } fro
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMeetingStatusInput } from './meeting-next.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
+import { zMeetingTranscriptFileImportCall, zMeetingTranscriptFileImported } from './meeting-transcript-file.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
 import { zReminderOverdueItems, zReminderWordsAsk, zReminderWording } from './meeting-reminder.ts';
@@ -489,6 +490,8 @@ export const meetingsContract = {
   create: oc.input(zMeetingCreateCall).output(zMeetingCreated),
   // The click on "Nhập" for a recording a meeting platform finished (C1, #3173): makes the meeting with its consent record and starts the download. The app then claims the staged bytes through the media route.
   importStart: oc.input(zMeetingImportStart).output(zMeetingCreated),
+  // A transcript file the recorder already has (.vtt, .srt, .txt): one command makes the meeting with its consent record and stores the parsed lines, tainted (#6177).
+  importTranscriptFile: oc.input(zMeetingTranscriptFileImportCall).output(zMeetingTranscriptFileImported),
   // The app calls it after a failed import is dismissed and before its platform connection is disconnected: the empty meeting of the failed try goes (#3587).
   importDiscardEmpty: oc.input(zMeetingImportDiscardEmpty).output(zMeetingImportDiscarded),
   // The recorder picks the minutes template of their meeting (A4, #3162).

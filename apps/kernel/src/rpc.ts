@@ -2488,6 +2488,7 @@ export function createRpcHandler(
       create: os.meetings.create.handler(meetingsOptionalKeyCommand('meetings.meeting.create')),
       importStart: os.meetings.importStart.handler(meetingsCommand('meetings.import.start')),
       importDiscardEmpty: os.meetings.importDiscardEmpty.handler(meetingsCommand('meetings.import.discard_empty')),
+      importTranscriptFile: os.meetings.importTranscriptFile.handler(meetingsOptionalKeyCommand('meetings.import.transcript_file')),
       next: {
         status: os.meetings.next.status.handler(meetingsQuery('meetings.next.status')),
         confirm: os.meetings.next.confirm.handler(meetingsCommand('meetings.next.confirm')),

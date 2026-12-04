@@ -872,6 +872,9 @@ export const KERNEL_ERROR_CODES = [
   'MEETING_PLATFORM_PICK_REQUIRED',
   'MEETING_PLATFORM_STATE',
   'MEETING_SETTINGS_INVALID',
+  // A transcript file the recorder imported is refused (#6177): the reason is in the details; the app parses the file first and words each reason itself.
+  'TRANSCRIPT_FILE_INVALID',
+  'TRANSCRIPT_FILE_DATE',
   // A strict org accepts only a written consent method (A2, #3160).
   'CONSENT_METHOD_NOT_ALLOWED',
   // A second capture of a call that is already being recorded (ADR-0055 slice 1, #4123); the recorder words it with the kind and time in its details.

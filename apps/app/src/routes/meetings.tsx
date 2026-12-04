@@ -51,6 +51,7 @@ import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import { readTranscriptFile, titleFromFileName, type PickedTranscriptFile, type TranscriptFileProblem } from '../lib/transcript-file.ts';
 import {
   EMPTY_MEETING_FILTER,
   countActiveMeetingFilters,
@@ -188,6 +189,14 @@ export function NewMeetingFormPanel({
   const [consentAgreed, setConsentAgreed] = useState(false);
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
+  // A transcript file the recorder already has (#6177): read and checked here with the contract's parser; the server parses the same text again. It replaces the recording: choosing one turns the media inputs off.
+  const [transcriptFile, setTranscriptFile] = useState<PickedTranscriptFile | null>(null);
+  const [transcriptProblem, setTranscriptProblem] = useState<TranscriptFileProblem | null>(null);
+  const [transcriptReading, setTranscriptReading] = useState(false);
+  const transcriptPick = useRef(0);
+  // One key per distinct transcript file picked in this open form: a double click, or a retry after a lost answer (even if re-picked), is the same request and makes one meeting.
+  const transcriptKey = useRef(crypto.randomUUID());
+  const transcriptKeysByContent = useRef(new Map<string, ReturnType<typeof crypto.randomUUID>>());
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -206,7 +215,43 @@ export function NewMeetingFormPanel({
     consentMethod !== '' ||
     consentAgreed ||
     audioFile !== null ||
-    videoFile !== null;
+    videoFile !== null ||
+    transcriptFile !== null;
+
+  const pickTranscript = async (file: File | null): Promise<void> => {
+    const pick = (transcriptPick.current += 1);
+    setTranscriptFile(null);
+    setTranscriptProblem(null);
+    if (file === null) {
+      setTranscriptReading(false);
+      return;
+    }
+    // While the file is read the form cannot be sent: it would make an empty meeting.
+    setTranscriptReading(true);
+    let read: Awaited<ReturnType<typeof readTranscriptFile>>;
+    try {
+      read = await readTranscriptFile(file, language === 'en' ? 'Speaker' : 'Người nói');
+    } catch {
+      // A file removed or unreadable while it was being read.
+      read = { ok: false, problem: 'read' };
+    }
+    // A later choice wins: an answer for an earlier file is dropped.
+    if (pick !== transcriptPick.current) return;
+    setTranscriptReading(false);
+    if (!read.ok) {
+      setTranscriptProblem(read.problem);
+      return;
+    }
+    const contentKey = `${read.file.format}\0${read.file.text}`;
+    let key = transcriptKeysByContent.current.get(contentKey);
+    if (key === undefined) {
+      key = crypto.randomUUID();
+      transcriptKeysByContent.current.set(contentKey, key);
+    }
+    transcriptKey.current = key;
+    setTranscriptFile(read.file);
+    setTitle((current) => (current.trim() === '' ? titleFromFileName(read.file.name) : current));
+  };
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -225,9 +270,36 @@ export function NewMeetingFormPanel({
       setFormError(t('form.consentRequired'));
       return;
     }
+    // A transcript file that is still being read, or was refused, is not a meeting without one: nothing is made until the person fixes or removes it.
+    if (transcriptReading) {
+      setFormError(t('form.transcriptFileReading'));
+      return;
+    }
+    if (transcriptProblem !== null) {
+      setFormError(t(`form.transcriptProblem.${transcriptProblem}`));
+      return;
+    }
 
     try {
       setSubmitting(true);
+      if (transcriptFile !== null) {
+        // One command makes the meeting with its consent record and stores the lines; nothing is left half made when it is refused.
+        const imported = await orpc.meetings.importTranscriptFile.call({
+          title: title.trim(),
+          language,
+          visibility,
+          consentMethod,
+          consentNoticeVersion: RECORDING_NOTICE.version,
+          consentConfirmed: true,
+          format: transcriptFile.format,
+          text: transcriptFile.text,
+          idempotencyKey: transcriptKey.current,
+        });
+        await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+        toast(t('created'), 'success');
+        onCreated(imported.meetingId);
+        return;
+      }
       if (!createdIdRef.current) {
         const made = await orpc.meetings.create.call({
           title: title.trim(),
@@ -280,7 +352,7 @@ export function NewMeetingFormPanel({
           <Button type="button" variant="outline" disabled={submitting} onClick={requestClose}>
             {t('form.cancel')}
           </Button>
-          <Button type="submit" disabled={!consentAgreed || !consentMethod} loading={submitting}>
+          <Button type="submit" disabled={!consentAgreed || !consentMethod || transcriptReading || transcriptProblem !== null} loading={submitting}>
             {t('form.submit')}
           </Button>
         </>
@@ -341,11 +413,42 @@ export function NewMeetingFormPanel({
           accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.webm,.opus,.mp4,.mov,.m4v"
           aria-describedby="meeting-audio-hint"
           onChange={(e) => setAudioFile(e.target.files?.[0] ?? null)}
-          disabled={uploadedKinds.includes('audio')}
+          disabled={uploadedKinds.includes('audio') || transcriptFile !== null}
         />
         <p id="meeting-audio-hint" className="text-xs text-muted-foreground">
           {t('form.audioFileVideoHint')}
         </p>
+      </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="meeting-transcript-file">{t('form.transcriptFile')}</Label>
+        <Input
+          id="meeting-transcript-file"
+          type="file"
+          accept=".vtt,.srt,.txt,text/vtt,text/plain"
+          aria-describedby={`meeting-transcript-file-hint${transcriptProblem !== null ? ' meeting-transcript-file-error' : ''}${audioFile !== null || videoFile !== null ? ' meeting-transcript-file-off' : ''}`}
+          aria-invalid={transcriptProblem !== null}
+          onChange={(e) => void pickTranscript(e.target.files?.[0] ?? null)}
+          disabled={meetingCreated || audioFile !== null || videoFile !== null}
+        />
+        <p id="meeting-transcript-file-hint" className="text-xs text-muted-foreground">
+          {t('form.transcriptFileHint')}
+        </p>
+        {(audioFile !== null || videoFile !== null) && (
+          <p id="meeting-transcript-file-off" className="text-xs text-muted-foreground">
+            {t('form.transcriptFileOff')}
+          </p>
+        )}
+        {transcriptProblem !== null && <ErrorText id="meeting-transcript-file-error">{t(`form.transcriptProblem.${transcriptProblem}`)}</ErrorText>}
+        {/* The live region is always on the page and filled afterwards, so a screen reader announces the count. */}
+        <div role="status" aria-live="polite">
+          {transcriptFile !== null && (
+            <p className="text-xs text-foreground" data-testid="transcript-file-ready">
+              {t('form.transcriptFileReady', { count: transcriptFile.count })}
+              {transcriptFile.estimated ? ` ${t('form.transcriptFileEstimated')}` : ''}
+            </p>
+          )}
+        </div>
       </div>
 
       <div className="space-y-2">
@@ -354,7 +457,7 @@ export function NewMeetingFormPanel({
             id="keep-video"
             checked={keepVideo}
             onCheckedChange={(checked) => setKeepVideo(Boolean(checked))}
-            disabled={meetingCreated}
+            disabled={meetingCreated || transcriptFile !== null}
           />
           <Label htmlFor="keep-video" className="cursor-pointer max-md:min-h-11">
             {t('form.keepVideo')}
@@ -369,7 +472,7 @@ export function NewMeetingFormPanel({
               type="file"
               accept="video/*,.mp4,.mov,.webm,.m4v"
               onChange={(e) => setVideoFile(e.target.files?.[0] ?? null)}
-              disabled={uploadedKinds.includes('video')}
+              disabled={uploadedKinds.includes('video') || transcriptFile !== null}
             />
           </div>
         )}
