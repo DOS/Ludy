@@ -415,7 +415,8 @@ BEGIN
          OR (OLD.status IN ('voided', 'expired', 'declined')
              AND NEW.status = OLD.status
              AND NEW.voided_at IS NOT DISTINCT FROM OLD.voided_at
-             AND NEW.void_reason IS NULL)
+             AND (NEW.void_reason IS NULL
+                  OR (OLD.void_reason = 'meeting_deleted' AND NEW.void_reason = 'meeting_deleted')))
        )
        AND NEW.title = '[Erased meeting minutes]'
        AND NEW.subject IS NULL
@@ -1593,7 +1594,8 @@ BEGIN
       DELETE FROM ludy_sign.signer s WHERE s.org_id = v_org AND s.envelope_id = ANY (v_env_ids);
 
       UPDATE ludy_sign.envelope e
-      SET source_file_id = NULL,
+      SET void_reason = CASE WHEN e.void_reason = 'meeting_deleted' THEN 'meeting_deleted' ELSE NULL END,
+          source_file_id = NULL,
           source_storage_key = NULL,
           source_generation = NULL,
           updated_at = v_now
