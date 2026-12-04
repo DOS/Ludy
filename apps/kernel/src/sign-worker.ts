@@ -1725,7 +1725,6 @@ export async function sweepSignBlobs(deps: {
     }
     if (failedDeletes > 0) {
       console.error(`[sign] ${failedDeletes} blob(s) not deleted; claimed again after the lease`);
-      break;
     }
     if (rows.length < SIGN_BLOB_SWEEP_BATCH) break;
   }

@@ -187,19 +187,18 @@ BEGIN
 
     FOR v_fk IN
       SELECT c.conrelid::pg_catalog.regclass::text AS rel,
-             oa.attname::text AS org_col,
-             fa.attname::text AS file_col
+             CASE WHEN p1.attname = 'org_id' THEN r1.attname::text ELSE r2.attname::text END AS org_col,
+             CASE WHEN p1.attname = 'id' THEN r1.attname::text ELSE r2.attname::text END AS file_col
       FROM pg_catalog.pg_constraint c
-      CROSS JOIN LATERAL ROWS FROM (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey)) AS o(ckey, fkey)
-      CROSS JOIN LATERAL ROWS FROM (pg_catalog.unnest(c.conkey), pg_catalog.unnest(c.confkey)) AS f(ckey, fkey)
-      JOIN pg_catalog.pg_attribute po ON po.attrelid = c.confrelid AND po.attnum = o.fkey AND po.attname = 'org_id'
-      JOIN pg_catalog.pg_attribute pf ON pf.attrelid = c.confrelid AND pf.attnum = f.fkey AND pf.attname = 'id'
-      JOIN pg_catalog.pg_attribute oa ON oa.attrelid = c.conrelid AND oa.attnum = o.ckey
-      JOIN pg_catalog.pg_attribute fa ON fa.attrelid = c.conrelid AND fa.attnum = f.ckey
+      JOIN pg_catalog.pg_attribute p1 ON p1.attrelid = c.confrelid AND p1.attnum = c.confkey[1]
+      JOIN pg_catalog.pg_attribute p2 ON p2.attrelid = c.confrelid AND p2.attnum = c.confkey[2]
+      JOIN pg_catalog.pg_attribute r1 ON r1.attrelid = c.conrelid AND r1.attnum = c.conkey[1]
+      JOIN pg_catalog.pg_attribute r2 ON r2.attrelid = c.conrelid AND r2.attnum = c.conkey[2]
       WHERE c.contype = 'f'
         AND c.confrelid = 'ludy_kernel.file'::pg_catalog.regclass
         AND c.confdeltype IN ('a', 'r', 'n', 'c')
         AND pg_catalog.array_length(c.conkey, 1) = 2
+        AND ((p1.attname = 'org_id' AND p2.attname = 'id') OR (p1.attname = 'id' AND p2.attname = 'org_id'))
       ORDER BY 1, 2, 3
     LOOP
       IF v_fk.rel = 'ludy_kernel.file' AND v_fk.file_col = 'id' THEN
