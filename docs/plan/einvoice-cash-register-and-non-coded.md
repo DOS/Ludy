@@ -33,7 +33,7 @@ Circular 91 Appendix I defines the 6-character symbol (`KHHDon`) after the 1-dig
 - `apps/app/src/lib/einvoice-connections.ts`: `decodeSymbol(symbol)` parses `coded: match[1] === 'C'`, `year`, and `typeLetter`.
 
 **Observed gaps:**
-1. **No shared 3-way classification helper:** Nothing in `@ludy/einvoice`, `@ludy/kernel-contract`, or `@ludy/l10n-vn` classifies a symbol into `'standard_coded' | 'non_coded' | 'cash_register'`.
+1. **No canonical 3-way classification helper:** Nothing in `@ludy/l10n-vn`, `@ludy/kernel-contract`, or `@ludy/einvoice` classifies a series into `'standard_coded' | 'non_coded' | 'cash_register'`. Because `@ludy/l10n-vn`, `@ludy/kernel-contract`, and `@ludy/einvoice` intentionally have no package dependencies on each other, the canonical pure helper belongs in `@ludy/l10n-vn` (used directly by `checkInvoice` and `modules/finance`), with small parity helpers/constants in `@ludy/einvoice` and `@ludy/kernel-contract` pinned by unit tests.
 2. **UI visibility (`apps/app/src/routes/einvoice-connections.tsx` and `apps/app/src/routes/sales-invoices.tsx`):** `SeriesRow` only renders `symbolCoded` vs `symbolUncoded` and `symbolType` letter without calling out cash-register (`M`) or its replacement-only / end-of-day rules. `DraftForm` only prints `{s.templateNo}/{s.symbol} {s.description}` in the series select.
 3. **Offline sandbox (`packages/einvoice/src/index.ts`):** `SANDBOX_TEMPLATES` only defines `1/C26TSB` and `2/C26TSM` (note: character 4 is `T`, character 6 is `M` - not a cash-register series). There is no non-coded (`K`) template and no cash-register (`M` at character 4) template. `sandboxXml()` unconditionally emits `<MCCQT>${taxAuthorityCode}</MCCQT>`, and `work()` unconditionally synthesizes a `SB...` tax authority code.
 4. **MISA adapter filter (`packages/einvoice/src/misa.ts`):** `SYMBOL` (`/^[CK]\d{2}[TM][A-Z]{2}$/`) and `SERIES` (`/^[1-9][CK]\d{2}[TM][A-Z]{2}$/`) match `K` and `M`, **but** `listTemplates` (lines 577-585) hardcodes `invoiceWithCode: 'true'` and explicitly skips any series where `series[1] !== 'C' || series[4] !== 'T'`, filtering out every non-coded (`K`) and cash-register (`M`) series.
@@ -77,7 +77,7 @@ All slices target `dev` in small, independently reviewable PRs. None weakens ten
 ### Slice 1: Series classification, offline sandbox (`K` + `M`), non-coded intake check, and replacement-only guard
 
 - **Scope:**
-  - Add pure `classifyEInvoiceSeries(symbol)` (`'standard_coded' | 'non_coded' | 'cash_register'`) in `@ludy/einvoice` (re-exported or mirrored in `@ludy/kernel-contract` so contract/module/UI share one rule without duplication).
+  - Add canonical pure `classifyEInvoiceSeries(symbolOrSeries)` (`'standard_coded' | 'non_coded' | 'cash_register'`) in `@ludy/l10n-vn` (where `checkInvoice` uses it directly), and keep small local helper/const parity in `@ludy/einvoice` and `@ludy/kernel-contract` pinned by unit tests (respecting the zero-cross-dependency boundary between those three packages). The helper accepts both 6-char symbols (`C26TSB`, `K26TSB`, `C26MSB`) and 7-char full series strings (`1C26TSB`, `1K26TSB`, `1C26MSB`) by stripping any leading `[0-9]` template digit before inspecting character index `0` (`C`/`K`) and index `3` (`M`/other).
   - Update `packages/einvoice/src/index.ts` offline `sandbox` provider:
     - Add non-coded template `1/K26TSB` and cash-register template `1/C26MSB` (plus `1/K26MSB` only if Circular 91 Appendix I / `#61` confirms `K..M..` is valid).
     - Update `sandboxXml()` and `work()` so `non_coded` (`K`) returns `taxAuthorityCode: null` and omits `<MCCQT>` in XML, and `cash_register` (`M`) follows cash-register XML shape (without `CQT` code requirement).
@@ -101,11 +101,11 @@ All slices target `dev` in small, independently reviewable PRs. None weakens ten
 - **Precondition:** Verify the unverified MISA API details listed in Section 2.3 against MISA's official API documentation and the owner's MISA sandbox account (`#2507`). Keep `MISA_GATES` intact until `#2506` and `#2507` are completed.
 - **Scope:**
   - Update `packages/einvoice/src/misa.ts` `listTemplates` to fetch and return `standard_coded` (`C..T..`), `non_coded` (`K..T..`), and `cash_register` (`[CK]..M..`) series according to MISA's documented query parameters (`invoiceWithCode`, `invoiceCalcu`, etc.), while continuing to skip inactive and petrol series.
-  - Update `invoiceData`, `publish`, `statusByKey`, `statusOf`, `xmlOf`, and `files` to pass MISA's documented flags per series classification and map `taxAuthorityCode` and `pending`/`issued` states accurately for `K` and `M`.
+  - Update `invoiceData`, `publish`, `statusByKey`, `statusOf`, `xmlOf`, and `files` to pass MISA's documented flags per series classification and map `taxAuthorityCode` and `pending`/`issued` states accurately for `K` and `M`. Extend `EInvoiceProvider.files(secret, ref, hint?: { templateNo?: string; symbol?: string })` with an optional 3rd parameter (populated by `apps/kernel/src/einvoice-issue-job.ts` from `einvoiceJobBegin` / `einvoice_series`), falling back to a MISA `status` lookup when `hint?.symbol` is omitted so `xmlOf` / `/invoice/Download` receives the exact `invoiceWithCode` / `invoiceCalcu` flags without breaking existing `files(secret, ref)` callers.
   - Refuse `adjust()` in `misa.ts` when `original.symbol` is `cash_register` (`M`) before any network call (`invalid_data`), matching Circular 91 Art. 10(1)(c).
   - Add recorded-response unit tests (`packages/einvoice/test/misa.test.ts` and fixtures) built strictly from MISA's official documentation / owner sandbox captures.
 - **Files touched:**
-  - `packages/einvoice/src/misa.ts`, `packages/einvoice/test/misa.test.ts`
+  - `packages/einvoice/src/port.ts`, `packages/einvoice/src/misa.ts`, `packages/einvoice/test/misa.test.ts`, `apps/kernel/src/einvoice-issue-job.ts`
 - **Protected / shared-core status:** Not shared core, not protected path. Standard Accounting PO review; `MISA_GATES` stays untouched unless `#2506` and `#2507` are explicitly closed.
 - **Acceptance criteria:**
   1. `listTemplates` maps MISA `C`, `K`, and `M` series cleanly without dropping non-coded or cash-register series.
@@ -137,7 +137,7 @@ All slices target `dev` in small, independently reviewable PRs. None weakens ten
 ### Slice 4: Cash-register end-of-day (EOD) transmission tracking and visibility
 
 - **Scope:**
-  - Add EOD tax-authority transmission tracking columns on `ludy_finance.einvoice_draft` (e.g., `eod_transmission_state` `'not_applicable' | 'pending_eod' | 'transmitted' | 'failed'` and `eod_transmitted_at timestamptz`, initialized at `issued` for `cash_register` series and updated by the worker job or status reconciliation when the provider exposes EOD batch status).
+  - Add EOD tax-authority transmission tracking columns on `ludy_finance.einvoice_draft` (e.g., `eod_transmission_state text NOT NULL DEFAULT 'not_applicable'` with values `'not_applicable' | 'pending_eod' | 'transmitted' | 'failed'` and `eod_transmitted_at timestamptz`, initialized to `'pending_eod'` at `issued` for `cash_register` series and updated by the worker job or status reconciliation when the provider exposes EOD batch status, so non-cash-register drafts and existing historical rows migrate cleanly with zero backfill).
   - Update `einvoice_draft_guard()` in a forward migration (preserving all existing invariants and `ludy_definer_einvoice` boundaries) so only the system worker can transition `eod_transmission_state` on `issued` cash-register invoices.
   - Surface EOD transmission status badges in `SalesInvoicesPage` and Home/attention signals if a cash-register invoice remains `pending_eod` or `failed` past the end of the day (`UTC+7`).
 - **Files touched:**
