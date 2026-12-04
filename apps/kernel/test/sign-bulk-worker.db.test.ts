@@ -363,13 +363,22 @@ suite('sign-bulk-worker recovery DB tests (#6322)', () => {
     await completeDocxMergePassed(env2, docxSha, '404-2');
 
     let nextErrorCode = 'SIGN_DOCUMENT_NOT_FOUND';
+    let recoveryQueryCalls = 0;
+    let markFailedCalls = 0;
     const doc404Runtime: Pick<Runtime, 'execute' | 'query' | 'appOn'> = {
       appOn: (orgId, moduleName, opts) => workerRuntime.appOn(orgId, moduleName, opts),
-      query: <O = unknown>(name: string, rawInput: unknown, options: Parameters<Runtime['query']>[2]) =>
-        workerRuntime.query<O>(name, rawInput, options),
+      query: <O = unknown>(name: string, rawInput: unknown, options: Parameters<Runtime['query']>[2]) => {
+        if (name === 'sign.bulk.pending_recipients') {
+          recoveryQueryCalls += 1;
+        }
+        return workerRuntime.query<O>(name, rawInput, options);
+      },
       execute: <O = unknown>(name: string, rawInput: unknown, options: Parameters<Runtime['execute']>[2]) => {
         if (name === 'sign.bulk.send_merged_recipient') {
           return Promise.reject(new DomainError(nextErrorCode, 404, 'Missing document or batch'));
+        }
+        if (name === 'sign.bulk.mark_recipient_failed') {
+          markFailedCalls += 1;
         }
         return workerRuntime.execute<O>(name, rawInput, options);
       },
@@ -388,6 +397,7 @@ suite('sign-bulk-worker recovery DB tests (#6322)', () => {
       { orgId: orgA, kind: 'batch', bulkSendId: created.bulkSendId },
     );
     expect(batchRes).toEqual({ status: 'completed', processed: 0, failed: 1 });
+    expect(markFailedCalls).toBe(2);
 
     const envsAfter = await adminPool!.query<{ id: string; status: string; void_reason: string | null }>(
       'SELECT id, status, void_reason FROM ludy_sign.envelope WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id',
@@ -399,14 +409,18 @@ suite('sign-bulk-worker recovery DB tests (#6322)', () => {
       expect(row.void_reason).toBe('bulk_send_failed');
     }
 
-    // 3. SIGN_BULK_NOT_FOUND (404) exits silently without calling mark_recipient_failed.
+    // 3. SIGN_BULK_NOT_FOUND (404) exits silently without querying recovery rows or calling mark_recipient_failed.
     nextErrorCode = 'SIGN_BULK_NOT_FOUND';
+    recoveryQueryCalls = 0;
+    markFailedCalls = 0;
     const missingBatchId = randomUUID();
     const notFoundRes = await runSignBulkDispatchJob(
       { runtime: doc404Runtime },
       { orgId: orgA, kind: 'recipient_ready', bulkSendId: missingBatchId, envelopeId: randomUUID(), outcome: 'passed' },
     );
     expect(notFoundRes).toEqual({ status: 'completed', processed: 0, failed: 0 });
+    expect(recoveryQueryCalls).toBe(0);
+    expect(markFailedCalls).toBe(0);
   });
 
   it('logs structured warning and propagates transient sign.bulk.pending_recipients errors in recipient_ready recovery', async () => {
