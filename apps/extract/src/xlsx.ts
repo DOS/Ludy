@@ -46,6 +46,9 @@ export interface SheetCell {
   // date: a number cell formatted as a date; value is then the serial day number as stored.
   kind: 'number' | 'text' | 'date' | 'boolean';
   value: string;
+  // A number cell shown with an all-zero format of this many digits ("0000000000"): Excel stores 123456789 and shows 0123456789, so a long code such as a bank account keeps
+  // its leading zeros on screen only (#2484). Absent for every other cell.
+  pad?: number;
 }
 
 export interface SheetRow {
@@ -164,11 +167,22 @@ export function isDateFormat(code: string): boolean {
   return /[dmy]/i.test(bare) && !/^[#0.,%\s]*$/.test(bare);
 }
 
-function dateStyles(styles: Uint8Array | undefined): Set<number> {
+// The cell styles of a workbook that change how a number cell is read: the date ones, and the custom all-zero formats of 6 to 30 digits ("0000000000", an account or a code
+// shown with its leading zeros), by style index to their width.
+interface CellStyles {
+  dated: Set<number>;
+  padded: Map<number, number>;
+}
+
+const ZERO_PAD_FORMAT = /^0{6,30}$/;
+
+function cellStyles(styles: Uint8Array | undefined): CellStyles {
   const dated = new Set<number>();
-  if (!styles) return dated;
+  const padded = new Map<number, number>();
+  const result = { dated, padded };
+  if (!styles) return result;
   const root = parseStructure(styles, 'styles.xml').styleSheet;
-  if (!isNode(root)) return dated;
+  if (!isNode(root)) return result;
   const custom = new Map<number, string>();
   if (isNode(root.numFmts)) {
     for (const fmt of nodes(root.numFmts.numFmt)) {
@@ -182,9 +196,10 @@ function dateStyles(styles: Uint8Array | undefined): Set<number> {
       const id = Number(attr(xf, 'numFmtId') ?? '0');
       const code = custom.get(id);
       if (code !== undefined ? isDateFormat(code) : BUILTIN_DATE_FORMATS.has(id)) dated.add(index);
+      else if (code !== undefined && ZERO_PAD_FORMAT.test(code)) padded.set(index, code.length);
     });
   }
-  return dated;
+  return result;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -364,7 +379,7 @@ function childText(xml: string, from: number, limit: number, local: string): { f
   return null;
 }
 
-function readCell(attrs: Map<string, string>, xml: string, from: number, limit: number, strings: string[], dated: Set<number>, limits: XlsxLimits): SheetCell | null {
+function readCell(attrs: Map<string, string>, xml: string, from: number, limit: number, strings: string[], styles: CellStyles, limits: XlsxLimits): SheetCell | null {
   const type = attrs.get('t') ?? 'n';
   if (type === 'inlineStr') {
     const is = childText(xml, from, limit, 'is');
@@ -392,12 +407,14 @@ function readCell(attrs: Map<string, string>, xml: string, from: number, limit: 
     default: {
       if (!/^-?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(raw)) throw new XlsxError('Tệp Excel bị hỏng (ô số không hợp lệ)');
       const style = Number(attrs.get('s') ?? '0');
-      return { kind: dated.has(style) ? 'date' : 'number', value: raw };
+      if (styles.dated.has(style)) return { kind: 'date', value: raw };
+      const pad = styles.padded.get(style);
+      return pad === undefined ? { kind: 'number', value: raw } : { kind: 'number', value: raw, pad };
     }
   }
 }
 
-function readRows(xml: string, from: number, limit: number, strings: string[], dated: Set<number>, limits: XlsxLimits): SheetRow[] {
+function readRows(xml: string, from: number, limit: number, strings: string[], styles: CellStyles, limits: XlsxLimits): SheetRow[] {
   const rows: SheetRow[] = [];
   let nextRow = 1;
   let p = from;
@@ -427,7 +444,7 @@ function readRows(xml: string, from: number, limit: number, strings: string[], d
       const cellClose = closeOf(xml, cellTag, rowClose.at);
       q = cellClose.end;
       if (column >= limits.maxColumns) continue;
-      const cell = readCell(attrs, xml, cellTag.end, cellClose.at, strings, dated, limits);
+      const cell = readCell(attrs, xml, cellTag.end, cellClose.at, strings, styles, limits);
       if (cell) cells.set(column, cell);
     }
     if (cells.size === 0) continue;
@@ -488,7 +505,7 @@ export function readSheetAt(bytes: Uint8Array, index: number, limits: XlsxLimits
   const sheetBytes = sheetParts.get(sheetPath);
   if (!sheetBytes) throw new XlsxError('Tệp Excel bị hỏng (thiếu trang tính)');
   const strings = sharedStrings(parts.get('xl/sharedStrings.xml'), limits);
-  const dated = dateStyles(parts.get('xl/styles.xml'));
+  const styles = cellStyles(parts.get('xl/styles.xml'));
   const xml = partText(sheetBytes, sheetPath);
   const name = (attr(first, 'name') ?? '').slice(0, 200);
   // The rows are inside sheetData; anything before it (dimension, columns) and after it is not read.
@@ -497,7 +514,7 @@ export function readSheetAt(bytes: Uint8Array, index: number, limits: XlsxLimits
     p = tag.end;
     if (tag.local !== 'sheetData' || tag.closing) continue;
     if (tag.selfClosing) break;
-    return { name, rows: readRows(xml, tag.end, closeOf(xml, tag, xml.length).at, strings, dated, limits), date1904 };
+    return { name, rows: readRows(xml, tag.end, closeOf(xml, tag, xml.length).at, strings, styles, limits), date1904 };
   }
   return { name, rows: [], date1904 };
 }
