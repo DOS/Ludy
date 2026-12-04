@@ -385,6 +385,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
         roleLabel: 'Dai dien Ben B',
         name: 'Le Thi Lan',
         email: 'lan@example.test',
+        deliveryMode: 'email',
         requireEmailOtp: true,
       },
       { actor: asUser(ownerA), orgId: orgA },
@@ -454,6 +455,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
       defaultEmailGreeting: 'Kinh gui doi tac,',
       hideLudyBadge: true,
     });
+    const inviteTokenHash = sha256Hex(Buffer.from(inviteMailData.token!, 'utf8'));
     const renderedInvite = renderSignInviteMail(
       {
         lang: 'vi',
@@ -481,7 +483,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
     // Test sign.public.otp_mail_data + renderSignOtpMail.
     const otpReq = await appPool!.query<{ r: { sent: boolean } | null }>(
       `SELECT ludy_sign.public_request_otp($1, 'example.test') AS r`,
-      [tokenHash],
+      [inviteTokenHash],
     );
     expect(otpReq.rows[0]?.r?.sent).toBe(true);
     const otpRow = await adminPool!.query<{ id: string }>(
@@ -563,7 +565,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
       { actor: asUser(ownerA), orgId: orgA },
     );
     await runtime.execute('sign.template.update', { templateId: tpl.templateId, status: 'active' }, { actor: asUser(ownerA), orgId: orgA });
-    const directRes = await runtime.execute<{ token: string; directLinkId: string }>(
+    const directRes = await runtime.execute<{ token: string }>(
       'sign.template.direct_link_set',
       { templateId: tpl.templateId, enabled: true, listedOnPublicHub: true, requireEmailOtp: true },
       { actor: asUser(ownerA), orgId: orgA },
@@ -593,13 +595,14 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
       `SELECT ludy_sign.public_direct_request_otp($1, 'guest@example.test', 'example.test')`,
       [directHash],
     );
-    const directOtpRow = await adminPool!.query<{ id: string }>(
-      `SELECT id FROM ludy_sign.signing_otp WHERE org_id = $1::uuid AND direct_link_id = $2::uuid ORDER BY created_at DESC LIMIT 1`,
-      [orgA, directRes.directLinkId],
+    const directOtpRow = await adminPool!.query<{ id: string; direct_link_id: string }>(
+      `SELECT id, direct_link_id FROM ludy_sign.signing_otp WHERE org_id = $1::uuid AND direct_link_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`,
+      [orgA],
     );
+    const directLinkId = directOtpRow.rows[0]!.direct_link_id;
     const directOtpData = await workerRuntime.execute<{ code: string; branding: SignMailBranding | null }>(
       'sign.direct.otp_mail_data',
-      { directLinkId: directRes.directLinkId, otpId: directOtpRow.rows[0]!.id },
+      { directLinkId, otpId: directOtpRow.rows[0]!.id },
       { actor: asSystem('mailer'), orgId: orgA },
     );
     expect(directOtpData.branding?.hideLudyBadge).toBe(true);
@@ -607,7 +610,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
       {
         lang: 'vi',
         orgName: 'Org Brand A',
-        directLinkId: directRes.directLinkId,
+        directLinkId,
         otpId: directOtpRow.rows[0]!.id,
         docTitle: 'Mau Cong khai',
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
