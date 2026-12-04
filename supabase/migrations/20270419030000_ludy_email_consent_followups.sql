@@ -17,131 +17,6 @@ CREATE INDEX IF NOT EXISTS opt_in_token_pending_lookup_idx
   ON ludy_email.opt_in_token (org_id, contact_point_id, topic_id)
   WHERE consumed_at IS NULL;
 
--- Backfill consent_event_id and mail_id on pre-upgrade opt_in_token rows so supersession
--- and suppression comparisons use the exact originating consent_event (not <= now() approximations).
-UPDATE ludy_email.opt_in_token ot
-   SET consent_event_id = COALESCE(
-         ot.consent_event_id,
-         CASE
-           WHEN ot.source LIKE 'import:%' THEN (
-             SELECT ce.id
-               FROM ludy_email.consent_event ce
-              WHERE ce.org_id = ot.org_id
-                AND ce.contact_point_id = ot.contact_point_id
-                AND ce.topic_id = ot.topic_id
-                AND ce.action = 'opt_in'
-                AND ce.basis = 'double_opt_in'
-                AND ce.created_at <= ot.created_at
-              ORDER BY (ce.source = ot.source) DESC, ce.created_at DESC, ce.id DESC
-              LIMIT 1
-           )
-           ELSE COALESCE(
-             (
-               SELECT ce.id
-                 FROM ludy_email.consent_event ce
-                WHERE ce.org_id = ot.org_id
-                  AND ce.contact_point_id = ot.contact_point_id
-                  AND ce.topic_id = ot.topic_id
-                  AND ce.action = 'opt_in'
-                  AND ce.basis = 'double_opt_in'
-                  AND ce.occurred_at = ot.created_at
-                ORDER BY (ce.source = ot.source) DESC, ce.created_at DESC, ce.id DESC
-                LIMIT 1
-             ),
-             (
-               SELECT ce.id
-                 FROM ludy_email.consent_event ce
-                WHERE ce.org_id = ot.org_id
-                  AND ce.contact_point_id = ot.contact_point_id
-                  AND ce.topic_id = ot.topic_id
-                  AND ce.action = 'opt_in'
-                  AND ce.basis = 'double_opt_in'
-                  AND ce.created_at <= ot.created_at
-                ORDER BY (ce.source = ot.source) DESC, ce.created_at DESC, ce.id DESC
-                LIMIT 1
-             ),
-             (
-               SELECT ce.id
-                 FROM ludy_email.consent_event ce
-                WHERE ce.org_id = ot.org_id
-                  AND ce.contact_point_id = ot.contact_point_id
-                  AND ce.topic_id = ot.topic_id
-                  AND ce.action = 'opt_in'
-                  AND ce.basis = 'double_opt_in'
-                  AND ce.created_at >= ot.created_at
-                ORDER BY (ce.source = ot.source) DESC, ce.created_at ASC, ce.id ASC
-                LIMIT 1
-             )
-           )
-         END
-       ),
-       mail_id = COALESCE(
-         ot.mail_id,
-         (
-           SELECT mm.id
-             FROM ludy_kernel.mail_message mm
-            WHERE mm.org_id = ot.org_id
-              AND mm.source = 'email.signup_form'
-              AND mm.source_id = ot.id
-            LIMIT 1
-         )
-       )
- WHERE ot.consent_event_id IS NULL
-    OR ot.mail_id IS NULL;
-
--- Supersede pre-upgrade unconsumed tokens replaced by a newer token or invalidated by any subsequent
--- consent_event (including newer queued double_opt_in CSV imports not yet sent by the worker).
-UPDATE ludy_email.opt_in_token ot
-   SET consumed_at = pg_catalog.now()
-  FROM (
-    SELECT t.org_id,
-           t.id,
-           COALESCE(orig.created_at, t.created_at) AS origin_at,
-           COALESCE(orig.id, t.id) AS origin_id
-      FROM ludy_email.opt_in_token t
-      LEFT JOIN ludy_email.consent_event orig
-        ON orig.org_id = t.org_id
-       AND orig.id = t.consent_event_id
-     WHERE t.consumed_at IS NULL
-  ) meta
- WHERE ot.org_id = meta.org_id
-   AND ot.id = meta.id
-   AND ot.consumed_at IS NULL
-   AND (
-     EXISTS (
-       SELECT 1
-         FROM ludy_email.opt_in_token ot2
-        WHERE ot2.org_id = ot.org_id
-          AND ot2.contact_point_id = ot.contact_point_id
-          AND ot2.topic_id = ot.topic_id
-          AND ot2.consumed_at IS NULL
-          AND (ot2.created_at, ot2.id) > (ot.created_at, ot.id)
-     )
-     OR EXISTS (
-       SELECT 1
-         FROM ludy_email.consent_event ce
-        WHERE ce.org_id = ot.org_id
-          AND ce.contact_point_id = ot.contact_point_id
-          AND ce.topic_id = ot.topic_id
-          AND ce.id IS DISTINCT FROM ot.consent_event_id
-          AND (ce.created_at, ce.id) > (meta.origin_at, meta.origin_id)
-     )
-     OR EXISTS (
-       SELECT 1
-         FROM (
-           SELECT ce.action, ce.basis
-             FROM ludy_email.consent_event ce
-            WHERE ce.org_id = ot.org_id
-              AND ce.contact_point_id = ot.contact_point_id
-              AND ce.topic_id = ot.topic_id
-            ORDER BY ce.created_at DESC, ce.id DESC
-            LIMIT 1
-         ) latest_ce
-        WHERE latest_ce.action IN ('opt_out', 'confirm')
-           OR (latest_ce.action = 'opt_in' AND latest_ce.basis <> 'double_opt_in')
-     )
-   );
-
 CREATE OR REPLACE FUNCTION ludy_email.signup_form_view(p_slug text)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -680,6 +555,11 @@ BEGIN
   END IF;
 
   v_hash := ludy_kernel.mail_address_hash(v_tok.value_norm);
+  -- Serialize suppression checks and lifts with kernel.mail.event.record on (org_id, to_hash)
+  -- so a concurrent second complaint cannot interleave after mail_event check before lifting.
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || v_tok.org_id::text || ':' || v_hash, 0)
+  );
   IF EXISTS (
     SELECT 1
       FROM ludy_kernel.mail_suppression ms
@@ -1099,6 +979,9 @@ BEGIN
          )
        );
 
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || p_org_id::text || ':' || v_to_hash, 0)
+    );
     INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, source_message_id)
     VALUES (p_org_id, v_to_hash, 'marketing', 'unsubscribe_all', p_mail_id)
     ON CONFLICT (org_id, to_hash, scope) WHERE lifted_at IS NULL DO NOTHING;

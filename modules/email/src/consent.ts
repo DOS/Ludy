@@ -1709,29 +1709,28 @@ export const emailOptInTokenIssue = defineCommand({
     }
     const emailHash = await mailAddressHash(ctx, lockedCp.value_norm);
     if (!input.expectedEventId && input.messageId) {
-      const mailRow = await ctx.trx
-        .selectFrom('ludy_kernel.mail_message')
-        .select(['id', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.messageId)
+      const mailStatus = await ctx.trx
+        .selectFrom('ludy_kernel.mail_message as m1')
+        .select([
+          'm1.id',
+          sql<boolean>`EXISTS (
+            SELECT 1
+              FROM ludy_kernel.mail_message m2
+             WHERE m2.org_id = m1.org_id
+               AND m2.to_hash = m1.to_hash
+               AND m2.source = 'email.import.commit'
+               AND m2.template_key = 'email.signup_confirm'
+               AND m2.payload->>'contactPointId' = ${input.contactPointId}
+               AND m2.payload->>'topicId' = ${input.topicId}
+               AND (m2.created_at, m2.id) > (m1.created_at, m1.id)
+          )`.as('has_newer'),
+        ])
+        .where('m1.org_id', '=', ctx.orgId)
+        .where('m1.id', '=', input.messageId)
         .executeTakeFirst();
-      const newerImportMail = mailRow
-        ? await ctx.trx
-            .selectFrom('ludy_kernel.mail_message')
-            .select('id')
-            .where('org_id', '=', ctx.orgId)
-            .where('to_hash', '=', emailHash)
-            .where('source', '=', 'email.import.commit')
-            .where('template_key', '=', 'email.signup_confirm')
-            .where(sql<boolean>`payload->>'contactPointId' = ${input.contactPointId}`)
-            .where(sql<boolean>`payload->>'topicId' = ${input.topicId}`)
-            .where(sql<boolean>`(created_at, id) > (${mailRow.created_at}, ${mailRow.id}::uuid)`)
-            .limit(1)
-            .executeTakeFirst()
-        : null;
       if (
-        !mailRow ||
-        Boolean(newerImportMail) ||
+        !mailStatus ||
+        mailStatus.has_newer ||
         latestEvent.action !== 'opt_in' ||
         latestEvent.basis !== 'double_opt_in' ||
         !latestEvent.source.startsWith('import:')

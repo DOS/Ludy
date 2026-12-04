@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useQuery } from '@tanstack/react-query';
-import { useDeferredValue, useState } from 'react';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { EMAIL_MESSAGE_STATUSES, EMAIL_STREAMS, type EmailMessageStatus, type EmailStream } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -10,6 +10,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { useDebounced } from '../lib/use-debounced.ts';
 
 const STATUS_BADGE_VARIANT: Record<EmailMessageStatus, 'outline' | 'secondary' | 'destructive'> = {
   queued: 'outline',
@@ -30,7 +31,7 @@ export function EmailMessagesPanel() {
   const [status, setStatus] = useState<EmailMessageStatus | ''>('');
   const [stream, setStream] = useState<EmailStream | ''>('');
 
-  const trimmedRecipient = useDeferredValue(recipient.trim());
+  const trimmedRecipient = useDebounced(recipient.trim(), 300);
   const messages = useQuery(
     orpc.email.messages.queryOptions({
       input: {

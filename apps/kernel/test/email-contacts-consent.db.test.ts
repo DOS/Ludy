@@ -989,7 +989,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     const repeatMailId = randomUUID();
     await admin(
       `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, message_id_header, status, created_at, updated_at)
-       VALUES ($1, $2, 'marketing', 'email.test', 'email.test', $3, $4, 'queued', now() - interval '1 hour', now() - interval '1 hour')`,
+       VALUES ($1, $2, 'marketing', 'email.test', 'email.test', $3, $4, 'sending', now() - interval '1 hour', now() - interval '1 hour')`,
       [a.orgId, repeatMailId, repeatCompHash, `<${repeatMailId}@ludy.test>`],
     );
     await admin(
@@ -1498,17 +1498,32 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
           WHERE org_id = $1 AND token_sha256 = $2`,
         [orgId, tokenHash],
       );
-      const [migratedToken2] = await upgAdmin<{ source: string; consent_text_version: string; contact_point_id: string }>(
-        `SELECT source, consent_text_version, contact_point_id
+      const [migratedToken2] = await upgAdmin<{
+        id: string;
+        source: string;
+        consent_text_version: string;
+        contact_point_id: string;
+        consent_event_id: string | null;
+        mail_id: string | null;
+      }>(
+        `SELECT id, source, consent_text_version, contact_point_id, consent_event_id, mail_id
            FROM ludy_email.opt_in_token
           WHERE org_id = $1 AND token_sha256 = $2`,
         [orgId, tokenHash2],
+      );
+      const [expectedPreUpgradeMail] = await upgAdmin<{ id: string }>(
+        `SELECT id
+           FROM ludy_kernel.mail_message
+          WHERE org_id = $1 AND source = 'email.signup.confirm' AND source_id = $2`,
+        [orgId, migratedToken2!.id],
       );
       expect(migratedToken?.source).toBe(`form_id:${formB.id}`);
       expect(migratedToken?.consent_text_version).toBe(midConfirmEvent?.version);
       expect(migratedToken2?.source).toBe(`form_id:${formB.id}`);
       expect(migratedToken2?.consent_text_version).toBe(midConfirmEvent?.version);
       expect(migratedToken2?.consent_text_version).not.toBe('v2');
+      expect(migratedToken2?.consent_event_id).toBeTruthy();
+      expect(migratedToken2?.mail_id).toBe(expectedPreUpgradeMail?.id);
 
       // Re-issuing an opt-in token post-upgrade from the pre-upgrade consent_event resolves form:<formA.id> (formB's slug)
       // to form_id:<formB.id> and produces the exact same org-scoped keyed surrogate as midConfirmEvent and migratedToken2.

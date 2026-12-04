@@ -473,6 +473,11 @@ export const recordMailEvent = defineCommand({
       input.kind === 'bounce_hard' ? { scope: 'all' as const, reason: 'hard_bounce' as const } : input.kind === 'complaint' ? { scope: 'marketing' as const, reason: 'complaint' as const } : null;
     let suppressed: MailScope | null = null;
     if (suppression) {
+      await sql`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':' || ${mail.to_hash}, 0)
+        )
+      `.execute(ctx.trx);
       const added = await ctx.trx
         .insertInto('ludy_kernel.mail_suppression')
         .values({ org_id: ctx.orgId, to_hash: mail.to_hash, scope: suppression.scope, reason: suppression.reason, source_message_id: mail.id })

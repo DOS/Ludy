@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from 'node:fs';
 import { QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,8 +9,12 @@ import type { EmailMessageListResult, EmailTemplateList } from '@ludy/kernel-con
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { isAllowedEmailPreviewOriginUrl } from '../src/lib/email-preview-url.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
-const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const client = vi.hoisted(() => ({
+  current: null as unknown as import('@tanstack/react-query').QueryClient,
+  onQuery: null as ((path: string[], input: unknown) => Promise<unknown>) | null,
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -21,7 +25,7 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') {
           return (options?: { input?: unknown }) => ({
             queryKey: options?.input === undefined ? path : [...path, options.input],
-            queryFn: () => Promise.reject(new Error('not fetched')),
+            queryFn: () => (client.onQuery ? client.onQuery(path, options?.input) : Promise.reject(new Error('not fetched'))),
           });
         }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
@@ -37,6 +41,13 @@ vi.mock('../src/lib/api.ts', async () => {
     isTrustedEmailPreviewUrl: (url: string) => url.startsWith('https://usercontent.example.com/api/email/preview'),
   };
 });
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const { EmailTemplatesPanel } = await import('../src/components/email-templates-panel.tsx');
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
@@ -223,8 +234,64 @@ describe('Email E4 UI panels (#541)', () => {
     ]);
     expect(localDateStartIso('2026-12-04')).toBe(new Date(2026, 11, 4, 0, 0, 0, 0).toISOString());
     expect(localDateStartIso('2026-12-04', '15:30')).toBe(new Date(2026, 11, 4, 15, 30, 0, 0).toISOString());
+  });
 
-    const panelSource = readFileSync(new URL('../src/components/email-messages-panel.tsx', import.meta.url), 'utf8');
-    expect(panelSource).toContain('useDeferredValue');
+  it('debounces rapid recipient keystrokes before querying email messages (#6327)', async () => {
+    const domHarness = createScopedDomHarness();
+    const recordedInputs: unknown[] = [];
+    const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+    vi.useFakeTimers();
+    try {
+      client.current.clear();
+      client.onQuery = async (_path, input) => {
+        recordedInputs.push(input);
+        return { total: 0, messages: [] } satisfies EmailMessageListResult;
+      };
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <QueryClientProvider client={client.current}>
+              <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+                <EmailMessagesPanel />
+              </IntlProvider>
+            </QueryClientProvider>
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+      });
+      expect(recordedInputs).toEqual([{ limit: 50, offset: 0 }]);
+
+      const searchInput = container.querySelector('#email-msg-recipient')!;
+      expect(searchInput).not.toBeNull();
+      if (searchInput.type === '') searchInput.type = 'search';
+      for (const prefix of ['a', 'al', 'ali']) {
+        await act(async () => {
+          valueSetter.call(searchInput, prefix);
+          searchInput.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+          await vi.advanceTimersByTimeAsync(100);
+        });
+      }
+      // Rapid keystrokes must not fire intermediate queries for 'a' or 'al'.
+      expect(recordedInputs).toEqual([{ limit: 50, offset: 0 }]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(recordedInputs).toEqual([
+        { limit: 50, offset: 0 },
+        { recipient: 'ali', limit: 50, offset: 0 },
+      ]);
+    } finally {
+      client.onQuery = null;
+      await domHarness.teardownScopedDom();
+      client.current.clear();
+      vi.useRealTimers();
+    }
   });
 });
