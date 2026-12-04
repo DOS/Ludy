@@ -383,7 +383,7 @@ describe('Email E4 UI panels (#541)', () => {
             <I18nProvider>
               <QueryClientProvider client={client.current}>
                 <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-                  <CsvImportTab topics={[]} initialConsentMode="none" initialCsvText={excessCsv} />
+                  <CsvImportTab key={`excess-${locale}`} topics={[]} initialConsentMode="none" initialCsvText={excessCsv} />
                 </IntlProvider>
               </QueryClientProvider>
             </I18nProvider>,
@@ -410,7 +410,7 @@ describe('Email E4 UI panels (#541)', () => {
           <I18nProvider>
             <QueryClientProvider client={client.current}>
               <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
-                <CsvImportTab topics={[]} initialConsentMode="none" initialCsvText={'email,name\nalice@example.com,Alice'} />
+                <CsvImportTab key="valid-csv" topics={[]} initialConsentMode="none" initialCsvText={'email,name\nalice@example.com,Alice'} />
               </IntlProvider>
             </QueryClientProvider>
           </I18nProvider>,
