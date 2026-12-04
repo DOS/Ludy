@@ -153,9 +153,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 10 HR (#2539, #6406, #6408, Step 0): payslip email delivery log, multi-run salary advance installment schedule, and employee training/certificate expiry log (org_id, le_scope, apply_tenant_rls).
+  // Stage 10 HR (#6406, #6408, Step 0): multi-run salary advance installment schedule and employee training/certificate expiry log (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.employee_certificate',
-  'ludy_hr.payslip_email_delivery',
   'ludy_hr.salary_advance_installment',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',

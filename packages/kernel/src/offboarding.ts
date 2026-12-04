@@ -664,6 +664,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.shift_template': { from: 'ludy_hr.shift_template', omit: [] },
   'hr.shift_assignment': { from: 'ludy_hr.shift_assignment', omit: [] },
   'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
+  'hr.payslip_email_delivery': { from: 'ludy_hr.payslip_email_delivery', omit: [] },
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
   'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },

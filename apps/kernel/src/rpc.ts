@@ -116,6 +116,11 @@ import {
   type HrStage8dPorts,
 } from './hr-stage8d-ai.ts';
 import {
+  hrPayslipDeliveryAi,
+  summarizePayslipDelivery,
+  type HrPayslipDeliveryPorts,
+} from './hr-payslip-delivery-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -158,6 +163,7 @@ import type {
   HrLaborCheckSnapshot,
   HrOkrDraftSource,
   HrOneOnOneAiSource,
+  HrPayslipDeliveryAiSource,
   HrProbationBriefSource,
   HrPulseThemeAiSource,
   HrRaiseImpactSource,
@@ -922,6 +928,12 @@ export function createRpcHandler(
     suggestionBudget(),
     suggestionBudget(),
   );
+  const payslipDeliveryAi = hrPayslipDeliveryAi(
+    conversationReader?.hrPayslipDeliverySummary
+      ? { hrPayslipDeliverySummary: conversationReader.hrPayslipDeliverySummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1271,6 +1283,11 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrAddendumCheckSource>('hr.addendum.check.read', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
     record: (input) => runtime.execute('hr.addendum.check.audit', input, { actor, orgId }),
+  });
+  const hrPayslipDeliveryPorts = (orgId: string, actor: UserActor): HrPayslipDeliveryPorts => ({
+    read: (input) => runtime.query<HrPayslipDeliveryAiSource>('hr.payslip.email.ai_source', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.addendum.ai_status', {}, { actor, orgId })).aiStopped,
+    record: (input) => runtime.execute('hr.payslip.email.ai_audit', input, { actor, orgId }),
   });
   const hrContractRenewalPorts = (orgId: string, actor: UserActor): HrContractRenewalPorts => ({
     read: (input) => runtime.query<HrContractRenewalCheckSource>('hr.contract.renewal_check.read', input, { actor, orgId }),
@@ -2242,6 +2259,22 @@ export function createRpcHandler(
           publish: os.hr.payroll.payslips.publish.handler(hrCommand('hr.payslip.publish')),
           receipts: os.hr.payroll.payslips.receipts.handler(hrQuery('hr.payslip.receipt.list')),
           resolveDispute: os.hr.payroll.payslips.resolveDispute.handler(hrCommand('hr.payslip.dispute.resolve')),
+          emailList: os.hr.payroll.payslips.emailList.handler(hrQuery('hr.payslip.email.list')),
+          emailSend: os.hr.payroll.payslips.emailSend.handler(hrCommand('hr.payslip.email.send')),
+          emailDeliverySummary: os.hr.payroll.payslips.emailDeliverySummary.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizePayslipDelivery(
+                payslipDeliveryAi,
+                hrPayslipDeliveryPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
       },
       policies: {

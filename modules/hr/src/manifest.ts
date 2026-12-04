@@ -308,6 +308,11 @@ export const hrManifest = defineModule({
         note: 'sensitive',
       }),
       payroll_run: columns(['org_id', 'id', 'legal_entity_id', 'month', 'status', 'working_days', 'approved_by', 'approved_at', 'created_by', 'created_at', 'updated_at'], { approval: 'sensitive' }),
+      // Link-only PDPL-safe payslip and 03/TNCN notification email delivery log (#2539 Stage 10A): zero salary columns; masked hint/error metadata scrubbed on PDPL employee erase.
+      payslip_email_delivery: columns(
+        ['org_id', 'id', 'legal_entity_id', 'run_id', 'employee_id', 'notice_kind', 'status', 'mail_message_id', 'provider_message_id', 'error_code', 'queued_at', 'sent_at', 'failed_at', 'sent_by', 'created_by', 'created_at', 'updated_at'],
+        { recipient_hint: 'pii' },
+      ),
       // Internal payslip publishing receipts (#5382 Stage 7E): zero money columns; dispute/resolution notes scrubbed on PDPL employee erase.
       payslip_receipt: columns(
         ['org_id', 'id', 'legal_entity_id', 'run_id', 'employee_id', 'status', 'viewed_at', 'confirmed_at', 'disputed_at', 'disputed_by', 'resolved_by', 'resolved_at', 'published_by', 'published_at', 'created_by', 'created_at', 'updated_at'],
@@ -443,6 +448,7 @@ export const hrManifest = defineModule({
     { type: 'hr.payroll_leave_entry', table: 'payroll_leave_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_line', table: 'payroll_line', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_run', table: 'payroll_run', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.payslip_email_delivery', table: 'payslip_email_delivery', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payslip_receipt', table: 'payslip_receipt', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },

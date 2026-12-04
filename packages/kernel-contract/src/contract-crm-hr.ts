@@ -251,6 +251,14 @@ import {
   zHrSelfPulseSurveyView,
 } from './hr-stage8d.ts';
 import {
+  zHrPayslipDeliverySummaryAsk,
+  zHrPayslipDeliverySummaryResult,
+  zHrPayslipEmailList,
+  zHrPayslipEmailListResult,
+  zHrPayslipEmailSend,
+  zHrPayslipEmailSendResult,
+} from './hr-stage10a.ts';
+import {
   zHrLeaveBalanceAsk,
   zHrLeaveBalanceResult,
   zHrLeaveDelete,
@@ -1085,6 +1093,9 @@ export const hrContract = {
       publish: oc.input(zHrPayslipPublish).output(zHrPayslipPublishResult),
       receipts: oc.input(zHrPayslipReceiptList).output(z.array(zHrPayslipReceiptView)),
       resolveDispute: oc.input(zHrPayslipDisputeResolve).output(zHrPayslipReceiptView),
+      emailList: oc.input(zHrPayslipEmailList).output(zHrPayslipEmailListResult),
+      emailSend: oc.input(zHrPayslipEmailSend).output(zHrPayslipEmailSendResult),
+      emailDeliverySummary: oc.input(zHrPayslipDeliverySummaryAsk).output(zHrPayslipDeliverySummaryResult),
     },
   },
   policies: {

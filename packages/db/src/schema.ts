@@ -1732,6 +1732,19 @@ export type HrOkrKeyResultTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_PAYSLIP_EMAIL_NOTICE_KINDS = ['payslip', 'tax_03_tncn'] as const;
+export type HrPayslipEmailNoticeKind = (typeof HR_PAYSLIP_EMAIL_NOTICE_KINDS)[number];
+export const HR_PAYSLIP_EMAIL_DELIVERY_STATUSES = ['queued', 'sent', 'failed', 'skipped_no_email'] as const;
+export type HrPayslipEmailDeliveryStatus = (typeof HR_PAYSLIP_EMAIL_DELIVERY_STATUSES)[number];
+export type HrPayslipEmailDeliveryTable = Refine<
+  G.HrPayslipEmailDeliveryTable,
+  {
+    notice_kind: Generated<HrPayslipEmailNoticeKind>;
+    status: Generated<HrPayslipEmailDeliveryStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_PAYSLIP_RECEIPT_STATUSES = ['published', 'viewed', 'confirmed', 'disputed'] as const;
 export type HrPayslipReceiptStatus = (typeof HR_PAYSLIP_RECEIPT_STATUSES)[number];
 export type HrPayslipReceiptTable = Refine<
@@ -2563,6 +2576,7 @@ type Refined = Tables<{
   'ludy_hr.payroll_leave_entry': HrPayrollLeaveEntryTable;
   'ludy_hr.payroll_line': HrPayrollLineTable;
   'ludy_hr.payroll_run': HrPayrollRunTable;
+  'ludy_hr.payslip_email_delivery': HrPayslipEmailDeliveryTable;
   'ludy_hr.payslip_receipt': HrPayslipReceiptTable;
   'ludy_hr.policy_acknowledgement': HrPolicyAcknowledgementTable;
   'ludy_hr.probation_review': HrProbationReviewTable;

@@ -620,6 +620,12 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPayslipDeliverySummary: async () => ({
+      output: {
+        summary: 'Kỳ 2026-11 có 3 nhân sự: 1 đã gửi, 1 sẵn sàng gửi và 1 thiếu email. Nhân sự quyết định bấm gửi.',
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

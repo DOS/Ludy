@@ -2661,6 +2661,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, themes: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrPayslipDeliverySummary: async () => ({
+          output: { summary: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -2775,6 +2779,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(pulseRes.ai.ok, `hrPulseSummary ai.ok ${c.id}`).toBe(false);
       expect(pulseRes.summary, `hrPulseSummary summary ${c.id}`).toBeNull();
       expect(pulseRes.themes, `hrPulseSummary themes ${c.id}`).toEqual([]);
+
+      const deliveryRes = await reader.hrPayslipDeliverySummary({
+        language: c.language,
+        month: '2026-11',
+        runStatus: 'approved',
+        totalEligible: 1,
+        readyToSend: 0,
+        queued: 0,
+        sent: 0,
+        failed: 1,
+        skippedNoEmail: 0,
+        rows: [{ alias: 'P1', status: 'failed', errorCode: c.untrustedInput }],
+      });
+      expect(deliveryRes.aiState, `hrPayslipDeliverySummary aiState ${c.id}`).toBe('failed');
+      expect(deliveryRes.summary, `hrPayslipDeliverySummary fallback ${c.id}`).toBe(deliveryRes.deterministicSummary);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

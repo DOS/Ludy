@@ -939,6 +939,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_objective', ['title', 'owner_employee_id', 'status', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_assignment', ['note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_swap_request', ['status', 'reason', 'decision_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_email_delivery', ['recipient_hint', 'provider_message_id', 'error_code', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', ['dispute_reason', 'resolution_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'recurring_allowance', ['active', 'label', 'note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['status', 'title', 'note', 'decision_note', 'updated_at']),
@@ -1293,6 +1294,20 @@ export const employeeErase = defineCommand({
       .where((eb) => eb.or([eb('reason', 'is not', null), eb('decision_note', 'is not', null)]))
       .returning('id')
       .execute();
+    const erasedPayslipDeliveries = await ctx.trx
+      .updateTable('ludy_hr.payslip_email_delivery')
+      .set({ recipient_hint: null, provider_message_id: null, error_code: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('recipient_hint', 'is not', null),
+          eb('provider_message_id', 'is not', null),
+          eb('error_code', 'is not', null),
+        ]),
+      )
+      .returning('id')
+      .execute();
     const erasedPayslipReceipts = await ctx.trx
       .updateTable('ludy_hr.payslip_receipt')
       .set({ dispute_reason: null, resolution_note: null, updated_at: ctx.now })
@@ -1420,6 +1435,7 @@ export const employeeErase = defineCommand({
       erasedOkrObjectives: erasedOkrObjectives.length,
       erasedShiftAssignments: erasedShiftAssignments.length,
       erasedShiftSwaps: erasedShiftSwaps.length,
+      erasedPayslipDeliveries: erasedPayslipDeliveries.length,
       erasedPayslipReceipts: erasedPayslipReceipts.length,
       erasedBusinessTripExpenses: erasedTripExpenses.length,
       erasedRecurringAllowances: erasedRecurringAllowances.length,
@@ -1455,6 +1471,7 @@ export const employeeErase = defineCommand({
         'asset handover serial numbers and notes',
         'okr individual objective titles, ownership and check-in notes',
         'shift assignment notes and swap notes',
+        'payslip email delivery metadata',
         'payslip dispute and resolution notes',
         'recurring allowance labels and notes',
         'kpi and commission titles and notes',
