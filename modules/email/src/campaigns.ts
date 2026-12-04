@@ -73,6 +73,9 @@ import { complaintsSupported, deploymentBrandName, deploymentSender } from './se
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MAX_CAMPAIGNS_PER_ORG = 500;
+// The drafts an AI app made that no person has submitted or cancelled yet (#6454): a looping or prompt-injected client cannot fill the 500 above with drafts,
+// since the draft command makes a new one each call and nothing deletes one. A person reading, submitting or cancelling a draft frees room.
+const MAX_OPEN_AI_DRAFTS_PER_ORG = 50;
 const DEFAULT_BATCH_LIMIT = 25;
 const DEFAULT_PER_DOMAIN_BATCH = 20;
 const MAX_SCHEDULE_AHEAD_MS = 90 * 86_400_000;
@@ -849,6 +852,18 @@ export async function insertCampaignDraftRow(
     .executeTakeFirst();
   if (Number(countRow?.cnt ?? '0') >= MAX_CAMPAIGNS_PER_ORG) {
     throw new DomainError('CAMPAIGN_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_CAMPAIGNS_PER_ORG} chiến dịch email`);
+  }
+  if (input.aiDrafted) {
+    const aiRow = await ctx.trx
+      .selectFrom('ludy_email.campaign')
+      .select(sql<string>`count(*)::text`.as('cnt'))
+      .where('org_id', '=', ctx.orgId)
+      .where('ai_drafted', '=', true)
+      .where('status', '=', 'draft')
+      .executeTakeFirst();
+    if (Number(aiRow?.cnt ?? '0') >= MAX_OPEN_AI_DRAFTS_PER_ORG) {
+      throw new DomainError('CAMPAIGN_AI_DRAFT_LIMIT', 409, `Có tối đa ${MAX_OPEN_AI_DRAFTS_PER_ORG} bản nháp do AI soạn đang chờ người xem; hãy gửi duyệt hoặc hủy bớt rồi thử lại`);
+    }
   }
 
   await assertTopicAndAudienceExist(ctx, input.topicId, input.audienceId);

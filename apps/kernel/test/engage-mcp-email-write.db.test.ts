@@ -25,6 +25,7 @@ suite('the Email campaign draft over MCP (#6441)', () => {
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let runtime: Runtime;
+  let dbHandle: ReturnType<typeof createDb>;
   let orgA = '';
   let orgB = '';
   const users: Record<string, string> = {};
@@ -97,6 +98,7 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     const pool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(pool);
     const db = createDb(pool);
+    dbHandle = db;
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...emailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
@@ -178,5 +180,26 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     expect((await refusal(run(COMMAND, draft({ status: 'approved' }), g))).status).toBe(422);
     expect((await refusal(run(COMMAND, draft({ aiDrafted: false }), g))).status).toBe(422);
     expect(await one(`SELECT count(*)::int AS n FROM ludy_email.campaign WHERE org_id = $1 AND status <> 'draft'`, [orgA])).toMatchObject({ n: 0 });
+  });
+
+  it('stops at 50 drafts an AI app made that no person has dealt with, and a person submitting or cancelling one makes room (#6454)', async () => {
+    // Its own org: the other tests count the drafts of org A.
+    users.capper = await upsertIdentity(dbHandle, { issuer: 'email-mcp-draft', subject: 'capper', email: 'capper@email-mcp-draft.test', name: 'capper' });
+    const orgC = (await createOrg(runtime, browser('capper'), 'Org C')).orgId;
+    const exec = <T>(command: string, input: unknown) => runtime.execute<T>(command, input, { actor: browser('capper'), orgId: orgC });
+    const topicC = (await exec<{ id: string }>('email.topic.create', { name: 'Tin C', preferenceText: 'Nhận tin', isDefault: true })).id;
+    const audienceC = (await exec<{ id: string }>('email.audience.create', { kind: 'list', name: 'Khách C', description: 'Danh sách thử' })).id;
+    const g = await grantFor('capper', orgC, ['ludy.read', ENGAGE]);
+    const mine = (n: number) => draft({ name: `Nháp ${n}`, topicId: topicC, audienceId: audienceC });
+    const ids: string[] = [];
+    for (let i = 0; i < 50; i += 1) ids.push((await run<{ id: string }>(COMMAND, mine(i), g)).id);
+    const over = await refusal(run(COMMAND, mine(50), g));
+    expect([over.status, over.code]).toEqual([409, 'CAMPAIGN_AI_DRAFT_LIMIT']);
+    expect(await one(`SELECT count(*)::int AS n FROM ludy_email.campaign WHERE org_id = $1`, [orgC])).toMatchObject({ n: 50 });
+    // A person's own draft is not counted against the AI's 50, and a person submitting an AI draft frees one place.
+    await exec('email.campaign.create', mine(51));
+    await exec('email.campaign.submit', { id: ids[0] });
+    expect((await run<{ id: string }>(COMMAND, mine(52), g)).id).toBeTruthy();
+    expect((await refusal(run(COMMAND, mine(53), g))).code).toBe('CAMPAIGN_AI_DRAFT_LIMIT');
   });
 });
