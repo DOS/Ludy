@@ -41,8 +41,7 @@ export function payslipNotificationSubject(input: {
 }
 
 export function payslipSelfPortalUrl(publicUrl: string, orgSlug: string, runId: string): string {
-  const trimmed = publicUrl.trim().replace(/\/+$/, '');
-  const parsed = new URL(trimmed);
+  const parsed = new URL(publicUrl.trim());
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('INVALID_PUBLIC_URL');
   }

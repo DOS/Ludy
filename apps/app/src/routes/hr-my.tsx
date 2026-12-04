@@ -462,9 +462,9 @@ export function HrSelfServicePage() {
   useEffect(() => {
     if (!deepLinkedRunId || payslipsQ.isPending) return;
     if (deepLinkedRunHandledRef.current === deepLinkedRunId) return;
-    deepLinkedRunHandledRef.current = deepLinkedRunId;
     const matched = payslips.find((p) => p.runId === deepLinkedRunId);
     if (matched) {
+      deepLinkedRunHandledRef.current = deepLinkedRunId;
       setOpenLineId(matched.lineId);
       if (typeof document !== 'undefined') {
         document.getElementById('hr-my-payslips-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
