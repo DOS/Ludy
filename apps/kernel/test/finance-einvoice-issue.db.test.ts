@@ -22,6 +22,7 @@ const suite = ADMIN ? describe : describe.skip;
 
 interface Series {
   id: string;
+  isDefault: boolean;
 }
 interface Draft {
   id: string;
