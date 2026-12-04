@@ -110,13 +110,13 @@ function CertificateEditorForm({
   const [category, setCategory] = useState<HrCertificateCategory>(initial?.category ?? 'safety_atld');
   const [title, setTitle] = useState(initial?.title ?? '');
   const [issuer, setIssuer] = useState(initial?.issuer ?? '');
-  const [certificateNo, setCertificateNo] = useState(mode === 'renew' ? '' : (initial?.certificateNo ?? ''));
+  const [certificateNo, setCertificateNo] = useState(initial?.certificateNo ?? '');
   const [issuedOn, setIssuedOn] = useState(mode === 'renew' ? today : (initial?.issuedOn ?? today));
   const [expiresOn, setExpiresOn] = useState(mode === 'renew' ? '' : (initial?.expiresOn ?? ''));
   const [reminderDays, setReminderDays] = useState<string>(
     String(initial?.renewalReminderDays === 60 ? 60 : 30),
   );
-  const [note, setNote] = useState(mode === 'renew' ? '' : (initial?.note ?? ''));
+  const [note, setNote] = useState(initial?.note ?? '');
 
   const invalidDates = Boolean(expiresOn && issuedOn && expiresOn < issuedOn);
   const canSubmit =
@@ -723,6 +723,19 @@ export function HrCertificatesWorkspace({
                             >
                               {t('confirmRevokeBtn')}
                             </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              className={PHONE_TARGET}
+                              onClick={() => {
+                                setRevokingId(null);
+                                setRevokeReason('');
+                              }}
+                              data-testid="hr-cert-revoke-cancel"
+                            >
+                              {t('cancelBtn')}
+                            </Button>
                           </div>
                         ) : (
                           <Button
@@ -755,9 +768,11 @@ export function HrCertificatesWorkspace({
 export function HrEmployeeCertificatesPanel({
   employeeId,
   active,
+  initialConfirmRevokeId = null,
 }: {
   employeeId: string;
   active: boolean;
+  initialConfirmRevokeId?: string | null;
 }) {
   const t = useTranslations('hrEmployees.certificates');
   const f = useFormat();
@@ -765,11 +780,13 @@ export function HrEmployeeCertificatesPanel({
   const [prevEmpId, setPrevEmpId] = useState(employeeId);
   const [composerMode, setComposerMode] = useState<'none' | 'create' | 'edit' | 'renew'>('none');
   const [activeItem, setActiveItem] = useState<HrCertificateView | null>(null);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(initialConfirmRevokeId);
 
   if (prevEmpId !== employeeId) {
     setPrevEmpId(employeeId);
     setComposerMode('none');
     setActiveItem(null);
+    setConfirmRevokeId(null);
   }
 
   const listQ = useQuery({
@@ -781,6 +798,7 @@ export function HrEmployeeCertificatesPanel({
   const revokeMut = useMutation({
     mutationFn: (certificateId: string) => client.hr.certificates.revoke({ certificateId }),
     onSuccess: async () => {
+      setConfirmRevokeId(null);
       await queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
       await listQ.refetch();
     },
@@ -898,16 +916,42 @@ export function HrEmployeeCertificatesPanel({
                   >
                     {t('renewBtn')}
                   </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    className={PHONE_TARGET}
-                    loading={revokeMut.isPending && revokeMut.variables === item.id}
-                    onClick={() => revokeMut.mutate(item.id)}
-                  >
-                    {t('revokeBtn')}
-                  </Button>
+                  {confirmRevokeId === item.id ? (
+                    <>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="destructive"
+                        className={PHONE_TARGET}
+                        loading={revokeMut.isPending && revokeMut.variables === item.id}
+                        onClick={() => revokeMut.mutate(item.id)}
+                        data-testid="hr-emp-cert-revoke-confirm"
+                      >
+                        {t('confirmRevokeBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className={PHONE_TARGET}
+                        onClick={() => setConfirmRevokeId(null)}
+                        data-testid="hr-emp-cert-revoke-cancel"
+                      >
+                        {t('cancelBtn')}
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className={PHONE_TARGET}
+                      onClick={() => setConfirmRevokeId(item.id)}
+                      data-testid="hr-emp-cert-revoke-btn"
+                    >
+                      {t('revokeBtn')}
+                    </Button>
+                  )}
                 </div>
               )}
             </div>

@@ -194,6 +194,13 @@ export const zHrCertificateComplianceSummaryAsk = z.strictObject({
 });
 export type HrCertificateComplianceSummaryAsk = z.infer<typeof zHrCertificateComplianceSummaryAsk>;
 
+export const zHrCertificateComplianceAuditInput = z.strictObject({
+  aiStatus: z.enum(HR_CERTIFICATE_AI_STATES),
+  expiredCount: z.number().int().nonnegative(),
+  expiring60dCount: z.number().int().nonnegative(),
+});
+export type HrCertificateComplianceAuditInput = z.infer<typeof zHrCertificateComplianceAuditInput>;
+
 export const zHrCertificateComplianceSummaryResult = z.object({
   status: z.enum(HR_CERTIFICATE_AI_STATES),
   tainted: z.boolean(),

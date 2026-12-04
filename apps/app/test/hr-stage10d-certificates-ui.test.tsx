@@ -252,8 +252,19 @@ describe('HR Stage 10D training & certificates UI (#6408)', () => {
       const empHtml = wrap(<HrEmployeeCertificatesPanel employeeId={EMP_ID} active={true} />, locale);
       expect(empHtml).toContain('data-testid="hr-employee-certificates-panel"');
       expect(empHtml).toContain('Chứng chỉ An toàn lao động nhóm 3');
+      expect(empHtml).toContain('data-testid="hr-emp-cert-revoke-btn"');
+      expect(empHtml).not.toContain('data-testid="hr-emp-cert-revoke-confirm"');
       expect(empHtml).toContain('max-md:min-h-11');
       expect(empHtml).not.toMatch(/[\u2013\u2014]/u);
+
+      const empConfirmHtml = wrap(
+        <HrEmployeeCertificatesPanel employeeId={EMP_ID} active={true} initialConfirmRevokeId={CERT_ID_1} />,
+        locale,
+      );
+      expect(empConfirmHtml).toContain('data-testid="hr-emp-cert-revoke-confirm"');
+      expect(empConfirmHtml).toContain('data-testid="hr-emp-cert-revoke-cancel"');
+      expect(empConfirmHtml).toContain('max-md:min-h-11');
+      expect(empConfirmHtml).not.toMatch(/[\u2013\u2014]/u);
 
       const selfHtml = wrap(<HrSelfCertificatesCard />, locale);
       expect(selfHtml).toContain('data-testid="hr-my-certificates"');

@@ -3,11 +3,11 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
-  HR_CERTIFICATE_AI_STATES,
   HR_CERTIFICATE_CATEGORIES,
   HR_CERTIFICATE_LIST_LIMIT_MAX,
   tableWrite,
   vietnamToday,
+  zHrCertificateComplianceAuditInput,
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateCreate,
   zHrCertificateList,
@@ -15,8 +15,8 @@ import {
   zHrCertificateRevoke,
   zHrCertificateUpdate,
   zHrSelfCertificateListAsk,
-  type HrCertificateAiState,
   type HrCertificateCategory,
+  type HrCertificateComplianceAuditInput,
   type HrCertificateExpiryState,
   type HrCertificateListResult,
   type HrCertificateStatus,
@@ -27,7 +27,6 @@ import {
 } from '@ludy/kernel-contract';
 import { diffCalendarDays, parseIsoCalendarDate } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { z } from 'zod';
 import {
   MANAGERS,
   legalEntityScopeSql,
@@ -750,6 +749,7 @@ export const certificateComplianceSource = defineQuery({
         .where((eb) =>
           input.legalEntityId ? eb('legal_entity_id', '=', input.legalEntityId) : eb.val(true),
         )
+        .orderBy('id', 'asc')
         .limit(500)
         .execute(),
       ctx.trx
@@ -855,17 +855,13 @@ export const certificateComplianceSource = defineQuery({
 
 export const certificateComplianceAudit = defineCommand({
   name: 'hr.certificates.compliance_audit',
-  input: z.strictObject({
-    aiStatus: z.enum(HR_CERTIFICATE_AI_STATES),
-    expiredCount: z.number().int().nonnegative(),
-    expiring60dCount: z.number().int().nonnegative(),
-  }),
+  input: zHrCertificateComplianceAuditInput,
   risk: 'R0',
   sideEffect: 'none',
   access: MANAGERS,
   handler: async (
     ctx,
-    input: { aiStatus: HrCertificateAiState; expiredCount: number; expiring60dCount: number },
+    input: HrCertificateComplianceAuditInput,
   ): Promise<{ ok: true }> => {
     ctx.audit({
       aiStatus: input.aiStatus,
