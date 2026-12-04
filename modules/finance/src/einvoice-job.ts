@@ -269,7 +269,7 @@ export const einvoiceJobBegin = defineCommand({
     const draft = await selectDraft(ctx, input.draftId);
     if (!draft) return none('NOT_FOUND');
     const filesPending = draft.state === 'issued' && draft.signed_file_id === null;
-    const eodPending = draft.state === 'issued' && draft.signed_file_id !== null && draft.eod_transmission_state === 'pending_eod';
+    const eodPending = draft.state === 'issued' && draft.signed_file_id !== null && (draft.eod_transmission_state === 'pending_eod' || draft.eod_transmission_state === 'failed');
     if (draft.state !== 'submitting' && draft.state !== 'pending' && !filesPending && !eodPending) return none(`STATE_${draft.state.toUpperCase()}`);
     const issue = await selectCall(ctx, issueKey(draft.idempotency_key));
     let action: 'issue' | 'ask' | 'poll' | 'files' | 'eod';
@@ -598,11 +598,24 @@ export const einvoiceJobEod = defineCommand({
       await endCall(ctx, key, { state: 'ambiguous', kind: 'transient', code: 'EOD_PENDING' });
       return { recorded: true, state: draft.state, eodTransmissionState: draft.eod_transmission_state };
     }
-    const nextEod = input.result.outcome === 'transmitted' ? 'transmitted' : 'failed';
-    const transmittedAt = input.result.outcome === 'transmitted' ? (input.result.transmittedAt ? new Date(input.result.transmittedAt) : ctx.now) : null;
+    if (input.result.outcome === 'failed') {
+      if (draft.eod_transmission_state !== 'failed') {
+        await ctx.trx
+          .updateTable('ludy_finance.einvoice_draft')
+          .set({ eod_transmission_state: 'failed', eod_transmitted_at: null, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', draft.id)
+          .execute();
+      }
+      await deferEod(ctx, draft);
+      await endCall(ctx, key, { state: 'ambiguous', kind: 'transient', code: 'EOD_FAILED' });
+      ctx.audit({ draftId: draft.id, eodTransmissionState: 'failed' });
+      return { recorded: true, state: draft.state, eodTransmissionState: 'failed' };
+    }
+    const transmittedAt = input.result.transmittedAt ? new Date(input.result.transmittedAt) : ctx.now;
     await ctx.trx
       .updateTable('ludy_finance.einvoice_draft')
-      .set({ eod_transmission_state: nextEod, eod_transmitted_at: transmittedAt, updated_at: ctx.now })
+      .set({ eod_transmission_state: 'transmitted', eod_transmitted_at: transmittedAt, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', draft.id)
       .execute();
@@ -615,8 +628,8 @@ export const einvoiceJobEod = defineCommand({
         .execute();
     }
     await endCall(ctx, key, { state: 'succeeded', ref: draft.provider_ref });
-    ctx.audit({ draftId: draft.id, eodTransmissionState: nextEod });
-    return { recorded: true, state: draft.state, eodTransmissionState: nextEod };
+    ctx.audit({ draftId: draft.id, eodTransmissionState: 'transmitted' });
+    return { recorded: true, state: draft.state, eodTransmissionState: 'transmitted' };
   },
 });
 

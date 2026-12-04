@@ -300,7 +300,7 @@ suite('cash-register e-invoice EOD transmission tracking (#6467)', () => {
       state: 'STATE_ISSUED',
     });
 
-    // Transition m2 -> failed.
+    // Transition m2 -> failed (backs off next_check_at so sweep stops polling immediately, while staying eligible for later reconciliation).
     control.setEodStatus(m2Key, 'failed');
     expect(await runEInvoiceIssue({ runtime: worker, broker, store, providers: { sandbox: provider } }, { orgId: o.orgId, draftId: m2 })).toEqual({
       action: 'eod',
@@ -309,6 +309,33 @@ suite('cash-register e-invoice EOD transmission tracking (#6467)', () => {
     const m2Done = await draftRow(o, m2);
     expect(m2Done.eod_transmission_state).toBe('failed');
     expect(m2Done.eod_transmitted_at).toBeNull();
+    expect(m2Done.next_check_at).not.toBeNull();
+    expect((await einvoiceDue(workerDb, null)).filter((r) => r.orgId === o.orgId).map((r) => r.draftId)).not.toContain(m2);
+
+    // Re-polling m2 while provider still reports failed stays failed without hitting EINVOICE_STATE and backs off next_check_at.
+    await fixture("UPDATE ludy_finance.einvoice_draft SET next_check_at = pg_catalog.now() - interval '1 second' WHERE org_id = $1 AND id = $2", [o.orgId, m2]);
+    expect((await einvoiceDue(workerDb, null)).filter((r) => r.orgId === o.orgId).map((r) => r.draftId)).toContain(m2);
+    expect(await runEInvoiceIssue({ runtime: worker, broker, store, providers: { sandbox: provider } }, { orgId: o.orgId, draftId: m2 })).toEqual({
+      action: 'eod',
+      state: 'failed',
+    });
+    const m2StillFailed = await draftRow(o, m2);
+    expect(m2StillFailed.eod_transmission_state).toBe('failed');
+    expect(m2StillFailed.next_check_at).not.toBeNull();
+
+    // Once provider later reports transmitted and next_check_at is due, sweep + worker reconcile failed -> transmitted.
+    const m2TransmittedAt = '2026-11-03T16:40:00.000Z';
+    control.setEodStatus(m2Key, 'transmitted', m2TransmittedAt);
+    await fixture("UPDATE ludy_finance.einvoice_draft SET next_check_at = pg_catalog.now() - interval '1 second' WHERE org_id = $1 AND id = $2", [o.orgId, m2]);
+    expect((await einvoiceDue(workerDb, null)).filter((r) => r.orgId === o.orgId).map((r) => r.draftId)).toContain(m2);
+    expect(await runEInvoiceIssue({ runtime: worker, broker, store, providers: { sandbox: provider } }, { orgId: o.orgId, draftId: m2 })).toEqual({
+      action: 'eod',
+      state: 'transmitted',
+    });
+    const m2Recovered = await draftRow(o, m2);
+    expect(m2Recovered.eod_transmission_state).toBe('transmitted');
+    expect(m2Recovered.eod_transmitted_at?.toISOString()).toBe(m2TransmittedAt);
+    expect(m2Recovered.next_check_at).toBeNull();
   });
 
   it('surfaces Today attention when cash-register EOD is failed or overdue past Vietnam (UTC+7) day end', async () => {

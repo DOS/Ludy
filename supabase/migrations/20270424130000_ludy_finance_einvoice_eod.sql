@@ -293,7 +293,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
                OR (d.next_check_at IS NULL AND d.state = 'submitting' AND d.submitted_at <= pg_catalog.now() - interval '1 minute')))
          OR (d.state = 'issued' AND d.signed_file_id IS NULL AND d.issued_at <= pg_catalog.now() - interval '10 seconds'
              AND (d.next_check_at IS NULL OR d.next_check_at <= pg_catalog.now()))
-         OR (d.state = 'issued' AND d.signed_file_id IS NOT NULL AND d.eod_transmission_state = 'pending_eod'
+         OR (d.state = 'issued' AND d.signed_file_id IS NOT NULL
+             AND (d.eod_transmission_state = 'pending_eod'
+                  OR (d.eod_transmission_state = 'failed' AND d.issued_at >= pg_catalog.now() - interval '7 days'))
              AND d.issued_at <= pg_catalog.now() - interval '10 seconds'
              AND (d.next_check_at IS NULL OR d.next_check_at <= pg_catalog.now())))
     AND (p_after_org IS NULL OR (d.org_id, d.id) > (p_after_org, p_after_draft))
