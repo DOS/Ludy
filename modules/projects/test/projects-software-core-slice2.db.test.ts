@@ -572,18 +572,49 @@ suite('Projects Software Core Slice 2 (#6340, ADR-0064)', () => {
     await inviteAndAccept(owner.userId, org.orgId, uninvitedMember.email, uninvitedMember.userId, 'member');
 
     let branchEntityId = '';
+    let branchEntityBId = '';
+    let parentTaskId = '';
+    let subATaskId = '';
+    let subBTaskId = '';
     await withAdmin(async (c) => {
-      const { rows: leRows } = await c.query<{ id: string }>(
+      const { rows: leARows } = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
          VALUES ($1, 'Chi nhánh A', 'branch', $2) RETURNING id`,
         [org.orgId, owner.userId],
       );
-      branchEntityId = leRows[0]!.id;
+      branchEntityId = leARows[0]!.id;
+      const { rows: leBRows } = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Chi nhánh B', 'branch', $2) RETURNING id`,
+        [org.orgId, owner.userId],
+      );
+      branchEntityBId = leBRows[0]!.id;
       await c.query(
         `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
          VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [org.orgId, entityMember.userId, branchEntityId, owner.userId],
       );
+      parentTaskId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id, status)
+           VALUES ($1, 'Parent Task alice@example.com', 'human', 'user', $2, 'todo') RETURNING id`,
+          [org.orgId, branchEntityId],
+        )
+      ).rows[0]!.id;
+      subATaskId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id, status)
+           VALUES ($1, 'Entity A Sub-issue', 'human', 'user', $2, 'done') RETURNING id`,
+          [org.orgId, branchEntityId],
+        )
+      ).rows[0]!.id;
+      subBTaskId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id, status)
+           VALUES ($1, 'Entity B Sub-issue', 'human', 'user', $2, 'todo') RETURNING id`,
+          [org.orgId, branchEntityBId],
+        )
+      ).rows[0]!.id;
     });
 
     const { projectId: orgProjId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
@@ -594,28 +625,18 @@ suite('Projects Software Core Slice 2 (#6340, ADR-0064)', () => {
       visibility: 'private',
     });
 
-    const { taskId: parentTaskId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+    await exec(owner.userId, org.orgId, 'projects.task.add', { projectId: orgProjId, taskId: parentTaskId });
+    await exec(owner.userId, org.orgId, 'projects.task.add', { projectId: orgProjId, taskId: subATaskId });
+    await exec(owner.userId, org.orgId, 'projects.task.add', { projectId: orgProjId, taskId: subBTaskId });
+    const subA = await exec<ProjectTaskSetParentResult>(owner.userId, org.orgId, 'projects.task.set_parent', {
       projectId: orgProjId,
-      title: 'Parent Task alice@example.com',
-      assigneePositionId: null,
-    });
-    const subA = await exec<ProjectTaskCreateSubIssueResult>(owner.userId, org.orgId, 'projects.task.create_sub_issue', {
-      projectId: orgProjId,
+      taskId: subATaskId,
       parentTaskId,
-      title: 'Entity A Sub-issue',
-      status: 'done',
     });
-    const subB = await exec<ProjectTaskCreateSubIssueResult>(owner.userId, org.orgId, 'projects.task.create_sub_issue', {
+    const subB = await exec<ProjectTaskSetParentResult>(owner.userId, org.orgId, 'projects.task.set_parent', {
       projectId: orgProjId,
+      taskId: subBTaskId,
       parentTaskId,
-      title: 'Entity B Sub-issue',
-    });
-    await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.task SET legal_entity_id = $1 WHERE org_id = $2 AND id = ANY($3::uuid[])`, [
-        branchEntityId,
-        org.orgId,
-        [parentTaskId, subA.taskId],
-      ]);
     });
 
     // le_scope-filtered sub-issue counts on board and list_sub_issues
@@ -677,7 +698,7 @@ suite('Projects Software Core Slice 2 (#6340, ADR-0064)', () => {
       code: 'PROJECT_NOT_FOUND',
       status: 404,
     });
-    await expect(query(owner.userId, otherOrg.orgId, 'projects.issue_template.list', { projectId: orgProjId })).rejects.toMatchObject({
+    await expect(query(otherOwner.userId, otherOrg.orgId, 'projects.issue_template.list', { projectId: orgProjId })).rejects.toMatchObject({
       code: 'PROJECT_NOT_FOUND',
       status: 404,
     });
@@ -766,7 +787,7 @@ suite('Projects Software Core Slice 2 (#6340, ADR-0064)', () => {
     const found = await rt.execute<{ matches: Array<{ column: string }> }>(
       'kernel.personal_data.find',
       { value: 'alice@example.com' },
-      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     expect(found.matches.map((m) => m.column)).toEqual(
       expect.arrayContaining([
