@@ -104,7 +104,7 @@ Every step has **Actor**, **Do**, **Check** and **Rollback**. "Check" is evidenc
 - **Actor:** the Accounting PO decides, the owner approves in the coordinator's chat.
 - **Do:** tell design partners the platform is available. Until this step the platform appears only where the deployment offers it and only the owner's shop is connected.
 - **Check:** the first partner connects with only Connect and Authorize; their first order arrives. Written on the issue.
-- **Rollback:** step 7's rollback (push off), then remove the adapter from `MARKETPLACE_PROVIDERS` only if the platform must stop for everyone: that also stops reading and renewing the connections sellers already have (step 3's rollback). To stop only new connections there is no setting; ask the Accounting PO. Tell the affected sellers first.
+- **Rollback:** step 7's rollback (push off), then remove the adapter from `MARKETPLACE_PROVIDERS` only if the platform must stop for everyone: that also stops reading and renewing the connections sellers already have (step 3's rollback). This page knows of no setting that stops only new connections (not verified); ask the Accounting PO. Tell the affected sellers first.
 
 ## If a key may be exposed
 
