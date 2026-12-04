@@ -23546,6 +23546,7 @@ export const vi = {
         suggestions: 'Đọc các gợi ý tạm dừng hoặc giảm ngân sách của đồng nghiệp AI cho quảng cáo kém hiệu quả',
       },
       committed: 'Xem số chi tiêu quảng cáo đã cam kết trong tháng, hạn mức tháng và số còn lại',
+      flights: 'Xem các chiến dịch quảng cáo đang soạn, chờ duyệt hoặc đang chạy trong một khoảng ngày, cho lịch Social',
       flag_settings: 'Xem các ngưỡng của cảnh báo chi tiêu',
       flag_settings_set: 'Đặt các ngưỡng của cảnh báo chi tiêu',
       flags: 'Xem các cảnh báo tốc độ chi tiêu và chi phí cho mỗi kết quả của tài khoản quảng cáo',
