@@ -246,6 +246,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage10b.sql',
       // #2539 (HR Stage 10A S10-1): org_purge restates the full table list with ludy_hr.payslip_email_delivery added before payroll_run and payroll_employee.
       'ludy_kernel_org_purge_stage10a.sql',
+      // #6495 (CRM enrichment Phase 1b): org_purge restates the full table list to also clear job_title and website on kept accounting-documented parties.
+      'ludy_kernel_party_job_title_website.sql',
     ]);
   });
 });

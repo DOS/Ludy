@@ -8,7 +8,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { Contact, FilterAst, SavedViewSort } from '@ludy/kernel-contract';
+import { isSafePartyWebsiteUrl, type Contact, type FilterAst, type SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -148,6 +148,26 @@ function ContactPanel({ contact, canEdit, columns }: { contact: Contact; canEdit
                   <dd className="text-foreground">{contact[key] ?? t('none')}</dd>
                 </div>
               ))}
+              {contact.jobTitle && (
+                <div className="flex gap-2">
+                  <dt className="text-subtle-foreground">{t('fields.jobTitle')}</dt>
+                  <dd className="text-foreground">{contact.jobTitle}</dd>
+                </div>
+              )}
+              {contact.website && (
+                <div className="flex gap-2">
+                  <dt className="text-subtle-foreground">{t('fields.website')}</dt>
+                  <dd className="text-foreground">
+                    {isSafePartyWebsiteUrl(contact.website.trim()) ? (
+                      <a href={contact.website.trim()} target="_blank" rel="noopener noreferrer" className="break-all text-link underline">
+                        {contact.website}
+                      </a>
+                    ) : (
+                      <span className="break-all">{contact.website}</span>
+                    )}
+                  </dd>
+                </div>
+              )}
             </dl>
           </>
         )}

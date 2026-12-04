@@ -317,6 +317,8 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
         address: null,
         email: 'kinh.doanh@example.com',
         phone: '+84 912 345 678',
+        jobTitle: null,
+        website: null,
         version: 1,
         createdAt: expect.any(String),
         company: null,
@@ -652,6 +654,59 @@ suite('contacts on PostgreSQL (CRM K4, #2228)', () => {
       // A company with no one working at it may go anywhere, and a staffed one into another company.
       expect(await merge(empty.partyId, boss.partyId)).toBeNull();
       expect(await merge(staffed.partyId, other.partyId)).toBeNull();
+    });
+
+    it('creates, validates, and returns optional jobTitle and website on contacts without leaking values to audit (#6495)', async () => {
+      const o = await org();
+      const created = await create(o, o.lan, {
+        kind: 'person',
+        name: 'Nguyễn Thị Lan',
+        email: 'lan@example.com',
+        jobTitle: '  Giám đốc   tài chính ',
+        website: '  https://example.com/gioi-thieu  ',
+      });
+      const got = await rt.query<{ jobTitle: string | null; website: string | null }>(
+        'crm.contact.get',
+        { partyId: created.partyId },
+        { actor: asUser(o.lan), orgId: o.orgId },
+      );
+      expect(got).toMatchObject({
+        jobTitle: 'Giám đốc tài chính',
+        website: 'https://example.com/gioi-thieu',
+      });
+      const listed = await list(o, o.viewer);
+      expect(listed.items.find((c) => c.id === created.partyId)).toMatchObject({
+        jobTitle: 'Giám đốc tài chính',
+        website: 'https://example.com/gioi-thieu',
+      });
+
+      const audit = (
+        await admin((c) =>
+          c.query<{ detail: Record<string, unknown> }>(
+            "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.party.create' AND detail ->> 'partyId' = $2",
+            [o.orgId, created.partyId],
+          ),
+        )
+      ).rows[0];
+      expect(audit?.detail).toMatchObject({ fields: ['name', 'email', 'jobTitle', 'website'] });
+      expect(JSON.stringify(audit?.detail)).not.toContain('Giám đốc tài chính');
+      expect(JSON.stringify(audit?.detail)).not.toContain('https://example.com/gioi-thieu');
+
+      await expect(create(o, o.lan, { name: 'A', jobTitle: 'x'.repeat(121) })).rejects.toMatchObject({ code: 'INVALID_JOB_TITLE', status: 422 });
+      await expect(create(o, o.lan, { name: 'A', jobTitle: 'a\u0007b' })).rejects.toMatchObject({ code: 'INVALID_JOB_TITLE', status: 422 });
+      for (const badWebsite of [
+        'javascript:alert(1)',
+        'data:text/html,<script>alert(1)</script>',
+        'ftp://example.com',
+        'http:example.com',
+        'https://user:pass@example.com',
+        'http://localhost:3000',
+        'http://127.0.0.1',
+        'http://169.254.169.254/latest',
+        `https://example.com/${'a'.repeat(240)}`,
+      ]) {
+        await expect(create(o, o.lan, { name: 'A', website: badWebsite }), badWebsite).rejects.toMatchObject({ code: 'INVALID_WEBSITE', status: 422 });
+      }
     });
   });
 });
