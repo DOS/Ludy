@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { vaultKeyId, type S3Sender } from '@ludy/kernel-runtime';
-import { KNOWN_DEFAULTS, PILOT_EXIT, REQUIRED_SECRETS, checkEnv, parsePilotArgs, probeBuildChecks, probeCors, probeDeployment, objectLockProbe, probeEvidenceHolds, runPilotCheck, type CheckResult, type Env, type Fetch } from '../src/pilot-check.ts';
+import { KNOWN_DEFAULTS, MARKETPLACE_PARTNER_APP_ENV, PILOT_EXIT, REQUIRED_SECRETS, checkEnv, parsePilotArgs, probeBuildChecks, probeCors, probeDeployment, objectLockProbe, probeEvidenceHolds, runPilotCheck, type CheckResult, type Env, type Fetch } from '../src/pilot-check.ts';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -1075,5 +1075,128 @@ describe('Meta app secret *_PREVIOUS checks (#2776)', () => {
       expect(compose, name).toContain(`${name}: \${${name}:-}`);
       expect(example, name).toMatch(new RegExp(`^${name}=$`, 'm'));
     }
+  });
+});
+
+// The integrations the owner's registrations switch on (#2522, #5491, #5492): the addresses to register, the silent traps, the test-only flags.
+describe('pilot-check integrations (#2522)', () => {
+  const PARTNER: Env = {
+    MARKETPLACE_PROVIDERS: 'lazada,tiktok_shop,shopee',
+    MARKETPLACE_LAZADA_APP_KEY: 'lazada-app-key-id',
+    MARKETPLACE_LAZADA_APP_SECRET: fake('lazada-app-secret', 32),
+    MARKETPLACE_TIKTOK_APP_KEY: 'tiktok-app-key-id',
+    MARKETPLACE_TIKTOK_APP_SECRET: fake('tiktok-app-secret', 32),
+    MARKETPLACE_TIKTOK_SERVICE_ID: 'tiktok-service-id',
+    MARKETPLACE_SHOPEE_PARTNER_ID: '1234567',
+    MARKETPLACE_SHOPEE_PARTNER_KEY: fake('shopee-partner-key', 32),
+  };
+  const CREDENTIAL_KEY = Buffer.alloc(32, 5).toString('base64');
+  const integrations = (env: Env) => checkEnv(env).filter((r) => /^(Marketplace|Bank feed)/.test(r.item));
+  const of = (env: Env, item: string) => integrations(env).filter((r) => r.item === item);
+  const messageOf = (env: Env, item: string) => of(env, item).map((r) => r.message).join('\n');
+
+  it('adds nothing to a deployment that names no marketplace and no bank feed, and breaks no other check', () => {
+    expect(integrations(READY)).toEqual([]);
+    expect(failing(READY)).toEqual([]);
+    expect(failing({ ...READY, ...PARTNER })).toEqual([]);
+  });
+
+  it('lists the redirect and push addresses to register for each adapter on the same origin; Shopee gets the domain', () => {
+    const env = { ...READY, ...PARTNER };
+    const lazada = of(env, 'Marketplace partner app (lazada)');
+    expect(lazada).toEqual([expect.objectContaining({ status: 'manual' })]);
+    // Unset MARKETPLACE_APP_PUSH means lazada only: its push address is listed, the others say push is off.
+    expect(lazada[0]?.message).toContain('https://crove.example.com/marketplace/oauth/lazada/callback');
+    expect(lazada[0]?.message).toContain('https://crove.example.com/api/marketplace/lazada/webhook');
+    expect(messageOf(env, 'Marketplace partner app (tiktok_shop)')).toContain('https://crove.example.com/marketplace/oauth/tiktok_shop/callback');
+    expect(messageOf(env, 'Marketplace partner app (tiktok_shop)')).toContain('push is off');
+    expect(messageOf(env, 'Marketplace partner app (shopee)')).toContain('the domain crove.example.com');
+    expect(messageOf(env, 'Marketplace partner app (shopee)')).toContain('https://crove.example.com/marketplace/oauth/shopee/callback');
+  });
+
+  it('builds the redirect address from APP_URL and the push address from PUBLIC_URL on a split deployment', () => {
+    const env = { ...READY, ...PARTNER, PUBLIC_URL: 'https://api.example.com', APP_URL: 'https://app.example.com', CORS_ALLOWED_ORIGINS: 'https://app.example.com', MARKETPLACE_APP_PUSH: 'lazada,tiktok_shop,shopee' };
+    const lazada = messageOf(env, 'Marketplace partner app (lazada)');
+    expect(lazada).toContain('https://app.example.com/marketplace/oauth/lazada/callback');
+    expect(lazada).toContain('https://api.example.com/api/marketplace/lazada/webhook');
+    expect(lazada).not.toContain('https://api.example.com/marketplace/oauth');
+    expect(messageOf(env, 'Marketplace partner app (shopee)')).toContain('the domain app.example.com');
+    for (const adapter of ['lazada', 'tiktok_shop', 'shopee']) expect(messageOf(env, `Marketplace partner app (${adapter})`), adapter).not.toContain('push is off');
+  });
+
+  it('treats an empty MARKETPLACE_APP_PUSH as no push, and an unset one as lazada only (docker-compose.yml passes ${MARKETPLACE_APP_PUSH-lazada})', () => {
+    const none = { ...READY, ...PARTNER, MARKETPLACE_APP_PUSH: '' };
+    expect(messageOf(none, 'Marketplace partner app (lazada)')).toContain('push is off');
+    expect(of(none, 'Marketplace push')).toEqual([]);
+    const unset = { ...READY, ...PARTNER };
+    expect(messageOf(unset, 'Marketplace partner app (lazada)')).not.toContain('push is off');
+    expect(of(unset, 'Marketplace push')).toEqual([expect.objectContaining({ status: 'manual' })]);
+  });
+
+  it('reminds about the proxy chain only when an app-level push is really on', () => {
+    expect(messageOf({ ...READY, ...PARTNER }, 'Marketplace push')).toContain('TRUSTED_PROXY_HOPS');
+    expect(of({ ...READY, ...PARTNER, MARKETPLACE_APP_PUSH: '' }, 'Marketplace push')).toEqual([]);
+    // Lazada is the default push, but with no app set it is not on.
+    expect(of({ ...READY, MARKETPLACE_PROVIDERS: 'lazada' }, 'Marketplace push')).toEqual([]);
+  });
+
+  it('fails a push listed for an adapter that is not offered or has no complete app (it is silently off), and an id it does not know', () => {
+    const env = { ...READY, MARKETPLACE_PROVIDERS: 'lazada', MARKETPLACE_APP_PUSH: 'lazada,shopee,etsy' };
+    const messages = of(env, 'Marketplace push').map((r) => `${r.status}: ${r.message}`);
+    expect(messages).toEqual([
+      expect.stringMatching(/^fail: MARKETPLACE_APP_PUSH lists lazada but its app \(MARKETPLACE_LAZADA_APP_KEY, MARKETPLACE_LAZADA_APP_SECRET\) is not complete: its push is off/),
+      expect.stringMatching(/^fail: MARKETPLACE_APP_PUSH lists shopee but shopee is not named in MARKETPLACE_PROVIDERS: its push is off/),
+      expect.stringMatching(/^fail: MARKETPLACE_APP_PUSH lists etsy, which is not one of lazada, tiktok_shop, shopee/),
+    ]);
+    // The offered adapter with no app is the self-hosted model: a manual note, not a failure.
+    expect(of(env, 'Marketplace partner app (lazada)')).toEqual([expect.objectContaining({ status: 'manual', message: expect.stringContaining('each seller registers their own app') })]);
+  });
+
+  it('fails an app that is set for an adapter that is not named, and an app with a part missing', () => {
+    expect(of({ ...READY, MARKETPLACE_PROVIDERS: '', MARKETPLACE_LAZADA_APP_KEY: 'k', MARKETPLACE_LAZADA_APP_SECRET: fake('s', 32) }, 'Marketplace partner app (lazada)')).toEqual([
+      expect.objectContaining({ status: 'fail', message: expect.stringContaining('lazada is not named in MARKETPLACE_PROVIDERS') }),
+    ]);
+    expect(of({ ...READY, MARKETPLACE_PROVIDERS: 'tiktok_shop', MARKETPLACE_TIKTOK_APP_KEY: 'k' }, 'Marketplace partner app (tiktok_shop)')).toEqual([
+      expect.objectContaining({ status: 'fail', message: expect.stringContaining('only MARKETPLACE_TIKTOK_APP_KEY of MARKETPLACE_TIKTOK_APP_KEY, MARKETPLACE_TIKTOK_APP_SECRET, MARKETPLACE_TIKTOK_SERVICE_ID is set') }),
+    ]);
+  });
+
+  it('never prints a key, a secret or a service id', () => {
+    const env = { ...READY, ...PARTNER, MARKETPLACE_APP_PUSH: 'lazada,tiktok_shop,shopee', CREDENTIAL_KEY, BANK_FEED_SEPAY: 'true' };
+    const text = JSON.stringify(integrations(env));
+    for (const name of Object.values(MARKETPLACE_PARTNER_APP_ENV).flat()) expect(text, name).not.toContain(PARTNER[name] as string);
+    expect(text).not.toContain(CREDENTIAL_KEY);
+  });
+
+  it('keeps the partner app variables in step with .env.example and docker-compose.yml', () => {
+    const compose = readFileSync(fileURLToPath(new URL('../../../docker-compose.yml', import.meta.url)), 'utf8');
+    const example = readFileSync(fileURLToPath(new URL('../../../.env.example', import.meta.url)), 'utf8');
+    for (const name of Object.values(MARKETPLACE_PARTNER_APP_ENV).flat()) {
+      expect(compose, name).toContain(`${name}: \${${name}:-}`);
+      expect(example, name).toMatch(new RegExp(`^${name}=$`, 'm'));
+    }
+  });
+
+  it('fails a bank feed that is on without a credential key, and a test flag without its feed', () => {
+    expect(of({ ...READY, BANK_FEED_SEPAY: 'true' }, 'Bank feed (SePay)').map((r) => `${r.status}: ${r.message}`)).toContain("fail: BANK_FEED_SEPAY=true seals each org's SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)");
+    expect(of({ ...READY, BANK_FEED_TINGEE: 'true' }, 'Bank feed (Tingee)').map((r) => r.status)).toContain('fail');
+    expect(messageOf({ ...READY, BANK_FEED_SEPAY_SANDBOX: 'true' }, 'Bank feed (SePay)')).toContain('BANK_FEED_SEPAY_SANDBOX=true is set without BANK_FEED_SEPAY=true');
+    expect(messageOf({ ...READY, BANK_FEED_TINGEE_UAT: 'true' }, 'Bank feed (Tingee)')).toContain('BANK_FEED_TINGEE_UAT=true is set without BANK_FEED_TINGEE=true');
+  });
+
+  it('fails a test-host flag on a public deployment and asks to take it off on a local one', () => {
+    const publicEnv = { ...READY, CREDENTIAL_KEY, BANK_FEED_SEPAY: 'true', BANK_FEED_SEPAY_SANDBOX: 'true' };
+    expect(of(publicEnv, 'Bank feed (SePay)')).toEqual([expect.objectContaining({ status: 'fail', message: expect.stringContaining('test machine only') })]);
+    const local = { ...READY, PUBLIC_URL: 'http://localhost:8080', CREDENTIAL_KEY, BANK_FEED_SEPAY: 'true', BANK_FEED_SEPAY_SANDBOX: 'true' };
+    expect(of(local, 'Bank feed (SePay)')).toEqual([expect.objectContaining({ status: 'manual', message: expect.stringContaining('take it off when the UAT run ends') })]);
+    const tingee = { ...READY, PUBLIC_URL: 'http://localhost:8080', CREDENTIAL_KEY, BANK_FEED_TINGEE: 'true', BANK_FEED_TINGEE_UAT: 'true' };
+    expect(of(tingee, 'Bank feed (Tingee)')).toEqual([expect.objectContaining({ status: 'manual', message: expect.stringContaining('take it off when the UAT run ends') })]);
+  });
+
+  it('reminds that SePay on a public deployment waits for the sandbox check and SePay\'s written answer, and says nothing for Tingee', () => {
+    const sepay = { ...READY, CREDENTIAL_KEY, BANK_FEED_SEPAY: 'true' };
+    expect(of(sepay, 'Bank feed (SePay)')).toEqual([expect.objectContaining({ status: 'manual', message: expect.stringContaining('docs/runbooks/sepay-uat-check.md') })]);
+    expect(of(sepay, 'Bank feed (SePay)')[0]?.message).toContain('#5492');
+    expect(of({ ...READY, CREDENTIAL_KEY, BANK_FEED_TINGEE: 'true' }, 'Bank feed (Tingee)')).toEqual([]);
   });
 });
