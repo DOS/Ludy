@@ -544,6 +544,87 @@ export const zTranscriptCorrect = z
   .refine((v) => v.text !== undefined || v.speakerLabel !== undefined, { message: 'name a text or a speaker label to correct' });
 export const zTranscriptCorrected = z.strictObject({ segmentId: zId, corrected: z.literal(true) });
 
+// "Sửa ở mọi dòng" (#6190, slice 1): after the recorder fixes a misheard word on one draft line, the other lines of the same draft that hold the same word can be fixed in one go. The word is a plain
+// string (no pattern language), matched whole-word and exactly as typed (case, tone marks and all) by code in the module; the recorder ticks the lines and the command rewrites exactly those.
+export const TRANSCRIPT_WORD_MAX = 80;
+// The most lines one call rewrites, and the most the offer lists.
+export const TRANSCRIPT_REPLACE_MAX = 500;
+const TRANSCRIPT_WORD_NOT_ALLOWED_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>]/u;
+const TRANSCRIPT_WORD_HIDDEN_MARKS_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
+export const hasDisallowedTranscriptWordChars = (word: string): boolean => TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(word) || TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(word);
+const zTranscriptWord = z.string().trim().min(1).max(TRANSCRIPT_WORD_MAX);
+export const zTranscriptWordMatchesInput = z.strictObject({ meetingId: zId, from: zTranscriptWord });
+export const zTranscriptWordMatch = z.strictObject({
+  segmentId: zId,
+  // The version of the line the offer was made on (an opaque token, the line's updated_at): the rewrite is refused for a line that changed since.
+  version: z.string().max(40),
+  occurrences: z.number().int().min(1),
+});
+export const zTranscriptWordMatches = z.strictObject({
+  matches: z.array(zTranscriptWordMatch).max(TRANSCRIPT_REPLACE_MAX),
+  // More lines hold the word than the offer lists.
+  capped: z.boolean(),
+});
+export type TranscriptWordMatches = z.infer<typeof zTranscriptWordMatches>;
+export const zTranscriptReplaceWord = z.strictObject({
+  meetingId: zId,
+  from: zTranscriptWord,
+  to: zTranscriptWord,
+  segments: z.array(z.strictObject({ segmentId: zId, version: z.string().max(40) })).min(1).max(TRANSCRIPT_REPLACE_MAX),
+});
+// A repeat of the call (the answer was lost) sends the same key: the runtime, not the command, keeps it.
+export const zTranscriptReplaceWordCall = zTranscriptReplaceWord.extend({ idempotencyKey: zId.optional() });
+export const zTranscriptWordReplaced = z.strictObject({ meetingId: zId, segments: z.number().int().min(1), occurrences: z.number().int().min(1) });
+
+// "Sửa ở mọi dòng" (#6190, slice 2): on a click, the recorder's own Vy suggests up to TRANSCRIPT_LOOKALIKES_MAX other tokens from the same draft transcript that look like the same mishearing.
+export const TRANSCRIPT_LOOKALIKES_MAX = 5;
+export const zTranscriptWordLookalikesStatusInput = z.strictObject({ meetingId: zId });
+export const zTranscriptWordLookalikesStatus = z.strictObject({
+  meetingId: zId,
+  available: z.boolean(),
+  reason: z.enum(['off', 'not_recorder', 'not_draft', 'transcribing', 'forbidden', 'paused', 'budget']).nullable(),
+  estimate: z
+    .strictObject({
+      inputTokens: z.number().int().min(0),
+      outputTokens: z.number().int().min(0),
+      cost: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    })
+    .nullable(),
+});
+export type TranscriptWordLookalikesStatus = z.infer<typeof zTranscriptWordLookalikesStatus>;
+
+export const zTranscriptWordMatchesBatchInput = z.strictObject({
+  meetingId: zId,
+  tokens: z.array(zTranscriptWord).min(1).max(TRANSCRIPT_LOOKALIKES_MAX),
+});
+export const zTranscriptWordMatchesBatch = z.strictObject({
+  results: z
+    .array(
+      z.strictObject({
+        token: zTranscriptWord,
+        matches: z.array(zTranscriptWordMatch).max(TRANSCRIPT_REPLACE_MAX),
+        capped: z.boolean(),
+      }),
+    )
+    .max(TRANSCRIPT_LOOKALIKES_MAX),
+});
+export type TranscriptWordMatchesBatch = z.infer<typeof zTranscriptWordMatchesBatch>;
+
+export const zTranscriptWordLookalikesInput = z.strictObject({ meetingId: zId, from: zTranscriptWord, to: zTranscriptWord });
+export const zTranscriptWordLookalike = z.strictObject({
+  token: zTranscriptWord,
+  matches: z.array(zTranscriptWordMatch).min(1).max(TRANSCRIPT_REPLACE_MAX),
+  capped: z.boolean(),
+});
+export type TranscriptWordLookalike = z.infer<typeof zTranscriptWordLookalike>;
+export const zTranscriptWordLookalikesAnswer = z.strictObject({
+  state: z.enum(['ready', 'none', 'failed']),
+  errorCode: z.string().max(64).nullable(),
+  suggestions: z.array(zTranscriptWordLookalike).max(TRANSCRIPT_LOOKALIKES_MAX),
+  dropped: z.number().int().min(0),
+});
+export type TranscriptWordLookalikesAnswer = z.infer<typeof zTranscriptWordLookalikesAnswer>;
+
 export const zTranscriptSegment = z.strictObject({
   id: zId,
   startSeconds: z.number(),
@@ -674,8 +755,8 @@ export const REDACTION_SURFACES = [
   'meeting.title',
   // The recorder's own text that is not a publish surface but is still read back or shared (#6039): the place printed on the biên bản, the rough notes a new minutes-from-notes run builds from, and the labels
   // the readers of the meeting see (a label saved before the digit rule was tightened can still hold a number the scan finds). None is a published row, so none is refused as published. An action item that is
-  // already accepted is NOT scanned yet (the recorder's role cannot lock or change it: the action_item policies cover suggested items only, a follow-up is filed), so a value in one can still reach the
-  // draft follow-up mail and the draft translations, which read every draft item whatever its status. Also not scanned: published rows (immutable by design) and the private brief drafts of the members,
+  // already accepted is scanned like any other draft item (#6071): the recorder's role cannot lock or change it (the action_item policies cover suggested items only), so two recorder-only definers do it,
+  // because the draft follow-up mail and the draft translations read every draft item whatever its status. Not scanned: published rows (immutable by design) and the private brief drafts of the members,
   // the recorder's own included (each member's own private text, never read by anyone else).
   'meeting.place',
   'meeting_note.body',
@@ -748,6 +829,8 @@ export const zTranscriptRedacted = z.strictObject({
   droppedTranslations: z.number().int().min(0),
   // The follow-up mails of the meeting not yet sent, whose text went with the redaction: they will not go out (#5945).
   droppedQueuedMails: z.number().int().min(0),
+  // Redacted action items that already have a task: the task was made from the title as it was and keeps it, whatever is redacted here (#6071). The screen says so.
+  tasksKeepTitle: z.number().int().min(0),
 });
 export type TranscriptRedacted = z.infer<typeof zTranscriptRedacted>;
 

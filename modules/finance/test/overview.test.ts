@@ -16,8 +16,8 @@ const entry = (entryDate: string, lines: Array<[string, string, string]>, revers
 });
 
 describe('overviewPeriods', () => {
-  const periods = (range: Parameters<typeof overviewPeriods>[0], today: string) => {
-    const p = overviewPeriods(range, today);
+  const periods = (range: Parameters<typeof overviewPeriods>[0], today: string, fiscalYearEndMonth = 12) => {
+    const p = overviewPeriods(range, today, fiscalYearEndMonth);
     return [p.from, p.to, p.previousFrom, p.previousTo, p.comparison];
   };
 
@@ -59,6 +59,9 @@ describe('overviewPeriods', () => {
     expect(periods('this_year', '2028-02-29')).toEqual(['2028-01-01', '2028-02-29', '2027-01-01', '2027-02-28', 'year']);
     expect(periods('this_year', '2029-02-28')).toEqual(['2029-01-01', '2029-02-28', '2028-01-01', '2028-02-28', 'year']);
     expect(periods('this_year', '2026-01-01')).toEqual(['2026-01-01', '2026-01-01', '2025-01-01', '2025-01-01', 'year']);
+    // Fiscal year ending in March: April starts the new fiscal year, February stays in the one started last April.
+    expect(periods('this_year', '2026-05-15', 3)).toEqual(['2026-04-01', '2026-05-15', '2025-04-01', '2025-05-15', 'year']);
+    expect(periods('this_year', '2026-02-15', 3)).toEqual(['2025-04-01', '2026-02-15', '2024-04-01', '2025-02-15', 'year']);
   });
 });
 

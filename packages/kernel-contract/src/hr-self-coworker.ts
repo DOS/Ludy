@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HR Stage 6A self-service request drafting and cited HR policy Q&A contracts (#4526, /hr/my).
 import { z } from 'zod';
+import { HR_ATTENDANCE_CORRECTION_KINDS } from './hr-attendance.ts';
 import { HR_LEAVE_REQUEST_KINDS, zHrLeaveRequestDays } from './hr-leave.ts';
 import { HR_OVERTIME_DAY_TYPES, zHrOvertimeHours } from './hr-overtime.ts';
 import { zId, zLocalDate } from './schemas.ts';
@@ -10,6 +11,7 @@ const noNul = (value: string): boolean => !value.includes('\0');
 export const HR_SELF_REQUEST_DRAFT_KINDS = [
   'leave',
   'overtime',
+  'attendance_correction',
   'business_trip_unsupported',
   'unknown',
 ] as const;
@@ -64,9 +66,20 @@ export const zHrSelfOvertimeDraftPayload = z.object({
   hours: zHrOvertimeHours,
   dayType: z.enum(HR_OVERTIME_DAY_TYPES),
   isNight: z.boolean(),
+  creditToCompOff: z.boolean().default(false),
   reason: z.string().max(300),
 });
 export type HrSelfOvertimeDraftPayload = z.infer<typeof zHrSelfOvertimeDraftPayload>;
+
+export const zHrSelfAttendanceCorrectionDraftPayload = z.object({
+  kind: z.literal('attendance_correction'),
+  correctionKind: z.enum(HR_ATTENDANCE_CORRECTION_KINDS),
+  attendanceDate: zLocalDate,
+  requestedCheckInTime: z.string().regex(/^\d{2}:\d{2}$/).nullable(),
+  requestedCheckOutTime: z.string().regex(/^\d{2}:\d{2}$/).nullable(),
+  reason: z.string().max(300),
+});
+export type HrSelfAttendanceCorrectionDraftPayload = z.infer<typeof zHrSelfAttendanceCorrectionDraftPayload>;
 
 export const zHrSelfBusinessTripDraftPayload = z.object({
   kind: z.literal('business_trip_unsupported'),
@@ -88,6 +101,7 @@ export type HrSelfUnknownDraftPayload = z.infer<typeof zHrSelfUnknownDraftPayloa
 export const zHrSelfRequestDraftPayload = z.discriminatedUnion('kind', [
   zHrSelfLeaveDraftPayload,
   zHrSelfOvertimeDraftPayload,
+  zHrSelfAttendanceCorrectionDraftPayload,
   zHrSelfBusinessTripDraftPayload,
   zHrSelfUnknownDraftPayload,
 ]);

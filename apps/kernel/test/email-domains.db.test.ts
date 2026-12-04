@@ -15,7 +15,7 @@ import type { EmailFrom, EmailSenderDomain, EmailSenderDomainList } from '@ludy/
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { EMAIL_DKIM_PROVIDER, configureEmail, dnsNames, emailCommands, emailQueries, newDomainMaterial, type DnsTxtReader, type NewDomainMaterial } from '@ludy/mod-email';
 import { resealCredentials } from '../src/credential-reseal.ts';
-import { claimDueDomains, runEmailDomainChecks } from '../src/email-domain-check.ts';
+import { claimDueDomains, deferOffAppDomains, runEmailDomainChecks } from '../src/email-domain-check.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -272,12 +272,14 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     await age(empty.id);
     expect(await runEmailDomainChecks({ runtime: worker, workerDb, dns: outage })).toEqual({ checked: 1, failed: 0 });
     expect(await find(a, empty.domain)).toMatchObject({ status: 'pending', checkError: 'dns_unavailable' });
-    // An org that switched the Email app off is skipped by the sweep.
+    // An org that switched the Email app off is skipped by the sweep and releases its held domains.
     await api.execute('kernel.org.set_app', { module: 'email', enabled: false }, { actor: asUser(a.userId), orgId: a.orgId });
+    await expect(find(a, 'moi.vn')).rejects.toMatchObject({ code: 'MODULE_OFF' });
     await age(empty.id);
     expect(await claimDueDomains(workerDb, 100)).toEqual([]);
     await api.execute('kernel.org.set_app', { module: 'email', enabled: true }, { actor: asUser(a.userId), orgId: a.orgId });
-    expect((await claimDueDomains(workerDb, 100)).map((c) => c.id)).toEqual([empty.id]);
+    expect((await claimDueDomains(workerDb, 100)).map((c) => c.id).sort()).toEqual([empty.id, fresh.id].sort());
+    expect(await find(a, 'moi.vn')).toMatchObject({ status: 'pending', verifiedAt: null });
   });
 
   it('reseals the DKIM keys under the current credential key after a rotation, and counts the ones left', async () => {
@@ -304,7 +306,136 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     expect(lonely.unopenable).toEqual([{ keyId: rotated.keyId, active: after.length, waiting: 0 }]);
   });
 
-  it('refuses the claim to every login but the worker', async () => {
+  it('refuses the claim and deferral helpers to every login but the worker', async () => {
     await expect(admin('SET ROLE ludy_app; SELECT * FROM ludy_email.domain_checks_claim(5)')).rejects.toThrow();
+    await expect(admin('SET ROLE ludy_app; SELECT ludy_email.domain_checks_defer_off(5)')).rejects.toThrow();
+  });
+
+  it('moves a verified domain to failing after 24h of DNS unavailability and releases failing holds after 7 days (#5511)', async () => {
+    const owner1 = await newOwner('outage-1');
+    const owner2 = await newOwner('outage-2');
+    const d1 = await add(owner1, 'outage-release.vn');
+    const d2 = await add(owner2, 'outage-release.vn');
+    expect((await record(owner1, d1.id, GOOD)).status).toBe('verified');
+    // First outage keeps verified and starts unavailable_since.
+    const UNAVAIL = { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: true };
+    expect((await record(owner1, d1.id, UNAVAIL)).status).toBe('verified');
+    expect(await find(owner1, 'outage-release.vn')).toMatchObject({ status: 'verified', checkError: 'dns_unavailable' });
+    const backdate = async (id: string, column: 'unavailable_since' | 'failing_since', interval: string) => {
+      const client = new pg.Client({ connectionString: adminUrl });
+      await client.connect();
+      try {
+        await client.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+        await client.query(`UPDATE ludy_email.sender_domain SET ${column} = now() - $2::interval WHERE id = $1`, [id, interval]);
+        await client.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+      } finally {
+        await client.end();
+      }
+    };
+    // After 24h of continuous DNS unavailability, status moves to failing and stops marketing.
+    await backdate(d1.id, 'unavailable_since', '25 hours');
+    expect((await record(owner1, d1.id, UNAVAIL)).status).toBe('failing');
+    expect(await find(owner1, 'outage-release.vn')).toMatchObject({ status: 'failing', checkError: 'dns_unavailable', marketingReady: false });
+    expect(await from(owner1, 'marketing')).toEqual({ ok: false, address: null, name: null, replyTo: null, domain: null, code: 'MARKETING_DOMAIN_REQUIRED' });
+    // Still held while within 7 days of failing.
+    expect((await record(owner2, d2.id, GOOD)).status).toBe('pending');
+    expect(await find(owner2, 'outage-release.vn')).toMatchObject({ status: 'pending', heldElsewhere: true });
+    // After 7 days of continuous failure, the hold is released to pending so owner2 can verify it.
+    await backdate(d1.id, 'failing_since', '8 days');
+    expect((await record(owner1, d1.id, BAD)).status).toBe('pending');
+    expect(await find(owner1, 'outage-release.vn')).toMatchObject({ status: 'pending', verifiedAt: null, failingSince: null });
+    expect((await record(owner2, d2.id, GOOD)).status).toBe('verified');
+    expect(await find(owner2, 'outage-release.vn')).toMatchObject({ status: 'verified', heldElsewhere: false });
+  });
+
+  it('immediately releases domain holds when an org switches Email off (#5511)', async () => {
+    const holder = await newOwner('off-holder');
+    const claimant = await newOwner('off-claimant');
+    const held = await add(holder, 'switch-off.vn');
+    const waiting = await add(claimant, 'switch-off.vn');
+    expect((await record(holder, held.id, GOOD)).status).toBe('verified');
+    expect((await record(claimant, waiting.id, GOOD)).status).toBe('pending');
+    expect((await find(claimant, 'switch-off.vn'))?.heldElsewhere).toBe(true);
+    // Switching Email off releases holder's domain hold immediately so claimant can verify it.
+    await api.execute('kernel.org.set_app', { module: 'email', enabled: false }, { actor: asUser(holder.userId), orgId: holder.orgId });
+    expect((await record(claimant, waiting.id, GOOD)).status).toBe('verified');
+    expect(await find(claimant, 'switch-off.vn')).toMatchObject({ status: 'verified', heldElsewhere: false });
+    // Re-enabling Email shows holder's row reset to pending.
+    await api.execute('kernel.org.set_app', { module: 'email', enabled: true }, { actor: asUser(holder.userId), orgId: holder.orgId });
+    expect(await find(holder, 'switch-off.vn')).toMatchObject({ status: 'pending', verifiedAt: null, failingSince: null });
+  });
+
+  it('requires DKIM for marketing when MAIL_SPF_INCLUDE is unset (#5511)', async () => {
+    const org = await newOwner('dkim-mkt');
+    const d = await add(org, 'spf-only.vn');
+    await record(org, d.id, { txtOk: true, spfOk: true, dkimOk: false, dmarcPresent: true, unavailable: false });
+    configureEmail({ spfInclude: null, deploymentFrom: 'Ludy <noreply@ludy.test>' });
+    try {
+      expect(await find(org, 'spf-only.vn')).toMatchObject({ status: 'verified', marketingReady: false });
+      expect(await from(org, 'marketing')).toEqual({ ok: false, address: null, name: null, replyTo: null, domain: null, code: 'MARKETING_DOMAIN_REQUIRED' });
+      expect(await from(org, 'transactional')).toMatchObject({ ok: true, domain: 'spf-only.vn' });
+      configureEmail({ spfInclude: 'spf.provider.test', deploymentFrom: 'Ludy <noreply@ludy.test>' });
+      expect(await find(org, 'spf-only.vn')).toMatchObject({ status: 'verified', marketingReady: true });
+      expect(await from(org, 'marketing')).toMatchObject({ ok: true, domain: 'spf-only.vn' });
+    } finally {
+      configureEmail({ spfInclude: null, deploymentFrom: 'Ludy <noreply@ludy.test>' });
+    }
+  });
+
+  it('pages through due domains with bounded concurrency and defers stale off-app rows (#5511)', async () => {
+    // Drain any existing due rows first so counts are isolated.
+    await claimDueDomains(workerDb, 100);
+    const activeOrg = await newOwner('sweep-on');
+    const offOrg = await newOwner('sweep-off');
+    const added = await Promise.all(['s1.vn', 's2.vn', 's3.vn', 's4.vn', 's5.vn'].map((name) => add(activeOrg, name)));
+    const offDomain = await add(offOrg, 's-off.vn');
+    await api.execute('kernel.org.set_app', { module: 'email', enabled: false }, { actor: asUser(offOrg.userId), orgId: offOrg.orgId });
+    await age(offDomain.id);
+    const activeDomains = new Map<string, number>();
+    let peakDomains = 0;
+    const dns: DnsTxtReader = {
+      readTxt: async (name) => {
+        const domain = added.find((d) => d.records.some((r) => r.name === name))?.domain;
+        if (domain) {
+          activeDomains.set(domain, (activeDomains.get(domain) ?? 0) + 1);
+          peakDomains = Math.max(peakDomains, activeDomains.size);
+        }
+        try {
+          await new Promise((r) => setTimeout(r, 25));
+          for (const d of added) {
+            const rec = d.records.find((r) => r.name === name);
+            if (rec) return { ok: true, values: [rec.purpose === 'spf' ? 'v=spf1 ip4:203.0.113.5 -all' : rec.value] };
+          }
+          return { ok: true, values: [] };
+        } finally {
+          if (domain) {
+            const left = (activeDomains.get(domain) ?? 1) - 1;
+            if (left > 0) activeDomains.set(domain, left);
+            else activeDomains.delete(domain);
+          }
+        }
+      },
+    };
+    const res = await runEmailDomainChecks({ runtime: worker, workerDb, dns, batchSize: 2, maxBatches: 5, concurrency: 2 });
+    expect(res).toEqual({ checked: 5, failed: 0 });
+    expect(peakDomains).toBe(2);
+    // Off-app due row was deferred ahead so it is no longer due right away.
+    const [deferred] = await admin<{ hours: string }>("SELECT round(extract(epoch FROM next_check_at - now()) / 3600)::text AS hours FROM ludy_email.sender_domain WHERE id = $1", [offDomain.id]);
+    expect(Number(deferred?.hours)).toBeGreaterThanOrEqual(23);
+    expect(await deferOffAppDomains(workerDb, 100)).toBe(0);
+  });
+
+  it('enforces the 20-domain per-org cap under concurrent adds (#5511)', async () => {
+    const capOrg = await newOwner('cap-race');
+    for (let i = 1; i <= 19; i++) {
+      await add(capOrg, `cap-${String(i).padStart(2, '0')}.vn`);
+    }
+    const results = await Promise.allSettled([add(capOrg, 'cap-20.vn'), add(capOrg, 'cap-21.vn')]);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.reason).toMatchObject({ code: 'SENDER_DOMAIN_LIMIT', status: 409 });
+    expect(await list(capOrg)).toHaveLength(20);
   });
 });

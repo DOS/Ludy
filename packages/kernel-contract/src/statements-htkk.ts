@@ -11,6 +11,11 @@ export const zStatementsHtkkYear = z.number().int().min(2001).max(2099);
 export const STATEMENTS_HTKK_WARNINGS = ['YEAR_NOT_CLOSED', 'B01_UNBALANCED', 'UNMAPPED_BALANCES', 'F01_UNCOVERED'] as const;
 export type StatementsHtkkWarning = (typeof STATEMENTS_HTKK_WARNINGS)[number];
 
+// Optional B03-DNN cash flow appendix for HTKK form 683 (issue #967, DRAFT pending #61).
+export const CASH_FLOW_METHODS = ['direct'] as const;
+export const zCashFlowMethod = z.enum(CASH_FLOW_METHODS);
+export type CashFlowMethod = z.infer<typeof zCashFlowMethod>;
+
 export const zStatementsHtkkCheck = z.object({
   year: zStatementsHtkkYear,
   warnings: z.array(z.enum(STATEMENTS_HTKK_WARNINGS)),
@@ -18,3 +23,11 @@ export const zStatementsHtkkCheck = z.object({
   uncovered: z.array(z.string()),
 });
 export type StatementsHtkkCheck = z.infer<typeof zStatementsHtkkCheck>;
+
+export const zStatementsHtkkExport = z.object({
+  year: zStatementsHtkkYear,
+  xml: z.string(),
+  warnings: z.array(z.enum(STATEMENTS_HTKK_WARNINGS)),
+  uncovered: z.array(z.string()),
+});
+export type StatementsHtkkExport = z.infer<typeof zStatementsHtkkExport>;

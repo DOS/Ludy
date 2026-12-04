@@ -5,11 +5,23 @@ import { bookingMailTemplate } from './booking-mail.ts';
 import { conversationReplyMailTemplate } from './conversation-reply-mail.ts';
 import { digestMailTemplate } from './digest-mail.ts';
 import { EINVOICE_NOTICE_MAIL_TEMPLATE, einvoiceNoticeMailTemplate } from './einvoice-notice-mail.ts';
+import { EMAIL_SIGNUP_CONFIRM_TEMPLATE, emailConfirmMailTemplate } from './email-confirm-mail.ts';
+import {
+  EMAIL_CAMPAIGN_TEMPLATE,
+  EMAIL_CAMPAIGN_TEST_TEMPLATE,
+  emailCampaignMailTemplate,
+  emailCampaignTestMailTemplate,
+} from './email-campaign-mail.ts';
 import { FOLLOWUP_MAIL_TEMPLATE, followupMailTemplate } from './followup-mail.ts';
 import { MISSING_INVOICE_TEMPLATE, missingInvoiceMailTemplate } from './missing-invoice-mail.ts';
 import { notificationMailTemplate } from './notification-mail.ts';
 import { PAYMENT_REMINDER_TEMPLATE, paymentReminderMailTemplate } from './payment-reminder-mail.ts';
-import { ROADMAP_OTP_MAIL_TEMPLATE, ROADMAP_SHIPPED_MAIL_TEMPLATE } from '@ludy/kernel-contract';
+import {
+  PORTAL_OTP_MAIL_TEMPLATE,
+  ROADMAP_OTP_MAIL_TEMPLATE,
+  ROADMAP_SHIPPED_MAIL_TEMPLATE,
+} from '@ludy/kernel-contract';
+import { portalOtpMailTemplate } from './portal-otp-mail.ts';
 import { projectWeeklyStatusMailTemplate } from './project-weekly-status-mail.ts';
 import { roadmapOtpMailTemplate } from './roadmap-otp-mail.ts';
 import { roadmapShippedMailTemplate } from './roadmap-shipped-mail.ts';
@@ -62,8 +74,15 @@ export const MAIL_TEMPLATES: MailTemplates = {
   'projects.weekly_status': projectWeeklyStatusMailTemplate,
   // Public roadmap 6-digit email OTP verification (#4399, ADR-0057).
   [ROADMAP_OTP_MAIL_TEMPLATE]: roadmapOtpMailTemplate,
+  // Client portal 6-digit email OTP verification (#5894, ADR-0062).
+  [PORTAL_OTP_MAIL_TEMPLATE]: portalOtpMailTemplate,
   // Public roadmap opt-in shipped changelog alerts (#4400, ADR-0057).
   [ROADMAP_SHIPPED_MAIL_TEMPLATE]: roadmapShippedMailTemplate,
+  // Email double opt-in confirmation (#542, ADR-0034).
+  [EMAIL_SIGNUP_CONFIRM_TEMPLATE]: emailConfirmMailTemplate,
+  // Email E7 marketing campaigns and member-only test sends (#544).
+  [EMAIL_CAMPAIGN_TEMPLATE]: emailCampaignMailTemplate,
+  [EMAIL_CAMPAIGN_TEST_TEMPLATE]: emailCampaignTestMailTemplate,
   // Public eSign invitation, reminder, OTP verification, and completed document notifications (#3324).
   ...signMailTemplates,
 };

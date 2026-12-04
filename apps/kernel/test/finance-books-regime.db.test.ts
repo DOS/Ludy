@@ -319,6 +319,22 @@ suite('finance books regime per legal entity (#1403)', () => {
       );
     expect(await books('2031-01-01')).toMatchObject({ message: 'BOOKS_NOT_FISCAL_YEAR_START' });
     expect(await books('2031-04-01')).toBeNull();
+    // Household legal entities always follow calendar month 12 even when the org's tax_profile ends in March.
+    const householdEntity = await admin(
+      async (a) => (await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Hộ kinh doanh tháng 12', 'household', $2) RETURNING id`, [marchOrg, march])).rows[0]?.id as string,
+    );
+    const householdBooks = (from: string) =>
+      refusal(
+        admin((a) =>
+          a.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt133', '2026.1', $3)`, [
+            marchOrg,
+            householdEntity,
+            from,
+          ]),
+        ),
+      );
+    expect(await householdBooks('2031-04-01')).toMatchObject({ message: 'BOOKS_NOT_FISCAL_YEAR_START' });
+    expect(await householdBooks('2031-01-01')).toBeNull();
     await admin((a) => a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1`, [marchOrg]));
   });
 

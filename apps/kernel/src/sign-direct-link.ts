@@ -83,6 +83,9 @@ type SqlDirectResolveRow =
       pageCount: number;
       pageDimensions: unknown;
       fieldCount: number;
+      mergeVariables?: unknown;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       sharedSummary?: unknown;
     };
 
@@ -231,6 +234,11 @@ export async function runSignDirectView(
       pageCount: resolved.pageCount,
       pageDimensions: normalizeSignPageDimensions(resolved.pageDimensions),
       fieldCount: resolved.fieldCount,
+      mergeVariables: Array.isArray(resolved.mergeVariables)
+        ? resolved.mergeVariables.filter((x): x is string => typeof x === 'string')
+        : [],
+      hasCountersigner: Boolean(resolved.hasCountersigner),
+      countersignerRoleLabel: resolved.countersignerRoleLabel ?? null,
       sharedSummary: parseSharedSummary(resolved.sharedSummary ?? null, resolved.pageCount),
     },
   };
@@ -427,10 +435,18 @@ export async function runSignDirectStart(
   if (parsed.data.name.includes('\u0000') || parsed.data.email?.includes('\u0000')) {
     return { status: 'validation_error', message: 'NUL is not allowed' };
   }
+  if (parsed.data.mergeValues) {
+    for (const [k, v] of Object.entries(parsed.data.mergeValues)) {
+      if (k.includes('\u0000') || v.includes('\u0000')) {
+        return { status: 'validation_error', message: 'NUL is not allowed' };
+      }
+    }
+  }
 
   const signingToken = generateRawSigningToken();
   const signingTokenSha256 = hashSigningToken(signingToken);
   const claimHash = parsed.data.otpSessionToken ? hashSigningToken(parsed.data.otpSessionToken) : null;
+  const mergeValuesJson = parsed.data.mergeValues !== undefined ? JSON.stringify(parsed.data.mergeValues) : null;
 
   type SqlDirectStartRow =
     | { status: 'not_found' }
@@ -443,11 +459,27 @@ export async function runSignDirectStart(
         envelopeId: string;
         signerId: string;
         signingTokenId: string;
+        preparing?: boolean;
         expiresAt: string;
       }
     | null;
 
   const res = await runtime.orgless(async (db) => {
+    if (mergeValuesJson !== null) {
+      const { rows } = await sql<{ result: SqlDirectStartRow }>`
+        SELECT ludy_sign.public_direct_start(
+          ${tokenHash},
+          ${parsed.data.name},
+          ${parsed.data.email ?? null},
+          ${claimHash},
+          ${signingTokenSha256},
+          ${mergeValuesJson}::jsonb,
+          ${signIpHash(meta.ip)},
+          ${sanitizeSignUserAgent(meta.userAgent)}
+        ) AS result
+      `.execute(db);
+      return rows[0]?.result ?? { status: 'not_found' as const };
+    }
     const { rows } = await sql<{ result: SqlDirectStartRow }>`
       SELECT ludy_sign.public_direct_start(
         ${tokenHash},

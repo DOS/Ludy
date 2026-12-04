@@ -21,6 +21,7 @@ import {
   SIGNING_TOKEN_WRITE,
   SIGN_WRITERS,
   actorLabelOfCtx,
+  isDirectLinkEnvelopeInTrx,
   userIdOf,
 } from './shared.ts';
 
@@ -40,7 +41,7 @@ export const signerStartInPerson = defineCommand({
     const userId = userIdOf(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids', 'expires_at', 'source_sha256'])
+      .select(['id', 'status', 'direct_link_id', 'source_kind', 'source_id', 'created_by', 'retained_org_visible', 'retained_reader_ids', 'expires_at', 'source_sha256'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
@@ -51,6 +52,14 @@ export const signerStartInPerson = defineCommand({
     assertCanAccessEnvelopeRow(ctx, row);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
+
+    if (await isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, row.id, row.direct_link_id)) {
+      throw new DomainError(
+        'SIGN_IN_PERSON_NOT_SUPPORTED',
+        409,
+        'In-person host signing is not supported for self-serve direct link or Public Hub envelopes',
+      );
+    }
 
     if (row.status !== 'sent' && row.status !== 'in_progress') {
       throw new DomainError(
@@ -65,7 +74,7 @@ export const signerStartInPerson = defineCommand({
 
     const signer = await ctx.trx
       .selectFrom('ludy_sign.signer')
-      .select(['id', 'signer_role', 'status', 'routing_order'])
+      .select(['id', 'signer_role', 'status', 'routing_order', 'user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .where('id', '=', input.signerId)
@@ -73,6 +82,13 @@ export const signerStartInPerson = defineCommand({
       .executeTakeFirst();
     if (!signer) {
       throw new DomainError('SIGN_SIGNER_NOT_FOUND', 404, 'Signer not found on envelope');
+    }
+    if (signer.user_id !== null) {
+      throw new DomainError(
+        'SIGN_IN_PERSON_NOT_SUPPORTED',
+        409,
+        'Fixed internal countersigner roles cannot use in-person kiosk signing',
+      );
     }
     if (signer.signer_role === 'cc') {
       throw new DomainError('SIGN_INVALID_SIGNER', 422, 'In-person signing cannot be started for CC recipients');

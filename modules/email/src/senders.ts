@@ -26,7 +26,6 @@ import {
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
   MAX_SENDER_DOMAINS_PER_ORG,
-  NEXT_CHECK_SECONDS,
   RECHECK_MIN_SECONDS,
   expectedRecords,
   marketingEligible,
@@ -176,13 +175,13 @@ export const emailSenderDomainRecordCheck = defineCommand({
   access: 'system',
   writes: [
     tableWrite(emailManifest.tables, 'ludy_email', 'sender_domain', [
-      'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'check_error', 'held_elsewhere', 'verified_at', 'failing_since', 'checked_at', 'next_check_at', 'updated_at',
+      'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'check_error', 'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'next_check_at', 'updated_at',
     ]),
   ],
   handler: async (ctx, input): Promise<{ status: SenderDomainStatus }> => {
     const row = await ctx.trx
       .selectFrom('ludy_email.sender_domain')
-      .select(['domain', 'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'verified_at', 'failing_since'])
+      .select(['domain', 'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'verified_at', 'failing_since', 'unavailable_since'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forUpdate()
@@ -191,18 +190,41 @@ export const emailSenderDomainRecordCheck = defineCommand({
     const previous = row.status as SenderDomainStatus;
     const evaluation: DomainEvaluation = { txtOk: input.txtOk, spfOk: input.spfOk, dkimOk: input.dkimOk, dmarcPresent: input.dmarcPresent, unavailable: input.unavailable };
     const held = !evaluation.unavailable && (await sql<{ held: boolean }>`SELECT ludy_email.domain_held_elsewhere(${row.domain}) AS held`.execute(ctx.trx)).rows[0]?.held === true;
-    const step = nextStatus(previous, evaluation, held);
-    const next = new Date(ctx.now.getTime() + (evaluation.unavailable ? NEXT_CHECK_SECONDS.unavailable : step.nextCheckSeconds) * 1000);
+    const step = nextStatus(previous, evaluation, held, {
+      nowMs: ctx.now.getTime(),
+      unavailableSinceMs: row.unavailable_since ? row.unavailable_since.getTime() : null,
+      failingSinceMs: row.failing_since ? row.failing_since.getTime() : null,
+    });
+    const next = new Date(ctx.now.getTime() + step.nextCheckSeconds * 1000);
+    const stoppedMarketing = previous !== 'failing' && step.status === 'failing';
+    const releasedHold = previous === 'failing' && step.status === 'pending';
     if (evaluation.unavailable) {
-      // The resolver did not answer: nothing about the domain is known, so only the time of the attempt moves.
+      // The resolver did not answer: keep the last record flags, track the outage window, and move status if bounded limits expire.
       await ctx.trx
         .updateTable('ludy_email.sender_domain')
-        .set({ check_error: 'dns_unavailable', checked_at: ctx.now, next_check_at: next, updated_at: ctx.now })
+        .set({
+          status: step.status,
+          check_error: 'dns_unavailable',
+          held_elsewhere: false,
+          verified_at: step.status === 'pending' ? null : row.verified_at,
+          failing_since: step.status === 'failing' ? (row.failing_since ?? ctx.now) : null,
+          unavailable_since: releasedHold ? null : (row.unavailable_since ?? ctx.now),
+          checked_at: ctx.now,
+          next_check_at: next,
+          updated_at: ctx.now,
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.id)
         .execute();
-      ctx.audit({ domain: row.domain, status: previous, unavailable: true });
-      return { status: previous };
+      ctx.audit({
+        domain: row.domain,
+        previous,
+        status: step.status,
+        unavailable: true,
+        ...(stoppedMarketing ? { stoppedMarketing: true } : {}),
+        ...(releasedHold ? { releasedHold: true } : {}),
+      });
+      return { status: step.status };
     }
     await ctx.trx
       .updateTable('ludy_email.sender_domain')
@@ -216,6 +238,7 @@ export const emailSenderDomainRecordCheck = defineCommand({
         held_elsewhere: step.heldElsewhere,
         verified_at: step.status === 'pending' ? null : step.status === 'verified' && previous !== 'verified' ? ctx.now : row.verified_at,
         failing_since: step.status === 'failing' ? (row.failing_since ?? ctx.now) : null,
+        unavailable_since: null,
         checked_at: ctx.now,
         next_check_at: next,
         updated_at: ctx.now,
@@ -224,7 +247,14 @@ export const emailSenderDomainRecordCheck = defineCommand({
       .where('id', '=', input.id)
       .execute();
     // The audit row is the alert's record: a verified domain that turned failing stops marketing from it.
-    ctx.audit({ domain: row.domain, previous, status: step.status, heldElsewhere: step.heldElsewhere, ...(previous !== 'failing' && step.status === 'failing' ? { stoppedMarketing: true } : {}) });
+    ctx.audit({
+      domain: row.domain,
+      previous,
+      status: step.status,
+      heldElsewhere: step.heldElsewhere,
+      ...(stoppedMarketing ? { stoppedMarketing: true } : {}),
+      ...(releasedHold ? { releasedHold: true } : {}),
+    });
     return { status: step.status };
   },
 });
