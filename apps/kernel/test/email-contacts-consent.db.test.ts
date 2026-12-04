@@ -1955,7 +1955,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
 
       // Seed a pre-upgrade contact suppressed at T-10m, hit by a repeat complaint mail_event,
       // and lifted strictly after the complaint; plus a manual-suppressed contact with an unsubscribe:all
-      // event lifted strictly after unsubscribe. Backfill migration 20270419150000 must populate
+      // event lifted strictly after unsubscribe. Backfill migration 20270420090000 must populate
       // last_blocked_at and last_unsubscribed_at on lifted rows so CSV import_attested with an earlier consentedAt is skipped.
       const upgTopicB = await upgApi.execute<EmailTopic>(
         'email.topic.create',
