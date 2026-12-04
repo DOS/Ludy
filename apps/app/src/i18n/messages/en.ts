@@ -25348,6 +25348,7 @@ export const en = {
         chunk: "Take a piece of audio from the meeting bot that is recording one of the recorder's own meetings (live notes)",
         confirm_notice: 'Confirm that participants in a Zoom call have been told the bot is recording, unlocking audio storage',
         start: 'Send the bot into one of your Zoom meetings to record it (the recorder confirms, one meeting at a time)',
+        status: 'Read the status of the meeting bot session for one of your meetings',
         stop: 'Stop the meeting bot immediately and delete any unfinalized live pieces and preview lines',
         stream_ended: 'Record that a meeting bot stream dropped or ended so its capture closes',
       },

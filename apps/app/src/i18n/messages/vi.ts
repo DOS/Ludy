@@ -25352,6 +25352,7 @@ export const vi = {
         chunk: 'Nhận một đoạn âm thanh từ bot đang ghi một cuộc họp của chính người ghi biên bản (ghi chú trực tiếp)',
         confirm_notice: 'Xác nhận đã báo cho mọi người trong cuộc họp Zoom biết bot đang ghi âm để mở khóa lưu âm thanh',
         start: 'Cho bot vào một cuộc họp Zoom của bạn để ghi âm (người ghi biên bản xác nhận, mỗi lần một cuộc họp)',
+        status: 'Xem trạng thái phiên bot dự họp của một cuộc họp',
         stop: 'Dừng bot dự họp ngay lập tức và xóa các đoạn âm thanh trực tiếp cùng dòng xem trước chưa chốt',
         stream_ended: 'Ghi nhận luồng của bot dự họp đã ngắt hoặc kết thúc để đóng phiên ghi',
       },

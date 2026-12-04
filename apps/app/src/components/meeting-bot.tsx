@@ -21,8 +21,7 @@ export function botActive(status: BotStatus): boolean {
   return Boolean(
     status.enabled &&
       status.session &&
-      (status.session.status === 'waiting' || status.session.status === 'claimed') &&
-      status.session.captureOpen,
+      (status.session.status === 'waiting' || (status.session.status === 'claimed' && status.session.captureOpen)),
   );
 }
 
@@ -107,7 +106,7 @@ function BotCardContent({ meetingId, meetingLanguage }: { meetingId: string; mee
           <RecordingNotice meetingLanguage={meetingLanguage} />
           {session.noticeConfirmedAt ? (
             <div role="status" className="text-xs text-muted-foreground" data-testid="meeting-bot-notice-confirmed">
-              {t('noticeConfirmedAt', { time: f.date(session.noticeConfirmedAt) })}
+              {t('noticeConfirmedAt', { time: f.dateTime(session.noticeConfirmedAt) })}
             </div>
           ) : session.status !== 'ended' ? (
             <div className="space-y-2 rounded-md border border-warning/50 bg-warning/10 p-3">

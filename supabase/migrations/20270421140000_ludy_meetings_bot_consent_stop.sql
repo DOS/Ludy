@@ -140,7 +140,7 @@ BEGIN
               WHERE c.org_id = v_org
                 AND c.meeting_id = p_meeting
                 AND c.kind = 'bot'
-                AND (c.ended_reason = 'lost' OR (c.ended_at IS NULL AND c.last_seen_at < pg_catalog.now() - interval '90 seconds'))
+                AND (c.ended_reason = 'lost' OR (c.ended_at IS NULL AND c.last_seen_at < pg_catalog.now() - interval '90 seconds' AND s.status <> 'waiting'))
            ),
            (SELECT pg_catalog.count(*)::integer FROM ludy_meetings.live_chunk k WHERE k.org_id = v_org AND k.meeting_id = p_meeting)
       FROM ludy_meetings.bot_session s

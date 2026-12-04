@@ -301,11 +301,15 @@ export const meetingBotStop = defineCommand({
           .executeTakeFirst();
         liveLinesDeleted = Number(deletedLines.numDeletedRows ?? 0);
         if (meeting.live_notes) {
-          await ctx.tryRun('meetings.live.stop', { meetingId: input.meetingId });
+          await ctx.tryRun(
+            'meetings.live.stop',
+            { meetingId: input.meetingId },
+            { recover: (refusal) => refusal.code === 'MEDIA_RETENTION_PASSED' || refusal.code === 'LIVE_NOTES_NOT_ENABLED' },
+          );
         }
         await ctx.trx
           .updateTable('ludy_meetings.meeting')
-          .set({ ended_at: sql`COALESCE(ended_at, ${ctx.now}::timestamptz)` })
+          .set({ ended_at: sql`COALESCE(ended_at, ${ctx.now}::timestamptz)`, updated_at: ctx.now })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', input.meetingId)
           .execute();
