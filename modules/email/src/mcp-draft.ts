@@ -2,7 +2,7 @@
 // The one Email command an MCP grant that holds `ludy.engage.write` may run (issue #6441, epic #3857; ADR-0051 decisions 2, 10 and 11: Uy, the marketing coworker, works Email campaigns like a person,
 // and a step above R1 is a proposal): save a NEW campaign draft for a person to read, change and submit. It is the draft the screen writes (insertCampaignDraftRow: the same topic and audience checks, the
 // same [QC] label, lint and content hash), marked `ai_drafted` (the screen shows it as the AI's), by the person who connected the app, in the grant's sealed write context (migration
-// 20270422100000_ludy_kernel_mcp_email_campaign_draft), where the database lets it insert that one row and nothing else.
+// 20270423130000_ludy_kernel_mcp_email_campaign_draft), where the database lets it insert that one row and nothing else.
 // It never submits, approves, schedules, sends, pauses or cancels (a person submits and decides in Ludy; scheduling is a proposal), spends nothing and is a NEW draft each time: it edits no draft, a person's
 // or its own. Audited with the ids and the AI mark, never the subject or the blocks.
 import { z } from 'zod';
