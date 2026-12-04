@@ -21,12 +21,21 @@ describe('year archive helpers', () => {
     expect(['owner', 'admin', 'member', 'viewer', null].map((r) => canArchiveYears(r))).toEqual([true, false, false, false, false]);
   });
 
-  it('counts a year as locked only through the 31st of December', () => {
+  it('counts a year as locked only through the fiscal year end', () => {
     expect(lastLockedYear('2025-12-31')).toBe(2025);
     expect(lastLockedYear('2026-09-30')).toBe(2025);
     expect(lastLockedYear('2025-11-30')).toBe(2024);
     expect(lastLockedYear(null)).toBeNull();
     expect(lastLockedYear('2000-06-30')).toBeNull();
+    expect(lastLockedYear('2026-03-31', 3)).toBe(2026);
+    expect(lastLockedYear('2026-02-28', 3)).toBe(2025);
+    expect(lastLockedYear('2025-12-31', 6)).toBe(2025);
+    expect(lastLockedYear('2026-02-28', 2, 'month')).toBe(2026);
+    expect(lastLockedYear('2026-02-28', 2, 'quarter')).toBe(2025);
+    expect(lastLockedYear('2026-03-31', 2, 'quarter')).toBe(2026);
+    expect(lastLockedYear('2000-03-31', 3)).toBeNull();
+    expect(archivableYears('2001-03-31', [], NOW, 3)).toEqual([2001]);
+    expect(archivableYears('2026-03-31', [], NOW, 3).slice(0, 3)).toEqual([2026, 2025, 2024]);
   });
 
   it('offers locked years newest first, without built years or a request still in progress', () => {

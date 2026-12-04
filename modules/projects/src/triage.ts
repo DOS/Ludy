@@ -732,6 +732,18 @@ export const projectTriageAccept = defineCommand({
         .executeTakeFirst();
     }
 
+    // A roadmap item that a meeting signal supports hands that origin to the task (source_ref.via), as in projects.roadmap.item.convert_to_task (#6173).
+    const meetingSignal =
+      item.source_type === 'roadmap.item' && item.source_id !== null
+        ? await ctx.trx
+            .selectFrom('ludy_projects.roadmap_signal')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('roadmap_item_id', '=', item.source_id)
+            .where('source_type', '=', 'meetings.meeting')
+            .limit(1)
+            .executeTakeFirst()
+        : undefined;
     const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_triage', {
       sourceType: sourceRefType,
       sourceId: sourceRefId,
@@ -740,6 +752,7 @@ export const projectTriageAccept = defineCommand({
       positionId,
       due,
       tainted: item.tainted,
+      ...(meetingSignal === undefined ? {} : { via: 'meetings.meeting' as const }),
     });
 
     if (effectiveStatus !== 'todo') {

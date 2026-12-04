@@ -386,6 +386,7 @@ export interface HrOvertimeCardPrefill {
   hours: string;
   dayType: HrOvertimeDayType;
   isNight: boolean;
+  creditToCompOff?: boolean;
   reason: string;
 }
 
@@ -405,6 +406,9 @@ export function HrSelfOvertimeCard({
   const [hours, setHours] = useState(prefill?.hours ?? '2');
   const [dayType, setDayType] = useState<HrOvertimeDayType>(prefill?.dayType ?? 'weekday');
   const [isNight, setIsNight] = useState(prefill?.isNight ?? false);
+  const [creditToCompOff, setCreditToCompOff] = useState(
+    Boolean(prefill?.creditToCompOff && (prefill.dayType === 'weekend' || prefill.dayType === 'holiday')),
+  );
   const [reason, setReason] = useState(prefill?.reason ?? '');
   const [aiDrafted, setAiDrafted] = useState(Boolean(prefill));
   const appliedPrefillRef = useRef(prefill?.version ?? 0);
@@ -418,6 +422,7 @@ export function HrSelfOvertimeCard({
     setHours(prefill.hours);
     setDayType(prefill.dayType);
     setIsNight(prefill.isNight);
+    setCreditToCompOff(Boolean(prefill.creditToCompOff && (prefill.dayType === 'weekend' || prefill.dayType === 'holiday')));
     setReason(prefill.reason);
     setAiDrafted(true);
   }, [prefill]);
@@ -437,12 +442,14 @@ export function HrSelfOvertimeCard({
         hours: hours.trim(),
         dayType,
         isNight,
+        creditToCompOff: (dayType === 'weekend' || dayType === 'holiday') && creditToCompOff,
         ...(reason.trim() ? { reason: reason.trim() } : {}),
       }),
     onSuccess: async (res) => {
       setLastSubmit(res);
       setReason('');
       setAiDrafted(false);
+      setCreditToCompOff(false);
       await refresh();
     },
   });
@@ -546,7 +553,11 @@ export function HrSelfOvertimeCard({
                 id="hr-my-ot-day-type"
                 className="max-md:min-h-11 [&_select]:max-md:min-h-11"
                 value={dayType}
-                onChange={(e) => setDayType(e.target.value as HrOvertimeDayType)}
+                onChange={(e) => {
+                  const nextDayType = e.target.value as HrOvertimeDayType;
+                  setDayType(nextDayType);
+                  if (nextDayType === 'weekday') setCreditToCompOff(false);
+                }}
                 data-testid="hr-my-ot-day-type"
               >
                 {HR_OVERTIME_DAY_TYPES.map((k) => (
@@ -568,6 +579,22 @@ export function HrSelfOvertimeCard({
             />
             {t('isNight')}
           </label>
+
+          {(dayType === 'weekend' || dayType === 'holiday') && (
+            <div className="space-y-1">
+              <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-foreground">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={creditToCompOff}
+                  onChange={(e) => setCreditToCompOff(e.target.checked)}
+                  data-testid="hr-my-ot-credit-compoff"
+                />
+                {t('creditToCompOffLabel')}
+              </label>
+              <p className="text-xs text-subtle-foreground">{t('creditToCompOffHint')}</p>
+            </div>
+          )}
 
           <div className="space-y-1">
             <Label htmlFor="hr-my-ot-reason">{t('reason')}</Label>
@@ -646,6 +673,11 @@ export function HrSelfOvertimeCard({
                       <td className="py-2 pr-3">
                         <div className="flex flex-wrap items-center gap-1">
                           <Badge variant={STATUS_BADGE[r.status]}>{t(`statuses.${r.status}`)}</Badge>
+                          {r.creditToCompOff && (
+                            <Badge variant="brand" data-testid="hr-my-ot-compoff-badge">
+                              {t('compOffBadge')}
+                            </Badge>
+                          )}
                           {!isTerminalOvertime(r.status) && r.exceedsMonthlyCap && (
                             <Badge variant="warning" data-testid="hr-my-ot-monthly-badge">
                               {t('monthlyCapBadge', { total: r.monthHoursTotal })}
@@ -710,6 +742,7 @@ export function HrSelfOvertimeCard({
                       {r.employeeName} · {f.date(r.workDate)} · {t('hoursUnit', { hours: r.hours })}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
+                      {r.creditToCompOff && <Badge variant="brand">{t('compOffBadge')}</Badge>}
                       {!isTerminalOvertime(r.status) && r.exceedsMonthlyCap && (
                         <Badge variant="warning" data-testid="hr-my-ot-team-monthly-badge">
                           {t('monthlyCapBadge', { total: r.monthHoursTotal })}

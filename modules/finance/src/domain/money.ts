@@ -4,23 +4,10 @@
 //   the 4 decimals may be used, and an amount with more is refused, never rounded silently.
 // - A line amount is rounded once, half away from zero, to the currency's minor units.
 // - Exchange rates are direct quotes: units of the book currency per 1 unit of the foreign currency.
+import { CURRENCY_MINOR_UNITS } from '@ludy/kernel-contract';
 import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
 
-// ISO 4217 minor units for the currencies Ludy knows so far. VND has none.
-export const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
-  VND: 0,
-  JPY: 0,
-  KRW: 0,
-  USD: 2,
-  EUR: 2,
-  GBP: 2,
-  CNY: 2,
-  SGD: 2,
-  THB: 2,
-  KWD: 3,
-  BHD: 3,
-  CLF: 4,
-};
+export { CURRENCY_MINOR_UNITS };
 
 // Domain limits: numeric(20,4), unit_amount numeric(24,8), quantity numeric(20,6), fx_rate numeric(24,10).
 export const AMOUNT_SCALE = 4;

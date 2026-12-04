@@ -866,6 +866,8 @@ export const createTaskFromSource = defineCommand({
     sourceType: z.enum(['notes.note', 'meetings.meeting', 'kernel.conversation']),
     sourceId: zId,
     title: zTaskTitle,
+    // Optional text for the task's description (the CRM deal update keeps its meeting note here, #6037); absent or null leaves it empty.
+    description: z.string().max(10000).nullable().optional(),
     positionId: zId.nullable(),
     due: z.iso.datetime({ offset: true }).nullable(),
   }),
@@ -886,7 +888,7 @@ export const createTaskFromSource = defineCommand({
     }
     const created = await insertHumanTask(ctx, {
       title: input.title,
-      description: null,
+      description: input.description ?? null,
       assigneePositionId: input.positionId,
       due: input.due,
       sourceRef: { type: input.sourceType, id: input.sourceId },
@@ -937,6 +939,9 @@ export const createTaskFromRoadmap = defineCommand({
     description: z.string().max(4000).nullable(),
     positionId: zId.nullable(),
     tainted: z.boolean().default(true),
+    // Set by the projects convert command when the item has a meeting signal (an org-scoped roadmap_signal row of source type meetings.meeting): the task keeps that meeting origin in source_ref.via, so the
+    // Client Portal holds its title back even if the signals change later (an item merge, a deleted signal or item, #6173). The kernel cannot read the projects tables, so it trusts the caller: no RPC route reaches it.
+    via: z.literal('meetings.meeting').optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -948,10 +953,10 @@ export const createTaskFromRoadmap = defineCommand({
       description: input.description,
       assigneePositionId: input.positionId,
       due: null,
-      sourceRef: { type: 'projects.roadmap_item', id: input.itemId },
+      sourceRef: { type: 'projects.roadmap_item', id: input.itemId, ...(input.via === undefined ? {} : { via: input.via }) },
       tainted: input.tainted,
     });
-    ctx.audit({ taskId: created.taskId, itemId: input.itemId, positionId: input.positionId, tainted: input.tainted });
+    ctx.audit({ taskId: created.taskId, itemId: input.itemId, positionId: input.positionId, tainted: input.tainted, meetingOrigin: input.via !== undefined });
     return created;
   },
 });
@@ -969,6 +974,8 @@ export const createTaskFromTriage = defineCommand({
     positionId: zId.nullable(),
     due: z.iso.datetime({ offset: true }).nullable(),
     tainted: z.boolean(),
+    // For a roadmap item that has a meeting signal, as for kernel.task.create_from_roadmap (#6173): the caller (projects.triage.accept) checks the signal and passes it; no RPC route reaches this.
+    via: z.literal('meetings.meeting').optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -989,7 +996,7 @@ export const createTaskFromTriage = defineCommand({
       description: input.description,
       assigneePositionId: input.positionId,
       due: input.due,
-      sourceRef: { type: input.sourceType, id: input.sourceId },
+      sourceRef: { type: input.sourceType, id: input.sourceId, ...(input.via === undefined || input.sourceType !== 'projects.roadmap_item' ? {} : { via: input.via }) },
       tainted: input.tainted,
     });
     ctx.audit({
@@ -1018,6 +1025,27 @@ export const roadmapOtpCleanup = defineCommand({
     }
     const { rows } = await sql<{ deleted: number }>`
       SELECT ludy_projects.cleanup_roadmap_otp_org(${input.cutoff}::timestamptz) AS deleted`.execute(ctx.trx);
+    const deleted = Number(rows[0]?.deleted ?? 0);
+    ctx.audit({ deleted });
+    return { deleted };
+  },
+});
+
+// Nightly keeping duty (#5894, ADR-0053, ADR-0062): prunes expired/invalidated client portal OTP challenges via definer even if Projects is switched off.
+export const portalOtpCleanup = defineCommand({
+  name: 'kernel.projects_portal.otp_cleanup',
+  input: z.strictObject({
+    cutoff: z.iso.datetime({ offset: true }),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ deleted: number }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới dọn mã OTP cổng khách hàng');
+    }
+    const { rows } = await sql<{ deleted: number }>`
+      SELECT ludy_projects.cleanup_portal_otp_org(${input.cutoff}::timestamptz) AS deleted`.execute(ctx.trx);
     const deleted = Number(rows[0]?.deleted ?? 0);
     ctx.audit({ deleted });
     return { deleted };
@@ -2562,6 +2590,7 @@ export const agentCommands = [
   createTaskFromRoadmap,
   createTaskFromTriage,
   roadmapOtpCleanup,
+  portalOtpCleanup,
   updateTask,
   checkoutTask,
   commentTask,

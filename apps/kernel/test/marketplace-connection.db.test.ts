@@ -339,6 +339,8 @@ suite('marketplace connections (#2519)', () => {
         refreshNextAt: null,
         // The public id of the app the connection runs on (none for the offline provider); the per-connection `partnerApp` flag is absent unless the deployment's own app is the connection's.
         appKey: null,
+        autoConfirm: false,
+        platformConfirmed: false,
       },
     ]);
     expect((await rpc('marketplace/connections/list', await tokenFor(outsider), undefined, otherSlug)).body).toEqual([]);
@@ -1399,9 +1401,10 @@ suite('marketplace connections (#2519)', () => {
     const id = String((await rows<{ id: string }>(insertSql, [orgId, entity, channel, 'marketplace_sandbox', 'shopee']))[0]?.id);
     for (const who of [member, viewer, adminUser, owner]) expect(await asRole(who, async (c) => (await c.query('SELECT 1 FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id])).rowCount)).toBe(1);
     const setPoll =
-      "UPDATE ludy_finance.marketplace_connection SET last_test_state = 'works', last_tested_at = now(), poll_cursor = 'c1', last_polled_at = now(), last_poll_state = 'ok', last_income_polled_at = now(), last_income_poll_state = 'ok' WHERE org_id = $1 AND id = $2";
+      "UPDATE ludy_finance.marketplace_connection SET last_test_state = 'works', last_tested_at = now(), poll_cursor = 'c1', last_polled_at = now(), last_poll_state = 'ok', last_income_polled_at = now(), last_income_poll_state = 'ok', auto_confirm = true WHERE org_id = $1 AND id = $2";
     for (const who of [member, viewer]) {
       expect(await asRole(who, async (c) => (await c.query(setPoll, [orgId, id])).rowCount)).toBe(0);
+      expect(await asRole(who, async (c) => (await c.query('UPDATE ludy_finance.marketplace_connection SET auto_confirm = true WHERE org_id = $1 AND id = $2', [orgId, id])).rowCount)).toBe(0);
       expect(await asRole(who, async (c) => (await c.query('DELETE FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2', [orgId, id])).rowCount)).toBe(0);
     }
     for (const who of [adminUser, owner]) {
@@ -1574,5 +1577,181 @@ suite('marketplace connections (#2519)', () => {
 
     expect((await call('connections/connect', owner, connectInput({ platform: 'tiktok_shop', legalEntityId: entity }))).status).toBe(200);
     expect(await targetOf()).toMatchObject({ action: 'poll', lastPollState: null, lastPolledAt: null, lastIncomePollState: null, lastIncomePolledAt: null });
+  });
+
+  // #2802: strictly guarded system-actor auto-confirm for confirmed marketplace profiles.
+  it('enforces all auto-confirm guardrails end-to-end (#2802): off by default, owner/admin only, fails closed without prior human confirm or for bank/income/unlinked/cross-org, and succeeds with audit trail once human-confirmed', async () => {
+    const SYSTEM = { type: 'system' as const, component: 'finance.marketplace' };
+    const entity = String((await rows<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh tự động', 'branch', $2) RETURNING id`, [orgId, owner.userId]))[0]?.id);
+    // Stock items whose SKU matches the sandbox orders so auto-confirm also exercises stock moves and period/stock-count checks.
+    const item1 = await rt.execute<{ id: string }>('finance.stock_item.save', { itemId: null, legalEntityId: entity, code: 'MAU-001', name: 'Áo thun mẫu', unit: 'cái', stockAccount: '156', trade: 'goods' }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    const item2 = await rt.execute<{ id: string }>('finance.stock_item.save', { itemId: null, legalEntityId: entity, code: 'MAU-002', name: 'Quần mẫu', unit: 'cái', stockAccount: '156', trade: 'goods' }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+
+    const connectShopee = await call('connections/connect', owner, connectInput({ platform: 'shopee', legalEntityId: entity }));
+    const connectTiktok = await call('connections/connect', owner, connectInput({ platform: 'tiktok_shop', legalEntityId: entity }));
+    expect(connectShopee.status).toBe(200);
+    expect(connectTiktok.status).toBe(200);
+    const shopeeId = String(connectShopee.body.id);
+    const tiktokId = String(connectTiktok.body.id);
+
+    // 1. Off by default; only owners and admins can toggle; cross-org gets 404.
+    const listBefore = (await call('connections/list', owner)).body as Array<{ id: string; autoConfirm: boolean; platformConfirmed?: boolean }>;
+    expect(listBefore.find((c) => c.id === shopeeId)).toMatchObject({ autoConfirm: false });
+    expect(listBefore.find((c) => c.id === tiktokId)).toMatchObject({ autoConfirm: false, platformConfirmed: false });
+    for (const who of [member, viewer]) expect((await call('connections/setAutoConfirm', who, { id: tiktokId, autoConfirm: true })).status).toBe(403);
+    expect((await rpc('marketplace/connections/setAutoConfirm', await tokenFor(outsider), { id: tiktokId, autoConfirm: true }, otherSlug)).status).toBe(404);
+    await expect(worker.execute('finance.marketplace_connection.set_auto_confirm', { id: tiktokId, autoConfirm: true }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // (b) auto_confirm = false: poll + readMarketplaceFile leaves orders staged; system actor cannot confirm.
+    const pageProvider = (orderPrefix: string, sku = 'MAU-001'): Record<string, MarketplaceProvider> => ({
+      sandbox: {
+        ...createSandboxMarketplaceProvider(),
+        async listOrders(_secret, _platform, since) {
+          if (since === `${orderPrefix}:1`) return { orders: [], nextCursor: since };
+          return {
+            orders: [
+              {
+                orderNo: `${orderPrefix}01`,
+                orderedAt: '2026-11-10',
+                shippedAt: '2026-11-11',
+                deliveredAt: '2026-11-12',
+                stage: 'completed',
+                lines: [{ lineKey: `${orderPrefix}01-1`, sku, itemName: 'Áo thun mẫu', quantity: '2', unitPrice: '150000', amount: '300000' }],
+              },
+            ],
+            nextCursor: `${orderPrefix}:1`,
+          };
+        },
+      },
+    });
+    const pollAndRead = async (connId: string, prefix: string, sku = 'MAU-001') => {
+      const beforeFiles = await files();
+      const polled = await poll(connId, pageProvider(prefix, sku));
+      expect(polled).toMatchObject({ state: 'ok', orders: 1, staged: true });
+      const added = (await files()).slice(beforeFiles.length);
+      expect(added).toHaveLength(1);
+      const fileId = added[0]!.id;
+      expect(await readMarketplaceFile({ runtime: worker, store, extract }, orgId, fileId)).toEqual({ handled: true });
+      return fileId;
+    };
+    const stateOf = async (fileId: string) =>
+      (await rows<{ state: string }>(`SELECT x.result -> 'summary' ->> 'state' AS state FROM ludy_kernel.extraction x WHERE x.org_id = $1 AND x.file_id = $2 AND x.version = (SELECT max(v.version) FROM ludy_kernel.extraction v WHERE v.org_id = x.org_id AND v.file_id = x.file_id)`, [orgId, fileId]))[0]?.state;
+
+    const shopeeOffFile = await pollAndRead(shopeeId, '2802SOFF');
+    expect(await stateOf(shopeeOffFile)).toBe('staged');
+    await expect(worker.execute('finance.marketplace.confirm', { fileId: shopeeOffFile }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(worker.execute('kernel.extraction.statement_state', { fileId: shopeeOffFile, state: 'imported' }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // (c) auto_confirm = true WITHOUT prior human-confirmed import for that platform (tiktok_shop) FAILS closed!
+    // Even if tiktok_shop had a human-REJECTED report earlier, and even though shopee was already confirmed in this org earlier.
+    expect((await call('connections/setAutoConfirm', owner, { id: tiktokId, autoConfirm: true })).body).toEqual({ id: tiktokId, autoConfirm: true });
+    const tiktokRejectFile = await pollAndRead(tiktokId, '2802TREJ');
+    expect(await stateOf(tiktokRejectFile)).toBe('staged');
+    await expect(worker.execute('finance.marketplace.confirm', { fileId: tiktokRejectFile }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(worker.execute('kernel.extraction.statement_state', { fileId: tiktokRejectFile, state: 'imported' }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // Rejecting by human does NOT count as a prior human-confirmed import.
+    await rt.execute('finance.marketplace.reject', { fileId: tiktokRejectFile }, { actor: asUser(member), orgId, idempotencyKey: randomUUID() });
+    expect(await stateOf(tiktokRejectFile)).toBe('rejected');
+    const tiktokSecondFile = await pollAndRead(tiktokId, '2802T2');
+    expect(await stateOf(tiktokSecondFile)).toBe('staged');
+    await expect(worker.execute('finance.marketplace.confirm', { fileId: tiktokSecondFile }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(worker.execute('kernel.extraction.statement_state', { fileId: tiktokSecondFile, state: 'imported' }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await count(`SELECT 1 FROM ludy_finance.channel_order WHERE org_id = $1 AND legal_entity_id = $2 AND platform = 'tiktok_shop'`, [orgId, entity])).toBe(0);
+
+    // (d) auto_confirm = true WITH prior human-confirmed import succeeds end-to-end in poll + readMarketplaceFile!
+    // First, a human confirms the staged tiktok_shop report.
+    await rt.execute('finance.marketplace.confirm', { fileId: tiktokSecondFile }, { actor: asUser(member), orgId, idempotencyKey: randomUUID() });
+    expect(await stateOf(tiktokSecondFile)).toBe('imported');
+    const listAfterHuman = (await call('connections/list', member)).body as Array<{ id: string; autoConfirm: boolean; platformConfirmed?: boolean }>;
+    expect(listAfterHuman.find((c) => c.id === tiktokId)).toMatchObject({ autoConfirm: true, platformConfirmed: true });
+
+    // Also turn on auto_confirm on shopee (which already has a human-confirmed import from the earlier test in this suite).
+    expect((await call('connections/setAutoConfirm', adminUser, { id: shopeeId, autoConfirm: true })).body).toEqual({ id: shopeeId, autoConfirm: true });
+
+    // Now polling + readMarketplaceFile on tiktok_shop stages and auto-confirms automatically!
+    const tiktokAutoFile = await pollAndRead(tiktokId, '2802TAUTO');
+    expect(await stateOf(tiktokAutoFile)).toBe('imported');
+    expect(await count(`SELECT 1 FROM ludy_finance.channel_order WHERE org_id = $1 AND legal_entity_id = $2 AND order_no = '2802TAUTO01'`, [orgId, entity])).toBe(1);
+    expect(await count(`SELECT 1 FROM ludy_finance.stock_move sm JOIN ludy_finance.channel_order_line col ON col.org_id = sm.org_id AND col.id = sm.order_line_id JOIN ludy_finance.channel_order co ON co.org_id = col.org_id AND co.id = col.order_id WHERE sm.org_id = $1 AND co.order_no = '2802TAUTO01'`, [orgId])).toBe(1);
+    expect((await call('connections/list', owner)).body.find((c: { id: string }) => c.id === tiktokId)).toMatchObject({ ordersWaiting: 0 });
+
+    // Audit trail clearly distinguishes system auto-confirm from manual confirm.
+    const confirmAudits = await rows<{ actor_type: string; actor_id: string | null; detail: Record<string, unknown> }>(
+      `SELECT actor_type, actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.marketplace.confirm' AND outcome = 'ok' AND detail ->> 'fileId' = $2`,
+      [orgId, tiktokAutoFile],
+    );
+    expect(confirmAudits).toEqual([
+      expect.objectContaining({ actor_type: 'system', actor_id: null, detail: expect.objectContaining({ system_auto_confirm: true, component: 'finance.marketplace', newLines: 1, stockMoves: 1 }) }),
+    ]);
+    const stateAudits = await rows<{ actor_type: string; actor_id: string | null; detail: Record<string, unknown> }>(
+      `SELECT actor_type, actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.extraction.statement_state' AND outcome = 'ok' AND target_id = $2`,
+      [orgId, tiktokAutoFile],
+    );
+    expect(stateAudits).toEqual([
+      expect.objectContaining({ actor_type: 'system', actor_id: null, detail: expect.objectContaining({ state: 'imported', system_auto_confirm: true, component: 'finance.marketplace' }) }),
+    ]);
+
+    // Duplicate / replay on already-imported file refuses cleanly; direct statement_state by system actor is always forbidden.
+    await expect(worker.execute('finance.marketplace.confirm', { fileId: tiktokAutoFile }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'MARKETPLACE_NOT_STAGED' });
+    await expect(worker.execute('kernel.extraction.statement_state', { fileId: tiktokAutoFile, state: 'imported' }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Period/stock-count lock still applies identically during system auto-confirm (a confirmed stock count dated today blocks writes and leaves the polled file staged).
+    const todayIso = (await rows<{ d: string }>(`SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS d`))[0]!.d;
+    expect(item1.id).toBeTruthy();
+    const countCreated = await rt.execute<{ id: string }>('finance.stock_count.create', { legalEntityId: entity, countDate: todayIso, lossNormPercent: '10', lines: [{ itemId: item2.id, countedQuantity: '0' }] }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    await rt.execute('finance.stock_count.confirm_empty', { countId: countCreated.id }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    const blockedByCountFile = await pollAndRead(tiktokId, '2802TLOCK', 'MAU-002');
+    expect(await stateOf(blockedByCountFile)).toBe('staged');
+    await expect(worker.execute('finance.marketplace.confirm', { fileId: blockedByCountFile }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'STOCK_COUNT_MOVE_DATE' });
+
+    // (a) Bank statements and marketplace_income reports STILL reject system actor unconditionally, even with auto_confirm = true and confirmed marketplace imports in the same org.
+    const ingestStaged = async (kind: 'bank_statement' | 'marketplace_income', filename: string, summary: Record<string, unknown>) => {
+      const content = new TextEncoder().encode(`${kind}:${filename}:${randomUUID()}`);
+      const hash = sha256Hex(content);
+      const key = `org/${orgId}/${hash}`;
+      const gen = await store.put(key, content);
+      const { fileId } = await rt.execute<{ fileId: string }>('kernel.file.ingest', { filename, contentType: 'text/csv', sizeBytes: content.byteLength, sha256: hash, storageKey: key, generation: gen, source: 'upload', legalEntityId: entity }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+      await worker.execute('kernel.extraction.record', { fileId, method: 'unsupported', status: 'done', result: { kind, summary, lines: [] }, checks: [], error: null, proposal: null, statement: true }, { actor: SYSTEM, orgId });
+      return fileId;
+    };
+    const bankFile = await ingestStaged('bank_statement', 'sao-ke.csv', { state: 'staged', bankAccount: '1121' });
+    const incomeFile = await ingestStaged('marketplace_income', 'thu-nhap.csv', { state: 'staged', platform: 'tiktok_shop', profileVersion: '1', profileConfirmed: false, filename: 'thu-nhap.csv', lines: 0, from: null, to: null, net: '0' });
+    for (const nonOrderFile of [bankFile, incomeFile]) {
+      await expect(worker.execute('kernel.extraction.statement_state', { fileId: nonOrderFile, state: 'imported' }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(worker.execute('kernel.extraction.statement_state', { fileId: nonOrderFile, state: 'rejected' }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+
+    // System actor cannot reject an eligible marketplace_orders file, nor confirm an unlinked manual upload for the same platform.
+    await expect(worker.execute('kernel.extraction.statement_state', { fileId: blockedByCountFile, state: 'rejected' }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const manualBytes = new TextEncoder().encode(`manual-${randomUUID()}`);
+    const manualSha = sha256Hex(manualBytes);
+    const manualKey = `org/${orgId}/${manualSha}`;
+    const manualGen = await store.put(manualKey, manualBytes);
+    const manualIngested = await rt.execute<{ fileId: string }>('kernel.file.ingest', { filename: 'up-tay-tiktok.csv', contentType: 'text/csv', sizeBytes: manualBytes.byteLength, sha256: manualSha, storageKey: manualKey, generation: manualGen, source: 'upload', legalEntityId: entity }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    await worker.execute('kernel.extraction.record', { fileId: manualIngested.fileId, method: 'unsupported', status: 'done', result: { kind: 'marketplace_orders', summary: { state: 'staged', platform: 'tiktok_shop', profileVersion: '1', profileConfirmed: false, filename: 'up-tay-tiktok.csv', orders: 1, lines: 1, from: '2026-11-10', to: '2026-11-10', stages: { placed: 1, shipped: 0, completed: 0, cancelled: 0, returned: 0, unknown: 0 }, unknownStatuses: [], ignoredRows: 0 }, lines: [] }, checks: [], error: null, proposal: null, statement: true }, { actor: SYSTEM, orgId });
+    await expect(worker.execute('finance.marketplace.confirm', { fileId: manualIngested.fileId }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(worker.execute('kernel.extraction.statement_state', { fileId: manualIngested.fileId, state: 'imported' }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Inactive connection (expired) rejects system-actor confirm and setAutoConfirm.
+    await rows("UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = (SELECT channel_connection_id FROM ludy_finance.marketplace_connection WHERE org_id = $1 AND id = $2)", [orgId, tiktokId]);
+    expect((await call('connections/setAutoConfirm', owner, { id: tiktokId, autoConfirm: false })).status).toBe(409);
+    await expect(worker.execute('finance.marketplace.confirm', { fileId: blockedByCountFile }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(worker.execute('kernel.extraction.statement_state', { fileId: blockedByCountFile, state: 'imported' }, { actor: SYSTEM, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // (e) Cross-org isolation: another org's human-confirmed shopee import does NOT satisfy a fresh org's shopee connection, and org B's system actor cannot touch org A's file.
+    const otherOrgId = String((await rows<{ org_id: string }>('SELECT org_id FROM ludy_kernel.tenant_member WHERE user_id = $1', [outsider.userId]))[0]?.org_id);
+    const otherConn = await rpc('marketplace/connections/connect', await tokenFor(outsider), connectInput({ platform: 'shopee' }), otherSlug);
+    expect(otherConn.status).toBe(200);
+    const otherConnId = String(otherConn.body.id);
+    expect((await rpc('marketplace/connections/setAutoConfirm', await tokenFor(outsider), { id: otherConnId, autoConfirm: true }, otherSlug)).status).toBe(200);
+    // Poll + read in otherOrgId (which has NO human-confirmed shopee import of its own, even though orgId has confirmed shopee imports): must remain staged!
+    expect(await runMarketplacePoll({ runtime: worker, broker: vault, store, providers: pageProvider('2802OTHER') }, { orgId: otherOrgId, connectionId: otherConnId })).toMatchObject({ state: 'ok', orders: 1, staged: true });
+    const otherFile = (await rows<{ id: string }>('SELECT id FROM ludy_kernel.file WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1', [otherOrgId]))[0]!.id;
+    expect(await readMarketplaceFile({ runtime: worker, store, extract }, otherOrgId, otherFile)).toEqual({ handled: true });
+    const otherState = (await rows<{ state: string }>(`SELECT x.result -> 'summary' ->> 'state' AS state FROM ludy_kernel.extraction x WHERE x.org_id = $1 AND x.file_id = $2 ORDER BY x.version DESC LIMIT 1`, [otherOrgId, otherFile]))[0]?.state;
+    expect(otherState).toBe('staged');
+    await expect(worker.execute('finance.marketplace.confirm', { fileId: otherFile }, { actor: SYSTEM, orgId: otherOrgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(worker.execute('finance.marketplace.confirm', { fileId: tiktokAutoFile }, { actor: SYSTEM, orgId: otherOrgId })).rejects.toMatchObject({ code: 'MARKETPLACE_NOT_STAGED' });
+    await expect(worker.execute('kernel.extraction.statement_state', { fileId: shopeeOffFile, state: 'imported' }, { actor: SYSTEM, orgId: otherOrgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

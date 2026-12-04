@@ -21,6 +21,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const VN_OFFSET_MS = 7 * 3_600_000;
+const DAY_MS = 86_400_000;
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 
 interface OneShotCoords {
@@ -105,6 +106,27 @@ export function formatVietnamTime(iso: string | null | undefined): string {
   return new Date(ms + VN_OFFSET_MS).toISOString().slice(11, 16);
 }
 
+/** Converts a local Vietnam YYYY-MM-DD + HH:mm pair into a UTC ISO timestamp. */
+export function toVnIsoTimestamp(workDate: string, hhmm: string): string | null {
+  const clean = hhmm.trim();
+  if (!clean || !/^\d{2}:\d{2}$/.test(clean)) return null;
+  const parsed = Date.parse(`${workDate}T${clean}:00+07:00`);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+/** Converts check-out HH:mm on workDate (handling overnight rollovers) into a UTC ISO timestamp. */
+export function toVnOutTimestamp(workDate: string, inHhmm: string, outHhmm: string): string | null {
+  const outClean = outHhmm.trim();
+  if (!outClean) return null;
+  const inClean = inHhmm.trim();
+  const isOvernight = /^\d{2}:\d{2}$/.test(inClean) && /^\d{2}:\d{2}$/.test(outClean) && outClean < inClean;
+  if (!isOvernight) return toVnIsoTimestamp(workDate, outClean);
+  const dayMs = Date.parse(`${workDate}T12:00:00Z`);
+  if (!Number.isFinite(dayMs)) return null;
+  const targetDate = new Date(dayMs + DAY_MS).toISOString().slice(0, 10);
+  return toVnIsoTimestamp(targetDate, outClean);
+}
+
 function effectiveStatusKey(
   row: HrAttendanceLogView,
   today: string,
@@ -115,7 +137,13 @@ function effectiveStatusKey(
   return row.status;
 }
 
-export function HrAttendanceCheckinCard({ enabled = true }: { enabled?: boolean }) {
+export function HrAttendanceCheckinCard({
+  enabled = true,
+  onPrefillCorrection,
+}: {
+  enabled?: boolean;
+  onPrefillCorrection?: (row: HrAttendanceLogView) => void;
+}) {
   const t = useTranslations('hrMy.attendance');
   const [month, setMonth] = useState(() => vietnamMonth(new Date()));
   const [note, setNote] = useState('');
@@ -633,7 +661,18 @@ export function HrAttendanceCheckinCard({ enabled = true }: { enabled?: boolean 
             {t('empty')}
           </p>
         ) : logs.length > 0 ? (
-          <DataTable head={[t('colDate'), t('colIn'), t('colOut'), t('colDuration'), t('colMethod'), t('colStatus'), t('colNote')]}>
+          <DataTable
+            head={[
+              t('colDate'),
+              t('colIn'),
+              t('colOut'),
+              t('colDuration'),
+              t('colMethod'),
+              t('colStatus'),
+              t('colNote'),
+              ...(onPrefillCorrection ? [''] : []),
+            ]}
+          >
             {logs.map((row) => {
               const statusKey = effectiveStatusKey(row, today);
               return (
@@ -669,6 +708,21 @@ export function HrAttendanceCheckinCard({ enabled = true }: { enabled?: boolean 
                     </div>
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">{row.note ?? ''}</TableCell>
+                  {onPrefillCorrection && (
+                    <TableCell className="text-right">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={PHONE_TARGET}
+                        aria-label={`${t('corrections.prefillBtn')} (${row.workDate})`}
+                        onClick={() => onPrefillCorrection(row)}
+                        data-testid={`hr-my-attendance-correct-${row.workDate}`}
+                      >
+                        {t('corrections.prefillBtn')}
+                      </Button>
+                    </TableCell>
+                  )}
                 </TableRow>
               );
             })}

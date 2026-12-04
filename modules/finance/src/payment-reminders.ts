@@ -50,6 +50,7 @@ import {
   type OpenInvoice,
   type Receivable,
 } from './domain/payment-reminder.ts';
+import { settledFxAmountsByDocument } from './fx-settlement.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { mergeGroupRows, readCollectionSetting } from './collection-settings.ts';
@@ -163,9 +164,15 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .$if(bounds !== undefined, (q) => q.orderBy('d.invoice_date', 'desc').orderBy('d.id').limit((bounds?.documents ?? 0) + 1))
     .execute();
   if (bounds?.seen) bounds.seen.documents = invoiceRows.length;
+  const shownInvoiceRows = bounds ? invoiceRows.slice(0, bounds.documents) : invoiceRows;
+  const fxSettled = await settledFxAmountsByDocument(
+    ctx,
+    shownInvoiceRows.map((r) => r.id),
+    bounds?.entriesTo,
+  );
   // Grouped once by customer (not filtered per customer), and cut to the bound.
   const invoices = new Map<string, typeof invoiceRows>();
-  for (const row of bounds ? invoiceRows.slice(0, bounds.documents) : invoiceRows) {
+  for (const row of shownInvoiceRows) {
     const mine = invoices.get(row.party_id);
     if (mine) mine.push(row);
     else invoices.set(row.party_id, [row]);
@@ -202,15 +209,19 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     const set = own.get(o.party_id);
     const termsDays = set?.terms_days ?? org.termsDays;
     const receivable = allocateReceivable(
-      (invoices.get(o.party_id) ?? []).map((i) => ({
-        id: i.id,
-        series: i.invoice_series,
-        number: i.invoice_number,
-        date: i.invoice_date,
-        total: i.total,
-        currency: i.currency,
-        foreignTotal: i.foreign_total === null ? null : canonical(money(i.foreign_total)),
-      })),
+      (invoices.get(o.party_id) ?? []).map((i) => {
+        const settled = fxSettled.get(i.id.toLowerCase());
+        return {
+          id: i.id,
+          series: i.invoice_series,
+          number: i.invoice_number,
+          date: i.invoice_date,
+          total: i.total,
+          currency: i.currency,
+          foreignTotal: i.foreign_total === null ? null : canonical(money(i.foreign_total)),
+          ...(settled ? { settledBookVnd: settled.settledBookVnd.toFixed(), settledForeign: canonical(settled.settledForeign) } : {}),
+        };
+      }),
       o.balance,
       today,
       termsDays,

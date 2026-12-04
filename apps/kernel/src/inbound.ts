@@ -25,6 +25,11 @@ import { BlobConflictError, DomainError, fileKey, inboundKey, newInboundBlobId, 
 import { readLookupHints, type LookupHint } from '@ludy/l10n-vn';
 import { isCsvName, safeFilename, sniffType } from './sniff.ts';
 import { mailFilesNote, readMailFiles, type MailImage } from './conversation-mail-files.ts';
+import {
+  getConfiguredUnsubscribeKeyRing,
+  verifyUnsubscribeMailtoToken,
+  type UnsubscribeKeyRing,
+} from './email-unsubscribe-tokens.ts';
 
 export const MAX_EMAIL_BYTES = 40 * 1024 * 1024;
 const TOKEN = /^[0-9a-f]{24}$/;
@@ -59,6 +64,15 @@ export function bounceTokenOf(address: string, domain: string): string | null {
   return BOUNCE.exec(normalized.slice(0, -suffix.length))?.[1] ?? null;
 }
 
+// The mailto unsubscribe token of unsubscribe+<token>@domain (#543, Email E6: 52 lowercase base32 chars), or null.
+const UNSUBSCRIBE = /^unsubscribe\+([a-z2-7]{52})$/;
+export function unsubscribeTokenOf(address: string, domain: string): string | null {
+  const suffix = `@${domain.toLowerCase()}`;
+  const normalized = address.toLowerCase().trim();
+  if (!normalized.endsWith(suffix)) return null;
+  return UNSUBSCRIBE.exec(normalized.slice(0, -suffix.length))?.[1] ?? null;
+}
+
 const unknownRecipient = () => new DomainError('UNKNOWN_RECIPIENT', 404, 'Địa chỉ nhận không hợp lệ');
 
 export interface InboundAcceptDeps {
@@ -82,7 +96,12 @@ export async function acceptInboundEmail(
   const recipient = envelopeRecipient?.trim().toLowerCase() || null;
   if (recipient !== null) {
     const onDomain = recipient.endsWith(`@${deps.domain.toLowerCase()}`);
-    if (recipient.length > MAX_ADDRESS_LENGTH || (onDomain && !tokenOf(recipient, deps.domain) && !bounceTokenOf(recipient, deps.domain))) throw unknownRecipient();
+    if (
+      recipient.length > MAX_ADDRESS_LENGTH ||
+      (onDomain && !tokenOf(recipient, deps.domain) && !bounceTokenOf(recipient, deps.domain) && !unsubscribeTokenOf(recipient, deps.domain))
+    ) {
+      throw unknownRecipient();
+    }
   }
   const sha256 = sha256Hex(raw);
   const blobId = newInboundBlobId();
@@ -137,6 +156,8 @@ export interface InboundProcessDeps {
   // The name the receiving mail server writes as the authserv-id of its Authentication-Results header (INBOUND_AUTHSERV_ID, RFC 8601). Only a result
   // written by this server is believed; unset, no sender is verified (#2439).
   authservId?: string | undefined;
+  // Optional unsubscribe HMAC key ring override for tests; defaults to the configured deployment key ring (#543).
+  unsubscribeKeyRing?: UnsubscribeKeyRing | undefined;
 }
 
 // A message kept for later because its org is over a daily limit (#675): the worker queues it again for retryAt and
@@ -172,10 +193,20 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
   }
   const email = parsed.email;
   const recipients = [job.recipient, email.deliveredTo, ...email.to].filter((r): r is string => typeof r === 'string' && r !== '');
-  // The address this delivery was for: the first of ours, the envelope recipient before the headers'. It alone decides the org, so a retired address is
-  // never replaced by another of ours that a header names.
-  const token = recipients.map((r) => tokenOf(r, domain)).find((t) => t !== null);
-  if (!token) throw unknownRecipient();
+  // Authoritative recipient selection: SMTP envelope recipient (job.recipient) takes priority before message headers
+  // so a To: unsubscribe+<tok> header cannot hijack an email delivered to an org inbox or document address (#543).
+  const resolvedRecipient = recipients
+    .map((r) => {
+      const unsub = unsubscribeTokenOf(r, domain);
+      if (unsub) return { kind: 'unsubscribe' as const, token: unsub };
+      const inbox = tokenOf(r, domain);
+      if (inbox) return { kind: 'inbox' as const, token: inbox };
+      return null;
+    })
+    .find((entry) => entry !== null);
+  if (!resolvedRecipient) throw unknownRecipient();
+  if (resolvedRecipient.kind === 'unsubscribe') return processUnsubscribeEmail(deps, resolvedRecipient.token);
+  const token = resolvedRecipient.token;
 
   // The org is resolved now, when the message is processed, not when the API accepted it. So mail queued for a token
   // that the org rotated away in between is dropped here like mail to a token that never existed (plan §7.6, #113):
@@ -530,5 +561,52 @@ async function processBounceReport(deps: InboundProcessDeps, raw: Uint8Array, ra
     },
     { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
   );
+  if (deps.runtime.installed('email')) {
+    await deps.runtime
+      .execute(
+        'email.campaign.event_settled',
+        { mailMessageId: mail.message_id, kind },
+        { actor: { type: 'system', component: 'inbound.bounce' }, orgId: mail.org_id },
+      )
+      .catch((error: unknown) =>
+        console.error(`[email.campaign] dsn event_settled ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`),
+      );
+  }
   return { duplicate: false, fileIds: [], bounce: kind };
+}
+
+export interface UnsubscribeInboundResult {
+  duplicate: false;
+  fileIds: string[];
+  unsubscribe: 'applied' | 'dropped';
+}
+
+async function processUnsubscribeEmail(deps: InboundProcessDeps, unsubToken: string): Promise<UnsubscribeInboundResult> {
+  if (!deps.runtime.installed('email')) return { duplicate: false, fileIds: [], unsubscribe: 'dropped' };
+  const keyRing = deps.unsubscribeKeyRing ?? getConfiguredUnsubscribeKeyRing();
+  if (!keyRing) return { duplicate: false, fileIds: [], unsubscribe: 'dropped' };
+  const verified = verifyUnsubscribeMailtoToken(unsubToken, keyRing);
+  if (!verified) return { duplicate: false, fileIds: [], unsubscribe: 'dropped' };
+  const resolved = await deps.runtime.orgless(async (db) => {
+    const { rows } = await sql<{ org_id: string; contact_point_id: string; topic_id: string }>`
+      SELECT org_id, contact_point_id, topic_id
+        FROM ludy_email.unsubscribe_token_resolve_mail(${verified.mailId}::uuid, ${verified.tokenSha256})
+    `.execute(db);
+    return rows[0] ?? null;
+  });
+  if (!resolved) return { duplicate: false, fileIds: [], unsubscribe: 'dropped' };
+  if (!(await deps.runtime.appEntitled(resolved.org_id, 'email'))) {
+    return { duplicate: false, fileIds: [], unsubscribe: 'dropped' };
+  }
+  await deps.runtime.execute(
+    'email.subscription.opt_out',
+    {
+      contactPointId: resolved.contact_point_id,
+      topicId: resolved.topic_id,
+      mailId: verified.mailId,
+      source: 'unsubscribe:mailto',
+    },
+    { actor: { type: 'system', component: 'inbound.unsubscribe' }, orgId: resolved.org_id },
+  );
+  return { duplicate: false, fileIds: [], unsubscribe: 'applied' };
 }
