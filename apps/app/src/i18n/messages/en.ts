@@ -1668,7 +1668,7 @@ export const en = {
     daysLeft: '{days, plural, =0 {due today} one {# day left} other {# days left}}',
     noFilingPeriod: 'Filing period not set',
     chooseFilingPeriod: 'Choose filing period',
-    deadlineNote: 'A deadline on a Saturday, a Sunday or a public holiday moves to the next working day; {brand} does not have the compensatory days off or the extra days the government sets each year.',
+    deadlineNote: 'A deadline on a Saturday, a Sunday or a public holiday moves to the next working day. {brand} counts the fixed holidays and the days off a Ministry of Home Affairs notice has given; for a year whose notice is not out yet, the date shown may be earlier than the real one, so check it against the notice.',
     empty: 'You are not part of any company yet',
     emptyHint: 'Create your first company to get started.',
     create: 'Create a company',
