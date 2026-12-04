@@ -175,7 +175,7 @@ const EMAIL_READS: readonly string[] = [
 // The CRM read of the free times of the booking event types (#6490, epic #3857; ADR-0051; Dy reads when a meeting can be held and proposes a move or a reply with a time that is really free), step 0 of the
 // landing: this list lets the name in before its query exists, so the base copy of this test does not reject it in the next PR (it lets a name in and does not require it). For a company grant's owner or
 // admin only, as every Engage read. `crm.mcp.booking_slots`: per active event type its id, slug, title, duration, assignment, location kind, the lead host's zone and at most three free slots, the very
-// slots the public booking page offers; never a host or co-host id, a fixed video link or other location value, a description, a booking, a guest or a busy event. Its projection pins land under test/invariant/
+// slots the public booking page offers; never a host or co-host id, a fixed video link or other location value, a description, a booking, a guest or a busy event. Its projection pins land in apps/kernel/test/engage-mcp-crm.db.test.ts
 // with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR). It graduates into REACHABLE once its query is registered, when a missing
 // name starts to fail.
 const CRM_READS: readonly string[] = ['crm.mcp.booking_slots:ludy.read'];
