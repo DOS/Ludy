@@ -639,7 +639,7 @@ suite('finding a person in the org (#923)', () => {
     const { rows: freeTextRows } = await admin((c) =>
       c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.party (org_id, kind, name, job_title, website)
-         VALUES ($1, 'person', 'Liên hệ Không Email', 'Liên hệ: hoso.so@example.vn', 'https://example.vn/u/hoso.so@example.vn')
+         VALUES ($1, 'person', 'Liên hệ Không Email', 'Liên hệ: hoso.so@example.vn', 'https://example.vn/u:hoso.so@example.vn')
          RETURNING id`,
         [org.orgId],
       ),
