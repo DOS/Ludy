@@ -1192,7 +1192,8 @@ async function ingestEvents(
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
   const merged = mergesOfIngest.get(ctx);
-  ctx.audit({ connection_id: connectionId, ...out, ...(merged ? { merged_conversations: merged.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, message_count: m.messageCount, note_count: m.noteCount })) } : {}) });
+  const mergedConversations = merged?.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, message_count: m.messageCount, note_count: m.noteCount }));
+  ctx.audit({ connection_id: connectionId, ...out, ...(mergedConversations ? { merged_conversations: mergedConversations } : {}) });
   return reserved.length > 0 ? { ...out, images: reserved } : out;
 }
 
@@ -1403,7 +1404,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
     .where('org_id', '=', ctx.orgId)
     .where('conversation_id', '=', source.id)
     .returning('id')
-    .execute();
+    .executeTakeFirst();
   // A member who read the whole target now has read as many of the moved messages as they had read of the source.
   await sql`
     UPDATE ludy_kernel.conversation_read t
@@ -1413,7 +1414,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
           ${source.last_seq}::integer),
         updated_at = ${ctx.now}::timestamptz
     WHERE t.org_id = ${ctx.orgId}::uuid AND t.conversation_id = ${target.id}::uuid AND t.last_read_seq >= ${offset}::integer`.execute(ctx.trx);
-  await ctx.trx.updateTable('ludy_kernel.conversation').set({ parent_conversation_id: target.id }).where('org_id', '=', ctx.orgId).where('parent_conversation_id', '=', source.id).execute();
+  await ctx.trx.updateTable('ludy_kernel.conversation').set({ parent_conversation_id: target.id }).where('org_id', '=', ctx.orgId).where('parent_conversation_id', '=', source.id).executeTakeFirst();
 
   const newer = (a: Date | null, b: Date | null): Date | null => (a && b ? (a.getTime() >= b.getTime() ? a : b) : (a ?? b));
   const rank = { new: 2, pending: 1, resolved: 0 } as const;
@@ -1449,7 +1450,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
     })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', target.id)
-    .execute();
+    .executeTakeFirst();
   await staleDrafts(ctx, [target.id, source.id]);
 
   // Nothing may be left on the source: removing it would delete what stayed (the foreign keys cascade).
