@@ -37,7 +37,7 @@ const BASE_REQUEST: SignApprovalBriefAiRequest = {
     {
       docIndex: 1,
       pageNumber: 1,
-      text: 'Hop dong dich vu tu van giua Cong ty A va Cong ty B. Tong gia tri 10.000.000 VND tu ngay 2026-10-01 den ngay 2027-09-30.',
+      text: 'Hop dong dich vu 2026 tu van giua Cong ty A va Cong ty B. Tong gia tri 10.000.000 VND hieu luc tu ngay 2026-10-01 den ngay 2027-09-30.',
     },
   ],
   language: 'vi',

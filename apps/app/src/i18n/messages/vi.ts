@@ -15852,6 +15852,7 @@ export const vi = {
       sign_audit_readiness: 'Rà soát mức độ sẵn sàng của bộ hồ sơ kiểm toán hợp đồng trước khi xuất tệp ZIP bằng Vy',
       sign_negotiation_assist: 'Soạn câu trả lời thương lượng cho thắc mắc điều khoản của người ký bằng Vy',
       sign_bulk_list_check: 'Kiểm tra và gợi ý ghép cột danh sách người nhận gửi hàng loạt bằng Vy',
+      sign_approval_brief: 'Tóm tắt hồ sơ ký kết nháp và kiểm tra sẵn sàng trước khi duyệt nội bộ bằng Vy',
       kernel_unattributed: 'Chưa gán tính năng (trước khi có đồng hồ)',
     },
   },

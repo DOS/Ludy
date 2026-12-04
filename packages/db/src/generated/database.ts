@@ -5717,6 +5717,22 @@ export interface SignDepositProfileTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.envelope_approval_step */
+export interface SignEnvelopeApprovalStepTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  round: number;
+  step_order: number;
+  approver_user_id: string;
+  status: string;
+  decision_note: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decided_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.envelope_comment */
 export interface SignEnvelopeCommentTable {
   org_id: string;
@@ -5908,22 +5924,6 @@ export interface SignEnvelopeTable {
   approval_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
-/** ludy_sign.envelope_approval_step */
-export interface SignEnvelopeApprovalStepTable {
-  org_id: string;
-  id: Generated<string>;
-  envelope_id: string;
-  round: number;
-  step_order: number;
-  approver_user_id: string;
-  status: string;
-  decision_note: string | null;
-  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  decided_by: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
 /** ludy_sign.field */
 export interface SignFieldTable {
   org_id: string;
@@ -6095,6 +6095,17 @@ export interface SignSigningEventTable {
   host_user_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_sign.template_approver */
+export interface SignTemplateApproverTable {
+  org_id: string;
+  id: Generated<string>;
+  template_id: string;
+  step_order: number;
+  approver_user_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.template_document */
 export interface SignTemplateDocumentTable {
   org_id: string;
@@ -6195,17 +6206,6 @@ export interface SignTemplateTable {
   source_docx_sha256: string | null;
   merge_variables_json: ColumnType<unknown, string | undefined, string>;
   approval_mode: Generated<string>;
-}
-
-/** ludy_sign.template_approver */
-export interface SignTemplateApproverTable {
-  org_id: string;
-  id: Generated<string>;
-  template_id: string;
-  step_order: number;
-  approver_user_id: string;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_social.account_snapshot */

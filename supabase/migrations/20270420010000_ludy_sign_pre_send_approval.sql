@@ -274,6 +274,55 @@ CREATE POLICY template_approver_writer_delete ON ludy_sign.template_approver
 -- 4. Guard triggers for envelope_approval_step and template_approver
 -- ---------------------------------------------------------------------------
 
+-- migration-lint: cross-module reads ludy_kernel.tenant_member and ludy_kernel.user_account to verify active non-disabled non-viewer org members for pre-send approvals (#6346).
+CREATE OR REPLACE FUNCTION ludy_sign.active_member_roles_for_users(
+  p_org_id uuid,
+  p_user_ids uuid[]
+) RETURNS TABLE (user_id uuid, role text)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_actor text := ludy_kernel.ctx_actor_type();
+  v_caller uuid := ludy_kernel.ctx_user_id();
+BEGIN
+  IF v_org IS NULL OR p_org_id IS DISTINCT FROM v_org OR p_user_ids IS NULL THEN
+    RETURN;
+  END IF;
+  IF v_actor = 'user' THEN
+    IF ludy_kernel.ctx_agent_id() IS NOT NULL OR v_caller IS NULL THEN
+      RETURN;
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.tenant_member caller_m
+      JOIN ludy_kernel.user_account caller_u
+        ON caller_u.id = caller_m.user_id
+       AND caller_u.disabled_at IS NULL
+      WHERE caller_m.org_id = v_org
+        AND caller_m.user_id = v_caller
+        AND caller_m.role IN ('owner', 'admin', 'member', 'viewer')
+    ) THEN
+      RETURN;
+    END IF;
+  ELSIF v_actor IS DISTINCT FROM 'system' THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT m.user_id, m.role
+  FROM ludy_kernel.tenant_member m
+  JOIN ludy_kernel.user_account u
+    ON u.id = m.user_id
+   AND u.disabled_at IS NULL
+  WHERE m.org_id = v_org
+    AND m.user_id = ANY (p_user_ids)
+    AND m.role IN ('owner', 'admin', 'member');
+END $$;
+
 CREATE OR REPLACE FUNCTION ludy_sign.envelope_approval_step_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -368,13 +417,7 @@ BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NOT EXISTS (
       SELECT 1
-      FROM ludy_kernel.tenant_member m
-      JOIN ludy_kernel.user_account u
-        ON u.id = m.user_id
-       AND u.disabled_at IS NULL
-      WHERE m.org_id = v_org
-        AND m.user_id = NEW.approver_user_id
-        AND m.role IN ('owner', 'admin', 'member')
+      FROM ludy_sign.active_member_roles_for_users(v_org, ARRAY[NEW.approver_user_id])
     ) THEN
       RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_APPROVER' USING ERRCODE = '42501', DETAIL = 'approver must be an active non-viewer organization member';
     END IF;
@@ -550,13 +593,7 @@ BEGIN
 
   IF NOT EXISTS (
     SELECT 1
-    FROM ludy_kernel.tenant_member m
-    JOIN ludy_kernel.user_account u
-      ON u.id = m.user_id
-     AND u.disabled_at IS NULL
-    WHERE m.org_id = v_org
-      AND m.user_id = NEW.approver_user_id
-      AND m.role IN ('owner', 'admin', 'member')
+    FROM ludy_sign.active_member_roles_for_users(v_org, ARRAY[NEW.approver_user_id])
   ) THEN
     RAISE EXCEPTION 'SIGN_APPROVAL_INVALID_APPROVER' USING ERRCODE = '42501', DETAIL = 'template approver must be an active non-viewer organization member';
   END IF;
@@ -1304,10 +1341,7 @@ BEGIN
        AND v_env_sealed_file_id IS NULL
        AND v_erase_owner IS NOT NULL
        AND v_cur_role = v_erase_owner
-       AND (
-         pg_catalog.current_setting('ludy.sign_personal_erase', true) = OLD.org_id::text
-         OR pg_catalog.current_setting('crove.sign_personal_erase', true) = OLD.org_id::text
-       )
+       AND pg_catalog.current_setting('ludy.sign_personal_erase', true) = OLD.org_id::text
        AND v_actor = 'user'
        AND ludy_kernel.ctx_agent_id() IS NULL
        AND ludy_kernel.ctx_org_id() = OLD.org_id
@@ -2511,57 +2545,8 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
--- 7. Active non-disabled member & meeting-minutes approver eligibility helpers
+-- 7. Meeting-minutes approver eligibility helper
 -- ---------------------------------------------------------------------------
-
--- migration-lint: cross-module reads ludy_kernel.tenant_member and ludy_kernel.user_account to verify active non-disabled non-viewer org members for pre-send approvals (#6346).
-CREATE OR REPLACE FUNCTION ludy_sign.active_member_roles_for_users(
-  p_org_id uuid,
-  p_user_ids uuid[]
-) RETURNS TABLE (user_id uuid, role text)
-LANGUAGE plpgsql
-STABLE
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-  v_org uuid := ludy_kernel.ctx_org_id();
-  v_actor text := ludy_kernel.ctx_actor_type();
-  v_caller uuid := ludy_kernel.ctx_user_id();
-BEGIN
-  IF v_org IS NULL OR p_org_id IS DISTINCT FROM v_org OR p_user_ids IS NULL THEN
-    RETURN;
-  END IF;
-  IF v_actor = 'user' THEN
-    IF ludy_kernel.ctx_agent_id() IS NOT NULL OR v_caller IS NULL THEN
-      RETURN;
-    END IF;
-    IF NOT EXISTS (
-      SELECT 1
-      FROM ludy_kernel.tenant_member caller_m
-      JOIN ludy_kernel.user_account caller_u
-        ON caller_u.id = caller_m.user_id
-       AND caller_u.disabled_at IS NULL
-      WHERE caller_m.org_id = v_org
-        AND caller_m.user_id = v_caller
-        AND caller_m.role IN ('owner', 'admin', 'member', 'viewer')
-    ) THEN
-      RETURN;
-    END IF;
-  ELSIF v_actor IS DISTINCT FROM 'system' THEN
-    RETURN;
-  END IF;
-
-  RETURN QUERY
-  SELECT m.user_id, m.role
-  FROM ludy_kernel.tenant_member m
-  JOIN ludy_kernel.user_account u
-    ON u.id = m.user_id
-   AND u.disabled_at IS NULL
-  WHERE m.org_id = v_org
-    AND m.user_id = ANY (p_user_ids)
-    AND m.role IN ('owner', 'admin', 'member');
-END $$;
 
 -- migration-lint: cross-module reads ludy_kernel.tenant_member, ludy_kernel.user_account, ludy_kernel.role_assignment, ludy_meetings.meeting, and ludy_meetings.meeting_reader for pre-send meeting_minutes approver eligibility (#6346).
 CREATE OR REPLACE FUNCTION ludy_sign.is_meeting_minutes_reader_for_user(
