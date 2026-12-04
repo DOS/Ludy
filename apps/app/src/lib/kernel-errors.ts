@@ -636,6 +636,8 @@ export const KERNEL_ERROR_CODES = [
   'DEAL_LINK_UNAVAILABLE',
   // A meeting linked to a project (#5887).
   'MEETING_HAS_PROJECT',
+  // Meeting bot consent & session (#6083).
+  'BOT_SESSION_NOT_FOUND',
   'PROJECT_LINK_UNAVAILABLE',
   'TRANSCRIPT_SEGMENT_NOT_FOUND',
   // "Sửa ở mọi dòng" (#6190).
