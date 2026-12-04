@@ -1696,12 +1696,17 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
 
     // 5. Concurrent CSV import vs PDPL erasure on a brand-new email serializes via mail_suppression bucket locks
     //    so zero unerased PII survives regardless of which transaction runs first.
+    const raceTopic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `Race Topic ${randomUUID().slice(0, 6)}`, preferenceText: 'Race checks', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
     const raceEmail = `race-pdpl-${randomUUID().slice(0, 8)}@example.com`;
     const [raceImportRes, raceEraseRes] = await Promise.all([
       api.execute<EmailImportCommitResult>(
         'email.import.commit',
         {
-          topicId: topic.id,
+          topicId: raceTopic.id,
           consentMode: 'import_attested',
           attestation: {
             source: 'front_desk',
@@ -2015,12 +2020,18 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       );
       await upgAdmin(
         `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
-         VALUES ($1, $2, 'marketing', 'email.test', 'email.test', 'upg-manual-unsub@example.com', $3, 'Upg Manual', '{}'::jsonb, $4, 'sent', now() - interval '9 minutes', now() - interval '9 minutes')`,
+         VALUES ($1, $2, 'marketing', 'email.test', 'email.test', 'upg-manual-unsub@example.com', $3, 'Upg Manual', '{}'::jsonb, $4, 'sending', now() - interval '9 minutes', now() - interval '9 minutes')`,
         [orgId, upgManualMailId, upgManualHash, `<${upgManualMailId}@ludy.test>`],
+      );
+      await upgAdmin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'sent', sent_at = now() - interval '9 minutes'
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, upgManualMailId],
       );
       const [upgManualEv] = await upgAdmin<{ created_at: Date }>(
         `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
-         VALUES ($1, $2, $3, 'opt_out', 'unsubscribe_all', 'unsubscribe:all', pg_catalog.jsonb_build_object('mailId', $4::text), now() - interval '6 minutes', now() - interval '6 minutes')
+         VALUES ($1, $2, $3, 'opt_out', 'form', 'unsubscribe:all', pg_catalog.jsonb_build_object('mailId', $4::text), now() - interval '6 minutes', now() - interval '6 minutes')
          RETURNING created_at`,
         [orgId, upgManualCpId, topic.id, upgManualMailId],
       );

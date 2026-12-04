@@ -1415,9 +1415,13 @@ export const emailImportCommit = defineCommand({
     }
 
     const attestedAtMs = att ? new Date(att.consentedAt).getTime() : Number.NaN;
-    const allExistingPartyIds = [...new Set(workItems.filter((item) => item.existingPartyId !== null).map((item) => item.existingPartyId!))].sort();
-    for (let i = 0; i < allExistingPartyIds.length; i += IMPORT_CHUNK_SIZE) {
-      const partyChunk = allExistingPartyIds.slice(i, i + IMPORT_CHUNK_SIZE);
+    // Only lock existing parties when inserting a new contact_point referencing party_id; existing contact_point rows
+    // never write party and instead lock contact_point -> bucket to match personalDataErase's party -> cp -> bucket order.
+    const allNewCpPartyIds = [
+      ...new Set(workItems.filter((item) => item.existingPartyId !== null && item.newCpId !== null).map((item) => item.existingPartyId!)),
+    ].sort();
+    for (let i = 0; i < allNewCpPartyIds.length; i += IMPORT_CHUNK_SIZE) {
+      const partyChunk = allNewCpPartyIds.slice(i, i + IMPORT_CHUNK_SIZE);
       await ctx.trx
         .selectFrom('ludy_kernel.party')
         .select(['id'])
@@ -1822,6 +1826,7 @@ export const emailOptInTokenIssue = defineCommand({
           'm1.source',
           'm1.source_id',
           'm1.template_key',
+          'm1.to_address',
           'm1.to_hash',
           sql<string | null>`m1.payload->>'contactPointId'`.as('payload_cp_id'),
           sql<string | null>`m1.payload->>'topicId'`.as('payload_topic_id'),
@@ -1838,11 +1843,14 @@ export const emailOptInTokenIssue = defineCommand({
         .where('m1.org_id', '=', ctx.orgId)
         .where('m1.id', '=', input.messageId)
         .executeTakeFirst();
+      const normalizedMailTo = mailRow?.to_address?.trim().toLowerCase() ?? null;
+      const normalizedCpEmail = lockedCp.value_norm.trim().toLowerCase();
       if (
         !mailRow ||
         mailRow.source !== 'email.import.commit' ||
         mailRow.template_key !== 'email.signup_confirm' ||
         mailRow.to_hash !== emailHash ||
+        normalizedMailTo !== normalizedCpEmail ||
         mailRow.payload_cp_id !== input.contactPointId ||
         mailRow.payload_topic_id !== input.topicId
       ) {

@@ -481,15 +481,18 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         consentMode: 'double_opt_in',
         rows: [
           { email: 'bind-alice-inv@example.com', name: 'Alice Inv' },
+          { email: 'bind-alice-inv+promo@example.com', name: 'Alice Plus Inv' },
           { email: 'bind-bob-inv@example.com', name: 'Bob Inv' },
         ],
       },
       { actor: asUser(userId), orgId, idempotencyKey: randomUUID() },
     );
-    const contacts = await api.query<EmailContactList>('email.contact.list', { query: '-inv@example.com' }, { actor: asUser(userId), orgId });
+    const contacts = await api.query<EmailContactList>('email.contact.list', { query: '-inv' }, { actor: asUser(userId), orgId });
     const aliceCp = contacts.contacts.find((c) => c.valueNorm === 'bind-alice-inv@example.com')!;
+    const alicePlusCp = contacts.contacts.find((c) => c.valueNorm === 'bind-alice-inv+promo@example.com')!;
     const bobCp = contacts.contacts.find((c) => c.valueNorm === 'bind-bob-inv@example.com')!;
     expect(aliceCp.id).toBeTruthy();
+    expect(alicePlusCp.id).toBeTruthy();
     expect(bobCp.id).toBeTruthy();
 
     const admin = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -540,6 +543,15 @@ suite('email consent_event SQL PII guard, PDPL operator_note erasure, and signup
         worker.execute(
           'email.opt_in_token.issue',
           { contactPointId: aliceCp.id, topicId: topic.id, messageId: bobMailId, wrapKey: 'a'.repeat(64) },
+          { actor: sysActor, orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+
+      // Same to_hash via +tag aliasing still fails closed when exact recipient address differs from contact_point.value_norm.
+      await expect(
+        worker.execute(
+          'email.opt_in_token.issue',
+          { contactPointId: alicePlusCp.id, topicId: topic.id, messageId: aliceMailId, wrapKey: 'a'.repeat(64) },
           { actor: sysActor, orgId, idempotencyKey: randomUUID() },
         ),
       ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });

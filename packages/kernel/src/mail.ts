@@ -431,6 +431,27 @@ export const recordMailEvent = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx, input) => {
+    const suppression =
+      input.kind === 'bounce_hard' ? { scope: 'all' as const, reason: 'hard_bounce' as const } : input.kind === 'complaint' ? { scope: 'marketing' as const, reason: 'complaint' as const } : null;
+    if (suppression) {
+      // Acquire the 32-bucket mail_suppression advisory lock BEFORE locking mail_message,
+      // matching personalDataErase's bucket -> mail_message lock order (to_hash is immutable).
+      const mailPreview = await ctx.trx
+        .selectFrom('ludy_kernel.mail_message')
+        .select(['id', 'to_hash'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.messageId)
+        .executeTakeFirst();
+      if (!mailPreview) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy thư');
+      await sql`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended(
+            'ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':b' || ((('x' || pg_catalog.left(${mailPreview.to_hash}, 2))::bit(8)::int) & 31)::text,
+            0
+          )
+        )
+      `.execute(ctx.trx);
+    }
     const mail = await ctx.trx
       .selectFrom('ludy_kernel.mail_message')
       .select(['id', 'status', 'to_hash'])
@@ -439,18 +460,6 @@ export const recordMailEvent = defineCommand({
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!mail) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy thư');
-    const suppression =
-      input.kind === 'bounce_hard' ? { scope: 'all' as const, reason: 'hard_bounce' as const } : input.kind === 'complaint' ? { scope: 'marketing' as const, reason: 'complaint' as const } : null;
-    if (suppression) {
-      await sql`
-        SELECT pg_catalog.pg_advisory_xact_lock(
-          pg_catalog.hashtextextended(
-            'ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':b' || ((('x' || pg_catalog.left(${mail.to_hash}, 2))::bit(8)::int) & 31)::text,
-            0
-          )
-        )
-      `.execute(ctx.trx);
-    }
     const event = await ctx.trx
       .insertInto('ludy_kernel.mail_event')
       .values({
@@ -728,6 +737,33 @@ export const recordQueuedMail = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
+    const stop =
+      input.outcome === 'failed' && input.errorKind === 'invalid_recipient'
+        ? ('hard_bounce' as const)
+        : input.outcome === 'failed' && input.errorKind === 'suppressed_by_provider'
+          ? ('provider' as const)
+          : null;
+    if (stop) {
+      // Acquire the 32-bucket mail_suppression advisory lock BEFORE locking mail_message,
+      // matching personalDataErase's bucket -> mail_message lock order (to_hash is immutable).
+      const mailPreview = await ctx.trx
+        .selectFrom('ludy_kernel.mail_message')
+        .select(['id', 'to_hash'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.messageId)
+        .where('status', '=', 'sending')
+        .where('attempts', '=', input.attempt)
+        .executeTakeFirst();
+      if (!mailPreview) return { recorded: false };
+      await sql`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended(
+            'ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':b' || ((('x' || pg_catalog.left(${mailPreview.to_hash}, 2))::bit(8)::int) & 31)::text,
+            0
+          )
+        )
+      `.execute(ctx.trx);
+    }
     const mail = await ctx.trx
       .selectFrom('ludy_kernel.mail_message')
       .select(['id', 'to_hash'])
@@ -764,21 +800,7 @@ export const recordQueuedMail = defineCommand({
       .where('key', '=', mailCallKey(mail.id, input.attempt))
       .where('state', 'in', ['started', 'ambiguous'])
       .execute();
-    const stop =
-      input.outcome === 'failed' && input.errorKind === 'invalid_recipient'
-        ? ('hard_bounce' as const)
-        : input.outcome === 'failed' && input.errorKind === 'suppressed_by_provider'
-          ? ('provider' as const)
-          : null;
     if (stop) {
-      await sql`
-        SELECT pg_catalog.pg_advisory_xact_lock(
-          pg_catalog.hashtextextended(
-            'ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':b' || ((('x' || pg_catalog.left(${mail.to_hash}, 2))::bit(8)::int) & 31)::text,
-            0
-          )
-        )
-      `.execute(ctx.trx);
       await ctx.trx
         .insertInto('ludy_kernel.mail_suppression')
         .values({
