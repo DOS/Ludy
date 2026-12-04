@@ -2,7 +2,7 @@
 // whose name and 12-digit code are a person's) is kept by law, and only the org's default entity is the org's own.
 import { describe, expect, it } from 'vitest';
 import { PERSONAL_DATA_COLUMNS, PERSONAL_DATA_KINDS, PERSONAL_DATA_PENDING, PERSONAL_DATA_SCHEMAS, SEALED_COLUMNS, personalDataProbe, rowHandling, type PersonalDataColumn } from '@ludy/kernel';
-import { personalDataProbe as contractPersonalDataProbe } from '@ludy/kernel-contract';
+import { BANK_PARTY_ACCOUNT_KEY_VERSION, bankAccountRuleKey, personalDataProbe as contractPersonalDataProbe } from '@ludy/kernel-contract';
 import { crmManifest } from '@ludy/mod-crm';
 import { financeManifest } from '@ludy/mod-finance';
 import { hrManifest } from '@ludy/mod-hr';
@@ -46,6 +46,25 @@ describe('personal-data registry: legal entities (#1312)', () => {
     expect(personalDataProbe('12345678901234567890')?.kind).toBe('digits');
     expect(personalDataProbe('123456789012345678901')).toBeNull();
     expect(personalDataProbe('1234567')).toBeNull();
+  });
+});
+
+// Learned bank rules and staged statement results (#2484).
+describe('personal-data registry: bank rules and extraction results (#2484)', () => {
+  it('registers the learned rule key as a keyed hash found by no probe', () => {
+    expect(entries['ludy_finance.bank_party_rule.key_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+  });
+
+  it('keeps extraction.result as a record, with a reason for bank statement versions that names #2195, 90 days and the follow-up for other kinds', () => {
+    const entry = entries['ludy_kernel.extraction.result'];
+    expect(entry).toMatchObject({ kind: 'other', handling: 'keep_record' });
+    expect(entry?.reason).toContain('#2195');
+    expect(entry?.reason).toContain('90 days');
+    expect(entry?.reason).toContain('#6389');
+  });
+
+  it('builds the account rule key from one version constant (the finance learner imports it too; the DB test learns and erases through both)', () => {
+    expect(bankAccountRuleKey('123456789012')).toBe(`${BANK_PARTY_ACCOUNT_KEY_VERSION}:123456789012`);
   });
 });
 
@@ -179,7 +198,7 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(35);
+    expect(personal.length).toBe(39);
     expect(personal).toEqual(
       expect.arrayContaining([
         'ludy_projects.portal_feedback.author_name',
@@ -198,6 +217,10 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_column.name',
         'ludy_projects.project_cycle.name',
         'ludy_projects.project_cycle.goal',
+        'ludy_projects.project_label.name',
+        'ludy_projects.project_label.description',
+        'ludy_projects.project_milestone.name',
+        'ludy_projects.project_milestone.description',
         'ludy_projects.roadmap_board.title',
         'ludy_projects.roadmap_board.description',
         'ludy_projects.roadmap_item.public_title',
