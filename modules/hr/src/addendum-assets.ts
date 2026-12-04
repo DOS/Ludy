@@ -1262,7 +1262,18 @@ export const selfAssetAcknowledge = defineCommand({
     if (!selfEmp) throw selfNotLinked();
 
     await lockEmployeeErasure(ctx.trx, ctx.orgId, selfEmp.id);
-    await loadEmployee(ctx, selfEmp.id);
+    const empRecord = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', selfEmp.id)
+      .executeTakeFirst();
+    if (!empRecord) {
+      throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 404, 'Không tìm thấy nhân viên này');
+    }
+    if (empRecord.erased_at !== null) {
+      throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên này đã được xóa theo yêu cầu');
+    }
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.employee_asset_handover')
