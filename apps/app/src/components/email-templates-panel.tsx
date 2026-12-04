@@ -722,6 +722,7 @@ export function EmailTemplatesPanel() {
                         <Badge variant="outline">{t(`kinds.${tpl.kind}`)}</Badge>
                         {tpl.slot && <Badge variant="outline">{tpl.slot}</Badge>}
                         <Badge variant="outline">{tpl.locale.toUpperCase()}</Badge>
+                        {tpl.aiDrafted && <Badge variant="outline">{t('aiDraftBadge')}</Badge>}
                         {tpl.archivedAt ? (
                           <Badge variant="destructive">{t('archivedBadge')}</Badge>
                         ) : tpl.publishedVersion ? (

@@ -30,10 +30,7 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-const ENGAGE_TABLES = ['ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_email.campaign', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// Step 0 of the Email template draft (#6441): `ludy_email.template` (an AI draft insert of an unpublished campaign template, no update, no delete) is let in without being required, so the helper's migration can
-// land in a second PR. The next PR moves it into ENGAGE_TABLES, where the sweeps also check it.
-const ENGAGE_TABLES_PENDING = ['ludy_email.template'];
+const ENGAGE_TABLES = ['ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 
 suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
@@ -515,7 +512,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     // The helper's branches by kind, then by table: what it names is exactly what the sweeps below treat as written.
     const [engageBranch, adsBranch] = [def.slice(def.indexOf("p_kind = 'mcp_engage_write'"), def.indexOf("p_kind = 'mcp_ads_draft'")), def.slice(def.indexOf("p_kind = 'mcp_ads_draft'"))];
     const named = (text: string) => [...text.matchAll(/p_table = '([a-z_]+\.[a-z_]+)'/g)].map((m) => m[1] as string).sort();
-    expect(named(engageBranch).filter((t) => !ENGAGE_TABLES_PENDING.includes(t))).toStrictEqual([...ENGAGE_TABLES].sort());
+    expect(named(engageBranch)).toStrictEqual([...ENGAGE_TABLES].sort());
     expect(named(adsBranch)).toStrictEqual([...ADS_TABLES].sort());
     // Every table it names exists in the catalog (a renamed table would otherwise leave a branch that allows nothing, unnoticed).
     const exist = (await q<{ t: string }>(`SELECT n.nspname || '.' || c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p')`)).rows.map((r) => r.t);
