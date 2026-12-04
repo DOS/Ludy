@@ -18,7 +18,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useChannelScope } from '../components/social-channel-access.tsx';
 import { LabelChip, useLabels, type SocialLabel } from '../components/social-labels.tsx';
 import { MediaField, Thumb, type MediaItem } from '../components/social-media.tsx';
-import { Empty, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -434,7 +434,7 @@ export function SocialIdeasPage() {
       {list.isLoading ? (
         <Spinner />
       ) : list.error ? (
-        <ErrorText>{errorMessage(list.error)}</ErrorText>
+        <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : archived ? (
         ideas.length === 0 ? (
           <Empty

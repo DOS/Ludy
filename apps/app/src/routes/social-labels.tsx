@@ -12,7 +12,7 @@ import { Label } from '@ludy/ui/components/label';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { CampaignLine, ColorChoice, LabelChip, refreshLabels, useLabels, type SocialLabel } from '../components/social-labels.tsx';
-import { Empty, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { DEFAULT_LABEL_COLOR, campaignInput, campaignProblem, type CampaignDraft, type LabelColor } from '../lib/social-labels.ts';
 
@@ -219,7 +219,7 @@ export function SocialLabelsPage() {
       {list.isLoading ? (
         <Spinner />
       ) : list.error ? (
-        <ErrorText>{errorMessage(list.error)}</ErrorText>
+        <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : (list.data ?? []).length === 0 ? (
         <Empty
           title={t('empty')}

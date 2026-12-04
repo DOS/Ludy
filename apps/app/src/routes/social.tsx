@@ -32,7 +32,7 @@ import { DRAFTS_FROM_MEDIA_MAX, togglePick } from '../lib/social-bulk-drafts.ts'
 import { PlanFromPosts } from '../components/social-plan-review.tsx';
 import type { BulkAction } from '../lib/social-bulk.ts';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
-import { Empty, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -103,7 +103,7 @@ function Usage({ fileId, slug }: { fileId: string; slug: string }) {
   const f = useFormat();
   const usage = useQuery(orpc.social.media.usage.queryOptions({ input: { fileId } }));
   if (usage.isLoading) return <Spinner />;
-  if (usage.error) return <ErrorText>{errorMessage(usage.error)}</ErrorText>;
+  if (usage.error) return <LoadError error={usage.error} refetch={usage.refetch} isFetching={usage.isFetching} />;
   if ((usage.data ?? []).length === 0) return <p className="text-xs text-subtle-foreground">{t('libraryUsageNone')}</p>;
   return (
     <ul className="space-y-2">
@@ -227,7 +227,7 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
       {library.isLoading ? (
         <Spinner />
       ) : library.error ? (
-        <ErrorText>{errorMessage(library.error)}</ErrorText>
+        <LoadError error={library.error} refetch={library.refetch} isFetching={library.isFetching} />
       ) : items.length === 0 ? (
         <Empty
           title={tag ? t('libraryNoTagMatch') : search.trim() ? t('libraryNoMatch') : archived ? t('libraryArchivedEmpty') : t('libraryEmpty')}
@@ -810,7 +810,7 @@ export function SocialPage() {
           {upcoming.isLoading ? (
             <Spinner />
           ) : upcoming.error ? (
-            <ErrorText>{errorMessage(upcoming.error)}</ErrorText>
+            <LoadError error={upcoming.error} refetch={upcoming.refetch} isFetching={upcoming.isFetching} />
           ) : (
             <Agenda posts={upcoming.data ?? []} slug={slug} names={names} labels={labelList} picked={agendaActions.length > 0 ? picked : null} onPick={setPicked} action={postAction(false)} />
           )}
@@ -855,7 +855,7 @@ export function SocialPage() {
               {list.isLoading ? (
                 <Spinner />
               ) : list.error && rows.length === 0 ? (
-                <ErrorText>{errorMessage(list.error)}</ErrorText>
+                <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
               ) : (
                 <>
                   {boardActions.length > 0 && (
@@ -923,7 +923,7 @@ export function SocialPage() {
                 {list.isLoading ? (
                   <Spinner />
                 ) : list.error && rows.length === 0 ? (
-                  <ErrorText>{errorMessage(list.error)}</ErrorText>
+                  <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
                 ) : rows.length === 0 ? (
                   <Empty
                     title={filtered ? t('filters.noMatch') : t(`empty.${id}`)}
