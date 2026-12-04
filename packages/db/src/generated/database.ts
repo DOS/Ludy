@@ -332,6 +332,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
@@ -343,6 +344,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
   'ludy_projects.roadmap_vote': ProjectsRoadmapVoteTable;
+  'ludy_projects.task_attachment': ProjectsTaskAttachmentTable;
   'ludy_projects.task_dependency': ProjectsTaskDependencyTable;
   'ludy_projects.time_entry': ProjectsTimeEntryTable;
 }
@@ -5419,6 +5421,23 @@ export interface ProjectsProjectCycleTaskHistoryTable {
   left_reason: string | null;
 }
 
+/** ludy_projects.project_issue_template */
+export interface ProjectsProjectIssueTemplateTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  name: string;
+  issue_type: Generated<string>;
+  default_priority: Generated<string>;
+  default_label_ids: Generated<string[]>;
+  title_prefix: string | null;
+  body_template: string | null;
+  sort_key: string;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_label */
 export interface ProjectsProjectLabelTable {
   org_id: string;
@@ -5506,6 +5525,7 @@ export interface ProjectsProjectTaskTable {
   priority: Generated<string>;
   issue_type: Generated<string>;
   milestone_id: string | null;
+  parent_project_task_id: string | null;
 }
 
 /** ludy_projects.project_triage_item */
@@ -5614,6 +5634,22 @@ export interface ProjectsRoadmapVoteTable {
   voter_email_hash: string;
   notify_on_ship: Generated<boolean>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.task_attachment */
+export interface ProjectsTaskAttachmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  project_task_id: ColumnType<string, string, NotGranted>;
+  task_id: ColumnType<string, string, NotGranted>;
+  uploaded_by: ColumnType<string | null, string | null, NotGranted>;
+  filename: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  size_bytes: ColumnType<number, number, NotGranted>;
+  sha256: ColumnType<string, string, NotGranted>;
+  storage_key: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_projects.task_dependency */
