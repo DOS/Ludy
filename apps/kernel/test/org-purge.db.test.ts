@@ -261,6 +261,35 @@ suite('org purge on PostgreSQL (#1024)', () => {
         [org.orgId, entry, ledgerParty],
       );
       await c.query('COMMIT');
+      // A reversal of that sale (ADR-0021 s5, #6272): the mirror entry is posted with source_type 'reversal' and names the ORIGINAL entry, never its proposal; the executed proposal names
+      // the original in its payload, and stays with the books as their approval trail. A rejected request to reverse the same entry is a working row and goes. Made with the guards
+      // off (a fixture: the mirror rule and the approval have their own tests).
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      const reversal = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, source_revision, reverses_entry_id) VALUES ($1, current_date, 'Đảo bút toán bán hàng', 'reversal', $2, 1, $2) RETURNING id`,
+          [org.orgId, entry],
+        )
+      ).rows[0]?.id;
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, '131', 0, 500000, $3), ($1, $2, 2, '511', 500000, 0, NULL)`,
+        [org.orgId, reversal, ledgerParty],
+      );
+      const reversalPayload = JSON.stringify({ entryId: entry, entryDate: new Date().toISOString().slice(0, 10), reason: 'Hủy đơn' });
+      const reversalProposal = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, status) VALUES ($1, 'finance.journal_reversal', 'finance.journal.reverse', 'Đảo bút toán bán hàng', $2::jsonb, 'executed') RETURNING id`,
+          [org.orgId, reversalPayload],
+        )
+      ).rows[0]?.id;
+      const rejectedReversal = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, status) VALUES ($1, 'finance.journal_reversal', 'finance.journal.reverse', 'Đảo bút toán bán hàng', $2::jsonb, 'rejected') RETURNING id`,
+          [org.orgId, reversalPayload],
+        )
+      ).rows[0]?.id;
+      await c.query('COMMIT');
       // A proposal nothing booked: deleted. The booked invoice's proposal is the approval trail and stays.
       await c.query(
         `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, status) VALUES ($1, 'finance.purchase', 'finance.purchase.record', 'Stray', '{}', 'rejected')`,
@@ -339,7 +368,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
         [org.orgId, run, employee],
       );
       await c.query(`UPDATE ludy_hr.payroll_run SET status = 'approved', approved_at = now(), approved_by = $2, approval = '{}'::jsonb WHERE id = $1`, [run, owner]);
-      return { stray, position, parent, pinned, free, ledgerParty, imageKey, pendingKey, einvoiceDraft, noteAttachmentKey };
+      return { stray, position, parent, pinned, free, ledgerParty, imageKey, pendingKey, einvoiceDraft, noteAttachmentKey, reversalProposal, rejectedReversal };
     });
     // The first step, draft to submitting, is a person's approved issue (finance-einvoice-issue.db.test.ts); here it is set up as the database owner with the triggers off.
     await admin(async (c) => {
@@ -571,8 +600,12 @@ suite('org purge on PostgreSQL (#1024)', () => {
     expect(await one('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [s.org.orgId, s.ledgerParty])).toEqual({ id: s.ledgerParty });
     // The kept person's company went with the purge and the link was cleared, not left to stop it.
     expect(await one('SELECT company_id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [s.org.orgId, s.ledgerParty])).toEqual({ company_id: null });
-    // The booked invoice's proposal stays (the approval trail); the stray one is deleted.
-    expect(await admin(async (c) => (await c.query('SELECT id FROM ludy_kernel.proposal WHERE org_id = $1', [s.org.orgId])).rows)).toEqual([{ id: s.proposalId }]);
+    // The booked invoice's proposal stays (the approval trail), and so does the executed reversal proposal of the sale (#6272: found through the original entry its payload names, as
+    // the reversal entry carries source_type 'reversal'); the stray one and the rejected request to reverse the same entry are deleted.
+    expect((await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.proposal WHERE org_id = $1', [s.org.orgId])).rows)).map((r) => r.id).sort()).toEqual([s.proposalId, s.reversalProposal].sort());
+    expect(await admin(async (c) => (await c.query('SELECT id FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [s.org.orgId, s.rejectedReversal])).rowCount)).toBe(0);
+    // The reversal entry itself stays with the books.
+    expect(await admin(async (c) => (await c.query("SELECT 1 FROM ludy_finance.journal_entry WHERE org_id = $1 AND source_type = 'reversal'", [s.org.orgId])).rowCount)).toBe(1);
     // The task comment and the post approval are deleted (#1032), and so is what they used to pin: the commented task,
     // its parent and assignee position, the approved variant, its post and channel connection.
     for (const table of ['ludy_kernel.task_comment', 'ludy_kernel.task', 'ludy_kernel.position', 'ludy_social.post_approval', 'ludy_social.post_variant', 'ludy_social.post', 'ludy_kernel.channel_connection', 'ludy_finance.einvoice_draft_line', 'ludy_finance.einvoice_draft', 'ludy_finance.einvoice_series', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_connection', 'ludy_finance.misa_amis_connection', 'ludy_finance.misa_amis_push', 'ludy_finance.stock_alias']) {
@@ -604,7 +637,8 @@ suite('org purge on PostgreSQL (#1024)', () => {
     // The org's default legal entity stays with the tenant row (#1278).
     expect(after['ludy_kernel.legal_entity']).toBe(1);
     expect(before['ludy_kernel.tenant_member']).toBe(2);
-    expect(before['ludy_kernel.proposal']).toBe(2);
+    // The booked invoice's, a stray one, an executed reversal and a rejected request to reverse (#6272).
+    expect(before['ludy_kernel.proposal']).toBe(4);
     expect(before['ludy_kernel.push_subscription']).toBe(1);
     expect(before['ludy_kernel.native_push_device']).toBe(1);
     expect(before['ludy_kernel.native_push_sent']).toBe(1);
@@ -636,7 +670,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
             'ludy_kernel.task': 3,
             'ludy_kernel.task_comment': 1,
             'ludy_kernel.position': 1,
-            'ludy_kernel.proposal': 1,
+            'ludy_kernel.proposal': 2,
             'ludy_social.post_approval': 1,
             'ludy_social.post_variant': 1,
             'ludy_social.post': 1,
@@ -668,7 +702,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
           anonymized: { 'ludy_kernel.party': 2 },
           keptFiles: 2,
           keptParties: 2,
-          keptProposals: 1,
+          keptProposals: 2,
         },
       },
     });
