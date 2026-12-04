@@ -430,10 +430,11 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
       },
     };
 
+    const clearanceBudget = new DraftBudget();
     const aiSummary: HrAssetClearanceSummaryResult = await summarizeEmployeeAssetClearance(
       hrAssetClearanceAi(
         fakeReader as unknown as Parameters<typeof hrAssetClearanceAi>[0],
-        new DraftBudget(),
+        clearanceBudget,
       ),
       ports,
       rt,
@@ -447,6 +448,42 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
     expect(capturedPrompt).not.toContain('Nguyễn Thị Minh Ánh');
     expect(capturedPrompt).not.toContain('C02STAGE10C');
     expect(meterCalls).toEqual([105]);
+
+    // Consecutive calls on the same DraftBudget must release the 1-in-flight concurrency slot
+    // on both success and thrown-error paths (#discussion_r4804980246).
+    const failingReader = {
+      hrAssetClearanceSummary: async () => {
+        throw new Error('transient upstream failure');
+      },
+    };
+    await expect(
+      summarizeEmployeeAssetClearance(
+        hrAssetClearanceAi(
+          failingReader as unknown as Parameters<typeof hrAssetClearanceAi>[0],
+          clearanceBudget,
+        ),
+        ports,
+        rt,
+        o.orgId,
+        asUser(o.admin),
+        { employeeId: empA, lang: 'vi' },
+        customMeter,
+      ),
+    ).rejects.toThrow('transient upstream failure');
+
+    const aiSummaryAfterFailure: HrAssetClearanceSummaryResult = await summarizeEmployeeAssetClearance(
+      hrAssetClearanceAi(
+        fakeReader as unknown as Parameters<typeof hrAssetClearanceAi>[0],
+        clearanceBudget,
+      ),
+      ports,
+      rt,
+      o.orgId,
+      asUser(o.admin),
+      { employeeId: empA, lang: 'vi' },
+      customMeter,
+    );
+    expect(aiSummaryAfterFailure.status).toBe('used');
 
     // 5. Stage 8D offboarding clearance gate blocks asset & settlement tasks until returned/waived
     await o.exec<HrOffboardingBootstrapResult>(o.admin, 'hr.offboarding.bootstrap', {
