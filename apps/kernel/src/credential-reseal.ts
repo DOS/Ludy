@@ -59,7 +59,8 @@ export interface ResealOutcome {
   // Envelopes still under a key other than the current one: of active connections, and of the others.
   leftActive: number;
   leftInactive: number;
-  // Team chat alert targets under an older key while the Social module is off: they reseal only once it is on again.
+  // Sealed module credentials (Social team chat alerts, Meetings media keys or minutes channels, Email DKIM keys)
+  // under an older key while their module is off: they reseal only once that module is on again.
   leftWaiting: number;
   // Of those left active or waiting, the ones under a key the broker cannot open, by key id (#1888): they never reseal.
   unopenable: UnopenableKey[];
@@ -68,9 +69,9 @@ export interface ResealOutcome {
 
 export interface UnopenableKey {
   keyId: string;
-  // Credentials of active connections and chat alert targets of a current owner or admin, while Social is on.
+  // Active sealed credentials (channel/calendar connections and enabled modules' targets or keys).
   active: number;
-  // Chat alert targets waiting for the Social module.
+  // Sealed module credentials waiting for their disabled module (Social, Meetings, or Email) to be turned back on.
   waiting: number;
 }
 
@@ -205,29 +206,29 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
 
 // What a pass logs when envelopes sit under a key the broker cannot open (#1888): the key was lost, or
 // CREDENTIAL_KEY_PREVIOUS removed before they were resealed. Key ids and counts only. Envelopes in use make an error;
-// team chat alert targets waiting for the Social module alone make a warning, since nothing clears them before Social
+// module credentials waiting for disabled modules alone make a warning, since nothing clears them before their module
 // is on again (a second rotation that could not wait loses them on purpose, credential-key.md).
 export function unopenableKeysLog(keys: readonly UnopenableKey[]): Array<{ level: 'error' | 'warn'; line: string }> {
   const log: Array<{ level: 'error' | 'warn'; line: string }> = [];
   const inUse = keys.filter((k) => k.active > 0);
   if (inUse.length > 0) {
-    const parts = inUse.map((k) => `${k.keyId} (${k.active} active${k.waiting > 0 ? `, ${k.waiting} team chat alerts waiting for the Social module` : ''})`);
+    const parts = inUse.map((k) => `${k.keyId} (${k.active} active${k.waiting > 0 ? `, ${k.waiting} waiting for disabled modules` : ''})`);
     log.push({
       level: 'error',
       line:
         `[credential-reseal] ERROR sealed under a key this worker cannot open: ${parts.join('; ')}. The key was lost, or CREDENTIAL_KEY_PREVIOUS ` +
-        'removed before they were resealed: set that key again as CREDENTIAL_KEY_PREVIOUS on the API and the worker, or reconnect those ' +
-        'channels and save those team chats again (docs/runbooks/credential-key.md)',
+        'removed before they were resealed: set that key again as CREDENTIAL_KEY_PREVIOUS on the API and the worker, or reconnect or ' +
+        're-save the affected credentials (docs/runbooks/credential-key.md)',
     });
   }
-  const waiting = keys.filter((k) => k.active === 0);
+  const waiting = keys.filter((k) => k.active === 0 && k.waiting > 0);
   if (waiting.length > 0) {
     log.push({
       level: 'warn',
       line:
-        `[credential-reseal] team chat alerts waiting for the Social module are sealed under a key this worker cannot open: ` +
-        `${waiting.map((k) => `${k.keyId} (${k.waiting})`).join('; ')}. Set that key again as CREDENTIAL_KEY_PREVIOUS, or save each team chat ` +
-        'again once Social is on (docs/runbooks/credential-key.md)',
+        `[credential-reseal] module credentials waiting for disabled modules are sealed under a key this worker cannot open: ` +
+        `${waiting.map((k) => `${k.keyId} (${k.waiting})`).join('; ')}. Set that key again as CREDENTIAL_KEY_PREVIOUS, or re-save or ` +
+        're-create the affected credentials once their modules are on (docs/runbooks/credential-key.md)',
     });
   }
   return log;
