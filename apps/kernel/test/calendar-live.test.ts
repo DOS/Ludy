@@ -260,19 +260,37 @@ describe('the guard over every org\'s live calls in a worker process (#2172)', (
 
   it('opens after a run of provider failures, makes no call while open, and closes again after its time', () => {
     const guard = createLiveGuard({ failures: 2, openMs: 1_000 });
-    expect(guard.allow(0)).toBe(true);
-    guard.record(false, 0);
-    expect(guard.allow(1)).toBe(true);
-    guard.record(false, 1);
-    expect(guard.allow(500)).toBe(false);
-    expect(guard.allow(1_001)).toBe(true);
+    expect(guard.allow('google', 0)).toBe(true);
+    guard.record('google', false, 0);
+    expect(guard.allow('google', 1)).toBe(true);
+    guard.record('google', false, 1);
+    expect(guard.allow('google', 500)).toBe(false);
+    expect(guard.allow('google', 1_001)).toBe(true);
     // Half open: one more failure opens it again; a success closes it.
-    guard.record(false, 1_001);
-    expect(guard.allow(1_500)).toBe(false);
-    expect(guard.allow(2_100)).toBe(true);
-    guard.record(true, 2_100);
-    guard.record(false, 2_101);
-    expect(guard.allow(2_102)).toBe(true);
+    guard.record('google', false, 1_001);
+    expect(guard.allow('google', 1_500)).toBe(false);
+    expect(guard.allow('google', 2_100)).toBe(true);
+    guard.record('google', true, 2_100);
+    guard.record('google', false, 2_101);
+    expect(guard.allow('google', 2_102)).toBe(true);
+  });
+
+  it('keeps a breaker per provider and never guards a tenant\'s own CalDAV server, so one tenant cannot stop the others', () => {
+    const guard = createLiveGuard({ failures: 2, openMs: 60_000, perMinute: 2 });
+    for (let i = 0; i < 10; i += 1) {
+      expect(guard.allow('caldav', i)).toBe(true);
+      guard.record('caldav', false, i);
+    }
+    expect(guard.allow('google', 20)).toBe(true);
+    guard.record('google', false, 20);
+    guard.record('google', false, 21);
+    expect(guard.allow('google', 22)).toBe(false);
+    // Another provider is not stopped, and CalDAV still is not.
+    expect(guard.allow('microsoft', 22)).toBe(true);
+    expect(guard.allow('caldav', 22)).toBe(true);
+    // The minute budget is per provider too.
+    expect(guard.allow('microsoft', 23)).toBe(true);
+    expect(guard.allow('microsoft', 24)).toBe(false);
   });
 
   it('counts a slow or failing provider toward the breaker, but not a refused token', async () => {

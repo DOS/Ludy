@@ -21,49 +21,63 @@ const MIN_TOKEN_MS = 60_000;
 // The most connections one check asks (the hosts of a team type).
 const MAX_HOSTS = 20;
 
-// The guard on every live call this worker process makes, across all orgs (#2172): the per-org and per-connection budgets of
-// kernel.calendar.live_take cannot see another org, so many orgs' public pages together could spend the API project's quota the
-// calendar sync shares, and during a Google slowdown every booking would wait for the timeout. Two limits: at most
-// LIVE_DEPLOYMENT_PER_MINUTE calls in any minute, and a circuit breaker that opens for LIVE_BREAKER_OPEN_MS after
-// LIVE_BREAKER_FAILURES provider failures or timeouts in a row (then one probe call decides whether it closes). It is kept in the
-// process: a deployment with several worker processes allows each its own share. Over either, no call is made and the stored
-// blocks decide, as for a spent org budget; it never refuses a booking.
+// The guard on the live calls this worker process makes to a shared provider API, across all orgs (#2172): the per-org and
+// per-connection budgets of kernel.calendar.live_take cannot see another org, so many orgs' public pages together could spend the
+// API project's quota the calendar sync shares, and during a provider slowdown every booking would wait for the timeout. Per provider
+// (a Google outage does not stop Microsoft), two limits: at most LIVE_DEPLOYMENT_PER_MINUTE calls in any minute, and a circuit
+// breaker that opens for LIVE_BREAKER_OPEN_MS after LIVE_BREAKER_FAILURES failures or timeouts in a row (afterwards calls are let
+// through again and one more failure opens it at once). A provider that is a tenant's own server (CalDAV) is not guarded: it is no
+// shared quota, and one tenant's broken server must not stop the others. The state is kept in the process: a deployment with several
+// worker processes allows each its own share. Over a limit, no call is made and the stored blocks decide, as for a spent org
+// budget; it never refuses a booking.
 export const LIVE_DEPLOYMENT_PER_MINUTE = 300;
 export const LIVE_BREAKER_FAILURES = 5;
 export const LIVE_BREAKER_OPEN_MS = 30_000;
+// Providers whose server is the tenant's own: never counted toward, or stopped by, the shared guard.
+const UNGUARDED_PROVIDERS: ReadonlySet<string> = new Set(['caldav']);
 
 export interface LiveGuard {
-  /** Whether a live call may be made now; a yes counts against the minute's budget. */
-  allow(nowMs: number): boolean;
+  /** Whether a live call to this provider may be made now; a yes counts against the provider's minute budget. */
+  allow(provider: string, nowMs: number): boolean;
   /** The result of a call the guard allowed: false for a provider failure or timeout. */
-  record(healthy: boolean, nowMs: number): void;
+  record(provider: string, healthy: boolean, nowMs: number): void;
 }
 
 export function createLiveGuard(limits: { perMinute?: number; failures?: number; openMs?: number } = {}): LiveGuard {
   const perMinute = limits.perMinute ?? LIVE_DEPLOYMENT_PER_MINUTE;
   const failuresToOpen = limits.failures ?? LIVE_BREAKER_FAILURES;
   const openMs = limits.openMs ?? LIVE_BREAKER_OPEN_MS;
-  let taken: number[] = [];
-  let failures = 0;
-  let openUntil = 0;
+  const states = new Map<string, { taken: number[]; failures: number; openUntil: number }>();
+  const stateOf = (provider: string) => {
+    let state = states.get(provider);
+    if (!state) {
+      state = { taken: [], failures: 0, openUntil: 0 };
+      states.set(provider, state);
+    }
+    return state;
+  };
   return {
-    allow(nowMs) {
-      if (nowMs < openUntil) return false;
-      taken = taken.filter((t) => t > nowMs - 60_000);
-      if (taken.length >= perMinute) return false;
-      taken.push(nowMs);
+    allow(provider, nowMs) {
+      if (UNGUARDED_PROVIDERS.has(provider)) return true;
+      const state = stateOf(provider);
+      if (nowMs < state.openUntil) return false;
+      state.taken = state.taken.filter((t) => t > nowMs - 60_000);
+      if (state.taken.length >= perMinute) return false;
+      state.taken.push(nowMs);
       return true;
     },
-    record(healthy, nowMs) {
+    record(provider, healthy, nowMs) {
+      if (UNGUARDED_PROVIDERS.has(provider)) return;
+      const state = stateOf(provider);
       if (healthy) {
-        failures = 0;
+        state.failures = 0;
         return;
       }
-      failures += 1;
-      if (failures >= failuresToOpen) {
-        openUntil = nowMs + openMs;
-        // Half open once the time has passed: one more failure opens it again.
-        failures = failuresToOpen - 1;
+      state.failures += 1;
+      if (state.failures >= failuresToOpen) {
+        state.openUntil = nowMs + openMs;
+        // Once the time has passed, one more failure opens it again; a success closes it.
+        state.failures = failuresToOpen - 1;
       }
     },
   };
@@ -127,7 +141,7 @@ export async function runLiveCheck(deps: LiveCheckDeps, job: LiveCheckJob): Prom
     try {
       const adapter = Object.values(deps.adapters).find((a) => a?.provider === c.provider);
       if (!adapter || c.expiresAt === null || Date.parse(c.expiresAt) - now().getTime() < MIN_TOKEN_MS) return 'skipped';
-      if (deps.guard && !deps.guard.allow(now().getTime())) return 'limited';
+      if (deps.guard && !deps.guard.allow(c.provider, now().getTime())) return 'limited';
       // A public booking page can trigger this check, so each live call is counted against the org's and the connection's budget
       // of the minute in the kernel (kernel.calendar.live_take, shared by every worker): over it, no call is made and the stored
       // blocks decide, never a refusal.
@@ -141,7 +155,7 @@ export async function runLiveCheck(deps: LiveCheckDeps, job: LiveCheckJob): Prom
       const secret = deps.broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, calendarBinding(job.orgId, sealed.provider as CalendarProvider, sealed.externalAccount));
       const answer = await within(adapter.busy(secret, from, to, timeoutMs), timeoutMs);
       // A slow or failing provider counts toward the breaker; a refused token is this connection's trouble, not the provider's.
-      deps.guard?.record(answer !== 'timeout' && !('failed' in answer), now().getTime());
+      deps.guard?.record(c.provider, answer !== 'timeout' && !('failed' in answer), now().getTime());
       // A timeout, a refused token or a failing provider: the stored blocks decide.
       if (answer === 'timeout' || 'refused' in answer || 'failed' in answer) return 'asked';
       const seen = answer.busy.filter((b) => Date.parse(b.end) > from.getTime() && Date.parse(b.start) < to.getTime());
