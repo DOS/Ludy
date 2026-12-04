@@ -6,7 +6,7 @@
 // - Sender domains: verify SPF, DKIM and DMARC for org sending domains.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
+import { useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_CONSENT_ORIGINS,
@@ -61,34 +61,57 @@ const SUB_VARIANT: Record<EmailSubscriptionStatus, 'outline' | 'secondary' | 'de
 const POLL_MS = 15_000;
 const WATCH_MS = 90_000;
 
-function parseCsvLine(line: string): string[] {
-  const fields: string[] = [];
+function parseCsvRecords(raw: string): { records: string[][]; unterminated: boolean } {
+  const clean = raw.replace(/^\uFEFF/, '');
+  const records: string[][] = [];
+  let row: string[] = [];
   let cur = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i]!;
+
+  const pushCell = () => {
+    row.push(cur.trim());
+    cur = '';
+  };
+  const pushRow = () => {
+    pushCell();
+    if (row.some((cell) => cell.length > 0)) {
+      records.push(row);
+    }
+    row = [];
+  };
+
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i]!;
     if (inQuotes) {
       if (ch === '"') {
-        if (line[i + 1] === '"') {
+        if (clean[i + 1] === '"') {
           cur += '"';
           i += 1;
         } else {
           inQuotes = false;
         }
+      } else if (ch === '\r') {
+        if (clean[i + 1] === '\n') i += 1;
+        cur += '\n';
       } else {
         cur += ch;
       }
-    } else if (ch === '"') {
+    } else if (ch === '"' && cur.trim() === '') {
+      cur = '';
       inQuotes = true;
     } else if (ch === ',') {
-      fields.push(cur.trim());
-      cur = '';
+      pushCell();
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && clean[i + 1] === '\n') i += 1;
+      pushRow();
     } else {
       cur += ch;
     }
   }
-  fields.push(cur.trim());
-  return fields;
+  if (cur.length > 0 || row.length > 0) {
+    pushRow();
+  }
+  return { records, unterminated: inQuotes };
 }
 
 const CSV_BASES = new Set(['none', 'form', 'in_person', 'api']);
@@ -126,14 +149,22 @@ export function localDateStartIso(dateStr: string, timeStr?: string): string | n
   return dt.toISOString();
 }
 
-export function parseEmailCsv(raw: string): EmailImportRowInput[] {
-  const clean = raw.replace(/^\uFEFF/, '');
-  const lines = clean
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return [];
-  const first = parseCsvLine(lines[0]!).map((c) => c.toLowerCase());
+export interface EmailCsvParseResult {
+  rows: EmailImportRowInput[];
+  totalRows: number;
+  exceededLimit: boolean;
+  unterminatedQuote: boolean;
+}
+
+export function parseEmailCsvWithMeta(raw: string): EmailCsvParseResult {
+  const { records, unterminated } = parseCsvRecords(raw);
+  if (unterminated) {
+    return { rows: [], totalRows: 0, exceededLimit: false, unterminatedQuote: true };
+  }
+  if (records.length === 0) {
+    return { rows: [], totalRows: 0, exceededLimit: false, unterminatedQuote: false };
+  }
+  const first = records[0]!.map((c) => c.toLowerCase());
   const firstHasEmailCell = first.some((c) => CSV_EMAIL_LIKE.test(c));
   const emailCol = firstHasEmailCell ? -1 : first.findIndex((h) => h === 'email' || h === 'e-mail' || h === 'mail');
   const nameCol = firstHasEmailCell
@@ -146,15 +177,24 @@ export function parseEmailCsv(raw: string): EmailImportRowInput[] {
   const nIdx = nameCol !== -1 ? nameCol : hasHeader ? -1 : 1;
   const bIdx = basisCol;
   const rows: EmailImportRowInput[] = [];
-  for (let i = startIdx; i < lines.length && rows.length < EMAIL_IMPORT_MAX_ROWS; i += 1) {
-    const cells = parseCsvLine(lines[i]!);
+  for (let i = startIdx; i < records.length; i += 1) {
+    const cells = records[i]!;
     const email = cells[eIdx] ?? '';
     const name = nIdx >= 0 ? (cells[nIdx] || null) : null;
     const rawBasis = bIdx >= 0 ? (cells[bIdx]?.toLowerCase() ?? '') : '';
     const basis = bIdx >= 0 ? (CSV_BASES.has(rawBasis) ? (rawBasis as EmailImportRowInput['basis']) : ('none' as const)) : undefined;
     if (email) rows.push({ email, ...(name ? { name } : {}), ...(basis ? { basis } : {}) });
   }
-  return rows;
+  return {
+    rows,
+    totalRows: rows.length,
+    exceededLimit: rows.length > EMAIL_IMPORT_MAX_ROWS,
+    unterminatedQuote: false,
+  };
+}
+
+export function parseEmailCsv(raw: string): EmailImportRowInput[] {
+  return parseEmailCsvWithMeta(raw).rows;
 }
 
 function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecked: () => void }) {
@@ -786,15 +826,18 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
 export function CsvImportTab({
   topics,
   initialConsentMode = 'double_opt_in',
+  initialCsvText = '',
 }: {
   topics: EmailTopic[];
   initialConsentMode?: EmailImportConsentMode;
+  initialCsvText?: string;
 }) {
   const t = useTranslations('email.importTab');
   const tc = useTranslations('email.contacts');
+  const format = useFormat();
   const activeTopics = topics.filter((tp) => tp.archivedAt === null);
   const [topicId, setTopicId] = useState(activeTopics[0]?.id ?? '');
-  const [csvText, setCsvText] = useState('');
+  const [csvText, setCsvText] = useState(initialCsvText);
   const [consentMode, setConsentMode] = useState<EmailImportConsentMode>(initialConsentMode);
   const [attestedSource, setAttestedSource] = useState<'' | EmailConsentOrigin>('');
   const [attestedBasis, setAttestedBasis] = useState<'form' | 'in_person' | 'api'>('form');
@@ -851,9 +894,20 @@ export function CsvImportTab({
   };
 
   const requiresTopic = consentMode !== 'none';
+  const parsedCsv = useMemo(() => parseEmailCsvWithMeta(csvText), [csvText]);
+  const csvError = parsedCsv.unterminatedQuote
+    ? t('unterminatedQuoteError')
+    : parsedCsv.exceededLimit
+      ? t('tooManyRowsError', { total: format.number(parsedCsv.totalRows), max: format.number(EMAIL_IMPORT_MAX_ROWS) })
+      : null;
 
   const runPreview = () => {
-    const rows = parseEmailCsv(csvText);
+    if (csvError) {
+      setPreview(null);
+      setLocalError(csvError);
+      return;
+    }
+    const { rows } = parsedCsv;
     if (rows.length === 0 || (requiresTopic && !targetTopicId)) {
       setLocalError(t('emptyRowsError'));
       return;
@@ -863,7 +917,12 @@ export function CsvImportTab({
   };
 
   const runCommit = () => {
-    const rows = parseEmailCsv(csvText);
+    if (csvError) {
+      setPreview(null);
+      setLocalError(csvError);
+      return;
+    }
+    const { rows } = parsedCsv;
     if (rows.length === 0 || (requiresTopic && !targetTopicId)) {
       setLocalError(t('emptyRowsError'));
       return;
@@ -946,6 +1005,7 @@ export function CsvImportTab({
             onChange={(e) => {
               setCsvText(e.target.value);
               setPreview(null);
+              setLocalError(null);
             }}
           />
         )}
@@ -1005,7 +1065,7 @@ export function CsvImportTab({
         </Button>
       </div>
 
-      {localError && <ErrorText>{localError}</ErrorText>}
+      {(csvError ?? localError) && <ErrorText>{csvError ?? localError}</ErrorText>}
       {previewMutation.error && <ErrorText>{errorMessage(previewMutation.error)}</ErrorText>}
       {commitMutation.error && <ErrorText>{errorMessage(commitMutation.error)}</ErrorText>}
 
