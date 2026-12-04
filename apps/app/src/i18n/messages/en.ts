@@ -13391,6 +13391,7 @@ export const en = {
     unbalanced: 'Total debits and credits differ. Please report this to {brand}.',
     total: 'Total',
     account: 'Account',
+    openAccountLedger: 'Open the general ledger of account {code}',
     openingRow: 'Opening balance',
     turnoverRow: 'Period total',
     closingRow: 'Closing balance',

@@ -13391,6 +13391,7 @@ export const vi = {
     unbalanced: 'Tổng Nợ và tổng Có không bằng nhau. Hãy báo lỗi này cho {brand}.',
     total: 'Tổng cộng',
     account: 'Tài khoản',
+    openAccountLedger: 'Mở sổ cái của tài khoản {code}',
     openingRow: 'Số dư đầu kỳ',
     turnoverRow: 'Cộng phát sinh',
     closingRow: 'Số dư cuối kỳ',
