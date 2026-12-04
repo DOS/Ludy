@@ -617,6 +617,13 @@ import {
   zSignTemplateDocumentRemoveResult,
   zSignTemplateDocumentReorderInput,
   zSignTemplateDocumentReorderResult,
+  zSignBrandingGetResult,
+  zSignBrandingResetInput,
+  zSignBrandingResetResult,
+  zSignBrandingSaveInput,
+  zSignBrandingSaveResult,
+  zSignInviteDraftInput,
+  zSignInviteDraftResult,
 } from './sign.ts';
 import {
   zSignBulkCancelInput,
@@ -1155,6 +1162,7 @@ export const signContract = {
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignAiAnalysisRecord.nullable()),
     suggest_logic: oc.input(zSignAiSuggestLogicInput).output(zSignAiSuggestLogicResult),
     post_seal_draft: oc.input(zSignPostSealDraftInput).output(zSignPostSealDraftResult),
+    draft_invite: oc.input(zSignInviteDraftInput).output(zSignInviteDraftResult),
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
@@ -1252,6 +1260,11 @@ export const signContract = {
     get: oc.output(zSignDepositProfileGetResult),
     upsert: oc.input(zSignDepositProfileUpsertInput).output(zSignDepositProfile),
     clear: oc.input(zSignDepositProfileClearInput).output(zSignDepositProfileClearResult),
+  },
+  branding: {
+    get: oc.output(zSignBrandingGetResult),
+    save: oc.input(zSignBrandingSaveInput).output(zSignBrandingSaveResult),
+    reset: oc.input(zSignBrandingResetInput).output(zSignBrandingResetResult),
   },
   deposit: {
     set: oc.input(zSignEnvelopeDepositSetInput).output(zSignEnvelopeDepositRecord),

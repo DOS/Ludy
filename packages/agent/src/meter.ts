@@ -276,6 +276,8 @@ export const AI_FEATURES = {
   'sign.bulk_list_check': 'sign',
   // Vy (the general manager) preparing a pre-send internal approval readiness brief (#6346, Slice 9a): zero tools, <= 24,000 chars of PDF text fenced in <<< >>>, deterministic checks authoritative, verbatim quote + amount/date/currency grounding required.
   'sign.approval_brief': 'sign',
+  // Vy (the general manager) drafting localized (vi/en) invite or reminder copy across formal/friendly/concise tones (#6410, Slice 10a): zero tools, <<< >>> fenced title/role/recipient, output guards, and 100% deterministic template fallback when AI is off.
+  'sign.invite_draft': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

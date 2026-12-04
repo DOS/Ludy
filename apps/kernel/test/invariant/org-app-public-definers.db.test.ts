@@ -47,23 +47,7 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
-  [
-    'ludy_meetings.bot_session_confirm_notice(uuid)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting) setting notice_confirmed_at on bot_session once from meetings.bot.confirm_notice (#6083)',
-    { reason: 'Step 1 pre-registration for #6083 before Step 2 migration adds bot_session_confirm_notice', expires: '2026-12-31' },
-  ],
-  [
-    'ludy_meetings.bot_session_end(uuid)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting) ending an open bot_session and clearing its token hash on meetings.bot.stop (#6083)',
-    { reason: 'Step 1 pre-registration for #6083 before Step 2 migration adds bot_session_end', expires: '2026-12-31' },
-  ],
-  [
-    'ludy_meetings.bot_session_status(uuid)',
-    'sealed-context read-only definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting) returning non-secret bot_session state and capture/chunk counts for meetings.bot.status (#6083)',
-    { reason: 'Step 1 pre-registration for #6083 before Step 2 migration adds bot_session_status', expires: '2026-12-31' },
-  ],
-];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
@@ -446,7 +430,10 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.action_item_redact_lock(uuid,uuid[])', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; locks accepted draft items and returns ids and stamps, no text'],
   ['ludy_meetings.action_item_redact_write(uuid,uuid[],timestamp with time zone[],jsonb)', 'sealed-context definer (requires ctx_org_id and a user actor and refuses unless the context is the meeting\'s recorder, checked again under the row lock); only reachable after the Runtime has run the recorder-only redaction command; takes spans and stamps, never text, and writes only the fixed redaction mark into accepted draft items'],
   ['ludy_meetings.bot_capture_restart(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start; removes a bot capture that went silent before any piece was stored and ends its sessions (#6081)'],
+  ['ludy_meetings.bot_session_confirm_notice(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting) setting notice_confirmed_at on bot_session once from meetings.bot.confirm_notice (#6083)'],
+  ['ludy_meetings.bot_session_end(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting) ending an open bot_session and clearing its token hash on meetings.bot.stop (#6083)'],
   ['ludy_meetings.bot_session_open(uuid,text,integer)', 'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only meetings.bot.start, which refuses without the consent record, takes the capture first and keeps the feature behind its env flag'],
+  ['ludy_meetings.bot_session_status(uuid)', 'sealed-context read-only definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting) returning non-secret bot_session state and capture/chunk counts for meetings.bot.status (#6083)'],
   ['ludy_meetings.bot_session_use(uuid,uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id and bot_session.token_hash IS NOT NULL); reachable only after the Runtime has run meetings.bot.chunk for an actor with the bot facet; locks the session row, checks org_app_on(s.org_id, meetings), re-reads its standing and renews the capture heartbeat; no row for every refusal alike (#6081)'],
   ['ludy_meetings.capture_beat(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.capture_detach(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
