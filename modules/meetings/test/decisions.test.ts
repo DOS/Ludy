@@ -5,15 +5,18 @@ import { describe, expect, it } from 'vitest';
 import { ASK_LINES_MAX, type DecisionRegisterRow } from '@ludy/kernel-contract';
 import { collectKeywordDecisionLines } from '../src/decisions.ts';
 
-const row = (meeting: number, position: number, text: string, daysAgo = 1): DecisionRegisterRow => ({
-  meetingId: `00000000-0000-4000-8000-${String(meeting).padStart(12, '0')}`,
-  meetingTitle: `Họp ${meeting}`,
-  heldAt: new Date(Date.UTC(2026, 11, 20 - daysAgo, 2, 0, 0)).toISOString(),
-  heldOn: `2026-12-${String(20 - daysAgo).padStart(2, '0')}`,
-  seriesId: null,
-  position,
-  text,
-});
+const row = (meeting: number, position: number, text: string, daysAgo = 1): DecisionRegisterRow => {
+  const heldAt = new Date(Date.UTC(2026, 11, 20 - daysAgo, 2, 0, 0)).toISOString();
+  return {
+    meetingId: `00000000-0000-4000-8000-${String(meeting).padStart(12, '0')}`,
+    meetingTitle: `Họp ${meeting}`,
+    heldAt,
+    heldOn: heldAt.slice(0, 10),
+    seriesId: null,
+    position,
+    text,
+  };
+};
 
 describe('collectKeywordDecisionLines', () => {
   it('widens secondary passes to ASK_LINES_MAX so older higher-ranked decisions behind >15 newer partial matches surface first', async () => {
