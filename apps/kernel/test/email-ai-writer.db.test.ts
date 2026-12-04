@@ -126,7 +126,7 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     userId,
     aal: 'aal2' as const,
     sessionId: randomUUID(),
-    mfaAt: new Date().toISOString(),
+    mfaAt: Math.floor(Date.now() / 1000),
   });
   const asAgent = () => ({
     type: 'agent' as const,
@@ -543,36 +543,82 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     expect(lintBody.issues.some((i) => i.code === 'ALL_CAPS_SUBJECT')).toBe(true);
     expect(lintBody.issues.some((i) => i.code === 'LINK_SHORTENER')).toBe(true);
 
-    // 5. Non-human callers (MCP/agent) may create drafts only (tainted/ai_drafted=true) and are blocked on submit/approve/schedule/send_test/audiences.
-    const mcpActor = { ...asUser(owner.userId), mcp: true as const };
-    const agentDraft = await api.execute<EmailCampaign>(
-      'email.campaign.create',
+    // 5. Non-human callers (MCP/agent) cannot submit, approve, schedule, pause, cancel, resume, test_send, mutate audiences, or bypass draft-only AI commands.
+    const aiDraftCmd = await api.execute<EmailCampaign>(
+      'email.campaign.ai_draft',
       {
-        name: 'MCP drafted notice',
+        name: 'AI drafted command campaign',
         topicId: topic.id,
         audienceId: list.id,
         locale: 'en',
         fromLocalPart: 'news',
-        subject: 'MCP draft subject',
+        subject: 'AI draft command subject',
         preheader: 'Summary',
         blocks: [{ type: 'text', text: 'Hello {{recipient_name}}, review this draft.' }],
       },
-      { actor: mcpActor, orgId: org.orgId },
+      { actor: asUser(owner.userId), orgId: org.orgId },
     );
-    expect(agentDraft.status).toBe('draft');
-    expect(agentDraft.aiDrafted).toBe(true);
+    expect(aiDraftCmd.status).toBe('draft');
+    expect(aiDraftCmd.aiDrafted).toBe(true);
 
+    const mcpActor = {
+      type: 'user' as const,
+      userId: owner.userId,
+      aal: 'aal1' as const,
+      mcp: {
+        grantId: randomUUID(),
+        clientId: 'test-mcp',
+        clientName: 'Test MCP',
+        scopes: ['ludy.read', 'ludy.engage.write'],
+        kind: 'company' as const,
+      },
+    };
     const agentActor = asAgent();
     for (const nonHumanActor of [mcpActor, agentActor] as const) {
       const runner = nonHumanActor.type === 'agent' ? worker : api;
       for (const [cmd, input] of [
-        ['email.campaign.submit', { id: agentDraft.id }],
-        ['email.campaign.decide', { id: agentDraft.id, decision: 'approved' }],
-        ['email.campaign.schedule', { id: agentDraft.id }],
-        ['email.campaign.pause', { id: agentDraft.id }],
-        ['email.campaign.cancel', { id: agentDraft.id }],
-        ['email.campaign.resume', { id: agentDraft.id }],
-        ['email.campaign.test_send', { id: agentDraft.id, memberUserIds: [owner.userId] }],
+        [
+          'email.campaign.create',
+          {
+            name: 'Non-human create attempt',
+            topicId: topic.id,
+            audienceId: list.id,
+            locale: 'en',
+            fromLocalPart: 'news',
+            subject: 'Blocked draft',
+            preheader: 'Summary',
+            blocks: [{ type: 'text', text: 'Blocked' }],
+          },
+        ],
+        [
+          'email.campaign.ai_draft',
+          {
+            name: 'Non-human ai_draft attempt',
+            topicId: topic.id,
+            audienceId: list.id,
+            locale: 'en',
+            fromLocalPart: 'news',
+            subject: 'Blocked ai_draft',
+            preheader: 'Summary',
+            blocks: [{ type: 'text', text: 'Blocked' }],
+          },
+        ],
+        [
+          'email.campaign.ai_rewrite',
+          {
+            id: aiDraftCmd.id,
+            subject: 'Blocked ai_rewrite',
+            preheader: 'Summary',
+            blocks: [{ type: 'text', text: 'Blocked' }],
+          },
+        ],
+        ['email.campaign.submit', { id: aiDraftCmd.id }],
+        ['email.campaign.decide', { id: aiDraftCmd.id, decision: 'approved' }],
+        ['email.campaign.schedule', { id: aiDraftCmd.id }],
+        ['email.campaign.pause', { id: aiDraftCmd.id }],
+        ['email.campaign.cancel', { id: aiDraftCmd.id }],
+        ['email.campaign.resume', { id: aiDraftCmd.id }],
+        ['email.campaign.test_send', { id: aiDraftCmd.id, memberUserIds: [owner.userId] }],
         ['email.audience.create', { kind: 'list', name: 'Non-human list' }],
         ['email.audience.members.add', { audienceId: list.id, contactPointIds: [contact.id] }],
       ] as const) {

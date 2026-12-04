@@ -246,8 +246,20 @@ describe('EmailWriter (#546, Email E9)', () => {
     expect(rewriteResult.rewrite.blocks).toHaveLength(2);
 
     expect(rec.calls).toHaveLength(2);
-    expect(rec.calls[0]).toEqual({ feature: 'email.draft', module: 'email', orgId: 'org-test', agentId: null });
-    expect(rec.calls[1]).toEqual({ feature: 'email.rewrite', module: 'email', orgId: 'org-test', agentId: null });
+    expect(rec.calls[0]).toEqual({
+      feature: 'email.draft',
+      module: 'email',
+      orgId: 'org-test',
+      agentId: null,
+      memberRunId: null,
+    });
+    expect(rec.calls[1]).toEqual({
+      feature: 'email.rewrite',
+      module: 'email',
+      orgId: 'org-test',
+      agentId: null,
+      memberRunId: null,
+    });
     expect(rec.recorded).toHaveLength(2);
     expect(usages).toHaveLength(2);
     expect(seenBodies[0]?.['tools']).toBeUndefined();
