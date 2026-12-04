@@ -4402,6 +4402,8 @@ export interface KernelPartyTable {
   company_id: string | null;
   actor_origin: Generated<string>;
   tainted: Generated<boolean>;
+  job_title: string | null;
+  website: string | null;
 }
 
 /** ludy_kernel.permission_catalog */

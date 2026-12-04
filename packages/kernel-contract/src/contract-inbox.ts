@@ -339,6 +339,8 @@ export const inboxContractParts = {
           address: z.string().max(2000).nullable(),
           email: z.string().max(1000).nullable(),
           phone: z.string().max(100).nullable(),
+          jobTitle: z.string().max(500).nullable().optional(),
+          website: z.string().max(1000).nullable().optional(),
           // The kind, when it changes (#2438): only for a party nothing points at (PARTY_KIND_LOCKED), and a person with a company clears the link first.
           kind: zPartyKind.optional(),
         }),

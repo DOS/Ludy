@@ -4,7 +4,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { normalizeTaxCode, type Party } from '@ludy/kernel-contract';
+import { normalizePartyWebsite, normalizeTaxCode, type Party } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -16,8 +16,11 @@ import { ErrorText, FieldError, fieldControl, fieldHintId, focusFirstInvalid, is
 export type PartyScreen = 'vendors' | 'customers' | 'contacts';
 // What the forms need of a party: a vendor of the vendors list or a customer of the customers list.
 export type EditableParty = Pick<Party, 'id' | 'name' | 'taxCode' | 'address' | 'email' | 'phone' | 'version' | 'duplicates'>;
-// What the edit form needs: the contacts list has no duplicates to show.
-export type EditableFields = Omit<EditableParty, 'duplicates'>;
+// What the edit form needs: the contacts list has no duplicates to show, and carries optional profile fields.
+export type EditableFields = Omit<EditableParty, 'duplicates'> & {
+  jobTitle?: string | null;
+  website?: string | null;
+};
 
 // Both lists, and the duplicate hints, show parties.
 export const refreshParties = () => {
@@ -35,6 +38,7 @@ export const refreshParties = () => {
 export function EditParty({ party, ns, onDone, kind }: { party: EditableFields; ns: PartyScreen; onDone: () => void; kind?: 'person' | 'organization' }) {
   const t = useTranslations(ns);
   const tc = useTranslations('common');
+  const showProfileFields = ns === 'contacts' || party.jobTitle !== undefined || party.website !== undefined;
   const [form, setForm] = useState({
     kind: kind ?? 'person',
     name: party.name,
@@ -42,6 +46,8 @@ export function EditParty({ party, ns, onDone, kind }: { party: EditableFields; 
     address: party.address ?? '',
     email: party.email ?? '',
     phone: party.phone ?? '',
+    jobTitle: party.jobTitle ?? '',
+    website: party.website ?? '',
   });
   const save = useMutation(
     orpc.parties.update.mutationOptions({
@@ -53,16 +59,17 @@ export function EditParty({ party, ns, onDone, kind }: { party: EditableFields; 
   );
   const taxCodeLocked = party.taxCode !== null;
   const taxLookup = usePartyTaxLookup(form.taxCode);
-  // The name, a new tax code and the email are checked here, each error under its field, on leaving it and on submit
+  // The name, a new tax code, the email and website are checked here, each error under its field, on leaving it and on submit
   // (DESIGN.md §4.2, #2004); the server checks again.
-  const fields = useFieldErrors<'name' | 'taxCode' | 'email'>((key) => {
+  const fields = useFieldErrors<'name' | 'taxCode' | 'email' | 'website'>((key) => {
     if (key === 'name') return form.name.trim() ? null : t('nameRequired');
     if (key === 'taxCode') return taxCodeLocked || !form.taxCode.trim() || normalizeTaxCode(form.taxCode) ? null : t('taxCodeInvalid');
-    return !form.email.trim() || isEmailAddress(form.email) ? null : t('emailInvalid');
+    if (key === 'email') return !form.email.trim() || isEmailAddress(form.email) ? null : t('emailInvalid');
+    return !form.website.trim() || normalizePartyWebsite(form.website) !== undefined ? null : t('websiteInvalid');
   });
   const field = (key: Exclude<keyof typeof form, 'kind'>, props: { type?: string; maxLength: number; disabled?: boolean; required?: boolean }, hint = false) => {
     const id = `party-${party.id}-${key}`;
-    const checked = key === 'name' || key === 'taxCode' || key === 'email' ? key : null;
+    const checked = key === 'name' || key === 'taxCode' || key === 'email' || key === 'website' ? key : null;
     const error = checked ? fields.of(checked) : undefined;
     const renderInput = (className: string | undefined) => (
       <Input
@@ -91,7 +98,7 @@ export function EditParty({ party, ns, onDone, kind }: { party: EditableFields; 
   const orNull = (value: string) => (value.trim() === '' ? null : value);
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!fields.checkAll(['name', 'taxCode', 'email'])) {
+    if (!fields.checkAll(showProfileFields ? ['name', 'taxCode', 'email', 'website'] : ['name', 'taxCode', 'email'])) {
       focusFirstInvalid(e.currentTarget);
       return;
     }
@@ -103,6 +110,7 @@ export function EditParty({ party, ns, onDone, kind }: { party: EditableFields; 
       address: orNull(form.address),
       email: orNull(form.email),
       phone: orNull(form.phone),
+      ...(showProfileFields ? { jobTitle: orNull(form.jobTitle), website: orNull(form.website) } : {}),
       ...(kind && form.kind !== kind ? { kind: form.kind } : {}),
     });
   };
@@ -135,6 +143,8 @@ export function EditParty({ party, ns, onDone, kind }: { party: EditableFields; 
       {field('address', { maxLength: 500 })}
       {field('email', { type: 'email', maxLength: 254 })}
       {field('phone', { type: 'tel', maxLength: 30 })}
+      {showProfileFields && field('jobTitle', { maxLength: 120 })}
+      {showProfileFields && field('website', { type: 'url', maxLength: 254 })}
       {kind && (
         <div className="flex flex-col gap-1">
           <Label htmlFor={`party-${party.id}-kind`}>{t('fields.kind')}</Label>

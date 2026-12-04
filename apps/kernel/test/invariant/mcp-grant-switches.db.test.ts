@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The module and coworker switches at the write and proposal entries of an MCP company grant (#4155, a follow-up of the shared-core review of #4150; ADR-0051 decisions 10 and 11, ADR-0053): the part of
-// the enforcement that is a security line. A person who switches an app off, or stops one coworker, expects the AI app to stop at once, so for every entry a grant has (the kernel and CRM Engage R1 twins, the Ads
-// draft, the Social draft, and the proposal entry that asks a person for something above R1) this pins that, while the switch is on:
+// the enforcement that is a security line. A person who switches an app off, or stops one coworker, expects the AI app to stop at once, so for every entry a grant has (the kernel and CRM Engage R1 twins, the Email campaign
+// draft, the Ads draft, the Social draft, and the proposal entry that asks a person for something above R1) this pins that, while the switch is on:
 // - a kill switch of scope `module` for the command's module refuses the call with KILL_SWITCH_ON (403), writes nothing and writes the grant's refusal row under the command's own name;
 // - a kill switch of scope `agent` naming the grant refuses it the same way, and a second grant of the org is not touched;
 // - an app the org switched off (ADR-0053, `apps_off`) answers MODULE_OFF (404) with the same audit row, for a write and for a proposal (the gate reads the module of the command the proposal is for);
@@ -18,6 +18,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { adsCommands, adsQueries } from '@ludy/mod-ads';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { auditRoleFunctionExecute, createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -40,6 +41,8 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
   let party = '';
   let adAccount = '';
   let socialChannel = '';
+  let emailTopic = '';
+  let emailAudience = '';
   let counter = 0;
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
@@ -99,6 +102,7 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     { label: 'the kernel R1 twin (Hộp thư)', module: 'kernel', scope: ENGAGE, command: 'kernel.mcp.party_create', input: () => ({ kind: 'person', name: `Khách ${counter++}` }), count: () => rows('ludy_kernel.party') },
     { label: 'the CRM R1 twin', module: 'crm', scope: ENGAGE, command: 'crm.mcp.deal_create', input: () => ({ partyId: party, title: `Cơ hội ${counter++}`, amount: '1000000', expectedClose: null }), count: () => rows('ludy_crm.deal') },
     { label: 'the Ads draft', module: 'ads', scope: ADS, command: 'ads.mcp.campaign_draft_save', input: () => ({ adAccountId: adAccount, plan: { name: `Nháp ${counter++}`, objective: 'traffic', dailyBudget: '200000' } }), count: () => rows('ludy_ads.ad_campaign_draft') },
+    { label: 'the Email campaign draft', module: 'email', scope: ENGAGE, command: 'email.mcp.campaign_draft_save', input: () => ({ name: `Chiến dịch ${counter++}`, topicId: emailTopic, audienceId: emailAudience, locale: 'vi', fromLocalPart: 'news', subject: 'Ưu đãi', preheader: 'Giảm giá', blocks: [{ type: 'text', text: 'Chào bạn, bản nháp của trợ lý.' }] }), count: () => rows('ludy_email.campaign') },
     { label: 'the Social draft', module: 'social', scope: SOCIAL, command: 'social.mcp.draft_create', input: () => ({ body: `Bài ${counter++}`, channels: [{ connectionId: socialChannel }] }), count: () => rows('ludy_social.post') },
   ];
   const call = (e: Entry, g: { actor: UserActor }) => runtime.execute(e.command, e.input(), { actor: g.actor, orgId });
@@ -122,8 +126,8 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     pools.push(pool);
     const db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...socialCommands, ...crmCommands, ...adsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...crmQueries, ...adsQueries],
+      commands: [...kernelCommands, ...socialCommands, ...crmCommands, ...adsCommands, ...emailCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...crmQueries, ...adsQueries, ...emailQueries],
     });
     owner = await upsertIdentity(db, { issuer: 'mcp-grant-switches', subject: `owner-${randomUUID()}`, email: `owner-${randomUUID().slice(0, 8)}@mcp-grant-switches.test`, name: 'owner' });
     orgId = (await createOrg(runtime, person(), 'Grant switches')).orgId;
@@ -132,6 +136,8 @@ suite('the module and coworker switches at an MCP grant entry (#4155)', () => {
     await q(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', 'act-1', 'Tài khoản QC', $3)`, [orgId, connection, owner]);
     adAccount = randomUUID();
     await q(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', 'act-1', 'Tài khoản QC', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')`, [orgId, adAccount, connection]);
+    emailTopic = (await runtime.execute<{ id: string }>('email.topic.create', { name: 'Tin khuyến mãi', preferenceText: 'Nhận tin khuyến mãi', isDefault: true }, { actor: person(), orgId })).id;
+    emailAudience = (await runtime.execute<{ id: string }>('email.audience.create', { kind: 'list', name: 'Khách quen', description: 'Danh sách thử' }, { actor: person(), orgId })).id;
     socialChannel = randomUUID();
     await q(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', 'acct-social-1', 'Trang', $3)`, [orgId, socialChannel, owner]);
   }, 300_000);
