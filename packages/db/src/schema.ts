@@ -1709,6 +1709,27 @@ export type HrEmployeeAssetHandoverTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_CERTIFICATE_CATEGORIES = [
+  'safety_atld',
+  'fire_pccc',
+  'driver_forklift',
+  'practicing_cpa',
+  'food_hygiene',
+  'training_course',
+  'other',
+] as const;
+export type HrCertificateCategory = (typeof HR_CERTIFICATE_CATEGORIES)[number];
+export const HR_CERTIFICATE_STATUSES = ['valid', 'renewed', 'revoked'] as const;
+export type HrCertificateStatus = (typeof HR_CERTIFICATE_STATUSES)[number];
+export type HrEmployeeCertificateTable = Refine<
+  G.HrEmployeeCertificateTable,
+  {
+    category: Generated<HrCertificateCategory>;
+    status: Generated<HrCertificateStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_OKR_SCOPES = ['company', 'department', 'individual'] as const;
 export type HrOkrScope = (typeof HR_OKR_SCOPES)[number];
 export const HR_OKR_STATUSES = ['draft', 'active', 'completed', 'archived'] as const;
@@ -2552,6 +2573,7 @@ type Refined = Tables<{
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
+  'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
@@ -2621,6 +2643,7 @@ type Refined = Tables<{
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
   'ludy_projects.task_attachment': G.ProjectsTaskAttachmentTable;
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
+  'ludy_sign.brand_settings': G.SignBrandSettingsTable;
   'ludy_sign.bulk_send': SignBulkSendTable;
   'ludy_sign.bulk_send_recipient': SignBulkSendRecipientTable;
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
