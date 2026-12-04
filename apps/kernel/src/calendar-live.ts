@@ -50,7 +50,7 @@ export interface LiveGuard {
   blocked(provider: string, nowMs: number): boolean;
   /** Takes a slot of the provider's minute budget; false when none is left or the breaker is open. */
   take(provider: string, nowMs: number): boolean;
-  /** The result of a call: healthy false for a provider-wide failure or a timeout, by the org whose call it was. */
+  /** The result of a call: healthy false for a provider-wide failure or a timeout, by the org whose call it was. Ignored while the breaker is open. */
   record(provider: string, orgId: string, healthy: boolean, nowMs: number): void;
 }
 
@@ -85,6 +85,8 @@ export function createLiveGuard(limits: { perMinute?: number; failures?: number;
     record(provider, orgId, healthy, nowMs) {
       if (UNGUARDED_PROVIDERS.has(provider)) return;
       const state = stateOf(provider);
+      // A call that was already under way when the breaker opened says nothing new: it must neither reset nor extend the run.
+      if (nowMs < state.openUntil) return;
       if (healthy) {
         state.failures = 0;
         state.orgs.clear();
@@ -168,17 +170,30 @@ export async function runLiveCheck(deps: LiveCheckDeps, job: LiveCheckJob): Prom
       // blocks decide, never a refusal.
       const take = await deps.runtime.execute<{ allowed: boolean }>('kernel.calendar.live_take', { connectionId: c.connectionId }, options);
       if (!take.allowed) return 'limited';
-      if (deps.guard && !deps.guard.take(c.provider, now().getTime())) return 'limited';
       const sealed = await deps.runtime.query<SealedCalendarCredential>('kernel.calendar.credential', { connectionId: c.connectionId }, options);
       // The credential is also handed out for a connection on its way out (its revoke needs it): a member who disconnected, or
       // connected again, since the list was read has this check leave the provider alone, like the sync does.
       const again = await deps.runtime.query<{ status: string; updatedAt: string } | null>('kernel.calendar.connection_state', { connectionId: c.connectionId }, options);
       if (!again || again.status !== 'active' || again.updatedAt !== c.updatedAt) return 'skipped';
+      // The deployment slot is taken last, only for a call that is really going to be made (not for a stale or disconnected connection).
+      if (deps.guard && !deps.guard.take(c.provider, now().getTime())) return 'limited';
       const secret = deps.broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, calendarBinding(job.orgId, sealed.provider as CalendarProvider, sealed.externalAccount));
-      const answer = await within(adapter.busy(secret, from, to, timeoutMs), timeoutMs);
-      // Only a signal about the provider counts toward the breaker: no answer in time, a server error, throttling, the API quota. A refused
-      // token, or a failure that is one connection's or one calendar's (which a tenant controls), is not the provider's trouble.
-      deps.guard?.record(c.provider, job.orgId, answer !== 'timeout' && !('failed' in answer && isProviderWideFailure(answer.failed)), now().getTime());
+      let answer: Awaited<ReturnType<CalendarAdapter['busy']>> | 'timeout';
+      try {
+        answer = await within(adapter.busy(secret, from, to, timeoutMs), timeoutMs);
+      } catch (error) {
+        // An adapter that throws (network or DNS trouble it did not turn into an answer) is a failure of the call: it counts toward the
+        // breaker like a provider-wide failure, and the stored blocks decide.
+        deps.guard?.record(c.provider, job.orgId, false, now().getTime());
+        throw error;
+      }
+      // Only a signal about the provider counts toward the breaker: no answer in time, a server error, throttling, the API quota (a failure
+      // run), or a good answer (which ends the run). A refused token, or a failure that is one connection's or one calendar's (which a
+      // tenant controls), says nothing about the provider and records nothing, so it neither opens the breaker nor resets a run.
+      if (answer === 'timeout') deps.guard?.record(c.provider, job.orgId, false, now().getTime());
+      else if ('failed' in answer) {
+        if (isProviderWideFailure(answer.failed)) deps.guard?.record(c.provider, job.orgId, false, now().getTime());
+      } else if (!('refused' in answer)) deps.guard?.record(c.provider, job.orgId, true, now().getTime());
       // A timeout, a refused token or a failing provider: the stored blocks decide.
       if (answer === 'timeout' || 'refused' in answer || 'failed' in answer) return 'asked';
       const seen = answer.busy.filter((b) => Date.parse(b.end) > from.getTime() && Date.parse(b.start) < to.getTime());

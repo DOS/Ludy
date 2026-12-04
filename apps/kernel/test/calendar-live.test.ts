@@ -247,6 +247,11 @@ describe('the guard over every org\'s live calls in a worker process (#2172)', (
   const team: Target = { ...target, hostUserIds: [HOST_A, HOST_B] };
   const connB: Conn = { connectionId: CONN_B, userId: HOST_B, provider: 'google', expiresAt: live, updatedAt: 'v1' };
   const OTHER_ORG = '77777777-7777-4777-8777-777777777777';
+  // OTHER_ORG's own credential: a connection is opened with the binding of its own org.
+  const otherSealed = (() => {
+    const o = vault.seal(JSON.stringify({ accessToken: 'a-2', refreshToken: 'r-2' }), calendarBinding(OTHER_ORG, 'google', ACCOUNT));
+    return { provider: 'google', externalAccount: ACCOUNT, keyId: o.keyId, envelope: o.envelope.toString('base64') };
+  })();
   const guarded = (rt: Runtime, a: CalendarAdapter, guard: ReturnType<typeof createLiveGuard>, orgId = ORG) =>
     runLiveCheck({ runtime: rt, broker: vault, adapters: { google_calendar: a }, now: () => NOW, guard }, { orgId, bookingId: BOOKING });
 
@@ -265,10 +270,6 @@ describe('the guard over every org\'s live calls in a worker process (#2172)', (
     expect(await guarded(over.runtime, adapter(async () => ({ busy: [] })), guard)).toEqual({ asked: 0, busy: 0, limited: 2 });
     // The slot is still free for another org.
     const a = adapter(async () => ({ busy: [] }));
-    const otherSealed = (() => {
-      const o = vault.seal(JSON.stringify({ accessToken: 'a-2', refreshToken: 'r-2' }), calendarBinding(OTHER_ORG, 'google', ACCOUNT));
-      return { provider: 'google', externalAccount: ACCOUNT, keyId: o.keyId, envelope: o.envelope.toString('base64') };
-    })();
     const other = fakeRuntime(target, [connA], { credential: () => otherSealed });
     expect(await guarded(other.runtime, a, guard, OTHER_ORG)).toEqual({ asked: 1, busy: 0 });
     expect(a.asked).toHaveLength(1);
@@ -325,5 +326,47 @@ describe('the guard over every org\'s live calls in a worker process (#2172)', (
     expect(await guarded(runtime, next, guard)).toEqual({ asked: 0, busy: 0, limited: 1 });
     expect(next.asked).toEqual([]);
     expect(taken(calls)).toEqual([]);
+  });
+
+  it('records nothing for a refused token or a tenant failure: it neither opens the breaker nor resets a run of provider failures', async () => {
+    const guard = createLiveGuard({ failures: 2, orgs: 2, openMs: 60_000 });
+    await guarded(fakeRuntime(target, [connA]).runtime, adapter(async () => ({ failed: '503' })), guard);
+    // Another org's refused token and tenant-controlled failure in the middle of a provider outage.
+    for (const answer of [{ refused: 'invalid_token' }, { failed: 'NO_FREEBUSY' }]) {
+      await guarded(fakeRuntime(target, [connA], { credential: () => otherSealed }).runtime, adapter(async () => answer), guard, OTHER_ORG);
+    }
+    expect(guard.blocked('google', NOW.getTime())).toBe(false);
+    await guarded(fakeRuntime(target, [connA], { credential: () => otherSealed }).runtime, adapter(async () => ({ failed: '503' })), guard, OTHER_ORG);
+    expect(guard.blocked('google', NOW.getTime())).toBe(true);
+  });
+
+  it('counts an adapter that throws as a failure of the call, and still leaves the stored blocks to decide', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const guard = createLiveGuard({ failures: 1, orgs: 1, openMs: 60_000 });
+    const { runtime, calls } = fakeRuntime(target, [connA]);
+    expect(await guarded(runtime, adapter(() => Promise.reject(new Error('getaddrinfo ENOTFOUND'))), guard)).toEqual({ asked: 0, busy: 0 });
+    expect(executed(calls)).toEqual([]);
+    expect(guard.blocked('google', NOW.getTime())).toBe(true);
+    spy.mockRestore();
+  });
+
+  it('ignores a call that finishes while the breaker is open: it neither resets nor extends the run', () => {
+    const guard = createLiveGuard({ failures: 1, orgs: 1, openMs: 1_000 });
+    guard.record('google', ORG, false, 0);
+    expect(guard.blocked('google', 1)).toBe(true);
+    // A late success and a late failure during the open window change nothing: it still closes at 1000 and needs a fresh failure after.
+    guard.record('google', ORG, true, 2);
+    guard.record('google', OTHER_ORG, false, 3);
+    expect(guard.blocked('google', 1_000)).toBe(false);
+    expect(guard.blocked('google', 1_001)).toBe(false);
+  });
+
+  it('takes no deployment slot for a connection that was disconnected since the list was read', async () => {
+    const guard = createLiveGuard({ perMinute: 1 });
+    const stale = fakeRuntime(target, [connA], { state: () => ({ status: 'revoked', updatedAt: 'v1' }) });
+    expect(await guarded(stale.runtime, adapter(async () => ({ busy: [] })), guard)).toEqual({ asked: 0, busy: 0 });
+    const a = adapter(async () => ({ busy: [] }));
+    expect(await guarded(fakeRuntime(target, [connA]).runtime, a, guard)).toEqual({ asked: 1, busy: 0 });
+    expect(a.asked).toHaveLength(1);
   });
 });
