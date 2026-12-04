@@ -79,6 +79,14 @@ suite('the sealed engage write context and an Email campaign (#6441)', () => {
     const named = Object.keys(fresh());
     expect(named.filter((c) => !have.has(c)), 'columns the mcp_write_row_ok Email branch names that the table lacks').toEqual([]);
     expect(named).toHaveLength(15);
+    // And the fixture is the function's own list: the columns the Email campaign branch of the function names, read from its definition, are exactly these.
+    const def = (await (client as pg.Client).query<{ def: string }>(`SELECT pg_catalog.pg_get_functiondef('ludy_kernel.mcp_write_row_ok(text,text,text,jsonb,jsonb,uuid)'::regprocedure) AS def`)).rows[0]?.def ?? '';
+    const start = def.indexOf("WHEN p_table = 'ludy_email.campaign'");
+    expect(start, 'the Email campaign branch is in the function').toBeGreaterThan(-1);
+    const next = def.indexOf('WHEN p_table', start + 10);
+    const branch = def.slice(start, next === -1 ? undefined : next);
+    const inBranch = new Set([...branch.matchAll(/p_new ->> '([a-z_]+)'/g)].map((m) => m[1] as string));
+    expect([...inBranch].sort()).toEqual([...named].sort());
   });
 
   it('lets the engage context insert exactly the shape of a new AI draft', async () => {
