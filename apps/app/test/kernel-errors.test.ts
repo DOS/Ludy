@@ -94,6 +94,8 @@ const NOT_SHOWN: Record<string, string> = {
   // MISA AMIS's callback (#3903): answered to MISA's own sender on a public route, never to a screen.
   CALLBACK_UNAVAILABLE: 'misa amis callback',
   BANK_FEED_INVALID: 'worker',
+  // Year archive period consistency check (#922, #1404): only the background archive worker calls finance.archive.source/record.
+  ARCHIVE_PERIOD_MISMATCH: 'worker',
   // A late sync's page (#2044 part 2b): only the worker's record_pull raises it.
   BANK_FEED_CURSOR_MOVED: 'worker',
   // The tax portal sync (#325): a download already made for the synced list; fetchXml skips it, the SPA never gets it.
@@ -149,6 +151,9 @@ const NOT_SHOWN: Record<string, string> = {
   MEDIA_REPLACED: 'meetings',
   // The public minutes link (#4822): POST /api/minutes/view answers 404 for a token that is wrong, revoked or expired; the viewer page reads that as its own "link not valid" state, in its own words, and shows no kernel error.
   MINUTES_LINK_INVALID: 'public minutes viewer',
+  // Email worker internal wrap-key check and unauthenticated hosted signup form failure (#542).
+  INVALID_WRAP_KEY: 'email worker',
+  SIGNUP_CHECK_FAILED: 'public email signup',
 };
 
 function sources(dir: string): string[] {
@@ -265,5 +270,8 @@ describe('kernel error codes', () => {
       expect(msg).toBe(vi.kernelErrors.codes[code]);
       expect(msg).not.toContain('Raw English error');
     }
+    expect(kernelErrorMessage('TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA', null, tVi, { server: 'Corrected text cannot add new personal data' })).toBe(
+      vi.kernelErrors.codes.TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA,
+    );
   });
 });

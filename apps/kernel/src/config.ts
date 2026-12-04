@@ -1030,6 +1030,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`invalid configuration: ${fields}`);
   }
   const raw = parsed.data;
+  if (raw.MEETINGS_BOT === 'on' && raw.MEETINGS_BOT_ZOOM_RTMS !== 'on') {
+    throw new Error('invalid configuration: MEETINGS_BOT=on needs MEETINGS_BOT_ZOOM_RTMS=on (the bot is not switched on before the stream addresses of its grant are checked, #6081)');
+  }
   if (!raw.AUTH_ISSUER) {
     throw new Error('set AUTH_ISSUER to the issuer of your Supabase Auth access tokens (bundled: GOTRUE_JWT_ISSUER)');
   }

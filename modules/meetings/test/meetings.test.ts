@@ -44,12 +44,13 @@ describe('meetings manifest and constants', () => {
     expect(meetingsManifest.tables.ludy_meetings.audio_segment).toBeDefined();
     expect(meetingsManifest.tables.ludy_meetings.meeting_video).toBeDefined();
     expect(meetingsManifest.tables.ludy_meetings.media_key).toBeDefined();
-    expect(meetingsManifest.routes).toHaveLength(4);
+    expect(meetingsManifest.routes).toHaveLength(5);
     expect(meetingsManifest.routes[0].path).toBe('meetings');
     expect(meetingsManifest.routes[1].path).toBe('meetings/record');
-    expect(meetingsManifest.routes[2].path).toBe('meetings/$id');
+    expect(meetingsManifest.routes[2].path).toBe('meetings/sample');
+    expect(meetingsManifest.routes[3].path).toBe('meetings/$id');
     // The printable minutes, outside the org's frame (A4, #3162).
-    expect(meetingsManifest.routes[3].path).toBe('print/meeting-minutes/$id');
+    expect(meetingsManifest.routes[4].path).toBe('print/meeting-minutes/$id');
     // One menu item, in the Cộng tác app next to the team's tasks and notes (#3225).
     expect(meetingsManifest.nav).toEqual([{ app: 'teamwork', group: 'work', path: 'meetings', label: 'meetings' }]);
   });
@@ -96,11 +97,15 @@ describe('meetings commands and queries construction', () => {
       'meetings.minutes_link.switch.set',
       'meetings.minutes_link.create',
       'meetings.minutes_link.revoke',
+      'meetings.minutes.attach_hr',
+      'meetings.minutes.detach_hr',
       'meetings.retention.shred',
       'meetings.shred.replay',
       'meetings.media.discard',
       'meetings.transcript.draft_store',
       'meetings.transcript.correct',
+      'meetings.transcript.replace_word',
+      'meetings.transcript.word_lookalikes_start',
       'meetings.transcript.redact',
       'meetings.transcript.start',
       'meetings.transcript.cancel',
@@ -130,6 +135,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.commitments.start',
       'meetings.template_suggest.start',
       'meetings.open_points.start',
+      'meetings.decision_conflict.start',
+      'meetings.pay_promise.start',
       'meetings.procedure.start',
       'meetings.catch_up.start',
       'meetings.notes_minutes.start',
@@ -186,8 +193,11 @@ describe('meetings commands and queries construction', () => {
       'meetings.link.remove',
       'meetings.followup.send',
       'meetings.followup.note_start',
+      'meetings.followup.reply_start',
+      'meetings.quote_check.start',
       'meetings.deal_update.start',
       'meetings.deal_update.confirm',
+      'meetings.next.confirm',
       'meetings.live.chunk',
       'meetings.capture.heartbeat',
       'meetings.capture.detach_event',
@@ -209,6 +219,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.import.start',
       'meetings.import.discard_empty',
       'meetings.import.take_transcript',
+      'meetings.import.transcript_file',
+      'meetings.sample.dismiss',
     ]);
 
     expect(meetingMediaRecord.name).toBe('meetings.media.record');
@@ -234,10 +246,17 @@ describe('meetings commands and queries construction', () => {
       'meetings.minutes_link.switch.get',
       'meetings.minutes_link.list',
       'meetings.minutes_link.org_list',
+      'meetings.minutes.hr_links',
+      'meetings.minutes.hr_status',
       'meetings.media.orphan_keys',
       'meetings.transcript.get',
+      'meetings.transcript.word_matches',
+      'meetings.transcript.word_matches_batch',
+      'meetings.transcript.word_lookalikes_status',
       'meetings.transcript.redact_candidates',
       'meetings.search',
+      'meetings.decisions.list',
+      'meetings.decisions.ask_lines',
       'meetings.transcript.status',
       'meetings.result.get',
       'meetings.action_item.source',
@@ -249,6 +268,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.template.suggest',
       'meetings.template_suggest.status',
       'meetings.open_points.status',
+      'meetings.decision_conflict.status',
+      'meetings.decision_conflict.facts',
       'meetings.procedure.status',
       'meetings.procedure.facts',
       'meetings.catch_up.status',
@@ -281,6 +302,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.brief_draft.list',
       'meetings.digest.facts',
       'meetings.digest.status',
+      'meetings.deal.minutes_excerpt',
       'meetings.load.week',
       'meetings.tracker.list',
       'meetings.tracker.hits',
@@ -314,10 +336,21 @@ describe('meetings commands and queries construction', () => {
       'meetings.link.by_target',
       'meetings.link.project_card',
       'meetings.link.suggest',
+      'meetings.pay_promise.check',
+      'meetings.pay_promise.status',
+      'meetings.pay_promise.facts',
+      'meetings.reminder.overdue_items',
+      'meetings.reminder.words_access',
       'meetings.followup.draft',
       'meetings.followup.note_status',
+      'meetings.followup.replies',
+      'meetings.followup.reply_status',
+      'meetings.followup.reply_facts',
+      'meetings.quote_check.status',
+      'meetings.quote_check.facts',
       'meetings.deal_update.status',
       'meetings.deal_update.facts',
+      'meetings.next.status',
       'meetings.live.status',
       'meetings.live.notes_input',
       'meetings.live.assemble_plan',
@@ -333,6 +366,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.mcp.visible_ids',
       'meetings.transcript.download',
       'meetings.speaking_style.get',
+      'meetings.sample.status',
     ]);
 
     expect(meetingList.name).toBe('meetings.meeting.list');
