@@ -1814,7 +1814,7 @@ export function SignEnvelopeDetailPage() {
   );
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
           {t('actions.backToList')}
@@ -2103,7 +2103,7 @@ export function SignEnvelopeDetailPage() {
       />
 
       <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)_300px]">
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <SignPacketManager
             envelopeId={envelope.id}
             canEditDraft={canEditDraft}
@@ -2547,7 +2547,7 @@ export function SignEnvelopeDetailPage() {
           />
         </div>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <SignDepositConfigCard
             slug={slug}
             envelopeId={envelope.id}

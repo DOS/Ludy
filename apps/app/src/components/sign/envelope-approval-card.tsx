@@ -504,7 +504,7 @@ export function EnvelopeApprovalCard({
   }
 
   return (
-    <Card data-testid="sign-approval-card">
+    <Card className="min-w-0" data-testid="sign-approval-card">
       <CardHeader className="space-y-2 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -620,7 +620,7 @@ export function EnvelopeApprovalCard({
           </div>
 
           <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="rounded-md border border-border bg-card p-2">
+            <div className="min-w-0 rounded-md border border-border bg-card p-2">
               <dt className="text-subtle-foreground">{t('brief.facts.documents')}</dt>
               <dd className="mt-0.5 font-medium text-foreground">
                 {t('brief.facts.documentsValue', {
@@ -629,7 +629,7 @@ export function EnvelopeApprovalCard({
                 })}
               </dd>
             </div>
-            <div className="rounded-md border border-border bg-card p-2">
+            <div className="min-w-0 rounded-md border border-border bg-card p-2">
               <dt className="text-subtle-foreground">{t('brief.facts.signers')}</dt>
               <dd className="mt-0.5 font-medium text-foreground">
                 {t('brief.facts.signersValue', {
@@ -641,13 +641,13 @@ export function EnvelopeApprovalCard({
                 })}
               </dd>
             </div>
-            <div className="rounded-md border border-border bg-card p-2">
+            <div className="min-w-0 rounded-md border border-border bg-card p-2">
               <dt className="text-subtle-foreground">{t('brief.facts.expiry')}</dt>
               <dd className="mt-0.5 font-medium text-foreground">
                 {expiresAt ? f.dateTime(expiresAt) : t('brief.facts.noExpiry')}
               </dd>
             </div>
-            <div className="rounded-md border border-border bg-card p-2">
+            <div className="min-w-0 rounded-md border border-border bg-card p-2">
               <dt className="text-subtle-foreground">{t('brief.facts.deposit')}</dt>
               <dd className="mt-0.5 font-medium text-foreground">
                 {deposit
@@ -657,11 +657,13 @@ export function EnvelopeApprovalCard({
                   : t('brief.facts.noDeposit')}
               </dd>
             </div>
-            <div className="rounded-md border border-border bg-card p-2">
+            <div className="min-w-0 rounded-md border border-border bg-card p-2">
               <dt className="text-subtle-foreground">{t('brief.facts.sourceScope')}</dt>
-              <dd className="mt-0.5 font-mono text-foreground">{briefResult?.sourceKind ?? sourceKind}</dd>
+              <dd className="mt-0.5 font-mono text-foreground [overflow-wrap:anywhere]">
+                {briefResult?.sourceKind ?? sourceKind}
+              </dd>
             </div>
-            <div className="rounded-md border border-border bg-card p-2">
+            <div className="min-w-0 rounded-md border border-border bg-card p-2">
               <dt className="text-subtle-foreground">{t('brief.facts.envelopeTitle')}</dt>
               <dd className="mt-0.5 truncate font-medium text-foreground">
                 {briefResult?.title ?? envelopeTitle}
@@ -715,7 +717,7 @@ export function EnvelopeApprovalCard({
                         <span className="font-semibold text-foreground">{highlight.label}</span>
                         <Badge variant="outline">{highlight.value}</Badge>
                       </div>
-                      <blockquote className="border-l-2 border-primary/50 pl-2 italic text-muted-foreground">
+                      <blockquote className="border-l-2 border-primary/50 pl-2 italic text-muted-foreground [overflow-wrap:anywhere]">
                         &ldquo;{highlight.quote}&rdquo;
                       </blockquote>
                       <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -759,7 +761,7 @@ export function EnvelopeApprovalCard({
         {canConfigure ? (
           <div className="space-y-3 rounded-lg border border-border p-3" data-testid="sign-approval-config-section">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <Label htmlFor="sign-env-approval-mode">{t('config.modeLabel')}</Label>
                 <NativeSelect
                   id="sign-env-approval-mode"
@@ -779,13 +781,13 @@ export function EnvelopeApprovalCard({
                   ))}
                 </NativeSelect>
               </div>
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <Label htmlFor="sign-env-approver-select">{t('config.addLabel')}</Label>
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <NativeSelect
                     id="sign-env-approver-select"
                     disabled={anyMutating || availableMembers.length === 0 || draftApprovers.length >= SIGN_MAX_APPROVERS}
-                    className="min-h-11 min-w-0 flex-1 [&_select]:min-h-11"
+                    className="min-h-11 min-w-0 flex-1 [&_select]:min-h-11 [&_select]:w-full [&_select]:min-w-0"
                     value={selectedUserId}
                     onChange={(e) => setSelectedUserId(e.target.value)}
                     data-testid="sign-approval-member-select"
@@ -826,12 +828,12 @@ export function EnvelopeApprovalCard({
                 {draftApprovers.map((item, idx) => (
                   <li
                     key={item.userId}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 p-2"
+                    className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 p-2"
                     data-testid={`sign-approval-configured-row-${idx}`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2">
                       <Badge variant="outline">#{idx + 1}</Badge>
-                      <span className="truncate font-medium text-foreground">
+                      <span className="min-w-0 flex-1 font-medium text-foreground [overflow-wrap:anywhere]">
                         {memberLabelById.get(item.userId) ?? item.label}
                       </span>
                     </div>
@@ -995,11 +997,11 @@ export function EnvelopeApprovalCard({
                       {roundBlock.steps.map((step) => (
                         <li
                           key={step.id}
-                          className="space-y-1 rounded border border-border bg-muted/15 p-2"
+                          className="min-w-0 space-y-1 rounded border border-border bg-muted/15 p-2"
                           data-testid={`sign-approval-step-${roundBlock.round}-${step.stepOrder}`}
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-medium text-foreground">
+                          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                            <span className="min-w-0 max-w-full font-medium text-foreground [overflow-wrap:anywhere]">
                               #{step.stepOrder} {step.approverName}
                             </span>
                             <Badge variant={STEP_STATUS_BADGE_VARIANT[step.status]}>
@@ -1012,7 +1014,7 @@ export function EnvelopeApprovalCard({
                             </p>
                           ) : null}
                           {step.decidedAt ? (
-                            <p className="text-[11px] text-subtle-foreground tabular-nums">
+                            <p className="text-[11px] text-subtle-foreground tabular-nums [overflow-wrap:anywhere]">
                               {t('timeline.decidedMeta', {
                                 name: step.decidedByName ?? step.approverName,
                                 time: f.dateTime(step.decidedAt),

@@ -138,7 +138,7 @@ export function TemplateApproversCard({
   };
 
   return (
-    <Card data-testid="sign-tpl-approvers-card">
+    <Card className="min-w-0" data-testid="sign-tpl-approvers-card">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -175,7 +175,7 @@ export function TemplateApproversCard({
         ) : null}
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <Label htmlFor="sign-tpl-approval-mode">{t('modeLabel')}</Label>
             <NativeSelect
               id="sign-tpl-approval-mode"
@@ -197,13 +197,13 @@ export function TemplateApproversCard({
           </div>
 
           {editable ? (
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor="sign-tpl-approver-picker">{t('addLabel')}</Label>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <NativeSelect
                   id="sign-tpl-approver-picker"
                   disabled={saving || availableMembers.length === 0 || approvers.length >= SIGN_MAX_APPROVERS}
-                  className="min-h-11 min-w-0 flex-1 [&_select]:min-h-11"
+                  className="min-h-11 min-w-0 flex-1 [&_select]:min-h-11 [&_select]:w-full [&_select]:min-w-0"
                   value={selectedUserId}
                   onChange={(e) => setSelectedUserId(e.target.value)}
                   data-testid="sign-tpl-approver-select"
@@ -243,12 +243,12 @@ export function TemplateApproversCard({
             {approvers.map((item, idx) => (
               <li
                 key={item.userId}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 p-2.5"
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 p-2.5"
                 data-testid={`sign-tpl-approver-row-${idx}`}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <Badge variant="outline">#{idx + 1}</Badge>
-                  <span className="truncate font-medium text-foreground">
+                  <span className="min-w-0 flex-1 font-medium text-foreground [overflow-wrap:anywhere]">
                     {memberNameById.get(item.userId) ?? item.label}
                   </span>
                 </div>

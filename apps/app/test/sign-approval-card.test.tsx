@@ -449,9 +449,10 @@ describe('eSign Slice 9b Pre-send Internal Approval UI (#6347)', () => {
       approvalMode: 'sequential',
       approvalStatus: 'pending',
       approvalRound: 1,
+      approvalContentHash: 'a'.repeat(64),
       approvalRequestedBy: OWNER_ID,
       approvalRequestedAt: '2026-12-04T02:00:00.000Z',
-      approvalCompletedAt: null,
+      approvalDecidedAt: null,
       contentChangedSinceApproval: false,
       configuredApprovers: [
         {
@@ -517,7 +518,7 @@ describe('eSign Slice 9b Pre-send Internal Approval UI (#6347)', () => {
     const approvedState: SignEnvelopeApprovalStateResult = {
       ...pendingState,
       approvalStatus: 'approved',
-      approvalCompletedAt: '2026-12-04T02:20:00.000Z',
+      approvalDecidedAt: '2026-12-04T02:20:00.000Z',
       currentRoundSteps: [
         {
           ...pendingState.currentRoundSteps[0]!,
