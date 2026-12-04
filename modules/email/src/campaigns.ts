@@ -865,7 +865,7 @@ async function updateCampaignDraftRow(
     existing.status === 'draft' && existing.content_hash === hash && existing.updated_by === editor
       ? existing.revision
       : existing.revision + 1;
-  const aiDrafted = !isHumanUser(ctx) || (input.aiDrafted ?? existing.ai_drafted);
+  const aiDrafted = !isHumanUser(ctx) || existing.ai_drafted || Boolean(input.aiDrafted);
 
   await ctx.trx
     .updateTable('ludy_email.campaign')

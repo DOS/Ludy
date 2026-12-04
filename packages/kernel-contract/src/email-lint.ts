@@ -39,7 +39,7 @@ export const LINK_SHORTENER_HOSTS: readonly string[] = [
 const SHORTENER_HOST_SET = new Set(LINK_SHORTENER_HOSTS);
 const URL_IN_TEXT_RE = /\bhttps?:\/\/[^\s<>"')\]}]+/gi;
 const BARE_SHORTENER_RE = new RegExp(
-  String.raw`(?:^|[\s(])((?:${LINK_SHORTENER_HOSTS.map((h) => h.replace('.', '\\.')).join('|')})\/[A-Za-z0-9_.-]+)`,
+  String.raw`(?:^|[\s(])((?:${LINK_SHORTENER_HOSTS.map((h) => h.replaceAll('.', '\\.')).join('|')})\/[A-Za-z0-9_.-]+)`,
   'gi',
 );
 
@@ -142,7 +142,8 @@ export function isSafeTemplateUrlPattern(raw: string, protocols: readonly string
 }
 
 function isShortenerHostname(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  let host = hostname.trim().toLowerCase();
+  while (host.endsWith('.')) host = host.slice(0, -1);
   if (!host) return false;
   if (SHORTENER_HOST_SET.has(host)) return true;
   for (const shortHost of LINK_SHORTENER_HOSTS) {
@@ -234,9 +235,11 @@ function scanTransactionalPromoUrl(url: string, path: string, issues: EmailTempl
 }
 
 function isAllCapsSubject(subject: string): boolean {
-  const withoutPrefixes = subject
-    .replace(/^\s*(?:\[(?:qc|ad)\]\s*)+/i, '')
-    .replace(/\{\{[a-z0-9_]+\}\}/g, ' ');
+  let stripped = subject.trimStart();
+  while (/^\[(?:qc|ad)\]/i.test(stripped)) {
+    stripped = stripped.slice(4).trimStart();
+  }
+  const withoutPrefixes = stripped.replace(/\{\{[a-z0-9_]+\}\}/g, ' ');
   const letters = withoutPrefixes.match(/\p{L}/gu);
   if (!letters || letters.length < 3) return false;
   const joined = letters.join('');

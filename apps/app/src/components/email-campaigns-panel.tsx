@@ -569,7 +569,7 @@ export function EmailCampaignsPanel({
           </p>
         )}
 
-        <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3" data-testid="email-campaign-ai-assistant">
+        <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3" data-testid="email-campaign-ai-coworker">
           <div>
             <h3 className="text-sm font-medium text-foreground">{t('aiSectionTitle')}</h3>
             <p className="text-xs text-muted-foreground">{t('aiSectionHint')}</p>

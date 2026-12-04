@@ -11415,7 +11415,7 @@ export const en = {
       aiBriefLabel: 'Campaign brief',
       aiBriefPlaceholder: 'Describe the offer, announcement, dates, or links to include...',
       aiBriefNeeded: 'Enter a brief before asking AI to draft.',
-      aiAudienceLabel: 'Audience description (optional)',
+      aiAudienceLabel: 'Target audience hints for AI (optional)',
       aiAudiencePlaceholder: 'For example: existing SME accounting customers',
       aiVoiceLabel: 'Tone or brand voice (optional)',
       aiVoicePlaceholder: 'For example: warm, concise, clear CTA',

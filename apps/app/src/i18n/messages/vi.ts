@@ -11416,7 +11416,7 @@ export const vi = {
       aiBriefLabel: 'Mô tả nội dung chiến dịch',
       aiBriefPlaceholder: 'Nhập thông tin ưu đãi, thông báo, mốc thời gian hoặc liên kết cần đưa vào thư...',
       aiBriefNeeded: 'Hãy nhập mô tả chiến dịch trước khi nhờ AI soạn nháp.',
-      aiAudienceLabel: 'Mô tả tệp người nhận (không bắt buộc)',
+      aiAudienceLabel: 'Gợi ý nhóm khách hàng cho AI (không bắt buộc)',
       aiAudiencePlaceholder: 'Ví dụ: khách hàng doanh nghiệp nhỏ đang dùng gói kế toán',
       aiVoiceLabel: 'Giọng văn / phong cách (không bắt buộc)',
       aiVoicePlaceholder: 'Ví dụ: thân thiện, ngắn gọn, rõ lời kêu gọi hành động',
