@@ -88,10 +88,10 @@ suite('conversation move guard on PostgreSQL (#3139)', () => {
       await c.query("INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('desk.agent', 'kernel.conversation.direct.read') ON CONFLICT DO NOTHING");
       await c.query("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh thử', $4)", [orgId, connectionId, `acct-${randomUUID().slice(0, 8)}`, owner]);
       for (const [id, thread, kind] of [[a, 'move-a', 'comment_thread'], [b, 'move-b', 'comment_thread'], [priv, 'private:move', 'direct']] as const) {
-        await c.query('INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, last_seq) VALUES ($1, $2, $3, $4, $5, 1)', [orgId, id, connectionId, kind, thread]);
+        await c.query('INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, last_seq) VALUES ($1, $2, $3, $4, $5, $6)', [orgId, id, connectionId, kind, thread, id === b ? 2 : 1]);
       }
       await c.query("INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body) VALUES ($1, $2, $3, $4, 'comment_thread', 1, 'in', now(), 'contact', 'một')", [orgId, m1, a, connectionId]);
-      await c.query("INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body) VALUES ($1, $2, $3, $4, 'comment_thread', 1, 'in', now(), 'contact', 'hai')", [orgId, m2, b, connectionId]);
+      await c.query("INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body) VALUES ($1, $2, $3, $4, 'comment_thread', 2, 'in', now(), 'contact', 'hai')", [orgId, m2, b, connectionId]);
       await c.query("INSERT INTO ludy_kernel.conversation_note (org_id, id, conversation_id, author_user_id, body) VALUES ($1, $2, $3, $4, 'ghi chú')", [orgId, note, a, owner]);
     });
     return { orgId, owner, member, a, b, priv, m1, m2, note };
