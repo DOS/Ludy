@@ -48,6 +48,14 @@ export const PROJECT_TASK_LABELS_MAX = 10;
 export const PROJECT_MILESTONE_NAME_MAX = 120;
 export const PROJECT_MILESTONE_DESCRIPTION_MAX = 2000;
 export const PROJECT_MILESTONES_ACTIVE_MAX = 50;
+export const PROJECT_ISSUE_TEMPLATE_NAME_MAX = 120;
+export const PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX = 40;
+export const PROJECT_ISSUE_TEMPLATE_BODY_MAX = 4000;
+export const PROJECT_ISSUE_TEMPLATES_MAX = 20;
+export const PROJECT_TASK_SUB_ISSUES_MAX = 100;
+export const PROJECT_TASK_ATTACHMENTS_MAX = 20;
+export const PROJECT_TASK_ATTACHMENT_MAX_BYTES = 26_214_400;
+export const PROJECT_TASK_ATTACHMENT_FILENAME_MAX = 255;
 
 export const PROJECT_TASK_PRIORITIES = ['none', 'low', 'medium', 'high', 'urgent'] as const;
 export type ProjectTaskPriority = (typeof PROJECT_TASK_PRIORITIES)[number];
@@ -112,6 +120,22 @@ export const zProjectMilestone = z.object({
   doneTaskCount: z.number().int().nonnegative(),
 });
 export type ProjectMilestone = z.infer<typeof zProjectMilestone>;
+
+export const zProjectIssueTemplate = z.object({
+  id: zId,
+  projectId: zId,
+  name: z.string(),
+  issueType: zProjectTaskIssueType,
+  defaultPriority: zProjectTaskPriority,
+  defaultLabelIds: z.array(zId),
+  titlePrefix: z.string().nullable(),
+  bodyTemplate: z.string().nullable(),
+  sortKey: z.string(),
+  createdBy: zId.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectIssueTemplate = z.infer<typeof zProjectIssueTemplate>;
 export const PROJECT_WORKLOAD_HORIZONS = ['1w', '2w', '4w'] as const;
 export type ProjectWorkloadHorizon = (typeof PROJECT_WORKLOAD_HORIZONS)[number];
 export const zProjectWorkloadHorizon = z.enum(PROJECT_WORKLOAD_HORIZONS);
@@ -420,6 +444,7 @@ export const zProjectTaskCreate = z.strictObject({
   issueType: zProjectTaskIssueType.optional(),
   milestoneId: zId.nullable().optional(),
   labelIds: z.array(zId).max(PROJECT_TASK_LABELS_MAX).optional(),
+  templateId: zId.optional(),
 });
 export type ProjectTaskCreateInput = z.infer<typeof zProjectTaskCreate>;
 
@@ -516,11 +541,17 @@ export const zProjectTaskCard = z.object({
   taskNumber: z.number().int().positive().nullable().optional(),
   taskKey: z.string().nullable().optional(),
   githubLinkCount: z.number().int().nonnegative().optional(),
+  projectTaskId: zId.optional(),
   priority: zProjectTaskPriority.optional(),
   issueType: zProjectTaskIssueType.optional(),
   milestoneId: zId.nullable().optional(),
   milestoneName: z.string().nullable().optional(),
   labels: z.array(zProjectLabelSummary).optional(),
+  parentProjectTaskId: zId.nullable().optional(),
+  parentTaskId: zId.nullable().optional(),
+  subIssueCount: z.number().int().nonnegative().optional(),
+  subIssueDoneCount: z.number().int().nonnegative().optional(),
+  attachmentCount: z.number().int().nonnegative().optional(),
 });
 export type ProjectTaskCard = z.infer<typeof zProjectTaskCard>;
 
@@ -632,6 +663,7 @@ export const zProjectBoard = z.object({
   columns: z.array(zProjectColumn).optional(),
   labels: z.array(zProjectLabel).optional(),
   milestones: z.array(zProjectMilestone).optional(),
+  issueTemplates: z.array(zProjectIssueTemplate).optional(),
   tasks: z.array(zProjectTaskCard),
   activeCycle: zProjectCycle.nullable().optional(),
   totalVisible: z.number().int().nonnegative(),
@@ -2155,5 +2187,210 @@ export const zProjectTaskSetMetadataResult = z.object({
   labels: z.array(zProjectLabelSummary),
 });
 export type ProjectTaskSetMetadataResult = z.infer<typeof zProjectTaskSetMetadataResult>;
+
+// Wave 11 Slice 2 (#6340): Issue templates, 1-level sub-issues, and isolated task attachments.
+export const zProjectIssueTemplatesListInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectIssueTemplatesListInput = z.infer<typeof zProjectIssueTemplatesListInput>;
+
+export const zProjectIssueTemplatesListResult = z.object({
+  projectId: zId,
+  templates: z.array(zProjectIssueTemplate),
+});
+export type ProjectIssueTemplatesListResult = z.infer<typeof zProjectIssueTemplatesListResult>;
+
+export const zProjectIssueTemplateCreateInput = z.strictObject({
+  projectId: zId,
+  name: z.string().trim().min(1).max(PROJECT_ISSUE_TEMPLATE_NAME_MAX),
+  issueType: zProjectTaskIssueType.optional(),
+  defaultPriority: zProjectTaskPriority.optional(),
+  defaultLabelIds: z.array(zId).max(PROJECT_TASK_LABELS_MAX).optional(),
+  titlePrefix: z.string().trim().min(1).max(PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX).nullable().optional(),
+  bodyTemplate: z.string().max(PROJECT_ISSUE_TEMPLATE_BODY_MAX).nullable().optional(),
+});
+export type ProjectIssueTemplateCreateInput = z.input<typeof zProjectIssueTemplateCreateInput>;
+
+export const zProjectIssueTemplateUpdateFields = z.strictObject({
+  projectId: zId,
+  templateId: zId,
+  name: z.string().trim().min(1).max(PROJECT_ISSUE_TEMPLATE_NAME_MAX).optional(),
+  issueType: zProjectTaskIssueType.optional(),
+  defaultPriority: zProjectTaskPriority.optional(),
+  defaultLabelIds: z.array(zId).max(PROJECT_TASK_LABELS_MAX).optional(),
+  titlePrefix: z.string().trim().min(1).max(PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX).nullable().optional(),
+  bodyTemplate: z.string().max(PROJECT_ISSUE_TEMPLATE_BODY_MAX).nullable().optional(),
+});
+export const validIssueTemplateUpdateInput = (v: {
+  name?: string | undefined;
+  issueType?: ProjectTaskIssueType | undefined;
+  defaultPriority?: ProjectTaskPriority | undefined;
+  defaultLabelIds?: string[] | undefined;
+  titlePrefix?: string | null | undefined;
+  bodyTemplate?: string | null | undefined;
+}): boolean =>
+  v.name !== undefined ||
+  v.issueType !== undefined ||
+  v.defaultPriority !== undefined ||
+  v.defaultLabelIds !== undefined ||
+  v.titlePrefix !== undefined ||
+  v.bodyTemplate !== undefined;
+export const PROJECT_ISSUE_TEMPLATE_UPDATE_ISSUE = {
+  message: 'Provide at least one field to update (name, issueType, defaultPriority, defaultLabelIds, titlePrefix, or bodyTemplate)',
+  path: ['name'],
+};
+export const zProjectIssueTemplateUpdateInput = zProjectIssueTemplateUpdateFields.refine(
+  validIssueTemplateUpdateInput,
+  PROJECT_ISSUE_TEMPLATE_UPDATE_ISSUE,
+);
+export type ProjectIssueTemplateUpdateInput = z.infer<typeof zProjectIssueTemplateUpdateInput>;
+
+export const zProjectIssueTemplateMutateResult = z.object({
+  template: zProjectIssueTemplate,
+});
+export type ProjectIssueTemplateMutateResult = z.infer<typeof zProjectIssueTemplateMutateResult>;
+
+export const zProjectIssueTemplateDeleteInput = z.strictObject({
+  projectId: zId,
+  templateId: zId,
+});
+export type ProjectIssueTemplateDeleteInput = z.infer<typeof zProjectIssueTemplateDeleteInput>;
+
+export const zProjectIssueTemplateDeleteResult = z.object({
+  projectId: zId,
+  templateId: zId,
+  deleted: z.boolean(),
+});
+export type ProjectIssueTemplateDeleteResult = z.infer<typeof zProjectIssueTemplateDeleteResult>;
+
+export const zProjectSubIssue = z.object({
+  projectTaskId: zId,
+  taskId: zId,
+  projectId: zId,
+  parentProjectTaskId: zId,
+  parentTaskId: zId,
+  title: z.string(),
+  tainted: z.boolean(),
+  status: zTaskStatus,
+  priority: zProjectTaskPriority,
+  issueType: zProjectTaskIssueType,
+  taskNumber: z.number().int().positive().nullable(),
+  taskKey: z.string().nullable(),
+  assigneePositionId: zId.nullable(),
+  due: z.string().nullable(),
+  checkedOut: z.boolean(),
+  sortKey: z.string(),
+  createdAt: z.string(),
+});
+export type ProjectSubIssue = z.infer<typeof zProjectSubIssue>;
+
+export const zProjectSubIssueParentRef = z.object({
+  projectTaskId: zId,
+  taskId: zId,
+  title: z.string(),
+  status: zTaskStatus,
+  taskNumber: z.number().int().positive().nullable(),
+  taskKey: z.string().nullable(),
+});
+export type ProjectSubIssueParentRef = z.infer<typeof zProjectSubIssueParentRef>;
+
+export const zProjectTaskListSubIssuesInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+});
+export type ProjectTaskListSubIssuesInput = z.infer<typeof zProjectTaskListSubIssuesInput>;
+
+export const zProjectTaskListSubIssuesResult = z.object({
+  projectId: zId,
+  projectTaskId: zId,
+  taskId: zId,
+  parent: zProjectSubIssueParentRef.nullable(),
+  subIssues: z.array(zProjectSubIssue),
+  subIssueCount: z.number().int().nonnegative(),
+  subIssueDoneCount: z.number().int().nonnegative(),
+});
+export type ProjectTaskListSubIssuesResult = z.infer<typeof zProjectTaskListSubIssuesResult>;
+
+export const zProjectTaskCreateSubIssueInput = z.strictObject({
+  projectId: zId,
+  parentTaskId: zId,
+  title: z.string().trim().min(1).max(PROJECT_TASK_TITLE_MAX),
+  description: z.string().max(10000).optional(),
+  assigneePositionId: zId.nullable().optional(),
+  startOn: zLocalDate.nullable().optional(),
+  due: z.iso.datetime().optional(),
+  status: z.enum(BOARD_TASK_STATUSES).optional(),
+  priority: zProjectTaskPriority.optional(),
+  issueType: zProjectTaskIssueType.optional(),
+  milestoneId: zId.nullable().optional(),
+  labelIds: z.array(zId).max(PROJECT_TASK_LABELS_MAX).optional(),
+});
+export type ProjectTaskCreateSubIssueInput = z.input<typeof zProjectTaskCreateSubIssueInput>;
+
+export const zProjectTaskCreateSubIssueResult = z.object({
+  projectId: zId,
+  parentTaskId: zId,
+  parentProjectTaskId: zId,
+  taskId: zId,
+  projectTaskId: zId,
+});
+export type ProjectTaskCreateSubIssueResult = z.infer<typeof zProjectTaskCreateSubIssueResult>;
+
+export const zProjectTaskSetParentInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+  parentTaskId: zId.nullable(),
+});
+export type ProjectTaskSetParentInput = z.infer<typeof zProjectTaskSetParentInput>;
+
+export const zProjectTaskSetParentResult = z.object({
+  projectId: zId,
+  taskId: zId,
+  projectTaskId: zId,
+  parentTaskId: zId.nullable(),
+  parentProjectTaskId: zId.nullable(),
+});
+export type ProjectTaskSetParentResult = z.infer<typeof zProjectTaskSetParentResult>;
+
+export const zProjectTaskAttachment = z.object({
+  id: zId,
+  projectId: zId,
+  projectTaskId: zId,
+  taskId: zId,
+  uploadedBy: zId.nullable(),
+  filename: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int().positive().max(PROJECT_TASK_ATTACHMENT_MAX_BYTES),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  createdAt: z.string(),
+});
+export type ProjectTaskAttachment = z.infer<typeof zProjectTaskAttachment>;
+
+export const zProjectTaskAttachmentListInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+});
+export type ProjectTaskAttachmentListInput = z.infer<typeof zProjectTaskAttachmentListInput>;
+
+export const zProjectTaskAttachmentListResult = z.object({
+  projectId: zId,
+  projectTaskId: zId,
+  taskId: zId,
+  attachments: z.array(zProjectTaskAttachment),
+});
+export type ProjectTaskAttachmentListResult = z.infer<typeof zProjectTaskAttachmentListResult>;
+
+export const zProjectTaskAttachmentDeleteInput = z.strictObject({
+  projectId: zId,
+  attachmentId: zId,
+});
+export type ProjectTaskAttachmentDeleteInput = z.infer<typeof zProjectTaskAttachmentDeleteInput>;
+
+export const zProjectTaskAttachmentDeleteResult = z.object({
+  projectId: zId,
+  attachmentId: zId,
+  deleted: z.boolean(),
+});
+export type ProjectTaskAttachmentDeleteResult = z.infer<typeof zProjectTaskAttachmentDeleteResult>;
 
 export * from './projects-portal.ts';
