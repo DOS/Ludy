@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { ORG_HEADER } from '@ludy/kernel-contract';
 import { S3BlobStore, contextTokenKeyBytes, parseVaultKey, type S3Sender } from '@ludy/kernel-runtime';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
-import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS } from './config.ts';
+import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS, isLocalUrl } from './config.ts';
 import { parseAllowedOrigins } from './cors.ts';
 import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { parseExportKey } from './export-seal.ts';
@@ -257,8 +257,10 @@ const BANK_FEED_FLAGS = [
 
 const baseUrlOf = (raw: string | undefined): string | null => (raw !== undefined && URL.canParse(raw) ? raw.replace(/\/+$/, '') : null);
 
-export function checkIntegrations(env: Env, publicDeployment: boolean): CheckResult[] {
+export function checkIntegrations(env: Env): CheckResult[] {
   const results: CheckResult[] = [];
+  // Public in the server's own sense (config.ts: PUBLIC_URL is not a localhost address; unset is the compose default http://localhost:8080), so a test-host flag fails here exactly where the server refuses it.
+  const publicDeployment = !isLocalUrl(value(env, 'PUBLIC_URL') ?? 'http://localhost:8080');
   const named = new Set(list(env['MARKETPLACE_PROVIDERS'], /,/));
   // MARKETPLACE_APP_PUSH: unset means `lazada` only, an empty value means none (docker-compose.yml passes ${MARKETPLACE_APP_PUSH-lazada}).
   const pushRaw = env['MARKETPLACE_APP_PUSH'];
@@ -273,7 +275,7 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
     const complete = set.length === names.length;
     const item = `Marketplace partner app (${adapter})`;
     if (set.length > 0 && !complete) {
-      results.push({ item, status: 'fail', message: `only ${set.join(', ')} of ${names.join(', ')} is set: set all of them or none (the server refuses to start)` });
+      results.push({ item, status: 'fail', message: `only ${set.join(', ')} of ${names.join(', ')} is set: set all of them or none (the server refuses to start). Cần làm: đặt đủ cả bộ khóa của ứng dụng ${adapter} hoặc xóa hết các biến đó.` });
       continue;
     }
     if (complete && !named.has(adapter)) {
@@ -292,7 +294,7 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
     const pushOn = pushListed.includes(adapter);
     pushActive ||= pushOn;
     if (appBase === null) {
-      results.push({ item, status: 'fail', message: 'PUBLIC_URL is unset or not a URL: the addresses to register on the platform cannot be built' });
+      results.push({ item, status: 'fail', message: 'PUBLIC_URL is unset or not a URL: the addresses to register on the platform cannot be built. Cần làm: đặt PUBLIC_URL là địa chỉ https công khai của Ludy.' });
       continue;
     }
     const redirect = adapter === 'shopee' ? `the domain ${new URL(appBase).host} as Shopee's "Redirect URL Domain" (the return address is ${appBase}/marketplace/oauth/shopee/callback)` : `${appBase}/marketplace/oauth/${adapter}/callback`;
@@ -309,7 +311,7 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
   if (pushRaw !== undefined) {
     for (const id of pushListed) {
       if (!(MARKETPLACE_ADAPTERS as readonly string[]).includes(id)) {
-        results.push({ item: 'Marketplace push', status: 'fail', message: `MARKETPLACE_APP_PUSH lists ${id}, which is not one of ${MARKETPLACE_ADAPTERS.join(', ')} (the server refuses to start)` });
+        results.push({ item: 'Marketplace push', status: 'fail', message: `MARKETPLACE_APP_PUSH lists ${id}, which is not one of ${MARKETPLACE_ADAPTERS.join(', ')} (the server refuses to start). Cần làm: bỏ id ${id} khỏi MARKETPLACE_APP_PUSH.` });
         continue;
       }
       const adapter = id as (typeof MARKETPLACE_ADAPTERS)[number];
@@ -321,7 +323,7 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
         results.push({
           item: 'Marketplace push',
           status: 'fail',
-          message: `MARKETPLACE_APP_PUSH lists ${adapter} but ${!named.has(adapter) ? `${adapter} is not named in MARKETPLACE_PROVIDERS` : `its app (${names.join(', ')}) is not set`}: its push is off and orders are read every 15 minutes`,
+          message: `MARKETPLACE_APP_PUSH lists ${adapter} but ${!named.has(adapter) ? `${adapter} is not named in MARKETPLACE_PROVIDERS` : `its app (${names.join(', ')}) is not set`}: its push is off and orders are read every 15 minutes. Cần làm: ${!named.has(adapter) ? `thêm ${adapter} vào MARKETPLACE_PROVIDERS và đặt bộ khóa ứng dụng` : `đặt bộ khóa ứng dụng ${adapter}`}, hoặc bỏ ${adapter} khỏi MARKETPLACE_APP_PUSH.`,
         });
       }
     }
@@ -341,11 +343,11 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
     const on = env[feed.on] === 'true';
     const test = env[feed.test] === 'true';
     const item = `Bank feed (${feed.name})`;
-    if (test && !on) results.push({ item, status: 'fail', message: `${feed.test}=true is set without ${feed.on}=true (the server refuses to start)` });
+    if (test && !on) results.push({ item, status: 'fail', message: `${feed.test}=true is set without ${feed.on}=true (the server refuses to start). Cần làm: bật cả ${feed.on}=true hoặc bỏ ${feed.test}.` });
     // Under docker compose the ludy service always has CREDENTIAL_KEY_FILE (docker-compose.yml), so the server's rule cannot fire there; only a deployment with no compose settings can lack the key.
-    if (on && !credentialKey && !composeDeploy) results.push({ item, status: 'fail', message: `${feed.on}=true seals each org's ${feed.name} token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)` });
+    if (on && !credentialKey && !composeDeploy) results.push({ item, status: 'fail', message: `${feed.on}=true seals each org's ${feed.name} token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE). Cần làm: đặt CREDENTIAL_KEY hoặc CREDENTIAL_KEY_FILE.` });
     if (on && test && publicDeployment) {
-      results.push({ item, status: 'fail', message: `${feed.test}=true reads ${feed.name}'s test environment, for the UAT run on a test machine only (the server refuses to start on a public address)` });
+      results.push({ item, status: 'fail', message: `${feed.test}=true reads ${feed.name}'s test environment, for the UAT run on a test machine only (the server refuses to start on a public address). Cần làm: bỏ ${feed.test}; chạy thử chỉ trên máy thử, không trên bản công khai.` });
     } else if (on && test) {
       results.push({ item, status: 'manual', message: `${feed.test}=true reads ${feed.name}'s test environment: take it off when the UAT run ends; the test token goes in only through the secret procedure, never into chat, an issue or the repository` });
     }
@@ -938,7 +940,7 @@ export function checkEnv(env: Env): CheckResult[] {
           },
         ]
       : []),
-    ...checkIntegrations(env, publicDeployment),
+    ...checkIntegrations(env),
     { item: 'Owner sign-off', status: 'manual', message: 'the owner records the sign-off in issue #308' },
   );
   return results;

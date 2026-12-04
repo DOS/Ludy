@@ -1082,15 +1082,17 @@ describe('Meta app secret *_PREVIOUS checks (#2776)', () => {
 
 // The integrations the owner's registrations switch on (#2522, #5491, #5492): the addresses to register, the silent traps, the test-only flags.
 describe('pilot-check integrations (#2522)', () => {
+  // Every secret value ends in TAIL, so a test can also tell that not even the last characters of a secret reach a message.
+  const TAIL = 'Zq9X';
   const PARTNER: Env = {
     MARKETPLACE_PROVIDERS: 'lazada,tiktok_shop,shopee',
     MARKETPLACE_LAZADA_APP_KEY: 'lazada-app-key-id',
-    MARKETPLACE_LAZADA_APP_SECRET: fake('lazada-app-secret', 32),
+    MARKETPLACE_LAZADA_APP_SECRET: `${fake('lazada-app-secret', 32)}${TAIL}`,
     MARKETPLACE_TIKTOK_APP_KEY: 'tiktok-app-key-id',
-    MARKETPLACE_TIKTOK_APP_SECRET: fake('tiktok-app-secret', 32),
+    MARKETPLACE_TIKTOK_APP_SECRET: `${fake('tiktok-app-secret', 32)}${TAIL}`,
     MARKETPLACE_TIKTOK_SERVICE_ID: 'tiktok-service-id',
     MARKETPLACE_SHOPEE_PARTNER_ID: '1234567',
-    MARKETPLACE_SHOPEE_PARTNER_KEY: fake('shopee-partner-key', 32),
+    MARKETPLACE_SHOPEE_PARTNER_KEY: `${fake('shopee-partner-key', 32)}${TAIL}`,
   };
   const CREDENTIAL_KEY = Buffer.alloc(32, 5).toString('base64');
   const integrations = (env: Env) => checkEnv(env).filter((r) => /^(Marketplace|Bank feed)/.test(r.item));
@@ -1170,6 +1172,37 @@ describe('pilot-check integrations (#2522)', () => {
     const text = JSON.stringify(integrations(env));
     for (const name of Object.values(MARKETPLACE_PARTNER_APP_ENV).flat()) expect(text, name).not.toContain(PARTNER[name] as string);
     expect(text).not.toContain(CREDENTIAL_KEY);
+    // Not a part either: the last characters of a secret, the credential key's last four and the first part of the Shopee partner id.
+    expect(text).not.toContain(TAIL);
+    expect(text).not.toContain(CREDENTIAL_KEY.slice(-4));
+    expect(text).not.toContain('1234567');
+  });
+
+  it('says what to do in Vietnamese on every failure', () => {
+    const bare: Env = { ...READY, COMPOSE_FILE: undefined, COMPOSE_PROFILES: undefined };
+    const envs: Env[] = [
+      { ...READY, MARKETPLACE_PROVIDERS: 'tiktok_shop', MARKETPLACE_TIKTOK_APP_KEY: 'k' },
+      { ...READY, MARKETPLACE_PROVIDERS: 'tiktok_shop,shopee', MARKETPLACE_APP_PUSH: 'tiktok_shop,shopee,etsy' },
+      { ...READY, BANK_FEED_SEPAY_SANDBOX: 'true' },
+      { ...READY, BANK_FEED_TINGEE_UAT: 'true' },
+      { ...bare, BANK_FEED_SEPAY: 'true' },
+      { ...READY, CREDENTIAL_KEY, BANK_FEED_SEPAY: 'true', BANK_FEED_SEPAY_SANDBOX: 'true' },
+      { ...READY, PUBLIC_URL: 'not a url', ...PARTNER },
+    ];
+    const fails = envs.flatMap((env) => integrations(env).filter((r) => r.status === 'fail'));
+    expect(fails.length).toBeGreaterThanOrEqual(8);
+    for (const r of fails) expect(r.message, r.message).toMatch(/ Cần làm: .+\.$/);
+  });
+
+  it('decides what a public deployment is by the rule of config.ts: PUBLIC_URL is not localhost, 127.0.0.1 or [::1]', () => {
+    const on = { CREDENTIAL_KEY, BANK_FEED_SEPAY: 'true', BANK_FEED_SEPAY_SANDBOX: 'true' };
+    // 127.0.0.2 is not a localhost address to config.ts (so the server refuses the flag there), though it is loopback.
+    expect(of({ ...READY, PUBLIC_URL: 'http://127.0.0.2:8080', ...on }, 'Bank feed (SePay)').map((r) => r.status)).toEqual(['fail']);
+    for (const url of ['http://localhost:8080', 'http://127.0.0.1:8080', 'http://[::1]:8080']) {
+      expect(of({ ...READY, PUBLIC_URL: url, ...on }, 'Bank feed (SePay)').map((r) => r.status), url).toEqual(['manual']);
+    }
+    // PUBLIC_URL unset is the compose default, http://localhost:8080.
+    expect(of({ ...READY, PUBLIC_URL: undefined, ...on }, 'Bank feed (SePay)').map((r) => r.status)).toEqual(['manual']);
   });
 
   it('keeps the partner app variables in step with .env.example and docker-compose.yml', () => {
@@ -1185,7 +1218,7 @@ describe('pilot-check integrations (#2522)', () => {
     // Under docker compose the ludy service always has CREDENTIAL_KEY_FILE, so READY (a compose deployment with neither variable) is not failed.
     expect(of({ ...READY, BANK_FEED_SEPAY: 'true' }, 'Bank feed (SePay)').map((r) => r.status)).toEqual(['manual']);
     const bare: Env = { ...READY, COMPOSE_FILE: undefined, COMPOSE_PROFILES: undefined };
-    expect(of({ ...bare, BANK_FEED_SEPAY: 'true' }, 'Bank feed (SePay)').map((r) => `${r.status}: ${r.message}`)).toContain("fail: BANK_FEED_SEPAY=true seals each org's SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)");
+    expect(of({ ...bare, BANK_FEED_SEPAY: 'true' }, 'Bank feed (SePay)').map((r) => `${r.status}: ${r.message}`)).toContainEqual(expect.stringMatching(/^fail: BANK_FEED_SEPAY=true seals each org's SePay token: set CREDENTIAL_KEY \(or CREDENTIAL_KEY_FILE\)\. Cần làm: /));
     expect(of({ ...bare, BANK_FEED_TINGEE: 'true' }, 'Bank feed (Tingee)').map((r) => r.status)).toContain('fail');
     expect(of({ ...bare, BANK_FEED_TINGEE: 'true', CREDENTIAL_KEY_FILE: '/run/secrets/credential.key' }, 'Bank feed (Tingee)')).toEqual([]);
     expect(messageOf({ ...READY, BANK_FEED_SEPAY_SANDBOX: 'true' }, 'Bank feed (SePay)')).toContain('BANK_FEED_SEPAY_SANDBOX=true is set without BANK_FEED_SEPAY=true');
