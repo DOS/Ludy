@@ -98,7 +98,9 @@ function syncDeliveryStatusFromMail(
   ) {
     return {
       status: 'failed',
-      errorCode: mail.error_code ?? mail.status.toUpperCase(),
+      errorCode:
+        mail.error_code ??
+        (mail.status === 'suppressed' ? 'MAIL_SUPPRESSED' : mail.status.toUpperCase()),
       sentAt: null,
       providerMessageId: mail.provider_message_id,
     };
