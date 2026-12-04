@@ -271,9 +271,13 @@ SUITE('Dy contact signature extraction over HTTP API on PostgreSQL 17 (#6496)', 
     expect(extractOff.status).toBe(200);
     expect((extractOff.body as ContactProfileExtractOutput).ai).toBe('off');
 
-    // 3. Viewer is refused (403) and outsider gets 404.
+    // 3. Viewer and non-member outsider are refused (403); outsider in their own org gets 404 cross-org.
     expect((await rpc(appOn, 'crm/contacts/profileExtract', viewer, { partyId })).status).toBe(403);
-    expect((await rpc(appOn, 'crm/contacts/profileExtract', outsider, { partyId })).status).toBe(404);
+    expect((await rpc(appOn, 'crm/contacts/profileExtract', outsider, { partyId })).status).toBe(403);
+    const otherCreated = await rpc(appOn, 'org/create', outsider, { name: 'Tổ chức khác', idempotencyKey: randomUUID() }, { slug: null });
+    expect(otherCreated.status).toBe(200);
+    const otherSlug = String(otherCreated.body?.slug);
+    expect((await rpc(appOn, 'crm/contacts/profileExtract', outsider, { partyId }, { slug: otherSlug })).status).toBe(404);
 
     // 4. Happy path on appOn: extracts jobTitle, website, phone, and companyHint.
     nextReplyJson = JSON.stringify({

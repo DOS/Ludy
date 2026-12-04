@@ -398,12 +398,13 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
     };
     await expect(execute(o, 'crm.contact.profile_extract.audit', auditPayload, o.viewer)).rejects.toMatchObject({ status: 403 });
     await expect(execute(o, 'crm.contact.profile_extract.audit', auditPayload, o.dmMember)).resolves.toEqual({ ok: true });
-    const extractAuditRows = await adminPool.query<{ detail: Record<string, unknown> }>(
-      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.contact.profile_extract.audit'",
+    const extractAuditRows = await adminPool.query<{ outcome: string; detail: Record<string, unknown> }>(
+      "SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.contact.profile_extract.audit' ORDER BY id ASC",
       [o.orgId],
     );
-    expect(extractAuditRows.rows).toHaveLength(1);
-    expect(extractAuditRows.rows[0]?.detail).toMatchObject({
+    const okAuditRows = extractAuditRows.rows.filter((r) => r.outcome === 'ok');
+    expect(okAuditRows).toHaveLength(1);
+    expect(okAuditRows[0]?.detail).toMatchObject({
       targetPartyId: created.partyId,
       aiState: 'ok',
       messagesCount: 1,
@@ -411,5 +412,8 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       fieldsCount: 1,
       refusedCode: null,
     });
+    for (const row of extractAuditRows.rows) {
+      expect(JSON.stringify(row.detail)).not.toContain('newer@client.test');
+    }
   });
 });
