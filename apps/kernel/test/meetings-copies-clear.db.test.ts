@@ -634,7 +634,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     const goneTriaged = await exec<{ taskId: string }>('owner', 'projects.triage.accept', { itemId: triageGoneId });
 
     const { readFileSync } = await import('node:fs');
-    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270421040000_ludy_meetings_deal_update_note_clear.sql', import.meta.url)), 'utf8');
+    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270421110000_ludy_meetings_deal_update_note_clear.sql', import.meta.url)), 'utf8');
     const backfill = file.slice(file.indexOf('-- The backfill:'));
     await admin((c) => c.query(backfill));
 
