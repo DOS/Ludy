@@ -149,6 +149,7 @@ const ALLOWED: Record<string, Record<string, string>> = {
     'lines <- lines.length': 'count of sales order lines copied from an accepted quote',
   },
   'modules/finance/src/period-lock.ts': { 'reason <- input.reason': "why a period was locked, a member's free text, in the audit log as before and not in the personal-data registry: #4109" },
+  'modules/finance/src/stock.ts': { 'reason <- input.reason': "why a stock move was reversed (#2618), a member's free text, in the audit log as the period lock's and the voided number's reasons are, and not in the personal-data registry: #4109" },
   'modules/meetings/src/links.ts': { "reason <- ' '": 'the code DEAL_DELETED written out at the call' },
   'modules/meetings/src/meetings.ts': { 'reason <- input.reason': "why a recording was stopped, the command's own input, in the audit log as before; free text not in the personal-data registry: #4109" },
   'apps/kernel/src/org-purge.ts': { 'reason <- input.reason': "why an owner purged an org, the owner's free text, in the audit log as before and not in the personal-data registry: #4109" },
