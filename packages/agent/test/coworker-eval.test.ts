@@ -154,6 +154,17 @@ function createStubRuntime() {
         text = JSON.stringify({
           items: [{ n: 1, status: 'confirmed', r: 1, quote: 'Ben anh dong y voi bao gia nay.' }],
         });
+      } else if (feature === 'meetings.quote_check') {
+        text = JSON.stringify({
+          discrepancies: [
+            {
+              field: 'line',
+              lineNo: 1,
+              ref: 'D1',
+              why: 'Bien ban chot giam gia 10% cho Goi CRM nhung dong 1 dang de chiet khau 0%.',
+            },
+          ],
+        });
       } else if (feature === 'meetings.deal_update') {
         text = JSON.stringify({ nextStep: { text: 'Gui tai lieu ke hoach cho Lan.', item: 1 }, note: 'Hai ben thong nhat chot ke hoach ban hang.' });
       } else if (feature === 'notes.summary') {

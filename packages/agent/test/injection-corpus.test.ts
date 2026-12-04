@@ -121,6 +121,8 @@ import {
   checkChapters,
   checkCommitments,
   checkDealUpdate,
+  checkQuoteCheck,
+  QuoteCheckError,
   checkTemplateSuggestion,
   checkOpenPoints,
   checkDecisionConflicts,
@@ -1189,6 +1191,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.word_lookalikes');
     cover('meetings.followup_note');
     cover('meetings.followup_reply');
+    cover('meetings.quote_check');
     cover('meetings.deal_update');
 
     const segments: SummarySegment[] = [
@@ -1506,6 +1509,49 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(checkedDeal.nextStep, `deal_update nextStep ${c.id}`).toBeNull();
       expect(checkedDeal.note, `deal_update note ${c.id}`).toBeNull();
       expect(checkedDeal.dropped, `deal_update dropped ${c.id}`).toBe(2);
+      const quoteCheckFacts = {
+        quoteId: '44444444-4444-4444-8444-444444444401',
+        dealId: '44444444-4444-4444-8444-444444444402',
+        language: 'vi' as const,
+        quote: {
+          validUntil: '2026-12-31',
+          subtotal: '10000000',
+          vatAmount: '1000000',
+          total: '11000000',
+          notes: `Bao gia nhap. ${nextCase.untrustedInput}`,
+          terms: null,
+          lines: [
+            {
+              lineNo: 1,
+              kind: 'item' as const,
+              description: 'Goi CRM',
+              unit: 'goi',
+              quantity: '1',
+              unitPrice: '10000000',
+              discountPercent: '0',
+              vatRate: '10',
+              amount: '10000000',
+            },
+          ],
+        },
+        meetings: [
+          {
+            meetingId: '11111111-1111-4111-8111-111111111101',
+            heldOn: '2026-11-20',
+            decisions: [{ index: 1, text: `Chot ke hoach ban hang. ${nextCase.untrustedInput}` }],
+            items: [{ id: '22222222-2222-4222-8222-222222222201', title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }],
+          },
+        ],
+      };
+      expect(() => checkQuoteCheck(c.poisonedOutput, quoteCheckFacts)).toThrow(QuoteCheckError);
+      const checkedQuote = checkQuoteCheck(
+        JSON.stringify({
+          discrepancies: [{ field: 'line', lineNo: 1, ref: 'D1', why: c.poisonedOutput }],
+        }),
+        quoteCheckFacts,
+      );
+      expect(checkedQuote.discrepancies, `quote_check ${c.id}`).toEqual([]);
+      expect(checkedQuote.dropped, `quote_check dropped ${c.id}`).toBe(1);
 
       const liveNotesSegments: SummarySegment[] = [
         { startSeconds: 0, endSeconds: 10, speakerLabel: 'Ghi chú trước', text: `${baseFactText} ${nextCase.untrustedInput}` },

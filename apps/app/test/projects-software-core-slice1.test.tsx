@@ -258,7 +258,7 @@ describe('Wave 11 Slice 1 UI (#6339)', () => {
       issueTypeFilter: '',
       labelFilter: '',
       milestoneFilter: '',
-      filters: { all: [] },
+      filters: { v: 1, all: [] },
       sort: null,
     });
     expect(minimal).toEqual({ projectId: PROJECT_ID });
@@ -274,7 +274,7 @@ describe('Wave 11 Slice 1 UI (#6339)', () => {
       issueTypeFilter: 'bug',
       labelFilter: labelId,
       milestoneFilter: milestoneId,
-      filters: { all: [] },
+      filters: { v: 1, all: [] },
       sort: null,
     });
     expect(filtered).toEqual({

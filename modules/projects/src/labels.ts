@@ -172,13 +172,13 @@ export async function syncTaskLabels(
   now: Date,
   nextLabelIds: readonly string[],
 ): Promise<void> {
+  // Caller holds FOR UPDATE on the parent project_task / project row; omit FOR UPDATE here because project_task_label revokes UPDATE (#6339).
   const currentRows = await trx
     .selectFrom('ludy_projects.project_task_label')
     .select('label_id')
     .where('org_id', '=', orgId)
     .where('project_id', '=', projectId)
     .where('project_task_id', '=', projectTaskId)
-    .forUpdate()
     .execute();
   const currentSet = new Set(currentRows.map((r) => r.label_id));
   const nextSet = new Set(nextLabelIds);
@@ -363,6 +363,13 @@ export const projectLabelDelete = defineCommand({
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
+
+    await ctx.trx
+      .deleteFrom('ludy_projects.project_task_label')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('label_id', '=', input.labelId)
+      .execute();
 
     const deletedRows = await ctx.trx
       .deleteFrom('ludy_projects.project_label')

@@ -347,6 +347,14 @@ export const projectMilestoneDelete = defineCommand({
     assertCanManage(ctx, project, userId);
     assertNotArchived(project);
 
+    await ctx.trx
+      .updateTable('ludy_projects.project_task')
+      .set({ milestone_id: null })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('milestone_id', '=', input.milestoneId)
+      .execute();
+
     const deletedRows = await ctx.trx
       .deleteFrom('ludy_projects.project_milestone')
       .where('org_id', '=', ctx.orgId)

@@ -1,8 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Wave 11 Slice 1 (#6339, parent #6290, ADR-0064):
--- Restate ludy_kernel.org_purge verbatim from 20270419020000_ludy_kernel_org_purge_email_campaigns.sql
--- adding ludy_projects.project_task_label, ludy_projects.project_label, and
--- ludy_projects.project_milestone in FK-safe order ahead of project_task and project.
+-- Issue #545 (Email E8):
+-- Restate ludy_kernel.org_purge from 20270419020000_ludy_kernel_org_purge_email_campaigns.sql
+-- adding ludy_email.campaign_link inside the ludy.org_purge window before ludy_email.campaign.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -60,7 +59,7 @@ DECLARE
     'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_task', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
-    'ludy_projects.project_task_label', 'ludy_projects.project_label', 'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_milestone', 'ludy_projects.project_member', 'ludy_projects.member_capacity', 'ludy_projects.project',
+    'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_member', 'ludy_projects.member_capacity', 'ludy_projects.project',
     'ludy_kernel.activity', 'ludy_kernel.agent_wakeup', 'ludy_kernel.extraction',
     'ludy_kernel.push_subscription', 'ludy_kernel.native_push_device', 'ludy_kernel.native_push_sent', 'ludy_kernel.notification', 'ludy_kernel.notification_mute', 'ludy_kernel.inbox_item',
     'ludy_kernel.mail_event', 'ludy_kernel.mail_suppression', 'ludy_kernel.mail_message',
@@ -100,6 +99,9 @@ BEGIN
   END IF;
 
   PERFORM pg_catalog.set_config('ludy.org_purge', v_org::text, true);
+  DELETE FROM ludy_email.campaign_link cl WHERE cl.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.campaign_link', v_n);
   DELETE FROM ludy_email.campaign_recipient cr WHERE cr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_email.campaign_recipient', v_n);

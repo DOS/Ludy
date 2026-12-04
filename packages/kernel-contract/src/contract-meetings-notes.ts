@@ -374,6 +374,11 @@ import {
   zDealUpdateStatus,
 } from './meeting-deal-update.ts';
 import {
+  zQuoteCheckAnswer,
+  zQuoteCheckInput,
+  zQuoteCheckStatus,
+} from './meeting-quote-check.ts';
+import {
   zFollowupDraft,
   zFollowupDraftAsk,
   zFollowupNoteAnswer,
@@ -915,5 +920,10 @@ export const meetingsContract = {
   readers: {
     add: oc.input(zMeetingReaderAdd).output(zMeetingReaderResult),
     remove: oc.input(zMeetingReaderRemove).output(zMeetingReaderResult),
+  },
+  // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337, Proposal 3 on #932).
+  quoteCheck: {
+    status: oc.input(zQuoteCheckInput).output(zQuoteCheckStatus),
+    check: oc.input(zQuoteCheckInput).output(zQuoteCheckAnswer),
   },
 };

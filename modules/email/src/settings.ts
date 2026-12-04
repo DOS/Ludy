@@ -6,18 +6,24 @@ import { setSpfInclude } from './domain.ts';
 
 let deploymentFrom: string | null = null;
 let webhookComplaintsSupported = false;
+let currentBrandName = 'Ludy';
 
 export function configureEmail(settings: {
   spfInclude?: string | null | undefined;
   deploymentFrom?: string | null | undefined;
   complaintsSupported?: boolean | undefined;
+  brandName?: string | undefined;
 }): void {
   setSpfInclude(settings.spfInclude ?? null);
   deploymentFrom = settings.deploymentFrom ?? null;
   if (settings.complaintsSupported !== undefined) {
     webhookComplaintsSupported = settings.complaintsSupported;
   }
+  if (settings.brandName !== undefined && settings.brandName.trim() !== '') {
+    currentBrandName = settings.brandName.trim();
+  }
 }
 
 export const deploymentSender = (): string | null => deploymentFrom;
 export const complaintsSupported = (): boolean => webhookComplaintsSupported;
+export const deploymentBrandName = (): string => currentBrandName;

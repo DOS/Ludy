@@ -677,6 +677,10 @@ export const KERNEL_ERROR_CODES = [
   'FOLLOWUP_REPLY_NO_INBOX',
   'FOLLOWUP_REPLY_AUTO_DRAFT_OFF',
   'FOLLOWUP_REPLY_BUSY',
+  // Checking a draft quote against published meeting minutes before sending (#6337).
+  'QUOTE_CHECK_NO_MINUTES',
+  'QUOTE_CHECK_AUTO_DRAFT_OFF',
+  'QUOTE_CHECK_BUSY',
   // Transcription as the recorder's own Vy (#2578, M4b).
   'TRANSCRIBE_OFF',
   'TRANSCRIBE_NO_BROKER',
@@ -2263,6 +2267,9 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'FOLLOWUP_REPLY_NO_INBOX',
   'FOLLOWUP_REPLY_AUTO_DRAFT_OFF',
   'FOLLOWUP_REPLY_BUSY',
+  'QUOTE_CHECK_NO_MINUTES',
+  'QUOTE_CHECK_AUTO_DRAFT_OFF',
+  'QUOTE_CHECK_BUSY',
 ]);
 
 export function isKernelErrorCode(code: string): code is KernelErrorCode {

@@ -2,7 +2,6 @@
 // Client-side ordering, filtering and view helpers for Projects (issue #2591, ADR-0048, plan §9 P2).
 import {
   PROJECT_COLUMN_COLORS,
-  PROJECT_LABEL_COLOR_TOKENS,
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
   type BoardTaskStatus,
@@ -24,7 +23,7 @@ import type { ProjectIconName } from '@ludy/ui/components/project-icon';
 import type { TaskStatus } from './agents.ts';
 import { installedModules } from './org-modules.ts';
 
-export { PROJECT_COLUMN_COLORS, PROJECT_LABEL_COLOR_TOKENS, PROJECT_TASK_ISSUE_TYPES, PROJECT_TASK_PRIORITIES };
+export { PROJECT_COLUMN_COLORS, PROJECT_TASK_ISSUE_TYPES, PROJECT_TASK_PRIORITIES };
 
 export const COLUMN_COLOR_DOT_CLASS: Record<ProjectColumnColor, string> = {
   neutral: 'bg-muted-foreground/50',

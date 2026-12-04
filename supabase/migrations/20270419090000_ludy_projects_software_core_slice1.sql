@@ -109,9 +109,6 @@ CREATE INDEX IF NOT EXISTS project_milestone_creator_idx
   WHERE created_by IS NOT NULL;
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_projects.project_milestone');
-REVOKE UPDATE ON ludy_projects.project_milestone FROM ludy_tenant;
-GRANT UPDATE (name, description, target_on, status, sort_key, updated_at)
-  ON ludy_projects.project_milestone TO ludy_tenant;
 
 DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.project_milestone;
 CREATE POLICY briefing_sealed_closed ON ludy_projects.project_milestone
@@ -239,9 +236,6 @@ CREATE INDEX IF NOT EXISTS project_label_project_idx
   ON ludy_projects.project_label (org_id, project_id, created_at, id);
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_projects.project_label');
-REVOKE UPDATE ON ludy_projects.project_label FROM ludy_tenant;
-GRANT UPDATE (name, color_token, description)
-  ON ludy_projects.project_label TO ludy_tenant;
 
 DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.project_label;
 CREATE POLICY briefing_sealed_closed ON ludy_projects.project_label
