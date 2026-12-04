@@ -11,7 +11,7 @@ import {
   type EmailTemplateLocale,
 } from '@ludy/kernel-contract';
 import { lintEmailTemplate } from './blocks.ts';
-import { safeRenderedUrl } from './render.ts';
+import { safeRenderedUrl, substituteFields } from './render.ts';
 
 export function stripQcPrefix(subject: string): string {
   let s = subject.trimStart();
@@ -116,15 +116,26 @@ export interface CampaignOutboundLink {
   readonly targetUrl: string;
 }
 
-export function extractCampaignOutboundLinks(blocks: readonly EmailBlock[]): CampaignOutboundLink[] {
+export function extractCampaignOutboundLinks(
+  blocks: readonly EmailBlock[],
+  sharedFields: Readonly<Record<string, string | null | undefined>> = {},
+): CampaignOutboundLink[] {
   const seen = new Set<string>();
   const links: CampaignOutboundLink[] = [];
 
   const consider = (raw: string | undefined) => {
     if (!raw) return;
     const trimmed = raw.trim();
-    if (!trimmed || trimmed === '#' || /\{\{(?:unsubscribe_url|preferences_url)\}\}/.test(trimmed)) return;
-    const safe = safeRenderedUrl(trimmed, ['https:', 'http:']);
+    if (!trimmed || trimmed === '#') return;
+    // Only record links whose merge tags are strictly campaign-shared fields; skip recipient-specific or unknown tags.
+    for (const match of trimmed.matchAll(/\{\{([a-z0-9_]+)\}\}/g)) {
+      const key = match[1]!;
+      const val = sharedFields[key];
+      if (val === undefined || val === null) return;
+    }
+    const resolved = substituteFields(trimmed, sharedFields).trim();
+    if (!resolved || resolved === '#' || /\{\{[^}]*\}\}/.test(resolved)) return;
+    const safe = safeRenderedUrl(resolved, ['https:', 'http:']);
     if (safe === '#' || safe.length > 2048) return;
     try {
       const parsed = new URL(safe);

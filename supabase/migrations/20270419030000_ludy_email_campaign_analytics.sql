@@ -41,7 +41,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_staff boolean;
   v_actor text := ludy_kernel.ctx_actor_type();
-  v_campaign record;
+  v_campaign_status text;
   v_approved boolean;
 BEGIN
   SELECT r.rolsuper
@@ -69,7 +69,7 @@ BEGIN
   END IF;
 
   SELECT c.status
-    INTO v_campaign
+    INTO v_campaign_status
     FROM ludy_email.campaign c
    WHERE c.org_id = NEW.org_id AND c.id = NEW.campaign_id;
 
@@ -82,8 +82,8 @@ BEGIN
        AND ca.decision = 'approved'
   );
 
-  IF NOT FOUND
-     OR v_campaign.status NOT IN ('approved', 'scheduled', 'sending', 'paused', 'sent')
+  IF v_campaign_status IS NULL
+     OR v_campaign_status NOT IN ('approved', 'scheduled', 'sending', 'paused', 'sent')
      OR NOT v_approved THEN
     RAISE EXCEPTION 'CAMPAIGN_LINK_NOT_APPROVED' USING ERRCODE = '42501';
   END IF;
@@ -139,6 +139,9 @@ BEGIN
 
   IF TG_OP = 'INSERT' THEN
     IF v_actor IS DISTINCT FROM 'system' AND NOT v_is_manager THEN
+      RAISE EXCEPTION 'MARKETING_SETTING_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    IF NEW.click_tracking_enabled AND NOT v_is_manager THEN
       RAISE EXCEPTION 'MARKETING_SETTING_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     IF NEW.guard_paused_at IS NOT NULL OR NEW.guard_pause_reason IS NOT NULL

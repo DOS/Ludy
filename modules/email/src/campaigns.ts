@@ -2069,7 +2069,10 @@ export const emailCampaignDispatch = defineCommand({
     let queued = 0;
     if (toQueue.length > 0) {
       if (settingRow.click_tracking_enabled) {
-        const outboundLinks = extractCampaignOutboundLinks(parseBlocks(campaign.blocks));
+        const outboundLinks = extractCampaignOutboundLinks(parseBlocks(campaign.blocks), {
+          ...(from.orgName ? { org_name: from.orgName } : {}),
+          topic_name: campaign.topic_name,
+        });
         if (outboundLinks.length > 0) {
           await ctx.trx
             .insertInto('ludy_email.campaign_link')

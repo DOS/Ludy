@@ -285,10 +285,10 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     const status = await api.query<EmailMarketingStatus>('email.marketing.status', {}, { actor: asUser(owner.userId), orgId: owner.orgId });
     expect(status.setting.clickTrackingEnabled).toBe(false);
 
-    // Members cannot change click tracking setting.
+    // Members cannot change click tracking setting (even on a brand-new org with no setting row yet).
     await expect(
       api.execute('email.marketing_setting.update', { clickTrackingEnabled: true }, { actor: asUser(member.userId), orgId: owner.orgId }),
-    ).rejects.toThrow(/FORBIDDEN|Chủ sở hữu|quản trị viên|403|42501/i);
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     const topic = await api.execute<EmailTopic>(
       'email.topic.create',
@@ -577,8 +577,10 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     expect(resPromo.status).toBe(302);
     expect(resPromo.headers.get('location')).toBe(promoUrl);
 
-    // Tampered token, garbage token, unsubscribe token on /-/c/, unknown linkId, and forged arbitrary URL token -> 404.
-    const tampered = `${firstToken.slice(0, -1)}${firstToken.endsWith('A') ? 'B' : 'A'}`;
+    // MAC-tampered, non-canonical trailing Base64URL, garbage, unsubscribe token on /-/c/, unknown linkId, and forged arbitrary URL token -> 404.
+    const midChar = firstToken.charAt(130);
+    const tamperedMac = `${firstToken.slice(0, 130)}${midChar === 'A' ? 'B' : 'A'}${firstToken.slice(131)}`;
+    const tamperedTail = `${firstToken.slice(0, -1)}${firstToken.endsWith('A') ? 'B' : 'A'}`;
     const unsubTok = signUnsubscribeToken(
       { orgId: owner.orgId, contactPointId: contact.id, topicId: topic.id, mailId: randomUUID() },
       ring,
@@ -604,7 +606,7 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
       1,
     )!;
 
-    for (const badToken of [tampered, 'not-a-valid-token', unsubTok, arbitraryUrlToken, expiredToken]) {
+    for (const badToken of [tamperedMac, tamperedTail, 'not-a-valid-token', unsubTok, arbitraryUrlToken, expiredToken]) {
       const badRes = await app.request(`/-/c/${badToken}`);
       expect(badRes.status).toBe(404);
       expect(badRes.headers.get('location')).toBeNull();
@@ -653,6 +655,29 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
 
     const analyticsRotated = await api.query<EmailCampaignAnalytics>('email.campaign.analytics', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
     expect(analyticsRotated.totalClicks).toBe(4);
+
+    // HEAD requests on /-/c/:token never increment click counts.
+    const headRes = await rotatedApp.request(`/-/c/${firstToken}`, { method: 'HEAD' });
+    expect(headRes.status).toBe(405);
+    const analyticsAfterHead = await api.query<EmailCampaignAnalytics>('email.campaign.analytics', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+    expect(analyticsAfterHead.totalClicks).toBe(4);
+
+    // System actors cannot initialize click_tracking_enabled = true on first insert into marketing_setting.
+    const systemSeedOrg = await seedOrg('E8SysGuard');
+    const cGuard = await workerPool.connect();
+    try {
+      await cGuard.query('BEGIN');
+      await cGuard.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [systemSeedOrg.orgId]);
+      await expect(
+        cGuard.query(
+          `INSERT INTO ludy_email.marketing_setting (org_id, click_tracking_enabled) VALUES ($1::uuid, true)`,
+          [systemSeedOrg.orgId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await cGuard.query('ROLLBACK');
+    } finally {
+      cGuard.release();
+    }
 
     // Org purge cleans up ludy_email.campaign_link cleanly.
     const dayMs = 86_400_000;

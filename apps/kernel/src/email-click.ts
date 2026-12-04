@@ -73,13 +73,16 @@ export async function resolveCampaignClickRedirect(
   };
 }
 
+const HTML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  quot: '"',
+  '#39': "'",
+  lt: '<',
+  gt: '>',
+};
+
 function unescapeHtmlAttr(raw: string): string {
-  return raw
-    .replaceAll('&amp;', '&')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>');
+  return raw.replace(/&(amp|quot|#39|lt|gt);/g, (_m, key: string) => HTML_ENTITIES[key] ?? _m);
 }
 
 function escapeHtmlAttr(raw: string): string {
@@ -109,7 +112,7 @@ export function rewriteCampaignClickHtmlLinks(
   },
 ): string {
   return html.replace(/<a\b[^>]*>/gi, (anchorTag) =>
-    anchorTag.replace(/(\bhref\s*=\s*)(?:"([^"]*)"|'([^']*)')/i, (attrMatch, prefix: string, dq?: string, sq?: string) => {
+    anchorTag.replace(/((?:^|\s)href\s*=\s*)(?:"([^"]*)"|'([^']*)')/i, (attrMatch, prefix: string, dq?: string, sq?: string) => {
       const rawValue = dq ?? sq ?? '';
       const quote = dq !== undefined ? '"' : "'";
       const unescaped = unescapeHtmlAttr(rawValue).trim();

@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { extractCampaignOutboundLinks, renderEmailTemplate } from '@ludy/mod-email';
 import { loadConfig } from '../src/config.ts';
 import { rewriteCampaignClickHtmlLinks } from '../src/email-click.ts';
 import {
@@ -181,21 +182,49 @@ describe('email unsubscribe key ring and token codec (#543)', () => {
     const verified = verifyCampaignClickToken(clickTok, rotatedRing, t0 + 365 * 86_400_000);
     expect(verified).toMatchObject(payload);
 
-    // Expired or tampered click tokens fail verification.
+    // Expired, MAC-tampered, or non-canonical trailing Base64URL click tokens fail verification.
     expect(verifyCampaignClickToken(clickTok, rotatedRing, t0 + (EMAIL_UNSUBSCRIBE_TOKEN_TTL_SECONDS + 10) * 1000)).toBeNull();
-    const tampered = `${clickTok.slice(0, -1)}${clickTok.endsWith('A') ? 'B' : 'A'}`;
-    expect(verifyCampaignClickToken(tampered, rotatedRing, t0)).toBeNull();
+    const midChar = clickTok.charAt(130);
+    const tamperedMac = `${clickTok.slice(0, 130)}${midChar === 'A' ? 'B' : 'A'}${clickTok.slice(131)}`;
+    expect(verifyCampaignClickToken(tamperedMac, rotatedRing, t0)).toBeNull();
+    const tamperedTail = `${clickTok.slice(0, -1)}${clickTok.endsWith('A') ? 'B' : 'A'}`;
+    expect(verifyCampaignClickToken(tamperedTail, rotatedRing, t0)).toBeNull();
 
     const clickRedirectUrl = campaignClickUrl(clickTok, 'https://api.example.com/');
     expect(clickRedirectUrl).toBe(`https://api.example.com/-/c/${clickTok}`);
 
     const unsubHref = unsubscribeUrl(unsubTok, 'https://api.example.com/');
-    const html = `<a href="https://shop.example.com/offer?a=1&amp;b=2">CTA</a><a href="${unsubHref}">Unsub</a>`;
+    const html = `<a data-href="https://ignored.example/x" href="https://shop.example.com/offer?a=1&amp;b=2">CTA</a><a href="${unsubHref}">Unsub</a>`;
     const rewritten = rewriteCampaignClickHtmlLinks(html, {
       unsubscribeUrl: unsubHref,
       resolveClickUrl: (target) => (target === url ? clickRedirectUrl : null),
     });
+    expect(rewritten).toContain('data-href="https://ignored.example/x"');
     expect(rewritten).toContain(`href="${clickRedirectUrl}"`);
     expect(rewritten).toContain(`href="${unsubHref}"`);
+  });
+
+  it('extracts outbound links matching rendered shared fields while skipping recipient-specific template URLs (#545)', () => {
+    const blocks = [
+      { type: 'button' as const, label: 'Shared', url: 'https://shop.example/news?topic={{topic_name}}' },
+      { type: 'promo' as const, badge: 'New', title: 'Personalized', body: 'Hello', buttonLabel: 'Profile', buttonUrl: 'https://shop.example/u?e={{recipient_email}}' },
+      { type: 'button' as const, label: 'Unsub', url: '{{unsubscribe_url}}' },
+    ];
+    const links = extractCampaignOutboundLinks(blocks, { org_name: 'Ludy Test', topic_name: 'Ưu đãi tháng' });
+    expect(links).toHaveLength(1);
+
+    const rendered = renderEmailTemplate(
+      { kind: 'campaign', locale: 'vi', subject: 'S', preheader: '', blocks },
+      {
+        org_name: 'Ludy Test',
+        topic_name: 'Ưu đãi tháng',
+        recipient_name: 'An',
+        recipient_email: 'an@example.com',
+        unsubscribe_url: 'https://api.example.com/-/u/tok',
+        preferences_url: 'https://api.example.com/-/u/tok',
+      },
+    );
+    expect(rendered.html).toContain(`href="${links[0]!.targetUrl.replaceAll('&', '&amp;')}"`);
+    expect(rendered.html).toContain('e=an@example.com');
   });
 });

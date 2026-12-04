@@ -4105,6 +4105,9 @@ export function createHttpApp(deps: HttpDeps) {
 
     const emailClickRedirects = new RateLimiter({ perMinute: EMAIL_CLICK_REDIRECTS_PER_MINUTE });
     app.get('/-/c/:token', async (c) => {
+      if (c.req.method !== 'GET') {
+        return c.text('Method not allowed', 405, EMAIL_CLICK_HEADERS);
+      }
       const limited = emailBudget(c, emailClickRedirects);
       if (limited) return limited;
       for (const [header, value] of Object.entries(EMAIL_CLICK_HEADERS)) {

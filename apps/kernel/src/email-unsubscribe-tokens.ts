@@ -417,6 +417,8 @@ export function verifyCampaignClickToken(
   if (!CLICK_TOKEN_RE.test(token) || ring.keys.length === 0) return null;
   const raw = Buffer.from(token, 'base64url');
   if (raw.byteLength !== CLICK_TOKEN_BYTES || raw[0] !== CLICK_TOKEN_VERSION) return null;
+  // Reject non-canonical trailing Base64URL padding bits (121 bytes leaves 4 unused bits in the final char).
+  if (raw.toString('base64url') !== token) return null;
   const body = raw.subarray(0, 89);
   const mac = raw.subarray(89, CLICK_TOKEN_BYTES);
   let matched = false;
