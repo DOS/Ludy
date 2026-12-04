@@ -162,6 +162,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_projects.project_issue_template',
   'ludy_projects.task_attachment',
   'ludy_projects.task_attachment_blob_cleanup',
+  // #6410 (eSign Slice 10a, step 0): per-org custom branding settings for signing pages and invite emails. Lands before its table.
+  'ludy_sign.brand_settings',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -339,6 +341,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.task_attachment', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_sign.brand_settings', () => 'false'], // Per-org custom branding settings for signing pages and invite emails (#6410 Slice 10a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send_recipient', () => 'false'], // Bulk send per-recipient fan-out rows (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
@@ -5892,6 +5895,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         key_sha256: hex64(),
         scopes: '{sign:read}',
         created_by: o.owner,
+      },
+    }),
+  },
+  // eSign Slice 10a (#6410, step 0): per-org custom branding settings for signing pages and invite emails (UNIQUE (org_id)); user or system context only, agent reads none.
+  'ludy_sign.brand_settings': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        display_name: 'Brand Test',
+        accent_color: '#0f766e',
+        updated_by: o.owner,
       },
     }),
   },
