@@ -3,7 +3,7 @@ import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
 import { mediaUploadQuery, needsAudioExtraction } from './meeting-upload.ts';
-import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_SOCIAL_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type UploadPurpose } from '@ludy/kernel-contract';
+import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_SOCIAL_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, PROJECT_TASK_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type ProjectTaskAttachment, type TodoistImportResult, type UploadPurpose } from '@ludy/kernel-contract';
 import { activeLocale, translator } from '../i18n/runtime.ts';
 import { apiUrl, serverOrigin } from './api-base.ts';
 import { isAllowedEmailPreviewOriginUrl } from './email-preview-url.ts';
@@ -188,30 +188,45 @@ export async function fetchConversationImage(attachmentId: string): Promise<Blob
   return (await apiFetch(`/api/conversations/attachments/${attachmentId}`)).blob();
 }
 
-export async function uploadNoteAttachment(
-  noteId: string,
+async function postAttachmentFile<T>(
+  url: string,
   file: File,
-  orgSlug?: string | null,
-): Promise<NoteAttachment> {
-  if (file.size === 0) {
-    throw new ClientError('notes.attachments.emptyFile', (t) => t('notes.attachments.emptyFile'));
-  }
-  if (file.size > NOTE_ATTACHMENT_MAX_BYTES) {
-    throw new ClientError('notes.attachments.fileTooLarge', (t) =>
-      t('notes.attachments.fileTooLarge', { name: file.name || 'dinh-kem' }),
-    );
-  }
+  maxBytes: number,
+  orgSlug: string | null | undefined,
+  onEmpty: () => ClientError,
+  onTooLarge: () => ClientError,
+): Promise<T> {
+  if (file.size === 0) throw onEmpty();
+  if (file.size > maxBytes) throw onTooLarge();
   const form = new FormData();
   form.append('file', file, file.name || 'dinh-kem');
   const response = await retryWhileBusy(() =>
-    apiFetch(`/api/notes/${encodeURIComponent(noteId)}/attachments`, {
+    apiFetch(url, {
       method: 'POST',
       body: form,
       ...(orgSlug === undefined ? {} : { orgSlug }),
     }),
   );
-  const data = (await response.json()) as { attachment: NoteAttachment };
+  const data = (await response.json()) as { attachment: T };
   return data.attachment;
+}
+
+export async function uploadNoteAttachment(
+  noteId: string,
+  file: File,
+  orgSlug?: string | null,
+): Promise<NoteAttachment> {
+  return postAttachmentFile<NoteAttachment>(
+    `/api/notes/${encodeURIComponent(noteId)}/attachments`,
+    file,
+    NOTE_ATTACHMENT_MAX_BYTES,
+    orgSlug,
+    () => new ClientError('notes.attachments.emptyFile', (t) => t('notes.attachments.emptyFile')),
+    () =>
+      new ClientError('notes.attachments.fileTooLarge', (t) =>
+        t('notes.attachments.fileTooLarge', { name: file.name || 'dinh-kem' }),
+      ),
+  );
 }
 
 export async function fetchNoteAttachmentBlob(
@@ -219,6 +234,39 @@ export async function fetchNoteAttachmentBlob(
   orgSlug?: string | null,
 ): Promise<Blob> {
   const response = await apiFetch(`/api/notes/attachments/${encodeURIComponent(attachmentId)}`, orgSlug === undefined ? {} : { orgSlug });
+  return response.blob();
+}
+
+export async function uploadProjectTaskAttachment(
+  projectId: string,
+  projectTaskId: string,
+  file: File,
+  orgSlug?: string | null,
+): Promise<ProjectTaskAttachment> {
+  return postAttachmentFile<ProjectTaskAttachment>(
+    `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(projectTaskId)}/attachments`,
+    file,
+    PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+    orgSlug,
+    () =>
+      new ClientError('projects.softwareMeta.attachments.emptyFile', (t) =>
+        t('projects.softwareMeta.attachments.emptyFile'),
+      ),
+    () =>
+      new ClientError('projects.softwareMeta.attachments.fileTooLarge', (t) =>
+        t('projects.softwareMeta.attachments.fileTooLarge', { name: file.name || 'dinh-kem' }),
+      ),
+  );
+}
+
+export async function fetchProjectTaskAttachmentBlob(
+  attachmentId: string,
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const response = await apiFetch(
+    `/api/projects/attachments/${encodeURIComponent(attachmentId)}`,
+    orgSlug === undefined ? {} : { orgSlug },
+  );
   return response.blob();
 }
 

@@ -26,7 +26,7 @@ import {
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
 import { validateProjectMilestone } from './milestones.ts';
-import { READERS, WRITERS, assertNotArchived, descriptionOf, loadProject, taskNotFound, userOf, type Trx } from './shared.ts';
+import { READERS, WRITERS, assertNotArchived, assertTaskNotCheckedOut, descriptionOf, loadProject, taskNotFound, userOf, type Trx } from './shared.ts';
 
 const TABLES = projectsManifest.tables;
 const PROJECT_LABEL = TABLES.ludy_projects.project_label;
@@ -430,13 +430,7 @@ export const projectTaskSetMetadata = defineCommand({
       .executeTakeFirst();
     if (!pt) throw taskNotFound();
 
-    if (
-      task.checkout_run_id !== null &&
-      task.lock_expires_at !== null &&
-      new Date(task.lock_expires_at).getTime() > ctx.now.getTime()
-    ) {
-      throw new DomainError('TASK_CHECKED_OUT', 409, 'Việc này đang được xử lý');
-    }
+    assertTaskNotCheckedOut(task, ctx.now);
 
     const nextPriority: ProjectTaskPriority = input.priority ?? pt.priority;
     const nextIssueType: ProjectTaskIssueType = input.issueType ?? pt.issue_type;

@@ -53,9 +53,11 @@ import { projectsManifest } from './manifest.ts';
 import { loadColumnsForProjects, loadProjectColumns, placeProjectTaskBetween, resolveTaskColumnId, type ProjectOrderRow } from './columns.ts';
 import { loadActiveCycleView, loadCycle } from './cycles.ts';
 import { allocateProjectTaskNumber } from './github.ts';
+import { loadIssueTemplateForTaskCreate, loadProjectIssueTemplates } from './issue-templates.ts';
 import { loadProjectLabels, loadTaskLabelsMap, syncTaskLabels, validateProjectLabelIds } from './labels.ts';
 import { loadProjectMilestones, validateProjectMilestone } from './milestones.ts';
 import { parseStoredRecurrence } from './recurring.ts';
+import { loadTaskAttachmentAndSubIssueStats } from './sub-issues.ts';
 import {
   MANAGERS,
   READERS,
@@ -560,13 +562,14 @@ export const projectTaskRemove = defineCommand({
   sideEffect: 'internal',
   access: WRITERS,
   writes: [
-    tableWrite(TABLES, 'ludy_projects', 'project_task', ['org_id', 'project_id', 'task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_task', ['org_id', 'project_id', 'task_id', 'parent_project_task_id']),
     // Removing a task from a project closes any open cycle membership interval via trigger on project_task.
     tableWrite(TABLES, 'ludy_projects', 'project_cycle_task_history', ['left_at', 'left_reason']),
-    // Removing a task from a project cascades ON DELETE CASCADE to ludy_projects.task_dependency, github_task_link, and project_task_label.
+    // Removing a task from a project cascades ON DELETE CASCADE to ludy_projects.task_dependency, github_task_link, project_task_label, and task_attachment.
     tableWrite(TABLES, 'ludy_projects', 'task_dependency', ['org_id', 'project_id', 'id']),
     tableWrite(TABLES, 'ludy_projects', 'github_task_link', ['org_id', 'project_id', 'task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_task_label', ['org_id', 'project_id', 'project_task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment', ['org_id', 'project_id', 'project_task_id']),
     // Removing a task from a project clears task_id via ON DELETE SET NULL (task_id) on ludy_projects.time_entry.
     tableWrite(TABLES, 'ludy_projects', 'time_entry', ['task_id']),
   ],
@@ -692,12 +695,23 @@ export const projectTaskCreate = defineCommand({
       }
     }
 
+    const templateDefaults =
+      input.templateId !== undefined
+        ? await loadIssueTemplateForTaskCreate(ctx.trx, ctx.orgId, preview.id, input.templateId)
+        : null;
+    const effectiveDescription =
+      input.description !== undefined ? input.description : (templateDefaults?.bodyTemplate ?? undefined);
+    const priority: ProjectTaskPriority = input.priority ?? templateDefaults?.defaultPriority ?? 'none';
+    const issueType: ProjectTaskIssueType = input.issueType ?? templateDefaults?.issueType ?? 'task';
+    const requestedLabelIds =
+      input.labelIds !== undefined ? input.labelIds : templateDefaults?.defaultLabelIds;
+
     const milestoneId = input.milestoneId ?? null;
     if (milestoneId !== null) {
       await validateProjectMilestone(ctx.trx, ctx.orgId, preview.id, milestoneId, true);
     }
-    if (input.labelIds !== undefined) {
-      await validateProjectLabelIds(ctx.trx, ctx.orgId, preview.id, input.labelIds);
+    if (requestedLabelIds !== undefined && requestedLabelIds.length > 0) {
+      await validateProjectLabelIds(ctx.trx, ctx.orgId, preview.id, requestedLabelIds);
     }
 
     let effectiveStatus = input.status ?? 'todo';
@@ -720,7 +734,7 @@ export const projectTaskCreate = defineCommand({
 
     const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create', {
       title: input.title,
-      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(effectiveDescription !== undefined ? { description: effectiveDescription } : {}),
       assigneePositionId: input.assigneePositionId,
       ...(input.due !== undefined ? { due: input.due } : {}),
       ...(input.checklist !== undefined ? { checklist: input.checklist } : {}),
@@ -755,13 +769,11 @@ export const projectTaskCreate = defineCommand({
     }
 
     const taskNumber = await allocateProjectTaskNumber(ctx.trx, ctx.orgId, row.id, ctx.now);
-    const priority: ProjectTaskPriority = input.priority ?? 'none';
-    const issueType: ProjectTaskIssueType = input.issueType ?? 'task';
     if (milestoneId !== null) {
       await validateProjectMilestone(ctx.trx, ctx.orgId, row.id, milestoneId, true);
     }
     const validLabelIds =
-      input.labelIds !== undefined ? await validateProjectLabelIds(ctx.trx, ctx.orgId, row.id, input.labelIds) : [];
+      requestedLabelIds !== undefined ? await validateProjectLabelIds(ctx.trx, ctx.orgId, row.id, requestedLabelIds) : [];
 
     const insertedPt = await ctx.trx
       .insertInto('ludy_projects.project_task')
@@ -795,6 +807,7 @@ export const projectTaskCreate = defineCommand({
       status: effectiveStatus,
       priority,
       issueType,
+      ...(input.templateId !== undefined ? { templateId: input.templateId } : {}),
       ...(columnId !== null ? { columnId } : {}),
       ...(cycleId !== null ? { cycleId } : {}),
       ...(milestoneId !== null ? { milestoneId } : {}),
@@ -1040,10 +1053,11 @@ export const projectBoard = defineQuery({
         ? sortTerms('kernel.task', input.sort, taskSortColumns(), sql`t.id`, { field: 'created', dir: 'asc' })
         : null;
 
-    const [columns, labels, milestones, activeCycle] = await Promise.all([
+    const [columns, labels, milestones, issueTemplates, activeCycle] = await Promise.all([
       loadProjectColumns(ctx.trx, ctx.orgId, row.id, false),
       loadProjectLabels(ctx.trx, ctx.orgId, row.id),
       loadProjectMilestones(ctx.trx, ctx.orgId, row.id, false),
+      loadProjectIssueTemplates(ctx.trx, ctx.orgId, row.id),
       row.cycles_enabled || input.cycleFilter?.mode === 'active'
         ? loadActiveCycleView(ctx.trx, ctx.orgId, row.id)
         : Promise.resolve(null),
@@ -1063,6 +1077,7 @@ export const projectBoard = defineQuery({
         columns,
         labels,
         milestones,
+        issueTemplates,
         tasks: [],
         activeCycle,
         totalVisible: 0,
@@ -1101,6 +1116,7 @@ export const projectBoard = defineQuery({
         'pt.priority',
         'pt.issue_type',
         'pt.milestone_id',
+        'pt.parent_project_task_id',
         sql<boolean>`(t.checkout_run_id IS NOT NULL AND t.lock_expires_at > pg_catalog.now())`.as('checked_out'),
       ])
       .where('pt.org_id', '=', ctx.orgId)
@@ -1222,9 +1238,14 @@ export const projectBoard = defineQuery({
       ),
     ];
 
-    const [{ commentCounts, openBlockerCounts, blockingCounts }, labelsByProjectTaskId, extraMilestones] = await Promise.all([
+    const parentProjectTaskIds = page
+      .map((t) => t.parent_project_task_id)
+      .filter((id): id is string => id !== null);
+
+    const [{ commentCounts, openBlockerCounts, blockingCounts }, labelsByProjectTaskId, softwareCounts, extraMilestones] = await Promise.all([
       loadProjectTaskCounts(ctx.trx, ctx.orgId, row.id, taskIds),
       loadTaskLabelsMap(ctx.trx, ctx.orgId, row.id, projectTaskIds),
+      loadTaskAttachmentAndSubIssueStats(ctx.trx, ctx.orgId, row.id, projectTaskIds, parentProjectTaskIds),
       missingMilestoneIds.length > 0
         ? ctx.trx
             .selectFrom('ludy_projects.project_milestone')
@@ -1255,8 +1276,12 @@ export const projectBoard = defineQuery({
     const tasks: ProjectTaskCard[] = page.map((t) => {
       const status = t.status as TaskStatus;
       const taskNumber = githubEnabled ? t.task_number : null;
+      const subStats = softwareCounts.subIssueCounts.get(t.project_task_id);
+      const visibleParentTaskId =
+        t.parent_project_task_id !== null ? (softwareCounts.parentTaskIdByPtId.get(t.parent_project_task_id) ?? null) : null;
       return {
         id: t.id,
+        projectTaskId: t.project_task_id,
         title: t.title,
         description: t.description,
         status,
@@ -1289,6 +1314,11 @@ export const projectBoard = defineQuery({
         milestoneId: t.milestone_id,
         milestoneName: t.milestone_id !== null ? (milestoneNameById.get(t.milestone_id) ?? null) : null,
         labels: labelsByProjectTaskId.get(t.project_task_id) ?? [],
+        parentProjectTaskId: visibleParentTaskId !== null ? t.parent_project_task_id : null,
+        parentTaskId: visibleParentTaskId,
+        subIssueCount: subStats?.total ?? 0,
+        subIssueDoneCount: subStats?.done ?? 0,
+        attachmentCount: softwareCounts.attachmentCounts.get(t.project_task_id) ?? 0,
       };
     });
 
@@ -1301,6 +1331,7 @@ export const projectBoard = defineQuery({
       columns,
       labels,
       milestones,
+      issueTemplates,
       tasks,
       activeCycle,
       totalVisible,

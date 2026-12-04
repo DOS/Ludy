@@ -38,6 +38,10 @@ import { ProjectAcceptanceSignHandoff } from '../components/project-acceptance-s
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
 import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
+import {
+  CreateProjectTaskWithTemplateDialog,
+  ProjectIssueTemplatesDialog,
+} from '../components/project-issue-templates-dialog.tsx';
 import { ProjectLabelsDialog } from '../components/project-labels-dialog.tsx';
 import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
 import { ProjectMilestonesDialog, ProjectMilestonesStrip } from '../components/project-milestones-panel.tsx';
@@ -446,6 +450,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [milestonesOpen, setMilestonesOpen] = useState(false);
+  const [issueTemplatesOpen, setIssueTemplatesOpen] = useState(false);
+  const [createFromTemplateOpen, setCreateFromTemplateOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<ProjectTaskCard | null>(null);
@@ -481,6 +487,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     setEditingTask(null);
     setLabelsOpen(false);
     setMilestonesOpen(false);
+    setIssueTemplatesOpen(false);
+    setCreateFromTemplateOpen(false);
     setGithubOpen(false);
     setCycleFilter({ mode: 'all' });
     setPriorityFilter('');
@@ -685,6 +693,61 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const pct = projectCompletionPct(openCount, doneCount);
   const showSeatHint = hasUnseatedTeamMembers(board);
 
+  const resolveCreateAutoCycleId = () => {
+    if (!cyclesEnabled) return undefined;
+    const selectedFilterCycle =
+      validCycleFilter.mode === 'cycle'
+        ? (cyclesQuery.data?.cycles ?? []).find((c) => c.id === validCycleFilter.cycleId)
+        : undefined;
+    if (validCycleFilter.mode === 'cycle' && selectedFilterCycle && selectedFilterCycle.status !== 'completed') {
+      return selectedFilterCycle.id;
+    }
+    if (validCycleFilter.mode === 'active' && board.activeCycle) {
+      return board.activeCycle.id;
+    }
+    return undefined;
+  };
+
+  const handleBoardCreateTask = (
+    input: {
+      title: string;
+      description?: string;
+      assigneePositionId: string | null;
+      due?: string;
+      checklist?: TaskChecklistStep[];
+      status?: BoardColumnStatus;
+      columnId?: string;
+      priority?: ProjectTaskPriority;
+      issueType?: ProjectTaskIssueType;
+      milestoneId?: string | null;
+      labelIds?: string[];
+      templateId?: string;
+    },
+    done: () => void,
+  ) => {
+    const autoCycleId = resolveCreateAutoCycleId();
+    createTask.mutate(
+      {
+        projectId: project.id,
+        title: input.title,
+        ...(input.description ? { description: input.description } : {}),
+        assigneePositionId: input.assigneePositionId,
+        ...(input.due ? { due: input.due } : {}),
+        ...(input.checklist?.length ? { checklist: input.checklist } : {}),
+        ...(autoCycleId ? { cycleId: autoCycleId } : {}),
+        status: input.status ?? 'todo',
+        ...(input.columnId ? { columnId: input.columnId } : {}),
+        ...(input.priority && input.priority !== 'none' ? { priority: input.priority } : {}),
+        ...(input.issueType && input.issueType !== 'task' ? { issueType: input.issueType } : {}),
+        ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
+        ...(input.labelIds?.length ? { labelIds: input.labelIds } : {}),
+        ...(input.templateId ? { templateId: input.templateId } : {}),
+        idempotencyKey: crypto.randomUUID(),
+      },
+      { onSuccess: done },
+    );
+  };
+
   return (
     <div className="space-y-5">
       <div className="space-y-3">
@@ -746,6 +809,16 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                 <ProjectIcon name="target" />
                 {t('softwareMeta.milestonesButton')}
               </Button>
+              <Button variant="outline" onClick={() => setIssueTemplatesOpen(true)} data-testid="project-issue-templates-button">
+                <ProjectIcon name="template" />
+                {t('softwareMeta.issueTemplatesButton')}
+              </Button>
+              {project.canWrite && project.status !== 'archived' && (board.issueTemplates?.length ?? 0) > 0 && (
+                <Button variant="outline" onClick={() => setCreateFromTemplateOpen(true)} data-testid="project-new-from-template-button">
+                  <ProjectIcon name="file" />
+                  {t('softwareMeta.newFromTemplateButton')}
+                </Button>
+              )}
               <Button variant="outline" onClick={() => setSettingsOpen(true)} data-testid="project-settings-button">
                 <NavIcon name="settings" />
                 {t('detail.settingsTeam')}
@@ -1180,6 +1253,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
             columns={board.columns}
             labels={board.labels ?? []}
             milestones={board.milestones ?? []}
+            issueTemplates={board.issueTemplates ?? []}
             canEdit={project.canWrite}
             includeCancelled={effectiveIncludeCancelled}
             creatingTask={createTask.isPending}
@@ -1236,52 +1310,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                 },
               );
             }}
-            onCreateTask={(
-              input: {
-                title: string;
-                assigneePositionId: string | null;
-                due?: string;
-                checklist?: TaskChecklistStep[];
-                status: BoardColumnStatus;
-                columnId?: string;
-                priority?: ProjectTaskPriority;
-                issueType?: ProjectTaskIssueType;
-                milestoneId?: string | null;
-                labelIds?: string[];
-              },
-              done,
-            ) => {
-              const selectedFilterCycle =
-                validCycleFilter.mode === 'cycle'
-                  ? (cyclesQuery.data?.cycles ?? []).find((c) => c.id === validCycleFilter.cycleId)
-                  : undefined;
-              const autoCycleId =
-                !cyclesEnabled
-                  ? undefined
-                  : validCycleFilter.mode === 'cycle' && selectedFilterCycle && selectedFilterCycle.status !== 'completed'
-                    ? selectedFilterCycle.id
-                    : validCycleFilter.mode === 'active' && board.activeCycle
-                      ? board.activeCycle.id
-                      : undefined;
-              createTask.mutate(
-                {
-                  projectId: project.id,
-                  title: input.title,
-                  assigneePositionId: input.assigneePositionId,
-                  ...(input.due ? { due: input.due } : {}),
-                  ...(input.checklist?.length ? { checklist: input.checklist } : {}),
-                  ...(autoCycleId ? { cycleId: autoCycleId } : {}),
-                  status: input.status,
-                  ...(input.columnId ? { columnId: input.columnId } : {}),
-                  ...(input.priority && input.priority !== 'none' ? { priority: input.priority } : {}),
-                  ...(input.issueType && input.issueType !== 'task' ? { issueType: input.issueType } : {}),
-                  ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
-                  ...(input.labelIds?.length ? { labelIds: input.labelIds } : {}),
-                  idempotencyKey: crypto.randomUUID(),
-                },
-                { onSuccess: done },
-              );
-            }}
+            onCreateTask={handleBoardCreateTask}
             onEditTask={setEditingTask}
             onRemoveTask={(taskId) => {
               removeTask.mutate({
@@ -1387,6 +1416,25 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
           setMilestoneFilter(nextMilestoneId);
           if (nextMilestoneId) setMilestonesOpen(false);
         }}
+      />
+      <ProjectIssueTemplatesDialog
+        open={issueTemplatesOpen}
+        onOpenChange={setIssueTemplatesOpen}
+        projectId={project.id}
+        templates={board.issueTemplates ?? []}
+        labels={board.labels ?? []}
+        canManage={project.canManage && project.status !== 'archived'}
+      />
+      <CreateProjectTaskWithTemplateDialog
+        open={createFromTemplateOpen}
+        onOpenChange={setCreateFromTemplateOpen}
+        templates={board.issueTemplates ?? []}
+        seats={seats}
+        labels={board.labels ?? []}
+        milestones={board.milestones ?? []}
+        creating={createTask.isPending}
+        error={createTask.error}
+        onCreate={handleBoardCreateTask}
       />
     </div>
   );

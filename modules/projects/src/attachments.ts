@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Isolated per-task attachments on ludy_projects.task_attachment (#6340, parent #6290, ADR-0064).
+// Storage key is projects/<org_id>/<attachment_id> (never ludy_kernel.file). UPDATE is revoked on
+// task_attachment in SQL, so all mutations lock ludy_kernel.task -> ludy_projects.project_task FOR UPDATE.
+import { z } from 'zod';
+import {
+  PROJECT_TASK_ATTACHMENTS_MAX,
+  PROJECT_TASK_ATTACHMENT_FILENAME_MAX,
+  PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+  auditValue,
+  tableWrite,
+  zId,
+  zProjectTaskAttachmentDeleteInput,
+  zProjectTaskAttachmentListInput,
+  type ProjectTaskAttachment,
+  type ProjectTaskAttachmentDeleteResult,
+  type ProjectTaskAttachmentListResult,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { projectsManifest } from './manifest.ts';
+import { READERS, WRITERS, assertNotArchived, assertTaskNotCheckedOut, loadProject, taskNotFound, userOf } from './shared.ts';
+
+const TABLES = projectsManifest.tables;
+const TASK_ATTACHMENT = TABLES.ludy_projects.task_attachment;
+
+const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
+const attachmentNotFound = () =>
+  new DomainError('PROJECT_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+
+export interface ProjectTaskAttachmentDownloadMeta {
+  attachmentId: string;
+  projectId: string;
+  projectTaskId: string;
+  taskId: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  storageKey: string;
+}
+
+interface AttachmentRow {
+  id: string;
+  project_id: string;
+  project_task_id: string;
+  task_id: string;
+  uploaded_by: string | null;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  created_at: Date | string;
+}
+
+function toAttachmentView(row: AttachmentRow): ProjectTaskAttachment {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    projectTaskId: row.project_task_id,
+    taskId: row.task_id,
+    uploadedBy: row.uploaded_by,
+    filename: row.filename,
+    contentType: row.content_type,
+    sizeBytes: row.size_bytes,
+    sha256: row.sha256,
+    createdAt: new Date(row.created_at).toISOString(),
+  };
+}
+
+const zProjectTaskAttachmentCreateInput = z.strictObject({
+  attachmentId: zId,
+  projectId: zId,
+  projectTaskId: zId,
+  filename: z.string().trim().min(1).max(PROJECT_TASK_ATTACHMENT_FILENAME_MAX),
+  contentType: z.string().trim().min(1).max(128),
+  sizeBytes: z.number().int().min(1).max(PROJECT_TASK_ATTACHMENT_MAX_BYTES),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  storageKey: z.string().regex(/^projects\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/),
+});
+
+export const projectTaskAttachmentCreate = defineCommand({
+  name: 'projects.task.attachment.create',
+  input: zProjectTaskAttachmentCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment', [
+      'org_id',
+      'id',
+      'project_id',
+      'project_task_id',
+      'task_id',
+      'uploaded_by',
+      'filename',
+      'content_type',
+      'size_bytes',
+      'sha256',
+      'storage_key',
+      'created_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ attachment: ProjectTaskAttachment }> => {
+    const userId = userOf(ctx.actor);
+    const expectedKey = `projects/${ctx.orgId}/${input.attachmentId}`;
+    if (input.storageKey !== expectedKey) {
+      throw new DomainError('INVALID', 400, 'Khóa lưu trữ tệp đính kèm không hợp lệ');
+    }
+
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const previewPt = await ctx.trx
+      .selectFrom('ludy_projects.project_task')
+      .select(['id', 'task_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.projectTaskId)
+      .executeTakeFirst();
+    if (!previewPt) throw taskNotFound();
+
+    // Canonical lock order: ludy_kernel.task -> ludy_projects.project_task (never FOR UPDATE on task_attachment).
+    const task = await ctx.trx
+      .selectFrom('ludy_kernel.task')
+      .select(['id', 'checkout_run_id', 'lock_expires_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', previewPt.task_id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!task) throw taskNotFound();
+
+    const pt = await ctx.trx
+      .selectFrom('ludy_projects.project_task')
+      .select(['id', 'task_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.projectTaskId)
+      .where('task_id', '=', task.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!pt) throw taskNotFound();
+    assertTaskNotCheckedOut(task, ctx.now);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.task_attachment')
+      .select(({ fn }) => fn.countAll<string>().as('n'))
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('project_task_id', '=', pt.id)
+      .executeTakeFirst();
+    if (Number(existing?.n ?? 0) >= PROJECT_TASK_ATTACHMENTS_MAX) {
+      throw new DomainError('PROJECT_TASK_ATTACHMENTS_MAX', 422, 'Mỗi công việc chỉ đính kèm tối đa 20 tệp');
+    }
+
+    const row = await ctx.trx
+      .insertInto('ludy_projects.task_attachment')
+      .values({
+        org_id: ctx.orgId,
+        id: input.attachmentId,
+        project_id: project.id,
+        project_task_id: pt.id,
+        task_id: pt.task_id,
+        uploaded_by: userId,
+        filename: input.filename,
+        content_type: input.contentType,
+        size_bytes: input.sizeBytes,
+        sha256: input.sha256,
+        storage_key: expectedKey,
+        created_at: ctx.now,
+      })
+      .returning([
+        'id',
+        'project_id',
+        'project_task_id',
+        'task_id',
+        'uploaded_by',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'created_at',
+      ])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      projectId: project.id,
+      projectTaskId: pt.id,
+      taskId: pt.task_id,
+      attachmentId: row.id,
+      filename: auditValue(TASK_ATTACHMENT, 'filename', row.filename),
+      contentType: row.content_type,
+      sizeBytes: row.size_bytes,
+    });
+    await ctx.emit('projects.task.attachment.created', {
+      projectId: project.id,
+      taskId: pt.task_id,
+      attachmentId: row.id,
+    });
+    return { attachment: toAttachmentView(row) };
+  },
+});
+
+export const projectTaskAttachmentList = defineQuery({
+  name: 'projects.task.attachment.list',
+  input: zProjectTaskAttachmentListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectTaskAttachmentListResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+
+    const visibleTask = await ctx.trx
+      .selectFrom('ludy_kernel.task')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.taskId)
+      .executeTakeFirst();
+    if (!visibleTask) throw taskNotFound();
+
+    const pt = await ctx.trx
+      .selectFrom('ludy_projects.project_task')
+      .select(['id', 'task_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('task_id', '=', input.taskId)
+      .executeTakeFirst();
+    if (!pt) throw taskNotFound();
+
+    const rows = await ctx.trx
+      .selectFrom('ludy_projects.task_attachment')
+      .select([
+        'id',
+        'project_id',
+        'project_task_id',
+        'task_id',
+        'uploaded_by',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'created_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('project_task_id', '=', pt.id)
+      .where('task_id', '=', pt.task_id)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    return {
+      projectId: project.id,
+      projectTaskId: pt.id,
+      taskId: pt.task_id,
+      attachments: rows.map(toAttachmentView),
+    };
+  },
+});
+
+export const projectTaskAttachmentDownloadMeta = defineQuery({
+  name: 'projects.task.attachment.download_meta',
+  input: z.strictObject({ attachmentId: zId }),
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectTaskAttachmentDownloadMeta> => {
+    userOf(ctx.actor);
+    const row = await ctx.trx
+      .selectFrom('ludy_projects.task_attachment')
+      .select([
+        'id',
+        'project_id',
+        'project_task_id',
+        'task_id',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'storage_key',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.attachmentId)
+      .executeTakeFirst();
+    if (!row) throw attachmentNotFound();
+
+    return {
+      attachmentId: row.id,
+      projectId: row.project_id,
+      projectTaskId: row.project_task_id,
+      taskId: row.task_id,
+      filename: row.filename,
+      contentType: row.content_type,
+      sizeBytes: row.size_bytes,
+      sha256: row.sha256,
+      storageKey: row.storage_key,
+    };
+  },
+});
+
+export const projectTaskAttachmentDelete = defineCommand({
+  name: 'projects.task.attachment.delete',
+  input: zProjectTaskAttachmentDeleteInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'task_attachment', ['org_id', 'project_id', 'id'])],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectTaskAttachmentDeleteResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.task_attachment')
+      .select(['id', 'project_task_id', 'task_id', 'filename'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.attachmentId)
+      .executeTakeFirst();
+
+    if (!existing) {
+      ctx.audit({ projectId: project.id, attachmentId: input.attachmentId, deleted: false });
+      return { projectId: project.id, attachmentId: input.attachmentId, deleted: false };
+    }
+
+    const task = await ctx.trx
+      .selectFrom('ludy_kernel.task')
+      .select(['id', 'checkout_run_id', 'lock_expires_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.task_id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!task) throw taskNotFound();
+
+    const pt = await ctx.trx
+      .selectFrom('ludy_projects.project_task')
+      .select(['id', 'task_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.project_task_id)
+      .where('task_id', '=', task.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!pt) throw taskNotFound();
+    assertTaskNotCheckedOut(task, ctx.now);
+
+    const deletedRows = await ctx.trx
+      .deleteFrom('ludy_projects.task_attachment')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning('id')
+      .execute();
+    const deleted = deletedRows.length > 0;
+
+    ctx.audit({
+      projectId: project.id,
+      projectTaskId: pt.id,
+      taskId: pt.task_id,
+      attachmentId: input.attachmentId,
+      filename: auditValue(TASK_ATTACHMENT, 'filename', existing.filename),
+      deleted,
+    });
+    if (deleted) {
+      await ctx.emit('projects.task.attachment.deleted', {
+        projectId: project.id,
+        taskId: pt.task_id,
+        attachmentId: existing.id,
+      });
+    }
+    return { projectId: project.id, attachmentId: input.attachmentId, deleted };
+  },
+});
+
+export const projectTaskAttachmentCommands = [
+  projectTaskAttachmentCreate,
+  projectTaskAttachmentDelete,
+] as const;
+export const projectTaskAttachmentQueries = [
+  projectTaskAttachmentList,
+  projectTaskAttachmentDownloadMeta,
+] as const;

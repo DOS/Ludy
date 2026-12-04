@@ -427,6 +427,7 @@ import { hasVideoTrack, imageSize, sniffVideo, videoDurationMs, type ImageSize }
 import { safeFilename, sniffType } from './sniff.ts';
 import { sniffConversationImage } from './conversation-media.ts';
 import { handleNoteAttachmentDownload, handleNoteAttachmentUpload } from './note-attachments.ts';
+import { handleProjectTaskAttachmentDownload, handleProjectTaskAttachmentUpload } from './project-attachments.ts';
 import { handleEnexImportUpload, handleTodoistImportUpload } from './note-imports.ts';
 import { directTransferOrigin } from './storage.ts';
 import {
@@ -5500,6 +5501,60 @@ export function createHttpApp(deps: HttpDeps) {
         throw new DomainError('NOTE_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
       }
       return await handleNoteAttachmentDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        attachmentId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Isolated project task attachments (Projects Software Core Slice 2, #6340, ADR-0064):
+  // never touches ludy_kernel.file, refuses extension tokens (403), checks Origin on POST, streams <= 25 MiB,
+  // and always serves downloads with Content-Disposition: attachment and strict sandbox CSP.
+  app.post('/api/projects/:projectId/tasks/:projectTaskId/attachments', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const attachment = await handleProjectTaskAttachmentUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        projectTaskId: c.req.param('projectTaskId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json({ attachment }, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/attachments/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+      }
+      return await handleProjectTaskAttachmentDownload({
         runtime,
         store,
         user,
