@@ -728,6 +728,8 @@ export interface CrmBookingTable {
   meeting_url: string | null;
   deal_id: string | null;
   deal_link_source: string | null;
+  manage_ask_window_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  manage_ask_count: Generated<number>;
 }
 
 /** ludy_crm.deal_next_step */
