@@ -545,7 +545,7 @@ export async function loadApprovedStage6bByEmployee(
     .innerJoin('ludy_hr.salary_advance_request as r', (j) =>
       j.onRef('r.org_id', '=', 'i.org_id').onRef('r.id', '=', 'i.request_id'),
     )
-    .select(['i.id as installment_id', 'i.request_id', 'i.employee_id', 'i.amount'])
+    .select(['i.id as installment_id', 'i.request_id', 'i.employee_id', 'i.installment_no', 'i.amount'])
     .where('i.org_id', '=', ctx.orgId)
     .where('i.legal_entity_id', '=', legalEntityId)
     .where('i.month', '=', month)
@@ -557,7 +557,7 @@ export async function loadApprovedStage6bByEmployee(
     const entry = ensure(row.employee_id);
     entry.advance = formatStage6bAmount(money(entry.advance).plus(row.amount));
     entry.installmentIds.push(row.installment_id);
-    if (!entry.advanceIds.includes(row.request_id)) {
+    if (row.installment_no === 1 && !entry.advanceIds.includes(row.request_id)) {
       entry.advanceIds.push(row.request_id);
     }
   }

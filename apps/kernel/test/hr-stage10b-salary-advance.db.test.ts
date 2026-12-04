@@ -9,7 +9,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { AiBudgetExhaustedError, InboxReader } from '@ludy/agent';
+import { AiBudgetExhaustedError, InboxReader, metered } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -572,13 +572,16 @@ suite('HR Stage 10B salary advance cap, preview, and multi-run installment offse
     const reader = new InboxReader(
       { baseURL: 'https://model.example/v1', apiKey: 'test-key', model: 'test-model' },
       {
-        hrSalaryAdvanceSummary: async () => ({
-          output: {
-            summary: 'E1 đề nghị 2,000,000 VND trên cơ sở 10,000,000 VND (hạn mức thỏa thuận 50% là 5,000,000 VND).',
-            highlights: ['Hạn mức 5,000,000 VND, còn dư khả dụng 5,000,000 VND.'],
-          },
-          usage: { inputTokens: 80, outputTokens: 25 },
-        }),
+        hrSalaryAdvanceSummary: async () => {
+          const m = await metered('hr.salary_advance_summary', async () => ({
+            output: {
+              summary: 'E1 đề nghị 2,000,000 VND trên cơ sở 10,000,000 VND (hạn mức thỏa thuận 50% là 5,000,000 VND).',
+              highlights: ['Hạn mức 5,000,000 VND, còn dư khả dụng 5,000,000 VND.'],
+            },
+            usage: { inputTokens: 80, outputTokens: 25 },
+          }));
+          return { output: m.output, usage: { inputTokens: 80, outputTokens: 25 } };
+        },
       },
     );
     const ports = {

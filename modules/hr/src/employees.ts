@@ -643,7 +643,10 @@ export const employmentAdd = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   target: targetOf,
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS)],
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['advance_terms_snapshot']),
+  ],
   handler: async (ctx, input): Promise<HrWritten> => {
     const employee = await loadEmployee(ctx, input.employeeId);
     requireActive(employee);
