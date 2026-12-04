@@ -96,6 +96,7 @@ import { MEETINGS_IMPORT_SWEEP_CRON, MEETINGS_IMPORT_SWEEP_EXPIRE_SECONDS, runMe
 import { CHAT_JOB_EXPIRE_SECONDS, CHAT_RETRY_DELAY_SECONDS, CHAT_RETRY_LIMIT, runMeetingChat, type ChatJob } from './meeting-chat-job.ts';
 import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingChatSweep } from './meeting-chat-sweep.ts';
 import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, sweepNoteAttachmentBlobs, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob } from './notes-worker.ts';
+import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
 import {
   SIGN_DOCX_RETRY_LIMIT,
@@ -4763,6 +4764,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepConversationBlobs({ workerDb: deps.workerDb, store: deps.store });
       // Doomed note attachment blobs across all deletion paths (delete, trash_empty, member_items_purge, PDPL erase, org_purge): swept in every deployment.
       await sweepNoteAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
+      // Doomed project task attachment blobs across all deletion paths (delete, task remove, detach, PDPL erase, org_purge): swept in every deployment.
+      await sweepProjectTaskAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
       // Doomed sign blobs from erased unsigned meeting minutes envelopes (#6129): swept in every deployment.
       await sweepSignBlobs({ workerDb: deps.workerDb, store: deps.store });
       if (projects && (await hasGithubWebhookWork(deps.workerDb))) {

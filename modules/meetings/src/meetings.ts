@@ -71,7 +71,7 @@ import { hookCommands, hookQueries } from './hook.ts';
 import { liveNotesCommands } from './live-notes.ts';
 import { liveRunCommands, liveRunQueries } from './live-run.ts';
 import { liveCommands } from './live.ts';
-import { botCommands } from './bot.ts';
+import { botCommands, botQueries } from './bot.ts';
 import { captureCommands, captureQueries, endCapture, openCapture } from './capture.ts';
 import { liveAssembleCommands, liveAssembleQueries } from './live-assemble.ts';
 import { lockMeetingMedia, recordSealedMedia } from './media-record.ts';
@@ -1380,6 +1380,7 @@ export const meetingsQueries = [
   ...nextMeetingQueries,
   ...liveRunQueries,
   ...liveAssembleQueries,
+  ...botQueries,
   ...hookQueries,
   ...mcpMeetingsQueries,
   ...transcriptExportQueries,

@@ -23,8 +23,8 @@ What the bot is, in one paragraph: a recorder (and only the recorder of a meetin
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `MEETINGS_BOT` | `off` | The whole bot. With it off, `meetings.bot.start` refuses with `BOT_OFF` and nothing else of Meetings changes. |
-| `MEETINGS_BOT_ZOOM_RTMS` | `off` (default) | The Zoom RTMS switch, defined by the webhook doorbell (#6079): `on` lets the signed webhook take RTMS notices, and the REST start of the stream (this page's client, a later step) is made only with it `on`. Both the doorbell and the REST start also need `MEETINGS_BOT=on` (the whole-bot switch above, which this one does not replace), the Zoom app settings of step 4 and `ZOOM_WEBHOOK_SECRET_TOKEN`, and a member who connected their Zoom (Settings, Meeting platforms). With it off no request is made to Zoom. |
+| `MEETINGS_BOT` | `off` | The whole bot. Remains `off` by default until #6083 (in-call notice confirmation) and #6084 (Zoom app review and Q7 billing confirmation) are resolved; with it off, `meetings.bot.start` refuses with `BOT_OFF` and nothing else of Meetings changes. |
+| `MEETINGS_BOT_ZOOM_RTMS` | `off` (default) | The Zoom RTMS switch, defined by the webhook doorbell (#6079) and wired to `createZoomRtmsDoorbell` (#6152): `on` lets the signed webhook take RTMS notices, filter `srt://`, enforce the `.zoom.us` `wss://` allowlist, and sign stream grants (no sink token is attached yet, so nothing launches), and the REST start of the stream (a later step) is made only with it `on`. Both the doorbell and the REST start also need `MEETINGS_BOT=on` (the whole-bot switch above, which this one does not replace), the Zoom app settings of step 4 and `ZOOM_WEBHOOK_SECRET_TOKEN`, and a member who connected their Zoom (Settings, Meeting platforms). With it off no request is made to Zoom. |
 | `ZOOM_WEBHOOK_SECRET_TOKEN` | unset | Signs and validates Zoom's notices (the same setting as the recording import's webhook). |
 
 ## What leaves the deployment, and what never does

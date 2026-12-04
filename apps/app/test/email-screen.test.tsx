@@ -5,7 +5,7 @@ import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { EmailMessageListResult, EmailTemplateList } from '@ludy/kernel-contract';
+import { EMAIL_IMPORT_MAX_ROWS, type EmailMessageListResult, type EmailTemplateList } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { isAllowedEmailPreviewOriginUrl } from '../src/lib/email-preview-url.ts';
@@ -53,7 +53,7 @@ const { EmailTemplatesPanel } = await import('../src/components/email-templates-
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
 const { EmailCampaignsPanel } = await import('../src/components/email-campaigns-panel.tsx');
 const { EmailLintChecklist } = await import('../src/components/email-lint-checklist.tsx');
-const { CsvImportTab, hostedSignupFormUrl, localDateStartIso, parseEmailCsv } = await import('../src/routes/email.tsx');
+const { CsvImportTab, hostedSignupFormUrl, localDateStartIso, parseEmailCsv, parseEmailCsvWithMeta } = await import('../src/routes/email.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   setActiveLocale(locale);
@@ -244,6 +244,93 @@ describe('Email E4 UI panels (#541)', () => {
     expect(localDateStartIso('2026-12-04', '25:00')).toBeNull();
     expect(localDateStartIso('2026-12-04', '12:99')).toBeNull();
     expect(localDateStartIso('2026-12-04', 'not-a-time')).toBeNull();
+  });
+
+  it('parses RFC-4180 multiline quoted CSV fields and flags excess rows above EMAIL_IMPORT_MAX_ROWS (#6308)', () => {
+    const multilineCsv =
+      '\uFEFFemail,name,basis\n' +
+      '"alice@example.com","Nguyen\nThi Lan",form\n' +
+      'bob@example.com,"Tran ""Bob""\r\nVan, Jr.",in_person\n\n' +
+      'carol@example.com,Carol\n';
+    expect(parseEmailCsv(multilineCsv)).toEqual([
+      { email: 'alice@example.com', name: 'Nguyen\nThi Lan', basis: 'form' },
+      { email: 'bob@example.com', name: 'Tran "Bob"\nVan, Jr.', basis: 'in_person' },
+      { email: 'carol@example.com', name: 'Carol', basis: 'none' },
+    ]);
+
+    expect(parseEmailCsv('alice@example.com,"Line 1\nLine 2"\nbob@example.com,Bob')).toEqual([
+      { email: 'alice@example.com', name: 'Line 1\nLine 2' },
+      { email: 'bob@example.com', name: 'Bob' },
+    ]);
+
+    expect(parseEmailCsvWithMeta('email,name\n"alice@example.com","Unclosed')).toEqual({
+      rows: [],
+      totalRows: 0,
+      exceededLimit: false,
+      unterminatedQuote: true,
+    });
+
+    const exactLimitCsv = ['email,name', ...Array.from({ length: EMAIL_IMPORT_MAX_ROWS }, (_, i) => `u${i}@example.com,User ${i}`)].join('\n');
+    const exactParsed = parseEmailCsvWithMeta(exactLimitCsv);
+    expect(exactParsed.totalRows).toBe(EMAIL_IMPORT_MAX_ROWS);
+    expect(exactParsed.exceededLimit).toBe(false);
+    expect(exactParsed.rows).toHaveLength(EMAIL_IMPORT_MAX_ROWS);
+
+    const excessCount = EMAIL_IMPORT_MAX_ROWS + 5;
+    const largeCsv = ['email,name', ...Array.from({ length: excessCount }, (_, i) => `u${i}@example.com,User ${i}`)].join('\n');
+    const largeParsed = parseEmailCsvWithMeta(largeCsv);
+    expect(largeParsed.totalRows).toBe(excessCount);
+    expect(largeParsed.exceededLimit).toBe(true);
+    expect(largeParsed.rows).toHaveLength(excessCount);
+
+    const viLimitHtml = renderWithIntl('vi', <CsvImportTab topics={[]} initialCsvText={largeCsv} />);
+    expect(viLimitHtml).toContain('2.005');
+    expect(viLimitHtml).toContain('2.000');
+    expect(viLimitHtml).toContain('vượt quá giới hạn');
+
+    const enLimitHtml = renderWithIntl('en', <CsvImportTab topics={[]} initialCsvText={largeCsv} />);
+    expect(enLimitHtml).toContain('2,005');
+    expect(enLimitHtml).toContain('2,000');
+    expect(enLimitHtml).toContain('exceeding the');
+
+    const viUnterminatedHtml = renderWithIntl('vi', <CsvImportTab topics={[]} initialCsvText={'email,name\n"a@example.com","oops'} />);
+    expect(viUnterminatedHtml).toContain('chưa được đóng');
+
+    const enUnterminatedHtml = renderWithIntl('en', <CsvImportTab topics={[]} initialCsvText={'email,name\n"a@example.com","oops'} />);
+    expect(enUnterminatedHtml).toContain('unclosed quote');
+  });
+
+  it('detects email column index and non-overlapping name column in headerless CSV imports (#6428)', () => {
+    expect(parseEmailCsv('Alice Nguyen,alice@example.com\nBob Tran,bob@example.com')).toEqual([
+      { email: 'alice@example.com', name: 'Alice Nguyen' },
+      { email: 'bob@example.com', name: 'Bob Tran' },
+    ]);
+
+    expect(parseEmailCsv('An Le,VIP,an@example.com\nBinh Vo,Lead,binh@example.com')).toEqual([
+      { email: 'an@example.com', name: 'An Le' },
+      { email: 'binh@example.com', name: 'Binh Vo' },
+    ]);
+
+    expect(parseEmailCsv('alice@example.com,Alice Nguyen\nbob@example.com,')).toEqual([
+      { email: 'alice@example.com', name: 'Alice Nguyen' },
+      { email: 'bob@example.com' },
+    ]);
+
+    expect(parseEmailCsv('alice@example.com\nbob@example.com')).toEqual([
+      { email: 'alice@example.com' },
+      { email: 'bob@example.com' },
+    ]);
+
+    expect(
+      parseEmailCsv('"Nguyen\nThi Lan",alice@example.com\n"Tran ""Bob""\r\nVan, Jr.",bob@example.com'),
+    ).toEqual([
+      { email: 'alice@example.com', name: 'Nguyen\nThi Lan' },
+      { email: 'bob@example.com', name: 'Tran "Bob"\nVan, Jr.' },
+    ]);
+
+    expect(parseEmailCsv('email,basis\nalice@example.com,form')).toEqual([
+      { email: 'alice@example.com', basis: 'form' },
+    ]);
   });
 
   it('debounces rapid recipient keystrokes before querying email messages (#6327)', async () => {

@@ -154,6 +154,25 @@ import {
   zProjectMilestonesListResult,
   zProjectTaskSetMetadataFields,
   zProjectTaskSetMetadataResult,
+  validIssueTemplateUpdateInput,
+  PROJECT_ISSUE_TEMPLATE_UPDATE_ISSUE,
+  zProjectIssueTemplatesListInput,
+  zProjectIssueTemplatesListResult,
+  zProjectIssueTemplateCreateInput,
+  zProjectIssueTemplateUpdateFields,
+  zProjectIssueTemplateMutateResult,
+  zProjectIssueTemplateDeleteInput,
+  zProjectIssueTemplateDeleteResult,
+  zProjectTaskListSubIssuesInput,
+  zProjectTaskListSubIssuesResult,
+  zProjectTaskCreateSubIssueInput,
+  zProjectTaskCreateSubIssueResult,
+  zProjectTaskSetParentInput,
+  zProjectTaskSetParentResult,
+  zProjectTaskAttachmentListInput,
+  zProjectTaskAttachmentListResult,
+  zProjectTaskAttachmentDeleteInput,
+  zProjectTaskAttachmentDeleteResult,
   zProjectUpdate,
   zProjectWeeklyStatus,
   zProjectWeeklyStatusInput,
@@ -856,6 +875,29 @@ export const projectsContract = {
           .refine(validTaskSetMetadataInput, PROJECT_TASK_SET_METADATA_ISSUE),
       )
       .output(zProjectTaskSetMetadataResult),
+    listSubIssues: oc.input(zProjectTaskListSubIssuesInput).output(zProjectTaskListSubIssuesResult),
+    createSubIssue: oc
+      .input(zProjectTaskCreateSubIssueInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTaskCreateSubIssueResult),
+    setParent: oc
+      .input(zProjectTaskSetParentInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTaskSetParentResult),
+    attachmentsList: oc.input(zProjectTaskAttachmentListInput).output(zProjectTaskAttachmentListResult),
+    attachmentsDelete: oc
+      .input(zProjectTaskAttachmentDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTaskAttachmentDeleteResult),
+  },
+  issueTemplates: {
+    list: oc.input(zProjectIssueTemplatesListInput).output(zProjectIssueTemplatesListResult),
+    create: oc.input(zProjectIssueTemplateCreateInput.extend({ idempotencyKey: zId })).output(zProjectIssueTemplateMutateResult),
+    update: oc
+      .input(
+        zProjectIssueTemplateUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validIssueTemplateUpdateInput, PROJECT_ISSUE_TEMPLATE_UPDATE_ISSUE),
+      )
+      .output(zProjectIssueTemplateMutateResult),
+    delete: oc.input(zProjectIssueTemplateDeleteInput.extend({ idempotencyKey: zId })).output(zProjectIssueTemplateDeleteResult),
   },
   labels: {
     list: oc.input(zProjectLabelsListInput).output(zProjectLabelsListResult),

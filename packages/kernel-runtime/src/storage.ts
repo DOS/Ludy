@@ -339,6 +339,12 @@ export function noteAttachmentKey(orgId: string, attachmentId: string): string {
   return `notes/${orgId}/${attachmentId}`;
 }
 
+// Isolated project task attachment (Projects Software Core Slice 2, #6340, ADR-0064): bound 1:1 under projects/<org_id>/<attachment_id>,
+// never content-addressed and never stored in ludy_kernel.file, avoiding cross-task/cross-org sha256 existence oracles.
+export function projectTaskAttachmentKey(orgId: string, attachmentId: string): string {
+  return `projects/${orgId}/${attachmentId}`;
+}
+
 // Raw inbound email, stored by the API before any org is known, under a random id per delivery so the
 // worker can delete it once handled without counting references. Only the worker reads it.
 export function inboundKey(blobId: string): string {
@@ -363,7 +369,7 @@ export function isStagingKey(key: string): boolean {
   return /^staging\/[0-9a-f]{64}$/.test(key);
 }
 
-const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/\d{4}|inbound|staging)\/[0-9a-f]{64}|notes\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
+const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/\d{4}|inbound|staging)\/[0-9a-f]{64}|(?:notes|projects)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
 // The keys a listing of each sweepable prefix returns.
 const LISTED_KEY: Record<ListPrefix, RegExp> = {
   'inbound/': /^inbound\/[0-9a-f]{64}$/,
@@ -702,12 +708,12 @@ export class LocalDiskStore implements BlobStore {
   }
 
   // Removes temporary files that a crashed put left behind, once they are older than maxAgeMs. It looks only where
-  // put writes (inbound/, org/<org_id>/, export/<org_id>/, conversation/<org_id>/ and tmp/<org_id>/) and only at the names put gives its temporary files,
+  // put writes (inbound/, org/<org_id>/, export/<org_id>/, conversation/<org_id>/, notes/<org_id>/, projects/<org_id>/ and tmp/<org_id>/) and only at the names put gives its temporary files,
   // so it never touches a blob. Returns how many it removed. Called once at startup.
   async sweepTempFiles(maxAgeMs: number = STALE_TEMP_AGE_MS): Promise<number> {
     const cutoff = Date.now() - maxAgeMs;
     const dirs = [join(this.root, 'inbound')];
-    for (const top of ['org', 'export', 'conversation', 'notes', 'tmp']) {
+    for (const top of ['org', 'export', 'conversation', 'notes', 'projects', 'tmp']) {
       for (const org of await entries(join(this.root, top))) {
         if (org.isDirectory() && UUID_DIR.test(org.name)) dirs.push(join(this.root, top, org.name));
       }
