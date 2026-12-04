@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CalendarAdapter } from '@ludy/channel';
 import { calendarBinding } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, type Runtime } from '@ludy/kernel-runtime';
-import { LIVE_CHECK_TIMEOUT_MS, runLiveCheck } from '../src/calendar-live.ts';
+import { LIVE_CHECK_TIMEOUT_MS, createLiveGuard, runLiveCheck } from '../src/calendar-live.ts';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const BOOKING = '33333333-3333-4333-8333-333333333333';
@@ -240,5 +240,54 @@ describe('the budget of live calls (a public page can trigger them; kept in the 
     expect(a.asked).toEqual([]);
     expect(executed(calls)).toEqual([]);
     spy.mockRestore();
+  });
+});
+
+describe('the guard over every org\'s live calls in a worker process (#2172)', () => {
+  const team: Target = { ...target, hostUserIds: [HOST_A, HOST_B] };
+  const connB: Conn = { connectionId: CONN_B, userId: HOST_B, provider: 'google', expiresAt: live, updatedAt: 'v1' };
+  const guarded = (rt: Runtime, a: CalendarAdapter, guard: ReturnType<typeof createLiveGuard>) =>
+    runLiveCheck({ runtime: rt, broker: vault, adapters: { google_calendar: a }, now: () => NOW, guard }, { orgId: ORG, bookingId: BOOKING });
+
+  it('allows at most its budget of calls in a minute, then lets the stored blocks decide without spending an org budget', async () => {
+    const { runtime, calls } = fakeRuntime(team, [connA, connB]);
+    const a = adapter(async () => ({ busy: [] }));
+    expect(await guarded(runtime, a, createLiveGuard({ perMinute: 1 }))).toEqual({ asked: 1, busy: 0, limited: 1 });
+    expect(a.asked).toHaveLength(1);
+    // The call the guard refused did not take from the org's budget either.
+    expect(taken(calls)).toEqual([CONN_A]);
+  });
+
+  it('opens after a run of provider failures, makes no call while open, and closes again after its time', () => {
+    const guard = createLiveGuard({ failures: 2, openMs: 1_000 });
+    expect(guard.allow(0)).toBe(true);
+    guard.record(false, 0);
+    expect(guard.allow(1)).toBe(true);
+    guard.record(false, 1);
+    expect(guard.allow(500)).toBe(false);
+    expect(guard.allow(1_001)).toBe(true);
+    // Half open: one more failure opens it again; a success closes it.
+    guard.record(false, 1_001);
+    expect(guard.allow(1_500)).toBe(false);
+    expect(guard.allow(2_100)).toBe(true);
+    guard.record(true, 2_100);
+    guard.record(false, 2_101);
+    expect(guard.allow(2_102)).toBe(true);
+  });
+
+  it('counts a slow or failing provider toward the breaker, but not a refused token', async () => {
+    const guard = createLiveGuard({ failures: 2, openMs: 60_000 });
+    const refused = adapter(async () => ({ refused: 'invalid_token' }));
+    for (let i = 0; i < 3; i += 1) await guarded(fakeRuntime(target, [connA]).runtime, refused, guard);
+    expect(refused.asked).toHaveLength(3);
+    const failing = adapter(async () => ({ failed: 'UNAVAILABLE' }));
+    for (let i = 0; i < 2; i += 1) await guarded(fakeRuntime(target, [connA]).runtime, failing, guard);
+    expect(failing.asked).toHaveLength(2);
+    // Open now: the next check makes no call and reports it limited.
+    const { runtime, calls } = fakeRuntime(target, [connA]);
+    const next = adapter(async () => ({ busy: [] }));
+    expect(await guarded(runtime, next, guard)).toEqual({ asked: 0, busy: 0, limited: 1 });
+    expect(next.asked).toEqual([]);
+    expect(taken(calls)).toEqual([]);
   });
 });

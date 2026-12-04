@@ -188,7 +188,7 @@ import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
 import { failUndraftable, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationDraft, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
-import { runLiveCheck } from './calendar-live.ts';
+import { createLiveGuard, runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOK_CLAIM, claimBankFeedHookBatch, rejectBankFeedHook, sweepBankFeedHookNotices, verifyBankFeedHookNotices } from './bank-feed-hook.ts';
@@ -347,6 +347,8 @@ interface ChannelOptionJob {
 const CHANNEL_OPTION_RETRY_LIMIT = 2;
 // Lists one worker process reads at once (#1131); each holds at most one database connection at a time.
 const CHANNEL_OPTION_WORKERS = 4;
+// Jobs of the live booking check run at once in one worker process (#2172).
+const BOOKING_LIVE_CONCURRENCY = 4;
 
 interface ExtractJob {
   orgId: string;
@@ -1740,11 +1742,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     // the check (no connection, a slow or failing provider) leaves the stored blocks to decide; the booking never waits on
     // Google for more than the check's short timeout. The crm-booking queue above keeps the member events and jobs queued
     // before this queue existed.
-    await boss.work<BookingJob>(QUEUES.crmBookingLive, { batchSize: 1 }, async ([job]) => {
+    // Several jobs at once (#2172): one org's slow Google answers (3 s at most each) must not hold every other org's confirmations
+    // in one line. The runtime serializes decisions of one booking, and liveGuard caps the live calls of the whole process.
+    const liveGuard = createLiveGuard();
+    await boss.work<BookingJob>(QUEUES.crmBookingLive, { batchSize: 1, localConcurrency: BOOKING_LIVE_CONCURRENCY }, async ([job]) => {
       if (!job || 'memberEventId' in job.data) return;
       const { orgId, bookingId, requestId } = job.data;
       if (deps.channels && Object.keys(deps.channels.calendars ?? {}).length > 0) {
-        await runLiveCheck({ runtime: deps.runtime, broker: deps.channels.broker, adapters: deps.channels.calendars ?? {} }, { orgId, bookingId, ...(requestId ? { requestId } : {}) }).catch((error: unknown) =>
+        await runLiveCheck({ runtime: deps.runtime, broker: deps.channels.broker, adapters: deps.channels.calendars ?? {}, guard: liveGuard }, { orgId, bookingId, ...(requestId ? { requestId } : {}) }).catch((error: unknown) =>
           console.error(`[calendar-live] booking ${bookingId.slice(0, 8)}: ${error instanceof Error ? error.name : 'error'}`),
         );
       }
