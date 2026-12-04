@@ -516,7 +516,7 @@ export const contactProfileSuggestions = defineQuery({
           title: readable.eventType.title,
           email: readable.visitor.email,
           phone: readable.visitor.phone,
-          note: readable.note,
+          note: readable.visitor.note,
         });
       } catch (err) {
         if (!(err instanceof DomainError && err.code === 'BOOKING_NOT_FOUND')) throw err;

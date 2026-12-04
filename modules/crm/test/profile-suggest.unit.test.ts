@@ -26,7 +26,7 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
         {
           id: 'm1',
           conversationId: 'c1',
-          head: 'Chào shop, email của tôi là An.Nguyen@CongTy.VN, số điện thoại +84 912 345 678. Công ty tôi có MST 0123456780.',
+          head: 'Chào shop, email của tôi là An.Nguyen@CongTy.TEST, số điện thoại +84 912 345 678. Công ty tôi có MST 0123456780.',
           tail: '',
         },
       ],
@@ -36,10 +36,10 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
     expect(result.fields).toEqual([
       {
         field: 'email',
-        value: 'an.nguyen@congty.vn',
+        value: 'an.nguyen@congty.test',
         sourceKind: 'conversation_message',
         sourceId: 'm1',
-        excerpt: expect.stringContaining('An.Nguyen@CongTy.VN'),
+        excerpt: expect.stringContaining('An.Nguyen@CongTy.TEST'),
         tainted: true,
       },
       {
@@ -60,7 +60,7 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
         {
           id: 'm1',
           conversationId: 'c1',
-          head: 'CCCD đại diện là 079099001234, gọi số 0912345678 hoặc 0381234560 giúp nhé.',
+          head: 'CCCD đại diện là 079099001234, gọi số 0912345678 hoặc 0380000001 giúp nhé.',
           tail: '',
         },
       ],
@@ -108,13 +108,13 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
           id: 'm-long',
           conversationId: 'c1',
           head: padding.slice(0, 2000),
-          tail: `\n\u0007--\nTrân trọng,\nPhòng Kế toán\nEmail: ke.toan@hoamai.vn\nTel: 0901 234 567\nMST: 0101234564\n${'Ghi chú dài '.repeat(20)}`,
+          tail: `\n\u0007--\nTrân trọng,\nPhòng Kế toán\nEmail: ke.toan@hoamai.test\nTel: 0901 234 567\nMST: 0101234564\n${'Ghi chú dài '.repeat(20)}`,
         },
       ],
     });
 
     expect(result.fields.map((f) => [f.field, f.value])).toEqual([
-      ['email', 'ke.toan@hoamai.vn'],
+      ['email', 'ke.toan@hoamai.test'],
       ['phone', '0901234567'],
       ['taxCode', '0101234564'],
     ]);
@@ -129,16 +129,16 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
       party: baseParty({
         kind: 'organization',
         name: 'Công ty Đủ Thông Tin',
-        email: 'existing@congty.vn',
-        phone: '0902223334',
+        email: 'existing@congty.test',
+        phone: '0900000001',
         taxCode: '0123456780',
       }),
       channelIdentities: [
-        { conversationId: 'c1', sourceKind: 'email_sender', value: 'other@congty.vn' },
-        { conversationId: 'c2', sourceKind: 'whatsapp_sender', value: '84911223344' },
+        { conversationId: 'c1', sourceKind: 'email_sender', value: 'other@congty.test' },
+        { conversationId: 'c2', sourceKind: 'whatsapp_sender', value: '84900000004' },
       ],
-      bookings: [{ id: 'b1', title: 'Tư vấn', email: 'book@congty.vn', phone: '0987654321', note: 'MST 0312345670' }],
-      messages: [{ id: 'm1', conversationId: 'c1', head: 'Email new@congty.vn MST 0101234564', tail: '' }],
+      bookings: [{ id: 'b1', title: 'Tư vấn', email: 'book@congty.test', phone: '0987654321', note: 'MST 0312345670' }],
+      messages: [{ id: 'm1', conversationId: 'c1', head: 'Email new@congty.test MST 0101234564', tail: '' }],
     });
 
     expect(result.fields).toEqual([]);
@@ -149,15 +149,15 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
       party: baseParty({ kind: 'organization', name: 'Công ty Ưu Tiên' }),
       preferredConversationId: 'c-selected',
       channelIdentities: [
-        { conversationId: 'c-other', sourceKind: 'email_sender', value: 'other-thread@acme.vn' },
-        { conversationId: 'c-selected', sourceKind: 'email_sender', value: 'selected-thread@acme.vn' },
+        { conversationId: 'c-other', sourceKind: 'email_sender', value: 'other-thread@acme.test' },
+        { conversationId: 'c-selected', sourceKind: 'email_sender', value: 'selected-thread@acme.test' },
         { conversationId: 'c-wa', sourceKind: 'whatsapp_sender', value: '84912345678' },
       ],
       bookings: [
-        { id: 'b1', title: 'Hẹn demo', email: 'booking@acme.vn', phone: '0987654321', note: 'MST 0123456780' },
+        { id: 'b1', title: 'Hẹn demo', email: 'booking@acme.test', phone: '0987654321', note: 'MST 0123456780' },
       ],
       messages: [
-        { id: 'm-new', conversationId: 'c-other', head: 'Email msg@acme.vn MST 0312345670', tail: '' },
+        { id: 'm-new', conversationId: 'c-other', head: 'Email msg@acme.test MST 0312345670', tail: '' },
         { id: 'm-selected', conversationId: 'c-selected', head: 'MST 0101234564', tail: '' },
       ],
     });
@@ -165,10 +165,10 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
     expect(result.fields).toEqual([
       {
         field: 'email',
-        value: 'selected-thread@acme.vn',
+        value: 'selected-thread@acme.test',
         sourceKind: 'email_sender',
         sourceId: 'c-selected',
-        excerpt: 'selected-thread@acme.vn',
+        excerpt: 'selected-thread@acme.test',
         tainted: true,
       },
       {
@@ -193,19 +193,19 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
   it('excludes org own contact domain and inbound tokens from email suggestions', () => {
     const result = extractDeterministicProfileCandidates({
       party: baseParty({ kind: 'person' }),
-      excludedEmails: ['support@ourshop.vn'],
-      excludedDomains: ['ourshop.vn'],
+      excludedEmails: ['support@ourshop.test'],
+      excludedDomains: ['ourshop.test'],
       excludedLocalTokens: ['convtoken123'],
       messages: [
         {
           id: 'm1',
           conversationId: 'c1',
-          head: 'Trả lời tới support@ourshop.vn hoặc convtoken123+reply@in.ludy.test. Email của tôi là khach@client.vn.',
+          head: 'Trả lời tới support@ourshop.test hoặc convtoken123+reply@in.ludy.test. Email của tôi là khach@client.test.',
           tail: '',
         },
       ],
     });
 
-    expect(result.fields.find((f) => f.field === 'email')?.value).toBe('khach@client.vn');
+    expect(result.fields.find((f) => f.field === 'email')?.value).toBe('khach@client.test');
   });
 });

@@ -8,7 +8,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContactProfileSuggestions as ContactProfileSuggestionsData } from '@ludy/kernel-contract';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
-import { ClientError } from '../src/lib/errors.ts';
+import { ApiError } from '../src/lib/errors.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const PARTY_ID = '00000000-0000-4000-8000-000000000011';
@@ -23,7 +23,7 @@ function makeSuggestions(overrides: Partial<ContactProfileSuggestionsData> = {})
       kind: 'organization',
       name: 'Công ty Anh Dương',
       address: '123 Lê Lợi, Q.1',
-      email: 'kept@anhduong.vn',
+      email: 'kept@anhduong.test',
       phone: null,
       taxCode: null,
       version: 3,
@@ -239,7 +239,7 @@ describe('ContactProfileSuggestions (#6494)', () => {
       version: 3,
       name: 'Công ty Anh Dương',
       address: '123 Lê Lợi, Q.1',
-      email: 'kept@anhduong.vn',
+      email: 'kept@anhduong.test',
       phone: '0912345678',
       taxCode: null,
     });
@@ -260,7 +260,7 @@ describe('ContactProfileSuggestions (#6494)', () => {
       version: 3,
       name: 'Công ty Anh Dương',
       address: '123 Lê Lợi, Q.1',
-      email: 'kept@anhduong.vn',
+      email: 'kept@anhduong.test',
       phone: '0912345678',
       taxCode: null,
     });
@@ -277,7 +277,7 @@ describe('ContactProfileSuggestions (#6494)', () => {
       version: 3,
       name: 'Công ty Anh Dương',
       address: '123 Lê Lợi, Q.1',
-      email: 'kept@anhduong.vn',
+      email: 'kept@anhduong.test',
       phone: '0912345678',
       taxCode: '0123456780',
     });
@@ -303,7 +303,7 @@ describe('ContactProfileSuggestions (#6494)', () => {
   });
 
   it('shows localized error message on 409 PARTY_CHANGED', async () => {
-    testState.updateError = new ClientError(409, 'PARTY_CHANGED', 'stale');
+    testState.updateError = new ApiError('PARTY_CHANGED', 409, 'stale');
     const root = await mountSuggestions('vi');
     const applyPhone = root.querySelector('[data-testid="profile-suggestion-apply-phone"]');
     expect(applyPhone).not.toBeNull();

@@ -138,8 +138,8 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       [o.orgId, eventTypeId, `slug-${randomUUID().slice(0, 8)}`, opts.hostUserId, o.owner],
     );
     await adminPool.query(
-      "INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, title, starts_at, ends_at) VALUES ($1, $2, $3, 'Lịch hẹn khách', $4, $5)",
-      [o.orgId, calendarEventId, opts.hostUserId, startsAt, endsAt],
+      "INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, title, starts_at, ends_at, time_zone, created_by) VALUES ($1, $2, $3, 'Lịch hẹn khách', $4, $5, 'Asia/Ho_Chi_Minh', $6)",
+      [o.orgId, calendarEventId, opts.hostUserId, startsAt, endsAt, opts.hostUserId],
     );
     await adminPool.query(
       'INSERT INTO ludy_crm.booking (org_id, id, event_type_id, starts_at, ends_at, status, calendar_event_id, party_id, time_zone, visitor_name, email, phone, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
@@ -163,7 +163,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
     app.password = 'test-app-pw';
     appPool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(appPool);
-    rt = new Runtime(db, { manifests: [kernelManifest, crmManifest] }).register({
+    rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
     });
@@ -181,7 +181,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
   it('enforces org_id isolation, viewer denial, RLS DM privacy, and verified vs unverified email sender', async () => {
     const o = await org();
     const otherOrg = await org();
-    await adminPool.query("UPDATE ludy_kernel.tenant SET contact_email = 'hello@myshop.vn' WHERE org_id = $1", [o.orgId]);
+    await adminPool.query("UPDATE ludy_kernel.tenant SET contact_email = 'hello@myshop.test' WHERE org_id = $1", [o.orgId]);
 
     const { partyId } = await execute<{ partyId: string; version: number }>(o, 'kernel.party.create', {
       kind: 'organization',
@@ -203,9 +203,9 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       partyId,
       provider: 'email',
       kind: 'email',
-      externalUserId: 'billing@partner.vn',
+      externalUserId: 'billing@partner.test',
       senderUnverified: false,
-      messages: [{ body: `Gửi tới hello@myshop.vn. ${'Nội dung dài '.repeat(220)} Chữ ký: MST 0123456780` }],
+      messages: [{ body: `Gửi tới hello@myshop.test. ${'Nội dung dài '.repeat(220)} Chữ ký: MST 0123456780` }],
     });
 
     // Public comment thread visible to ordinary member without direct.read.
@@ -227,7 +227,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
     // Member with direct.read sees verified email_sender + signature tail taxCode beyond 2,000 chars + excludes spoofed unverified sender.
     const dmResult = await suggest(o, { partyId, conversationId: verifiedMail.conversationId }, o.dmMember);
     expect(dmResult.fields.map((f) => [f.field, f.value, f.sourceKind])).toEqual([
-      ['email', 'billing@partner.vn', 'email_sender'],
+      ['email', 'billing@partner.test', 'email_sender'],
       ['phone', '0912345678', 'conversation_message'],
       ['taxCode', '0123456780', 'conversation_message'],
     ]);
@@ -251,7 +251,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
     const created = await execute<{ partyId: string; version: number }>(o, 'kernel.party.create', {
       kind: 'person',
       name: 'Trần Thị Khách',
-      email: 'kept@client.vn',
+      email: 'kept@client.test',
     });
 
     await insertConversation(o, {
@@ -259,7 +259,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       provider: 'whatsapp',
       kind: 'direct',
       externalUserId: '84901234567',
-      messages: [{ body: 'Email mới của tôi là newer@client.vn' }],
+      messages: [{ body: 'Email mới của tôi là newer@client.test' }],
     });
 
     // Booking hosted by o.owner (hidden from o.member by readableBooking, visible to o.owner).
@@ -267,8 +267,8 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       hostUserId: o.owner,
       partyId: created.partyId,
       status: 'confirmed',
-      email: 'booking@client.vn',
-      phone: '0911223344',
+      email: 'booking@client.test',
+      phone: '0900000001',
       note: null,
     });
     // Cancelled booking must be ignored.
@@ -276,8 +276,8 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       hostUserId: o.member,
       partyId: created.partyId,
       status: 'cancelled',
-      email: 'cancelled@client.vn',
-      phone: '0902223334',
+      email: 'cancelled@client.test',
+      phone: '0900000003',
       note: null,
     });
 
@@ -287,12 +287,12 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
 
     // o.dmMember sees WhatsApp sender (higher priority than booking) and email is NOT suggested because party.email is already populated.
     const asDm = await suggest(o, { partyId: created.partyId }, o.dmMember);
-    expect(asDm.currentParty.email).toBe('kept@client.vn');
+    expect(asDm.currentParty.email).toBe('kept@client.test');
     expect(asDm.fields).toEqual([
       expect.objectContaining({ field: 'phone', value: '0901234567', sourceKind: 'whatsapp_sender', tainted: true }),
     ]);
 
-    // 1-click apply via kernel.party.update preserves kept@client.vn and enforces optimistic version lock.
+    // 1-click apply via kernel.party.update preserves kept@client.test and enforces optimistic version lock.
     const applied = await execute<{ partyId: string; version: number }>(o, 'kernel.party.update', {
       partyId: asDm.currentParty.id,
       version: asDm.currentParty.version,
@@ -320,5 +320,25 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
     // Once phone is populated, no suggestions remain.
     const afterApply = await suggest(o, { partyId: created.partyId }, o.owner);
     expect(afterApply.fields).toEqual([]);
+
+    // Confirmed booking extraction end-to-end (email, phone, and note MST) scoped by readableBooking host visibility.
+    const bookedCompany = await execute<{ partyId: string; version: number }>(o, 'kernel.party.create', {
+      kind: 'organization',
+      name: 'Công ty Đặt Lịch',
+    });
+    await insertBooking(o, {
+      hostUserId: o.owner,
+      partyId: bookedCompany.partyId,
+      status: 'confirmed',
+      email: 'booking-only@client.test',
+      phone: '0900000004',
+      note: 'Xuất VAT MST 0312345670',
+    });
+    expect((await suggest(o, { partyId: bookedCompany.partyId }, o.member)).fields).toEqual([]);
+    expect((await suggest(o, { partyId: bookedCompany.partyId }, o.owner)).fields.map((f) => [f.field, f.value, f.sourceKind])).toEqual([
+      ['email', 'booking-only@client.test', 'booking'],
+      ['phone', '0900000004', 'booking'],
+      ['taxCode', '0312345670', 'booking'],
+    ]);
   });
 });
