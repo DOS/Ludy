@@ -19,6 +19,8 @@ import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { ProjectDependencies, shouldConfirmBlockedStatusMove, splitTaskDependencies } from '../components/project-dependencies.tsx';
+import { ProjectSubIssuesSection } from '../components/project-sub-issues.tsx';
+import { ProjectTaskAttachmentsSection } from '../components/project-task-attachments.tsx';
 import { TaskChecklistBadge, TaskChecklistSection } from '../components/task-checklist.tsx';
 import { EditTaskPanel, NewTaskPanel } from '../components/task-panel.tsx';
 import { TaskConversationLink } from '../components/task-conversation-link.tsx';
@@ -524,7 +526,21 @@ export function TaskDetailPage() {
 
       {resolvedProjectId && (
         <>
+          <ProjectSubIssuesSection
+            slug={slug}
+            projectId={resolvedProjectId}
+            taskId={task.id}
+            canWrite={perms.tasks && !task.checkedOut}
+            onChanged={refresh}
+          />
           <ProjectDependencies
+            projectId={resolvedProjectId}
+            taskId={task.id}
+            canWrite={perms.tasks && !task.checkedOut}
+            onChanged={refresh}
+          />
+          <ProjectTaskAttachmentsSection
+            slug={slug}
             projectId={resolvedProjectId}
             taskId={task.id}
             canWrite={perms.tasks && !task.checkedOut}
