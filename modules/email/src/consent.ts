@@ -1777,9 +1777,17 @@ export const emailOptInTokenIssue = defineCommand({
     await sql`
       SELECT pg_catalog.set_config('ludy_email.opt_in_mail_id', ${input.messageId ?? ''}, true)
     `.execute(ctx.trx);
-    await sql`
-      SELECT ludy_email.opt_in_token_put(${input.contactPointId}::uuid, ${input.topicId}::uuid, ${tokenHash}, ${expiresAt})
-    `.execute(ctx.trx);
+    try {
+      await sql`
+        SELECT ludy_email.opt_in_token_put(${input.contactPointId}::uuid, ${input.topicId}::uuid, ${tokenHash}, ${expiresAt})
+      `.execute(ctx.trx);
+    } catch (error: unknown) {
+      const err = error as { message?: string };
+      if (err.message?.includes('OPT_IN_SUPERSEDED')) {
+        throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
+      }
+      throw error;
+    }
     const aad = `email.opt_in_token:${input.contactPointId}:${input.topicId}`;
     ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId });
     return { sealedToken: sealEphemeralOptInToken(rawToken, input.wrapKey, aad) };

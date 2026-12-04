@@ -658,6 +658,81 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
       [sharedTokHash],
     );
     expect(confirmShared[0]?.res).toBeNull();
+
+    // Alias variants (+tag and Gmail dot variants sharing mail_address_hash) must also invalidate
+    // pending opt_in_tokens when unsubscribe_all fires repeatedly after a variant requested DOI.
+    const aliasBaseParty = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Alias Base', email: 'alias.unsub@gmail.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasTagParty = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Alias Tag', email: 'aliasunsub+promo@gmail.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasBaseCp = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: aliasBaseParty.partyId, email: 'alias.unsub@gmail.com', topicIds: [topicA.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasTagCp = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: aliasTagParty.partyId, email: 'aliasunsub+promo@gmail.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasMail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'alias.unsub@gmail.com', contactPointId: aliasBaseCp.id, topicId: topicA.id, subject: 'Alias Unsub' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const aliasUnsubTok = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: aliasBaseCp.id, topicId: topicA.id, mailId: aliasMail.id },
+      ring,
+    )!;
+    // First unsubscribe_all creates the marketing suppression row.
+    expect(
+      (
+        await app.request(`http://api.ludy-test.example/-/u/${aliasUnsubTok}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'action=unsubscribe_all',
+        })
+      ).status,
+    ).toBe(200);
+    // Variant requests DOI after the first unsubscribe_all, issuing an unconsumed token.
+    const aliasDoiEventId = randomUUID();
+    const aliasTokHash = 'e'.repeat(64);
+    await admin(
+      `INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence)
+       VALUES ($1, $2, $3, $4, 'opt_in', 'double_opt_in', 'double_opt_in', '{"consentTextVersion":"v1"}'::jsonb)`,
+      [owner.orgId, aliasDoiEventId, aliasTagCp.id, topicA.id],
+    );
+    await admin(
+      `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, consent_event_id, token_sha256, source, consent_text_version, expires_at)
+       VALUES ($1, $2, $3, $4, $5, 'double_opt_in', 'v1', now() + interval '1 day')`,
+      [owner.orgId, aliasTagCp.id, topicA.id, aliasDoiEventId, aliasTokHash],
+    );
+    // Second unsubscribe_all on the base address invalidates the +tag variant's pending token too.
+    expect(
+      (
+        await app.request(`http://api.ludy-test.example/-/u/${aliasUnsubTok}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'action=unsubscribe_all',
+        })
+      ).status,
+    ).toBe(200);
+    const aliasTokenAfter = await admin<{ consumed_at: Date | null }>(
+      `SELECT consumed_at FROM ludy_email.opt_in_token WHERE org_id = $1 AND token_sha256 = $2`,
+      [owner.orgId, aliasTokHash],
+    );
+    expect(aliasTokenAfter[0]?.consumed_at).not.toBeNull();
+    const confirmAliasAfter = await admin<{ res: unknown }>(
+      `SELECT ludy_email.signup_form_confirm($1) AS res`,
+      [aliasTokHash],
+    );
+    expect(confirmAliasAfter[0]?.res).toBeNull();
   });
 
   it('handles 200-topic preference submissions within UNSUBSCRIBE_PREFS_MAX_BODY (#6327)', async () => {

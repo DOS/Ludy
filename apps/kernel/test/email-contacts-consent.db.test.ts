@@ -1459,13 +1459,13 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       );
       await upgAdmin(
         `INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
-         VALUES ($1, $2, $3, $4, 'opt_in', 'double_opt_in', 'import:retry-seed', '{"consentTextVersion":"v1"}'::jsonb, now() - interval '3 minutes', now() - interval '3 minutes')`,
+         VALUES ($1, $2, $3, $4, 'opt_in', 'double_opt_in', 'import:system', '{"consentTextVersion":"v1"}'::jsonb, now() - interval '3 minutes', now() - interval '3 minutes')`,
         [orgId, csvRetryEventId, csvRetryCpId, topic.id],
       );
       await upgAdmin(
         `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
-         VALUES ($1, $2, $3, $4, 'import:retry-seed', 'v1', now() + interval '1 day', now() - interval '2 minutes'),
-                ($1, $2, $3, $5, 'import:retry-seed', 'v1', now() + interval '1 day', now() - interval '1 minute')`,
+         VALUES ($1, $2, $3, $4, 'import:system', 'v1', now() + interval '1 day', now() - interval '2 minutes'),
+                ($1, $2, $3, $5, 'import:system', 'v1', now() + interval '1 day', now() - interval '1 minute')`,
         [orgId, csvRetryCpId, topic.id, csvRetryTok1, csvRetryTok2],
       );
 
@@ -1566,6 +1566,18 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(csvRetryRowsAfterUpgrade[1]?.consent_event_id).toBe(csvRetryEventId);
       expect(csvRetryRowsAfterUpgrade[0]?.consumed_at).toBeNull();
       expect(csvRetryRowsAfterUpgrade[1]?.consumed_at).toBeNull();
+
+      // Confirming via the FIRST pre-upgrade retry token succeeds cleanly (not invalidated by attempt 2).
+      const [confirmFirstRetry] = await upgAdmin<{ res: Record<string, unknown> | null }>(
+        `SELECT ludy_email.signup_form_confirm($1) AS res`,
+        [csvRetryTok1],
+      );
+      expect(confirmFirstRetry?.res).toMatchObject({ confirmed: true });
+      const [csvRetrySub] = await upgAdmin<{ status: string }>(
+        `SELECT status FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3`,
+        [orgId, csvRetryCpId, topic.id],
+      );
+      expect(csvRetrySub?.status).toBe('subscribed');
 
       // Re-issuing an opt-in token post-upgrade from the pre-upgrade consent_event resolves form:<formA.id> (formB's slug)
       // to form_id:<formB.id> and produces the exact same org-scoped keyed surrogate as midConfirmEvent and migratedToken2.
