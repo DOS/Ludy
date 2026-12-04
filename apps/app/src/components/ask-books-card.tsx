@@ -3,7 +3,7 @@
 // of a fixed list answers the question and for which kind of period; the server resolves the period, reads the report as the member who asks and gives back every figure (finance.askBooks.ask), so the card shows the
 // figures, the period and a link to the full report. A question that fits no report, and every state where the coworker could not be asked, show the same fixed list of what can be asked. With AI off the question box is
 // hidden and the list of reports below it does the same job; the coworker's one short sentence is shown only when it came back and passed every check. Nothing here writes: the card is a read.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
@@ -23,9 +23,11 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
+import { useChosenEntity } from './entity-switcher.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { effectiveFiscalYearEndMonth } from '../lib/legal-entity-choice.ts';
 
 // What a click on a report of the list asks for: the period word a person most likely wants of it (code resolves it, and the card lets them pick another).
 const DEFAULT_PERIOD: Record<AskBooksEntry, AskBooksRelativeToken> = {
@@ -74,7 +76,17 @@ function ReportLink({ slug, card, children }: { slug: string; card: AskBooksCard
 
 // The answer under the box: the fixed list when nothing fits, the period picker when the period is not clear, or the card with its figures, its largest parties, what it leaves out and the link to the full report. Every figure
 // on it was computed by the server; the coworker's sentence is shown only when it came back and passed every check. Exported so the card can be rendered on its own (the screen test does).
-export function AskBooksAnswerView({ slug, answer, onPickPeriod }: { slug: string; answer: AskBooksAnswer; onPickPeriod: (entry: AskBooksEntry, value: string) => void }) {
+export function AskBooksAnswerView({
+  slug,
+  answer,
+  onPickPeriod,
+  fiscalYearEndMonth = 12,
+}: {
+  slug: string;
+  answer: AskBooksAnswer;
+  onPickPeriod: (entry: AskBooksEntry, value: string) => void;
+  fiscalYearEndMonth?: number;
+}) {
   const t = useTranslations('financeAskBooks');
   const f = useFormat();
   const periodLabel = (value: string): string => {
@@ -84,7 +96,7 @@ export function AskBooksAnswerView({ slug, answer, onPickPeriod }: { slug: strin
   };
   // The periods to change to, with the one on the card always among them (a year or a quarter older than the list goes back would otherwise show as the first option).
   const options = (entry: AskBooksEntry, current: AskBooksCard['period']) => {
-    const list = askBooksPickOptions(entry, localToday());
+    const list = askBooksPickOptions(entry, localToday(), fiscalYearEndMonth);
     return list.some((o) => o.value === current.value) ? list : [{ kind: current.kind, value: current.value }, ...list];
   };
   // A total and an advance are named by the entry they belong to (only the entries that have one); every other figure has one name.
@@ -217,6 +229,9 @@ export function AskBooksPanel({ slug, legalEntityId, ready }: { slug: string; le
   const questionId = useId();
   const [question, setQuestion] = useState('');
   const aiOn = getConfig().aiEnabled === true;
+  const entity = useChosenEntity();
+  const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
+  const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, legalEntityId ?? entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
   const ask = useMutation(orpc.financeAskBooks.ask.mutationOptions());
   const entityPart = legalEntityId ? { legalEntityId } : {};
 
@@ -267,7 +282,7 @@ export function AskBooksPanel({ slug, legalEntityId, ready }: { slug: string; le
         )}
         {/* Mounted before the answer comes, so a screen reader announces it when it fills in. */}
         <div className="mt-3" role="status" aria-live="polite" data-testid="ask-books-answer">
-          {answer && <AskBooksAnswerView slug={slug} answer={answer} onPickPeriod={pickPeriod} />}
+          {answer && <AskBooksAnswerView slug={slug} answer={answer} onPickPeriod={pickPeriod} fiscalYearEndMonth={fyEndMonth} />}
         </div>
       </Card>
     </section>

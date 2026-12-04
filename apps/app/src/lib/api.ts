@@ -3,9 +3,10 @@ import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
 import { mediaUploadQuery, needsAudioExtraction } from './meeting-upload.ts';
-import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_SOCIAL_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type UploadPurpose } from '@ludy/kernel-contract';
+import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_SOCIAL_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type UploadPurpose } from '@ludy/kernel-contract';
 import { activeLocale, translator } from '../i18n/runtime.ts';
 import { apiUrl, serverOrigin } from './api-base.ts';
+import { isAllowedEmailPreviewOriginUrl } from './email-preview-url.ts';
 import { accessToken, afterMfaRefusal, auth, getConfig, secondFactorStillOwed } from './auth.ts';
 import {
   ClientError,
@@ -142,6 +143,29 @@ export async function fetchStreamTicket(slug: string): Promise<string> {
 export async function fetchVideoTicket(meetingId: string): Promise<{ ticket: string; expiresInSeconds: number }> {
   const response = await apiFetch(`/api/meetings/${encodeURIComponent(meetingId)}/video/ticket`, { method: 'POST' });
   return (await response.json()) as { ticket: string; expiresInSeconds: number };
+}
+
+export function isTrustedEmailPreviewUrl(rawUrl: string): boolean {
+  const pageOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://ludy.local';
+  const resolvedServerOrigin = typeof window !== 'undefined' ? serverOrigin() : pageOrigin;
+  return isAllowedEmailPreviewOriginUrl(rawUrl, {
+    userContentUrl: getConfig().userContentUrl,
+    serverOrigin: resolvedServerOrigin,
+    pageOrigin,
+  });
+}
+
+export async function fetchEmailPreviewTicket(target: EmailPreviewTicketInput): Promise<{ previewUrl: string; expiresInSeconds: number }> {
+  const response = await apiFetch('/api/email/preview/ticket', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(target),
+  });
+  const data = (await response.json()) as { previewUrl: string; expiresInSeconds: number };
+  if (typeof data?.previewUrl !== 'string' || !isTrustedEmailPreviewUrl(data.previewUrl)) {
+    throw new ClientError('email.templates.previewError', (t) => t('email.templates.previewError'));
+  }
+  return data;
 }
 
 // A stored file's bytes. With presigned transfers the kernel hands out a short-lived URL for the exact version it

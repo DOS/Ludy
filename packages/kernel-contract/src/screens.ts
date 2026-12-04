@@ -249,6 +249,8 @@ export const SIGN_SCREENS = {
     { path: 'sign/envelopes' },
     { path: 'sign/envelopes/$id', app: 'sign' },
     { path: 'sign/templates', app: 'sign', find: 'signTemplates' },
+    { path: 'sign/bulk', app: 'sign' },
+    { path: 'sign/bulk/$batchId', app: 'sign' },
     { path: 'sign/verify', app: 'sign' },
     { path: 'sign/settings', app: 'sign', find: 'signSettings' },
   ],

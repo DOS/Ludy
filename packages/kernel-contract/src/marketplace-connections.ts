@@ -65,8 +65,17 @@ export const zMarketplaceConnection = z.object({
   // WORDING only (#5500): the connection was made on Ludy's own partner app (the `partner_app` column the connect command wrote) and its public id is no longer the deployment's current one, or the deployment dropped its
   // partner app. A partner seller has no key to fix, so the card tells them to disconnect and connect again. Never from a secret.
   partnerAppChanged: z.boolean().optional(),
+  // Whether polled marketplace_orders reports linked to this connection may auto-confirm after the org has >= 1 prior human-confirmed import for this platform (#2802). Off by default.
+  autoConfirm: z.boolean(),
+  // Whether this org already has at least one prior human-confirmed marketplace_orders import for this connection's platform (#2802).
+  platformConfirmed: z.boolean().optional(),
 });
 export type MarketplaceConnection = z.infer<typeof zMarketplaceConnection>;
+
+export const zMarketplaceAutoConfirmSet = z.strictObject({ id: zId, autoConfirm: z.boolean() });
+export type MarketplaceAutoConfirmSet = z.infer<typeof zMarketplaceAutoConfirmSet>;
+export const zMarketplaceAutoConfirmResult = z.strictObject({ id: zId, autoConfirm: z.boolean() });
+export type MarketplaceAutoConfirmResult = z.infer<typeof zMarketplaceAutoConfirmResult>;
 
 // The names are the adapter's; each value is a secret the org typed once, sealed at the edge and never shown back. The offline adapter has none.
 export const zMarketplaceConnectFields = z.record(z.string().regex(/^[a-z][a-zA-Z0-9]{0,31}$/), z.string().min(1).max(500)).refine((fields) => Object.keys(fields).length <= 10);

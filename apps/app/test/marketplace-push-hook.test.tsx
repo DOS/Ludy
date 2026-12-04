@@ -46,6 +46,7 @@ const connection: MarketplaceConnection = {
   ordersWaiting: 0,
   authorizeState: null,
   reauthorizeBy: null,
+  autoConfirm: false,
 };
 const fresh: MarketplacePushHookStatus = { exists: true, createdAt: at, rotatedAt: null, lastSeenAt: null, rejectedCount: 0, stopped: false };
 

@@ -235,6 +235,7 @@ const P04_COLUMNS: Readonly<Record<string, 'contact' | 'payment'>> = {
   'ludy_kernel.party.address': 'contact',
   'ludy_kernel.party.email': 'contact',
   'ludy_kernel.party.phone': 'contact',
+  'ludy_kernel.contact_point.value_norm': 'contact',
   'ludy_kernel.tenant.address': 'contact',
   'ludy_kernel.tenant.contact_email': 'contact',
   'ludy_finance.bank_line.bank_account': 'payment',

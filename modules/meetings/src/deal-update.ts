@@ -217,7 +217,7 @@ export const dealUpdateConfirm = defineCommand({
     // republish cannot land between the key check and the write.
     await recorderOf(ctx, input.meetingId, userId);
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    // A task and its comment have no audience of their own: every member reads them. A meeting for its attendees only therefore needs the recorder's own tick that the step and the note will be read by the
+    // A task and its description have no audience of their own: every member reads them. A meeting for its attendees only therefore needs the recorder's own tick that the step and the note will be read by the
     // whole organization; the card shows it, but this check is the gate (#6109). The audience is read again under the meeting lock, so a visibility changed since cannot slip past.
     const { orgVisible } = await recorderOf(ctx, input.meetingId, userId);
     if (!orgVisible && input.orgVisibleAck !== true) {

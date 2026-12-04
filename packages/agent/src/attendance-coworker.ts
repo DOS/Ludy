@@ -38,6 +38,18 @@ export interface AttendanceAnomalyItem {
   exceptionStatus?: 'pending' | 'approved' | 'rejected' | null | undefined;
 }
 
+export interface AttendancePendingCorrectionItem {
+  requestId: string;
+  employeeId: string;
+  employeeName: string;
+  attendanceDate: string;
+  kind: 'missed_checkin' | 'missed_checkout' | 'client_visit' | 'time_adjustment';
+  status: string;
+  matchesApprovedShift: boolean;
+  matchesApprovedTrip: boolean;
+  cleanMatch: boolean;
+}
+
 export const ATTENDANCE_SUMMARY_MAX = 360;
 export const ATTENDANCE_HIGHLIGHT_MAX = 200;
 export const ATTENDANCE_HIGHLIGHTS_MAX = 6;
@@ -47,6 +59,7 @@ export interface AttendanceAnomalyNarrateInput {
   month: string;
   language: 'vi' | 'en';
   anomalies: readonly AttendanceAnomalyItem[];
+  pendingCorrections?: readonly AttendancePendingCorrectionItem[];
 }
 
 export interface AttendanceAnomalyNarrateResult {
@@ -89,7 +102,11 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   summary: string | null;
   highlights: string[];
 } {
-  if (input.anomalies.length === 0) {
+  const pendingCorrections = input.pendingCorrections ?? [];
+  const cleanCount = pendingCorrections.filter((c) => c.cleanMatch).length;
+  const unverifiedCount = pendingCorrections.length - cleanCount;
+
+  if (input.anomalies.length === 0 && pendingCorrections.length === 0) {
     return {
       summary:
         input.language === 'vi'
@@ -134,14 +151,49 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
     partsVi.push(`${counts.holiday_work} ngày làm dịp lễ`);
     partsEn.push(`${counts.holiday_work} holiday work entry(s)`);
   }
+  if (pendingCorrections.length > 0) {
+    partsVi.push(
+      `${pendingCorrections.length} đơn giải trình công chờ duyệt (${cleanCount} khớp ca/công tác đã duyệt)`,
+    );
+    partsEn.push(
+      `${pendingCorrections.length} pending correction(s) (${cleanCount} clean match vs approved shift/trip)`,
+    );
+  }
 
   const summary =
-    input.language === 'vi'
-      ? `Tháng ${input.month} có ${input.anomalies.length} bất thường cần rà soát trước khi chốt lương: ${partsVi.join(', ')}.`
-      : `${input.anomalies.length} attendance anomalie(s) in ${input.month} to review before payroll rollup: ${partsEn.join(', ')}.`;
+    input.anomalies.length === 0
+      ? input.language === 'vi'
+        ? `Tháng ${input.month} có ${pendingCorrections.length} đơn giải trình công chờ duyệt (${cleanCount} đơn sạch khớp ca/công tác, ${unverifiedCount} đơn cần kiểm tra thêm).`
+        : `${pendingCorrections.length} attendance correction request(s) pending in ${input.month} (${cleanCount} matching approved shift/trip, ${unverifiedCount} needing manual check).`
+      : input.language === 'vi'
+        ? `Tháng ${input.month} có ${input.anomalies.length} bất thường cần rà soát trước khi chốt lương: ${partsVi.join(', ')}.`
+        : `${input.anomalies.length} attendance anomalie(s) in ${input.month} to review before payroll rollup: ${partsEn.join(', ')}.`;
 
   const highlights: string[] = [];
-  for (const a of input.anomalies.slice(0, ATTENDANCE_HIGHLIGHTS_MAX)) {
+  if (pendingCorrections.length > 0) {
+    if (cleanCount > 0) {
+      highlights.push(
+        normalizeSentence(
+          input.language === 'vi'
+            ? `Nhóm đơn sạch (${cleanCount}): khớp lịch ca hoặc đơn công tác đã duyệt, sẵn sàng để quản lý xem xét duyệt.`
+            : `Clean batch (${cleanCount}): matches approved shift roster or business trip, ready for manager review.`,
+          ATTENDANCE_HIGHLIGHT_MAX,
+        ),
+      );
+    }
+    if (unverifiedCount > 0) {
+      highlights.push(
+        normalizeSentence(
+          input.language === 'vi'
+            ? `Nhóm cần đối chiếu thêm (${unverifiedCount}): chưa thấy ca phân công hoặc lịch công tác khớp ngày.`
+            : `Needs check (${unverifiedCount}): no matching approved shift or business trip found on that date.`,
+          ATTENDANCE_HIGHLIGHT_MAX,
+        ),
+      );
+    }
+  }
+  for (const a of input.anomalies) {
+    if (highlights.length >= ATTENDANCE_HIGHLIGHTS_MAX) break;
     let label: string;
     if (a.kind === 'out_of_zone') {
       const distSuffixVi = typeof a.distanceMeters === 'number' ? `, cách ${a.distanceMeters}m` : '';
@@ -173,7 +225,10 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   return { summary: normalizeSentence(summary, ATTENDANCE_SUMMARY_MAX), highlights };
 }
 
-function buildAliases(anomalies: readonly AttendanceAnomalyItem[]): {
+function buildAliases(
+  anomalies: readonly AttendanceAnomalyItem[],
+  pendingCorrections: readonly AttendancePendingCorrectionItem[] = [],
+): {
   aliasByEmployeeId: Map<string, string>;
   realNameByAlias: Map<string, string>;
   forbidden: string[];
@@ -181,6 +236,9 @@ function buildAliases(anomalies: readonly AttendanceAnomalyItem[]): {
   const uniqueEmployees = new Map<string, string>();
   for (const a of anomalies) {
     if (!uniqueEmployees.has(a.employeeId)) uniqueEmployees.set(a.employeeId, a.employeeName);
+  }
+  for (const c of pendingCorrections) {
+    if (!uniqueEmployees.has(c.employeeId)) uniqueEmployees.set(c.employeeId, c.employeeName);
   }
   const entries = [...uniqueEmployees.entries()].slice(0, ATTENDANCE_ALIASES_MAX);
   for (let i = entries.length - 1; i > 0; i -= 1) {
@@ -239,7 +297,8 @@ export async function reviewAttendanceAnomalies(
   options: ReviewAttendanceAnomaliesOptions = {},
 ): Promise<AttendanceAnomalyNarrateResult> {
   const fallback = deterministicSummaryAndHighlights(input);
-  if (input.anomalies.length === 0) {
+  const pendingCorrections = input.pendingCorrections ?? [];
+  if (input.anomalies.length === 0 && pendingCorrections.length === 0) {
     return { ...fallback, ai: { ok: false, reason: options.aiDisabledReason ?? 'off' } };
   }
   if (options.aiDisabledReason) {
@@ -249,7 +308,7 @@ export async function reviewAttendanceAnomalies(
     return { ...fallback, ai: { ok: false, reason: 'off' } };
   }
 
-  const { aliasByEmployeeId, realNameByAlias, forbidden } = buildAliases(input.anomalies);
+  const { aliasByEmployeeId, realNameByAlias, forbidden } = buildAliases(input.anomalies, pendingCorrections);
   const items = input.anomalies
     .filter((a) => aliasByEmployeeId.has(a.employeeId))
     .slice(0, ATTENDANCE_ALIASES_MAX)
@@ -261,8 +320,31 @@ export async function reviewAttendanceAnomalies(
       ...(typeof a.distanceMeters === 'number' ? { distanceMeters: a.distanceMeters } : {}),
       ...(a.exceptionStatus ? { exceptionStatus: a.exceptionStatus } : {}),
     }));
+  const correctionItems = pendingCorrections
+    .filter((c) => aliasByEmployeeId.has(c.employeeId))
+    .slice(0, ATTENDANCE_ALIASES_MAX)
+    .map((c) => ({
+      alias: aliasByEmployeeId.get(c.employeeId)!,
+      date: c.attendanceDate,
+      kind: c.kind,
+      matchesApprovedShift: c.matchesApprovedShift,
+      matchesApprovedTrip: c.matchesApprovedTrip,
+      cleanMatch: c.cleanMatch,
+    }));
+  const cleanCorrectionCount = pendingCorrections.filter((c) => c.cleanMatch).length;
 
-  const prompt = JSON.stringify({ month: input.month, total: input.anomalies.length, items });
+  const prompt = JSON.stringify({
+    month: input.month,
+    total: input.anomalies.length,
+    items,
+    ...(correctionItems.length > 0
+      ? {
+          pendingCorrectionsTotal: pendingCorrections.length,
+          cleanCorrectionCount,
+          corrections: correctionItems,
+        }
+      : {}),
+  });
   if (containsForbiddenPii(prompt, forbidden)) {
     throw new PayrollPromptLeakError();
   }
