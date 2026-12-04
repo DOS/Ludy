@@ -325,6 +325,7 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
       queuedCount: 2,
       skippedAlreadySentCount: 0,
       skippedInFlightCount: 0,
+      skippedFailedCount: 0,
       skippedNoEmailCount: 1,
       suppressedCount: 1,
     });
@@ -373,6 +374,8 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
       resendFailed: false,
     });
     expect(skipFailed.queuedCount).toBe(0);
+    expect(skipFailed.skippedInFlightCount).toBe(1);
+    expect(skipFailed.skippedFailedCount).toBe(2);
 
     // Lift suppression on empSuppressed so retry queues both empB & empSuppressed.
     await o.exec(o.owner, 'kernel.mail.suppression.lift', {

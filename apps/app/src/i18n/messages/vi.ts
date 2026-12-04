@@ -2555,7 +2555,7 @@ export const vi = {
         failed: 'Gửi lỗi: {count}',
         missingEmail: 'Thiếu email: {count}',
       },
-      sendDone: 'Đã xếp hàng gửi {queued} email ({alreadySent} đã gửi trước đó, {inFlight} đang gửi hoặc lỗi, {missingEmail} thiếu email, {suppressed} bị chặn).',
+      sendDone: 'Đã xếp hàng gửi {queued} email ({alreadySent} đã gửi trước đó, {inFlight} đang chờ gửi, {failed} gửi lỗi chưa chọn gửi lại, {missingEmail} thiếu email, {suppressed} bị chặn).',
       empty: 'Chưa có dòng lương nhân sự nào được tính trong kỳ này.',
       colEmployee: 'Nhân viên',
       colRecipient: 'Email nhận (ẩn bớt)',

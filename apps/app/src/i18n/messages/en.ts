@@ -2554,7 +2554,7 @@ export const en = {
         failed: 'Failed: {count}',
         missingEmail: 'Missing email: {count}',
       },
-      sendDone: 'Queued {queued} email(s) ({alreadySent} already sent, {inFlight} in flight or failed, {missingEmail} missing email, {suppressed} suppressed).',
+      sendDone: 'Queued {queued} email(s) ({alreadySent} already sent, {inFlight} in flight, {failed} failed awaiting retry, {missingEmail} missing email, {suppressed} suppressed).',
       empty: 'No calculated employee payslip lines in this payroll run yet.',
       colEmployee: 'Employee',
       colRecipient: 'Email hint',

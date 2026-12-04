@@ -232,7 +232,7 @@ async function loadPayslipEmailRunState(ctx: QueryContext, runId: string) {
       recipientHint: existing.recipient_hint ?? (hasEmail ? maskRecipientEmail(linkedEmail) : null),
       providerMessageId: synced.providerMessageId ?? existing.provider_message_id,
       errorCode:
-        effectiveStatus === 'sent'
+        effectiveStatus === 'sent' || effectiveStatus === 'ready'
           ? null
           : synced.errorCode ?? existing.error_code ?? (effectiveStatus === 'skipped_no_email' ? 'MISSING_EMAIL' : null),
       queuedAt: isoTs(existing.queued_at),
@@ -369,7 +369,7 @@ export const payslipEmailSend = defineCommand({
 
     const existingRows = await ctx.trx
       .selectFrom('ludy_hr.payslip_email_delivery')
-      .select(['id', 'employee_id', 'status', 'mail_message_id'])
+      .select(['id', 'employee_id', 'status', 'mail_message_id', 'provider_message_id', 'failed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('run_id', '=', run.id)
       .forUpdate()
@@ -405,6 +405,7 @@ export const payslipEmailSend = defineCommand({
     let queuedCount = 0;
     let skippedAlreadySentCount = 0;
     let skippedInFlightCount = 0;
+    let skippedFailedCount = 0;
     let skippedNoEmailCount = 0;
     let suppressedCount = 0;
 
@@ -444,7 +445,7 @@ export const payslipEmailSend = defineCommand({
         liveMailStatus === 'suppressed' ||
         liveMailStatus === 'ambiguous';
       if (isFailed && !input.resendFailed) {
-        skippedInFlightCount += 1;
+        skippedFailedCount += 1;
         continue;
       }
 
@@ -484,13 +485,13 @@ export const payslipEmailSend = defineCommand({
             .set({
               notice_kind: input.noticeKind,
               status: 'skipped_no_email',
-              mail_message_id: null,
+              mail_message_id: existing.mail_message_id,
               recipient_hint: null,
-              provider_message_id: null,
+              provider_message_id: existing.mail_message_id ? existing.provider_message_id : null,
               error_code: 'MISSING_EMAIL',
               queued_at: null,
               sent_at: null,
-              failed_at: null,
+              failed_at: existing.mail_message_id ? existing.failed_at : null,
               sent_by: callerUserId,
               updated_at: ctx.now,
             })
@@ -573,6 +574,7 @@ export const payslipEmailSend = defineCommand({
       queuedCount,
       skippedAlreadySentCount,
       skippedInFlightCount,
+      skippedFailedCount,
       skippedNoEmailCount,
       suppressedCount,
     });
@@ -583,6 +585,7 @@ export const payslipEmailSend = defineCommand({
       queuedCount,
       skippedAlreadySentCount,
       skippedInFlightCount,
+      skippedFailedCount,
       skippedNoEmailCount,
       suppressedCount,
     };
@@ -622,7 +625,7 @@ export const payslipEmailSettle = defineCommand({
     `.execute(ctx.trx);
     const settled = rows[0]?.settled === true;
     if (settled) {
-      ctx.audit({ mailId: input.mailId, status, ...(errorCode ? { errorCode } : {}) });
+      ctx.audit({ mailId: input.mailId, status, errorCode: errorCode ?? null });
     }
     return { settled };
   },

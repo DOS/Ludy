@@ -190,6 +190,7 @@ export function HrPayslipEmailPanel({ runId }: { runId: string }) {
             queued: String(lastSend.queuedCount),
             alreadySent: String(lastSend.skippedAlreadySentCount),
             inFlight: String(lastSend.skippedInFlightCount),
+            failed: String(lastSend.skippedFailedCount),
             missingEmail: String(lastSend.skippedNoEmailCount),
             suppressed: String(lastSend.suppressedCount),
           })}

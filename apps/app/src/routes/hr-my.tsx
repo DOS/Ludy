@@ -460,16 +460,17 @@ export function HrSelfServicePage() {
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('runId') : null;
   const deepLinkedRunHandledRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!deepLinkedRunId || deepLinkedRunHandledRef.current === deepLinkedRunId || payslips.length === 0) return;
+    if (!deepLinkedRunId || payslipsQ.isPending) return;
+    if (deepLinkedRunHandledRef.current === deepLinkedRunId) return;
+    deepLinkedRunHandledRef.current = deepLinkedRunId;
     const matched = payslips.find((p) => p.runId === deepLinkedRunId);
     if (matched) {
-      deepLinkedRunHandledRef.current = deepLinkedRunId;
       setOpenLineId(matched.lineId);
       if (typeof document !== 'undefined') {
         document.getElementById('hr-my-payslips-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     }
-  }, [deepLinkedRunId, payslips]);
+  }, [deepLinkedRunId, payslips, payslipsQ.isPending]);
   const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
   const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
 

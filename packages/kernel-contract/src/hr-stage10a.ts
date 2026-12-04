@@ -111,6 +111,7 @@ export const zHrPayslipEmailSendResult = z.object({
   queuedCount: z.number().int().nonnegative(),
   skippedAlreadySentCount: z.number().int().nonnegative(),
   skippedInFlightCount: z.number().int().nonnegative(),
+  skippedFailedCount: z.number().int().nonnegative(),
   skippedNoEmailCount: z.number().int().nonnegative(),
   suppressedCount: z.number().int().nonnegative(),
 });
