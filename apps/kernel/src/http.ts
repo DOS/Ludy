@@ -3970,7 +3970,7 @@ export function createHttpApp(deps: HttpDeps) {
           name,
           metaSha256,
           mailer: deps.mailer,
-          publicUrl: appUrl(config),
+          publicUrl: config.PUBLIC_URL,
         });
         if (!submitted) return emailNotFound(c);
         if (isJson) {
