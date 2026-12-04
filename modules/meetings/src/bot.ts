@@ -259,7 +259,7 @@ export const meetingBotStop = defineCommand({
   name: 'meetings.bot.stop',
   input: zBotStop,
   risk: 'R1',
-  sideEffect: 'irreversible',
+  sideEffect: 'internal',
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx: CommandContext, input): Promise<BotStopped> => {
@@ -347,17 +347,19 @@ export const meetingBotStreamEnded = defineCommand({
     const { rows } = await sql<{ ended: boolean }>`
       SELECT ludy_meetings.bot_session_end_system(${ctx.orgId}::uuid, ${input.sessionId}::uuid, ${input.meetingId}::uuid) AS ended`.execute(ctx.trx);
     const ended = rows[0]?.ended === true;
+    const streamLost = input.reason === 'lost';
+    const endedReason = streamLost ? 'lost' : 'stopped';
     // End the capture only when this session was actually open and ended by this call, so a stale exit for an old session cannot close a restarted capture.
     if (ended) {
       await sql`
         UPDATE ludy_meetings.capture_session
-           SET ended_at = COALESCE(ended_at, ${ctx.now}::timestamptz), ended_reason = ${input.reason}::text
+           SET ended_at = COALESCE(ended_at, ${ctx.now}::timestamptz), ended_reason = ${endedReason}::text
          WHERE org_id = ${ctx.orgId}::uuid
            AND meeting_id = ${input.meetingId}::uuid
            AND kind = 'bot'
            AND (ended_at IS NULL OR ended_reason = 'lost')`.execute(ctx.trx);
     }
-    ctx.audit({ meetingId: input.meetingId, sessionId: input.sessionId, reason: input.reason, ended });
+    ctx.audit({ meetingId: input.meetingId, sessionId: input.sessionId, endedReason, ended });
     return zBotStreamEndedDone.parse({ sessionId: input.sessionId, meetingId: input.meetingId, ended });
   },
 });

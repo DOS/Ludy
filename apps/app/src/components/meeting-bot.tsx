@@ -68,7 +68,14 @@ function BotCardContent({ meetingId, meetingLanguage }: { meetingId: string; mee
 
   const session = data.session;
   const error = status.error ?? confirmNotice.error ?? stopBot.error;
-  const badgeKey = session.status === 'ended' && session.captureLost ? 'states.lost' : `states.${session.status}`;
+  const badgeLabel =
+    session.status === 'ended' && session.captureLost
+      ? t('states.lost')
+      : session.status === 'waiting'
+        ? t('states.waiting')
+        : session.status === 'claimed'
+          ? t('states.claimed')
+          : t('states.ended');
   const showStopButton = session.status !== 'ended' || session.chunkCount > 0 || session.captureOpen;
 
   return (
@@ -79,7 +86,7 @@ function BotCardContent({ meetingId, meetingLanguage }: { meetingId: string; mee
             {t('title')}
           </CardTitle>
           <Badge variant={session.status === 'ended' ? 'outline' : 'secondary'} data-testid="meeting-bot-badge">
-            {t(badgeKey)}
+            {badgeLabel}
           </Badge>
         </div>
         <CardDescription className="text-xs text-muted-foreground">{t('draftGateNote')}</CardDescription>
