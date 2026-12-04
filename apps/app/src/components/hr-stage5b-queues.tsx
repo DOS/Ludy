@@ -298,6 +298,7 @@ export function HrOvertimeReviewQueue() {
   const t = useTranslations('hrEmployees.overtimeQueue');
   const th = useTranslations('hrEmployees');
   const tm = useTranslations('hrMy.overtime');
+  const tc = useTranslations('hrAttendance.compOff');
   const f = useFormat();
   const [statusFilter, setStatusFilter] = useState<HrOvertimeStatus | ''>('');
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -337,6 +338,11 @@ export function HrOvertimeReviewQueue() {
   const reject = useMutation({
     mutationFn: ({ requestId, note }: { requestId: string; note?: string }) =>
       client.hr.overtimeRequests.reject({ requestId, ...(note ? { note } : {}) }),
+    onSuccess: refreshHr,
+  });
+  const creditCompOff = useMutation({
+    mutationFn: ({ requestId }: { requestId: string }) =>
+      client.hr.overtimeRequests.creditCompOff({ requestId }),
     onSuccess: refreshHr,
   });
 
@@ -399,6 +405,7 @@ export function HrOvertimeReviewQueue() {
       {approveL1.error && <ErrorText>{errorMessage(approveL1.error)}</ErrorText>}
       {approveFinal.error && <ErrorText>{errorMessage(approveFinal.error)}</ErrorText>}
       {reject.error && <ErrorText>{errorMessage(reject.error)}</ErrorText>}
+      {creditCompOff.error && <ErrorText>{errorMessage(creditCompOff.error)}</ErrorText>}
       {q.isPending ? (
         <TableSkeleton columns={4} rows={2} />
       ) : q.error ? (
@@ -449,6 +456,11 @@ export function HrOvertimeReviewQueue() {
                     <Badge variant={r.status === 'approved' ? 'success' : r.status === 'rejected' ? 'destructive' : 'secondary'}>
                       {t(`statuses.${r.status}`)}
                     </Badge>
+                    {r.creditToCompOff && (
+                      <Badge variant="brand" data-testid="hr-overtime-compoff-badge">
+                        {tm('compOffBadge')}
+                      </Badge>
+                    )}
                   </div>
                   <Button
                     type="button"
@@ -515,6 +527,22 @@ export function HrOvertimeReviewQueue() {
                       data-testid="hr-overtime-queue-reject"
                     >
                       {t('reject')}
+                    </Button>
+                  </div>
+                )}
+                {r.status === 'approved' && !r.creditToCompOff && (r.dayType === 'weekend' || r.dayType === 'holiday') && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      loading={creditCompOff.isPending && creditCompOff.variables?.requestId === r.id}
+                      disabled={creditCompOff.isPending}
+                      onClick={() => creditCompOff.mutate({ requestId: r.id })}
+                      data-testid="hr-overtime-queue-credit-compoff"
+                    >
+                      {tc('creditOtBtn')}
                     </Button>
                   </div>
                 )}

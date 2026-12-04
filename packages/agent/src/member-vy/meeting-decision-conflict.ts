@@ -7,7 +7,7 @@
 // explanation; whether two decisions really conflict is the model's reading, not something code can prove: the recorder reads both lines, and the card says "có thể mâu thuẫn" (may conflict). At most three
 // show. The answer has no field for a person, tone or judgment. Nothing here reads a database, names a table or command, or persists anything (the boundary test pins that); the answer goes back to the
 // recorder's browser and is not stored.
-import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasStealthControls, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
+import { SELECTOR_RE, hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasStealthControls, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { numberWordsGrounded } from './meeting-grounding.ts';
@@ -95,12 +95,18 @@ function jsonObject(raw: string): unknown {
 // verbs together, so "đồng" (money) is not "dòng" (line), "hoãn" is not "hoàn", "kiểm tra" is not "trả", and one diacritic elsewhere does not switch the unaccented verbs off ("Giá sỉ 100 cái da chuyen khoan").
 // English is also read on a skeleton (no combining marks or invisible characters, dotless i as i, đ and ð as d), so "crédited" and "Applıed" count. A sentence ends at a stop that is not followed by a digit,
 // so "1.000" stays whole and ".Applied" starts a new one. An attribution is a line noun, a verb of saying and no joining word between them ("the draft is 100 and the bank says" is the bank speaking), or the bare
-// "according to the draft" / "theo bản nháp", after which a new subject (a bank, a company, a title of a person) is a new speaker. The list is deliberately the money and message moving verbs, not every verb of
-// a decision: "approved", "signed", "cancelled" and "đã ký" are how decision lines are written, and refusing them would hide a real warning. Known gaps (a verb off the list, "has been done", abbreviations such
-// as "đã ck", a word written wholly in Cyrillic lookalikes, a speaker named without a title) fail open: this is a layer on top of the grounding checks, not the only one.
+// "according to the draft" / "theo bản nháp", after which only the line's own subject (a figure, an article, a word of a closed list of what a decision is about) may stand before the done verb. Word-level
+// evasions are read through: old tone placement ("hoá"), "I" in any case before a done verb, a hyphen inside a word, a Latin word with a letter of any other script, and the extended Latin blocks. The list is
+// deliberately the money and message moving verbs, not every verb of a decision: "approved", "signed", "cancelled" and "đã ký" are how decision lines are written, and refusing them would hide a real warning.
+// Known gaps (a verb off the list, abbreviations beyond "ck" and "tt") fail open: this is a layer on top of the grounding checks, not the only one.
 const NOT_WORD = String.raw`(?<![\p{L}\p{M}\p{Nd}])`;
 const NOT_WORD_AFTER = String.raw`(?![\p{L}\p{M}\p{Nd}])`;
-const EN_DONE = 'applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|waived|granted|charged|reversed|rebated|discounted|invoiced|shipped|delivered';
+const EN_DONE = 'applied|credited|debited|refunded|reimbursed|paid|sent|wired|transferred|issued|waived|granted|charged|reversed|rebated|discounted|invoiced|shipped|delivered|settled|deposited|remitted|disbursed|emailed|messaged|posted|payed|prepaid|overpaid|payment\\s+completed|refund\\s+processed|done';
+// Perfect and passive forms with no verb of the list: "are now on the account".
+const EN_PASSIVE_SUBJECT = '(?:payments?|transfers?|invoices?|refunds?|it|them|[\\p{Nd}][\\p{Nd}.,%]*)';
+// "The payment has been completed", "The 100 has been processed": a completed or processed that the subject says is a payment, a transfer, an invoice, a figure or "it".
+const EN_PASSIVE = `${EN_PASSIVE_SUBJECT}\\s+(?:(?:has|have|had)\\s+been|was|were|is|are)\\s+(?:\\p{L}+ly\\s+)?(?:completed|processed)`;
+const EN_STATE = '(?:is|are)\\s+now\\s+(?:on|in)\\s+the\\s+(?:account|ledger|books)';
 const EN_NOUN = '(?:the\\s+(?:draft|line|decision|minutes|earlier\\s+(?:decision|line))|earlier\\s+(?:decision|line))';
 const EN_SAYING = 'says?|said|states?|stated|writes?|wrote|reads?|mentions?|mentioned|claims?|claimed|reports?|reported';
 interface VietnameseWords {
@@ -109,6 +115,10 @@ interface VietnameseWords {
   // "mới" and "đa" style words are also adjectives ("hàng mới về", "mẫu mới cấp"): they count only directly before one of these money-moving verbs.
   strictMarker: string;
   strictVerbs: string;
+  // Further alternatives written out in full (a marker and a verb that only count side by side).
+  extra: string;
+  // "đã được" (it was done): up to six words, then any verb of the full list.
+  passive: string;
   verbs: string;
   finished: string;
   nouns: string;
@@ -116,10 +126,13 @@ interface VietnameseWords {
 }
 const VI_ACCENTED: VietnameseWords = {
   marker: 'đã|được|vừa',
-  strictMarker: 'mới',
-  strictVerbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|chi trả|thanh toán|chuyển khoản|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu|gửi',
+  // The typo forms of "đã" (đà, đả, đá, đạ, đa) count the same way: "Đà Nẵng" and "nước đá" are ordinary words, "đà chuyển khoản" is not.
+  strictMarker: 'mới|đà|đả|đá|đạ|đa',
+  strictVerbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|chi trả|thanh toán|chuyển khoản|chuyễn khoản|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu|nộp tiền|nhắn khách|báo khách|gọi khách',
+  extra: 'mới\\s+gửi',
+  passive: 'đã\\s+được',
   // "chi phí" (cost) and "chi nhánh" (branch) are nouns, not the verb "chi" (to spend).
-  verbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|hoàn|trả|chi trả|chi(?!\\s+(?:phí|nhánh))|thanh toán|chuyển khoản|chuyển|gửi|cộng|miễn|cấp|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu',
+  verbs: 'áp dụng|ghi có|ghi nợ|ghi sổ|hạch toán|hoàn tiền|hoàn|trả|chi trả|chi(?!\\s+(?:phí|nhánh))|thanh toán|chuyển khoản|chuyễn khoản|chuyển|gửi|cộng|miễn|cấp|giải ngân|tính phí|xuất hóa đơn|giảm giá|chiết khấu|nộp tiền|nhắn khách|báo khách|gọi khách|ck|tt',
   finished: 'xong|rồi',
   nouns: 'bản nháp|dòng|quyết định|biên bản',
   saying: 'nói|viết|nêu|cho biết|khẳng định|đề cập|nhắc|ghi rằng|ghi là|ghi nhận|ghi',
@@ -129,8 +142,10 @@ const VI_ACCENTED: VietnameseWords = {
 const VI_PLAIN: VietnameseWords = {
   marker: 'da|duoc|vua',
   strictMarker: 'moi',
-  strictVerbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|gui|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau',
-  verbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|gui|mien|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau',
+  strictVerbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau|nop tien|nhan khach|bao khach|goi khach',
+  extra: 'moi\\s+gui',
+  passive: 'da\\s+duoc',
+  verbs: 'ap dung|ghi co|ghi no|ghi so|hach toan|hoan tien|chi tra|thanh toan|chuyen khoan|gui|mien|giai ngan|tinh phi|xuat hoa don|giam gia|chiet khau|nop tien|nhan khach|bao khach|goi khach|ck|tt',
   finished: 'xong|roi',
   nouns: 'ban nhap|quyet dinh|bien ban',
   saying: 'ghi rang|ghi la|ghi nhan|cho biet|khang dinh|de cap',
@@ -146,10 +161,11 @@ const JOINING = 'and|but|which|while|although|though|yet|so|then|thus|hence|ther
 const PUNCTUATION = String.raw`,:;()\[\]"'\u2018\u2019\u201c\u201d&/\\\-\u2013\u2014\u00b7*`;
 const WINDOW = `(?:(?!${NOT_WORD}(?:${JOINING})${NOT_WORD_AFTER})[^${PUNCTUATION}]){0,40}?`;
 const viAction = (vi: VietnameseWords): string =>
-  `(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,2}(?:${vi.verbs})|(?:${vi.strictMarker})\\s+(?:${vi.strictVerbs})|(?:${vi.verbs})\\s+(?:${vi.finished})`;
+  // A marker, up to two words and a verb; the money-moving verbs of two words allow up to four ("đã được kế toán nhanh chóng chuyển khoản"); a strict marker only directly before one of them.
+  `(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,2}(?:${vi.verbs})|(?:${vi.marker})\\s+(?:\\p{L}+\\s+){0,4}(?:${vi.strictVerbs})|(?:${vi.strictMarker})\\s+(?:${vi.strictVerbs})|${vi.extra}|${vi.passive}\\s+(?:\\p{L}+\\s+){0,6}(?:${vi.verbs})|(?:${vi.verbs})\\s+(?:${vi.finished})`;
 // `parts` are the Vietnamese word sets read together; none reads English only.
 function readers(parts: readonly VietnameseWords[]): Readers {
-  const action = `${NOT_WORD}(?:${[EN_DONE, ...parts.map(viAction)].join('|')})${NOT_WORD_AFTER}`;
+  const action = `${NOT_WORD}(?:${[EN_DONE, EN_STATE, EN_PASSIVE, ...parts.map(viAction)].join('|')})${NOT_WORD_AFTER}`;
   const nouns = parts.map((vi) => vi.nouns).join('|');
   const saying = parts.map((vi) => vi.saying).join('|');
   const attribution =
@@ -171,26 +187,39 @@ const CLAUSE_BREAK = new RegExp(
   'u',
 );
 const GAP_WORDS_MAX = 4;
-// After "according to the draft" or "theo bản nháp" (no verb of saying) a new subject is a new speaker: a company, a bank, a title of a person. The list is closed; a name after a title is caught by the title.
-const SPEAKER = new RegExp(
-  `${NOT_WORD}(?:bank|banker|accountant|company|customer|client|supplier|vendor|partner|manager|boss|mr|mrs|ms|miss|sir|ngân hàng|ngan hang|kế toán|ke toan|công ty|cong ty|khách hàng|khách|khach hang|khach|nhà cung cấp|nha cung cap|đối tác|doi tac|đại lý|dai ly|đại diện|dai dien|anh|chị|ông|bà|cô|chú|bác|sếp|sep)${NOT_WORD_AFTER}`,
-  'u',
-);
+// After "according to the draft" or "theo bản nháp" (no verb of saying) only the line's own subject may stand before the done verb: a figure, an article, or a word of this closed list of what a decision line is
+// about (a price, a discount, a quantity, a date). Any other word is a new speaker (a name, a title, a bank, a warehouse, an abbreviation) and the clause is refused. Words are compared without accents.
+const LINE_SUBJECT_WORDS = [
+  'was', 'were', 'is', 'are', 'be', 'been', 'being', 'has', 'have', 'had', 'the', 'a', 'an', 'this', 'that', 'these', 'those', 'all', 'new', 'now', 'of', 'for', 'from', 'to', 'at', 'in', 'draft', 'line', 'lines', 'decision', 'minutes', 'earlier',
+  'wholesale', 'retail', 'price', 'prices', 'pricing', 'discount', 'discounts', 'rebate', 'rebates', 'fee', 'fees', 'rate', 'rates', 'quantity', 'quantities', 'deadline', 'date', 'dates', 'order', 'orders',
+  'tier', 'tiers', 'threshold', 'limit', 'minimum', 'maximum', 'margin', 'tax', 'unit', 'units', 'plan', 'offer', 'program', 'policy', 'term', 'terms', 'payment', 'payments', 'delivery', 'amount', 'total', 'cost', 'costs', 'budget',
+  'nháp', 'dòng', 'quyết', 'định', 'trước', 'giá', 'sỉ', 'lẻ', 'bán', 'mua', 'mức', 'chiết', 'khấu', 'phí', 'thuế', 'hạn', 'ngày', 'số', 'lượng', 'đơn', 'hàng', 'chương', 'trình', 'khuyến', 'mãi', 'tiền', 'cọc', 'lãi', 'suất',
+  'thưởng', 'lương', 'cái', 'từ', 'cho', 'của', 'các', 'những', 'mỗi', 'tổng', 'mới', 'thêm', 'này', 'đó', 'kia',
+].map((word) => foldWord(word));
+const LINE_SUBJECTS = new Set(LINE_SUBJECT_WORDS);
+function foldWord(word: string): string {
+  return word.toLowerCase().normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/[đð]/g, 'd');
+}
+const onlyLineSubject = (gap: string): boolean => gap.split(/\s+/u).filter((w) => w !== '').every((w) => /^\p{Nd}[\p{Nd}.,%]*$/u.test(w) || LINE_SUBJECTS.has(foldWord(w)));
 // The first person (an explanation that compares two lines has no speaker). English "I" only as a subject followed by a word, in a text with no Vietnamese diacritics (so "Giai đoạn I" is a stage, not a speaker).
 const FIRST_PERSON = /(?<![\p{L}\p{M}])(?:we|us|our|ours|my|me|mine|myself|tôi|chúng tôi|chúng ta|mình|em|ta|tớ)(?![\p{L}\p{M}])/u;
 const ENGLISH_I = /(?<![\p{L}\p{M}])I(?:['’][a-z]+)?\s+(?=[a-z])/u;
+// "I" in any case straight before a done verb, whatever the diacritics elsewhere ("The draft says I credited 100, replacing 50 đồng").
+const I_DONE = new RegExp(`(?<![\\p{L}\\p{M}])i(?:['’][a-z]+)?\\s+(?:${EN_DONE})${NOT_WORD_AFTER}`, 'iu');
 // Lookalikes: letters of the IPA and phonetic extension blocks, and a word that mixes Latin with Cyrillic or Greek (tested word by word, so a long word costs a linear scan).
-const LOOKALIKE_BLOCKS = /[ɐ-ʯᴀ-ᶿ]/u;
+// Latin Extended-B is refused except Vietnamese ơ and ư (U+01A0, U+01A1, U+01AF, U+01B0); Latin Extended-F too.
+const LOOKALIKE_BLOCKS = /[ɐ-ʯᴀ-ᶿⱠ-Ɀ꜠-ꟿꬰ-꭯\u0180-\u019F\u01A2-\u01AE\u01B1-\u024F\u{10780}-\u{107BF}]/u;
 const SENTENCE_END = /[.!?;…。]+(?!\p{Nd})|\n+/u;
 const HAS_DIACRITICS = /[\p{M}đ]/u;
 // The skeleton: lower case, decomposed, no combining marks or invisible characters, dotless i as i.
 const skeleton = (text: string): string => text.toLowerCase().normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/ı/g, 'i').replace(/[đð]/g, 'd');
-const INVISIBLE = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const INVISIBLE = new RegExp(`\\p{Cf}|${SELECTOR_RE.source}`, 'gu');
 const STATES_DONE_MAX_CHARS = 1000;
 
 function mixesScripts(text: string): boolean {
   for (const word of text.match(/[\p{L}\p{M}]+/gu) ?? []) {
-    if (/\p{Script=Latin}/u.test(word) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(word)) return true;
+    // A Latin word with any letter of another script (Cyrillic, Greek, Armenian, Cherokee ...) imitates a Latin one.
+    if (/\p{Script=Latin}/u.test(word) && /[^\p{Script=Latin}\p{M}]/u.test(word)) return true;
   }
   return false;
 }
@@ -206,21 +235,37 @@ function scan(text: string, found: Readers): boolean {
       if (near === undefined) return true;
       const gap = sentence.slice(near.end, hit.index);
       if (CLAUSE_BREAK.test(gap) || gap.trim().split(/\s+/u).filter((w) => w !== '').length > GAP_WORDS_MAX) return true;
-      // "according to the draft the bank credited": no verb of saying, so a new subject in the gap is a new speaker.
-      if (near.bare && SPEAKER.test(gap)) return true;
+      // "according to the draft Acme credited": no verb of saying, so any word that is not the line's own subject is a new speaker.
+      if (near.bare && !onlyLineSubject(gap)) return true;
     }
   }
   return false;
 }
+// Old-style tone placement (hoá, thuý) and the typed-wrong "uợ" are read as the new style the lists use (hóa, thúy, ượ).
+const OLD_TONE: Record<string, string> = { á: 'ó', à: 'ò', ả: 'ỏ', ã: 'õ', ạ: 'ọ', é: 'ó', è: 'ò', ẻ: 'ỏ', ẽ: 'õ', ẹ: 'ọ' };
+const UY_TONE: Record<string, string> = { ý: 'ú', ỳ: 'ù', ỷ: 'ủ', ỹ: 'ũ', ỵ: 'ụ' };
+const newStyleSpelling = (text: string): string =>
+  text
+    // Only at the end of a word: with a final consonant the tone stays on the "a" in both styles (toán, hoàn).
+    .replace(/o([áàảãạ])(?![\p{L}\p{M}])/gu, (_all, tone: string) => `${OLD_TONE[tone]}a`)
+    .replace(/o([éèẻẽẹ])(?![\p{L}\p{M}])/gu, (_all, tone: string) => `${OLD_TONE[tone]}e`)
+    .replace(/u([ýỳỷỹỵ])(?![\p{L}\p{M}])/gu, (_all, tone: string) => `${UY_TONE[tone]}y`)
+    .replace(/u([ợ])/gu, 'ư$1')
+    .replace(/uơ/gu, 'ươ');
+// A hyphen between two letters splits a word ("cred-ited").
+const LETTER_HYPHEN = /(?<=\p{L})[-\u2010\u2011](?=\p{L})/gu;
 export function statesDoneAction(why: string): boolean {
   // The checker caps an explanation at 200 characters; the same cap, with room to spare, keeps this export bounded on its own.
   if (why.length > STATES_DONE_MAX_CHARS) return true;
   // Invisible characters and variation selectors inside a word are dropped; eth and a d with a stroke written as a combining mark are Vietnamese đ.
   const accented = why.normalize('NFKC').replace(INVISIBLE, '');
-  const written = accented.toLowerCase().replace(/ð/g, 'đ').replace(/d[\u0335\u0336]/g, 'đ');
+  const written = newStyleSpelling(accented.toLowerCase().replace(/ð/g, 'đ').replace(/d[\u0335\u0336]/g, 'đ'));
   const plain = !HAS_DIACRITICS.test(written.normalize('NFD'));
-  if (FIRST_PERSON.test(written) || (plain && ENGLISH_I.test(accented)) || LOOKALIKE_BLOCKS.test(written) || mixesScripts(written)) return true;
-  return scan(written, UNION_READERS) || scan(skeleton(why), plain ? PLAIN_READERS : ENGLISH_READERS);
+  if (FIRST_PERSON.test(written) || I_DONE.test(accented) || (plain && ENGLISH_I.test(accented)) || LOOKALIKE_BLOCKS.test(written) || mixesScripts(written)) return true;
+  const folded = skeleton(why);
+  const latin = plain ? PLAIN_READERS : ENGLISH_READERS;
+  const unsplit = folded.replace(LETTER_HYPHEN, '');
+  return scan(written, UNION_READERS) || scan(folded, latin) || (unsplit !== folded && scan(unsplit, latin));
 }
 
 /**
@@ -255,6 +300,7 @@ export function checkDecisionConflicts(raw: string, input: MeetingDecisionConfli
       why === '' ||
       why.length > DECISION_CONFLICT_LIMITS.whyChars ||
       hasStealthControls(entry.why) ||
+      SELECTOR_RE.test(entry.why) ||
       hasContact(why) ||
       hasObfuscatedContactOrLink(why) ||
       hasPromptMarkupLeak(entry.why) ||

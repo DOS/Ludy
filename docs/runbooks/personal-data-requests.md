@@ -26,6 +26,7 @@ The search covers the columns listed in `packages/kernel/src/personal-data.ts`. 
 4. Read the result. It lists what was erased and what was kept, and why:
    - **Erased:**
      - the email, phone and address of each party the value matches;
+     - the matching email contact points (`ludy_kernel.contact_point.value_norm` cleared, `verified_at` cleared, `erased_at` stamped) and any pending double opt-in confirmation tokens (`ludy_email.opt_in_token`, deleted);
      - the sender of forwarded mails;
      - the recipient of mails Ludy sent;
      - the org's contact email;
@@ -46,9 +47,10 @@ The search covers the columns listed in `packages/kernel/src/personal-data.ts`. 
    - **Kept in a record:**
      - Invites: the retention purge deletes them 90 days after they are accepted, revoked or expired (`docs/runbooks/org-offboarding.md`).
      - A client's review feedback on Social posts.
+     - Email consent events (`ludy_email.consent_event`): the immutable ledger keeps prior consent rows and appends an `opt_out` event (`basis = 'erasure'`, `source = 'erasure:pdpl'`) that marks every live `ludy_email.subscription` row for the erased contact point `unsubscribed` without retaining the email address.
      - A comment on a task that quotes the value: comments are an append-only record of the work (#1948). They go with the org.
    - **Kept until the next notice:** private notes and to-dos that mention the value but that no notice named, because they were written or changed after it. Send the notice again, wait, and erase again.
-   - **Kept as a hash:** a mail address the org stopped mailing (bounce, unsubscribe) stays suppressed through its keyed hash, so the person is not mailed again.
+   - **Kept as a hash:** a mail address the org stopped mailing (bounce, unsubscribe, or PDPL erasure) stays suppressed through its keyed hash in `ludy_kernel.mail_suppression`, so the person is not mailed again. An `erasure` suppression row is non-liftable at both the database constraint and API layers.
 5. Tell the person what was erased and what the law requires the org to keep, with the reason the result gives.
 
 The audit log records that an erasure ran, by whom, and how many rows of each column it changed. It never records the value or the rows.

@@ -3,7 +3,7 @@
 import { MODULE_SCREENS } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 import { describe, expect, it } from 'vitest';
-import { hasDependencyPath, projectsCommands, projectsManifest, projectsQueries } from '../src/index.ts';
+import { hasDependencyPath, projectsCommands, projectsManifest, projectsQueries, renderPortalOtpMail } from '../src/index.ts';
 import { assertCanSetPrivateVisibility, canManageProject, resolveCreateMemberIds } from '../src/shared.ts';
 
 describe('@ludy/mod-projects (#2591)', () => {
@@ -19,8 +19,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'github_webhook_notice',
       'github_webhook_pending',
       'member_capacity',
+      'portal_feedback',
       'portal_link',
+      'portal_otp',
       'portal_task',
+      'portal_update',
       'project',
       'project_column',
       'project_cycle',
@@ -92,8 +95,10 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_triage_item.tainted).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_update', table: 'portal_update', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },
@@ -105,7 +110,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 83 commands and 43 queries with consistent module prefix', () => {
+  it('exports all 92 commands and 50 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.capacity.upsert',
       'projects.column.create',
@@ -133,14 +138,19 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.github.repo.unbind',
       'projects.member.add',
       'projects.member.remove',
+      'projects.portal.feedback.reply',
       'projects.portal.link.create',
       'projects.portal.link.revoke',
       'projects.portal.link.rotate',
       'projects.portal.link.update',
+      'projects.portal.otp_mail_data',
       'projects.portal.task.add',
       'projects.portal.task.remove',
       'projects.portal.task.reorder',
       'projects.portal.task.update',
+      'projects.portal.update.delete',
+      'projects.portal.update.publish',
+      'projects.portal.update.save_draft',
       'projects.project.archive',
       'projects.project.create',
       'projects.project.create_from_template',
@@ -214,7 +224,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
       'projects.member_completed_tasks',
+      'projects.portal.feedback.list',
       'projects.portal.link.list',
+      'projects.portal.status_draft_source',
       'projects.project.get',
       'projects.project.list',
       'projects.roadmap.ai_changelog_source',
@@ -253,7 +265,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.repo.bind' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.link.add' ||
-        command.name.startsWith('projects.portal.')
+        (command.name.startsWith('projects.portal.') && command.name !== 'projects.portal.otp_mail_data')
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('external');
@@ -331,5 +343,25 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(() => assertCanSetPrivateVisibility(adminCtx, 'u2', 'u1', 'private')).not.toThrow();
     expect(() => assertCanSetPrivateVisibility(memberCtx, 'u2', 'u1', 'org')).not.toThrow();
     expect(() => assertCanSetPrivateVisibility(memberCtx, 'u2', 'u1', 'private')).toThrow(DomainError);
+  });
+
+  it('renders VI and EN client portal OTP emails safely with HTML escaping (#5894)', () => {
+    const basePayload = {
+      orgName: 'Studio <Acme>',
+      portalLinkId: '00000000-0000-4000-8000-000000000101',
+      portalLabel: 'Q4 <Portal>',
+      otpId: '00000000-0000-4000-8000-000000000202',
+      expiresAt: '2026-12-31T00:00:00.000Z',
+    };
+    const viMail = renderPortalOtpMail({ ...basePayload, lang: 'vi' }, { brand: 'Ludy', code: '482910' });
+    expect(viMail.text).toContain('482910');
+    expect(viMail.html).toContain('482910');
+    expect(viMail.html).toContain('&lt;Portal&gt;');
+    expect(viMail.html).not.toContain('<Portal>');
+
+    const enMail = renderPortalOtpMail({ ...basePayload, lang: 'en' }, { code: '193847' });
+    expect(enMail.text).toContain('193847');
+    expect(enMail.html).toContain('Verification code');
+    expect(enMail.html).toContain('Studio &lt;Acme&gt;');
   });
 });

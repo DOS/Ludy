@@ -22,6 +22,8 @@ import { DomainError } from '@ludy/kernel-runtime';
 import { hasNoTaxCode, normalizeTaxCode, normalizeUnitName } from './misa-amis-matching.ts';
 import { canonical } from './domain/money.ts';
 import {
+  cashLineCreditAccount,
+  cashLineDebitAccount,
   cashVoucherNo,
   goodsPurchaseRows,
   misaVoucherNo,
@@ -319,34 +321,50 @@ export function cashAmisVouchers(voucher: CashVoucher, ctx: AmisContext): AmisMa
   if (blockers.length > 0) return blocked(meta, blockers);
 
   const needsPurpose = voucher.type === 'cash_payment' || voucher.type === 'bank_debit';
-  const detail = voucher.lines.map((line, i) => ({
-    sort_order: i + 1,
-    amount_oc: num(line.amount),
-    amount: num(line.amount),
-    description: line.memo ?? voucher.description,
-    debit_account: inflow ? voucher.cashAccount : line.account,
-    credit_account: inflow ? line.account : voucher.cashAccount,
-    ...(voucher.party ? partyFields('account_object', voucher.party, code) : {}),
-    ...(needsPurpose ? { purchase_purpose_id: AMIS_PURCHASE_PURPOSES[ctx.purchasePurpose], purchase_purpose_code: ctx.purchasePurpose } : {}),
-  }));
+  const lineEntries = voucher.lines.map((line, i) => {
+    const debitAcc = cashLineDebitAccount(voucher, line);
+    const creditAcc = cashLineCreditAccount(voucher, line);
+    const touchesCash = debitAcc === voucher.cashAccount || creditAcc === voucher.cashAccount;
+    const isNormalCash = touchesCash && (inflow ? debitAcc === voucher.cashAccount : creditAcc === voucher.cashAccount);
+    const cashDelta = !touchesCash ? '0' : isNormalCash ? canonical(money(line.amount)) : `-${canonical(money(line.amount))}`;
+    return {
+      cashDelta,
+      row: {
+        sort_order: i + 1,
+        amount_oc: num(line.amount),
+        amount: num(line.amount),
+        description: line.memo ?? voucher.description,
+        debit_account: debitAcc,
+        credit_account: creditAcc,
+        ...((isNormalCash || !touchesCash) && voucher.party ? partyFields('account_object', voucher.party, code) : {}),
+        ...(isNormalCash && needsPurpose ? { purchase_purpose_id: AMIS_PURCHASE_PURPOSES[ctx.purchasePurpose], purchase_purpose_code: ctx.purchasePurpose } : {}),
+      },
+    };
+  });
+  const detail = lineEntries.map((e) => e.row);
+  const netCashTotal = total(lineEntries.map((e) => e.cashDelta));
   const vouchers = split(
     detail,
-    (part, lines) => ({
-      voucher_type: kind.type,
-      org_refno: partNo(no, part),
-      branch_id: ctx.branchId,
-      refdate: voucher.date,
-      posted_date: voucher.date,
-      reftype: kind.reftype,
-      ...(kind.reason === null ? {} : { reason_type_id: kind.reason }),
-      currency_id: 'VND',
-      exchange_rate: 1,
-      total_amount_oc: amisNumber(total(lines.map((l) => l.amount.text))),
-      total_amount: amisNumber(total(lines.map((l) => l.amount.text))),
-      journal_memo: voucher.description,
-      ...(voucher.party ? partyFields('account_object', voucher.party, code) : {}),
-      account_object_contact_name: voucher.personName,
-    }),
+    (part, _lines) => {
+      const partSlice = lineEntries.slice((part - 1) * AMIS_MAX_VOUCHER_LINES, part * AMIS_MAX_VOUCHER_LINES);
+      const partTotal = detail.length === _lines.length ? netCashTotal : total(partSlice.map((e) => e.cashDelta));
+      return {
+        voucher_type: kind.type,
+        org_refno: partNo(no, part),
+        branch_id: ctx.branchId,
+        refdate: voucher.date,
+        posted_date: voucher.date,
+        reftype: kind.reftype,
+        ...(kind.reason === null ? {} : { reason_type_id: kind.reason }),
+        currency_id: 'VND',
+        exchange_rate: 1,
+        total_amount_oc: amisNumber(partTotal),
+        total_amount: amisNumber(partTotal),
+        journal_memo: voucher.description,
+        ...(voucher.party ? partyFields('account_object', voucher.party, code) : {}),
+        account_object_contact_name: voucher.personName,
+      };
+    },
     refId(voucher.sourceId, null),
     voucher.sourceId,
     'cash',

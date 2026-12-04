@@ -444,6 +444,8 @@ async function ludyInvoices(
         'd.currency',
         'd.vat_amount',
         'd.total',
+        'd.foreign_vat_amount',
+        'd.foreign_total',
         'd.source_file_id',
         'j.entry_date',
         sql<string | null>`q.payload #>> '{invoice,template}'`.as('template'),
@@ -534,23 +536,29 @@ async function ludyInvoices(
   const proposalsById = new Map([...inPeriodProposals, ...outProposals].map((p) => [p.id, p]));
   if (docsById.size + proposalsById.size > PORTAL_RECONCILE_LIMIT) throw tooLarge();
 
-  const out: LudyInvoice[] = [...docsById.values()].map((d) => ({
-    kind: 'document',
-    id: d.id,
-    sellerTaxCode: sale ? null : d.tax_code,
-    sellerName: sale ? '' : d.name,
-    buyerTaxCode: sale ? d.tax_code : null,
-    buyerName: sale ? d.name : null,
-    template: d.template,
-    series: d.invoice_series,
-    number: d.invoice_number,
-    issueDate: d.invoice_date,
-    currency: d.currency,
-    vatAmount: d.vat_amount,
-    total: d.total,
-    sourceFileId: d.source_file_id,
-    postingDate: d.entry_date,
-  }));
+  const out: LudyInvoice[] = [...docsById.values()].map((d) => {
+    const currency = d.currency.trim().toUpperCase();
+    const isForeign = currency !== 'VND';
+    const hasForeign = isForeign && d.foreign_vat_amount !== null && d.foreign_total !== null;
+    return {
+      kind: 'document',
+      id: d.id,
+      sellerTaxCode: sale ? null : d.tax_code,
+      sellerName: sale ? '' : d.name,
+      buyerTaxCode: sale ? d.tax_code : null,
+      buyerName: sale ? d.name : null,
+      template: d.template,
+      series: d.invoice_series,
+      number: d.invoice_number,
+      issueDate: d.invoice_date,
+      currency,
+      vatAmount: hasForeign ? (d.foreign_vat_amount as string) : d.vat_amount,
+      total: hasForeign ? (d.foreign_total as string) : d.total,
+      sourceFileId: d.source_file_id,
+      postingDate: d.entry_date,
+      ...(isForeign && !hasForeign ? { foreignAmountsMissing: true } : {}),
+    };
+  });
   for (const p of proposalsById.values()) {
     // A pending proposal's payload passed zPurchaseProposal when it was stored; it is read defensively all the same.
     const payload = p.payload as {
@@ -565,6 +573,10 @@ async function ludyInvoices(
     const buyerTaxCode = typeof payload?.buyer?.taxCode === 'string' ? (parseTaxCode(payload.buyer.taxCode)?.normalized ?? null) : null;
     // An upgraded PDF->XML proposal (#2269) keeps proposal.source_file_id on the PDF while payload.sourceFileId names the XML (#2326).
     const parsedSourceFileId = zId.safeParse(payload?.sourceFileId);
+    const currency = typeof invoice.currency === 'string' ? invoice.currency.trim().toUpperCase() : 'VND';
+    const foreign = invoice.foreign && typeof invoice.foreign === 'object' ? (invoice.foreign as Record<string, unknown>) : null;
+    const isForeignConverted = currency !== 'VND' && foreign !== null;
+    const hasForeign = isForeignConverted && typeof foreign.vatTotal === 'string' && typeof foreign.total === 'string';
     out.push({
       kind: 'proposal',
       id: p.id,
@@ -576,11 +588,12 @@ async function ludyInvoices(
       series: invoice.series,
       number: invoice.number,
       issueDate: invoice.issueDate,
-      currency: typeof invoice.currency === 'string' ? invoice.currency.toUpperCase() : 'VND',
-      vatAmount: typeof invoice.vatTotal === 'string' ? invoice.vatTotal : '0',
-      total: typeof invoice.total === 'string' ? invoice.total : '0',
+      currency,
+      vatAmount: hasForeign ? (foreign.vatTotal as string) : typeof invoice.vatTotal === 'string' ? invoice.vatTotal : '0',
+      total: hasForeign ? (foreign.total as string) : typeof invoice.total === 'string' ? invoice.total : '0',
       sourceFileId: parsedSourceFileId.success ? parsedSourceFileId.data.toLowerCase() : p.source_file_id,
       postingDate: null,
+      ...(isForeignConverted && !hasForeign ? { foreignAmountsMissing: true } : {}),
     });
   }
   return out;

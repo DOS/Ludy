@@ -365,6 +365,56 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
     expect(sealedHtml).toContain('post-seal-create-invoice-btn');
     expect(sealedHtml).toContain('post-seal-vy-draft-btn');
     expect(sealedHtml).toContain('post-seal-crm-section');
+    expect(sealedHtml).not.toContain('post-seal-crm-disabled-note');
+
+    // #6127: with CRM turned off after sealing (Finance still on), crm_quote and crm_order
+    // envelopes both block the invoice action and show the disabled-CRM note, never a free-form prefill.
+    testState.modules = ['sign', 'finance'];
+    const invoiceButtonTag = (html: string) =>
+      html.match(/<button[^>]*data-testid="post-seal-create-invoice-btn"[^>]*>/)?.[0] ?? '';
+    for (const sourceKind of ['crm_quote', 'crm_order'] as const) {
+      const crmOffHtml = renderWithIntl(
+        <PostSealBridgeCard
+          slug="acme"
+          envelope={{
+            id: '01900000-0000-7000-8000-000000000306',
+            title: 'Hop dong CRM tat',
+            status: 'completed',
+            sealStatus: 'sealed',
+            certificateCode: 'CERT-7C1',
+            sourceKind,
+            sourceId: '01900000-0000-7000-8000-000000000307',
+            createdAt: '2026-12-01T08:00:00Z',
+          }}
+          deposit={null}
+          canEdit
+        />,
+      );
+      expect(crmOffHtml, sourceKind).toContain('sign-post-seal-bridge-card');
+      expect(crmOffHtml, sourceKind).toContain('post-seal-crm-disabled-note');
+      expect(crmOffHtml, sourceKind).not.toContain('post-seal-crm-section');
+      expect(invoiceButtonTag(crmOffHtml), sourceKind).toMatch(/\sdisabled(=""|\s|>)/);
+    }
+
+    const standaloneFinanceHtml = renderWithIntl(
+      <PostSealBridgeCard
+        slug="acme"
+        envelope={{
+          id: '01900000-0000-7000-8000-000000000308',
+          title: 'HD standalone finance',
+          status: 'completed',
+          sealStatus: 'sealed',
+          sourceKind: 'standalone',
+          sourceId: null,
+          createdAt: '2026-12-01T08:00:00Z',
+        }}
+        deposit={null}
+        canEdit
+      />,
+    );
+    expect(standaloneFinanceHtml).toContain('post-seal-create-invoice-btn');
+    expect(standaloneFinanceHtml).not.toContain('post-seal-crm-disabled-note');
+    expect(invoiceButtonTag(standaloneFinanceHtml)).not.toMatch(/\sdisabled(=""|\s|>)/);
 
     const hrBridgeHtml = renderWithIntl(
       <PostSealBridgeCard

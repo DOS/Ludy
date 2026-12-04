@@ -27,7 +27,7 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
-vi.mock('../src/i18n/provider.tsx', () => ({ useFormat: () => ({ date: (v: string) => `date:${v.slice(0, 10)}`, aiAmount: (v: string) => `$${v}`, number: (v: number | bigint | string) => String(v), money: (v: string) => `vnd:${v}` }) }));
+vi.mock('../src/i18n/provider.tsx', () => ({ useFormat: () => ({ date: (v: string) => `date:${v.slice(0, 10)}`, aiAmount: (v: string) => `$${v}`, number: (v: number | bigint | string) => String(v), money: (v: string, currency?: string) => (currency && currency !== 'VND' ? `${currency}:${v}` : `vnd:${v}`) }) }));
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
@@ -53,11 +53,12 @@ const facts = (over: Partial<BriefFacts> = {}): BriefFacts => ({
   ],
   customer: { partyId: P1, name: 'Công ty Á Châu' },
   deals: [{ id: D1, title: 'Gói kế toán năm', stage: 'Báo giá', amount: '15000000', expectedClose: '2026-12-31' }],
+  supplier: null,
   empty: false,
   ...over,
 });
 const status = (over: Partial<BriefStatus> = {}): BriefStatus => ({ enabled: true, reason: null, estimate: null, ...over });
-const EMPTY = facts({ previous: null, decisions: [], items: [], customer: null, deals: [], empty: true });
+const EMPTY = facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true });
 
 function render(data: BriefFacts | undefined, opts: { status?: BriefStatus; meter?: { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop' }; locale?: 'en' | 'vi'; node?: ReactNode } = {}) {
   client.current.clear();
@@ -173,5 +174,68 @@ describe('the answer of Vy', () => {
     expect(failed).toContain(en.meetings.brief.codes.BRIEF_TIMEOUT);
     expect(briefFailureKey('SOMETHING_ELSE')).toBe('default');
     expect(briefFailureKey('AI_STOPPED')).toBe('AI_STOPPED');
+  });
+
+  it('renders supplier payables and the last 3 bills with a link to vendors in Vietnamese and English, and omits the section when absent', () => {
+    expect(render(facts(), { status: status() })).not.toContain('data-testid="brief-supplier"');
+
+    const supplierData = facts({
+      previous: null,
+      decisions: [],
+      items: [],
+      deals: [],
+      customer: { partyId: P1, name: 'Công ty Vật tư Nam Hải' },
+      supplier: {
+        partyId: P1,
+        payableCount: 2,
+        payableTotals: [
+          { currency: 'VND', amount: '35000000' },
+          { currency: 'USD', amount: '500' },
+        ],
+        oldestPayableDate: '2026-10-12',
+        recentBills: [
+          { id: D1, number: 'HD-103', date: '2026-11-28', total: '20000000', currency: 'VND', paid: false },
+          { id: ME, number: 'HD-102', date: '2026-10-12', total: '500', currency: 'USD', paid: false },
+          { id: M1, number: 'HD-101', date: '2026-09-30', total: '9000000', currency: 'VND', paid: true },
+        ],
+      },
+    });
+
+    const viHtml = render(supplierData, { status: status(), locale: 'vi' });
+    expect(viHtml).toContain('data-testid="brief-supplier"');
+    expect(viHtml).toContain('href="/o/acme/vendors"');
+    expect(viHtml).toContain('Công nợ và 3 hóa đơn gần nhất của Công ty Vật tư Nam Hải');
+    expect(viHtml).toContain('vnd:35000000');
+    expect(viHtml).toContain('USD:500');
+    expect(viHtml).toContain('date:2026-10-12');
+    expect(viHtml).toContain('HD-103');
+    expect(viHtml).toContain(viMessages.meetings.brief.billUnpaid);
+    expect(viHtml).toContain(viMessages.meetings.brief.billPaid);
+
+    const enHtml = render(supplierData, { status: status(), locale: 'en' });
+    expect(enHtml).toContain('Payables and last 3 bills of Công ty Vật tư Nam Hải');
+    expect(enHtml).toContain(en.meetings.brief.openVendors);
+    expect(enHtml).toContain(en.meetings.brief.billUnpaid);
+    expect(enHtml).toContain(en.meetings.brief.billPaid);
+
+    const paidOnlyHtml = render(
+      facts({
+        previous: null,
+        decisions: [],
+        items: [],
+        deals: [],
+        customer: { partyId: P1, name: 'Công ty Vật tư Nam Hải' },
+        supplier: {
+          partyId: P1,
+          payableCount: 0,
+          payableTotals: [],
+          oldestPayableDate: null,
+          recentBills: [{ id: M1, number: 'HD-101', date: '2026-09-30', total: '9000000', currency: 'VND', paid: true }],
+        },
+      }),
+      { status: status(), locale: 'vi' },
+    );
+    expect(paidOnlyHtml).toContain('data-testid="brief-supplier-settled"');
+    expect(paidOnlyHtml).toContain(viMessages.meetings.brief.supplierNoPayable);
   });
 });
