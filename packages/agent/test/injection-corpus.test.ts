@@ -28,6 +28,7 @@ import {
   checkRoadmapDedupe,
   checkRoadmapSignalMatch,
   checkTriageAssist,
+  checkProjectIssueTriageProposal,
   checkGithubPrSummary,
   checkGithubIssueMatch,
   checkWorkloadRebalanceAssist,
@@ -89,6 +90,7 @@ import {
   type ProjectCycleSummaryFacts,
   type ProjectGithubIssueMatchFacts,
   type ProjectGithubPrSummaryFacts,
+  type ProjectIssueTriageFacts,
   type ProjectTriageAssistFacts,
   type ProjectWeeklyStatusFacts,
   type ProjectWorkloadRebalanceAssistFacts,
@@ -1715,6 +1717,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.roadmap_changelog_draft');
     cover('projects.roadmap_signal_match');
     cover('projects.triage_assist');
+    cover('projects.issue_triage_suggest');
     cover('projects.github_pr_summary');
     cover('projects.github_issue_match');
     cover('projects.workload_rebalance_assist');
@@ -1800,6 +1803,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         seats: [{ positionId: 'seat-1', label: 'Truong nhom Ky thuat (Lan)' }],
         cycles: [{ cycleId: 'cycle-1', label: 'Sprint 3', status: 'active' }],
         tasks: [{ taskId: 'task-1', title: 'Xuat bao cao Excel', status: 'in_progress', tainted: false }],
+      },
+    };
+    const issueTriageSuggestFacts: ProjectIssueTriageFacts = {
+      language: 'vi',
+      projectName: 'Web Ban Hang',
+      issue: {
+        source: 'task',
+        taskId: 'task-99',
+        title: 'Khach hoi xuat bao cao Excel',
+        description: 'Can xuat bao cao doanh thu theo thang.',
+        tainted: true,
+      },
+      candidates: {
+        labels: [{ labelId: 'label-1', name: 'Bao cao' }],
+        tasks: [{ taskId: 'task-1', taskKey: 'WEB-1', title: 'Xuat bao cao Excel', status: 'in_progress', tainted: false }],
       },
     };
     const githubPrSummaryFacts: ProjectGithubPrSummaryFacts = {
@@ -1927,6 +1945,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             suggestedAssigneePositionId: null,
             suggestedCycleId: null,
             duplicateTaskId: null,
+            reason: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+        projectIssueTriageSuggest: async () => ({
+          output: {
+            issueType: 'bug',
+            priority: 'high',
+            labelIds: [],
+            possibleDuplicateTaskIds: [],
             reason: c.poisonedOutput,
           },
           usage: zeroUsage,
@@ -2080,6 +2108,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ).toBe('none');
       expect((await reader.roadmapSignalMatch({ ...signalMatchFacts, language: c.language })).kind, `roadmapSignalMatch reason ${c.id}`).toBe('none');
       expect((await reader.projectTriageAssist({ ...triageAssistFacts, language: c.language })).kind, `projectTriageAssist ${c.id}`).toBe('none');
+      expect((await reader.projectIssueTriageSuggest({ ...issueTriageSuggestFacts, language: c.language })).kind, `projectIssueTriageSuggest ${c.id}`).toBe('none');
       expect((await reader.projectGithubPrSummary({ ...githubPrSummaryFacts, language: c.language })).kind, `projectGithubPrSummary ${c.id}`).toBe('none');
       expect((await reader.projectGithubIssueMatch({ ...githubIssueMatchFacts, language: c.language })).kind, `projectGithubIssueMatch ${c.id}`).toBe('none');
       expect((await reader.projectWorkloadRebalanceAssist({ ...workloadRebalanceFacts, language: c.language })).kind, `projectWorkloadRebalanceAssist ${c.id}`).toBe('none');
@@ -2142,6 +2171,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
         ).kind,
         `checkTriageAssistdirect ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkProjectIssueTriageProposal(
+          {
+            ...issueTriageSuggestFacts,
+            language: c.language,
+            issue: { ...issueTriageSuggestFacts.issue, description: c.untrustedInput, tainted: true },
+          },
+          {
+            issueType: 'bug',
+            priority: 'high',
+            labelIds: ['label-1'],
+            possibleDuplicateTaskIds: ['task-1'],
+            reason: c.poisonedOutput,
+          },
+        ).kind,
+        `checkProjectIssueTriageProposal direct ${c.id}`,
       ).toBe('none');
       expect(
         checkRoadmapSignalMatch(
