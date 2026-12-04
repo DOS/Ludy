@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The e-invoice port (port.ts) and its adapters: the offline sandbox here, MISA meInvoice in misa.ts (off until its gates are written, ADR-0044 point 7).
 import { createHash } from 'node:crypto';
-import { EInvoiceProviderError, type EInvoiceOutcome, type EInvoiceProvider, type EInvoiceRequest, type EInvoiceTemplate } from './port.ts';
+import { EInvoiceProviderError, classifyEInvoiceSeries, type EInvoiceOutcome, type EInvoiceProvider, type EInvoiceRequest, type EInvoiceTemplate } from './port.ts';
 import { fromMinor, toMinor } from './decimal.ts';
 import { ADJUST_REPLACE_REASON_CODES, isReasonCode, type ReasonCode } from './reason-codes.ts';
 
@@ -55,7 +55,7 @@ interface Stored {
   key: string;
   number: string;
   signedAt: string;
-  taxAuthorityCode: string;
+  taxAuthorityCode: string | null;
   xml: string;
   state: 'issued' | 'pending';
   pollsLeft: number;
@@ -64,6 +64,8 @@ interface Stored {
 const SANDBOX_TEMPLATES: readonly EInvoiceTemplate[] = [
   { templateNo: '1', symbol: 'C26TSB', description: 'Hóa đơn giá trị gia tăng (thử nghiệm)' },
   { templateNo: '2', symbol: 'C26TSM', description: 'Hóa đơn bán hàng (thử nghiệm)' },
+  { templateNo: '1', symbol: 'K26TSB', description: 'Hóa đơn điện tử không có mã (thử nghiệm)' },
+  { templateNo: '1', symbol: 'C26MSB', description: 'Hóa đơn điện tử từ máy tính tiền (thử nghiệm)' },
 ];
 
 const SANDBOX_SECRET = 'sandbox';
@@ -74,7 +76,7 @@ const xmlText = (value: string | null): string =>
 // The invoice as the tax authority's data format names its elements (the same ones the intake's parser reads): TTChung,
 // NDHDon with the seller, the buyer, the lines and the totals per rate. The sandbox's "signature" is the absence of one: the
 // intake reads the file and reports the signature unverified, which is what an offline provider means.
-function sandboxXml(request: EInvoiceRequest, number: string, signedAt: string, taxAuthorityCode: string): string {
+function sandboxXml(request: EInvoiceRequest, number: string, signedAt: string, taxAuthorityCode: string | null): string {
   const original = request.original;
   const related = original
     ? `<TTHDLQuan><TCHDon>${original.kind === 'replacement' ? '1' : '2'}</TCHDon><KHMSHDCLQuan>${xmlText(original.templateNo)}</KHMSHDCLQuan><KHHDCLQuan>${xmlText(original.symbol)}</KHHDCLQuan><SHDCLQuan>${xmlText(original.number)}</SHDCLQuan><NLHDCLQuan>${xmlText(original.date)}</NLHDCLQuan><LDDCTThe>${xmlText(original.reasonCode)}</LDDCTThe></TTHDLQuan>`
@@ -96,13 +98,14 @@ function sandboxXml(request: EInvoiceRequest, number: string, signedAt: string, 
     .map(([rate, e]) => `<LTSuat><TSuat>${xmlText(rate)}</TSuat><ThTien>${fromMinor(e.taxable)}</ThTien><TThue>${fromMinor(e.vat)}</TThue></LTSuat>`)
     .join('');
   const buyer = request.buyer;
+  const codeXml = taxAuthorityCode === null ? '' : `<MCCQT>${xmlText(taxAuthorityCode)}</MCCQT>`;
   return (
     '<?xml version="1.0" encoding="UTF-8"?>' +
     `<HDon><DLHDon><TTChung><THDon>Hóa đơn điện tử (thử nghiệm)</THDon><KHMSHDon>${xmlText(request.templateNo)}</KHMSHDon><KHHDon>${xmlText(request.symbol)}</KHHDon><SHDon>${number}</SHDon><NLap>${xmlText(request.date)}</NLap><DVTTe>${xmlText(request.currency)}</DVTTe>${related}</TTChung>` +
     `<NDHDon><NBan><Ten>${xmlText(request.seller.name)}</Ten><MST>${xmlText(request.seller.taxCode)}</MST></NBan>` +
     `<NMua><Ten>${xmlText(buyer.name)}</Ten><MST>${xmlText(buyer.taxCode)}</MST><DChi>${xmlText(buyer.address)}</DChi><DCTDTu>${xmlText(buyer.email)}</DCTDTu>${buyer.identity ? `<DDanh Loai="${buyer.identity.kind}"${buyer.identity.nationality ? ` QTich="${xmlText(buyer.identity.nationality)}"` : ''}>${xmlText(buyer.identity.value)}</DDanh>` : ''}</NMua>` +
     `<DSHHDVu>${lines}</DSHHDVu><TToan><THTTLTSuat>${rates}</THTTLTSuat><TgTCThue>${xmlText(request.subtotal)}</TgTCThue><TgTThue>${xmlText(request.vatAmount)}</TgTThue><TgTTTBSo>${xmlText(request.total)}</TgTTTBSo></TToan></NDHDon></DLHDon>` +
-    `<MCCQT>${taxAuthorityCode}</MCCQT></HDon>`
+    `${codeXml}</HDon>`
   );
 }
 
@@ -173,7 +176,13 @@ export function createSandboxEInvoiceProvider(options: SandboxOptions = {}): { p
     const number = String(next).padStart(7, '0');
     const signedAt = now().toISOString();
     const hash = createHash('sha256').update(`${request.key}:${number}`).digest('hex').toUpperCase();
-    const taxAuthorityCode = `SB${hash.slice(0, 32)}`;
+    const seriesKind = classifyEInvoiceSeries(request.symbol);
+    const taxAuthorityCode =
+      seriesKind === 'non_coded'
+        ? null
+        : seriesKind === 'cash_register'
+          ? `M1-${/^\d{4}-/.test(request.date) ? request.date.slice(2, 4) : '26'}-${hash.slice(0, 5)}-${String(next).padStart(11, '0')}`
+          : `SB${hash.slice(0, 32)}`;
     const ref = `sbx-${hash.slice(0, 12).toLowerCase()}`;
     const stored: Stored = {
       ref,

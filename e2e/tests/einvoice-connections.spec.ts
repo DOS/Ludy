@@ -41,16 +41,18 @@ test('connects the offline e-invoice provider from Settings, tests it, picks the
     await expect(card.getByText('Kết nối dùng được')).toBeVisible();
     await expect(card.getByText('Mẫu 1, ký hiệu C26TSB')).toBeVisible();
     await expect(card.getByText('Mẫu 2, ký hiệu C26TSM')).toBeVisible();
+    await expect(card.getByText('Mẫu 1, ký hiệu K26TSB')).toBeVisible();
+    await expect(card.getByText('Mẫu 1, ký hiệu C26MSB')).toBeVisible();
     await expect(card.getByText('có mã của cơ quan thuế').first()).toBeVisible();
     await expect(card.getByText('năm 2026').first()).toBeVisible();
-    // The first series is the default; the other offers to become it.
+    // The first series is the default; the other three offer to become it.
     await expect(card.getByText('Mặc định', { exact: true })).toHaveCount(1);
-    await expect(card.getByRole('button', { name: 'Chọn làm mặc định' })).toHaveCount(1);
+    await expect(card.getByRole('button', { name: 'Chọn làm mặc định' })).toHaveCount(3);
   });
 
   await test.step('the default moves to the second series', async () => {
-    await card.getByRole('button', { name: 'Chọn làm mặc định' }).click();
     const series = card.getByTestId('einvoice-series');
+    await series.filter({ hasText: 'ký hiệu C26TSM' }).getByRole('button', { name: 'Chọn làm mặc định' }).click();
     await expect(series.filter({ hasText: 'ký hiệu C26TSM' }).getByText('Mặc định', { exact: true })).toBeVisible();
     await expect(series.filter({ hasText: 'ký hiệu C26TSB' }).getByText('Mặc định', { exact: true })).toBeHidden();
     await expect(series.filter({ hasText: 'ký hiệu C26TSB' }).getByRole('button', { name: 'Chọn làm mặc định' })).toBeVisible();

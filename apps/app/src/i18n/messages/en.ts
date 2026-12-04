@@ -21226,7 +21226,7 @@ export const en = {
       other: "The buyer's tax code {taxCode} does not match the organization's tax code; check before approving",
     },
     issue_date: { invalid: 'The issue date is not a valid date', future: 'The issue date is in the future', ok: 'Issued on {date}' },
-    tax_authority_code: { present: "Has the tax authority's code", missing: "No tax authority's code" },
+    tax_authority_code: { present: "Has the tax authority's code", non_coded: "Non-coded e-invoice (no tax authority's code required)", missing: "No tax authority's code" },
     signature: {
       unverified: 'Digitally signed; the signature is not verified against an official source yet',
       missing: 'No digital signature',
@@ -22507,6 +22507,7 @@ export const en = {
       EINVOICE_ORIGINAL_REPLACED: 'This invoice has been replaced; adjust or replace the invoice that replaced it.',
       EINVOICE_CORRECTION_OPEN: 'This invoice already has an adjusting or replacing invoice in progress.',
       EINVOICE_CORRECTION_METHOD: 'Later corrections must use the same method as the first: once adjusted, keep adjusting; once replaced, keep replacing.',
+      EINVOICE_CASH_REGISTER_REPLACE_ONLY: 'A cash-register e-invoice can only be corrected with a replacement invoice, not an adjustment invoice.',
       EINVOICE_REASON_CODE_INVALID: 'The reason code is not valid, or the list of reason codes has not been entered yet, so the correction cannot be started.',
       EINVOICE_AGREEMENT_REQUIRED: 'The buyer is an organization, a business household or a sole trader (or not clearly an individual who does not do business): attach the agreement signed by both sides before adjusting or replacing.',
       EINVOICE_RATE_BASIS_MISMATCH: 'How the VAT rate is worked out no longer matches the kind of error chosen. Reload the screen and confirm again.',
