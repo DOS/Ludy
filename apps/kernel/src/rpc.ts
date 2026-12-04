@@ -3294,6 +3294,7 @@ export function createRpcHandler(
             return suggestCompanies(autoDraft ? companyAi : { ...companyAi, reader: null }, orgId, actor.userId, found);
           }),
         ),
+        profileSuggestions: os.crm.contacts.profileSuggestions.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.contact.profile_suggestions', input, { actor, orgId }))),
       },
       contactImport: {
         stage: os.crm.contactImport.stage.handler(crmCommand('crm.import.stage')),

@@ -160,6 +160,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Contact detail; the address printed on an invoice stays in the stored invoice file',
   },
+  'ludy_kernel.party.job_title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Contact job title, not part of the books',
+  },
+  'ludy_kernel.party.website': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Contact website, not part of the books',
+  },
   // Invites and mail.
   'ludy_kernel.member_invite.email': {
     kind: 'email',
@@ -2510,6 +2520,8 @@ export const ACTIVITY_REDACT_MIN_DIGITS = 10;
 // What a quoted value becomes in free text the erasure changes, as ludy_kernel.personal_data_redact_activity writes it.
 export const REDACTED_MARK = '[đã xóa]';
 const SHORT_NUMBER_COLUMNS = new Set([
+  'ludy_kernel.party.job_title',
+  'ludy_kernel.party.website',
   'ludy_kernel.activity.summary',
   'ludy_kernel.task.title',
   'ludy_kernel.task.description',
@@ -2743,6 +2755,8 @@ export const personalDataErase = defineCommand({
       email: boolean;
       phone: boolean;
       address: boolean;
+      job_title: boolean;
+      website: boolean;
       tax_code: boolean;
       company: boolean;
       documented: boolean;
@@ -2751,6 +2765,7 @@ export const personalDataErase = defineCommand({
       const excludeClause = excludeIds.length > 0 ? sql`AND p.id <> ALL(${excludeIds}::uuid[])` : sql``;
       const { rows } = await sql<MatchedPartyRow>`
         SELECT p.id, p.email IS NOT NULL AS email, p.phone IS NOT NULL AS phone, p.address IS NOT NULL AS address,
+               p.job_title IS NOT NULL AS job_title, p.website IS NOT NULL AS website,
                p.tax_code IS NOT NULL AS tax_code, p.company_id IS NOT NULL AS company,
                (EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = p.org_id AND d.party_id = p.id)
                 OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
@@ -2779,6 +2794,8 @@ export const personalDataErase = defineCommand({
             email: null,
             phone: null,
             address: null,
+            job_title: null,
+            website: null,
             // The company a person works at (#2438) is a fact about the person, not a line of the books: it goes with the contact details, for a party the books name
             // (which keeps its name and tax code) as for one they do not (which loses its name too).
             company_id: null,
@@ -2804,6 +2821,8 @@ export const personalDataErase = defineCommand({
         add('ludy_kernel.party.email', Number(party.email));
         add('ludy_kernel.party.phone', Number(party.phone));
         add('ludy_kernel.party.address', Number(party.address));
+        add('ludy_kernel.party.job_title', Number(party.job_title));
+        add('ludy_kernel.party.website', Number(party.website));
         add('ludy_kernel.party.company_id', Number(party.company));
         if (forget) {
           add('ludy_kernel.party.name', 1);
@@ -2962,6 +2981,26 @@ export const personalDataErase = defineCommand({
         .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
         .execute();
     }
+    const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
+    if (!shortNumber) {
+      const jtMatch = freeTextMatch(probe, sql.ref('p.job_title'));
+      const wsMatch = freeTextMatch(probe, sql.ref('p.website'));
+      const { rows: clearedProfileRows } = await sql<{ job_title: boolean; website: boolean }>`
+        UPDATE ludy_kernel.party p
+           SET job_title = CASE WHEN p.job_title IS NOT NULL AND ${jtMatch} THEN NULL ELSE p.job_title END,
+               website = CASE WHEN p.website IS NOT NULL AND ${wsMatch} THEN NULL ELSE p.website END,
+               version = p.version + 1,
+               updated_at = ${ctx.now}
+          FROM ludy_kernel.party o
+         WHERE o.org_id = p.org_id
+           AND o.id = p.id
+           AND p.org_id = ${ctx.orgId}::uuid
+           AND ((p.job_title IS NOT NULL AND ${jtMatch}) OR (p.website IS NOT NULL AND ${wsMatch}))
+         RETURNING (o.job_title IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.job_title'))}) AS job_title,
+                   (o.website IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.website'))}) AS website`.execute(ctx.trx);
+      add('ludy_kernel.party.job_title', clearedProfileRows.filter((r) => r.job_title).length);
+      add('ludy_kernel.party.website', clearedProfileRows.filter((r) => r.website).length);
+    }
     let clearedEmailSubNotes = 0;
     if (contactPoints.length > 0) {
       const cpIds = contactPoints.map((cp) => cp.id);
@@ -3024,6 +3063,8 @@ export const personalDataErase = defineCommand({
              AND p.phone IS NULL
              AND p.address IS NULL
              AND p.tax_code IS NULL
+             AND p.job_title IS NULL
+             AND p.website IS NULL
              AND p.name <> ${ERASED_PARTY_NAME}
              AND NOT EXISTS (
                SELECT 1 FROM ludy_kernel.contact_point cp
@@ -3036,7 +3077,6 @@ export const personalDataErase = defineCommand({
         add('ludy_kernel.party.name', erasedCpParties.length);
       }
     }
-    const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
     const clearedMentionCount = shortNumber
       ? 0
       : Number(

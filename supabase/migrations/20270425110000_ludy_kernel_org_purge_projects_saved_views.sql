@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Wave 12 Slice 1 (#6486, parent #6483, ADR-0065):
--- Restate ludy_kernel.org_purge verbatim from 20270423180000_ludy_kernel_org_purge_stage10a.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270424130000_ludy_kernel_party_job_title_website.sql
 -- adding ludy_projects.project_saved_view inside v_kernel_first ahead of ludy_projects.project.
 SET LOCAL lock_timeout = '2s';
 
@@ -374,9 +374,9 @@ BEGIN
 
   UPDATE ludy_kernel.party p SET duplicate_of = NULL
   WHERE p.org_id = v_org AND p.id = ANY (v_keep_party) AND p.duplicate_of IS NOT NULL;
-  UPDATE ludy_kernel.party p SET address = NULL, email = NULL, phone = NULL, verified_by = NULL
+  UPDATE ludy_kernel.party p SET address = NULL, email = NULL, phone = NULL, job_title = NULL, website = NULL, verified_by = NULL
   WHERE p.org_id = v_org AND p.id = ANY (v_keep_party)
-    AND (p.address IS NOT NULL OR p.email IS NOT NULL OR p.phone IS NOT NULL OR p.verified_by IS NOT NULL);
+    AND (p.address IS NOT NULL OR p.email IS NOT NULL OR p.phone IS NOT NULL OR p.job_title IS NOT NULL OR p.website IS NOT NULL OR p.verified_by IS NOT NULL);
   GET DIAGNOSTICS v_anonymized = ROW_COUNT;
   DELETE FROM ludy_kernel.party p WHERE p.org_id = v_org AND p.id <> ALL (v_keep_party);
   GET DIAGNOSTICS v_n = ROW_COUNT;

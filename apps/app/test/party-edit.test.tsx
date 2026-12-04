@@ -53,4 +53,20 @@ describe('EditParty', () => {
     expect(html).toContain('id="party-p1-taxCode-hint"');
     expect(input(html, 'party-p1-taxCode')).toContain('disabled');
   });
+
+  it('shows jobTitle and website inputs on contacts while keeping vendors unchanged (#6495)', () => {
+    const vendorHtml = render(null);
+    expect(vendorHtml).not.toContain('id="party-p1-jobTitle"');
+    expect(vendorHtml).not.toContain('id="party-p1-website"');
+
+    const contactHtml = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <EditParty party={{ ...party(null), jobTitle: 'Giám đốc', website: 'https://congty.vn' }} ns="contacts" kind="person" onDone={() => undefined} />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(input(contactHtml, 'party-p1-jobTitle')).toContain('value="Giám đốc"');
+    expect(input(contactHtml, 'party-p1-website')).toContain('value="https://congty.vn"');
+  });
 });
