@@ -195,7 +195,7 @@ export function NewMeetingFormPanel({
   const transcriptPick = useRef(0);
   // One key per distinct transcript file picked in this open form: a double click, or a retry after a lost answer (even if re-picked), is the same request and makes one meeting.
   const transcriptKey = useRef(crypto.randomUUID());
-  const transcriptKeysByContent = useRef(new Map<string, string>());
+  const transcriptKeysByContent = useRef(new Map<string, ReturnType<typeof crypto.randomUUID>>());
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
