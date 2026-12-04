@@ -1092,9 +1092,12 @@ export interface VatDeclaration {
 // working is the legal entity's (#1280); the taxpayer block is still the org's.
 export const vatDeclarationQuery = defineQuery({
   name: 'finance.vat.declaration',
-  input: zVatPeriodInput,
+  input: zVatPeriodInput.extend({ vatFilingPeriod: z.enum(['month', 'quarter']).nullable().optional() }),
   access: ALL,
   handler: async (ctx, input): Promise<VatDeclaration> => {
+    if (input.vatFilingPeriod !== undefined && ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Không thể tự chọn kỳ khai thuế GTGT');
+    }
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['tax_code', 'name', 'address', 'vat_filing_period']).where('org_id', '=', ctx.orgId).executeTakeFirst();
     if (!org?.tax_code) {
@@ -1104,11 +1107,12 @@ export const vatDeclarationQuery = defineQuery({
     // means nobody said, so either kind is allowed. Only the XML is refused; the Excel working stays open for any
     // period as an analysis tool (it is not a filing).
     const kind = vatPeriod(input.period).kind;
-    if (org.vat_filing_period && org.vat_filing_period !== kind) {
+    const filing = input.vatFilingPeriod !== undefined ? input.vatFilingPeriod : org.vat_filing_period;
+    if (filing && filing !== kind) {
       throw new DomainError(
         'PERIOD_KIND_MISMATCH',
         422,
-        org.vat_filing_period === 'month'
+        filing === 'month'
           ? 'Tổ chức khai thuế GTGT theo tháng nên không xuất được tờ khai XML theo quý. Chọn một tháng, hoặc đổi kỳ khai trong Cài đặt.'
           : 'Tổ chức khai thuế GTGT theo quý nên không xuất được tờ khai XML theo tháng. Chọn một quý, hoặc đổi kỳ khai trong Cài đặt.',
       );

@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The next meeting proposed from the published minutes (Meetings #6186) on a real database: the recorder is offered the days that published action items give for a meeting (never a day typed or made up, never a
+// draft's, never a word with no day), the default time and length are the meeting's own, the title never carries a private meeting's title, and the one click adds exactly one block to the recorder's own calendar.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { NextMeetingConfirmed, NextMeetingStatus } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { contextToken } from './invariant/fixtures/context-token.ts';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const DAY_MS = 86_400_000;
+const VN_MS = 7 * 3_600_000;
+
+// The Vietnam calendar day `offset` days from now.
+const vnDay = (offset: number): string => new Date(Date.now() + VN_MS + offset * DAY_MS).toISOString().slice(0, 10);
+// The instant a Vietnam day at `minute` minutes after midnight is.
+const vnInstant = (day: string, minute: number): string => new Date(Date.parse(`${day}T00:00:00Z`) - VN_MS + minute * 60_000).toISOString();
+
+suite('the next meeting proposed from the minutes (#6186)', () => {
+  const dbName = `ludy_test_next_meeting_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let appUrl = '';
+  const pools: pg.Pool[] = [];
+  let orgId = '';
+  let orgBId = '';
+  let runtime: Runtime;
+  let worker: Runtime;
+  const users: Record<string, string> = {};
+  const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const asMfa = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+  const exec = <O = unknown>(who: string, name: string, input: unknown, targetOrg = orgId) => runtime.execute<O>(name, input, { actor: asUser(who), orgId: targetOrg });
+  const query = <O = unknown>(who: string, name: string, input: unknown = {}, targetOrg = orgId) => runtime.query<O>(name, input, { actor: asUser(who), orgId: targetOrg });
+  const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+  async function asMember<T>(who: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: appUrl });
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(users[who] as string, orgId)]);
+      return await fn(c);
+    } finally {
+      await c.query('ROLLBACK').catch(() => {});
+      await c.end();
+    }
+  }
+
+  // A meeting recorded by `rec`, started 09:00 in Vietnam three days ago and an hour long, readable by `readers`.
+  const startedAt = vnInstant(vnDay(-3), 9 * 60);
+  async function meeting(
+    visibility: 'attendees' | 'org',
+    readers: string[] = [],
+    title = 'Họp giao ban riêng tư',
+    over: { language?: 'vi' | 'en' } = {},
+  ): Promise<string> {
+    const id = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, $5, $7, $4::timestamptz, $4::timestamptz + interval '1 hour', 3600, $3, $6, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [orgId, id, users.rec, startedAt, title, visibility, over.language ?? 'vi'],
+    );
+    for (const who of readers) await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), id, users[who]]);
+    return id;
+  }
+  // An action item with the day its words gave (or none), published or still a draft.
+  async function item(meetingId: string, title: string, whenDate: string | null, over: { stage?: 'draft' | 'published'; when?: string } = {}): Promise<string> {
+    const id = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, when_parsed, stage, status, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, $4, 'Lan', $5, $6::date, $7, 'suggested', false, 10)`,
+      [orgId, id, meetingId, title, over.when ?? 'tuần sau', whenDate, over.stage ?? 'published'],
+    );
+    return id;
+  }
+  const status = (who: string, meetingId: string) => query<NextMeetingStatus>(who, 'meetings.next.status', { meetingId });
+  const confirm = (who: string, meetingId: string, day: string, over: Record<string, unknown> = {}) =>
+    exec<NextMeetingConfirmed>(who, 'meetings.next.confirm', { meetingId, day, startMinute: 10 * 60, lengthMinutes: 45, confirmed: true, ...over });
+  const blocks = async (who: string) =>
+    (await sqlAdmin<{ id: string; title: string | null; kind: string; status: string; starts_at: Date; ends_at: Date; time_zone: string }>(
+      'SELECT id, title, kind, status, starts_at, ends_at, time_zone FROM ludy_kernel.calendar_event WHERE org_id = $1 AND user_id = $2 ORDER BY starts_at',
+      [orgId, users[who]],
+    )).rows;
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const app = new URL(adminUrl);
+    app.username = 'ludy_app';
+    app.password = 'test-app-pw';
+    appUrl = app.toString();
+    const appPool = createPool({ connectionString: appUrl, max: 4 });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
+    pools.push(appPool, workerPool);
+    const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
+    runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
+    for (const key of ['owner', 'ownerB', 'rec', 'lan', 'other']) users[key] = await upsertIdentity(createDb(appPool), { issuer: 'next', subject: key, email: `${key}@next.test`, name: key });
+    orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Họp Tiếp')).orgId;
+    orgBId = (await createOrg(runtime, asUser('ownerB'), 'Công ty Khác')).orgId;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member')`, [orgId, users.rec, users.lan, users.other]);
+  }, 300_000);
+
+  beforeEach(async () => {
+    await sqlAdmin('DELETE FROM ludy_kernel.calendar_event WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = ANY($1::uuid[])', [[orgId, orgBId]]);
+  });
+
+  afterAll(async () => {
+    for (const pool of pools) await pool.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('offers the recorder the days that published items give for a meeting, the meeting\'s own time and length, and its open items as the agenda', async () => {
+    const id = await meeting('attendees');
+    const d1 = vnDay(7);
+    const d2 = vnDay(9);
+    await item(id, 'Họp lại với khách A', d1);
+    await item(id, 'Chuẩn bị báo giá', d2, { when: 'họp giao ban thứ Tư' });
+    // None of these gives a proposal: a word with no day, a day with no meeting word, a day in the past, a draft, a day beyond 180 days, a false friend.
+    await item(id, 'Họp lại với khách B', null);
+    await item(id, 'Gửi báo giá cho khách', vnDay(5), { when: 'thứ Sáu' });
+    await item(id, 'Họp lại với khách C', vnDay(-1));
+    await item(id, 'Họp lại với khách D', vnDay(12), { stage: 'draft' });
+    await item(id, 'Họp lại với khách E', vnDay(400));
+    await item(id, 'Gặp khó khăn với nhà cung cấp', vnDay(6));
+    const s = await status('rec', id);
+    expect(s.candidates).toEqual([
+      { day: d1, itemTitle: 'Họp lại với khách A', added: false },
+      { day: d2, itemTitle: 'Chuẩn bị báo giá', added: false },
+    ]);
+    // The meeting began at 09:00 and lasted an hour: the next one is offered at the same time of day, for the same length.
+    expect(s).toMatchObject({ startMinute: 540, lengthMinutes: 60 });
+    // An attendees-only meeting never puts its own title on the calendar.
+    expect(s.title).toBe('Họp tiếp');
+    expect(s.agenda).toEqual(expect.arrayContaining(['Họp lại với khách A', 'Gửi báo giá cho khách']));
+    expect(s.agenda).not.toContain('Họp lại với khách D');
+    expect(s.agenda.length).toBeLessThanOrEqual(8);
+  });
+
+  it('uses the meeting\'s own title in the block only when the whole organization reads the meeting', async () => {
+    const privateId = await meeting('attendees', [], 'Họp lương thưởng riêng');
+    const orgMeeting = await meeting('org', [], 'Họp giao ban chung');
+    for (const id of [privateId, orgMeeting]) await item(id, 'Họp lại', vnDay(7));
+    expect((await status('rec', privateId)).title).toBe('Họp tiếp');
+    expect((await status('rec', orgMeeting)).title).toBe('Họp tiếp: Họp giao ban chung');
+    await confirm('rec', privateId, vnDay(7));
+    await confirm('rec', orgMeeting, vnDay(7), { startMinute: 14 * 60 });
+    const titles = (await blocks('rec')).map((b) => b.title).sort();
+    expect(titles).toEqual(['Họp tiếp', 'Họp tiếp: Họp giao ban chung']);
+    expect(JSON.stringify(await blocks('rec'))).not.toContain('lương thưởng');
+  });
+
+  it('offers nothing to a reader who did not record the meeting, and refuses to add a block for them', async () => {
+    const id = await meeting('attendees', ['lan']);
+    await item(id, 'Họp lại với khách A', vnDay(7));
+    expect((await status('lan', id)).candidates).toEqual([]);
+    expect(await refuses(confirm('lan', id, vnDay(7)))).toBe('FORBIDDEN');
+    // A member who cannot read the meeting does not even learn that it exists.
+    expect(await refuses(status('other', id))).not.toBeNull();
+    expect(await refuses(confirm('other', id, vnDay(7)))).not.toBeNull();
+    expect(await blocks('lan')).toEqual([]);
+    expect(await blocks('rec')).toEqual([]);
+  });
+
+  it('adds exactly one manual block to the recorder\'s own calendar on the click, from the day the minutes gave and the time the recorder chose, and a repeat adds none', async () => {
+    const id = await meeting('attendees');
+    const day = vnDay(7);
+    await item(id, 'Họp lại với khách A', day);
+    const first = await confirm('rec', id, day);
+    expect(first).toMatchObject({ day, alreadyAdded: false });
+    expect(first.startsAt).toBe(vnInstant(day, 10 * 60));
+    expect(first.endsAt).toBe(vnInstant(day, 10 * 60 + 45));
+    const rows = await blocks('rec');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: first.eventId, title: 'Họp tiếp', kind: 'manual', status: 'active', time_zone: 'Asia/Ho_Chi_Minh' });
+    expect(rows[0]!.starts_at.toISOString()).toBe(vnInstant(day, 10 * 60));
+    // The same click again: the same block comes back and nothing is added.
+    const again = await confirm('rec', id, day);
+    expect(again).toMatchObject({ eventId: first.eventId, alreadyAdded: true });
+    expect(await blocks('rec')).toHaveLength(1);
+    // The card then says the day is on the calendar; another start on that day is a new block.
+    expect((await status('rec', id)).candidates).toEqual([{ day, itemTitle: 'Họp lại với khách A', added: true }]);
+    const later = await confirm('rec', id, day, { startMinute: 15 * 60 });
+    expect(later.alreadyAdded).toBe(false);
+    expect(await blocks('rec')).toHaveLength(2);
+    // Only the recorder's own calendar has it: another member's calendar reads none of it.
+    const mine = await query<{ events: Array<{ id: string }> }>('rec', 'kernel.calendar.get', { from: vnInstant(day, 0), to: vnInstant(day, 24 * 60) });
+    const theirs = await query<{ events: Array<{ id: string }> }>('lan', 'kernel.calendar.get', { from: vnInstant(day, 0), to: vnInstant(day, 24 * 60) });
+    expect(mine.events).toHaveLength(2);
+    expect(theirs.events).toEqual([]);
+  });
+
+  it('refuses a day the minutes do not give, a draft\'s day, a past time, and an item unpublished since the card was shown, and leaves no block', async () => {
+    const id = await meeting('attendees');
+    const day = vnDay(7);
+    const itemId = await item(id, 'Họp lại với khách A', day);
+    await item(id, 'Gửi báo giá', vnDay(8));
+    await item(id, 'Họp lại với khách D', vnDay(9), { stage: 'draft' });
+    await item(id, 'Gặp khó khăn với nhà cung cấp', vnDay(10));
+    // A day nobody wrote, a day of an item that names no meeting, a draft's day, a false friend's day, and a day beyond the window.
+    for (const typed of [vnDay(20), vnDay(8), vnDay(9), vnDay(10), vnDay(400), '2026-02-30']) {
+      expect(await refuses(confirm('rec', id, typed)), typed).toBe('NEXT_MEETING_DATE_INVALID');
+    }
+    // A time that has passed today.
+    const today = vnDay(0);
+    await item(id, 'Họp lại hôm nay', today);
+    expect(await refuses(confirm('rec', id, today, { startMinute: 0 }))).toBe('NEXT_MEETING_PAST');
+    // The item is redacted or unpublished after the card was shown: the day is gone at confirm.
+    await sqlAdmin(`UPDATE ludy_meetings.action_item SET stage = 'draft' WHERE org_id = $1 AND id = $2`, [orgId, itemId]);
+    expect(await refuses(confirm('rec', id, day))).toBe('NEXT_MEETING_DATE_INVALID');
+    expect((await status('rec', id)).candidates.map((c) => c.day)).toEqual([today]);
+    // Nothing published at all.
+    await sqlAdmin(`UPDATE ludy_meetings.action_item SET stage = 'draft' WHERE org_id = $1 AND meeting_id = $2`, [orgId, id]);
+    expect(await refuses(confirm('rec', id, day))).toBe('NEXT_MEETING_NO_MINUTES');
+    expect(await blocks('rec')).toEqual([]);
+  });
+
+  it('checks the time and the length: steps of five minutes, within a day and four hours', async () => {
+    const id = await meeting('attendees');
+    const day = vnDay(7);
+    await item(id, 'Họp lại với khách A', day);
+    for (const bad of [{ startMinute: 601 }, { startMinute: 1440 }, { startMinute: -5 }, { lengthMinutes: 10 }, { lengthMinutes: 250 }, { lengthMinutes: 47 }, { confirmed: false }, { title: 'Họp bí mật' }]) {
+      expect(await refuses(confirm('rec', id, day, bad)), JSON.stringify(bad)).not.toBeNull();
+    }
+    expect(await blocks('rec')).toEqual([]);
+  });
+
+  it('gives a meeting past its text retention date no card and no block', async () => {
+    const id = await meeting('attendees');
+    await item(id, 'Họp lại với khách A', vnDay(7));
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, id]);
+    expect(await refuses(status('rec', id))).not.toBeNull();
+    expect(await refuses(confirm('rec', id, vnDay(7)))).not.toBeNull();
+    expect(await blocks('rec')).toEqual([]);
+  });
+
+  it('does not take an item that only sounds like a meeting for one: "phù hợp", "hợp đồng", "hộp", and the paperwork of a meeting give no day', async () => {
+    const id = await meeting('attendees');
+    for (const [i, title] of ['Kiểm tra giá phù hợp với ngân sách', 'Rà soát hợp đồng với khách', 'Mua hộp để quà', 'Gửi biên bản cuộc họp cho khách', 'Hẹn trả lời khách'].entries()) await item(id, title, vnDay(3 + i));
+    expect((await status('rec', id)).candidates).toEqual([]);
+    expect(await refuses(confirm('rec', id, vnDay(3)))).toBe('NEXT_MEETING_DATE_INVALID');
+  });
+
+  it('writes an audit row with ids, the day and the length, and never a title or an item\'s words', async () => {
+    const id = await meeting('org', [], 'Tiêu đề rất riêng qqzz');
+    const day = vnDay(7);
+    await item(id, 'Họp lại với khách rất riêng wwxx', day);
+    const auditRows = async (command: string): Promise<string[]> =>
+      (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = $2`, [orgId, command])).rows.map((r) => r.row);
+    // The other tests of this file confirm in the same org: only the rows this click adds are read.
+    const before = new Set(await auditRows('meetings.next.confirm'));
+    await confirm('rec', id, day);
+    const audits = (await auditRows('meetings.next.confirm')).filter((row) => !before.has(row)).map((row) => ({ row }));
+    expect(audits).toHaveLength(1);
+    expect(audits[0]!.row).toContain(day);
+    expect(audits[0]!.row).not.toContain('qqzz');
+    expect(audits[0]!.row).not.toContain('wwxx');
+    // The card's read of the minutes is audited too (a sensitive query), with ids only.
+    await status('rec', id);
+    const reads = await auditRows('meetings.next.status');
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) {
+      expect(read).not.toContain('qqzz');
+      expect(read).not.toContain('wwxx');
+    }
+  });
+
+  it('tracks blocks per meeting and time range (#6239 L1): two attendees-only meetings and a standalone manual block do not collide, and a different length adds a block', async () => {
+    const m1 = await meeting('attendees', [], 'Cuộc họp A');
+    const m2 = await meeting('attendees', [], 'Cuộc họp B');
+    const day = vnDay(7);
+    await item(m1, 'Họp lại với khách A', day);
+    await item(m2, 'Họp lại với khách B', day);
+    // An unrelated manual block with the fixed words already on the recorder's calendar does not cause m1/m2 to report added=true or skip adding their blocks.
+    const manual = await exec<{ id: string }>('rec', 'kernel.calendar.event.add', {
+      startsAt: vnInstant(day, 10 * 60),
+      endsAt: vnInstant(day, 10 * 60 + 45),
+      timeZone: 'Asia/Ho_Chi_Minh',
+      title: 'Họp tiếp',
+      kind: 'manual',
+    });
+    expect((await status('rec', m1)).candidates[0]?.added).toBe(false);
+    expect((await status('rec', m2)).candidates[0]?.added).toBe(false);
+
+    const b1 = await confirm('rec', m1, day);
+    expect(b1.alreadyAdded).toBe(false);
+    expect(b1.eventId).not.toBe(manual.id);
+    // m2 still sees added=false and creates its own block at the exact same day and start.
+    expect((await status('rec', m2)).candidates[0]?.added).toBe(false);
+    const b2 = await confirm('rec', m2, day);
+    expect(b2.alreadyAdded).toBe(false);
+    expect(b2.eventId).not.toBe(b1.eventId);
+
+    // Same meeting, same start, identical length is idempotent; different length creates a distinct block.
+    const b1Repeat = await confirm('rec', m1, day);
+    expect(b1Repeat).toMatchObject({ eventId: b1.eventId, alreadyAdded: true });
+    const b1Longer = await confirm('rec', m1, day, { lengthMinutes: 90 });
+    expect(b1Longer.alreadyAdded).toBe(false);
+    expect(b1Longer.eventId).not.toBe(b1.eventId);
+    expect(await blocks('rec')).toHaveLength(4);
+  });
+
+  it('replaces a stale org meeting title on linked calendar blocks when renamed, switched to attendees-only, erased, retention-purged, or deleted (#6239 L2)', async () => {
+    const day = vnDay(7);
+    const unrelated = await exec<{ id: string }>('rec', 'kernel.calendar.event.add', {
+      startsAt: vnInstant(vnDay(8), 11 * 60),
+      endsAt: vnInstant(vnDay(8), 11 * 60 + 60),
+      timeZone: 'Asia/Ho_Chi_Minh',
+      title: 'Họp tiếp: Lịch giữ nguyên',
+      kind: 'manual',
+    });
+    const keptOtherMeeting = await meeting('org', [], 'Cuộc họp khác giữ nguyên');
+    await item(keptOtherMeeting, 'Họp lại', day);
+    const keptBlock = await confirm('rec', keptOtherMeeting, day, { startMinute: 16 * 60 });
+
+    // (a) Rename via meetings.meeting.rename resets the block to the fixed title while preserving status.added=true.
+    const mRename = await meeting('org', [], 'Họp dự án A');
+    await item(mRename, 'Họp lại', day);
+    const renameBlock = await confirm('rec', mRename, day, { startMinute: 9 * 60 });
+    expect((await blocks('rec')).find((b) => b.id === renameBlock.eventId)?.title).toBe('Họp tiếp: Họp dự án A');
+    await exec('rec', 'meetings.meeting.rename', { meetingId: mRename, title: 'Họp dự án B' });
+    expect((await blocks('rec')).find((b) => b.id === renameBlock.eventId)?.title).toBe('Họp tiếp');
+    expect((await status('rec', mRename)).candidates[0]?.added).toBe(true);
+
+    // (b) Visibility switched to attendees-only resets English block title to 'Next meeting'.
+    const mVis = await meeting('org', [], 'Quarterly salary plan', { language: 'en' });
+    await item(mVis, 'Next meeting with team', day);
+    const visBlock = await confirm('rec', mVis, day, { startMinute: 11 * 60 });
+    expect((await blocks('rec')).find((b) => b.id === visBlock.eventId)?.title).toBe('Next meeting: Quarterly salary plan');
+    await sqlAdmin("UPDATE ludy_meetings.meeting SET visibility = 'attendees' WHERE org_id = $1 AND id = $2", [orgId, mVis]);
+    expect((await blocks('rec')).find((b) => b.id === visBlock.eventId)?.title).toBe('Next meeting');
+
+    // (c) Personal data erase touching the meeting title resets the block to fixed words.
+    const eraseEmail = 'next.erase@example.com';
+    const mErase = await meeting('org', [], `Họp với ${eraseEmail}`);
+    await item(mErase, 'Họp lại', day);
+    const eraseBlock = await confirm('rec', mErase, day, { startMinute: 12 * 60 });
+    await runtime.execute('kernel.personal_data.erase', { value: eraseEmail }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
+    expect((await blocks('rec')).find((b) => b.id === eraseBlock.eventId)?.title).toBe('Họp tiếp');
+
+    // (d) Text retention shred resets the block title cleanly.
+    const mRet = await meeting('org', [], 'Họp hết hạn');
+    await item(mRet, 'Họp lại', day);
+    const retBlock = await confirm('rec', mRet, day, { startMinute: 13 * 60 });
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, mRet]);
+    const shredOutcome = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId: mRet, kind: 'text' }, { actor: { type: 'system', component: 'meetings-next-test' }, orgId });
+    expect(shredOutcome.applied).toBe(true);
+    expect((await blocks('rec')).find((b) => b.id === retBlock.eventId)?.title).toBe('Họp tiếp');
+
+    // (e) Meeting deletion resets the block title cleanly without breaking CASCADE.
+    const mDel = await meeting('org', [], 'Họp sắp xóa');
+    await item(mDel, 'Họp lại', day);
+    const delBlock = await confirm('rec', mDel, day, { startMinute: 14 * 60 });
+    await exec('rec', 'meetings.meeting.delete', { meetingId: mDel });
+    expect((await blocks('rec')).find((b) => b.id === delBlock.eventId)?.title).toBe('Họp tiếp');
+
+    // Unrelated manual block and unaffected meeting's block keep their titles.
+    const all = await blocks('rec');
+    expect(all.find((b) => b.id === unrelated.id)?.title).toBe('Họp tiếp: Lịch giữ nguyên');
+    expect(all.find((b) => b.id === keptBlock.eventId)?.title).toBe('Họp tiếp: Cuộc họp khác giữ nguyên');
+  });
+
+  it('refuses cross-org access and rejects confirm after redaction or personal data erase removes the candidate (#6239 L4)', async () => {
+    const l4Email = 'next.l4@example.com';
+    const id = await meeting('org', [], `Họp với ${l4Email}`);
+    const day = vnDay(7);
+    const itemId = await item(id, `Họp lại với ${l4Email}`, day);
+
+    // Cross-org access: owner of orgB gets not found and creates no block in either org.
+    expect(await refuses(query<NextMeetingStatus>('ownerB', 'meetings.next.status', { meetingId: id }, orgBId))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(exec<NextMeetingConfirmed>('ownerB', 'meetings.next.confirm', { meetingId: id, day, startMinute: 10 * 60, lengthMinutes: 45, confirmed: true }, orgBId))).toBe('MEETING_NOT_FOUND');
+    expect(await blocks('rec')).toEqual([]);
+    expect((await sqlAdmin<{ count: string }>('SELECT count(*)::text AS count FROM ludy_kernel.calendar_event WHERE org_id = $1', [orgBId])).rows[0]?.count).toBe('0');
+
+    // Real personal_data.erase removes the PII from the meeting title and published item before confirm runs.
+    await runtime.execute('kernel.personal_data.erase', { value: l4Email }, { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() });
+    const afterErase = await status('rec', id);
+    expect(afterErase.title).not.toContain(l4Email);
+    expect(afterErase.candidates[0]?.itemTitle).not.toContain(l4Email);
+    const erasedConfirmed = await confirm('rec', id, day);
+    const createdBlock = (await blocks('rec')).find((b) => b.id === erasedConfirmed.eventId);
+    expect(createdBlock?.title).not.toContain(l4Email);
+
+    // Draft redaction + removal of the meeting word prevents direct confirm on that meeting's date.
+    const draftEmail = 'next.draft@example.com';
+    const draftId = await meeting('attendees', [], 'Họp nháp chuẩn bị');
+    const draftDay = vnDay(8);
+    const draftItemId = await item(draftId, `Gặp khách ${draftEmail}`, draftDay, { stage: 'draft' });
+    const scan = await query<{ candidates: Array<{ surface: string; targetId: string; decisionIndex: number | null; kind: string; startPos: number; version: string }> }>(
+      'rec',
+      'meetings.transcript.redact_candidates',
+      { meetingId: draftId },
+    );
+    const match = scan.candidates.find((c) => c.targetId === draftItemId && c.surface === 'action_item.title');
+    expect(match).toBeDefined();
+    await exec('rec', 'meetings.transcript.redact', {
+      meetingId: draftId,
+      confirmed: true,
+      items: [{ surface: match!.surface, targetId: match!.targetId, decisionIndex: match!.decisionIndex, kind: match!.kind, startPos: match!.startPos, version: match!.version }],
+    });
+    const redactedRow = (await sqlAdmin<{ title: string }>('SELECT title FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, draftItemId])).rows[0];
+    expect(redactedRow?.title).not.toContain(draftEmail);
+
+    // Directly redacting the published item's meeting word so no meeting word remains makes direct confirm fail cleanly with zero new blocks.
+    const countBefore = (await blocks('rec')).length;
+    await sqlAdmin("UPDATE ludy_meetings.action_item SET title = 'Công việc đã ẩn', when_drafted = '' WHERE org_id = $1 AND id = $2", [orgId, itemId]);
+    expect(await refuses(confirm('rec', id, day, { startMinute: 15 * 60 }))).toBe('NEXT_MEETING_DATE_INVALID');
+    expect(await blocks('rec')).toHaveLength(countBefore);
+  });
+
+  it('enforces calendar_event owner and manual kind in next_meeting_block RLS and reset_next_meeting_block_titles (#6307)', async () => {
+    const seedEvent = async (who: string, kind: 'manual' | 'time_off' | 'booking', title: string, dayOffset: number, startHour: number): Promise<string> => {
+      const eventId = randomUUID();
+      const d = vnDay(dayOffset);
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, title, kind, status, created_by)
+         VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, 'Asia/Ho_Chi_Minh', $6, $7, 'active', $3)`,
+        [orgId, eventId, users[who], vnInstant(d, startHour * 60), vnInstant(d, startHour * 60 + 30), title, kind],
+      );
+      return eventId;
+    };
+    const eventTitle = async (eventId: string) =>
+      (await sqlAdmin<{ title: string | null }>('SELECT title FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = $2', [orgId, eventId])).rows[0]?.title;
+
+    const mUpdate = await meeting('org', [], 'Họp dự án RLS');
+    const otherManual = await seedEvent('other', 'manual', 'Lịch riêng của người khác', 9, 9);
+    const recTimeOff = await seedEvent('rec', 'time_off', 'Nghỉ phép riêng', 9, 10);
+    const recBooking = await seedEvent('rec', 'booking', 'Lịch hẹn khách hàng', 9, 11);
+    const recManual = await seedEvent('rec', 'manual', 'Họp tiếp: Tiêu đề cũ', 9, 12);
+
+    // Direct tenant SQL inserts under rec's RLS context: reject other user's manual event and rec's non-manual events, allow rec's own manual event.
+    await asMember('rec', async (c) => {
+      const attemptInsert = async (eventId: string): Promise<string> => {
+        await c.query('SAVEPOINT p_block');
+        try {
+          await c.query(
+            `INSERT INTO ludy_meetings.next_meeting_block (org_id, id, meeting_id, calendar_event_id, user_id, language)
+             VALUES ($1, $2, $3, $4, $5, 'vi')`,
+            [orgId, randomUUID(), mUpdate, eventId, users.rec],
+          );
+          await c.query('RELEASE SAVEPOINT p_block');
+          return 'allowed';
+        } catch (error) {
+          await c.query('ROLLBACK TO SAVEPOINT p_block');
+          return (error as { code?: string }).code ?? 'ERR';
+        }
+      };
+
+      expect(await attemptInsert(otherManual)).toBe('42501');
+      expect(await attemptInsert(recTimeOff)).toBe('42501');
+      expect(await attemptInsert(recBooking)).toBe('42501');
+      expect(await attemptInsert(recManual)).toBe('allowed');
+    });
+
+    // Defense-in-depth trigger check on UPDATE: bypass RLS via admin seed to link all 3 events, then rename meeting.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.next_meeting_block (org_id, id, meeting_id, calendar_event_id, user_id, language)
+       VALUES ($1, $2, $3, $4, $5, 'vi'), ($1, $6, $3, $7, $5, 'vi'), ($1, $8, $3, $9, $5, 'vi')`,
+      [orgId, randomUUID(), mUpdate, otherManual, users.rec, randomUUID(), recTimeOff, randomUUID(), recManual],
+    );
+    await exec('rec', 'meetings.meeting.rename', { meetingId: mUpdate, title: 'Họp đã đổi tên' });
+    expect(await eventTitle(otherManual)).toBe('Lịch riêng của người khác');
+    expect(await eventTitle(recTimeOff)).toBe('Nghỉ phép riêng');
+    expect(await eventTitle(recManual)).toBe('Họp tiếp');
+
+    // Defense-in-depth trigger check on DELETE: other user's linked manual event stays untouched while rec's own resets cleanly.
+    const mDel = await meeting('org', [], 'Họp sắp xóa RLS');
+    const otherManualDel = await seedEvent('other', 'manual', 'Lịch khác lúc xóa', 10, 9);
+    const recManualDel = await seedEvent('rec', 'manual', 'Họp tiếp: Sắp xóa', 10, 12);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.next_meeting_block (org_id, id, meeting_id, calendar_event_id, user_id, language)
+       VALUES ($1, $2, $3, $4, $5, 'vi'), ($1, $6, $3, $7, $5, 'vi')`,
+      [orgId, randomUUID(), mDel, otherManualDel, users.rec, randomUUID(), recManualDel],
+    );
+    await exec('rec', 'meetings.meeting.delete', { meetingId: mDel });
+    expect(await eventTitle(otherManualDel)).toBe('Lịch khác lúc xóa');
+    expect(await eventTitle(recManualDel)).toBe('Họp tiếp');
+  });
+});

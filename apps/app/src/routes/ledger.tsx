@@ -15,10 +15,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { PeriodLockPanel } from '../components/period-lock.tsx';
 import { YearArchivePanel } from '../components/year-archive.tsx';
-import { DataTable, Empty, ErrorText, Notice, PageHeader, TOTAL_RULE, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, Notice, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
-import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { effectiveFiscalYearEndMonth, exportQuery } from '../lib/legal-entity-choice.ts';
 import { withSearch } from '../lib/search.ts';
 import { partySearch } from '../lib/parties.ts';
 import {
@@ -29,6 +29,7 @@ import {
   defaultLedgerPeriod,
   ledgerChoiceOf,
   ledgerPeriodKey,
+  ledgerYearOptions,
   switchLedgerKind,
   type LedgerPeriodChoice,
   type LedgerPeriodKind,
@@ -132,7 +133,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
   const entity = useChosenEntity();
   const query = useQuery({ ...orpc.ledger.account.queryOptions({ input: { period, accountCode, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   if (query.isPending) return <TableSkeleton columns={4} />;
-  if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
+  if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
   const ledger = query.data;
   if (!ledger) return null;
   return (
@@ -309,16 +310,29 @@ function StatementTable({
   );
 }
 
-// A year's statements as HTKK XML (#920): what the file would get wrong or leave out, said before the download; the
-// file is still written, the accountant decides.
+// A year's statements as HTKK XML (#920, #967): what the file would get wrong or leave out, said before the download;
+// the file is still written, the accountant decides.
 function HtkkStatements({ year }: { year: number }) {
   const t = useTranslations('ledger');
   const entity = useChosenEntity();
-  const check = useQuery({ ...orpc.ledger.statementsHtkkCheck.queryOptions({ input: { year, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const [cashFlow, setCashFlow] = useState<'none' | 'direct'>('none');
+  const check = useQuery({
+    ...orpc.ledger.statementsHtkkCheck.queryOptions({
+      input: { year, legalEntityId: entity.legalEntityId, cashFlowMethod: cashFlow === 'none' ? undefined : cashFlow },
+    }),
+    enabled: entity.ready,
+  });
   const exportXml = useMutation({
     mutationFn: async () => {
-      const response = await apiFetch(`/api/export/statements-htkk.xml?${exportQuery({ year: String(year) }, entity.legalEntityId)}`);
-      const url = URL.createObjectURL(await response.blob());
+      let blob: Blob;
+      if (cashFlow === 'direct') {
+        const result = await orpc.ledger.statementsHtkkExport.call({ year, legalEntityId: entity.legalEntityId, cashFlowMethod: 'direct' });
+        blob = new Blob([result.xml], { type: 'application/xml;charset=utf-8' });
+      } else {
+        const response = await apiFetch(`/api/export/statements-htkk.xml?${exportQuery({ year: String(year) }, entity.legalEntityId)}`);
+        blob = await response.blob();
+      }
+      const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = t('htkkFile', { year: String(year), org: getCurrentOrg() ?? 'org' });
@@ -334,10 +348,28 @@ function HtkkStatements({ year }: { year: number }) {
           <h2 className="text-sm font-semibold">{t('htkkTitle', { year: String(year) })}</h2>
           <p className="mt-1 max-w-3xl text-xs text-subtle-foreground">{t('htkkIntro')}</p>
         </div>
-        <Button loading={exportXml.isPending} variant="outline" onClick={() => exportXml.mutate()} disabled={exportXml.isPending || check.isPending}>
-          {t('htkkExport')}
-        </Button>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="block text-xs">
+            <span className="text-subtle-foreground">{t('htkkCashFlowLabel')}</span>
+            <NativeSelect
+              aria-label={t('htkkCashFlowLabel')}
+              className="mt-1 min-h-11 w-72 max-w-full"
+              value={cashFlow}
+              onChange={(e) => setCashFlow(e.target.value as 'none' | 'direct')}>
+              <NativeSelectOption value="none">{t('htkkCashFlowNone')}</NativeSelectOption>
+              <NativeSelectOption value="direct">{t('htkkCashFlowDirect')}</NativeSelectOption>
+            </NativeSelect>
+          </label>
+          <Button className="min-h-11" loading={exportXml.isPending} variant="outline" onClick={() => exportXml.mutate()} disabled={exportXml.isPending || check.isPending}>
+            {t('htkkExport')}
+          </Button>
+        </div>
       </div>
+      {cashFlow === 'direct' && (
+        <Alert className="border-warning/30 bg-warning/10 text-warning" role="note">
+          {t('htkkB03Draft')}
+        </Alert>
+      )}
       {check.error && <ErrorText>{errorMessage(check.error)}</ErrorText>}
       {warnings.length > 0 && (
         <Alert className="border-warning/30 bg-warning/10 text-warning" role="status">
@@ -349,6 +381,187 @@ function HtkkStatements({ year }: { year: number }) {
         </Alert>
       )}
       {exportXml.error && <ErrorText>{errorMessage(exportXml.error)}</ErrorText>}
+    </section>
+  );
+}
+
+interface B09AccountRow {
+  accountCode: string;
+  label: string;
+  opening: string;
+  increase: string;
+  decrease: string;
+  closing: string;
+}
+
+interface B09PartyRow {
+  partyId: string | null;
+  partyName: string | null;
+  partyTaxCode: string | null;
+  openingDebit: string;
+  openingCredit: string;
+  debit: string;
+  credit: string;
+  closingDebit: string;
+  closingCredit: string;
+}
+
+interface B09Data {
+  cash: { rows: B09AccountRow[]; total: { opening: string; increase: string; decrease: string; closing: string } };
+  receivables: { rows: B09PartyRow[]; total: { openingDebit: string; openingCredit: string; debit: string; credit: string; closingDebit: string; closingCredit: string } };
+  inventories: { rows: B09AccountRow[]; total: { opening: string; increase: string; decrease: string; closing: string } };
+  fixedAssets: { cost: B09AccountRow; accumulatedDepreciation: B09AccountRow; netBookValue: { opening: string; closing: string } };
+  payables: { rows: B09PartyRow[]; total: { openingDebit: string; openingCredit: string; debit: string; credit: string; closingDebit: string; closingCredit: string } };
+  equity: { rows: B09AccountRow[]; total: { opening: string; increase: string; decrease: string; closing: string } };
+}
+
+function B09MovementTable({
+  heading,
+  rows,
+  total,
+}: {
+  heading: string;
+  rows: B09AccountRow[];
+  total: { opening: string; increase: string; decrease: string; closing: string };
+}) {
+  const t = useTranslations('ledger');
+  const f = useFormat();
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium text-foreground">{heading}</h3>
+      <DataTable
+        stickyFirstCol
+        numeric={[2, 3, 4, 5]}
+        head={[t('columns.code'), t('columns.item'), t('columns.opening'), t('columns.increase'), t('columns.decrease'), t('columns.closing')]}
+        foot={
+          <TableRow className={`font-medium ${TOTAL_RULE}`}>
+            <TableCell />
+            <TableCell className="text-foreground">{t('total')}</TableCell>
+            <TableCell className={NUM}>{f.money(total.opening)}</TableCell>
+            <TableCell className={NUM}>{f.money(total.increase)}</TableCell>
+            <TableCell className={NUM}>{f.money(total.decrease)}</TableCell>
+            <TableCell className={NUM}>{f.money(total.closing)}</TableCell>
+          </TableRow>
+        }>
+        {rows.map((r) => (
+          <TableRow key={r.accountCode}>
+            <TableCell className="font-mono text-xs text-muted-foreground">{r.accountCode}</TableCell>
+            <TableCell className="text-foreground">{r.label}</TableCell>
+            <TableCell className={NUM}>{f.money(r.opening)}</TableCell>
+            <TableCell className={NUM}>{f.money(r.increase)}</TableCell>
+            <TableCell className={NUM}>{f.money(r.decrease)}</TableCell>
+            <TableCell className={NUM}>{f.money(r.closing)}</TableCell>
+          </TableRow>
+        ))}
+      </DataTable>
+    </div>
+  );
+}
+
+function B09PartyTable({
+  heading,
+  partyLabel,
+  rows,
+  total,
+}: {
+  heading: string;
+  partyLabel: string;
+  rows: B09PartyRow[];
+  total: { openingDebit: string; openingCredit: string; debit: string; credit: string; closingDebit: string; closingCredit: string };
+}) {
+  const t = useTranslations('ledger');
+  const f = useFormat();
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium text-foreground">{heading}</h3>
+      {rows.length === 0 ? (
+        <p className="text-xs text-subtle-foreground">{t('partiesEmpty')}</p>
+      ) : (
+        <DataTable
+          stickyFirstCol
+          numeric={[2, 3, 4, 5, 6, 7]}
+          head={[
+            t('columns.taxCode'),
+            partyLabel,
+            t('columns.openingDebit'),
+            t('columns.openingCredit'),
+            t('columns.debit'),
+            t('columns.credit'),
+            t('columns.closingDebit'),
+            t('columns.closingCredit'),
+          ]}
+          foot={
+            <TableRow className={`font-medium ${TOTAL_RULE}`}>
+              <TableCell />
+              <TableCell className="text-foreground">{t('total')}</TableCell>
+              <TableCell className={NUM}>{f.money(total.openingDebit)}</TableCell>
+              <TableCell className={NUM}>{f.money(total.openingCredit)}</TableCell>
+              <TableCell className={NUM}>{f.money(total.debit)}</TableCell>
+              <TableCell className={NUM}>{f.money(total.credit)}</TableCell>
+              <TableCell className={NUM}>{f.money(total.closingDebit)}</TableCell>
+              <TableCell className={NUM}>{f.money(total.closingCredit)}</TableCell>
+            </TableRow>
+          }>
+          {rows.map((r) => (
+            <TableRow key={r.partyId ?? 'none'}>
+              <TableCell className="font-mono text-xs text-muted-foreground">{r.partyTaxCode ?? ''}</TableCell>
+              <TableCell className="text-foreground">{r.partyName ?? t('noParty')}</TableCell>
+              <TableCell className={NUM}>{f.money(r.openingDebit)}</TableCell>
+              <TableCell className={NUM}>{f.money(r.openingCredit)}</TableCell>
+              <TableCell className={NUM}>{f.money(r.debit)}</TableCell>
+              <TableCell className={NUM}>{f.money(r.credit)}</TableCell>
+              <TableCell className={NUM}>{f.money(r.closingDebit)}</TableCell>
+              <TableCell className={NUM}>{f.money(r.closingCredit)}</TableCell>
+            </TableRow>
+          ))}
+        </DataTable>
+      )}
+    </div>
+  );
+}
+
+function B09NotesSection({ notes, from, to }: { notes: B09Data; from: string; to: string }) {
+  const t = useTranslations('ledger');
+  const f = useFormat();
+  return (
+    <section className="space-y-4">
+      <h2 className="text-base font-semibold text-foreground">{t('b09Title', { from: f.date(from), to: f.date(to) })}</h2>
+      <Alert className="border-warning/30 bg-warning/10 text-warning" role="note">
+        {t('b09DraftNotice')}
+      </Alert>
+      <B09MovementTable heading={t('b09Sections.cash')} rows={notes.cash.rows} total={notes.cash.total} />
+      <B09PartyTable heading={t('b09Sections.receivables')} partyLabel={t('columns.customer')} rows={notes.receivables.rows} total={notes.receivables.total} />
+      <B09MovementTable heading={t('b09Sections.inventories')} rows={notes.inventories.rows} total={notes.inventories.total} />
+      <div className="space-y-2">
+        <h3 className="text-sm font-medium text-foreground">{t('b09Sections.fixedAssets')}</h3>
+        <DataTable
+          stickyFirstCol
+          numeric={[2, 3, 4, 5]}
+          head={[t('columns.code'), t('columns.item'), t('columns.opening'), t('columns.increase'), t('columns.decrease'), t('columns.closing')]}
+          foot={
+            <TableRow className={`font-medium ${TOTAL_RULE}`}>
+              <TableCell />
+              <TableCell className="text-foreground">{t('b09Sections.fixedAssetsNbv')}</TableCell>
+              <TableCell className={NUM}>{f.money(notes.fixedAssets.netBookValue.opening)}</TableCell>
+              <TableCell />
+              <TableCell />
+              <TableCell className={NUM}>{f.money(notes.fixedAssets.netBookValue.closing)}</TableCell>
+            </TableRow>
+          }>
+          {[notes.fixedAssets.cost, notes.fixedAssets.accumulatedDepreciation].map((r) => (
+            <TableRow key={r.accountCode}>
+              <TableCell className="font-mono text-xs text-muted-foreground">{r.accountCode}</TableCell>
+              <TableCell className="text-foreground">{r.label}</TableCell>
+              <TableCell className={NUM}>{f.money(r.opening)}</TableCell>
+              <TableCell className={NUM}>{f.money(r.increase)}</TableCell>
+              <TableCell className={NUM}>{f.money(r.decrease)}</TableCell>
+              <TableCell className={NUM}>{f.money(r.closing)}</TableCell>
+            </TableRow>
+          ))}
+        </DataTable>
+      </div>
+      <B09PartyTable heading={t('b09Sections.payables')} partyLabel={t('columns.vendor')} rows={notes.payables.rows} total={notes.payables.total} />
+      <B09MovementTable heading={t('b09Sections.equity')} rows={notes.equity.rows} total={notes.equity.total} />
     </section>
   );
 }
@@ -372,7 +585,7 @@ function Statements({ period }: { period: string }) {
   // B02 reads against the same period a year earlier unless the user picks the period before (a month or a quarter).
   const [compare, setCompare] = useState<StatementCompare>('last_year');
   if (query.isPending) return <TableSkeleton columns={4} />;
-  if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
+  if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
   const data = query.data;
   if (!data) return null;
   const { startOfYear } = data.comparison;
@@ -447,6 +660,25 @@ function Statements({ period }: { period: string }) {
         lines={data.b02.lines}
         unmapped={data.b02.unmapped}
       />
+      {data.b03 && (
+        <div className="space-y-3">
+          <Alert className="border-warning/30 bg-warning/10 text-warning" role="note">
+            {t('b03DraftNotice')}
+          </Alert>
+          <StatementTable
+            title={t('b03Title', { from: f.date(data.b03.from), to: f.date(data.b03.to) })}
+            amountHead={t(isYear ? 'columns.thisYear' : 'columns.thisPeriod')}
+            extra={
+              data.b03.lastYear
+                ? [{ head: t(isYear ? 'columns.lastYear' : 'columns.sameLastYear', { period: data.b03.lastYear.period }), amounts: data.b03.lastYear.amounts, unmapped: 0 }]
+                : []
+            }
+            lines={data.b03.lines}
+            unmapped={[]}
+          />
+        </div>
+      )}
+      {data.b09 && <B09NotesSection notes={data.b09} from={data.b02.from} to={data.b02.to} />}
     </div>
   );
 }
@@ -460,24 +692,29 @@ export function LedgerPage() {
   const search: LedgerSearch = useSearch({ strict: false });
   const navigate = useNavigate();
   const setSearch = (next: Parameters<typeof withSearch<LedgerSearch>>[1]) => void navigate({ to: '/o/$slug/ledger', params: { slug }, search: withSearch(search, next) });
+  // Every report and download of the page is for the entity chosen in the shell (#1280).
+  const entity = useChosenEntity();
+  const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
+  const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
+  const chosenEntity = entity.entities.find((e) => e.id === entity.legalEntityId) ?? entity.entities.find((e) => e.isDefault) ?? entity.entities[0];
+  const profileFy = chosenEntity?.kind === 'household' ? 12 : taxProfile.data?.fiscalYearEndMonth;
   const defaultKey = ledgerPeriodKey(defaultLedgerPeriod());
-  const choice = (search.period ? ledgerChoiceOf(search.period) : null) ?? defaultLedgerPeriod();
+  const choice = (search.period ? ledgerChoiceOf(search.period, undefined, profileFy) : null) ?? defaultLedgerPeriod();
   const setChoice = (next: LedgerPeriodChoice) => {
     const key = ledgerPeriodKey(next);
     setSearch({ period: key === defaultKey ? undefined : key });
   };
+  const years = choice.kind === 'year' ? ledgerYearOptions(undefined, fyEndMonth) : yearOptions();
   const tab: LedgerTab = search.report ?? 'trialBalance';
   const setTab = (next: LedgerTab) => setSearch({ report: next === 'trialBalance' ? undefined : next });
   const picked = search.account ?? null;
   const setPicked = (account: string) => setSearch({ account });
   const period = ledgerPeriodKey(choice);
-  // Every report and download of the page is for the entity chosen in the shell (#1280).
-  const entity = useChosenEntity();
   const report = useQuery({ ...orpc.ledger.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const data = report.data;
   // The trial balance, general ledger and party tabs wait for this report. The statements tab runs its own query, so a
   // period too large for the ledger report (PERIOD_TOO_LARGE) still gets its statements.
-  const reportStatus = report.isPending ? <TableSkeleton columns={5} rows={8} /> : report.error ? <ErrorText>{errorMessage(report.error)}</ErrorText> : null;
+  const reportStatus = report.isPending ? <TableSkeleton columns={5} rows={8} /> : report.error ? <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} /> : null;
   const rows = data?.trialBalance.rows ?? [];
   // The account the general ledger shows: the one picked if the period has it, else the first one.
   const account = rows.find((r) => r.accountCode === picked)?.accountCode ?? rows[0]?.accountCode ?? null;
@@ -514,7 +751,7 @@ export function LedgerPage() {
             aria-label={t('kind')}
             className="mt-1 w-32"
             value={choice.kind}
-            onChange={(e) => setChoice(switchLedgerKind(choice, e.target.value as LedgerPeriodKind))}>
+            onChange={(e) => setChoice(switchLedgerKind(choice, e.target.value as LedgerPeriodKind, fyEndMonth, new Date()))}>
             <NativeSelectOption value="month">{t('month')}</NativeSelectOption>
             <NativeSelectOption value="quarter">{t('quarter')}</NativeSelectOption>
             <NativeSelectOption value="year">{t('year')}</NativeSelectOption>
@@ -539,7 +776,7 @@ export function LedgerPage() {
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('year')}</span>
           <NativeSelect aria-label={t('year')} className="mt-1 w-28" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
-            {yearOptions().map((y) => (
+            {years.map((y) => (
               <NativeSelectOption key={y} value={y}>
                 {y}
               </NativeSelectOption>

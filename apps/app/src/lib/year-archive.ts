@@ -1,6 +1,6 @@
 // Fiscal year archive packages (#922) on the ledger screen: which years an owner may ask for, and when a request the
 // worker has not recorded counts as stalled. The kernel decides (finance.archive.build); these only shape the screen.
-import type { YearArchive } from '@ludy/kernel-contract';
+import { archiveLockEnd, type YearArchive } from '@ludy/kernel-contract';
 
 // Only owners ask for, list, download and verify packages; the kernel checks again.
 export const canArchiveYears = (role: string | null | undefined) => role === 'owner';
@@ -15,22 +15,35 @@ export function isStalled(archive: Pick<YearArchive, 'state' | 'requestedAt'>, n
   return archive.state === 'requested' && archive.requestedAt !== null && Date.parse(archive.requestedAt) <= now - ARCHIVE_STALL_MINUTES * 60_000;
 }
 
-// The last year whose every month is locked: the lock's year when it reaches the 31st of December, else the year before.
-export function lastLockedYear(lockedThrough: string | null): number | null {
+// The last fiscal year whose every month (and final VAT quarter when filing quarterly) is locked: the lock's
+// calendar year when it reaches that required lock date, else the year before.
+export function lastLockedYear(
+  lockedThrough: string | null,
+  fiscalYearEndMonth = 12,
+  vatFilingPeriod: 'month' | 'quarter' | null = null,
+): number | null {
   if (!lockedThrough || !/^\d{4}-\d{2}-\d{2}$/.test(lockedThrough)) return null;
   const year = Number(lockedThrough.slice(0, 4));
-  const last = lockedThrough.endsWith('-12-31') ? year : year - 1;
-  return last >= 2000 ? last : null;
+  const minYear = fiscalYearEndMonth === 12 ? 2000 : 2001;
+  const last = lockedThrough >= archiveLockEnd(year, fiscalYearEndMonth, vatFilingPeriod) ? year : year - 1;
+  return last >= minYear ? last : null;
 }
 
-// The fully locked years an owner may ask for, newest first: not built, and not waiting on a request less than an hour
-// old.
-export function archivableYears(lockedThrough: string | null, archives: readonly YearArchive[], now: number): number[] {
-  const last = lastLockedYear(lockedThrough);
+// The fully locked fiscal years an owner may ask for, newest first: not built, and not waiting on a request less than
+// an hour old.
+export function archivableYears(
+  lockedThrough: string | null,
+  archives: readonly YearArchive[],
+  now: number,
+  fiscalYearEndMonth = 12,
+  vatFilingPeriod: 'month' | 'quarter' | null = null,
+): number[] {
+  const last = lastLockedYear(lockedThrough, fiscalYearEndMonth, vatFilingPeriod);
   if (last === null) return [];
+  const minYear = fiscalYearEndMonth === 12 ? 2000 : 2001;
   const taken = new Set(archives.filter((a) => a.state === 'built' || !isStalled(a, now)).map((a) => a.year));
   const years: number[] = [];
-  for (let year = last; year > last - YEARS_OFFERED && year >= 2000; year--) if (!taken.has(year)) years.push(year);
+  for (let year = last; year > last - YEARS_OFFERED && year >= minYear; year--) if (!taken.has(year)) years.push(year);
   return years;
 }
 
