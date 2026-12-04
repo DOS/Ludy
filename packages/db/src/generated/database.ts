@@ -3672,10 +3672,10 @@ export interface KernelConversationIdentityTable {
 export interface KernelConversationMessageTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
-  conversation_id: ColumnType<string, string, NotGranted>;
+  conversation_id: string;
   channel_connection_id: ColumnType<string, string, NotGranted>;
   kind: ColumnType<string, string, NotGranted>;
-  seq: ColumnType<number, number, NotGranted>;
+  seq: number;
   direction: ColumnType<string, string, NotGranted>;
   external_message_id: string | null;
   sent_at: ColumnType<Date, Date | string, Date | string>;
@@ -3718,7 +3718,7 @@ export interface KernelConversationMessageTable {
 export interface KernelConversationNoteTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
-  conversation_id: ColumnType<string, string, NotGranted>;
+  conversation_id: string;
   author_user_id: ColumnType<string, string, NotGranted>;
   body: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
@@ -3758,7 +3758,7 @@ export interface KernelConversationTable {
   kind: ColumnType<string, string, NotGranted>;
   external_thread_id: ColumnType<string, string, NotGranted>;
   external_post_id: ColumnType<string | null, string | null, NotGranted>;
-  parent_conversation_id: ColumnType<string | null, string | null, NotGranted>;
+  parent_conversation_id: string | null;
   identity_id: string | null;
   party_id: string | null;
   status: Generated<string>;
