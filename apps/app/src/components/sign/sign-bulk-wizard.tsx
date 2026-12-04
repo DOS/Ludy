@@ -66,6 +66,10 @@ function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).length;
 }
 
+function isRpcErrorCode(error: unknown, code: string): boolean {
+  return (error as { code?: unknown } | null)?.code === code;
+}
+
 type WizardStep = 1 | 2 | 3 | 4 | 5;
 type SourceMode = 'file' | 'crm';
 
@@ -167,6 +171,7 @@ export function SignBulkWizard({
       launchSessionSeqRef.current += 1;
       launchInFlightRef.current = false;
       setIsLaunching(false);
+      setSubmitError(null);
       if (stepUpToken !== null) {
         stepUpTokenRef.current += 1;
         setStepUpToken(null);
@@ -364,6 +369,7 @@ export function SignBulkWizard({
       utf8ByteLength(
         JSON.stringify({
           templateId: templateDetail?.template.id ?? '',
+          expectedTemplateVersion: templateDetail?.template.version,
           title: batchTitle.trim(),
           subject: subject.trim() || null,
           message: message.trim() || null,
@@ -375,6 +381,7 @@ export function SignBulkWizard({
       ),
     [
       templateDetail?.template.id,
+      templateDetail?.template.version,
       batchTitle,
       subject,
       message,
@@ -612,17 +619,21 @@ export function SignBulkWizard({
     setIsLaunching(true);
     setSubmitError(null);
 
+    const handleTemplateVersionChanged = () => {
+      pendingCreateRef.current = null;
+      setConfirmedFingerprint(null);
+      stepUpTokenRef.current += 1;
+      setStepUpToken(null);
+      onRetryTemplateDetail();
+      setSubmitError(t('templateVersionChangedError'));
+    };
+
     try {
       if ((client as { sign?: { template?: { get?: unknown } } }).sign?.template?.get) {
         const latestDetail = await signApi.getTemplate(templateDetail.template.id);
         if (launchSeq !== launchSessionSeqRef.current) return;
         if (latestDetail.template.version !== templateDetail.template.version) {
-          pendingCreateRef.current = null;
-          setConfirmedFingerprint(null);
-          stepUpTokenRef.current += 1;
-          setStepUpToken(null);
-          onRetryTemplateDetail();
-          setSubmitError(t('templateVersionChangedError'));
+          handleTemplateVersionChanged();
           return;
         }
       }
@@ -657,6 +668,7 @@ export function SignBulkWizard({
           ? reused.payload
           : {
               templateId: templateDetail.template.id,
+              expectedTemplateVersion: templateDetail.template.version,
               title: batchTitle.trim() || templateDetail.template.title,
               subject: subject.trim() || null,
               message: message.trim() || null,
@@ -686,6 +698,10 @@ export function SignBulkWizard({
       if (isStepUpRequired(error)) {
         const nextToken = ++stepUpTokenRef.current;
         setStepUpToken(nextToken);
+        return;
+      }
+      if (isRpcErrorCode(error, 'SIGN_TEMPLATE_VERSION_MISMATCH')) {
+        handleTemplateVersionChanged();
         return;
       }
       stepUpTokenRef.current += 1;

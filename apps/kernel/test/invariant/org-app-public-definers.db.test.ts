@@ -47,7 +47,23 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_meetings.bot_session_confirm_notice(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting) setting notice_confirmed_at on bot_session once from meetings.bot.confirm_notice (#6083)',
+    { reason: 'Step 1 pre-registration for #6083 before Step 2 migration adds bot_session_confirm_notice', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_meetings.bot_session_end(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting) ending an open bot_session and clearing its token hash on meetings.bot.stop (#6083)',
+    { reason: 'Step 1 pre-registration for #6083 before Step 2 migration adds bot_session_end', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_meetings.bot_session_status(uuid)',
+    'sealed-context read-only definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting) returning non-secret bot_session state and capture/chunk counts for meetings.bot.status (#6083)',
+    { reason: 'Step 1 pre-registration for #6083 before Step 2 migration adds bot_session_status', expires: '2026-12-31' },
+  ],
+];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
