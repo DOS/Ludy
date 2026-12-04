@@ -285,6 +285,32 @@ suite('conversation_message update guard on PostgreSQL (#2341)', () => {
     expect((await sendState(id))?.send_state).toBe('sent');
   });
 
+  it('refuses a body edit of a customer message in a legacy-GUC session (no verified context, so no system actor), and a NULL in any guarded column', async () => {
+    const o = await org();
+    const t = await thread(o);
+    const inbound = await message(o, t, { direction: 'in', body: 'khách viết' });
+    // ludy.org_id set with no verified context: v_actor is NULL, which is not 'system', so the edit is refused (IS DISTINCT FROM is NULL-safe).
+    await expect(
+      withAdmin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query("SELECT pg_catalog.set_config('ludy.org_id', $1, true)", [o.orgId]);
+          await c.query("UPDATE ludy_kernel.conversation_message SET body = 'đã sửa' WHERE org_id = $1 AND id = $2", [o.orgId, inbound]);
+          await c.query('COMMIT');
+        } catch (error) {
+          await c.query('ROLLBACK').catch(() => undefined);
+          throw error;
+        }
+      }),
+    ).rejects.toThrow(/CONVERSATION_MESSAGE_BODY/);
+    // body, attachments and send_attempt are NOT NULL: a NULL never lands, whatever the guard sees first.
+    for (const set of ['body = NULL', 'attachments = NULL', 'send_attempt = NULL']) {
+      await expect(update(systemCtx(o), o, inbound, set)).rejects.toThrow();
+      await expect(update(person(o, o.owner, 'owner'), o, inbound, set)).rejects.toThrow();
+    }
+    expect((await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE id = $1', [inbound]))[0]?.body).toBe('khách viết');
+  });
+
   it('refuses the same direct updates on the ludy_tenant connection a request runs on', async () => {
     const o = await org();
     const t = await thread(o);
