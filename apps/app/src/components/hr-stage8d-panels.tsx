@@ -91,8 +91,8 @@ export function HrOffboardingPanel({
   const t = useTranslations('hrStage8d.offboarding');
   const ta = useTranslations('hrEmployees.assets');
   const f = useFormat();
-  const localeSetting = useLocaleSetting();
-  const lang = localeSetting === 'en' ? 'en' : 'vi';
+  const { locale } = useLocaleSetting();
+  const lang = locale === 'en' ? 'en' : 'vi';
 
   const [prevEmpId, setPrevEmpId] = useState(employeeId);
   const [targetEndedOn, setTargetEndedOn] = useState(defaultEndedOn ?? vietnamToday());
