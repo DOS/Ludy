@@ -132,6 +132,16 @@ async function deferFiles(ctx: CommandContext, draft: DraftRow, code: string): P
     .execute();
 }
 
+async function deferEod(ctx: CommandContext, draft: DraftRow): Promise<void> {
+  const wait = filesRetryDelaySeconds(draft.issued_at ? new Date(draft.issued_at) : null, ctx.now);
+  await ctx.trx
+    .updateTable('ludy_finance.einvoice_draft')
+    .set({ next_check_at: new Date(ctx.now.getTime() + wait * 1000), updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', draft.id)
+    .execute();
+}
+
 // A problem on our side with an invoice the provider has or may have (the credential, the connection): it keeps its state and is asked about again a minute later. Past the day it
 // is `failed` with STATUS_UNKNOWN for a person to look at, as for any question that keeps failing.
 async function holdDraft(ctx: CommandContext, draft: DraftRow, code: string): Promise<string> {
@@ -279,7 +289,8 @@ export const einvoiceJobBegin = defineCommand({
       // An issued invoice is never failed: its evidence or EOD status waits for the connection to be made again, with the reason on the draft. One the provider has or may have is held, never
       // ended; only a send that was never made goes back to a draft.
       if (action === 'issue') await releaseDraft(ctx, draft, target.code);
-      else if (action === 'files' || action === 'eod') await deferFiles(ctx, draft, target.code);
+      else if (action === 'files') await deferFiles(ctx, draft, target.code);
+      else if (action === 'eod') await deferEod(ctx, draft);
       else await holdDraft(ctx, draft, target.code);
       return none(target.code);
     }
@@ -288,7 +299,7 @@ export const einvoiceJobBegin = defineCommand({
     if (action === 'eod') {
       const started = await startCall(ctx, { key: eodKey(draft.idempotency_key), target: target.channelProvider, step: 'eod', safety: 'safe' });
       if (started === 'closed') {
-        await deferFiles(ctx, draft, EINVOICE_ERROR_CODES.providerUnavailable);
+        await deferEod(ctx, draft);
         return none('EOD_CALL_CLOSED');
       }
       return { action, draftId: draft.id, legalEntityId: draft.legal_entity_id, key: draft.idempotency_key, ref: draft.provider_ref, connectionId: target.connectionId, channelProvider: target.channelProvider, adapter: target.adapter, request };
@@ -583,13 +594,7 @@ export const einvoiceJobEod = defineCommand({
     }
     const key = eodKey(draft.idempotency_key);
     if (input.result.outcome === 'pending') {
-      const wait = filesRetryDelaySeconds(draft.issued_at ? new Date(draft.issued_at) : null, ctx.now);
-      await ctx.trx
-        .updateTable('ludy_finance.einvoice_draft')
-        .set({ next_check_at: new Date(ctx.now.getTime() + wait * 1000), updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', draft.id)
-        .execute();
+      await deferEod(ctx, draft);
       await endCall(ctx, key, { state: 'ambiguous', kind: 'transient', code: 'EOD_PENDING' });
       return { recorded: true, state: draft.state, eodTransmissionState: draft.eod_transmission_state };
     }
