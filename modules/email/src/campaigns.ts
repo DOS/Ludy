@@ -485,8 +485,8 @@ async function enforceMarketingGuardInTx(
   let evaluated = await computeGuardMetrics(ctx, current, now);
 
   if (row.guard_paused_at === null && evaluated.breached && evaluated.pauseReason) {
-    const complaintRateFixed = Number(evaluated.metrics.complaintRate.toFixed(5));
-    const bounceRateFixed = Number(evaluated.metrics.hardBounceRate.toFixed(5));
+    const complaintRateFixed = Math.min(1, Math.max(0, Number(evaluated.metrics.complaintRate.toFixed(5))));
+    const bounceRateFixed = Math.min(1, Math.max(0, Number(evaluated.metrics.hardBounceRate.toFixed(5))));
     await sql`SELECT ludy_email.marketing_guard_pause(
       ${now.toISOString()}::timestamptz,
       ${evaluated.pauseReason},
