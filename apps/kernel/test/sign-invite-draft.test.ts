@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError, SignAiReader, type AiMeter } from '@ludy/agent';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { createAiDraftBudget } from '../src/ai-draft-limit.ts';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { draftSignInviteMessage, type SignAi } from '../src/sign-ai.ts';
 
 const ORG_ID = '0198f3a2-7b1c-7d2e-8f3a-123456789001';
@@ -47,7 +47,7 @@ function makeRuntime(options: {
 
 describe('draftSignInviteMessage (#6410)', () => {
   it('returns deterministic tainted vi/en templates with ai: off when AI reader is disabled or kill-switched', async () => {
-    const aiOff: SignAi = { budget: createAiDraftBudget() };
+    const aiOff: SignAi = { budget: new DraftBudget() };
     const offRes = await draftSignInviteMessage({
       ai: aiOff,
       runtime: makeRuntime(),
@@ -75,7 +75,7 @@ describe('draftSignInviteMessage (#6410)', () => {
       },
     });
     const stoppedRes = await draftSignInviteMessage({
-      ai: { reader, budget: createAiDraftBudget() },
+      ai: { reader, budget: new DraftBudget() },
       runtime: makeRuntime({ aiStopped: true }),
       orgId: ORG_ID,
       actor: ACTOR,
@@ -99,7 +99,7 @@ describe('draftSignInviteMessage (#6410)', () => {
       usage: { inputTokens: 1, outputTokens: 1 },
     }));
     const reader = new SignAiReader(STUB_CONFIG, { inviteDraft: modelSpy });
-    const ai: SignAi = { reader, budget: createAiDraftBudget() };
+    const ai: SignAi = { reader, budget: new DraftBudget() };
 
     await expect(
       draftSignInviteMessage({
@@ -134,7 +134,7 @@ describe('draftSignInviteMessage (#6410)', () => {
       }),
     });
     const failedRes = await draftSignInviteMessage({
-      ai: { reader: poisonedReader, budget: createAiDraftBudget() },
+      ai: { reader: poisonedReader, budget: new DraftBudget() },
       runtime: makeRuntime(),
       orgId: ORG_ID,
       actor: ACTOR,
@@ -157,7 +157,7 @@ describe('draftSignInviteMessage (#6410)', () => {
       },
     });
     const budgetRes = await draftSignInviteMessage({
-      ai: { reader: throwingReader, budget: createAiDraftBudget() },
+      ai: { reader: throwingReader, budget: new DraftBudget() },
       runtime: makeRuntime(),
       orgId: ORG_ID,
       actor: ACTOR,
@@ -177,7 +177,7 @@ describe('draftSignInviteMessage (#6410)', () => {
       }),
     });
     const usedRes = await draftSignInviteMessage({
-      ai: { reader: usedReader, budget: createAiDraftBudget() },
+      ai: { reader: usedReader, budget: new DraftBudget() },
       runtime: makeRuntime(),
       orgId: ORG_ID,
       actor: ACTOR,

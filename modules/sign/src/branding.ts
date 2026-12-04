@@ -339,12 +339,15 @@ export const signBrandingSave = defineCommand({
           ])
           .executeTakeFirstOrThrow();
 
-    // Never persist raw logoDataUrl bytes into the append-only audit log.
+    // Never persist raw logoDataUrl bytes or classified displayName text into the append-only audit log.
+    const hasDisplayName = displayName !== null;
+    const hasFooterText = footerText !== null;
+    const hasDefaultEmailGreeting = defaultEmailGreeting !== null;
     ctx.audit({
-      displayName,
+      hasDisplayName,
       accentColor,
-      hasFooterText: footerText !== null,
-      hasDefaultEmailGreeting: defaultEmailGreeting !== null,
+      hasFooterText,
+      hasDefaultEmailGreeting,
       hideLudyBadge: input.hideLudyBadge,
       logoBytes,
       version: saved.version,

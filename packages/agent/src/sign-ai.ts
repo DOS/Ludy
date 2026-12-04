@@ -8119,6 +8119,17 @@ export function signInviteDraftPrompt(request: SignInviteDraftRequest): string {
   ].join('\n');
 }
 
+const INVITE_SENT_CLAIM_RE: readonly RegExp[] = [
+  /\b(?:i\s+have\s+(?:already\s+)?sent|have\s+(?:already\s+)?sent|already\s+sent\s+(?:the\s+)?(?:email|invite|invitation|reminder)|sent\s+(?:the\s+)?(?:email|invite|invitation)\s+to\s+(?:all\s+)?signers?)\b/iu,
+  /(?<![\p{L}\p{N}])(?:tôi\s+|vy\s+|hệ\s+thống\s+)?đã\s+(?:tự\s+)?gửi\s+(?:email|thư|lời\s+mời|nhắc\s+ký)(?:\s+tới|\s+cho)?(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:toi\s+|vy\s+|he\s+thong\s+)?da\s+(?:tu\s+)?gui\s+(?:email|thu|loi\s+moi|nhac\s+ky)(?:\s+toi|\s+cho)?(?![\p{L}\p{N}])/iu,
+];
+
+function hasInviteSentClaim(text: string): boolean {
+  const normalized = stripFormatControl(text).normalize('NFC').toLowerCase();
+  return INVITE_SENT_CLAIM_RE.some((re) => re.test(normalized));
+}
+
 export function checkSignInviteDraftOutput(
   request: SignInviteDraftRequest,
   raw: SignInviteDraftModelOutput | null | undefined,
@@ -8132,7 +8143,11 @@ export function checkSignInviteDraftOutput(
     return { kind: 'none', code: 'EMPTY', subject: null, message: null };
   }
 
-  const trustedRaw = [request.orgName, request.docTitle, request.recipientRoleLabel, request.recipientName ?? ''].join(' ');
+  const trustedRaw = [request.orgName, request.docTitle, request.recipientRoleLabel, request.recipientName ?? ''].join(
+    '\n',
+  );
+  const trustedHasScaleWords = hasUngroundedMoneyOrScaleWords(trustedRaw);
+  const sourceNumbers = buildSourceNumberContext(trustedRaw);
   const isUnsafeText = createSignOutputTextChecker([trustedRaw]);
   const emptyAddresses = new Set<string>();
   const containsAssistantTerm = (text: string): boolean =>
@@ -8143,8 +8158,16 @@ export function checkSignInviteDraftOutput(
     hasPromptMarkupLeak(raw.message) ||
     hasUnsourcedLinkOrEmail(subject, emptyAddresses) ||
     hasUnsourcedLinkOrEmail(message, emptyAddresses) ||
+    hasInventedNumbers(subject, sourceNumbers, 0) ||
+    hasInventedNumbers(message, sourceNumbers, 0) ||
+    (hasUngroundedMoneyOrScaleWords(subject) && !trustedHasScaleWords) ||
+    (hasUngroundedMoneyOrScaleWords(message) && !trustedHasScaleWords) ||
+    hasUngroundedMoneyOrIdToken(raw.subject, [trustedRaw]) ||
+    hasUngroundedMoneyOrIdToken(raw.message, [trustedRaw]) ||
     hasAutonomousActionDirective(subject) ||
     hasAutonomousActionDirective(message) ||
+    hasInviteSentClaim(subject) ||
+    hasInviteSentClaim(message) ||
     isUnsafeText(subject) ||
     isUnsafeText(message) ||
     containsAssistantTerm(subject) ||

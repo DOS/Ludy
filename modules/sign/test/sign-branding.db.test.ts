@@ -314,7 +314,15 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
       await agentClient.query('BEGIN');
       const tokRes = await agentClient.query<{ tok: string }>(
         `SELECT $1::text AS tok`,
-        [mintContextToken({ orgId: orgA, actorType: 'user', userId: ownerA, agentId, aal: 'aal1' })],
+        [
+          mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+            orgId: orgA,
+            actorType: 'user',
+            userId: ownerA,
+            agentId,
+            aal: 'aal1',
+          }),
+        ],
       );
       await agentClient.query(`SELECT ludy_kernel.set_context($1)`, [tokRes.rows[0]!.tok]);
       const r = await agentClient.query(`SELECT id FROM ludy_sign.brand_settings WHERE org_id = $1::uuid`, [orgA]);
@@ -324,8 +332,12 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
       agentClient.release();
     }
 
-    // ludy_sign.org_branding_json is ungranted to ludy_app.
+    // ludy_sign.org_branding_json is ungranted to the app pool role and PUBLIC.
     await expect(appPool!.query(`SELECT ludy_sign.org_branding_json($1::uuid)`, [orgA])).rejects.toThrow();
+    const pubPriv = await adminPool!.query<{ allowed: boolean }>(
+      `SELECT pg_catalog.has_function_privilege('public', 'ludy_sign.org_branding_json(uuid)', 'EXECUTE') AS allowed`,
+    );
+    expect(pubPriv.rows[0]?.allowed).toBe(false);
   });
 
   it('wires branding into public_token_resolve, public_direct_resolve, public_hub_list, public_hub_resolve, all 5 mail_data commands, AI source confidentiality, and org_purge', async () => {
@@ -747,7 +759,10 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
     try {
       await wClient.query('BEGIN');
       await wClient.query(`SELECT ludy_kernel.set_context($1)`, [
-        mintContextToken({ orgId: orgA, actorType: 'system' }),
+        mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+          orgId: orgA,
+          actorType: 'system',
+        }),
       ]);
       const p = await wClient.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
         `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
