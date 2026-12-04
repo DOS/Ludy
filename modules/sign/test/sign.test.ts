@@ -367,6 +367,7 @@ describe('sign sealing payloads and certificate artifacts', () => {
     expect(Object.keys(signManifest.tables.ludy_sign)).toEqual([
       'ai_analysis',
       'api_key',
+      'blob_doomed',
       'bulk_send',
       'bulk_send_recipient',
       'ca_connection',

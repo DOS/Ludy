@@ -7,8 +7,9 @@
 --      ludy_kernel.sign_purge_unreferenced_files so erasing an unsigned meeting_minutes envelope deletes
 --      its unreferenced ludy_kernel.file rows (source, packet documents, attachments, KYC, CA PAdES,
 --      deposit QR/proof) and enqueues their storage keys for background BlobStore deletion.
---   3. Restate envelope_guard(), envelope_document_sync(), cleanup_meeting_minutes_envelopes(), and
---      void_meeting_minutes_unsigned(), plus a one-time idempotent backfill for already-erased rows.
+--   3. Restate envelope_guard(), envelope_document_sync(), ca_signing_request_guard(),
+--      cleanup_meeting_minutes_envelopes(), and void_meeting_minutes_unsigned(), plus a one-time
+--      idempotent backfill for already-erased rows.
 SET LOCAL lock_timeout = '2s';
 
 -- ---------------------------------------------------------------------------
@@ -733,6 +734,90 @@ BEGIN
       AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_sign.envelope_document_sync() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION ludy_sign.ca_signing_request_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_actor text := ludy_kernel.ctx_actor_type();
+  v_cleanup_owner oid := (SELECT p.proowner FROM pg_catalog.pg_proc p WHERE p.oid = 'ludy_sign.cleanup_meeting_minutes_envelopes(uuid,uuid,boolean,uuid[])'::pg_catalog.regprocedure);
+  v_cur_role oid := (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER);
+BEGIN
+  IF v_actor IS NULL OR v_actor = 'system' THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    IF v_cleanup_owner IS NOT NULL
+       AND v_cur_role = v_cleanup_owner
+       AND pg_catalog.current_setting('ludy.sign_meeting_cleanup', true) = OLD.org_id::text
+       AND EXISTS (
+         SELECT 1
+         FROM ludy_sign.envelope e
+         WHERE e.org_id = OLD.org_id
+           AND e.id = OLD.envelope_id
+           AND e.source_kind = 'meeting_minutes'
+           AND e.status <> 'completed'
+           AND e.sealed_file_id IS NULL
+       ) THEN
+      RETURN OLD;
+    END IF;
+    IF OLD.status <> 'pending' OR OLD.external_tx_id IS NOT NULL OR OLD.poll_attempts <> 0 OR OLD.signed_at IS NOT NULL THEN
+      RAISE EXCEPTION 'CA_SIGNING_REQUEST_FROZEN'
+        USING ERRCODE = '42501', DETAIL = 'submitted or completed CA signing requests cannot be deleted';
+    END IF;
+    RETURN OLD;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+      RETURN NEW;
+    END IF;
+    IF NEW.status <> 'pending'
+       OR NEW.retry_safety <> 'reconcile_only'
+       OR NEW.external_tx_id IS NOT NULL
+       OR NEW.challenge_code IS NOT NULL
+       OR NEW.error_code IS NOT NULL
+       OR NEW.sub_filter IS NOT NULL
+       OR NEW.pades_file_id IS NOT NULL
+       OR NEW.pades_storage_key IS NOT NULL
+       OR NEW.pades_generation IS NOT NULL
+       OR NEW.pades_sha256 IS NOT NULL
+       OR NEW.poll_attempts <> 0
+       OR NEW.signed_at IS NOT NULL THEN
+      RAISE EXCEPTION 'CA_SIGNING_REQUEST_FORBIDDEN'
+        USING ERRCODE = '42501', DETAIL = 'a CA signing request starts as pending reconcile_only without provider output';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- UPDATE by tenant user: allow no-op updates only; reconciliation fields are system-managed.
+  IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN NEW;
+  END IF;
+  IF (pg_catalog.to_jsonb(OLD) - ARRAY['updated_at']) IS NOT DISTINCT FROM (pg_catalog.to_jsonb(NEW) - ARRAY['updated_at']) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'CA_SIGNING_REQUEST_SYSTEM_ONLY'
+    USING ERRCODE = '42501', DETAIL = 'CA signing request reconciliation state is system-managed';
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_sign.ca_signing_request_guard() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname
+    FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%')
+      AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_sign.ca_signing_request_guard() FROM %I', v_role);
   END LOOP;
 END $$;
 

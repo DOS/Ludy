@@ -1566,35 +1566,18 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     expect(verifyEventChain(delEvents.rows)).toMatchObject({ valid: true });
     expect(delEvents.rows.at(-1)?.event_type).toBe('envelope_voided');
 
-    // sign.envelope.list and sign.envelope.get handle sourceFileId: null cleanly for system reads and hide/404 for user reads.
+    // sign.envelope.list and sign.envelope.get hide/404 erased unsigned meeting_minutes envelopes cleanly after source columns become NULL.
     const userList = await runtime.query<{ items: Array<{ id: string }> }>('sign.envelope.list', {}, { actor: asUser(ownerId), orgId });
     expect(userList.items.some((item) => item.id === envDel.envelopeId)).toBe(false);
     await expect(
       runtime.query('sign.envelope.get', { envelopeId: envDel.envelopeId }, { actor: asUser(ownerId), orgId }),
     ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_FOUND', status: 404 });
 
-    const sysList = await workerRuntime.query<{ items: Array<{ id: string; sourceFileId: string | null }> }>(
-      'sign.envelope.list',
-      { limit: 100 },
-      { actor: asSystem('sign-test'), orgId },
-    );
-    expect(sysList.items.find((item) => item.id === envDel.envelopeId)).toMatchObject({
-      id: envDel.envelopeId,
-      sourceFileId: null,
-    });
-    const sysDetail = await workerRuntime.query<{
-      envelope: { id: string; sourceFileId: string | null; sourceSha256: string };
-      documents: Array<{ fileId: string | null; sourceSha256: string }>;
-    }>('sign.envelope.get', { envelopeId: envDel.envelopeId }, { actor: asSystem('sign-test'), orgId });
-    expect(sysDetail.envelope).toMatchObject({
-      id: envDel.envelopeId,
-      sourceFileId: null,
-      sourceSha256: shaDel,
-    });
-    expect(sysDetail.documents[0]).toMatchObject({
-      fileId: null,
-      sourceSha256: shaDel,
-    });
+    const recorderList = await runtime.query<{ items: Array<{ id: string }> }>('sign.envelope.list', { limit: 100 }, { actor: asUser(recorderId), orgId });
+    expect(recorderList.items.some((item) => item.id === envDel.envelopeId)).toBe(false);
+    await expect(
+      runtime.query('sign.envelope.get', { envelopeId: envDel.envelopeId }, { actor: asUser(recorderId), orgId }),
+    ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_FOUND', status: 404 });
 
     // CHECK constraints and envelope_guard reject null source_* on non-erased rows and direct clearing attempts.
     const liveFile = await ingestSignFile(asUser(recorderId), `guard-ck-${randomUUID()}`);
@@ -1945,7 +1928,7 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
       ).rejects.toMatchObject({ code: '42501' });
 
       await wClient.query('BEGIN');
-      await wClient.query('SELECT ludy_kernel.enter_system_context($1::uuid, $2::text)', [orgId, 'test-sweep']);
+      await wClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
       await wClient.query('SAVEPOINT sp_worker_org_claim');
       await expect(wClient.query('SELECT * FROM ludy_sign.blob_claim(10)')).rejects.toMatchObject({ message: 'SIGN_WORKER_ONLY' });
       await wClient.query('ROLLBACK TO SAVEPOINT sp_worker_org_claim');
