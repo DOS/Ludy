@@ -67,9 +67,9 @@ suite('who is told when a channel connection expires, as it is today (#2524)', (
     return id;
   }
 
-  // Expires the connection as the worker does, then runs the kernel's dispatch of the event it emitted. Returns the event and how many notices were written.
+  // Expires the connection as the worker does, then runs the kernel's dispatch of the event it emitted. Returns the event and the count of notices the dispatch reports (`sent`).
   async function expire(orgId: string, connectionId: string) {
-    await worker.execute('kernel.channel.mark_expired', { connectionId, reason: 'token revoked' }, { actor: system, orgId });
+    await worker.execute('kernel.channel.mark_expired', { connectionId, reason: 'token_revoked' }, { actor: system, orgId });
     const events = await admin(
       async (c) =>
         (await c.query<{ id: string; payload: { connection_id: string; provider: string; reason: string } }>(
@@ -146,7 +146,7 @@ suite('who is told when a channel connection expires, as it is today (#2524)', (
       const id = await connection(o.orgId, o.owner, provider);
       const { event, sent } = await expire(o.orgId, id);
       // The event a later slice can listen to is already there, with the provider and the reason.
-      expect(event.payload).toEqual({ connection_id: id, provider, reason: 'token revoked' });
+      expect(event.payload).toEqual({ connection_id: id, provider, reason: 'token_revoked' });
       // And today no member is told: no notice is written for the connection, whatever the member's role.
       expect(sent).toBe(0);
       expect(await noticesOf(o.orgId, id)).toEqual([]);
