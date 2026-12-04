@@ -89,12 +89,12 @@ describe('isStatutoryDayOff', () => {
     expect(isStatutoryDayOff('2026-04-30')).toBe(true); // fixed
     expect(isStatutoryDayOff('2026-02-18')).toBe(true); // Tết 2026, statutory
     expect(isStatutoryDayOff('2026-09-01')).toBe(true); // the adjacent National Day, statutory in the notice
-    expect(isStatutoryDayOff('2027-02-04')).toBe(true); // first day of the Tết block 2027
+    expect(isStatutoryDayOff('2027-02-05')).toBe(true); // Tết 2027: 5 to 8 February are statutory under every reading of the notice
     expect(isStatutoryDayOff('2026-10-20')).toBe(false);
   });
 
   it('leaves out the days a notice adds for state offices, which a tax deadline counts and a business may work', () => {
-    for (const date of ['2026-04-27', '2026-08-31', '2026-11-24', '2027-02-09', '2027-02-10']) {
+    for (const date of ['2026-04-27', '2026-08-31', '2026-11-24', '2027-02-04', '2027-02-09', '2027-02-10']) {
       expect(isDayOff(date), `${date} is a day off for a tax deadline`).toBe(true);
       expect(isStatutoryDayOff(date), `${date} is not binding on a business`).toBe(false);
     }
@@ -111,7 +111,8 @@ describe('nextStatutoryWorkingDay', () => {
   it('is the first day after the date that is not a statutory day off', () => {
     expect(nextStatutoryWorkingDay('2026-11-23')).toBe('2026-11-24');
     expect(nextStatutoryWorkingDay('2026-08-21')).toBe('2026-08-22');
-    expect(nextStatutoryWorkingDay('2027-02-03')).toBe('2027-02-09');
+    expect(nextStatutoryWorkingDay('2027-02-03')).toBe('2027-02-04'); // 4 February 2027 is not counted: the split of the notice's Tết days is an inference
+    expect(nextStatutoryWorkingDay('2027-02-04')).toBe('2027-02-09');
     expect(nextStatutoryWorkingDay('2026-12-31')).toBe('2027-01-04');
   });
 

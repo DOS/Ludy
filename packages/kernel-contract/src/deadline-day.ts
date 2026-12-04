@@ -11,7 +11,7 @@
 // given (a holiday on a weekend, Article 111(3), is made up by a notice) are working days and the date shown is the earlier one.
 // The table of the shared calendar (holidays.ts, read by booking, interview windows, attendance and the unusual-entries control) is not used here, and neither is it by the invoice cut-off (isStatutoryDayOff below, #6385).
 // Dates are calendar dates (YYYY-MM-DD) in Vietnam time.
-import { isListedDayOff, isListedStatutoryDay, isWorkedWeekendDay } from './days-off/index.ts';
+import { isListedDayOff, isListedDayOfPolicy, isWorkedWeekendDay } from './days-off/index.ts';
 import { isFixedHoliday } from './holidays.ts';
 
 const DAY_MS = 86_400_000;
@@ -39,15 +39,15 @@ export function onOrAfterWorkingDay(date: string): string {
 }
 
 /**
- * True when the day is a day off for a taxpayer's own working time, as an invoice cut-off counts it (#6385): a weekend not worked in exchange, a fixed statutory holiday, or a day the year's file lists as `statutory`.
- * It leaves out the days a notice adds for state offices (`compensatory`, `swapped`, `extra`), which a business may work: counting one as a day off would move a cut-off LATER than the law allows and let a late
- * invoice pass, while leaving it out only flags an in-time invoice, which the person answers with a reason. A Saturday worked in exchange counts as a working day for the same reason. Nothing is guessed: a year
- * with no file has only the fixed holidays and the weekend.
+ * True when the day is a day off for a taxpayer's own working time, as an invoice cut-off counts it (#6385): a weekend not worked in exchange, a fixed statutory holiday, or a day the year's file lists as `statutory`
+ * (the `statutoryOnly` policy of days-off/index.ts). It leaves out the days a notice adds for state offices (`compensatory`, `swapped`, `extra`), which a business may work: counting one as a day off would move a cut-off LATER
+ * than the law allows and let a late invoice pass, while leaving it out only flags an in-time invoice, which the person answers with a reason. A Saturday worked in exchange counts as a working day for the same reason.
+ * Nothing is guessed: a year with no file has only the fixed holidays and the weekend.
  */
 export function isStatutoryDayOff(date: string): boolean {
   const weekday = parseDate(date).getUTCDay();
   if (weekday === 0 || weekday === 6) return !isWorkedWeekendDay(date);
-  return isFixedHoliday(date) || isListedStatutoryDay(date);
+  return isFixedHoliday(date) || isListedDayOfPolicy(date, 'statutoryOnly');
 }
 
 /** The first day after `date` (YYYY-MM-DD) that is not a day off in the sense of isStatutoryDayOff. */

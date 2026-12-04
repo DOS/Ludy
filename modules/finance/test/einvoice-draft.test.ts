@@ -119,8 +119,8 @@ describe('nextWorkingDay', () => {
     expect(nextWorkingDay('2026-04-24')).toBe('2026-04-27'); // Friday, then the weekend and Hùng Kings on Sunday 26 April
     // The notice's 1 September 2026 is statutory (the second National Day), the table does not have it.
     expect(nextWorkingDay('2026-08-31')).toBe('2026-09-03');
-    // Tết 2027: the file has 4 to 8 February as statutory (the table had 5 to 9), so Tuesday 9 February is the first working day, one day sooner than the table gave.
-    expect(nextWorkingDay('2027-02-03')).toBe('2027-02-09');
+    // Tết 2027: only 5 to 8 February are statutory under every reading of the notice (it gives 4 to 10 February as seven days, and which five are the Labor Code's is an inference: 4 to 8 or 5 to 9). So Thursday 4 February
+    // is a working day for a cut-off, and after Friday 5 February, the weekend and Monday 8 the first working day is Tuesday 9 February, one day sooner than the old table (5 to 9) gave.
     expect(nextWorkingDay('2027-02-04')).toBe('2027-02-09');
     expect(nextWorkingDay('2027-09-02')).toBe('2027-09-06'); // 3 September 2027 is statutory and a Friday, then the weekend
   });
@@ -130,6 +130,7 @@ describe('nextWorkingDay', () => {
     expect(nextWorkingDay('2026-08-28')).toBe('2026-08-31'); // 31 August 2026 is `swapped`: a working day here (the table, which has no 31 August, agrees)
     expect(nextWorkingDay('2026-04-24')).toBe('2026-04-27'); // 27 April 2026 is `compensatory` (the day after Hùng Kings on a Sunday): a working day here
     expect(nextWorkingDay('2027-02-08')).toBe('2027-02-09'); // 9 and 10 February 2027 are `compensatory` additions to the Tết block: working days here
+    expect(nextWorkingDay('2027-02-03')).toBe('2027-02-04'); // 4 February 2027 is listed `compensatory` on purpose (the notice's split of its five Tết days is an inference): a working day here, so the cut-off is never later than any reading allows
   });
 
   it('counts a Saturday worked in exchange as a working day, so the cut-off is sooner', () => {
@@ -159,9 +160,10 @@ describe('isLateSale', () => {
   });
 
   it('does not flag an invoice issued on the next real working day after a holiday, and flags the day after', () => {
-    expect(isLateSale('2027-02-03', '2027-02-09')).toBe(false); // the working day before Tết, invoiced on the first working day after it (9 February 2027)
-    expect(isLateSale('2027-02-03', '2027-02-10')).toBe(true);
-    expect(isLateSale('2027-02-03', '2027-02-05')).toBe(false); // invoiced earlier, in the holiday
+    expect(isLateSale('2027-02-04', '2027-02-09')).toBe(false); // the last working day before the Tết days, invoiced on the first working day after them (9 February 2027)
+    expect(isLateSale('2027-02-04', '2027-02-10')).toBe(true);
+    expect(isLateSale('2027-02-04', '2027-02-05')).toBe(false); // invoiced earlier, in the holiday
+    expect(isLateSale('2027-02-03', '2027-02-05')).toBe(true); // 4 February is a working day here: a sale of the 3rd is due by the 4th
     expect(isLateSale('2026-12-31', '2027-01-04')).toBe(false); // a New Year's sale, invoiced after the holiday weekend
     expect(isLateSale('2026-12-31', '2027-01-05')).toBe(true);
   });

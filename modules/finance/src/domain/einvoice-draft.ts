@@ -66,8 +66,8 @@ export function computeDraft(lines: readonly DraftLineInput[]): ComputedDraft {
 }
 
 // The day after `date` that is a working day (YYYY-MM-DD), for the cut-off of an invoice (#6385): not a Saturday or a Sunday (unless a notice has the Saturday worked in exchange), a fixed statutory holiday, or a day
-// the yearly days-off files list as `statutory` (packages/kernel-contract days-off/, each day with its source). The days a notice adds only for state offices (compensatory, swapped, a one-off extra day) are NOT counted, and a
-// year with no file has no Tết or Hùng Kings day: a business may work those days, and a day counted off wrongly moves the cut-off later and lets a truly late invoice pass (the fine is heavy), while a day counted working wrongly
+// the yearly days-off files list as `statutory` (packages/kernel-contract days-off/, each day with its source). The days a notice adds only for state offices (compensatory, swapped, a one-off extra day; the `statutoryOnly` policy of days-off/index.ts) are NOT counted, and a
+// year with no file has no Tết or Hùng Kings day: a business may work those days (a rest-day make-up that Labor Code Art. 111(3) may make owed to employees is left out on the same safe side), and a day counted off wrongly moves the cut-off later and lets a truly late invoice pass (the fine is heavy), while a day counted working wrongly
 // only flags an invoice that was in time, which the person answers with a reason. So the date is never later than the law allows. The accountant (#61) is asked to confirm which listed days bind a business.
 export function nextWorkingDay(date: string): string {
   return nextStatutoryWorkingDay(date);
