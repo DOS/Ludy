@@ -579,11 +579,11 @@ suite('Projects Software Core Slice 2 (#6340, ADR-0064)', () => {
         [org.orgId, owner.userId],
       );
       branchEntityId = leRows[0]!.id;
-      await c.query(`UPDATE ludy_kernel.tenant_member SET le_scope = ARRAY[$1]::text[] WHERE org_id = $2 AND user_id = $3`, [
-        branchEntityId,
-        org.orgId,
-        entityMember.userId,
-      ]);
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [org.orgId, entityMember.userId, branchEntityId, owner.userId],
+      );
     });
 
     const { projectId: orgProjId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
