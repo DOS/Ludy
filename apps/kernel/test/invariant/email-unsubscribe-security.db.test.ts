@@ -278,7 +278,22 @@ SUITE('email unsubscribe security invariants (#543)', () => {
         expect(directGrants.rows.map((r) => r.rolname), `${fn} direct ACL mismatch`).toEqual([...expectedDirect].sort());
 
         const { rows } = await auditRoleFunctionExecute(client, ids, fn, expectedEffective, 'non_system');
-        expect(rows.filter((r) => r.ok !== r.expected), `${fn} execute matrix mismatch`).toEqual([]);
+        const bad = rows.filter((r) => r.ok !== r.expected);
+        let diag = '';
+        if (bad.length > 0) {
+          // DIAGNOSTIC (#6430, throwaway branch, never merged): how the flagged role gets EXECUTE.
+          const members = await client.query(
+            `SELECT m.roleid::regrole::text AS role, m.member::regrole::text AS member, m.grantor::regrole::text AS grantor, m.admin_option, m.inherit_option, m.set_option
+               FROM pg_catalog.pg_auth_members m
+              WHERE m.member = ANY($1::regrole[]) OR m.roleid = ANY($1::regrole[]) OR m.grantor = ANY($1::regrole[])`,
+            [bad.map((r) => `"${r.rolname}"`)],
+          );
+          const owner = await client.query(`SELECT proowner::regrole::text AS owner, proacl::text AS acl FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure`, [fn]);
+          const flags = await client.query(`SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = ANY($1::text[])`, [bad.map((r) => r.rolname)]);
+          const dbs = await client.query(`SELECT datname, datdba::regrole::text AS owner FROM pg_catalog.pg_database WHERE datdba = ANY($1::regrole[])`, [bad.map((r) => `"${r.rolname}"`)]);
+          diag = ` DIAG ${JSON.stringify({ bad, members: members.rows, owner: owner.rows, flags: flags.rows, dbs: dbs.rows })}`;
+        }
+        expect(bad, `${fn} execute matrix mismatch${diag}`).toEqual([]);
       }
     } finally {
       await client.end();
