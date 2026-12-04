@@ -1967,6 +1967,8 @@ export const candidateScheduleInterview = defineCommand({
       .where('expires_at', '>', ctx.now)
       .returning('id')
       .execute();
+    const cancelledBookingLinkCount = cancelledBookingLinks.length;
+    const cancelledBookingLinkIds = cancelledBookingLinks.map((row) => row.id);
 
     if (nextStage !== existing.stage) {
       await recordCandidateStageTransition(ctx, {
@@ -1984,8 +1986,8 @@ export const candidateScheduleInterview = defineCommand({
       eventId,
       interviewerUserId,
       cancelledPreviousEventId,
-      cancelledBookingLinkCount: cancelledBookingLinks.length,
-      cancelledBookingLinkIds: cancelledBookingLinks.map((row) => row.id),
+      cancelledBookingLinkCount,
+      cancelledBookingLinkIds,
       fromStage: existing.stage,
       toStage: nextStage,
       startsAt: startsAt.toISOString(),
