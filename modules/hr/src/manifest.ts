@@ -111,10 +111,30 @@ export const hrManifest = defineModule({
           decision_note: 'pii',
         },
       ),
-      // Employee hardware/asset handover checklist (#4528 Stage 6C): owners/admins manage, linked employee reads non-sensitive own items.
+      // Employee hardware/asset handover checklist (#4528 Stage 6C, #6407 Stage 10C): owners/admins manage, linked employee reads and acknowledges own items.
       employee_asset_handover: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'asset_code', 'asset_name', 'handed_over_on', 'returned_on', 'status', 'cleared_by', 'created_by', 'created_at', 'updated_at'],
-        { serial_number: 'pii', notes: 'pii' },
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'employee_id',
+          'asset_code',
+          'asset_name',
+          'condition_on_issue',
+          'condition_on_return',
+          'warranty_expires_on',
+          'return_due_on',
+          'acknowledged_by_employee_at',
+          'onboarding_submission_id',
+          'handed_over_on',
+          'returned_on',
+          'status',
+          'cleared_by',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { serial_number: 'pii', notes: 'pii', acknowledged_note: 'pii' },
       ),
       // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
       interview_booking_link: columns(

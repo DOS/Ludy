@@ -2665,6 +2665,13 @@ export interface HrEmployeeAssetHandoverTable {
   asset_code: ColumnType<string, string, NotGranted>;
   asset_name: ColumnType<string, string, NotGranted>;
   serial_number: string | null;
+  condition_on_issue: ColumnType<string | null, string | null | undefined, NotGranted>;
+  condition_on_return: string | null;
+  warranty_expires_on: ColumnType<string | null, string | null | undefined, NotGranted>;
+  return_due_on: ColumnType<string | null, string | null | undefined, NotGranted>;
+  acknowledged_by_employee_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  acknowledged_note: string | null;
+  onboarding_submission_id: ColumnType<string | null, string | null | undefined, NotGranted>;
   handed_over_on: ColumnType<string, string, NotGranted>;
   returned_on: string | null;
   status: Generated<string>;

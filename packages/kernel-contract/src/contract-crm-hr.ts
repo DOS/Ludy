@@ -426,10 +426,16 @@ import {
   zHrAddendumVoid,
   zHrAddendumWriteResult,
   zHrAssetAssign,
+  zHrAssetClearanceSummaryAsk,
+  zHrAssetClearanceSummaryResult,
+  zHrAssetLedgerAsk,
+  zHrAssetLedgerResult,
   zHrAssetList,
   zHrAssetUpdateStatus,
   zHrAssetView,
   zHrAssetWriteResult,
+  zHrSelfAssetAcknowledge,
+  zHrSelfAssetAcknowledgeResult,
   zHrSelfAssetView,
   zHrTimelineAsk,
   zHrTimelineResult,
@@ -829,6 +835,7 @@ export const hrContract = {
     policyQa: oc.input(zHrSelfPolicyQaAsk).output(zHrSelfPolicyQaResult),
     assets: {
       list: oc.input(z.strictObject({})).output(z.array(zHrSelfAssetView)),
+      acknowledge: oc.input(zHrSelfAssetAcknowledge).output(zHrSelfAssetAcknowledgeResult),
     },
     shifts: {
       list: oc.input(zHrSelfShiftsList).output(zHrSelfShiftsResult),
@@ -955,8 +962,10 @@ export const hrContract = {
   },
   assets: {
     list: oc.input(zHrAssetList).output(z.array(zHrAssetView)),
+    ledger: oc.input(zHrAssetLedgerAsk).output(zHrAssetLedgerResult),
     assign: oc.input(zHrAssetAssign).output(zHrAssetWriteResult),
     updateStatus: oc.input(zHrAssetUpdateStatus).output(zHrAssetWriteResult),
+    clearanceSummary: oc.input(zHrAssetClearanceSummaryAsk).output(zHrAssetClearanceSummaryResult),
   },
   okr: {
     tree: oc.input(zHrOkrTreeAsk).output(zHrOkrTreeResult),

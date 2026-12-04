@@ -934,7 +934,7 @@ export const employeeErase = defineCommand({
       'updated_at',
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', ['change_summary', 'previous_title', 'new_title', 'void_reason', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'acknowledged_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_key_result', ['last_checkin_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_objective', ['title', 'owner_employee_id', 'status', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_assignment', ['note', 'updated_at']),
@@ -1241,11 +1241,18 @@ export const employeeErase = defineCommand({
       .set({
         serial_number: null,
         notes: null,
+        acknowledged_note: null,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
-      .where((eb) => eb.or([eb('serial_number', 'is not', null), eb('notes', 'is not', null)]))
+      .where((eb) =>
+        eb.or([
+          eb('serial_number', 'is not', null),
+          eb('notes', 'is not', null),
+          eb('acknowledged_note', 'is not', null),
+        ]),
+      )
       .returning('id')
       .execute();
     const erasedOkrKeyResults = await ctx.trx
