@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Issue #6327 backfill/supersession step (separated from 20270419060000 DDL so ALTER TABLE does not hold
+-- Issue #6327 backfill/supersession step (separated from 20270419080000 DDL so ALTER TABLE does not hold
 -- ACCESS EXCLUSIVE across live-token history lookups, and touching only unconsumed non-expired tokens).
 SET LOCAL lock_timeout = '2s';
 
