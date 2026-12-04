@@ -2283,9 +2283,9 @@ export const personalDataFind = defineCommand({
       meeting_text: result.meetingText === null
         ? null
         : { recorders: result.meetingText.length, meetings: result.meetingText.reduce((n, m) => n + m.meetings, 0), lines: result.meetingText.reduce((n, m) => n + m.lines, 0) },
-      // Counts only (#6389): the rows per invoice-read column, never the value.
-      ...(result.documentReads ? { document_reads: Object.fromEntries(result.documentReads.map((d) => [`${d.column}.${d.handling}`, d.rows])) } : {}),
-      ...(result.documentReadsSkipped ? { document_reads_skipped: true } : {}),
+      // Counts only (#6389): how many invoice-read rows hold the value, never which or the value.
+      document_reads: result.documentReads === undefined ? null : result.documentReads.reduce((n, d) => n + d.rows, 0),
+      document_reads_skipped: result.documentReadsSkipped === true,
       // Never write pending_note_attachments.private (or depend on private existence) in audit_event, which admins can list/export (#5127).
       ...(result.pendingNoteAttachments && result.pendingNoteAttachments.shared > 0
         ? { pending_shared_note_attachments: result.pendingNoteAttachments.shared }
