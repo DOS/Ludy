@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HR Stage 10A (#2539 S10-1): link-only PDPL-safe payslip email notification commands, queries, and Ly AI source.
 import { sql } from 'kysely';
-import { z } from 'zod';
 import { createMailMessage, kernelManifest, memberProfiles } from '@ludy/kernel';
 import {
-  HR_PAYSLIP_DELIVERY_AI_STATES,
   HR_PAYSLIP_EMAIL_SOURCE,
   HR_PAYSLIP_EMAIL_TEMPLATE,
   isMailAddress,
   tableWrite,
+  zHrPayslipDeliveryAiAudit,
+  zHrPayslipDeliveryAiSourceAsk,
   zHrPayslipEmailList,
+  zHrPayslipEmailPayload,
   zHrPayslipEmailSend,
-  zId,
+  zHrPayslipEmailSettle,
   type HrPayslipEmailDeliveryStatus,
   type HrPayslipEmailDeliverySummary,
   type HrPayslipEmailDeliveryView,
@@ -26,7 +27,6 @@ import { runNotFound } from './payroll-run.ts';
 import {
   maskRecipientEmail,
   payslipNotificationSubject,
-  zHrPayslipEmailPayload,
 } from './payslip-email-mail.ts';
 
 const isoTs = (v: Date | string | null): string | null => (v === null ? null : new Date(v).toISOString());
@@ -591,12 +591,7 @@ export const payslipEmailSend = defineCommand({
 
 export const payslipEmailSettle = defineCommand({
   name: 'hr.payslip.email_settle',
-  input: z.strictObject({
-    mailId: zId,
-    outcome: z.enum(['sent', 'failed', 'ambiguous', 'suppressed']),
-    errorCode: z.string().max(128).optional(),
-    providerMessageId: z.string().max(255).optional(),
-  }),
+  input: zHrPayslipEmailSettle,
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -635,7 +630,7 @@ export const payslipEmailSettle = defineCommand({
 
 export const payslipDeliveryAiSource = defineQuery({
   name: 'hr.payslip.email.ai_source',
-  input: z.strictObject({ runId: zId }),
+  input: zHrPayslipDeliveryAiSourceAsk,
   access: MANAGERS,
   sensitive: true,
   target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
@@ -702,10 +697,7 @@ export const payslipDeliveryAiSource = defineQuery({
 
 export const payslipDeliveryAiAudit = defineCommand({
   name: 'hr.payslip.email.ai_audit',
-  input: z.strictObject({
-    runId: zId,
-    aiState: z.enum(HR_PAYSLIP_DELIVERY_AI_STATES),
-  }),
+  input: zHrPayslipDeliveryAiAudit,
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,

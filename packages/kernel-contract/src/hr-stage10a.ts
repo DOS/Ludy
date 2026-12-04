@@ -23,6 +23,37 @@ export type HrPayslipDeliveryAiState = (typeof HR_PAYSLIP_DELIVERY_AI_STATES)[nu
 export const HR_PAYSLIP_EMAIL_SOURCE = 'hr.payslip_email' as const;
 export const HR_PAYSLIP_EMAIL_TEMPLATE = 'hr.payslip_email' as const;
 
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const MONTH_RE = /^\d{4}-\d{2}$/;
+
+export const zHrPayslipEmailPayload = z.strictObject({
+  orgSlug: z.string().regex(SLUG_RE),
+  orgName: z.string().trim().min(1).max(200),
+  month: z.string().regex(MONTH_RE),
+  runId: zId,
+  noticeKind: z.enum(HR_PAYSLIP_EMAIL_NOTICE_KINDS).default('payslip'),
+});
+export type HrPayslipEmailPayload = z.infer<typeof zHrPayslipEmailPayload>;
+
+export const zHrPayslipEmailSettle = z.strictObject({
+  mailId: zId,
+  outcome: z.enum(['sent', 'failed', 'ambiguous', 'suppressed']),
+  errorCode: z.string().max(128).optional(),
+  providerMessageId: z.string().max(255).optional(),
+});
+export type HrPayslipEmailSettle = z.infer<typeof zHrPayslipEmailSettle>;
+
+export const zHrPayslipDeliveryAiSourceAsk = z.strictObject({
+  runId: zId,
+});
+export type HrPayslipDeliveryAiSourceAsk = z.infer<typeof zHrPayslipDeliveryAiSourceAsk>;
+
+export const zHrPayslipDeliveryAiAudit = z.strictObject({
+  runId: zId,
+  aiState: z.enum(HR_PAYSLIP_DELIVERY_AI_STATES),
+});
+export type HrPayslipDeliveryAiAudit = z.infer<typeof zHrPayslipDeliveryAiAudit>;
+
 export const zHrPayslipEmailList = z.strictObject({
   runId: zId,
 });

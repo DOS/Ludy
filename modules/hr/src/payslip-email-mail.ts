@@ -2,19 +2,14 @@
 // Stage 10A (#2539 S10-1): link-only PDPL-safe payslip & 03/TNCN email renderer.
 // Strict Decree 13/2023 / Law 91/2025 rule: never emit salary, net pay, gross pay, PIT, BHXH, or bank numbers
 // in email subject, body, headers, or attachments; only company/period label and an authenticated /hr/my link.
-import { z } from 'zod';
 import {
-  HR_PAYSLIP_EMAIL_NOTICE_KINDS,
   HR_PAYSLIP_EMAIL_SOURCE,
   HR_PAYSLIP_EMAIL_TEMPLATE,
-  zId,
+  zHrPayslipEmailPayload,
   type HrPayslipEmailNoticeKind,
 } from '@ludy/kernel-contract';
 
 export { HR_PAYSLIP_EMAIL_SOURCE, HR_PAYSLIP_EMAIL_TEMPLATE };
-
-const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const MONTH_RE = /^\d{4}-\d{2}$/;
 
 const oneLine = (text: string, max = 200): string =>
   text
@@ -25,15 +20,6 @@ const oneLine = (text: string, max = 200): string =>
 
 const escapeHtml = (text: string): string =>
   text.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] as string);
-
-export const zHrPayslipEmailPayload = z.strictObject({
-  orgSlug: z.string().regex(SLUG_RE),
-  orgName: z.string().trim().min(1).max(200),
-  month: z.string().regex(MONTH_RE),
-  runId: zId,
-  noticeKind: z.enum(HR_PAYSLIP_EMAIL_NOTICE_KINDS).default('payslip'),
-});
-export type HrPayslipEmailPayload = z.infer<typeof zHrPayslipEmailPayload>;
 
 export interface RenderedPayslipMail {
   subject: string;
