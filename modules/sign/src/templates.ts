@@ -34,6 +34,7 @@ import {
   assertCanUseProjectAcceptanceSource,
   insertEnvelopeGuardingProjectAcceptance,
 } from './acceptance.ts';
+import { resolveMemberDisplayMap } from './approval.ts';
 import { verifySourceDocxProvenance } from './docx-convert.ts';
 import { appendSigningEvent } from './events.ts';
 import { freezeEnvelopeDepositSnapshot } from './deposit.ts';
@@ -466,6 +467,20 @@ async function assertDirectLinkEligible(ctx: CommandContext, templateId: string)
   if (row.status !== 'active') {
     throw new DomainError('SIGN_TEMPLATE_NOT_ACTIVE', 409, 'Direct signing links require an active template');
   }
+  const defaultApprover = await ctx.trx
+    .selectFrom('ludy_sign.template_approver')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('template_id', '=', templateId)
+    .limit(1)
+    .executeTakeFirst();
+  if (defaultApprover) {
+    throw new DomainError(
+      'SIGN_APPROVAL_REQUIRED',
+      409,
+      'Templates with default pre-send approvers cannot enable public direct signing links',
+    );
+  }
   const tdRows = await ctx.trx
     .selectFrom('ludy_sign.template_document')
     .select(['id'])
@@ -540,6 +555,7 @@ export const templateList = defineQuery({
         't.source_docx_file_id',
         't.merge_variables_json',
         't.version',
+        't.approval_mode',
         't.archived_at',
         't.created_at',
         't.updated_at',
@@ -598,6 +614,17 @@ export const templateList = defineQuery({
       }
     }
 
+    const approverRows = await ctx.trx
+      .selectFrom('ludy_sign.template_approver')
+      .select(['template_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('template_id', 'in', ids)
+      .execute();
+    const approverCountByTpl = new Map<string, number>();
+    for (const a of approverRows) {
+      approverCountByTpl.set(a.template_id, (approverCountByTpl.get(a.template_id) ?? 0) + 1);
+    }
+
     return {
       items: rows.map((r) => {
         const counts = roleCountByTpl.get(r.id) ?? { total: 0, nonCc: 0 };
@@ -607,6 +634,8 @@ export const templateList = defineQuery({
           title: r.title,
           description: r.description,
           routingMode: r.routing_mode,
+          approvalMode: r.approval_mode,
+          approverCount: approverCountByTpl.get(r.id) ?? 0,
           subject: r.subject,
           message: r.message,
           expiresInHours: r.expires_in_hours,
@@ -808,12 +837,26 @@ export const templateGet = defineQuery({
     `.execute(ctx.trx);
     const directLink = parseDirectLinkJson(linkRows[0]?.state ?? null);
 
+    const approverRows = await ctx.trx
+      .selectFrom('ludy_sign.template_approver')
+      .select(['id', 'step_order', 'approver_user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('template_id', '=', tpl.id)
+      .orderBy('step_order', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+    const approverNames = await resolveMemberDisplayMap(
+      ctx.trx,
+      approverRows.map((a) => a.approver_user_id),
+    );
+
     return {
       template: {
         id: tpl.id,
         title: tpl.title,
         description: tpl.description,
         routingMode: tpl.routing_mode,
+        approvalMode: tpl.approval_mode,
         allowDelegation: tpl.allow_delegation,
         subject: tpl.subject,
         message: tpl.message,
@@ -868,6 +911,12 @@ export const templateGet = defineQuery({
         formula: parseFieldFormula(f.formula_json),
       })),
       directLink,
+      approvers: approverRows.map((a) => ({
+        id: a.id,
+        stepOrder: a.step_order,
+        approverUserId: a.approver_user_id,
+        approverName: approverNames.get(a.approver_user_id) ?? a.approver_user_id,
+      })),
     };
   },
 });
@@ -3148,6 +3197,7 @@ export const templateInstantiate = defineCommand({
       'message',
       'status',
       'routing_mode',
+      'approval_mode',
       'allow_delegation',
       'source_kind',
       'source_id',
@@ -3227,6 +3277,16 @@ export const templateInstantiate = defineCommand({
     MAIL_MESSAGE_WRITE,
     WEBHOOK_DELIVERY_ENQUEUE_WRITE,
     ENVELOPE_DEPOSIT_FREEZE_WRITE,
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_approval_step', [
+      'org_id',
+      'envelope_id',
+      'round',
+      'step_order',
+      'approver_user_id',
+      'status',
+      'created_at',
+      'updated_at',
+    ]),
   ],
   handler: async (ctx, input) => {
     const userId = userIdOf(ctx);
@@ -3270,6 +3330,21 @@ export const templateInstantiate = defineCommand({
     }
 
     const roles = await loadTemplateRoles(ctx, tpl.id);
+    const defaultApprovers = await ctx.trx
+      .selectFrom('ludy_sign.template_approver')
+      .select(['step_order', 'approver_user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('template_id', '=', tpl.id)
+      .orderBy('step_order', 'asc')
+      .execute();
+
+    if (input.autoSend && defaultApprovers.length > 0) {
+      throw new DomainError(
+        'SIGN_APPROVAL_REQUIRED',
+        409,
+        'Templates with pre-send internal approvers cannot auto-send; instantiate as draft and complete approval first',
+      );
+    }
     const roleByKey = new Map(roles.map((r) => [r.role_key, r]));
     const recipientByKey = new Map<string, (typeof input.recipients)[number]>();
     for (const rec of input.recipients) {
@@ -3639,6 +3714,7 @@ export const templateInstantiate = defineCommand({
           message: input.message === undefined ? tpl.message : input.message,
           status: 'draft',
           routing_mode: tpl.routing_mode,
+          approval_mode: tpl.approval_mode,
           allow_delegation: input.allowDelegation ?? tpl.allow_delegation,
           source_kind: sourceKind,
           source_id: sourceId,
@@ -3782,6 +3858,67 @@ export const templateInstantiate = defineCommand({
         const s = insertedSigners[idx];
         if (s) signerByTemplateRoleId.set(r.templateRoleId, s);
       });
+    }
+
+    if (defaultApprovers.length > 0) {
+      const approverIds = defaultApprovers.map((a) => a.approver_user_id);
+      const { rows: activeMembers } = await sql<{ user_id: string; role: string }>`
+        SELECT user_id, role
+        FROM ludy_sign.active_member_roles_for_users(${ctx.orgId}::uuid, ${approverIds}::uuid[])
+      `.execute(ctx.trx);
+      const memberRoleMap = new Map(activeMembers.map((m) => [m.user_id, m.role]));
+      const eligibleApprovers: Array<{ step_order: number; approver_user_id: string }> = [];
+      for (const a of defaultApprovers) {
+        const mRole = memberRoleMap.get(a.approver_user_id);
+        if (!mRole) {
+          throw new DomainError(
+            'SIGN_APPROVAL_INVALID_APPROVER',
+            422,
+            'Default template approver is no longer an active non-viewer organization member',
+          );
+        }
+        if (sourceKind === 'hr_contract' && mRole !== 'owner' && mRole !== 'admin' && a.approver_user_id !== userId) {
+          throw new DomainError(
+            'SIGN_APPROVAL_INVALID_APPROVER',
+            422,
+            'HR contract default approver must be an organization owner or admin',
+          );
+        }
+        if (sourceKind === 'meeting_minutes') {
+          const { rows: mmRows } = await sql<{ allowed: boolean }>`
+            SELECT ludy_sign.is_meeting_minutes_reader_for_user(
+              ${ctx.orgId}::uuid,
+              ${sourceId}::uuid,
+              ${a.approver_user_id}::uuid
+            ) AS allowed
+          `.execute(ctx.trx);
+          if (!mmRows[0]?.allowed) {
+            throw new DomainError(
+              'SIGN_APPROVAL_INVALID_APPROVER',
+              422,
+              'Meeting-minutes default approver does not have access to the source meeting',
+            );
+          }
+        }
+        eligibleApprovers.push(a);
+      }
+      if (eligibleApprovers.length > 0) {
+        await ctx.trx
+          .insertInto('ludy_sign.envelope_approval_step')
+          .values(
+            eligibleApprovers.map((a) => ({
+              org_id: ctx.orgId,
+              envelope_id: env.id,
+              round: 0,
+              step_order: a.step_order,
+              approver_user_id: a.approver_user_id,
+              status: 'configured' as const,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })),
+          )
+          .execute();
+      }
     }
 
     const doc1EnvDocId = envDocByIndex.get(1) ?? null;

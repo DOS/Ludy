@@ -194,6 +194,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.followup.send',
       'meetings.followup.note_start',
       'meetings.followup.reply_start',
+      'meetings.quote_check.start',
       'meetings.deal_update.start',
       'meetings.deal_update.confirm',
       'meetings.next.confirm',
@@ -216,6 +217,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.import.start',
       'meetings.import.discard_empty',
       'meetings.import.take_transcript',
+      'meetings.import.transcript_file',
       'meetings.sample.dismiss',
     ]);
 
@@ -251,6 +253,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.transcript.word_lookalikes_status',
       'meetings.transcript.redact_candidates',
       'meetings.search',
+      'meetings.decisions.list',
+      'meetings.decisions.ask_lines',
       'meetings.transcript.status',
       'meetings.result.get',
       'meetings.action_item.source',
@@ -340,6 +344,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.followup.replies',
       'meetings.followup.reply_status',
       'meetings.followup.reply_facts',
+      'meetings.quote_check.status',
+      'meetings.quote_check.facts',
       'meetings.deal_update.status',
       'meetings.deal_update.facts',
       'meetings.next.status',

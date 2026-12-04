@@ -19,7 +19,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { AuditDetail } from '../components/audit-detail.tsx';
 import { AuditTargetPicker } from '../components/audit-target-picker.tsx';
 import { DateInput } from '../components/date-input.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, PageSkeleton, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, PageSkeleton, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { installedModules } from '../lib/org-modules.ts';
@@ -229,7 +229,7 @@ function AuditLog({ search }: { search: AuditSearch }) {
       {log.isLoading ? (
         <TableSkeleton columns={5} />
       ) : log.error && all.length === 0 ? (
-        <ErrorText>{errorMessage(log.error)}</ErrorText>
+        <LoadError error={log.error} refetch={log.refetch} isFetching={log.isFetching} />
       ) : rows.length === 0 && !log.hasNextPage ? (
         <Empty title={hidden > 0 ? t('onlySystem', { count: String(hidden) }) : t('empty')} />
       ) : rows.length === 0 ? (
@@ -283,7 +283,7 @@ function AuditLog({ search }: { search: AuditSearch }) {
           {hideSystem && hidden > 0 && <p className="mt-3 text-xs text-muted-foreground">{t('systemHidden', { count: String(hidden) })}</p>}
           {log.error && (
             <div className="mt-3">
-              <ErrorText>{errorMessage(log.error)}</ErrorText>
+              <LoadError error={log.error} refetch={log.refetch} isFetching={log.isFetching} />
             </div>
           )}
           {log.hasNextPage && (

@@ -135,7 +135,7 @@ export function BankMatchedPage() {
       ) : matched.error ? (
         <ErrorText>{errorMessage(matched.error)}</ErrorText>
       ) : items.length === 0 ? (
-        <Empty title={t('empty')} />
+        <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <>
           <DataTable

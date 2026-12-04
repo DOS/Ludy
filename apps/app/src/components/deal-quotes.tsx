@@ -38,11 +38,14 @@ import { DealOrders, QuoteDecisionPanel, canDecideQuote, type QuoteDecisionMode 
 import { QuoteDealOffers } from './quote-deal-offers.tsx';
 import { QUOTE_SETTINGS_ID } from './quote-settings-card.tsx';
 import { NewLink, QuoteLinks, QuoteSendPanel, quoteLabel, refreshQuoteQueries } from './quote-send.tsx';
+import { QuoteMinutesCheck } from './quote-minutes-check.tsx';
 import { QuoteSignHandoff, signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
+import { meetingsInstalled } from './linked-meetings.tsx';
 import { ErrorText, Field } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import { useModulesVersion } from '../lib/org-modules.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 
 const refreshQuotes = refreshQuoteQueries;
@@ -184,6 +187,7 @@ type SentState = { link: QuoteLinkCreated | null; mailed: string | null };
 
 // `sent` lives in the parent: a send bumps the quote's version, which remounts the editor (its key holds the version), and the link is shown once.
 function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; canEdit: boolean; sent: SentState | null; onSent: (done: SentState) => void; onClose: () => void }) {
+  useModulesVersion();
   const t = useTranslations('quotes');
   const { locale } = useLocaleSetting();
   const readOnly = quote.status !== 'draft';
@@ -372,6 +376,7 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
           {sent.mailed ? t('send.mailedTo', { to: sent.mailed }) : t('send.mailed')}
         </p>
       )}
+      {!readOnly && canEdit && !sent && meetingsInstalled() && <QuoteMinutesCheck key={`${quote.id}-${quote.version}`} quoteId={quote.id} quoteVersion={quote.version} dirty={dirty} />}
       {!readOnly && canEdit && !sent && <QuoteSendPanel quote={quote} dirty={dirty} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
       {readOnly && <QuoteLinks quote={quote} canEdit={canEdit} />}
       {invalid !== null && <ErrorText>{t('editor.lineInvalid', { n: String(invalid) })}</ErrorText>}

@@ -33,7 +33,17 @@ const allGood: DomainReads = {
   dkim: ok(`v=DKIM1; k=rsa; p=${KEY}`),
   dmarc: ok('v=DMARC1; p=none'),
 };
-const good: DomainEvaluation = { txtOk: true, spfOk: true, dkimOk: true, dmarcPresent: true, unavailable: false };
+const good: DomainEvaluation = {
+  txtOk: true,
+  spfOk: true,
+  dkimOk: true,
+  dmarcPresent: true,
+  unavailable: false,
+  txtChecked: true,
+  spfChecked: true,
+  dkimChecked: true,
+  dmarcChecked: true,
+};
 
 describe('normalizeDomain', () => {
   it('keeps a public domain, lower cased, without a trailing dot, and turns an international name into punycode', () => {
@@ -83,15 +93,36 @@ describe('evaluateReads', () => {
   it('wants exactly one SPF record that authorizes senders before any all directive and, with a deployment include, names it there', () => {
     const spf = (...values: string[]) => evaluateReads({ ...allGood, spf: ok(...values) }, facts, 'spf.provider.test').spfOk;
     expect(spf('v=spf1 include:spf.provider.test ~all')).toBe(true);
+    expect(spf('v=spf1 +include:spf.provider.test ~all')).toBe(true);
+    expect(spf('v=spf1 mx +include:SPF.Provider.test -all')).toBe(true);
     expect(spf('v=spf1 mx include:SPF.Provider.test -all')).toBe(true);
+    expect(spf('v=spf1 -include:spf.provider.test ~all')).toBe(false);
+    expect(spf('v=spf1 ~include:spf.provider.test ~all')).toBe(false);
+    expect(spf('v=spf1 ?include:spf.provider.test ~all')).toBe(false);
+    expect(spf('v=spf1 -include:spf.provider.test +include:spf.provider.test ~all')).toBe(false);
+    expect(spf('v=spf1 include:spf.provider.test.evil.com ~all')).toBe(false);
+    expect(spf('v=spf1 +include:spf.provider.test.evil.com ~all')).toBe(false);
+    expect(spf('v=spf1 include:evil-spf.provider.test ~all')).toBe(false);
+    expect(spf('v=spf1 xinclude:spf.provider.test ~all')).toBe(false);
+    expect(spf('v=spf1 include:spf.provider.test/extra ~all')).toBe(false);
+    expect(spf('v=spf1 redirect=spf.provider.test')).toBe(false);
     expect(spf('v=spf1 include:other.test ~all')).toBe(false);
     expect(spf('v=spf1 -all include:spf.provider.test')).toBe(false);
+    expect(spf('v=spf1 -all +include:spf.provider.test')).toBe(false);
     expect(spf('v=spf1 include:spf.provider.test +all')).toBe(false);
+    expect(spf('v=spf1 +include:spf.provider.test +all')).toBe(false);
     expect(spf('v=spf1 include:spf.provider.test all')).toBe(false);
     expect(spf('v=spf1 include:spf.provider.test ~all', 'v=spf1 include:spf.provider.test -all')).toBe(false);
     expect(spf('google-site-verification=abc')).toBe(false);
     // Without a deployment include an authorizing mechanism before `all` is still required; bare `v=spf1 -all` denies all senders.
     expect(evaluateReads({ ...allGood, spf: ok('v=spf1 ip4:203.0.113.5 -all') }, facts, null).spfOk).toBe(true);
+    expect(evaluateReads({ ...allGood, spf: ok('v=spf1 +ip4:203.0.113.5 -all') }, facts, null).spfOk).toBe(true);
+    expect(evaluateReads({ ...allGood, spf: ok('v=spf1 +include:other.test -all') }, facts, null).spfOk).toBe(true);
+    expect(evaluateReads({ ...allGood, spf: ok('v=spf1 -include:other.test -all') }, facts, null).spfOk).toBe(false);
+    expect(evaluateReads({ ...allGood, spf: ok('v=spf1 ~include:other.test -all') }, facts, null).spfOk).toBe(false);
+    expect(evaluateReads({ ...allGood, spf: ok('v=spf1 ?include:other.test -all') }, facts, null).spfOk).toBe(false);
+    expect(evaluateReads({ ...allGood, spf: ok('v=spf1 +redirect=_spf.other.test') }, facts, null).spfOk).toBe(false);
+    expect(evaluateReads({ ...allGood, spf: ok('v=spf1 include: -all') }, facts, null).spfOk).toBe(false);
     expect(evaluateReads({ ...allGood, spf: ok('v=spf1 -all') }, facts, null).spfOk).toBe(false);
     expect(evaluateReads({ ...allGood, spf: ok('v=spf1 +all') }, facts, null).spfOk).toBe(false);
   });
@@ -114,15 +145,74 @@ describe('evaluateReads', () => {
     expect(evaluateReads({ ...allGood, dmarc: none }, facts, null).dmarcPresent).toBe(false);
   });
 
-  it('says nothing when indeterminate, but advances when answered lookups already disprove the domain', () => {
-    expect(evaluateReads({ ...allGood, dkim: { ok: false } }, facts, null).unavailable).toBe(true);
-    expect(evaluateReads({ ...allGood, spf: { ok: false } }, facts, null).unavailable).toBe(true);
-    expect(evaluateReads({ ...allGood, verify: none, dkim: { ok: false } }, facts, null)).toMatchObject({ unavailable: false, txtOk: false });
-    expect(evaluateReads({ ...allGood, spf: none, dkim: none, verify: { ok: false } }, facts, null).unavailable).toBe(false);
-    expect(evaluateReads({ ...allGood, spf: none, dkim: { ok: false } }, facts, null).unavailable).toBe(true);
+  it('says nothing when indeterminate, but advances when answered lookups already prove or disprove the domain', () => {
+    // When TXT and SPF pass, a DKIM timeout does not mark the check unavailable.
+    expect(evaluateReads({ ...allGood, dkim: { ok: false } }, facts, null)).toMatchObject({
+      unavailable: false,
+      txtOk: true,
+      spfOk: true,
+      dkimOk: false,
+      dkimChecked: false,
+      txtChecked: true,
+      spfChecked: true,
+      dmarcChecked: true,
+    });
+    // When TXT and DKIM pass, an SPF timeout does not mark the check unavailable.
+    expect(evaluateReads({ ...allGood, spf: { ok: false } }, facts, null)).toMatchObject({
+      unavailable: false,
+      txtOk: true,
+      spfOk: false,
+      dkimOk: true,
+      spfChecked: false,
+      txtChecked: true,
+      dkimChecked: true,
+      dmarcChecked: true,
+    });
+    // When the passing alternative is missing, a timeout on the remaining mechanism keeps unavailable = true.
+    expect(evaluateReads({ ...allGood, spf: none, dkim: { ok: false } }, facts, null)).toMatchObject({
+      unavailable: true,
+      spfChecked: true,
+      dkimChecked: false,
+    });
+    expect(evaluateReads({ ...allGood, dkim: none, spf: { ok: false } }, facts, null)).toMatchObject({
+      unavailable: true,
+      spfChecked: false,
+      dkimChecked: true,
+    });
+    expect(evaluateReads({ ...allGood, verify: none, dkim: { ok: false } }, facts, null)).toMatchObject({
+      unavailable: false,
+      txtOk: false,
+      txtChecked: true,
+      dkimChecked: false,
+    });
+    expect(evaluateReads({ ...allGood, spf: none, dkim: none, verify: { ok: false } }, facts, null)).toMatchObject({
+      unavailable: false,
+      txtChecked: false,
+      spfChecked: true,
+      dkimChecked: true,
+    });
     // DMARC alone cannot freeze the status: a broken DMARC lookup reads as no record.
-    expect(evaluateReads({ ...allGood, dmarc: { ok: false } }, facts, null)).toMatchObject({ unavailable: false, dmarcPresent: false, txtOk: true });
-    expect(evaluateReads({ ...allGood, verify: { ok: false } }, facts, null)).toMatchObject({ unavailable: true, txtOk: false });
+    expect(evaluateReads({ ...allGood, dmarc: { ok: false } }, facts, null)).toMatchObject({
+      unavailable: false,
+      dmarcPresent: false,
+      dmarcChecked: false,
+      txtOk: true,
+    });
+    // Unrelated TXT timeout marks unavailable = true while preserving dmarcChecked = true for confirmed DMARC removal.
+    expect(evaluateReads({ ...allGood, verify: { ok: false }, dmarc: none }, facts, null)).toMatchObject({
+      unavailable: true,
+      txtOk: false,
+      dmarcPresent: false,
+      txtChecked: false,
+      dmarcChecked: true,
+    });
+    expect(evaluateReads({ ...allGood, verify: { ok: false }, dmarc: { ok: false } }, facts, null)).toMatchObject({
+      unavailable: true,
+      txtOk: false,
+      dmarcPresent: false,
+      txtChecked: false,
+      dmarcChecked: false,
+    });
     expect(evaluateReads(allGood, facts, null).unavailable).toBe(false);
   });
 });

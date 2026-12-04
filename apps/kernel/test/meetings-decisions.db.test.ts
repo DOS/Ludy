@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The decision register (Meetings #6257, slice 1) on a real database: the decisions of the PUBLISHED minutes the caller reads, newest meeting first, read at the time of the question under the caller's own row
+// security. An attendees-only meeting the caller does not read is not a row (and not in a series count), another organization's decisions are never there, the recorder's draft is never shown, a redacted
+// line shows its mark, and a deleted meeting or one past its text date is gone with no code of its own. Nothing is stored: the tests change the minutes and read again.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { DecisionRegister } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const DAY_MS = 86_400_000;
+const VN_MS = 7 * 3_600_000;
+
+// The Vietnam calendar day `offset` days from now, and the instant 09:00 of it.
+const vnDay = (offset: number): string => new Date(Date.now() + VN_MS + offset * DAY_MS).toISOString().slice(0, 10);
+const vnInstant = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) - VN_MS + 9 * 3_600_000).toISOString();
+
+suite('the decision register (#6257)', () => {
+  const dbName = `ludy_test_decisions_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let orgId = '';
+  let otherOrgId = '';
+  let runtime: Runtime;
+  const users: Record<string, string> = {};
+  const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const list = (who: string, input: Record<string, unknown> = {}, org = orgId) => runtime.query<DecisionRegister>('meetings.decisions.list', input, { actor: asUser(who), orgId: org });
+  const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+  const texts = (r: DecisionRegister): string[] => r.rows.map((row) => row.text);
+
+  // A meeting recorded by `rec`, held at 09:00 in Vietnam `daysAgo` days ago, readable by `readers` when it is attendees-only, with the decisions of its published minutes (and a draft's, when asked).
+  async function meeting(
+    over: { daysAgo?: number; visibility?: 'attendees' | 'org'; readers?: string[]; title?: string; seriesId?: string | null; decisions?: unknown[]; draft?: unknown[]; org?: string; recorder?: string } = {},
+  ): Promise<string> {
+    const id = randomUUID();
+    const org = over.org ?? orgId;
+    const recorder = over.recorder ?? 'rec';
+    const held = vnInstant(vnDay(-(over.daysAgo ?? 1)));
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, series_id)
+       VALUES ($1, $2, $5, 'vi', $4::timestamptz, $4::timestamptz + interval '1 hour', 3600, $3, $6, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365, $7)`,
+      [org, id, users[recorder], held, over.title ?? `Họp ${id.slice(0, 4)}`, over.visibility ?? 'org', over.seriesId ?? null],
+    );
+    for (const who of over.readers ?? []) await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [org, randomUUID(), id, users[who]]);
+    if (over.decisions !== undefined) await result(id, 'published', over.decisions, org);
+    if (over.draft !== undefined) await result(id, 'draft', over.draft, org);
+    return id;
+  }
+  async function result(meetingId: string, stage: 'draft' | 'published', decisions: unknown[], org = orgId): Promise<void> {
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted) VALUES ($1, $2, $3, 'Tóm tắt', $4::jsonb, 'manual', $5, false)`,
+      [org, randomUUID(), meetingId, JSON.stringify(decisions), stage],
+    );
+  }
+  async function link(meetingId: string, column: 'deal_id' | 'project_id', targetId: string): Promise<void> {
+    await sqlAdmin(`INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, ${column}, created_by) VALUES ($1, $2, $3, $4, $5)`, [orgId, randomUUID(), meetingId, targetId, users.rec]);
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw' });
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    const appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    pools.push(appPool);
+    const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
+    runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
+    for (const key of ['owner', 'rec', 'lan', 'other', 'out']) users[key] = await upsertIdentity(createDb(appPool), { issuer: 'dec', subject: key, email: `${key}@dec.test`, name: key });
+    orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Sổ Quyết Định')).orgId;
+    otherOrgId = (await createOrg(runtime, asUser('out'), 'Công ty Khác')).orgId;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member')`, [orgId, users.rec, users.lan, users.other]);
+    // `rec` also records in the other organization's name for the cross-organization case: a member of it.
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [otherOrgId, users.rec]);
+  }, 300_000);
+
+  beforeEach(async () => {
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = ANY($1::uuid[])', [[orgId, otherOrgId]]);
+  });
+
+  afterAll(async () => {
+    for (const pool of pools) await pool.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('lists the decisions of the published minutes, newest meeting first and in the order of the minutes, with the meeting, its day and its place', async () => {
+    const older = await meeting({ daysAgo: 5, title: 'Họp cũ', decisions: ['Chọn nhà cung cấp A', 'Dừng chạy quảng cáo'] });
+    const newer = await meeting({ daysAgo: 1, title: 'Họp mới', decisions: ['Tăng giá 5%'] });
+    const r = await list('lan');
+    expect(texts(r)).toEqual(['Tăng giá 5%', 'Chọn nhà cung cấp A', 'Dừng chạy quảng cáo']);
+    expect(r.rows[0]).toMatchObject({ meetingId: newer, meetingTitle: 'Họp mới', heldOn: vnDay(-1), position: 1, seriesId: null });
+    expect(r.rows[1]).toMatchObject({ meetingId: older, heldOn: vnDay(-5), position: 1 });
+    expect(r.rows[2]).toMatchObject({ meetingId: older, position: 2 });
+    expect(r.hasMore).toBe(false);
+  });
+
+  it('never shows the recorder\'s draft, whatever the recorder can read, and nothing of a meeting with no published decisions', async () => {
+    await meeting({ title: 'Đã công bố', decisions: ['Quyết định đã công bố'], draft: ['Quyết định nháp chưa công bố'] });
+    await meeting({ title: 'Chỉ có bản nháp', draft: ['Chỉ ở bản nháp'] });
+    await meeting({ title: 'Không có quyết định', decisions: [] });
+    for (const who of ['rec', 'owner', 'lan']) expect(texts(await list(who))).toEqual(['Quyết định đã công bố']);
+  });
+
+  it('shows an attendees-only meeting only to its recorder and readers, and counts it for no one else (not even in a series)', async () => {
+    const series = randomUUID();
+    await meeting({ daysAgo: 3, visibility: 'org', title: 'Họp tuần của cả công ty', seriesId: series, decisions: ['Quyết định mở cho cả công ty'] });
+    await meeting({ daysAgo: 2, visibility: 'attendees', readers: ['lan'], title: 'Họp riêng ban giám đốc', seriesId: randomUUID(), decisions: ['Quyết định riêng của ban giám đốc'] });
+    expect(texts(await list('rec'))).toEqual(['Quyết định riêng của ban giám đốc', 'Quyết định mở cho cả công ty']);
+    expect(texts(await list('lan'))).toEqual(['Quyết định riêng của ban giám đốc', 'Quyết định mở cho cả công ty']);
+    for (const who of ['other', 'owner']) {
+      const r = await list(who);
+      expect(texts(r)).toEqual(['Quyết định mở cho cả công ty']);
+      // The private meeting's series and its title are not offered either.
+      expect(r.series).toEqual([{ seriesId: series, title: 'Họp tuần của cả công ty', meetings: 1 }]);
+      expect(JSON.stringify(r)).not.toContain('ban giám đốc');
+    }
+  });
+
+  it('never shows another organization\'s decisions, and a series of another organization matches nothing', async () => {
+    const foreignSeries = randomUUID();
+    await meeting({ org: otherOrgId, recorder: 'out', seriesId: foreignSeries, title: 'Họp của công ty khác', decisions: ['Quyết định của công ty khác'] });
+    await meeting({ title: 'Họp của chúng ta', decisions: ['Quyết định của chúng ta'] });
+    // The same person, a member of both, sees each organization's decisions only in that organization.
+    expect(texts(await list('rec'))).toEqual(['Quyết định của chúng ta']);
+    expect(texts(await list('rec', {}, otherOrgId))).toEqual(['Quyết định của công ty khác']);
+    expect((await list('lan', { seriesId: foreignSeries })).rows).toEqual([]);
+    expect(JSON.stringify(await list('lan'))).not.toContain('khác');
+  });
+
+  it('filters by series, by a linked deal, by a linked project and by the days the meeting was held', async () => {
+    const series = randomUUID();
+    const deal = randomUUID();
+    const project = randomUUID();
+    const a = await meeting({ daysAgo: 10, title: 'Họp A', seriesId: series, decisions: ['Quyết định A'] });
+    const b = await meeting({ daysAgo: 6, title: 'Họp B', seriesId: series, decisions: ['Quyết định B'] });
+    const c = await meeting({ daysAgo: 2, title: 'Họp C', decisions: ['Quyết định C'] });
+    await link(a, 'deal_id', deal);
+    await link(c, 'project_id', project);
+    expect(texts(await list('lan', { seriesId: series }))).toEqual(['Quyết định B', 'Quyết định A']);
+    expect(texts(await list('lan', { dealId: deal }))).toEqual(['Quyết định A']);
+    expect(texts(await list('lan', { projectId: project }))).toEqual(['Quyết định C']);
+    expect(texts(await list('lan', { from: vnDay(-6), to: vnDay(-2) }))).toEqual(['Quyết định C', 'Quyết định B']);
+    expect(texts(await list('lan', { from: vnDay(-6) }))).toEqual(['Quyết định C', 'Quyết định B']);
+    expect(texts(await list('lan', { to: vnDay(-6) }))).toEqual(['Quyết định B', 'Quyết định A']);
+    expect(texts(await list('lan', { seriesId: series, dealId: deal, from: vnDay(-10), to: vnDay(-10) }))).toEqual(['Quyết định A']);
+    // The filters a person can choose: the series and the linked deals and projects of the meetings they read.
+    const r = await list('lan');
+    expect(r.series).toEqual([{ seriesId: series, title: 'Họp B', meetings: 2 }]);
+    expect(r.deals).toEqual([deal]);
+    expect(r.projects).toEqual([project]);
+    expect(b).toBeTruthy();
+  });
+
+  it('shows a link only to the readers of its meeting: no deal or project of an attendees-only meeting is offered to another member', async () => {
+    const deal = randomUUID();
+    const m = await meeting({ visibility: 'attendees', readers: ['lan'], decisions: ['Quyết định riêng'] });
+    await link(m, 'deal_id', deal);
+    expect((await list('lan')).deals).toEqual([deal]);
+    expect((await list('other')).deals).toEqual([]);
+    expect((await list('other', { dealId: deal })).rows).toEqual([]);
+  });
+
+  it('finds words with or without Vietnamese marks and in any case, needs every word, and reads no typed character as a pattern', async () => {
+    await meeting({ daysAgo: 4, decisions: ['Chiết khấu 10% cho khách cũ', 'Giá trị_tối thiểu là 5 triệu'] });
+    await meeting({ daysAgo: 3, decisions: ['Chiết khấu bậc thang cho đại lý'] });
+    expect(texts(await list('lan', { q: 'chiet khau' }))).toEqual(['Chiết khấu bậc thang cho đại lý', 'Chiết khấu 10% cho khách cũ']);
+    expect(texts(await list('lan', { q: 'CHIẾT KHẤU đại' }))).toEqual(['Chiết khấu bậc thang cho đại lý']);
+    expect(texts(await list('lan', { q: 'chiet khau dai ly khach' }))).toEqual([]);
+    // `%` and `_` are not patterns: a word is folded as search folds it (every run of other characters is a space), so "10%" is the word 10 and "trị_tối" the two words trị tối.
+    expect(texts(await list('lan', { q: '10%' }))).toEqual(['Chiết khấu 10% cho khách cũ']);
+    expect(texts(await list('lan', { q: 'tri_toi' }))).toEqual(['Giá trị_tối thiểu là 5 triệu']);
+    // A word that folds to nothing is no filter (never a match of everything by accident, never a hidden one).
+    expect(texts(await list('lan', { q: '%' }))).toHaveLength(3);
+    expect(texts(await list('lan', { q: '_' }))).toHaveLength(3);
+    expect(texts(await list('lan', { q: '- 10%' }))).toEqual(['Chiết khấu 10% cho khách cũ']);
+    // Spaces only is no filter.
+    expect((await list('lan', { q: '   ' })).rows).toHaveLength(3);
+  });
+
+  it('pages the list: a page, whether there is a next one, the next page, and an offset beyond the cap is refused', async () => {
+    await meeting({ daysAgo: 3, decisions: ['Một', 'Hai', 'Ba'] });
+    await meeting({ daysAgo: 1, decisions: ['Bốn', 'Năm'] });
+    const first = await list('lan', { limit: 2 });
+    expect(texts(first)).toEqual(['Bốn', 'Năm']);
+    expect(first.hasMore).toBe(true);
+    const second = await list('lan', { limit: 2, offset: 2 });
+    expect(texts(second)).toEqual(['Một', 'Hai']);
+    expect(second.hasMore).toBe(true);
+    const third = await list('lan', { limit: 2, offset: 4 });
+    expect(texts(third)).toEqual(['Ba']);
+    expect(third.hasMore).toBe(false);
+    expect(await refuses(list('lan', { offset: 1001 }))).not.toBeNull();
+    expect(await refuses(list('lan', { limit: 51 }))).not.toBeNull();
+    expect(await refuses(list('lan', { from: vnDay(-1), to: vnDay(-3) }))).not.toBeNull();
+    // A day that is not on the calendar is refused as input, not as a database error.
+    expect(await refuses(list('lan', { from: '2026-02-31' }))).toBe('VALIDATION');
+    // The last reachable page never says there is a next one.
+    expect((await list('lan', { limit: 50, offset: 1000 })).hasMore).toBe(false);
+  });
+
+  it('leaves an audit row for the read that holds no word typed', async () => {
+    await meeting({ decisions: ['Quyết định có từ khóa riêng'] });
+    await list('lan', { q: 'tukhoa-rieng-qqzz' });
+    const rows = (await sqlAdmin<{ row: string }>(`SELECT row_to_json(a)::text AS row FROM ludy_kernel.audit_event a WHERE a.org_id = $1 AND a.command = 'meetings.decisions.list'`, [orgId])).rows;
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) expect(r.row).not.toContain('qqzz');
+  });
+
+  it('skips a blank line, and shows a redacted line with its mark exactly as it is stored', async () => {
+    // (The table keeps every line a string, so a blank one is the only line with no decision in it.)
+    const m = await meeting({ decisions: ['   ', 'Quyết định thật'] });
+    expect(texts(await list('lan'))).toEqual(['Quyết định thật']);
+    // A person's erasure rewrites the line in place; the register shows what is there, never the original.
+    await sqlAdmin(`UPDATE ludy_meetings.meeting_result SET decisions = '["Giao hàng cho [đã che] vào thứ Sáu"]'::jsonb WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`, [orgId, m]);
+    expect(texts(await list('lan'))).toEqual(['Giao hàng cho [đã che] vào thứ Sáu']);
+  });
+
+  it('drops the rows of a meeting that is deleted and of one past its text date, with nothing else done', async () => {
+    const gone = await meeting({ daysAgo: 3, title: 'Họp sẽ xóa', decisions: ['Quyết định của họp sẽ xóa'] });
+    const old = await meeting({ daysAgo: 2, title: 'Họp quá hạn', decisions: ['Quyết định của họp quá hạn'] });
+    await meeting({ daysAgo: 1, title: 'Họp còn', decisions: ['Quyết định của họp còn'] });
+    expect(texts(await list('lan'))).toHaveLength(3);
+    await runtime.execute('meetings.meeting.delete', { meetingId: gone }, { actor: asUser('rec'), orgId });
+    expect(texts(await list('lan'))).toEqual(['Quyết định của họp còn', 'Quyết định của họp quá hạn']);
+    // Past its text date the meeting is gone for every reader, though the nightly purge has not run.
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2`, [orgId, old]);
+    expect(texts(await list('lan'))).toEqual(['Quyết định của họp còn']);
+  });
+
+  it('writes nothing: the read leaves the minutes, the results and the meeting table as they were', async () => {
+    const m = await meeting({ decisions: ['Quyết định bất biến'] });
+    const snapshot = async () => (await sqlAdmin<{ s: string }>(`SELECT pg_catalog.md5(string_agg(r::text, '|' ORDER BY r.id)) AS s FROM ludy_meetings.meeting_result r WHERE r.org_id = $1`, [orgId])).rows[0]!.s;
+    const before = await snapshot();
+    await list('lan');
+    await list('rec', { q: 'bat bien' });
+    expect(await snapshot()).toBe(before);
+    expect(m).toBeTruthy();
+  });
+});

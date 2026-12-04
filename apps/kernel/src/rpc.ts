@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type GithubClient } from '@ludy/github';
@@ -13,10 +13,10 @@ import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
-import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeDomain } from '@ludy/mod-email';
+import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -43,6 +43,8 @@ import {
   SummaryFigureError,
   type DraftRequest,
   type DraftResult,
+  type EmailWriter,
+  type EmailWriterBlock,
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
@@ -189,6 +191,7 @@ import {
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
   evaluateEnvelopePlaybook,
+  generateSignApprovalBrief,
   prefillSignTemplateVariables,
   proposeEnvelopeAnalysis,
   proposeEnvelopeKycCheck,
@@ -200,7 +203,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -551,6 +554,8 @@ export interface RpcChannels {
   nativePush?: boolean;
   // Projects GitHub Integration client (#5158, ADR-0060): fixed host api.github.com through guardedRequest.
   github?: GithubClient;
+  // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -654,6 +659,26 @@ export function takeSandboxStamp(stamps: Map<string, number[]>, orgId: string, n
   return true;
 }
 
+function fitCampaignSubject(raw: string, qcLabelEnabled: boolean, maxLen = 240): string {
+  const normalized = normalizeCampaignSubject(raw, qcLabelEnabled);
+  if (normalized.length <= maxLen) return normalized;
+  const prefix = qcLabelEnabled ? '[QC] ' : '';
+  const body = qcLabelEnabled ? normalized.slice(prefix.length) : normalized;
+  const budget = Math.max(0, maxLen - prefix.length);
+  let cut = body.slice(0, budget);
+  // Avoid cutting inside an unclosed {{merge_field}} token.
+  const lastOpen = cut.lastIndexOf('{{');
+  const lastClose = cut.lastIndexOf('}}');
+  if (lastOpen > lastClose) {
+    cut = cut.slice(0, lastOpen);
+  }
+  const lastSpace = cut.lastIndexOf(' ');
+  if (lastSpace > Math.floor(budget * 0.6)) {
+    cut = cut.slice(0, lastSpace);
+  }
+  return normalizeCampaignSubject(cut.trim(), qcLabelEnabled).slice(0, maxLen);
+}
+
 // sendInviteMail unset: invite mail is off (tests, or an embedder without mail). channels unset: no channel can be
 // connected through the API (the list and disconnect still work).
 // taxLookup unset: the public tax registry lookup is off (issue #324, TAX_CODE_LOOKUP_URL).
@@ -733,6 +758,7 @@ export function createRpcHandler(
   // Notes v2 (#3563): independent budgets for Vy daily planner and unfiled inbox organizer.
   const noteTodoPlanBudget = draftBucket(6, 30);
   const noteOrganizeBudget = draftBucket(6, 30);
+  const emailDrafts = draftBucket();
   const suggestionBudget = () => draftBucket(12, 60);
   const conversationAi: ConversationAi = { reader: conversationReader ?? null, intentBudget: suggestionBudget(), contactBudget: suggestionBudget(), cache: new IntentCache() };
   // The sales coworker's guess at the company a person works at (#2438) has a budget of its own, and the same reader and model.
@@ -2488,6 +2514,7 @@ export function createRpcHandler(
       create: os.meetings.create.handler(meetingsOptionalKeyCommand('meetings.meeting.create')),
       importStart: os.meetings.importStart.handler(meetingsCommand('meetings.import.start')),
       importDiscardEmpty: os.meetings.importDiscardEmpty.handler(meetingsCommand('meetings.import.discard_empty')),
+      importTranscriptFile: os.meetings.importTranscriptFile.handler(meetingsOptionalKeyCommand('meetings.import.transcript_file')),
       next: {
         status: os.meetings.next.status.handler(meetingsQuery('meetings.next.status')),
         confirm: os.meetings.next.confirm.handler(meetingsCommand('meetings.next.confirm')),
@@ -2642,6 +2669,12 @@ export function createRpcHandler(
         detach: os.meetings.minutesHr.detach.handler(meetingsCommand('meetings.minutes.detach_hr')),
       },
       search: os.meetings.search.handler(meetingsQuery('meetings.search')),
+      decisions: {
+        list: os.meetings.decisions.list.handler(meetingsQuery('meetings.decisions.list')),
+        ask: os.meetings.decisions.ask.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingDecisionsAsk({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: asks, price: aiPrice }, orgId, actor, input)),
+        ),
+      },
       speakingStyle: { get: os.meetings.speakingStyle.get.handler(meetingsQuery('meetings.speaking_style.get')) },
       transcript: {
         get: os.meetings.transcript.get.handler(meetingsQuery('meetings.transcript.get')),
@@ -2826,6 +2859,30 @@ export function createRpcHandler(
         status: os.meetings.decisionConflict.status.handler(meetingsQuery('meetings.decision_conflict.status')),
         check: os.meetings.decisionConflict.check.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingDecisionConflict({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
+        ),
+      },
+      quoteCheck: {
+        status: os.meetings.quoteCheck.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) =>
+            quoteCheckStatusOf(
+              { runtime, model: summaryModel, meter: aiMeter ?? (() => null), price: aiPrice },
+              orgId,
+              actor,
+              input.quoteId,
+              input.quoteVersion !== undefined ? { quoteVersion: input.quoteVersion } : undefined,
+            ),
+          ),
+        ),
+        check: os.meetings.quoteCheck.check.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) =>
+            runMeetingQuoteCheck(
+              { runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries },
+              orgId,
+              actor,
+              input.quoteId,
+              input.quoteVersion !== undefined ? { quoteVersion: input.quoteVersion } : undefined,
+            ),
+          ),
         ),
       },
       // "Viết thành quy trình" (#5888): `status` feeds the button, `propose` runs the recorder's own Vy once, stores the checked proposal in the run's private result and returns it, with the run's id, to the browser.
@@ -5272,8 +5329,9 @@ export function createRpcHandler(
           inFinance(context, async (orgId, actor) => {
             const rows = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
             // The flow follows the public id (#5491): a connection whose id is the deployment's current partner id is on the partner app (`partnerApp`), so the card and the consent address agree whatever the column says.
-            // The `partner_app` column (#5500) drives WORDING only: a connection made on Ludy's own app (marked) that is no longer on the deployment's current app, while its adapter is offered here, is `partnerAppChanged`.
-            // A partner seller has no key to fix, so the card tells them to connect again. An adapter that is off says nothing.
+            // The `partner_app` column (#5500) marks a connection made on Ludy's own app. A marked connection that is no longer on the deployment's current app, while its adapter is offered here, is `partnerAppChanged`: a
+            // partner seller has no key to fix, so the card tells them to connect again, and Authorize is refused for it (#5565, the same `partnerAppStateOf`). An adapter that is off says nothing. The marker also decides, in SQL,
+            // that `marketplace_hook_set` never makes a key address for such a connection (#5550); the flow flag `partnerApp` below still follows the public id, not the column.
             return rows.map((raw) => {
               const { partnerApp: _marker, ...row } = raw;
               const state = partnerAppStateOf(raw);
@@ -6311,6 +6369,7 @@ export function createRpcHandler(
       ),
       campaigns: os.email.campaigns.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.list', input, { actor, orgId }))),
       campaign: os.email.campaign.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.get', input, { actor, orgId }))),
+      campaignAnalytics: os.email.campaignAnalytics.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.analytics', input, { actor, orgId }))),
       createCampaign: os.email.createCampaign.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -6376,6 +6435,143 @@ export function createRpcHandler(
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('email.guard.resume', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      lint: os.email.lint.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.lint', input, { actor, orgId })),
+      ),
+      draftCampaignWithAi: os.email.draftCampaignWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không soạn được chiến dịch email');
+          }
+          const lintPre = await runtime.query<EmailLintResult>(
+            'email.lint',
+            { kind: 'campaign', subject: 'x', preheader: '', blocks: [] },
+            { actor, orgId },
+          );
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang soạn nháp email bằng AI, hãy đợi xong rồi thử lại'
+                : 'Đã soạn bằng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let draftResult: Awaited<ReturnType<Pick<EmailWriter, 'draft'>['draft']>>;
+          try {
+            draftResult = await emailWriter.draft({
+              brief: input.brief,
+              audienceDescription: input.audienceDescription ?? null,
+              voice: input.voice ?? null,
+              language: input.language,
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] draft failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError('AI_DRAFT_FAILED', 503, `${COWORKERS.marketing} không soạn được chiến dịch email lúc này, hãy thử lại sau`);
+          } finally {
+            ticket.release();
+          }
+          if (draftResult.kind !== 'draft') {
+            throw new DomainError('AI_DRAFT_EMPTY', 422, `${COWORKERS.marketing} không soạn được chiến dịch email từ mô tả này, hãy viết rõ hơn`);
+          }
+          const subject = fitCampaignSubject(draftResult.draft.subject, lintPre.qcLabelEnabled);
+          const blocks = draftResult.draft.blocks as EmailBlock[];
+          const lintIssues = lintEmailCampaignContent({
+            subject,
+            preheader: draftResult.draft.preheader,
+            blocks,
+            qcLabelEnabled: lintPre.qcLabelEnabled,
+          });
+          return {
+            subject,
+            preheader: draftResult.draft.preheader,
+            blocks,
+            aiDrafted: true as const,
+            lintIssues,
+          };
+        }),
+      ),
+      rewriteCampaignWithAi: os.email.rewriteCampaignWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không viết lại được chiến dịch email');
+          }
+          const lintPre = await runtime.query<EmailLintResult>(
+            'email.lint',
+            { kind: 'campaign', subject: 'x', preheader: '', blocks: [] },
+            { actor, orgId },
+          );
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang chờ AI viết lại email, hãy đợi xong rồi thử tiếp'
+                : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let rewriteResult: Awaited<ReturnType<Pick<EmailWriter, 'rewrite'>['rewrite']>>;
+          try {
+            rewriteResult = await emailWriter.rewrite({
+              subject: input.subject,
+              preheader: input.preheader,
+              blocks: input.blocks as EmailWriterBlock[],
+              action: input.action,
+              instruction: input.instruction ?? null,
+              voice: input.voice ?? null,
+              language: input.language,
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] rewrite failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError('AI_DRAFT_FAILED', 503, `${COWORKERS.marketing} không viết lại được chiến dịch email lúc này, hãy thử lại sau`);
+          } finally {
+            ticket.release();
+          }
+          if (rewriteResult.kind !== 'rewrite') {
+            throw new DomainError('AI_REWRITE_EMPTY', 422, `${COWORKERS.marketing} không viết lại được nội dung này, hãy thử cách khác`);
+          }
+          const keepBody = input.action === 'subject_variants';
+          const subject = fitCampaignSubject(
+            keepBody ? input.subject : rewriteResult.rewrite.subject,
+            lintPre.qcLabelEnabled,
+          );
+          const preheader = keepBody ? input.preheader : rewriteResult.rewrite.preheader;
+          const blocks = keepBody ? input.blocks : (rewriteResult.rewrite.blocks as EmailBlock[]);
+          const subjectVariants = rewriteResult.rewrite.subjectVariants.map((v) =>
+            fitCampaignSubject(v, lintPre.qcLabelEnabled),
+          );
+          const lintIssues = lintEmailCampaignContent({
+            subject,
+            preheader,
+            blocks,
+            qcLabelEnabled: lintPre.qcLabelEnabled,
+          });
+          return {
+            subject,
+            preheader,
+            blocks,
+            subjectVariants,
+            aiDrafted: true as const,
+            lintIssues,
+          };
         }),
       ),
     },
@@ -7540,6 +7736,28 @@ export function createRpcHandler(
           remove: os.sign.envelope.document.remove.handler(signCommand('sign.envelope.document.remove')),
           reorder: os.sign.envelope.document.reorder.handler(signCommand('sign.envelope.document.reorder')),
         },
+        approval: {
+          configure: os.sign.envelope.approval.configure.handler(signNoIdempotencyCommand('sign.envelope.approval.configure')),
+          request: os.sign.envelope.approval.request.handler(signNoIdempotencyCommand('sign.envelope.approval.request')),
+          decide: os.sign.envelope.approval.decide.handler(signNoIdempotencyCommand('sign.envelope.approval.decide')),
+          withdraw: os.sign.envelope.approval.withdraw.handler(signNoIdempotencyCommand('sign.envelope.approval.withdraw')),
+          reopen: os.sign.envelope.approval.reopen.handler(signNoIdempotencyCommand('sign.envelope.approval.reopen')),
+          list: os.sign.envelope.approval.list.handler(signQuery('sign.envelope.approval.list')),
+          brief: os.sign.envelope.approval.brief.handler(({ context, input }) =>
+            inSign(context, (orgId, actor) =>
+              generateSignApprovalBrief({
+                ai: signCoworker,
+                runtime,
+                orgId,
+                actor,
+                envelopeId: input.envelopeId,
+                ...(input.language ? { language: input.language } : {}),
+                meter: aiMeter ? aiMeter(actor) : 'runtime',
+                ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+              }),
+            ),
+          ),
+        },
       },
       packet: {
         consistency_check: os.sign.packet.consistency_check.handler(({ context, input }) =>
@@ -7696,6 +7914,7 @@ export function createRpcHandler(
         roles_set: os.sign.template.roles_set.handler(signCommand('sign.template.roles_set')),
         fields_set: os.sign.template.fields_set.handler(signCommand('sign.template.fields_set')),
         archive: os.sign.template.archive.handler(signCommand('sign.template.archive')),
+        approvers_set: os.sign.template.approvers_set.handler(signNoIdempotencyCommand('sign.template.approvers_set')),
         instantiate: os.sign.template.instantiate.handler(signNoIdempotencyCommand('sign.template.instantiate')),
         prefill: os.sign.template.prefill.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>

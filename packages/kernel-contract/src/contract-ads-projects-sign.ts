@@ -308,6 +308,11 @@ import {
   zEmailAudienceMembersRemoveResult,
   zEmailAudienceUpdateCall,
   zEmailCampaign,
+  zEmailCampaignAnalytics,
+  zEmailCampaignAiDraftCall,
+  zEmailCampaignAiDraftResult,
+  zEmailCampaignAiRewriteCall,
+  zEmailCampaignAiRewriteResult,
   zEmailCampaignCreateCall,
   zEmailCampaignDecideCall,
   zEmailCampaignDetail,
@@ -332,6 +337,8 @@ import {
   zEmailImportCommitResult,
   zEmailImportPreviewCall,
   zEmailImportPreviewResult,
+  zEmailLintInput,
+  zEmailLintResult,
   zEmailMarketingSetting,
   zEmailMarketingSettingUpdateCall,
   zEmailMarketingStatus,
@@ -362,6 +369,19 @@ import {
   zEmailUnsubscribeTokenRevokeCall,
   zEmailUnsubscribeTokenRevokeResult,
 } from './email.ts';
+import {
+  zSignApprovalBriefInput,
+  zSignApprovalBriefResult,
+  zSignEnvelopeApprovalConfigureInput,
+  zSignEnvelopeApprovalDecideInput,
+  zSignEnvelopeApprovalListInput,
+  zSignEnvelopeApprovalReopenInput,
+  zSignEnvelopeApprovalRequestInput,
+  zSignEnvelopeApprovalStateResult,
+  zSignEnvelopeApprovalWithdrawInput,
+  zSignTemplateApproversSetInput,
+  zSignTemplateApproversSetResult,
+} from './sign-approval.ts';
 import {
   zSignAcceptanceDraftInput,
   zSignAcceptanceDraftResult,
@@ -607,6 +627,7 @@ export const emailContract = {
   removeAudienceMembers: oc.input(zEmailAudienceMembersMutateCall).output(zEmailAudienceMembersRemoveResult),
   campaigns: oc.input(zEmailCampaignListInput).output(zEmailCampaignList),
   campaign: oc.input(zEmailCampaignGetInput).output(zEmailCampaignDetail),
+  campaignAnalytics: oc.input(zEmailCampaignGetInput).output(zEmailCampaignAnalytics),
   createCampaign: oc.input(zEmailCampaignCreateCall).output(zEmailCampaign),
   updateCampaign: oc.input(zEmailCampaignUpdateCall).output(zEmailCampaign),
   submitCampaign: oc.input(zEmailCampaignRefCall).output(zEmailCampaign),
@@ -619,6 +640,9 @@ export const emailContract = {
   marketingStatus: oc.output(zEmailMarketingStatus),
   updateMarketingSetting: oc.input(zEmailMarketingSettingUpdateCall).output(zEmailMarketingSetting),
   resumeMarketingGuard: oc.input(zEmailGuardResumeCall).output(zEmailMarketingStatus),
+  lint: oc.input(zEmailLintInput).output(zEmailLintResult),
+  draftCampaignWithAi: oc.input(zEmailCampaignAiDraftCall).output(zEmailCampaignAiDraftResult),
+  rewriteCampaignWithAi: oc.input(zEmailCampaignAiRewriteCall).output(zEmailCampaignAiRewriteResult),
 };
 
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every
@@ -991,6 +1015,15 @@ export const signContract = {
       remove: oc.input(zSignEnvelopeDocumentRemoveInput).output(zSignEnvelopeDocumentRemoveResult),
       reorder: oc.input(zSignEnvelopeDocumentReorderInput).output(zSignEnvelopeDocumentReorderResult),
     },
+    approval: {
+      configure: oc.input(zSignEnvelopeApprovalConfigureInput).output(zSignEnvelopeApprovalStateResult),
+      request: oc.input(zSignEnvelopeApprovalRequestInput).output(zSignEnvelopeApprovalStateResult),
+      decide: oc.input(zSignEnvelopeApprovalDecideInput).output(zSignEnvelopeApprovalStateResult),
+      withdraw: oc.input(zSignEnvelopeApprovalWithdrawInput).output(zSignEnvelopeApprovalStateResult),
+      reopen: oc.input(zSignEnvelopeApprovalReopenInput).output(zSignEnvelopeApprovalStateResult),
+      list: oc.input(zSignEnvelopeApprovalListInput).output(zSignEnvelopeApprovalStateResult),
+      brief: oc.input(zSignApprovalBriefInput).output(zSignApprovalBriefResult),
+    },
   },
   packet: {
     consistency_check: oc.input(zSignPacketConsistencyCheckInput).output(zSignPacketConsistencyCheckResult),
@@ -1034,6 +1067,7 @@ export const signContract = {
     roles_set: oc.input(zSignTemplateRolesSetInput).output(zSignTemplateRolesSetResult),
     fields_set: oc.input(zSignTemplateFieldsSetInput).output(zSignTemplateFieldsSetResult),
     archive: oc.input(zSignTemplateArchiveInput).output(zSignTemplateArchiveResult),
+    approvers_set: oc.input(zSignTemplateApproversSetInput).output(zSignTemplateApproversSetResult),
     instantiate: oc.input(zSignTemplateInstantiateInput).output(zSignTemplateInstantiateResult),
     prefill: oc.input(zSignTemplatePrefillInput).output(zSignTemplatePrefillResult),
     direct_link_set: oc.input(zSignTemplateDirectLinkSetInput).output(zSignTemplateDirectLinkResult),

@@ -5,13 +5,15 @@
 // download/delete actions, and crove-extract status badges.
 import { useMutation } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { NOTE_ATTACHMENT_MAX_BYTES, type NoteAttachment } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Skeleton } from '@ludy/ui/components/skeleton';
+import type { Locale } from '../i18n/locale.ts';
 import { ClientError, clientForOrg, errorMessage, fetchNoteAttachmentBlob, uploadNoteAttachment } from '../lib/api.ts';
+import { formatFileSize } from '../lib/format.ts';
 import { toast } from '../lib/toast.ts';
 import { refreshNotes } from './notes-panel.tsx';
 import { PdfCanvasViewer } from './sign/pdf-canvas-viewer.tsx';
@@ -62,10 +64,8 @@ export function isNotePdf(contentType: string): boolean {
   return contentType.trim().toLowerCase() === 'application/pdf';
 }
 
-export function formatAttachmentBytes(sizeBytes: number): string {
-  if (sizeBytes < 1024) return `${sizeBytes} B`;
-  if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(sizeBytes < 10 * 1024 ? 1 : 0)} KB`;
-  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+export function formatAttachmentBytes(sizeBytes: number, locale: Locale = 'en'): string {
+  return formatFileSize(sizeBytes, locale);
 }
 
 export interface ClipboardLike {
@@ -386,6 +386,7 @@ export function NoteAttachments({
   uploader: NoteAttachmentUploader;
 }) {
   const t = useTranslations('notes.attachments');
+  const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
   const inputId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const api = useMemo(() => clientForOrg(slug), [slug]);
@@ -623,7 +624,7 @@ export function NoteAttachments({
                   <span className="truncate text-sm font-medium text-foreground" data-testid="note-attachment-filename">
                     {att.filename}
                   </span>
-                  <span className="text-xs text-subtle-foreground">{formatAttachmentBytes(att.sizeBytes)}</span>
+                  <span className="text-xs text-subtle-foreground">{formatAttachmentBytes(att.sizeBytes, locale)}</span>
                   <ExtractStatusBadge status={att.extractStatus} />
                   <div className="ml-auto flex flex-wrap items-center gap-1">
                     {isPdf && (

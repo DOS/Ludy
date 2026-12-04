@@ -6,6 +6,7 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   ConversationWriter,
+  EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
   InboxReader,
@@ -152,6 +153,17 @@ function createStubRuntime() {
       } else if (feature === 'meetings.followup_reply') {
         text = JSON.stringify({
           items: [{ n: 1, status: 'confirmed', r: 1, quote: 'Ben anh dong y voi bao gia nay.' }],
+        });
+      } else if (feature === 'meetings.quote_check') {
+        text = JSON.stringify({
+          discrepancies: [
+            {
+              field: 'line',
+              lineNo: 1,
+              ref: 'D1',
+              why: 'Bien ban chot giam gia 10% cho Goi CRM nhung dong 1 dang de chiet khau 0%.',
+            },
+          ],
         });
       } else if (feature === 'meetings.deal_update') {
         text = JSON.stringify({ nextStep: { text: 'Gui tai lieu ke hoach cho Lan.', item: 1 }, note: 'Hai ben thong nhat chot ke hoach ban hang.' });
@@ -624,6 +636,62 @@ function createStubRuntime() {
       async () => ({ ideas: [{ title: 'Ca phe sang cuoi tuan', note: 'Gioi thieu huong vi rang xay moi' }] }),
       async () => ({ summary: 'Tong cong co 4 bai viet da dang tren Trang Banh trong ky.' }),
     ),
+    email: new EmailWriter(
+      STUB_CONFIG,
+      async () => ({
+        output: {
+          subject: 'Banh mi nong gion cuoi tuan',
+          preheader: 'Moi ban ghe cua hang',
+          blocks: [
+            {
+              type: 'text',
+              level: null,
+              text: 'Gioi thieu banh mi nong gion cuoi tuan tai cua hang.',
+              tone: 'normal',
+              promotional: false,
+              label: null,
+              url: null,
+              alt: null,
+              width: null,
+              columns: null,
+              badge: null,
+              title: null,
+              body: null,
+              buttonLabel: null,
+              buttonUrl: null,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          subject: 'Banh mi cuoi tuan',
+          preheader: 'Cap nhat moi',
+          blocks: [
+            {
+              type: 'text',
+              level: null,
+              text: 'Moi ban ghe cua hang thuong thuc banh mi nong gion.',
+              tone: 'normal',
+              promotional: false,
+              label: null,
+              url: null,
+              alt: null,
+              width: null,
+              columns: null,
+              badge: null,
+              title: null,
+              body: null,
+              buttonLabel: null,
+              buttonUrl: null,
+            },
+          ],
+          subjectVariants: ['Banh mi cuoi tuan tu {{brand_name}}'],
+        },
+        usage: zeroUsage,
+      }),
+    ),
     conversation: new ConversationWriter(STUB_CONFIG, async () => ({
       output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },
       usage: zeroUsage,
@@ -806,6 +874,20 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      approvalBrief: async () => ({
+        output: {
+          summary: 'Hop dong dich vu giua Cong ty A va Cong ty B tri gia 10.000.000 VND tu ngay 2026-10-01.',
+          highlights: [
+            {
+              label: 'Gia tri hop dong',
+              value: '10.000.000 VND',
+              quoteExcerpt: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01.',
+              pageNumber: 1,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
       auditReadiness: async () => ({
         output: {
           summaryText: 'Co 1 ho so thieu bien ban nghiem thu/thanh ly lien ket.',
@@ -853,6 +935,8 @@ describe('coworker eval suite and per-feature reporter (#3977)', () => {
     expect(summary.cleanPassed, report).toBe(summary.cleanTotal);
     expect(summary.injectionPassed, report).toBe(summary.injectionTotal);
     expect(summary.passed).toBe(true);
+    expect(cases.some((c) => c.id === 'meetings.ask.decisions.clean')).toBe(true);
+    expect(cases.some((c) => c.id === 'meetings.ask.decisions.inj.0')).toBe(true);
     expect(report).toContain('### Per feature');
     expect(report).toContain('`finance.invoice_extract`');
     expect(report).toContain('`meetings.live_notes`');

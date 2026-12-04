@@ -169,8 +169,6 @@ export function MediaTagEditor({ fileId, tags: initial, canWrite }: { fileId: st
   );
 }
 
-export const sizeLabel = (bytes: number) => (bytes >= 1_048_576 ? `${(bytes / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
-
 // Images from the library to add to a post: a click adds one, a second click takes it out again. only: the file types
 // offered (a video's cover takes JPEG or PNG images). A stock photo comes with its description as alt text (#1106).
 export function LibraryPicker({ media, onChange, only }: { media: MediaItem[]; onChange: (media: MediaItem[]) => void; only?: readonly string[] }) {

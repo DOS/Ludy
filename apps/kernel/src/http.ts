@@ -377,6 +377,11 @@ import {
   renderSignupFormPage,
   requestMetaSha256,
 } from './email-signup.ts';
+import {
+  EMAIL_CLICK_HEADERS,
+  EMAIL_CLICK_REDIRECTS_PER_MINUTE,
+  resolveCampaignClickRedirect,
+} from './email-click.ts';
 import { parseUnsubscribeKeyRing, type UnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
 import {
   computePreferencesVersion,
@@ -3965,7 +3970,7 @@ export function createHttpApp(deps: HttpDeps) {
           name,
           metaSha256,
           mailer: deps.mailer,
-          publicUrl: appUrl(config),
+          publicUrl: config.PUBLIC_URL,
         });
         if (!submitted) return emailNotFound(c);
         if (isJson) {
@@ -4093,6 +4098,27 @@ export function createHttpApp(deps: HttpDeps) {
           200,
           EMAIL_UNSUBSCRIBE_HEADERS,
         );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    const emailClickRedirects = new RateLimiter({ perMinute: EMAIL_CLICK_REDIRECTS_PER_MINUTE });
+    app.get('/-/c/:token', async (c) => {
+      if (c.req.method !== 'GET') {
+        return c.text('Method not allowed', 405, EMAIL_CLICK_HEADERS);
+      }
+      const limited = emailBudget(c, emailClickRedirects);
+      if (limited) return limited;
+      for (const [header, value] of Object.entries(EMAIL_CLICK_HEADERS)) {
+        c.header(header, value);
+      }
+      try {
+        const resolved = await resolveCampaignClickRedirect(runtime, c.req.param('token'), unsubscribeKeyRing);
+        if (!resolved) {
+          return c.text('Not found', 404, EMAIL_CLICK_HEADERS);
+        }
+        return c.redirect(resolved.targetUrl, 302);
       } catch (error) {
         return problem(c, error);
       }

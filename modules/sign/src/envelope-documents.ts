@@ -33,6 +33,7 @@ import {
   SIGN_WRITERS,
   actorLabelOfCtx,
   assertDraftEnvelopeStatus,
+  assertEnvelopeDraftUnlocked,
   assertSignSourceFileConfidentiality,
   requireSignSourceFile,
   userIdOf,
@@ -59,6 +60,7 @@ async function lockDraftEnvelope(ctx: CommandContext, envelopeId: string) {
   await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
   assertCanActOnMeetingMinutesEnvelope(ctx, row, userIdOf(ctx));
   assertDraftEnvelopeStatus(row.status);
+  assertEnvelopeDraftUnlocked(row);
   if (row.direct_link_id !== null || row.pending_merge_values_json !== null) {
     throw new DomainError(
       'SIGN_INVALID_SOURCE',

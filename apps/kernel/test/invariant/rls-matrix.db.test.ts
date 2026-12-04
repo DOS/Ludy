@@ -116,6 +116,9 @@ const MACHINERY = new Set([
   // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_projects.roadmap_otp',
   'ludy_projects.roadmap_subscriber',
+  // #6290 / #6338 Step 0 / #6340 Slice 2 (Projects Software Core, ADR-0064): async BlobStore delete queue with zero login role grants,
+  // RLS enabled, and agent_write_guard_install. Lands before its table (PENDING_TABLES).
+  'ludy_projects.task_attachment_blob_cleanup',
   // #4438 / #4441 (eSign Slice 5c): scoped org API keys storing SHA-256 key hashes only (key_sha256):
   // reached only by definers with RLS enabled and zero login role grants. Its table landed in #4441, which removed it from PENDING_TABLES.
   'ludy_sign.api_key',
@@ -140,8 +143,6 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII, system-inserted, definer-incremented, tenant-SELECTable).
-  'ludy_email.campaign_link',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -158,6 +159,14 @@ const PENDING_TABLES = new Set<string>([
   'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #6290 / #6338 Step 0 (Projects Software Core, ADR-0064): Slice 1 (#6339) adds project_label, project_milestone, project_task_label;
+  // Slice 2 (#6340) adds project_issue_template, task_attachment, and MACHINERY task_attachment_blob_cleanup.
+  'ludy_projects.project_issue_template',
+  'ludy_projects.project_label',
+  'ludy_projects.project_milestone',
+  'ludy_projects.project_task_label',
+  'ludy_projects.task_attachment',
+  'ludy_projects.task_attachment_blob_cleanup',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -330,14 +339,21 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.portal_link', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_update', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.task_attachment', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send_recipient', () => 'false'], // Bulk send per-recipient fan-out rows (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_approval_step', () => 'false'], // Pre-send internal approval step on a draft envelope (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
+  ['ludy_sign.template_approver', () => 'false'], // Default internal pre-send approver on a template (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_social.notification', () => 'false'], // Per member.
   ['ludy_social.notification_mail_off', () => 'false'], // Per member.
   ['ludy_social.notification_mute', () => 'false'], // Per member.
@@ -601,6 +617,31 @@ const NO_UPDATE = new Set<string>([
   // #544 (Email E7, step 1 of 2): audience list memberships are added or removed, never updated in place.
   'ludy_email.audience_member',
 ]);
+// Tables whose SELECT policy restricts reads strictly to user and system contexts (ctx_actor_type() IN ('user', 'system')),
+// so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
+const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
+  'ludy_projects.project_issue_template',
+  'ludy_projects.project_label',
+  'ludy_projects.project_milestone',
+  'ludy_projects.project_task_label',
+  'ludy_projects.task_attachment',
+]);
+// Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose plan (docs/plan/projects-software-core.md section 2.4) limits management
+// to the project owner / org owner / org admin; invariant write controls use a project owned by the test member while reads stay tested on a plain project_member.
+const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
+  'ludy_projects.project_issue_template',
+  'ludy_projects.project_milestone',
+]);
+// Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
+const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
+  ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
+  ['ludy_projects.task_attachment', ['SELECT', 'INSERT', 'DELETE']],
+]);
+const ACTOR_TYPE_USER_OR_SYSTEM_QUAL_RE =
+  /^\(?\(\s*SELECT\s+ludy_kernel\.ctx_actor_type\(\)(?:\s+AS\s+ctx_actor_type)?\s*\)\s*=\s*ANY\s*\(\s*ARRAY\[(?:'user'::text,\s*'system'::text|'system'::text,\s*'user'::text)\]\s*\)\)?$/;
 const PRIVILEGE_DENIED = /permission denied for (table|relation)/;
 
 type Values = Record<string, string | number>;
@@ -1038,6 +1079,29 @@ const projectsPortalLinkRow = (o: { id: string; owner: string }, projectId: stri
   expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   created_by: o.owner,
 });
+const projectsLabelRow = (o: { id: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  name: `RLS label ${tag()}`,
+  color_token: 'neutral',
+  description: 'RLS matrix label',
+});
+const projectsTaskSetup = (o: { id: string; owner: string }) => {
+  const project = projectsProjectRow(o);
+  const task = { org_id: o.id, id: randomUUID(), title: 'RLS matrix task', source: 'human', created_by_type: 'user' };
+  const projectTask = { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id };
+  return {
+    project,
+    task,
+    projectTask,
+    setup: [
+      { table: 'ludy_projects.project', values: project },
+      { table: 'ludy_kernel.task', values: task },
+      { table: 'ludy_projects.project_task', values: projectTask },
+    ] as Row[],
+  };
+};
 // eSign Slice 1 (docs/plan/esign.md section 2.1, #3330 / #3323): parent rows for ludy_sign.* factories.
 const signEnvelopeRow = (o: { id: string; owner: string; file: string }) => {
   const sha256 = hex64();
@@ -5486,12 +5550,67 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Software Core Slice 2 (#6290 / #6338 Step 0 / #6340, ADR-0064): per-project single-issue defaults template; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_issue_template': {
+    update: { set: 'body_template = body_template', blindSet: "body_template = 'Steps to reproduce'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          name: `RLS matrix template ${tag()}`,
+          issue_type: 'bug',
+          default_priority: 'medium',
+          default_label_ids: '{}',
+          title_prefix: '[Bug]',
+          body_template: 'Steps to reproduce',
+          sort_key: 'a0',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Software Core Slice 1 (#6290 / #6338 Step 0 / #6339, ADR-0064): scoped per-project label with semantic @ludy/ui color_token; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_label': {
+    update: { set: 'description = description', blindSet: "description = 'RLS matrix label'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsLabelRow(o, project.id),
+      };
+    },
+  },
   'ludy_projects.project_member': {
     make: (o) => {
       const project = projectsProjectRow(o);
       return {
         setup: [{ table: 'ludy_projects.project', values: project }],
         row: { org_id: o.id, id: randomUUID(), project_id: project.id, user_id: o.owner },
+      };
+    },
+  },
+  // Projects Software Core Slice 1 (#6290 / #6338 Step 0 / #6339, ADR-0064): per-project deliverable milestone; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_milestone': {
+    update: { set: 'description = description', blindSet: "description = 'RLS matrix milestone'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          name: `RLS milestone ${tag()}`,
+          description: 'RLS matrix milestone',
+          target_on: '2026-12-31',
+          status: 'open',
+          sort_key: 'a0',
+          created_by: o.owner,
+        },
       };
     },
   },
@@ -5505,6 +5624,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_kernel.task', values: task },
         ],
         row: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id },
+      };
+    },
+  },
+  // Projects Software Core Slice 1 (#6290 / #6338 Step 0 / #6339, ADR-0064): many-to-many link joining same-project task and label; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_task_label': {
+    make: (o) => {
+      const { project, projectTask, setup } = projectsTaskSetup(o);
+      const label = projectsLabelRow(o, project.id);
+      return {
+        setup: [...setup, { table: 'ludy_projects.project_label', values: label }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          project_task_id: projectTask.id,
+          label_id: label.id,
+        },
       };
     },
   },
@@ -5647,6 +5783,40 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // Projects Software Core Slice 2 (#6290 / #6338 Step 0 / #6340, ADR-0064): isolated per-task attachment metadata (BlobStore key projects/<org_id>/<id>, never ludy_kernel.file); lands in PENDING_TABLES before its migration.
+  'ludy_projects.task_attachment': {
+    make: (o) => {
+      const { project, task, projectTask, setup } = projectsTaskSetup(o);
+      const id = randomUUID();
+      return {
+        setup,
+        row: {
+          org_id: o.id,
+          id,
+          project_id: project.id,
+          project_task_id: projectTask.id,
+          task_id: task.id,
+          uploaded_by: o.owner,
+          filename: 'spec.pdf',
+          content_type: 'application/pdf',
+          size_bytes: 128,
+          sha256: hex64(),
+          storage_key: `projects/${o.id}/${id}`,
+        },
+      };
+    },
+  },
+  // Definer-only machinery (Projects Software Core Slice 2, #6290 / #6338 Step 0 / #6340, ADR-0064): async BlobStore delete queue with zero login role grants; lands in PENDING_TABLES before its migration.
+  'ludy_projects.task_attachment_blob_cleanup': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        storage_key: `projects/${o.id}/${randomUUID()}`,
+        attempts: 0,
+      },
+    }),
   },
   // Projects v2 (#2601, step 0 via #4360): directed dependency edge between two distinct tasks in the same project (composite FKs and blocker_task_id <> blocked_task_id).
   'ludy_projects.task_dependency': {
@@ -5813,6 +5983,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // eSign Slice 1 (#3330 / #3323): a signing packet whose source_file_id is a logical ref to ludy_kernel.file (no cross-module FK).
   'ludy_sign.envelope': { make: (o) => ({ row: signEnvelopeRow(o) }) },
+  // eSign Slice 9a (#6346, step 0): pre-send internal approval step bound to a draft envelope; agent reads none.
+  'ludy_sign.envelope_approval_step': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          round: 1,
+          step_order: 1,
+          approver_user_id: o.owner,
+          status: 'pending',
+        },
+      };
+    },
+  },
   // #6022 Slice 7c-2 (eSign Wave 2): signer-side clause Q&A comment bound to an envelope and signer; agent reads none.
   'ludy_sign.envelope_comment': {
     make: (o) => {
@@ -6124,6 +6312,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // eSign Slice 2a (#3510): reusable signing template whose source_file_id is a logical ref to ludy_kernel.file.
   'ludy_sign.template': { make: (o) => ({ row: signTemplateRow(o) }) },
+  // eSign Slice 9a (#6346, step 0): default internal pre-send approver configured on a template; agent reads none.
+  'ludy_sign.template_approver': {
+    make: (o) => {
+      const template = signTemplateRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.template', values: template }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          template_id: template.id,
+          step_order: 1,
+          approver_user_id: o.owner,
+        },
+      };
+    },
+  },
   // Definer-only machinery (eSign Slice 2a, #3510): hashed capability tokens (token_sha256) for public self-service template links.
   'ludy_sign.template_direct_link': {
     make: (o) => {
@@ -6753,7 +6957,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   // reaches them (the check below, #2715).
   let adminPerson: Actor;
   let plainMember: Actor;
+  let plainMemberUser = '';
   let viewerPerson: Actor;
+  let invitedProjectMember: Actor;
+  let invitedProjectMemberUser = '';
   // privileges[table][role] = the table privileges the role holds.
   const privileges = new Map<string, Map<string, Set<Op>>>();
 
@@ -6827,6 +7034,36 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     } finally {
       await c.query('ROLLBACK');
     }
+  }
+
+  // Runs a no-WHERE blind write in actor's open tx and asks admin via SKIP LOCKED which target IDs remained unlocked before ROLLBACK.
+  async function blindUntouchedIds(
+    actor: Actor,
+    table: string,
+    statement: string,
+    params: string[],
+    checkIds: string[],
+  ): Promise<string[]> {
+    const c = actor.client;
+    await c.query('BEGIN');
+    try {
+      await actor.enter(c);
+      await c.query(statement, params);
+      const { rows } = await admin.query<{ id: string }>(
+        `SELECT id::text AS id FROM ${table} WHERE org_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE SKIP LOCKED`,
+        [orgs.A.id, checkIds],
+      );
+      return rows.map((r) => r.id).sort();
+    } finally {
+      await c.query('ROLLBACK');
+    }
+  }
+
+  function blindUpdateFor(table: string, colsList: string[], blindSet?: string): { sql: string; params: string[] } {
+    if (colsList.includes('org_id')) return { sql: `UPDATE ${table} SET org_id = $1`, params: [orgs.A.id] };
+    if (colsList.includes('updated_at')) return { sql: `UPDATE ${table} SET updated_at = $1::timestamptz`, params: ['2026-11-01T00:00:00Z'] };
+    if (blindSet) return { sql: `UPDATE ${table} SET ${blindSet}`, params: [] };
+    throw new Error(`${table} has updatable columns (${colsList.join(', ')}) without org_id or updated_at: add update.blindSet (constant assignment with no column read) to ROW_FACTORIES`);
   }
 
   const can = (table: string, role: string, op: Op) => privileges.get(table)?.get(role)?.has(op) ?? false;
@@ -7094,22 +7331,31 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       },
     };
 
-    const person = async (role: 'admin' | 'member' | 'viewer', label: string): Promise<Actor> => {
+    const personWithId = async (role: 'admin' | 'member' | 'viewer', label: string): Promise<{ actor: Actor; userId: string }> => {
       const user = freshUser();
       await adminTx([{ table: 'ludy_kernel.tenant_member', values: { org_id: orgs.A.id, user_id: user, role } }]);
       return {
-        name: `ludy_app as ${label} of org A`,
-        role: 'ludy_app',
-        client: app,
-        org: 'A',
-        enter: async (c) => {
-          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(user, orgs.A.id)]);
+        userId: user,
+        actor: {
+          name: `ludy_app as ${label} of org A`,
+          role: 'ludy_app',
+          client: app,
+          org: 'A',
+          enter: async (c) => {
+            await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.A.id, contextToken(user, orgs.A.id)]);
+          },
         },
       };
     };
+    const person = async (role: 'admin' | 'member' | 'viewer', label: string): Promise<Actor> => (await personWithId(role, label)).actor;
     adminPerson = await person('admin', 'an admin');
-    plainMember = await person('member', 'a plain member (no assigned role, no branch scope)');
+    const plain = await personWithId('member', 'a plain member (no assigned role, no branch scope)');
+    plainMember = plain.actor;
+    plainMemberUser = plain.userId;
     viewerPerson = await person('viewer', 'a viewer');
+    const invited = await personWithId('member', 'a plain member invited to a private project');
+    invitedProjectMember = invited.actor;
+    invitedProjectMemberUser = invited.userId;
 
     // The Vy of a second owner of org A, in member mode (ADR-0049 stage B): the worker login enters an agent context that carries
     // the member's rights. The owner role keeps the org-wide reads of `member`, and a user of its own keeps the permission override
@@ -7210,7 +7456,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     await root.end();
   });
 
-  it('finds the tenant tables in the catalog, and every row factory names one of them', () => {
+  it('finds the tenant tables in the catalog, and every row factory names one of them', async () => {
     const names = relations.map((r) => r.name);
     expect(names).toContain('ludy_kernel.party');
     expect(names).toContain('ludy_finance.journal_line');
@@ -7239,6 +7485,19 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     const noUpdate = [...NO_UPDATE];
     expect(noUpdate.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'NO_UPDATE lists tables that no longer have org_id').toEqual([]);
     expect(noUpdate, 'NO_UPDATE is kept sorted, one table per line').toEqual([...noUpdate].sort());
+    const userOrSystemOnly = [...USER_OR_SYSTEM_ONLY_READ_TABLES];
+    expect(userOrSystemOnly.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'USER_OR_SYSTEM_ONLY_READ_TABLES lists tables that no longer have org_id').toEqual([]);
+    expect(userOrSystemOnly, 'USER_OR_SYSTEM_ONLY_READ_TABLES is kept sorted, one table per line').toEqual([...userOrSystemOnly].sort());
+    expect([...USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS.keys()], 'USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS matches USER_OR_SYSTEM_ONLY_READ_TABLES').toEqual(userOrSystemOnly);
+    const wave11Tables = [...USER_OR_SYSTEM_ONLY_READ_TABLES, 'ludy_projects.task_attachment_blob_cleanup'].sort();
+    const { rows: existingWave11 } = await admin.query<{ name: string }>(
+      `SELECT x.name FROM pg_catalog.unnest($1::text[]) AS x(name) WHERE pg_catalog.to_regclass(x.name) IS NOT NULL ORDER BY 1`,
+      [wave11Tables],
+    );
+    expect(
+      existingWave11.map((r) => r.name).filter((t) => !names.includes(t)),
+      'Wave 11 tables that exist in the catalog must carry org_id so the RLS matrix tests them',
+    ).toEqual([]);
   });
 
   it('runs the member-mode actor as an agent context of its member, and pins the catalog it is judged by', async () => {
@@ -8218,6 +8477,46 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         });
       }
 
+      if (table === 'ludy_email.marketing_setting') {
+        it('refuses system actors from initializing click_tracking_enabled = true and refuses non-manager updates to click_tracking_enabled', async () => {
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix marketing_setting click tracking guard');
+          await adminTx(agentSetupRows);
+          try {
+            expect(
+              await probe(systemActor!, (c) =>
+                c.query(
+                  `INSERT INTO ${table} (org_id, id, click_tracking_enabled) VALUES ($1::uuid, $2::uuid, true)`,
+                  [orgs.A.id, randomUUID()],
+                ),
+              ),
+              `system inserting ${table} with click_tracking_enabled = true must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+
+            for (const [who, actor] of [['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+              expect(
+                await probe(actor, (c) =>
+                  c.query(
+                    `INSERT INTO ${table} (org_id, id, click_tracking_enabled) VALUES ($1::uuid, $2::uuid, true)`,
+                    [orgs.A.id, randomUUID()],
+                  ),
+                ),
+                `${who} inserting ${table} with click_tracking_enabled = true must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+              expect(
+                await probe(actor, (c) =>
+                  c.query(`UPDATE ${table} SET click_tracking_enabled = true WHERE org_id = $1`, [orgs.A.id]),
+                ),
+                `${who} updating click_tracking_enabled on ${table} must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+          } finally {
+            await replicaDeleteRows(agentSetupRows, 'marketing_setting click tracking guard');
+          }
+        });
+      }
+
       if (relation.entityColumn) {
         const column = relation.entityColumn;
         it('has the RESTRICTIVE le_scope policy, and a member limited to another entity reaches none of its rows', async () => {
@@ -8471,6 +8770,536 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             await admin.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgs.A.id, mtg.id]);
             await admin.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = ANY($2::uuid[])', [orgs.A.id, [recUser, attUser]]);
           }
+        });
+      }
+
+      if (USER_OR_SYSTEM_ONLY_READ_TABLES.has(table)) {
+        it('enforces RESTRICTIVE FOR SELECT (user/system only) and lets user and system contexts read org-visible and invited private-project rows while blocking org-chart agents', async () => {
+          const { rows: selectPolicies } = await admin.query<{
+            name: string;
+            permissive: boolean;
+            cmd: string;
+            roles: string[];
+            qual: string | null;
+            check: string | null;
+          }>(
+            `SELECT p.polname AS name,
+                    p.polpermissive AS permissive,
+                    p.polcmd::text AS cmd,
+                    ARRAY(SELECT CASE WHEN o = 0 THEN 'public' ELSE pg_catalog.pg_get_userbyid(o) END FROM pg_catalog.unnest(p.polroles) o ORDER BY 1)::text[] AS roles,
+                    pg_catalog.pg_get_expr(p.polqual, p.polrelid) AS qual,
+                    pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS check
+               FROM pg_catalog.pg_policy p
+              WHERE p.polrelid = $1::regclass
+                AND NOT p.polpermissive
+                AND p.polcmd::text = 'r'`,
+            [table],
+          );
+          const actorSelectPolicies = selectPolicies.filter(
+            (p) =>
+              p.roles.length === 1 &&
+              p.roles[0] === 'ludy_tenant' &&
+              p.check === null &&
+              p.qual !== null &&
+              ACTOR_TYPE_USER_OR_SYSTEM_QUAL_RE.test(p.qual),
+          );
+          expect(
+            actorSelectPolicies.length,
+            `${table} must enforce a RESTRICTIVE FOR SELECT TO ludy_tenant policy limiting reads to ctx_actor_type() IN ('user', 'system')`,
+          ).toBe(1);
+
+          const factory = factoryFor(table);
+          const orgBuilt = factory.make(orgs.A);
+          const asPrivate = (built: Built, ownerUserId?: string) => {
+            const setup = [...(built.setup ?? [])];
+            expect(setup[0]?.table, `${table} factory setup[0] must be ludy_projects.project`).toBe('ludy_projects.project');
+            setup[0] = {
+              ...setup[0]!,
+              values: {
+                ...setup[0]!.values,
+                visibility: 'private',
+                ...(ownerUserId ? { owner_user_id: ownerUserId } : {}),
+              },
+            };
+            return { projectId: String(setup[0]!.values.id), setup, rowId: String(built.row.id), row: built.row };
+          };
+          const priv = asPrivate(factory.make(orgs.A));
+          const ownedPriv = PROJECT_OWNER_WRITE_TABLES.has(table) ? asPrivate(factory.make(orgs.A), invitedProjectMemberUser) : undefined;
+          const otherPriv = asPrivate(factory.make(orgs.A));
+          const writePriv = ownedPriv ?? priv;
+          const probeBuilt = factory.make(orgs.A);
+          const orgSetup = orgBuilt.setup ?? [];
+          const extraLabelFor = (projectId: string) =>
+            table === 'ludy_projects.project_task_label' ? projectsLabelRow(orgs.A, projectId) : undefined;
+          const extraPrivLabel = extraLabelFor(priv.projectId);
+          const extraOtherPrivLabel = extraLabelFor(otherPriv.projectId);
+          const privMemberRow: Row = {
+            table: 'ludy_projects.project_member',
+            values: { org_id: orgs.A.id, id: randomUUID(), project_id: priv.projectId, user_id: invitedProjectMemberUser },
+          };
+          const probeSetup = probeBuilt.setup ?? [];
+          const orgRowId = String(orgBuilt.row.id);
+          const seededRows: Row[] = [
+            ...orgSetup,
+            { table, values: orgBuilt.row },
+            ...priv.setup.slice(0, 1),
+            privMemberRow,
+            ...priv.setup.slice(1),
+            ...(extraPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraPrivLabel }] : []),
+            { table, values: priv.row },
+            ...(ownedPriv ? [...ownedPriv.setup, { table, values: ownedPriv.row }] : []),
+            ...otherPriv.setup,
+            ...(extraOtherPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraOtherPrivLabel }] : []),
+            { table, values: otherPriv.row },
+            ...probeSetup,
+          ];
+          const nextPrivRow = (target: typeof priv, actorUserId: string, extraLabelId?: string): Values => {
+            const nextId = randomUUID();
+            return {
+              ...target.row,
+              id: nextId,
+              ...('name' in target.row ? { name: `RLS priv ${tag()}` } : {}),
+              ...('created_by' in target.row ? { created_by: actorUserId } : {}),
+              ...('uploaded_by' in target.row ? { uploaded_by: actorUserId } : {}),
+              ...('storage_key' in target.row ? { storage_key: `projects/${orgs.A.id}/${nextId}` } : {}),
+              ...(extraLabelId ? { label_id: extraLabelId } : {}),
+            };
+          };
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor(`RLS matrix ${table} org-agent guard`);
+          await adminTx([...seededRows, ...agentSetupRows]);
+          try {
+            const privateIds = [priv.rowId, otherPriv.rowId, ...(ownedPriv ? [ownedPriv.rowId] : [])].sort();
+            const targetIds = [orgRowId, ...privateIds];
+            const readIds = async (actor: Actor, label: string) =>
+              expectRows(
+                await probe(actor, (c) =>
+                  c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgs.A.id, targetIds]),
+                ),
+                label,
+              )
+                .rows.map((r) => r.org)
+                .sort();
+
+            const expectedAll = [...targetIds].sort();
+            const expectedInvited = [orgRowId, priv.rowId, ...(ownedPriv ? [ownedPriv.rowId] : [])].sort();
+            expect(await readIds(member, `owner reading ${table}`), `owner reads org and all private rows of ${table}`).toEqual(expectedAll);
+            expect(await readIds(systemActor!, `system reading ${table}`), `system reads org and all private rows of ${table}`).toEqual(expectedAll);
+            expect(
+              await readIds(invitedProjectMember, `invited member reading ${table}`),
+              `invited plain member reads org-visible and invited/owned private project rows of ${table} (hiding other private project row)`,
+            ).toEqual(expectedInvited);
+            expect(
+              await readIds(plainMember, `plain member reading ${table}`),
+              `uninvited plain member reads only org-visible row of ${table} (hiding all private project rows)`,
+            ).toEqual([orgRowId]);
+
+            const requiredAppOps = USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS.get(table);
+            expect(requiredAppOps, `${table} must declare required ludy_app operations`).toBeDefined();
+            for (const op of requiredAppOps!) {
+              expect(can(table, 'ludy_app', op), `ludy_app must hold ${op} on ${table}`).toBe(true);
+            }
+
+            const writeLabelId = ownedPriv ? undefined : extraPrivLabel?.id;
+            const deniedPlainInsert = insertSql({ table, values: nextPrivRow(writePriv, plainMemberUser, writeLabelId) });
+            expectDenied(
+              await probe(plainMember, (c) => c.query(deniedPlainInsert.text, deniedPlainInsert.values)),
+              RLS_DENIED,
+              `uninvited plain member inserting into private project on ${table}`,
+            );
+            const deniedOtherInsert = insertSql({ table, values: nextPrivRow(otherPriv, invitedProjectMemberUser, extraOtherPrivLabel?.id) });
+            expectDenied(
+              await probe(invitedProjectMember, (c) => c.query(deniedOtherInsert.text, deniedOtherInsert.values)),
+              RLS_DENIED,
+              `invited plain member inserting into uninvited private project on ${table}`,
+            );
+            const allowedPrivInsert = insertSql({ table, values: nextPrivRow(writePriv, invitedProjectMemberUser, writeLabelId) });
+            expect(
+              await probe(invitedProjectMember, (c) => c.query(allowedPrivInsert.text, allowedPrivInsert.values)),
+              `authorized project writer inserting into private project on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+
+            const appCols = columnsToUpdate(table, 'ludy_app');
+            if (requiredAppOps!.includes('UPDATE')) {
+              expect(appCols.length, `ludy_app must have updatable columns on ${table}`).toBeGreaterThan(0);
+            }
+            if (appCols.length > 0) {
+              const appBlind = blindUpdateFor(table, appCols, factory.update?.blindSet);
+              expect(
+                await blindUntouchedIds(plainMember, table, appBlind.sql, appBlind.params, privateIds),
+                `uninvited plain member blind-updating ${table} without WHERE leaves all private project rows untouched`,
+              ).toEqual(privateIds);
+              expect(
+                await blindUntouchedIds(invitedProjectMember, table, appBlind.sql, appBlind.params, [writePriv.rowId, otherPriv.rowId]),
+                `authorized project writer blind-updating ${table} without WHERE updates permitted private row and leaves other private project untouched`,
+              ).toEqual([otherPriv.rowId]);
+              const appSet = appCols.includes('org_id') ? 'org_id = org_id' : (factory.update?.set ?? `"${appCols[0]}" = "${appCols[0]}"`);
+              expect(
+                await probe(plainMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+                `uninvited plain member updating private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+                `authorized project writer updating permitted private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 1 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
+                `invited plain member updating uninvited private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+            } else {
+              expect(can(table, 'ludy_app', 'UPDATE'), `ludy_app must not hold table UPDATE on ${table} without updatable columns`).toBe(false);
+              expectDenied(
+                await probe(plainMember, (c) => c.query(`UPDATE ${table} SET org_id = $1`, [orgs.A.id])),
+                PRIVILEGE_DENIED,
+                `ludy_app updating ${table} when UPDATE is revoked`,
+              );
+            }
+
+            expect(
+              await blindUntouchedIds(plainMember, table, `DELETE FROM ${table}`, [], privateIds),
+              `uninvited plain member blind-deleting ${table} without WHERE leaves all private project rows untouched`,
+            ).toEqual(privateIds);
+            expect(
+              await blindUntouchedIds(invitedProjectMember, table, `DELETE FROM ${table}`, [], [writePriv.rowId, otherPriv.rowId]),
+              `authorized project writer blind-deleting ${table} without WHERE deletes permitted private row and leaves other private project untouched`,
+            ).toEqual([otherPriv.rowId]);
+            expect(
+              await probe(plainMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+              `uninvited plain member deleting private project row on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 0 });
+            expect(
+              await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+              `authorized project writer deleting permitted private project row on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+            expect(
+              await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
+              `invited plain member deleting uninvited private project row on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 0 });
+
+            const agentReadAll = expectRows(
+              await probe(orgAgentActor, (c) => c.query(`SELECT id::text AS org FROM ${table}`)),
+              `org-chart agent reading ${table}`,
+            );
+            expect(agentReadAll.rows, `org-chart agent reads 0 rows from ${table}`).toEqual([]);
+            expect(await readIds(orgAgentActor, `org-chart agent reading ${table} by id`), `org-chart agent reads 0 seeded rows of ${table}`).toEqual([]);
+
+            if (can(table, 'ludy_worker', 'INSERT')) {
+              const q = insertSql({ table, values: probeBuilt.row });
+              expectDenied(
+                await probe(orgAgentActor, (c) => c.query(q.text, q.values)),
+                AGENT_FORBIDDEN,
+                `org-chart agent inserting into ${table}`,
+              );
+            }
+
+            const cols = columnsToUpdate(table, 'ludy_worker');
+            if (cols.length === 0) {
+              expectDenied(
+                await probe(orgAgentActor, (c) => c.query(`UPDATE ${table} SET org_id = $1`, [orgs.A.id])),
+                PRIVILEGE_DENIED,
+                `org-chart agent updating ${table}`,
+              );
+            } else {
+              const blind = blindUpdateFor(table, cols, factory.update?.blindSet);
+              const updateSweep = await sweepRun(orgAgentActor, table, blind.sql, blind.params);
+              if (updateSweep.ok) {
+                expect(updateSweep, `org-chart agent blind-updating ${table} without WHERE`).toEqual({ ok: true, visible: 0, changed: 0 });
+              } else {
+                expect(updateSweep, `org-chart agent blind-updating ${table} without WHERE`).toEqual({
+                  ok: false,
+                  code: '42501',
+                  message: 'AGENT_FORBIDDEN',
+                });
+              }
+            }
+
+            if (can(table, 'ludy_worker', 'DELETE')) {
+              const deleteSweep = await sweepRun(orgAgentActor, table, `DELETE FROM ${table}`, []);
+              if (deleteSweep.ok) {
+                expect(deleteSweep, `org-chart agent blind-deleting from ${table} without WHERE`).toEqual({ ok: true, visible: 0, changed: 0 });
+              } else {
+                expect(deleteSweep, `org-chart agent blind-deleting from ${table} without WHERE`).toEqual({
+                  ok: false,
+                  code: '42501',
+                  message: 'AGENT_FORBIDDEN',
+                });
+              }
+            } else {
+              expectDenied(
+                await probe(orgAgentActor, (c) => c.query(`DELETE FROM ${table}`)),
+                PRIVILEGE_DENIED,
+                `org-chart agent deleting from ${table}`,
+              );
+            }
+          } finally {
+            await replicaDeleteRows([...seededRows, ...agentSetupRows], `${table} org-agent guard`);
+          }
+        });
+      }
+
+      if (table === 'ludy_projects.task_attachment') {
+        it('enforces task-level le_scope on reads and writes within an org-visible project', async () => {
+          const { rows: defaults } = await admin.query<{ id: string }>(
+            'SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+            [orgs.A.id],
+          );
+          const defaultEntity = defaults[0]?.id;
+          if (!defaultEntity) throw new Error('Expected org A to have a default legal entity');
+
+          const factory = factoryFor(table);
+          const project = { ...projectsProjectRow(orgs.A), visibility: 'org' };
+          const branchTask = {
+            org_id: orgs.A.id,
+            id: randomUUID(),
+            title: 'RLS matrix branch task',
+            source: 'human',
+            created_by_type: 'user',
+            legal_entity_id: branch,
+          };
+          const defaultTask = {
+            org_id: orgs.A.id,
+            id: randomUUID(),
+            title: 'RLS matrix default-entity task',
+            source: 'human',
+            created_by_type: 'user',
+            legal_entity_id: defaultEntity,
+          };
+          const branchProjectTask = { org_id: orgs.A.id, id: randomUUID(), project_id: project.id, task_id: branchTask.id };
+          const defaultProjectTask = { org_id: orgs.A.id, id: randomUUID(), project_id: project.id, task_id: defaultTask.id };
+          const makeAttachment = (projectTaskId: string, taskId: string, filename: string, uploadedBy: string) => {
+            const id = randomUUID();
+            return {
+              org_id: orgs.A.id,
+              id,
+              project_id: project.id,
+              project_task_id: projectTaskId,
+              task_id: taskId,
+              uploaded_by: uploadedBy,
+              filename,
+              content_type: 'application/pdf',
+              size_bytes: 128,
+              sha256: hex64(),
+              storage_key: `projects/${orgs.A.id}/${id}`,
+            };
+          };
+          const branchAtt = makeAttachment(branchProjectTask.id, branchTask.id, 'branch.pdf', orgs.A.owner);
+          const defaultAtt = makeAttachment(defaultProjectTask.id, defaultTask.id, 'default.pdf', orgs.A.owner);
+          const setupRows: Row[] = [
+            { table: 'ludy_projects.project', values: project },
+            { table: 'ludy_kernel.task', values: branchTask },
+            { table: 'ludy_kernel.task', values: defaultTask },
+            { table: 'ludy_projects.project_task', values: branchProjectTask },
+            { table: 'ludy_projects.project_task', values: defaultProjectTask },
+            { table, values: branchAtt },
+            { table, values: defaultAtt },
+          ];
+          await adminTx(setupRows);
+          try {
+            for (const op of ['SELECT', 'INSERT', 'DELETE'] as const) {
+              expect(can(table, 'ludy_app', op), `ludy_app must hold ${op} on ${table}`).toBe(true);
+            }
+            const systemActor = actors.find((a) => a.system);
+            expect(systemActor, 'system actor in actors').toBeTruthy();
+            const targetIds = [branchAtt.id, defaultAtt.id];
+            const readIds = async (actor: Actor, label: string) =>
+              expectRows(
+                await probe(actor, (c) =>
+                  c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgs.A.id, targetIds]),
+                ),
+                label,
+              )
+                .rows.map((r) => r.org)
+                .sort();
+
+            expect(
+              await readIds(scoped, `${scoped.name} reading ${table}`),
+              `${scoped.name} reads branch-task attachment only (hiding outside-entity task attachment)`,
+            ).toEqual([branchAtt.id]);
+            expect(await readIds(member, `owner reading ${table}`), `owner reads both branch and default-entity task attachments`).toEqual([...targetIds].sort());
+            expect(await readIds(systemActor!, `system reading ${table}`), `system reads both branch and default-entity task attachments`).toEqual([...targetIds].sort());
+
+            const deniedInsert = insertSql({ table, values: makeAttachment(defaultProjectTask.id, defaultTask.id, 'denied-default.pdf', scopedVyUser) });
+            expectDenied(
+              await probe(scoped, (c) => c.query(deniedInsert.text, deniedInsert.values)),
+              RLS_DENIED,
+              `${scoped.name} inserting attachment on outside-entity task`,
+            );
+            const allowedInsert = insertSql({ table, values: makeAttachment(branchProjectTask.id, branchTask.id, 'allowed-branch.pdf', scopedVyUser) });
+            expect(
+              await probe(scoped, (c) => c.query(allowedInsert.text, allowedInsert.values)),
+              `${scoped.name} inserting attachment on in-scope branch task`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+
+            // Composite FK (org_id, project_id, project_task_id, task_id) must reject mismatched (project_task_id, task_id) pairs.
+            const mismatchMember = insertSql({ table, values: makeAttachment(branchProjectTask.id, defaultTask.id, 'mismatch-member.pdf', orgs.A.owner) });
+            expect(
+              await probe(member, (c) => c.query(mismatchMember.text, mismatchMember.values)),
+              `owner inserting mismatched (project_task_id, task_id) on ${table} must fail FK check (23503)`,
+            ).toMatchObject({ ok: false, code: '23503' });
+            const mismatchScoped = insertSql({ table, values: makeAttachment(defaultProjectTask.id, branchTask.id, 'mismatch-scoped.pdf', scopedVyUser) });
+            const mismatchScopedOutcome = await probe(scoped, (c) => c.query(mismatchScoped.text, mismatchScoped.values));
+            expect(
+              mismatchScopedOutcome.ok,
+              `${scoped.name} pairing outside-entity project_task_id with in-scope task_id on ${table} must be refused`,
+            ).toBe(false);
+            if (!mismatchScopedOutcome.ok) {
+              expect(['23503', '42501']).toContain(mismatchScopedOutcome.code);
+            }
+
+            const appCols = columnsToUpdate(table, 'ludy_app');
+            if (appCols.length > 0) {
+              const appBlind = blindUpdateFor(table, appCols, factory.update?.blindSet);
+              expect(
+                await blindUntouchedIds(scoped, table, appBlind.sql, appBlind.params, targetIds),
+                `${scoped.name} blind-updating ${table} without WHERE updates branch attachment and leaves outside-entity attachment untouched`,
+              ).toEqual([defaultAtt.id]);
+              const appSet = appCols.includes('org_id') ? 'org_id = org_id' : (factory.update?.set ?? `"${appCols[0]}" = "${appCols[0]}"`);
+              expect(
+                await probe(scoped, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, defaultAtt.id])),
+                `${scoped.name} updating outside-entity task attachment`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              expect(
+                await probe(scoped, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, branchAtt.id])),
+                `${scoped.name} updating in-scope branch task attachment`,
+              ).toMatchObject({ ok: true, rowCount: 1 });
+            } else {
+              expect(can(table, 'ludy_app', 'UPDATE'), `ludy_app must not hold table UPDATE on ${table} without updatable columns`).toBe(false);
+              expectDenied(
+                await probe(scoped, (c) => c.query(`UPDATE ${table} SET org_id = $1`, [orgs.A.id])),
+                PRIVILEGE_DENIED,
+                `${scoped.name} updating ${table} when UPDATE is revoked`,
+              );
+            }
+
+            expect(
+              await blindUntouchedIds(scoped, table, `DELETE FROM ${table}`, [], targetIds),
+              `${scoped.name} blind-deleting ${table} without WHERE deletes branch attachment and leaves outside-entity attachment untouched`,
+            ).toEqual([defaultAtt.id]);
+            expect(
+              await probe(scoped, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, defaultAtt.id])),
+              `${scoped.name} deleting outside-entity task attachment`,
+            ).toMatchObject({ ok: true, rowCount: 0 });
+            expect(
+              await probe(scoped, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, branchAtt.id])),
+              `${scoped.name} deleting in-scope branch task attachment`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+          } finally {
+            await replicaDeleteRows(setupRows, `${table} le_scope`);
+          }
+        });
+      }
+
+      if (table === 'ludy_projects.task_attachment_blob_cleanup') {
+        it('has RLS enabled, unconditional agent_write_guard enabled, and zero table, column, MAINTAIN, or PUBLIC grants', async () => {
+          const { rows: metaRows } = await admin.query<{ rls: boolean; has_guard: boolean }>(
+            `SELECT c.relrowsecurity AS rls,
+                    EXISTS (
+                      SELECT 1
+                        FROM pg_catalog.pg_trigger tg
+                       WHERE tg.tgrelid = c.oid
+                         AND tg.tgname = 'agent_write_guard'
+                         AND NOT tg.tgisinternal
+                         AND tg.tgenabled = 'O'
+                         AND tg.tgqual IS NULL
+                         AND pg_catalog.cardinality(tg.tgattr::pg_catalog.int2[]) = 0
+                         AND tg.tgfoid = 'ludy_kernel.agent_write_guard()'::regprocedure
+                         AND (tg.tgtype & 1) = 1
+                         AND (tg.tgtype & 2) = 2
+                         AND (tg.tgtype & 28) = 28
+                    ) AS has_guard
+               FROM pg_catalog.pg_class c
+              WHERE c.oid = $1::regclass`,
+            [table],
+          );
+          expect(metaRows, `${table} catalog entry`).toEqual([{ rls: true, has_guard: true }]);
+
+          const { rows: ownerRoles } = await admin.query<{ rolname: string }>(
+            `SELECT r.rolname
+               FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_roles r ON true
+              WHERE c.oid = $1::regclass
+                AND NOT r.rolsuper
+                AND r.rolname !~ '^pg_'
+                AND r.oid <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+                AND (r.rolcanlogin OR r.rolname ~ '^(ludy|crove)_')
+                AND (
+                  c.relowner = r.oid
+                  OR pg_catalog.pg_has_role(r.oid, c.relowner, 'MEMBER')
+                )
+              ORDER BY 1`,
+            [table],
+          );
+          expect(ownerRoles, `${table} must not be owned by or inheritable by any runtime or service login role`).toEqual([]);
+
+          const { rows: tableAcl } = await admin.query<{ grantee: string; privilege_type: string }>(
+            `SELECT COALESCE(r.rolname, 'PUBLIC') AS grantee, a.privilege_type
+               FROM pg_catalog.pg_class c
+               CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))) a
+               LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+              WHERE c.oid = $1::regclass
+                AND a.grantee <> c.relowner
+              ORDER BY 1, 2`,
+            [table],
+          );
+          expect(tableAcl, `${table} must have zero non-owner table ACL entries`).toEqual([]);
+
+          const { rows: tablePrivs } = await admin.query<{ role: string; privilege: string }>(
+            `SELECT r.rolname AS role, p AS privilege
+               FROM pg_catalog.pg_roles r,
+                    pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS p
+              WHERE NOT r.rolsuper
+                AND r.rolname NOT LIKE 'pg\\_%'
+                AND NOT pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = $1::regclass), 'MEMBER')
+                AND pg_catalog.has_table_privilege(r.oid, $1::regclass, p)
+              ORDER BY 1, 2`,
+            [table],
+          );
+          expect(tablePrivs, `${table} must grant zero table privileges (including MAINTAIN) to any non-owner role`).toEqual([]);
+
+          const { rows: colAcl } = await admin.query<{ attname: string; grantee: string; privilege_type: string }>(
+            `SELECT a.attname, COALESCE(r.rolname, 'PUBLIC') AS grantee, acl.privilege_type
+               FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+               CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+               LEFT JOIN pg_catalog.pg_roles r ON r.oid = acl.grantee
+              WHERE c.oid = $1::regclass
+                AND a.attnum > 0
+                AND NOT a.attisdropped
+                AND a.attacl IS NOT NULL
+                AND acl.grantee <> c.relowner
+              ORDER BY 1, 2, 3`,
+            [table],
+          );
+          expect(colAcl, `${table} must have zero non-owner column ACL entries`).toEqual([]);
+
+          const { rows: colPrivs } = await admin.query<{ role: string; privilege: string }>(
+            `SELECT r.rolname AS role, p AS privilege
+               FROM pg_catalog.pg_roles r,
+                    pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p
+              WHERE NOT r.rolsuper
+                AND r.rolname NOT LIKE 'pg\\_%'
+                AND NOT pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = $1::regclass), 'MEMBER')
+                AND pg_catalog.has_any_column_privilege(r.oid, $1::regclass, p)
+              ORDER BY 1, 2`,
+            [table],
+          );
+          expect(colPrivs, `${table} must grant zero column privileges (including UPDATE) to any non-owner role`).toEqual([]);
+
+          const { rows: publicPrivs } = await admin.query<{ privilege: string }>(
+            `SELECT p AS privilege
+               FROM pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS p
+              WHERE pg_catalog.has_table_privilege('public', $1::regclass, p)
+                 OR (p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') AND pg_catalog.has_any_column_privilege('public', $1::regclass, p))
+              ORDER BY 1`,
+            [table],
+          );
+          expect(publicPrivs, `${table} must grant zero privileges to PUBLIC`).toEqual([]);
+
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          expectDenied(await probe(member, (c) => c.query(`SELECT 1 FROM ${table}`)), PRIVILEGE_DENIED, `ludy_app selecting from ${table}`);
+          expectDenied(await probe(systemActor!, (c) => c.query(`SELECT 1 FROM ${table}`)), PRIVILEGE_DENIED, `ludy_worker selecting from ${table}`);
         });
       }
 
