@@ -11,7 +11,7 @@
 // - topics: the id, the name (a plain line) and whether it is the default. Never the preference text shown to contacts, an archived topic or who made it.
 // - audiences: the id, kind (list or segment), name and description (plain lines), the member COUNT as the screen shows it, the structured filter of a segment (topic, source trust, verified only, kind of party)
 //   WITHOUT its free-text search (a person's name or an address can be typed there) and two instants. Never a member, a contact point, an address, a party name, an archived audience or who made it.
-// - campaigns: the id, name and subject (plain lines), status, the approval state worked out from the status (never a decision, a reason or who decided), topic and audience (id and plain-line name), locale, whether an
+// - campaigns: the id, name and subject (plain lines), status, the approval state worked out from the status (never a decision, a reason or who decided), topic and audience (id and plain-line name; a campaign keeps the name of one archived since, as the screen shows it), locale, whether an
 //   AI drafted it, the revision, the plan and run instants, the pause reason, the recipient, queued and skipped counts, and (on the list, once) whether click tracking is on and whether the org's marketing guard
 //   paused sending and why. Never the blocks, the preheader, the reply-to or sender address, the content hash, who wrote or changed it, the lint issues, a recipient, an approval row or an estimate that needs the mail tables.
 // - campaign results: counts of the campaign's recipient rows by outcome (sent, delivered, bounced, complained, skipped, failed, ambiguous), the skipped ones by reason (a number each: 3 in 24 hours, unsubscribed,

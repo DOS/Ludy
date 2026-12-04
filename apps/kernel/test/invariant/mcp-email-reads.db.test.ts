@@ -217,10 +217,18 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
     );
 
     // Sender domains: one verified, one pending, and another org's.
+    // The table's guard (ENABLE ALWAYS, no staff bypass) lets a row in only as pending with no check result, and a state change only as the system, so the test inserts it pending and lifts the guard for the
+    // one statement that gives it a verified state and a check error text to hide.
     await sqlAdmin(
-      `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key, txt_ok, spf_ok, dkim_ok, dmarc_present, check_error, verified_at, checked_at)
-       VALUES ($1, 'mail.example-a.test', 'verified', $2, $3, $4, true, true, true, true, 'dns_unavailable', now(), now())`,
+      `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key)
+       VALUES ($1, 'mail.example-a.test', 'pending', $2, $3, $4)`,
       [orgA, VERIFY_TOKEN, DKIM_SELECTOR, DKIM_KEY],
+    );
+    await sqlAdmin(
+      `ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard;
+       UPDATE ludy_email.sender_domain SET status = 'verified', txt_ok = true, spf_ok = true, dkim_ok = true, dmarc_present = true, check_error = 'dns_unavailable', verified_at = now(), checked_at = now()
+        WHERE org_id = '${orgA}' AND domain = 'mail.example-a.test';
+       ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard;`,
     );
     await sqlAdmin(
       `INSERT INTO ludy_email.sender_domain (org_id, domain, status, verify_token, dkim_selector, dkim_public_key) VALUES ($1, 'pending.example-a.test', 'pending', $2, $3, $4)`,
