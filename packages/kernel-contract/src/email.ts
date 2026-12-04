@@ -525,11 +525,20 @@ export const EMAIL_LINT_CODES = [
   'MALFORMED_MERGE_FIELD',
   'PROMOTIONAL_IN_TRANSACTIONAL',
   'UNSAFE_URL',
+  'MISSING_TEXT_PART',
+  'IMAGE_ONLY_BODY',
+  'ALL_CAPS_SUBJECT',
+  'LINK_SHORTENER',
+  'MISSING_QC_LABEL',
 ] as const;
 export type EmailLintCode = (typeof EMAIL_LINT_CODES)[number];
 
+export const EMAIL_LINT_SEVERITIES = ['error', 'warning'] as const;
+export type EmailLintSeverity = (typeof EMAIL_LINT_SEVERITIES)[number];
+
 export const zEmailTemplateLintIssue = z.strictObject({
   code: z.enum(EMAIL_LINT_CODES),
+  severity: z.enum(EMAIL_LINT_SEVERITIES),
   path: z.string(),
   detail: z.string(),
 });
@@ -955,6 +964,7 @@ export const zEmailCampaignUpdateCall = z.strictObject({
   preheader: z.string().trim().max(240).default(''),
   blocks: zEmailBlocks,
   aiDrafted: z.boolean().optional(),
+  expectedRevision: z.number().int().min(1).optional(),
   idempotencyKey: zId,
 });
 export type EmailCampaignUpdateCall = z.infer<typeof zEmailCampaignUpdateCall>;
@@ -1041,4 +1051,96 @@ export const zEmailGuardResumeCall = z.strictObject({
   idempotencyKey: zId,
 });
 export type EmailGuardResumeCall = z.infer<typeof zEmailGuardResumeCall>;
+
+// Email E9 (#546, email plan section 3.10): deterministic content lint + EmailWriter AI drafting/rewrites.
+export const EMAIL_AI_REWRITE_ACTIONS = [
+  'shorten',
+  'formal',
+  'casual',
+  'subject_variants',
+  'translate_vi',
+  'translate_en',
+  'proofread',
+  'custom',
+] as const;
+export type EmailAiRewriteAction = (typeof EMAIL_AI_REWRITE_ACTIONS)[number];
+
+export const zEmailLintInput = z.strictObject({
+  kind: z.enum(EMAIL_TEMPLATE_KINDS).default('campaign'),
+  slot: z.enum(EMAIL_TEMPLATE_SLOTS).nullable().optional(),
+  subject: z.string().max(240),
+  preheader: z.string().max(240).default(''),
+  blocks: z.array(zEmailBlock).max(100),
+  qcLabelEnabled: z.boolean().optional(),
+});
+export type EmailLintInput = z.infer<typeof zEmailLintInput>;
+
+export const zEmailLintResult = z.strictObject({
+  issues: z.array(zEmailTemplateLintIssue),
+  qcLabelEnabled: z.boolean(),
+  hasErrors: z.boolean(),
+  hasWarnings: z.boolean(),
+});
+export type EmailLintResult = z.infer<typeof zEmailLintResult>;
+
+export const zEmailCampaignAiDraftCall = z.strictObject({
+  brief: z.string().trim().min(1).max(4000),
+  audienceDescription: z.string().trim().max(1000).nullable().optional(),
+  voice: z.string().trim().max(1200).nullable().optional(),
+  language: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+});
+export type EmailCampaignAiDraftCall = z.infer<typeof zEmailCampaignAiDraftCall>;
+
+export const zEmailCampaignAiDraftResult = z.strictObject({
+  subject: z.string(),
+  preheader: z.string(),
+  blocks: zEmailBlocks,
+  aiDrafted: z.literal(true),
+  lintIssues: z.array(zEmailTemplateLintIssue),
+});
+export type EmailCampaignAiDraftResult = z.infer<typeof zEmailCampaignAiDraftResult>;
+
+export const zEmailCampaignAiRewriteCall = z.strictObject({
+  subject: z.string().trim().min(1).max(240),
+  preheader: z.string().trim().max(240).default(''),
+  blocks: zEmailBlocks,
+  action: z.enum(EMAIL_AI_REWRITE_ACTIONS).default('custom'),
+  instruction: z.string().trim().max(500).nullable().optional(),
+  voice: z.string().trim().max(1200).nullable().optional(),
+  language: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+});
+export type EmailCampaignAiRewriteCall = z.infer<typeof zEmailCampaignAiRewriteCall>;
+
+export const zEmailCampaignAiRewriteResult = z.strictObject({
+  subject: z.string(),
+  preheader: z.string(),
+  blocks: zEmailBlocks,
+  subjectVariants: z.array(z.string()),
+  aiDrafted: z.literal(true),
+  lintIssues: z.array(zEmailTemplateLintIssue),
+});
+export type EmailCampaignAiRewriteResult = z.infer<typeof zEmailCampaignAiRewriteResult>;
+
+export const zEmailCampaignAiPersistDraftCall = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  topicId: zId,
+  audienceId: zId,
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+  fromLocalPart: zEmailCampaignLocalPart.default('no-reply'),
+  replyTo: z.email().max(254).nullable().optional(),
+  subject: z.string().trim().min(1).max(240),
+  preheader: z.string().trim().max(240).default(''),
+  blocks: zEmailBlocks,
+});
+export type EmailCampaignAiPersistDraftCall = z.infer<typeof zEmailCampaignAiPersistDraftCall>;
+
+export const zEmailCampaignAiPersistRewriteCall = z.strictObject({
+  id: zId,
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES).optional(),
+  subject: z.string().trim().min(1).max(240),
+  preheader: z.string().trim().max(240).default(''),
+  blocks: zEmailBlocks,
+  expectedRevision: z.number().int().min(1).optional(),
+});
+export type EmailCampaignAiPersistRewriteCall = z.infer<typeof zEmailCampaignAiPersistRewriteCall>;
 

@@ -1299,4 +1299,90 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     await expect(callAs(ownerId, Array.from({ length: 501 }, () => randomUUID()))).rejects.toMatchObject({ message: 'ERASE_TOO_MANY_MEETINGS' });
   });
 
+  it('keeps the sharing clauses of the erased minutes file refusal honest: a legacy template, or a document of one, that still uses the file lifts the refusal exactly as it does for a live minutes envelope (#6183)', async () => {
+    const canReadAs = async (userId: string, fileId: string): Promise<boolean> => {
+      const client = await appPool!.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, makeContextToken(userId)]);
+        const res = await client.query<{ ok: boolean }>('SELECT ludy_sign.can_read_sign_file($1::uuid) AS ok', [fileId]);
+        await client.query('ROLLBACK');
+        return res.rows[0]?.ok ?? false;
+      } finally {
+        client.release();
+      }
+    };
+    const members = [recorderId, ownerId, attendeeId];
+    const readsOf = async (fileId: string): Promise<boolean[]> => {
+      const out: boolean[] = [];
+      for (const userId of members) out.push(await canReadAs(userId, fileId));
+      return out;
+    };
+    // The state the commands cannot make (a confidential minutes file is refused for any template and for a non-minutes envelope) is seeded by superuser SQL, as a legacy row would hold it. The template is older than
+    // the envelope, so the later rules of can_read_sign_file treat it as the file's earlier use.
+    const legacyTemplate = async (fileId: string, docs?: Array<{ fileId: string; docIndex: number }>): Promise<void> => {
+      const fileRow = async (id: string) =>
+        (await adminPool!.query<{ storage_key: string; generation: string; sha256: string }>('SELECT storage_key, generation, sha256 FROM ludy_kernel.file WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, id])).rows[0]!;
+      // With documents the template's own source is the first document (the sync trigger keeps them equal); otherwise the template uses the file itself.
+      const first = docs === undefined ? await fileRow(fileId) : await fileRow(docs[0]!.fileId);
+      const templateId = randomUUID();
+      await adminPool!.query(
+        `INSERT INTO ludy_sign.template (org_id, id, title, source_file_id, source_storage_key, source_generation, source_sha256, created_by, created_at)
+         VALUES ($1::uuid, $2::uuid, $3::text, $4::uuid, $5::text, $6::text, $7::text, $8::uuid, '2020-01-01T00:00:00Z')`,
+        [orgId, templateId, `Legacy template ${templateId.slice(0, 8)}`, docs === undefined ? fileId : docs[0]!.fileId, first.storage_key, first.generation, first.sha256, ownerId],
+      );
+      for (const doc of docs ?? []) {
+        const row = await fileRow(doc.fileId);
+        await adminPool!.query(
+          `INSERT INTO ludy_sign.template_document (org_id, template_id, doc_index, title, file_id, storage_key, generation, source_sha256)
+           VALUES ($1::uuid, $2::uuid, $3::smallint, $4::text, $5::uuid, $6::text, $7::text, $8::text)`,
+          [orgId, templateId, doc.docIndex, `Legacy document ${doc.docIndex}`, doc.fileId, row.storage_key, row.generation, row.sha256],
+        );
+      }
+    };
+
+    // Two meetings per case: the first is deleted (its unsigned minutes envelope is erased), the second stays (its live minutes envelope is the control). Each pair uses its own file.
+    const pair = async (tag: string) => {
+      const erasedMeeting = await createSharedMeeting({ visibility: 'org', tag: `${tag}-erased` });
+      const liveMeeting = await createSharedMeeting({ visibility: 'org', tag: `${tag}-live` });
+      const erased = await createUnsignedMinutesEnvelope(erasedMeeting, `${tag}-erased`, { send: true });
+      const live = await createUnsignedMinutesEnvelope(liveMeeting, `${tag}-live`, { send: true });
+      return { erasedMeeting, erased, live };
+    };
+    const erase = async (meetingId: string) => {
+      await runtime.execute('meetings.meeting.delete', { meetingId }, { actor: asUser(recorderId), orgId });
+    };
+
+    // The template clauses. Without any sharing the erased file is refused to everyone (the refusal is active); with a legacy template on it the refusal does not fire and the file reads as the same template on a live envelope does.
+    const plain = await pair('legacy-plain');
+    const withTemplate = await pair('legacy-template');
+    await erase(plain.erasedMeeting);
+    await erase(withTemplate.erasedMeeting);
+    expect(await readsOf(plain.erased.sourceFileId)).toEqual([false, false, false]);
+    await legacyTemplate(withTemplate.erased.sourceFileId);
+    await legacyTemplate(withTemplate.live.sourceFileId);
+    const templateErased = await readsOf(withTemplate.erased.sourceFileId);
+    const templateControl = await readsOf(withTemplate.live.sourceFileId);
+    expect(templateErased).toEqual(templateControl);
+    expect(templateControl.some(Boolean)).toBe(true);
+
+    // The template document clauses: the template's own source is another file and the erased file is its second document.
+    const withDocument = await pair('legacy-document');
+    await erase(withDocument.erasedMeeting);
+    expect(await readsOf(withDocument.erased.sourceFileId)).toEqual([false, false, false]);
+    const otherErased = (await ingestSignFile(asUser(recorderId), `legacy-doc-first-erased-${randomUUID()}`)).fileId;
+    const otherLive = (await ingestSignFile(asUser(recorderId), `legacy-doc-first-live-${randomUUID()}`)).fileId;
+    await legacyTemplate(withDocument.erased.sourceFileId, [
+      { fileId: otherErased, docIndex: 1 },
+      { fileId: withDocument.erased.sourceFileId, docIndex: 2 },
+    ]);
+    await legacyTemplate(withDocument.live.sourceFileId, [
+      { fileId: otherLive, docIndex: 1 },
+      { fileId: withDocument.live.sourceFileId, docIndex: 2 },
+    ]);
+    const documentErased = await readsOf(withDocument.erased.sourceFileId);
+    const documentControl = await readsOf(withDocument.live.sourceFileId);
+    expect(documentErased).toEqual(documentControl);
+    expect(documentControl.some(Boolean)).toBe(true);
+  });
 });
