@@ -161,6 +161,9 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #6346 (eSign Slice 9a, step 0): pre-send internal approval steps on draft envelopes and default internal approvers on templates. Lands before their tables.
+  'ludy_sign.envelope_approval_step',
+  'ludy_sign.template_approver',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -333,11 +336,13 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send_recipient', () => 'false'], // Bulk send per-recipient fan-out rows (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
+  ['ludy_sign.envelope_approval_step', () => 'false'], // Pre-send internal approval step on a draft envelope (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
+  ['ludy_sign.template_approver', () => 'false'], // Default internal pre-send approver on a template (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_social.notification', () => 'false'], // Per member.
   ['ludy_social.notification_mail_off', () => 'false'], // Per member.
   ['ludy_social.notification_mute', () => 'false'], // Per member.
@@ -5813,6 +5818,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // eSign Slice 1 (#3330 / #3323): a signing packet whose source_file_id is a logical ref to ludy_kernel.file (no cross-module FK).
   'ludy_sign.envelope': { make: (o) => ({ row: signEnvelopeRow(o) }) },
+  // eSign Slice 9a (#6346, step 0): pre-send internal approval step bound to a draft envelope; agent reads none.
+  'ludy_sign.envelope_approval_step': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          round: 1,
+          step_order: 1,
+          approver_user_id: o.owner,
+          status: 'pending',
+        },
+      };
+    },
+  },
   // #6022 Slice 7c-2 (eSign Wave 2): signer-side clause Q&A comment bound to an envelope and signer; agent reads none.
   'ludy_sign.envelope_comment': {
     make: (o) => {
@@ -6124,6 +6147,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // eSign Slice 2a (#3510): reusable signing template whose source_file_id is a logical ref to ludy_kernel.file.
   'ludy_sign.template': { make: (o) => ({ row: signTemplateRow(o) }) },
+  // eSign Slice 9a (#6346, step 0): default internal pre-send approver configured on a template; agent reads none.
+  'ludy_sign.template_approver': {
+    make: (o) => {
+      const template = signTemplateRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.template', values: template }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          template_id: template.id,
+          step_order: 1,
+          approver_user_id: o.owner,
+        },
+      };
+    },
+  },
   // Definer-only machinery (eSign Slice 2a, #3510): hashed capability tokens (token_sha256) for public self-service template links.
   'ludy_sign.template_direct_link': {
     make: (o) => {
