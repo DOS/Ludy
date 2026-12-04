@@ -23255,6 +23255,7 @@ export const vi = {
       },
       mcp: {
         audiences: 'Cho ứng dụng AI xem các tệp người nhận email và số liên hệ của từng tệp',
+        campaign_draft_save: 'Cho ứng dụng AI lưu một bản nháp chiến dịch email mới để người xem lại, sửa và gửi',
         campaign_results: 'Cho ứng dụng AI xem kết quả của một chiến dịch email dưới dạng số liệu',
         campaigns: 'Cho ứng dụng AI xem các chiến dịch email, trạng thái và việc gửi có đang tạm dừng không',
         senders: 'Cho ứng dụng AI xem các tên miền gửi email và kết quả kiểm tra',

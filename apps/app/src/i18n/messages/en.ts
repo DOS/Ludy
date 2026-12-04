@@ -23251,6 +23251,7 @@ export const en = {
       },
       mcp: {
         audiences: 'Let an AI app read the email audiences and how many contacts each holds',
+        campaign_draft_save: 'Let a connected AI app save a new email campaign draft for a person to review, change and send',
         campaign_results: 'Let an AI app read the results of an email campaign as counts',
         campaigns: 'Let an AI app read the email campaigns, their status and whether sending is paused',
         senders: 'Let an AI app read the email sender domains and their check results',
