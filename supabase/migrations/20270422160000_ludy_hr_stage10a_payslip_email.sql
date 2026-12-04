@@ -296,4 +296,16 @@ BEGIN
   EXECUTE
     'CREATE POLICY hr_payslip_email_delete ON ludy_hr.payslip_email_delivery AS RESTRICTIVE FOR DELETE TO ludy_tenant '
     'USING (false)';
+
+  EXECUTE 'DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_hr.payslip_email_delivery';
+  EXECUTE
+    'CREATE POLICY mcp_sealed_closed ON ludy_hr.payslip_email_delivery AS RESTRICTIVE FOR ALL TO ludy_tenant '
+    'USING (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> ''kind''), 4) IS DISTINCT FROM ''mcp_'') '
+    'WITH CHECK (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> ''kind''), 4) IS DISTINCT FROM ''mcp_'')';
+
+  EXECUTE 'DROP POLICY IF EXISTS member_vy_sealed_closed ON ludy_hr.payslip_email_delivery';
+  EXECUTE
+    'CREATE POLICY member_vy_sealed_closed ON ludy_hr.payslip_email_delivery AS RESTRICTIVE FOR ALL TO ludy_tenant '
+    'USING (((SELECT ludy_kernel.ctx_verified()) ->> ''kind'') IS DISTINCT FROM ''member_vy'') '
+    'WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> ''kind'') IS DISTINCT FROM ''member_vy'')';
 END $$;
