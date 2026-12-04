@@ -11,6 +11,7 @@ import {
   type EmailTemplateLocale,
 } from '@ludy/kernel-contract';
 import { lintEmailTemplate } from './blocks.ts';
+import { safeRenderedUrl } from './render.ts';
 
 export function stripQcPrefix(subject: string): string {
   let s = subject.trimStart();
@@ -108,4 +109,44 @@ export function extractEmailDomain(address: string): string {
   const at = address.lastIndexOf('@');
   if (at === -1 || at === address.length - 1) return 'unknown';
   return address.slice(at + 1).trim().toLowerCase() || 'unknown';
+}
+
+export interface CampaignOutboundLink {
+  readonly urlSha256: string;
+  readonly targetUrl: string;
+}
+
+export function extractCampaignOutboundLinks(blocks: readonly EmailBlock[]): CampaignOutboundLink[] {
+  const seen = new Set<string>();
+  const links: CampaignOutboundLink[] = [];
+
+  const consider = (raw: string | undefined) => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '#' || /\{\{(?:unsubscribe_url|preferences_url)\}\}/.test(trimmed)) return;
+    const safe = safeRenderedUrl(trimmed, ['https:', 'http:']);
+    if (safe === '#' || safe.length > 2048) return;
+    try {
+      const parsed = new URL(safe);
+      if (!parsed.hostname || parsed.username || parsed.password) return;
+      if (parsed.pathname.startsWith('/-/u/')) return;
+    } catch {
+      return;
+    }
+    if (seen.has(safe)) return;
+    seen.add(safe);
+    links.push({
+      urlSha256: createHash('sha256').update(safe, 'utf8').digest('hex'),
+      targetUrl: safe,
+    });
+  };
+
+  for (const block of blocks) {
+    if (block.type === 'button') {
+      consider(block.url);
+    } else if (block.type === 'promo') {
+      consider(block.buttonUrl);
+    }
+  }
+  return links;
 }

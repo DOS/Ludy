@@ -124,8 +124,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/-/f/confirm/:token': { app: 'email', gate: 'sql', why: '#542 Email E5 (double opt-in confirmation gated via publicPageAllowed + ludy_email.public_page_org + signup_form_confirm -> opaque 404)' },
   // #543 (Email E6): one-click unsubscribe (RFC 8058) and preference page gated via publicPageAllowed + ludy_email.public_page_org + unsubscribe_* -> generic page, no mutation.
   '/-/u/:token': { app: 'email', gate: 'sql', why: '#543 Email E6 (one-click unsubscribe and preference page gated via publicPageAllowed + ludy_email.public_page_org + unsubscribe_* -> generic page)' },
-  // #545 (Email E8): campaign click-count and safe-redirect endpoint pre-registration; Step 2 moves gate to 'sql' (publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404).
-  '/-/c/:token': { app: 'email', gate: 'pending', why: '#545 Email E8 (campaign click count and safe redirect; Step 2 gates via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404)' },
+  // #545 (Email E8): campaign click-count and safe-redirect endpoint gated via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404.
+  '/-/c/:token': { app: 'email', gate: 'sql', why: '#545 Email E8 (campaign click count and safe redirect gated via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

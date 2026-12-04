@@ -30,10 +30,12 @@ import {
   zId,
   type EmailBlock,
   type EmailCampaign,
+  type EmailCampaignAnalytics,
   type EmailCampaignApprovalDecision,
   type EmailCampaignApprovalView,
   type EmailCampaignCounts,
   type EmailCampaignDetail,
+  type EmailCampaignLinkAnalytics,
   type EmailCampaignList,
   type EmailCampaignPauseReason,
   type EmailCampaignRecipientStatus,
@@ -53,6 +55,7 @@ import { resolveFrom, type SenderDomainState } from './domain.ts';
 import {
   campaignContentHash,
   evaluateMarketingGuardRates,
+  extractCampaignOutboundLinks,
   extractEmailDomain,
   lintEmailCampaign,
   nextWarmupCap,
@@ -162,6 +165,7 @@ interface MarketingSettingRow {
   qc_label_enabled: boolean;
   four_eyes_above: number;
   four_eyes_enabled: boolean;
+  click_tracking_enabled: boolean;
   warmup_daily_cap: number;
   warmup_last_scaled_on: Date | string | null;
   max_daily_cap: number;
@@ -177,6 +181,7 @@ const SETTING_COLS = [
   'qc_label_enabled',
   'four_eyes_above',
   'four_eyes_enabled',
+  'click_tracking_enabled',
   'warmup_daily_cap',
   'warmup_last_scaled_on',
   'max_daily_cap',
@@ -191,6 +196,7 @@ const DEFAULT_SETTING: EmailMarketingSetting = {
   qcLabelEnabled: true,
   fourEyesEnabled: true,
   fourEyesAbove: EMAIL_DEFAULT_FOUR_EYES_ABOVE,
+  clickTrackingEnabled: false,
   warmupDailyCap: 50,
   maxDailyCap: 1000,
   guardPausedAt: null,
@@ -205,6 +211,7 @@ function settingView(row: MarketingSettingRow | undefined): EmailMarketingSettin
     qcLabelEnabled: row.qc_label_enabled,
     fourEyesEnabled: row.four_eyes_enabled,
     fourEyesAbove: row.four_eyes_above,
+    clickTrackingEnabled: row.click_tracking_enabled,
     warmupDailyCap: row.warmup_daily_cap,
     maxDailyCap: row.max_daily_cap,
     guardPausedAt: row.guard_paused_at ? row.guard_paused_at.toISOString() : null,
@@ -536,6 +543,89 @@ async function enforceMarketingGuardInTx(
   };
 }
 
+async function computeCampaignAnalytics(
+  ctx: Pick<QueryContext, 'orgId' | 'trx'>,
+  campaignId: string,
+  clickTrackingEnabled: boolean,
+): Promise<EmailCampaignAnalytics> {
+  const { rows: mailAggRows } = await sql<{
+    sent_cnt: string;
+    delivered_cnt: string;
+    hard_bounced_cnt: string;
+    soft_bounced_cnt: string;
+    bounced_cnt: string;
+    complained_cnt: string;
+  }>`
+    SELECT
+      pg_catalog.count(DISTINCT CASE WHEN m.status IN ('sent', 'delivered', 'bounced', 'complained') THEN m.id END)::text AS sent_cnt,
+      pg_catalog.count(DISTINCT CASE WHEN e.kind = 'delivered' OR m.status = 'delivered' THEN m.id END)::text AS delivered_cnt,
+      pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_hard' OR m.status = 'bounced' THEN m.id END)::text AS hard_bounced_cnt,
+      pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_soft' THEN m.id END)::text AS soft_bounced_cnt,
+      pg_catalog.count(DISTINCT CASE WHEN e.kind IN ('bounce_hard', 'bounce_soft') OR m.status = 'bounced' THEN m.id END)::text AS bounced_cnt,
+      pg_catalog.count(DISTINCT CASE WHEN e.kind = 'complaint' OR m.status = 'complained' THEN m.id END)::text AS complained_cnt
+      FROM ludy_kernel.mail_message m
+      LEFT JOIN ludy_kernel.mail_event e
+        ON e.org_id = m.org_id
+       AND e.message_id = m.id
+       AND e.kind IN ('delivered', 'bounce_hard', 'bounce_soft', 'complaint')
+     WHERE m.org_id = ${ctx.orgId}::uuid
+       AND m.stream = 'marketing'
+       AND m.source = 'email.campaign'
+       AND m.source_id = ${campaignId}::uuid`.execute(ctx.trx);
+
+  const { rows: unsubRows } = await sql<{ unsub_cnt: string }>`
+    SELECT pg_catalog.count(DISTINCT r.contact_point_id)::text AS unsub_cnt
+      FROM ludy_email.campaign_recipient r
+      JOIN ludy_email.consent_event ce
+        ON ce.org_id = r.org_id
+       AND ce.contact_point_id = r.contact_point_id
+     WHERE r.org_id = ${ctx.orgId}::uuid
+       AND r.campaign_id = ${campaignId}::uuid
+       AND r.mail_message_id IS NOT NULL
+       AND ce.action = 'opt_out'
+       AND ce.evidence ? 'mailId'
+       AND (ce.evidence->>'mailId') = r.mail_message_id::text`.execute(ctx.trx);
+
+  const { rows: clickTotalRows } = await sql<{ total_clicks: string }>`
+    SELECT COALESCE(pg_catalog.sum(click_count), 0)::text AS total_clicks
+      FROM ludy_email.campaign_link
+     WHERE org_id = ${ctx.orgId}::uuid
+       AND campaign_id = ${campaignId}::uuid`.execute(ctx.trx);
+
+  const linkRows = await ctx.trx
+    .selectFrom('ludy_email.campaign_link')
+    .select(['id', 'revision', 'target_url', 'click_count', 'last_clicked_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('campaign_id', '=', campaignId)
+    .orderBy('click_count', 'desc')
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .limit(200)
+    .execute();
+
+  const agg = mailAggRows[0];
+  const links: EmailCampaignLinkAnalytics[] = linkRows.map((l) => ({
+    id: l.id,
+    revision: l.revision,
+    targetUrl: l.target_url,
+    clickCount: l.click_count,
+    lastClickedAt: l.last_clicked_at ? l.last_clicked_at.toISOString() : null,
+  }));
+
+  return {
+    sentCount: Number(agg?.sent_cnt ?? '0'),
+    deliveredCount: Number(agg?.delivered_cnt ?? '0'),
+    bouncedCount: Number(agg?.bounced_cnt ?? '0'),
+    hardBouncedCount: Number(agg?.hard_bounced_cnt ?? '0'),
+    softBouncedCount: Number(agg?.soft_bounced_cnt ?? '0'),
+    complainedCount: Number(agg?.complained_cnt ?? '0'),
+    unsubscribedCount: Number(unsubRows[0]?.unsub_cnt ?? '0'),
+    clickTrackingEnabled,
+    totalClicks: Number(clickTotalRows[0]?.total_clicks ?? '0'),
+    links,
+  };
+}
+
 async function buildCampaignDetail(
   ctx: Pick<QueryContext, 'orgId' | 'trx' | 'actor' | 'agent' | 'memberVy'>,
   row: CampaignRow & { topic_name: string; audience_name: string },
@@ -642,6 +732,8 @@ async function buildCampaignDetail(
     sentAt: r.sent_at ? r.sent_at.toISOString() : null,
   }));
 
+  const analytics = await computeCampaignAnalytics(ctx, row.id, setting.clickTrackingEnabled);
+
   return {
     campaign: campaignView(row),
     estimatedEligibleCount,
@@ -649,6 +741,7 @@ async function buildCampaignDetail(
     approvals,
     counts,
     recipients,
+    analytics,
   };
 }
 
@@ -702,6 +795,23 @@ export const emailCampaignGet = defineQuery({
     const row = await loadCampaignWithNames(ctx, input.id);
     if (!row) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
     return buildCampaignDetail(ctx, row);
+  },
+});
+
+export const emailCampaignAnalytics = defineQuery({
+  name: 'email.campaign.analytics',
+  input: zEmailCampaignGetInput,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<EmailCampaignAnalytics> => {
+    const row = await ctx.trx
+      .selectFrom('ludy_email.campaign')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+    const setting = settingView(await readMarketingSettingRow(ctx));
+    return computeCampaignAnalytics(ctx, row.id, setting.clickTrackingEnabled);
   },
 });
 
@@ -1368,6 +1478,7 @@ export const emailMarketingSettingUpdate = defineCommand({
       'qc_label_enabled',
       'four_eyes_enabled',
       'four_eyes_above',
+      'click_tracking_enabled',
       'updated_at',
     ]),
   ],
@@ -1382,6 +1493,7 @@ export const emailMarketingSettingUpdate = defineCommand({
         qc_label_enabled: input.qcLabelEnabled ?? existing.qc_label_enabled,
         four_eyes_enabled: input.fourEyesEnabled ?? existing.four_eyes_enabled,
         four_eyes_above: input.fourEyesAbove ?? existing.four_eyes_above,
+        click_tracking_enabled: input.clickTrackingEnabled ?? existing.click_tracking_enabled,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1392,6 +1504,7 @@ export const emailMarketingSettingUpdate = defineCommand({
       qcLabelEnabled: updated.qc_label_enabled,
       fourEyesEnabled: updated.four_eyes_enabled,
       fourEyesAbove: updated.four_eyes_above,
+      clickTrackingEnabled: updated.click_tracking_enabled,
     });
     return settingView(updated);
   },
@@ -1578,6 +1691,14 @@ export const emailCampaignDispatch = defineCommand({
       'skip_reason',
       'queued_at',
       'updated_at',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'campaign_link', [
+      'org_id',
+      'campaign_id',
+      'revision',
+      'url_sha256',
+      'target_url',
+      'click_count',
     ]),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
       'org_id',
@@ -1947,6 +2068,26 @@ export const emailCampaignDispatch = defineCommand({
 
     let queued = 0;
     if (toQueue.length > 0) {
+      if (settingRow.click_tracking_enabled) {
+        const outboundLinks = extractCampaignOutboundLinks(parseBlocks(campaign.blocks));
+        if (outboundLinks.length > 0) {
+          await ctx.trx
+            .insertInto('ludy_email.campaign_link')
+            .values(
+              outboundLinks.map((link) => ({
+                org_id: ctx.orgId,
+                campaign_id: campaign.id,
+                revision: campaign.revision,
+                url_sha256: link.urlSha256,
+                target_url: link.targetUrl,
+                click_count: 0,
+              })),
+            )
+            .onConflict((oc) => oc.columns(['org_id', 'campaign_id', 'revision', 'url_sha256']).doNothing())
+            .execute();
+        }
+      }
+
       const normalizedSubject = normalizeCampaignSubject(campaign.subject, settingRow.qc_label_enabled);
       const mailRecords = await batchCreateMailMessages(
         ctx,
@@ -2184,6 +2325,12 @@ export const emailGuardEvaluate = defineCommand({
   },
 });
 
+export interface CampaignRenderContextLink {
+  id: string;
+  urlSha256: string;
+  targetUrl: string;
+}
+
 export interface CampaignRenderContextResult {
   sendable: boolean;
   skipReason?: 'cancelled' | 'paused' | 'erased' | 'unsubscribed' | 'domain_failing';
@@ -2197,6 +2344,8 @@ export interface CampaignRenderContextResult {
   feedbackId: string;
   senderDomainId?: string | null;
   dkimSelector?: string | null;
+  clickTrackingEnabled?: boolean;
+  clickLinks?: readonly CampaignRenderContextLink[];
 }
 
 export const emailCampaignRenderContext = defineQuery({
@@ -2269,6 +2418,8 @@ export const emailCampaignRenderContext = defineQuery({
         feedbackId: `${campaign.id}:${ctx.orgId}:campaign-test:ludy`,
         senderDomainId: from.senderDomainId,
         dkimSelector: from.dkimSelector,
+        clickTrackingEnabled: false,
+        clickLinks: [],
       };
     }
 
@@ -2369,6 +2520,24 @@ export const emailCampaignRenderContext = defineQuery({
       footer,
     );
 
+    const clickLinks: CampaignRenderContextLink[] = setting.clickTrackingEnabled
+      ? (
+          await ctx.trx
+            .selectFrom('ludy_email.campaign_link')
+            .select(['id', 'url_sha256', 'target_url'])
+            .where('org_id', '=', ctx.orgId)
+            .where('campaign_id', '=', campaign.id)
+            .where('revision', '=', campaign.revision)
+            .orderBy('created_at', 'asc')
+            .orderBy('id', 'asc')
+            .execute()
+        ).map((l) => ({
+          id: l.id,
+          urlSha256: l.url_sha256,
+          targetUrl: l.target_url,
+        }))
+      : [];
+
     return {
       sendable: true,
       subject: rendered.subject,
@@ -2381,6 +2550,8 @@ export const emailCampaignRenderContext = defineQuery({
       feedbackId: `${campaign.id}:${ctx.orgId}:marketing:ludy`,
       senderDomainId: from.senderDomainId,
       dkimSelector: from.dkimSelector,
+      clickTrackingEnabled: setting.clickTrackingEnabled,
+      clickLinks,
     };
   },
 });
@@ -2406,6 +2577,7 @@ export const campaignCommands = [
 export const campaignQueries = [
   emailCampaignList,
   emailCampaignGet,
+  emailCampaignAnalytics,
   emailMarketingStatus,
   emailCampaignRenderContext,
 ];

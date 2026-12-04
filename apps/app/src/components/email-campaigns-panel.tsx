@@ -418,6 +418,19 @@ export function EmailCampaignsPanel({
                   />
                   <span>{t('fourEyesToggleLabel')}</span>
                 </label>
+                <label className="flex min-h-[44px] items-center gap-2 text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={setting.clickTrackingEnabled}
+                    onChange={(e) =>
+                      updateSettingMutation.mutate({
+                        clickTrackingEnabled: e.target.checked,
+                        idempotencyKey: crypto.randomUUID(),
+                      })
+                    }
+                  />
+                  <span>{t('clickTrackingToggleLabel')}</span>
+                </label>
               </div>
               <div className="flex items-center gap-2">
                 <Input
@@ -446,6 +459,9 @@ export function EmailCampaignsPanel({
                   {t('saveThresholdButton')}
                 </Button>
               </div>
+              <p className="w-full rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground" role="note">
+                {t('clickTrackingPdplNotice')}
+              </p>
             </div>
           )}
         </Card>
@@ -982,6 +998,75 @@ export function EmailCampaignsPanel({
               </ul>
             </div>
           )}
+
+          <div className="space-y-3 border-t border-border pt-3" data-testid="email-campaign-analytics">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-medium text-foreground">{t('analyticsTitle')}</h4>
+              {!detail.analytics.clickTrackingEnabled && detail.analytics.totalClicks === 0 && detail.analytics.links.length === 0 && (
+                <span className="text-xs text-muted-foreground">{t('analyticsClicksDisabledHint')}</span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                <p className="text-xs text-muted-foreground">{t('analyticsDelivered')}</p>
+                <p className="text-lg font-semibold text-foreground">{detail.analytics.deliveredCount}</p>
+              </div>
+              <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                <p className="text-xs text-muted-foreground">{t('analyticsBounced')}</p>
+                <p className="text-lg font-semibold text-foreground">{detail.analytics.bouncedCount}</p>
+                {detail.analytics.bouncedCount > 0 && (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t('analyticsBounceBreakdown', {
+                      hard: String(detail.analytics.hardBouncedCount),
+                      soft: String(detail.analytics.softBouncedCount),
+                    })}
+                  </p>
+                )}
+              </div>
+              <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                <p className="text-xs text-muted-foreground">{t('analyticsComplaints')}</p>
+                <p className="text-lg font-semibold text-foreground">{detail.analytics.complainedCount}</p>
+              </div>
+              <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                <p className="text-xs text-muted-foreground">{t('analyticsUnsubscribes')}</p>
+                <p className="text-lg font-semibold text-foreground">{detail.analytics.unsubscribedCount}</p>
+              </div>
+              {(detail.analytics.clickTrackingEnabled || detail.analytics.totalClicks > 0 || detail.analytics.links.length > 0) && (
+                <div className="rounded-md border border-border bg-muted/40 p-2.5">
+                  <p className="text-xs text-muted-foreground">{t('analyticsClicks')}</p>
+                  <p className="text-lg font-semibold text-foreground">{detail.analytics.totalClicks}</p>
+                </div>
+              )}
+            </div>
+
+            {detail.analytics.links.length > 0 && (
+              <div className="max-h-52 overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <caption className="sr-only">{t('analyticsLinksCaption')}</caption>
+                  <thead>
+                    <tr className="border-b border-border text-muted-foreground">
+                      <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkUrl')}</th>
+                      <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkRevision')}</th>
+                      <th scope="col" className="py-1.5 pe-2 font-medium">{t('colLinkClicks')}</th>
+                      <th scope="col" className="py-1.5 font-medium">{t('colLinkLastClicked')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.analytics.links.map((link) => (
+                      <tr key={link.id} className="border-t border-border">
+                        <td className="max-w-xs truncate py-1.5 pe-2 font-mono">{link.targetUrl}</td>
+                        <td className="py-1.5 pe-2">v{link.revision}</td>
+                        <td className="py-1.5 pe-2 font-medium">{link.clickCount}</td>
+                        <td className="py-1.5 text-muted-foreground">
+                          {link.lastClickedAt ? dateTime(link.lastClickedAt) : '-'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
 
           {detail.counts.total > 0 && (
             <div className="space-y-2 border-t border-border pt-3">

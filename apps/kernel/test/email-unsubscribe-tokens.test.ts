@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Email E6 unsubscribe key ring, 12-month rotation overlap, config validation, and token codecs (#543).
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
+import { rewriteCampaignClickHtmlLinks } from '../src/email-click.ts';
 import {
   assertUnsubscribeKeySeparation,
+  campaignClickUrl,
   EMAIL_UNSUBSCRIBE_TOKEN_TTL_SECONDS,
   parseUnsubscribeKeyRing,
+  signCampaignClickToken,
   signUnsubscribeMailtoToken,
   signUnsubscribeToken,
   unsubscribeMailtoAddress,
   unsubscribeTokenSha256,
   unsubscribeUrl,
+  verifyCampaignClickToken,
   verifyUnsubscribeMailtoToken,
   verifyUnsubscribeToken,
 } from '../src/email-unsubscribe-tokens.ts';
@@ -139,5 +143,59 @@ describe('email unsubscribe key ring and token codec (#543)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('signs and verifies purpose-separated campaign click tokens across key rotation and rewrites only non-unsubscribe HTML anchors (#545)', () => {
+    const oldKey = randomBytes(32).toString('base64');
+    const newKey = randomBytes(32).toString('hex');
+    const url = 'https://shop.example.com/offer?a=1&b=2';
+    const urlHash = createHash('sha256').update(url, 'utf8').digest('hex');
+    const payload = {
+      orgId: randomUUID(),
+      campaignId: randomUUID(),
+      linkId: randomUUID(),
+      urlHash,
+    };
+    const t0 = Date.parse('2026-02-01T00:00:00Z');
+    const oldRing = parseUnsubscribeKeyRing(loadConfig({ ...BASE_ENV, EMAIL_UNSUBSCRIBE_KEY: oldKey }));
+    const clickTok = signCampaignClickToken(payload, oldRing, t0)!;
+
+    expect(clickTok).toMatch(/^[A-Za-z0-9_-]{162}$/);
+    const rawBytes = Buffer.from(clickTok, 'base64url');
+    expect(rawBytes.byteLength).toBe(121);
+    expect(rawBytes[0]).toBe(3);
+
+    // Cross-purpose isolation: unsubscribe tokens never verify as click tokens and vice versa.
+    const unsubTok = signUnsubscribeToken(
+      { orgId: payload.orgId, contactPointId: randomUUID(), topicId: randomUUID(), mailId: randomUUID() },
+      oldRing,
+      t0,
+    )!;
+    expect(verifyCampaignClickToken(unsubTok, oldRing, t0)).toBeNull();
+    expect(verifyUnsubscribeToken(clickTok, oldRing, t0)).toBeNull();
+
+    // Key rotation overlap preserves validity after 365 days.
+    const rotatedRing = parseUnsubscribeKeyRing(
+      loadConfig({ ...BASE_ENV, EMAIL_UNSUBSCRIBE_KEY: newKey, EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: oldKey }),
+    );
+    const verified = verifyCampaignClickToken(clickTok, rotatedRing, t0 + 365 * 86_400_000);
+    expect(verified).toMatchObject(payload);
+
+    // Expired or tampered click tokens fail verification.
+    expect(verifyCampaignClickToken(clickTok, rotatedRing, t0 + (EMAIL_UNSUBSCRIBE_TOKEN_TTL_SECONDS + 10) * 1000)).toBeNull();
+    const tampered = `${clickTok.slice(0, -1)}${clickTok.endsWith('A') ? 'B' : 'A'}`;
+    expect(verifyCampaignClickToken(tampered, rotatedRing, t0)).toBeNull();
+
+    const clickRedirectUrl = campaignClickUrl(clickTok, 'https://api.example.com/');
+    expect(clickRedirectUrl).toBe(`https://api.example.com/-/c/${clickTok}`);
+
+    const unsubHref = unsubscribeUrl(unsubTok, 'https://api.example.com/');
+    const html = `<a href="https://shop.example.com/offer?a=1&amp;b=2">CTA</a><a href="${unsubHref}">Unsub</a>`;
+    const rewritten = rewriteCampaignClickHtmlLinks(html, {
+      unsubscribeUrl: unsubHref,
+      resolveClickUrl: (target) => (target === url ? clickRedirectUrl : null),
+    });
+    expect(rewritten).toContain(`href="${clickRedirectUrl}"`);
+    expect(rewritten).toContain(`href="${unsubHref}"`);
   });
 });

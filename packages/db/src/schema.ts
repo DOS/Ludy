@@ -1296,6 +1296,7 @@ export type EmailCampaignApprovalTable = Refine<
   G.EmailCampaignApprovalTable,
   { decision: ColumnType<EmailCampaignApprovalDecision, EmailCampaignApprovalDecision, G.NotGranted> }
 >;
+export type EmailCampaignLinkTable = G.EmailCampaignLinkTable;
 export type EmailCampaignRecipientTable = Refine<
   G.EmailCampaignRecipientTable,
   {
@@ -2424,6 +2425,7 @@ type Refined = Tables<{
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
   'ludy_email.campaign_approval': EmailCampaignApprovalTable;
+  'ludy_email.campaign_link': EmailCampaignLinkTable;
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;

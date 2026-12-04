@@ -52,6 +52,7 @@ export interface LudyEmailSchema {
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
   'ludy_email.campaign_approval': EmailCampaignApprovalTable;
+  'ludy_email.campaign_link': EmailCampaignLinkTable;
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
@@ -1050,6 +1051,20 @@ export interface EmailCampaignApprovalTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_email.campaign_link */
+export interface EmailCampaignLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  campaign_id: ColumnType<string, string, NotGranted>;
+  revision: ColumnType<number, number, NotGranted>;
+  url_sha256: ColumnType<string, string, NotGranted>;
+  target_url: ColumnType<string, string, NotGranted>;
+  click_count: ColumnType<number, number | undefined, NotGranted>;
+  last_clicked_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_email.campaign_recipient */
 export interface EmailCampaignRecipientTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1131,6 +1146,7 @@ export interface EmailMarketingSettingTable {
   guard_resume_reason: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  click_tracking_enabled: Generated<boolean>;
 }
 
 /** ludy_email.sender_domain */

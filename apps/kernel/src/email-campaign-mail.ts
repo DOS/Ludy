@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Mail templates for Email E7 marketing campaigns and member-only test sends (#544).
+// Mail templates for Email E7 marketing campaigns and member-only test sends (#544)
+// with opt-in E8 campaign click tracking link rewriting (#545).
 import type { CampaignRenderContextResult } from '@ludy/mod-email';
+import { rewriteCampaignClickHtmlLinks } from './email-click.ts';
 import type { MailTemplate } from './mail-queue.ts';
 
 export const EMAIL_CAMPAIGN_TEMPLATE = 'email.campaign';
@@ -20,10 +22,32 @@ export const emailCampaignMailTemplate: MailTemplate = {
       unsubscribeUrl: input.unsubscribeUrl ?? null,
     });
     if (!rendered.sendable) return null;
+
+    let html = rendered.html;
+    if (rendered.clickTrackingEnabled && rendered.clickLinks && rendered.clickLinks.length > 0 && input.campaignClickUrl) {
+      const urlByTarget = new Map<string, string>();
+      for (const link of rendered.clickLinks) {
+        const signed = input.campaignClickUrl({
+          campaignId: input.sourceId,
+          linkId: link.id,
+          urlHash: link.urlSha256,
+        });
+        if (signed) {
+          urlByTarget.set(link.targetUrl, signed);
+        }
+      }
+      if (urlByTarget.size > 0) {
+        html = rewriteCampaignClickHtmlLinks(html, {
+          unsubscribeUrl: input.unsubscribeUrl,
+          resolveClickUrl: (targetUrl) => urlByTarget.get(targetUrl) ?? null,
+        });
+      }
+    }
+
     return {
       subject: rendered.subject,
       text: rendered.text,
-      html: rendered.html,
+      html,
       fromName: rendered.fromName,
       fromAddress: rendered.fromAddress,
       ...(rendered.replyTo ? { replyTo: rendered.replyTo } : {}),
