@@ -3944,6 +3944,15 @@ export const vi = {
       ackDoneBadge: 'Nhân viên đã xác nhận nhận',
       ackPendingBadge: 'Chờ nhân viên xác nhận',
       onboardingLinkedBadge: 'Bàn giao nhận việc',
+      aiStates: {
+        used: '{finance} tóm tắt',
+        off: 'AI đang tắt (số liệu xác định)',
+        busy: '{finance} đang bận (số liệu xác định)',
+        budget: 'Hết ngân sách AI (số liệu xác định)',
+        failed: '{finance} tạm gián đoạn (số liệu xác định)',
+        locked: '{finance} từ chối bản nháp không an toàn',
+        no_data: 'Đã thu hồi đầy đủ tài sản',
+      },
       statuses: {
         assigned: 'Đang giữ',
         returned: 'Đã thu hồi',

@@ -401,7 +401,7 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
     .where('a.org_id', '=', ctx.orgId)
     .where('a.status', '=', 'assigned')
     .where('a.return_due_on', 'is not', null)
-    .where('a.return_due_on', '<=', todayVn)
+    .where('a.return_due_on', '<', todayVn)
     .where('e.erased_at', 'is', null)
     .where(legalEntityScopeSql('a.legal_entity_id'))
     .executeTakeFirst();

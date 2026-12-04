@@ -36,7 +36,10 @@ import {
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
+  contentGeneration,
   parseVaultKey,
+  sha256Hex,
+  type BlobStore,
 } from '@ludy/kernel-runtime';
 import {
   hrCommands,
@@ -49,6 +52,7 @@ import {
   summarizeEmployeeAssetClearance,
   type HrAssetClearancePorts,
 } from '../src/hr-asset-clearance-ai.ts';
+import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -57,12 +61,32 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
+function makeMemoryBlobStore(): BlobStore {
+  const map = new Map<string, Uint8Array>();
+  return {
+    put: async (key, bytes) => {
+      map.set(key, bytes);
+      return contentGeneration(sha256Hex(bytes));
+    },
+    get: async (key) => {
+      const got = map.get(key);
+      if (!got) throw new Error(`missing blob ${key}`);
+      return got;
+    },
+    delete: async (key) => {
+      map.delete(key);
+    },
+  };
+}
+
 suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', () => {
   const dbName = `ludy_test_hr10c_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let adminPool: pg.Pool;
   let appPool: pg.Pool;
+  let workerPool: pg.Pool;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const root = parseVaultKey(randomBytes(32).toString('base64'));
   const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
@@ -126,10 +150,15 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
 
     adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
     appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
 
+    const store = makeMemoryBlobStore();
     rt = new Runtime(createDb(appPool), {
       manifests: TEST_MANIFESTS,
       sessions: createSessionStatusSource('off'),
@@ -140,10 +169,15 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
       commands: [...kernelCommands, ...hrCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
     });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, subjectVault }).register({
+      commands: [...kernelCommands, ...hrCommands, orgPurgeCommand({ store })],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+    });
   }, 120_000);
 
   afterAll(async () => {
     await appPool?.end();
+    await workerPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
     const rootPool = new pg.Client({ connectionString: ADMIN });
@@ -226,7 +260,7 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
     ).rejects.toMatchObject({ code: 'HR_ASSET_RETURN_DUE_BEFORE_HANDOVER', status: 422 });
 
     const todayVn = vietnamToday();
-    // Overdue asset for empA (returnDueOn <= todayVn)
+    // Overdue asset for empA (strictly returnDueOn < todayVn)
     const laptopA = await o.exec<HrAssetWriteResult>(o.admin, 'hr.assets.assign', {
       employeeId: empA,
       assetCode: 'TS-MBP-10C',
@@ -240,14 +274,14 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
       notes: 'Bàn giao lúc nhận việc',
     });
 
-    // Non-overdue asset for empB
+    // Non-overdue asset for empB: due TODAY (returnDueOn === todayVn must NOT be flagged overdue until tomorrow)
     const monitorB = await o.exec<HrAssetWriteResult>(o.admin, 'hr.assets.assign', {
       employeeId: empB,
       assetCode: 'TS-MON-10C',
       assetName: 'Dell UltraSharp 27',
       serialNumber: 'DL10C999',
       conditionOnIssue: 'Tốt, không trầy xước',
-      returnDueOn: '2099-12-31',
+      returnDueOn: todayVn,
       handedOverOn: '2025-02-05',
     });
 
@@ -262,7 +296,9 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
     });
     expect(ledgerAll.rows).toHaveLength(2);
     const laptopLedgerRow = ledgerAll.rows.find((r) => r.id === laptopA.assetId)!;
+    const monitorLedgerRow = ledgerAll.rows.find((r) => r.id === monitorB.assetId)!;
     expect(laptopLedgerRow.overdue).toBe(true);
+    expect(monitorLedgerRow.overdue).toBe(false);
     expect(laptopLedgerRow.onboardingSubmissionId).toBe(obA.submissionId);
     expect(laptopLedgerRow.onboardingSubmissionStatus).toBe('pending');
     expect(laptopLedgerRow.conditionOnIssue).toBe('Mới 100%, nguyên hộp và sạc 70W');
@@ -512,5 +548,63 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
         [o.orgId, laptopA.assetId],
       ),
     ).rejects.toThrow(/HR_ASSET_ERASE_IMMUTABLE/);
+
+    // 7. ludy_kernel.org_purge cleanly deletes employee_asset_handover linked to onboarding_submission_id (0 FK 23503 errors)
+    const {
+      rows: [linkedBeforePurge],
+    } = await adminPool.query<{ onboarding_submission_id: string | null }>(
+      `SELECT onboarding_submission_id FROM ludy_hr.employee_asset_handover WHERE org_id = $1 AND id = $2`,
+      [o.orgId, laptopA.assetId],
+    );
+    expect(linkedBeforePurge?.onboarding_submission_id).toBe(obA.submissionId);
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    const pClient = await adminPool.connect();
+    let pInTx = false;
+    let pBroken = false;
+    try {
+      await pClient.query('BEGIN');
+      pInTx = true;
+      await pClient.query('SET LOCAL session_replication_role = replica');
+      await pClient.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o.orgId]);
+      await pClient.query('COMMIT');
+      pInTx = false;
+      await pClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}')`,
+        [
+          o.orgId,
+          new Date(Date.now() - 40 * dayMs),
+          o.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+    } catch (err) {
+      if (pInTx) {
+        await pClient.query('ROLLBACK').catch(() => {
+          pBroken = true;
+        });
+      }
+      throw err;
+    } finally {
+      pClient.release(pBroken);
+    }
+
+    const purged = await purgeOrg(workerRt, 30, { ref: o.orgId, reason: 'Stage 10C onboarding FK purge check' });
+    expect(purged.kind).toBe('purged');
+    for (const tbl of [
+      'ludy_hr.offboarding_task',
+      'ludy_hr.employee_asset_handover',
+      'ludy_hr.onboarding_submission',
+    ]) {
+      const cntRes = await adminPool.query<{ cnt: number }>(`SELECT count(*)::int AS cnt FROM ${tbl} WHERE org_id = $1`, [
+        o.orgId,
+      ]);
+      expect(cntRes.rows[0]?.cnt).toBe(0);
+    }
   });
 });

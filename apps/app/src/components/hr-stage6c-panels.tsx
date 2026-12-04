@@ -708,7 +708,14 @@ export function HrAssetsLedgerPanel({
           aria-label={t('statusFilterAria')}
           className={PHONE_TARGET}
           value={statusFilter}
-          onChange={(ev) => setStatusFilter(ev.target.value as 'all' | HrAssetStatus)}
+          onChange={(ev) => {
+            const next = ev.target.value as 'all' | HrAssetStatus;
+            setStatusFilter(next);
+            if (next === 'returned' || next === 'lost_waived') {
+              setOverdueOnly(false);
+              setUnacknowledgedOnly(false);
+            }
+          }}
           data-testid="hr-assets-ledger-status-filter"
         >
           <NativeSelectOption value="assigned">{t('filterAssigned')}</NativeSelectOption>
@@ -721,6 +728,7 @@ export function HrAssetsLedgerPanel({
           size="sm"
           variant={overdueOnly ? 'default' : 'outline'}
           className={PHONE_TARGET}
+          aria-pressed={overdueOnly}
           onClick={() => {
             setOverdueOnly((v) => !v);
             if (!overdueOnly) setStatusFilter('assigned');
@@ -734,6 +742,7 @@ export function HrAssetsLedgerPanel({
           size="sm"
           variant={unacknowledgedOnly ? 'default' : 'outline'}
           className={PHONE_TARGET}
+          aria-pressed={unacknowledgedOnly}
           onClick={() => {
             setUnacknowledgedOnly((v) => !v);
             if (!unacknowledgedOnly) setStatusFilter('assigned');
@@ -841,9 +850,17 @@ export function HrAssetsLedgerPanel({
   );
 }
 
-export function HrAssetsPanel({ employeeId, active }: { employeeId: string; active: boolean }) {
+export function HrAssetsPanel({
+  employeeId,
+  active,
+  initialClearanceSummary = null,
+}: {
+  employeeId: string;
+  active: boolean;
+  initialClearanceSummary?: HrAssetClearanceSummaryResult | null;
+}) {
   const t = useTranslations('hrEmployees.assets');
-  const tAi = useTranslations('hrEmployees.addendum.aiStates');
+  const tAi = useTranslations('hrEmployees.assets.aiStates');
   const f = useFormat();
   const localeSetting = useLocaleSetting();
   const lang = localeSetting === 'en' ? 'en' : 'vi';
@@ -860,7 +877,9 @@ export function HrAssetsPanel({ employeeId, active }: { employeeId: string; acti
   const [notes, setNotes] = useState('');
   const [clearDateById, setClearDateById] = useState<Record<string, string>>({});
   const [returnConditionById, setReturnConditionById] = useState<Record<string, string>>({});
-  const [clearanceSummary, setClearanceSummary] = useState<HrAssetClearanceSummaryResult | null>(null);
+  const [clearanceSummary, setClearanceSummary] = useState<HrAssetClearanceSummaryResult | null>(
+    initialClearanceSummary,
+  );
 
   if (prevEmpId !== employeeId) {
     setPrevEmpId(employeeId);
@@ -990,9 +1009,7 @@ export function HrAssetsPanel({ employeeId, active }: { employeeId: string; acti
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">{t('lySummaryTitle')}</span>
             <Badge variant={clearanceSummary.status === 'used' ? 'proposal' : 'outline'}>
-              {clearanceSummary.status === 'no_data'
-                ? t('allCleared')
-                : tAi(clearanceSummary.status as 'used' | 'off' | 'busy' | 'budget' | 'failed', { finance: 'Ly' })}
+              {tAi(clearanceSummary.status, { finance: 'Ly' })}
             </Badge>
           </div>
           <p className="text-foreground">{clearanceSummary.summary}</p>

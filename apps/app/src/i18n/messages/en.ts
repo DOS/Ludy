@@ -3943,6 +3943,15 @@ export const en = {
       ackDoneBadge: 'Employee acknowledged',
       ackPendingBadge: 'Awaiting receipt ack',
       onboardingLinkedBadge: 'Onboarding handoff',
+      aiStates: {
+        used: '{finance} drafted summary',
+        off: 'AI off (deterministic counts)',
+        busy: '{finance} busy (deterministic counts)',
+        budget: 'AI budget reached (deterministic counts)',
+        failed: '{finance} unavailable (deterministic counts)',
+        locked: '{finance} refused unsafe draft',
+        no_data: 'All assigned assets cleared',
+      },
       statuses: {
         assigned: 'Assigned',
         returned: 'Returned',

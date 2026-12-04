@@ -4,14 +4,15 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  HrAddendumCheckResult,
-  HrAddendumView,
-  HrAssetView,
-  HrEmployee,
-  HrSelfAssetView,
-  HrTimelineResult,
-  SignEnvelopeBySourceItem,
+import {
+  HR_ASSET_AI_STATES,
+  type HrAddendumCheckResult,
+  type HrAddendumView,
+  type HrAssetView,
+  type HrEmployee,
+  type HrSelfAssetView,
+  type HrTimelineResult,
+  type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -495,10 +496,35 @@ describe('HR Stage 6C UI components (#4528)', () => {
     expect(assetsHtml).toContain('data-testid="hr-assets-ly-summary-btn"');
     expect(assetsHtml).toContain('max-md:min-h-11');
 
+    // Render every HR_ASSET_AI_STATES status in both locales to ensure no MISSING_MESSAGE crash
+    for (const status of HR_ASSET_AI_STATES) {
+      for (const locale of ['vi', 'en'] as const) {
+        const htmlWithAi = wrap(
+          <HrAssetsPanel
+            employeeId={EMP_ID}
+            active={true}
+            initialClearanceSummary={{
+              status,
+              tainted: true,
+              summary: `Clearance summary for ${status}`,
+              deterministicSummary: `Deterministic summary for ${status}`,
+              unreturnedCount: status === 'no_data' ? 0 : 1,
+              overdueCount: 0,
+              unacknowledgedCount: 0,
+            }}
+          />,
+          locale,
+        );
+        expect(htmlWithAi).toContain('data-testid="hr-assets-ly-summary-box"');
+        expect(htmlWithAi).toContain(`Clearance summary for ${status}`);
+      }
+    }
+
     const ledgerHtml = wrap(<HrAssetsLedgerPanel />, 'vi');
     expect(ledgerHtml).toContain('data-testid="hr-assets-ledger-panel"');
     expect(ledgerHtml).toContain('Nguyễn Thị Minh Ánh');
     expect(ledgerHtml).toContain('TS-001');
+    expect(ledgerHtml).toContain('aria-pressed="false"');
     expect(ledgerHtml).toContain('max-md:min-h-11');
 
     const selfAssetsHtml = wrap(<HrSelfAssetsCard />, 'vi');

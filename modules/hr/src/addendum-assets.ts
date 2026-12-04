@@ -147,7 +147,7 @@ function mapAddendumView(row: {
 
 function isAssetOverdue(status: HrAssetStatus, returnDueOn: Date | string | null, todayVn: string): boolean {
   if (status !== 'assigned' || returnDueOn === null) return false;
-  return iso(returnDueOn) <= todayVn;
+  return iso(returnDueOn) < todayVn;
 }
 
 export interface HrAssetClearanceAiSource {
@@ -887,7 +887,7 @@ export const assetLedger = defineQuery({
       .selectFrom('ludy_hr.employee_asset_handover as a')
       .select([
         sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'assigned')::int`.as('assigned_count'),
-        sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'assigned' AND a.return_due_on IS NOT NULL AND a.return_due_on <= ${todayVn}::date)::int`.as('overdue_count'),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'assigned' AND a.return_due_on IS NOT NULL AND a.return_due_on < ${todayVn}::date)::int`.as('overdue_count'),
         sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'assigned' AND a.acknowledged_by_employee_at IS NULL)::int`.as('unacknowledged_count'),
         sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'returned')::int`.as('returned_count'),
         sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'lost_waived')::int`.as('lost_waived_count'),
@@ -948,7 +948,7 @@ export const assetLedger = defineQuery({
       q = q
         .where('a.status', '=', 'assigned')
         .where('a.return_due_on', 'is not', null)
-        .where('a.return_due_on', '<=', todayVn);
+        .where('a.return_due_on', '<', todayVn);
     }
     if (input.unacknowledgedOnly) {
       q = q
@@ -1400,7 +1400,7 @@ export const assetClearanceAiSource = defineQuery({
         assetName: r.asset_name,
         handedOverOn: iso(r.handed_over_on),
         returnDueOn: due,
-        overdue: due !== null && due <= todayVn,
+        overdue: due !== null && due < todayVn,
         acknowledged: r.acknowledged_by_employee_at !== null,
         conditionOnIssue: r.condition_on_issue,
       };
