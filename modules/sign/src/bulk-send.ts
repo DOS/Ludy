@@ -22,6 +22,7 @@ import {
   zSignBulkCreateInput,
   zSignBulkGetInput,
   zSignBulkListInput,
+  zSignBulkMarkRecipientFailedInput,
   zSignBulkMintLinkInput,
   zSignBulkRetryFailedInput,
   zSignFieldType,
@@ -1009,6 +1010,9 @@ export const bulkSendCreate = defineCommand({
         'Confirmed recipient count must match the submitted recipient list',
       );
     }
+    // Consistent with packages/kernel/src/{extension,mcp,mcp-wake}.ts and ADR-0047 point 10:
+    // require a fresh MFA timestamp only when the user has a verified second factor (aal2).
+    // This assumes AUTH_SESSION_CHECK=db resolves enrolled users to aal2, so OPCs without 2FA are not blocked.
     if (
       input.recipients.length > SIGN_BULK_MFA_THRESHOLD &&
       ctx.actor.type === 'user' &&
@@ -1028,6 +1032,16 @@ export const bulkSendCreate = defineCommand({
     await acquireOrgBulkCapacityLock(ctx, input.recipients.length);
 
     const bundle = await resolveBulkTemplateEligibility(ctx, input.templateId, input.targetRoleKey);
+    if (
+      input.expectedTemplateVersion !== undefined &&
+      bundle.template.version !== input.expectedTemplateVersion
+    ) {
+      throw new DomainError(
+        'SIGN_TEMPLATE_VERSION_MISMATCH',
+        409,
+        'Template version changed before launching the bulk send batch',
+      );
+    }
     const effectiveRequireEmailOtp = input.requireEmailOtp ?? bundle.targetRole.require_email_otp;
 
     const title = sanitizeBulkSingleLineText(input.title);
@@ -2556,11 +2570,7 @@ export const bulkSendSendMergedRecipient = defineCommand({
 
 export const bulkSendMarkRecipientFailed = defineCommand({
   name: 'sign.bulk.mark_recipient_failed',
-  input: z.strictObject({
-    bulkSendId: zId,
-    recipientId: zId,
-    errorCode: z.string().regex(/^[A-Z0-9_]{1,64}$/),
-  }),
+  input: zSignBulkMarkRecipientFailedInput,
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -2622,6 +2632,14 @@ export const bulkSendMarkRecipientFailed = defineCommand({
 
     if (recipient.status === 'sent' || recipient.status === 'cancelled') {
       return { bulkSendId: batch.id, recipientId: recipient.id, status: recipient.status, alreadyHandled: true };
+    }
+    if (input.expectedEnvelopeId !== undefined && recipient.envelope_id !== input.expectedEnvelopeId) {
+      return {
+        bulkSendId: batch.id,
+        recipientId: recipient.id,
+        status: recipient.status,
+        alreadyHandled: true,
+      } as const;
     }
 
     if (recipient.envelope_id !== null) {

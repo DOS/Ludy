@@ -938,4 +938,361 @@ suite('eSign Slice 8a bulk send from one template on PostgreSQL 17 (#6296)', () 
     );
     expect(envRow.rows[0]).toEqual({ status: 'voided', void_reason: 'bulk_send_failed' });
   });
+
+  it('guards sign.bulk.mark_recipient_failed by expectedEnvelopeId without voiding newer retried envelopes', async () => {
+    const pdfFile = await ingestPdf(ownerA, orgA, 'docx-expected-env-pdf');
+    const docxBytes = Uint8Array.from(Buffer.from('PK\x03\x04fake-docx-expected-env', 'utf8'));
+    const docxSha = sha256Hex(docxBytes);
+    const { fileId: docxFileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'bulk-expected-env.docx',
+        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        sizeBytes: docxBytes.byteLength,
+        sha256: docxSha,
+        storageKey: fileKey(orgA, docxSha),
+        generation: contentGeneration(docxSha),
+        source: 'sign_template_docx',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const tpl = await runtime.execute<{ templateId: string }>(
+      'sign.template.create',
+      { title: 'Docx Expected Envelope Template', routingMode: 'parallel', sourceFileId: pdfFile.fileId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await adminPool!.query(
+      `UPDATE ludy_sign.template
+       SET source_docx_file_id = $3,
+           source_docx_storage_key = $4,
+           source_docx_generation = $5,
+           source_docx_sha256 = $6,
+           merge_variables_json = '["company_name"]'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [orgA, tpl.templateId, docxFileId, fileKey(orgA, docxSha), contentGeneration(docxSha), docxSha],
+    );
+    await adminPool!.query(
+      `UPDATE ludy_sign.template_document
+       SET source_docx_file_id = $3,
+           source_docx_storage_key = $4,
+           source_docx_generation = $5,
+           source_docx_sha256 = $6,
+           merge_variables_json = '["company_name"]'::jsonb
+       WHERE org_id = $1 AND template_id = $2 AND doc_index = 1`,
+      [orgA, tpl.templateId, docxFileId, fileKey(orgA, docxSha), contentGeneration(docxSha), docxSha],
+    );
+
+    await workerRuntime.execute(
+      'sign.template.inspect_complete',
+      {
+        templateId: tpl.templateId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [
+          { roleOrder: 1, roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.2, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, label: null, required: true },
+        ],
+      },
+      { actor: asSystem('sign-worker'), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.template.roles_set',
+      {
+        templateId: tpl.templateId,
+        roles: [{ roleKey: 'r1', signerRole: 'signer', roleLabel: 'Khach hang', routingOrder: 1, deliveryMode: 'email', requireEmailOtp: false }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.template.fields_set',
+      {
+        templateId: tpl.templateId,
+        fields: [{ roleKey: 'r1', fieldType: 'signature', pageNumber: 1, xNorm: 0.2, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await runtime.execute(
+      'sign.template.update',
+      { templateId: tpl.templateId, status: 'active' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const created = await runtime.execute<{ bulkSendId: string }>(
+      'sign.bulk.create',
+      {
+        templateId: tpl.templateId,
+        title: 'Expected Envelope Batch',
+        deliveryMode: 'email',
+        confirmedCount: 2,
+        recipients: [
+          { name: 'Corp One', email: 'one-expected@docx.test', mergeValues: { company_name: 'Cty 1' } },
+          { name: 'Corp Two', email: 'two-expected@docx.test', mergeValues: { company_name: 'Cty 2' } },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const pending = await workerRuntime.query<{
+      recipients: Array<{ recipientId: string }>;
+    }>(
+      'sign.bulk.pending_recipients',
+      { bulkSendId: created.bulkSendId },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    const r1Id = pending.recipients[0]!.recipientId;
+    const r2Id = pending.recipients[1]!.recipientId;
+
+    // 1. Recipient 1 creates env1 (status = 'merging').
+    const proc1 = await workerRuntime.execute<{ status: string; envelopeId: string }>(
+      'sign.bulk.process_recipient',
+      { bulkSendId: created.bulkSendId, recipientId: r1Id },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    expect(proc1.status).toBe('merging');
+    const env1 = proc1.envelopeId;
+
+    // Mismatched UUID expectedEnvelopeId is an idempotent no-op without voiding env1 or auditing failure.
+    const mismatchRes = await workerRuntime.execute<{
+      bulkSendId: string;
+      recipientId: string;
+      status: string;
+      alreadyHandled?: boolean;
+    }>(
+      'sign.bulk.mark_recipient_failed',
+      {
+        bulkSendId: created.bulkSendId,
+        recipientId: r1Id,
+        errorCode: 'SIGN_DOCX_MERGE_FAILED',
+        expectedEnvelopeId: randomUUID(),
+      },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    expect(mismatchRes).toEqual({
+      bulkSendId: created.bulkSendId,
+      recipientId: r1Id,
+      status: 'merging',
+      alreadyHandled: true,
+    });
+
+    const env1Unchanged = await adminPool!.query<{ status: string }>(
+      'SELECT status FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
+      [orgA, env1],
+    );
+    expect(env1Unchanged.rows[0]?.status).toBe('draft');
+
+    // Matching UUID expectedEnvelopeId voids env1 and marks recipient 1 failed.
+    const matchRes = await workerRuntime.execute<{ status: string; errorCode?: string }>(
+      'sign.bulk.mark_recipient_failed',
+      {
+        bulkSendId: created.bulkSendId,
+        recipientId: r1Id,
+        errorCode: 'SIGN_DOCX_MERGE_FAILED',
+        expectedEnvelopeId: env1,
+      },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    expect(matchRes).toMatchObject({ status: 'failed', errorCode: 'SIGN_DOCX_MERGE_FAILED' });
+
+    const env1Voided = await adminPool!.query<{ status: string; void_reason: string | null }>(
+      'SELECT status, void_reason FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
+      [orgA, env1],
+    );
+    expect(env1Voided.rows[0]).toEqual({ status: 'voided', void_reason: 'bulk_send_failed' });
+
+    // Cancel recipient 2? No, retry_failed works on failed rows directly even while recipient 2 is queued,
+    // wait: batch status is 'processing' while r2 is queued, so fail r2 first or test r2 null guard first!
+    // 2. Recipient 2 is still 'queued' (envelope_id = null). Stale non-null expectedEnvelopeId is a no-op.
+    const queuedMismatch = await workerRuntime.execute<{
+      bulkSendId: string;
+      recipientId: string;
+      status: string;
+      alreadyHandled?: boolean;
+    }>(
+      'sign.bulk.mark_recipient_failed',
+      {
+        bulkSendId: created.bulkSendId,
+        recipientId: r2Id,
+        errorCode: 'SIGN_DOCX_MERGE_FAILED',
+        expectedEnvelopeId: randomUUID(),
+      },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    expect(queuedMismatch).toEqual({
+      bulkSendId: created.bulkSendId,
+      recipientId: r2Id,
+      status: 'queued',
+      alreadyHandled: true,
+    });
+
+    const r2BeforeNullMatch = await adminPool!.query<{ status: string; attempts: number }>(
+      'SELECT status, attempts FROM ludy_sign.bulk_send_recipient WHERE org_id = $1 AND id = $2',
+      [orgA, r2Id],
+    );
+    expect(r2BeforeNullMatch.rows[0]).toEqual({ status: 'queued', attempts: 0 });
+
+    // Matching expectedEnvelopeId: null marks queued recipient 2 failed and increments attempts to 1.
+    const nullMatch = await workerRuntime.execute<{ status: string; errorCode?: string }>(
+      'sign.bulk.mark_recipient_failed',
+      {
+        bulkSendId: created.bulkSendId,
+        recipientId: r2Id,
+        errorCode: 'SIGN_DOCX_MERGE_FAILED',
+        expectedEnvelopeId: null,
+      },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    expect(nullMatch).toMatchObject({ status: 'failed', errorCode: 'SIGN_DOCX_MERGE_FAILED' });
+
+    const r2AfterNullMatch = await adminPool!.query<{ status: string; attempts: number }>(
+      'SELECT status, attempts FROM ludy_sign.bulk_send_recipient WHERE org_id = $1 AND id = $2',
+      [orgA, r2Id],
+    );
+    expect(r2AfterNullMatch.rows[0]).toEqual({ status: 'failed', attempts: 1 });
+
+    // 3. Retry recipient 1 -> creates newer env2, then a stale mark_recipient_failed with env1 is a no-op.
+    await runtime.execute(
+      'sign.bulk.retry_failed',
+      { bulkSendId: created.bulkSendId, recipientIds: [r1Id] },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const proc2 = await workerRuntime.execute<{ status: string; envelopeId: string }>(
+      'sign.bulk.process_recipient',
+      { bulkSendId: created.bulkSendId, recipientId: r1Id },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    expect(proc2.status).toBe('merging');
+    const env2 = proc2.envelopeId;
+    expect(env2).not.toBe(env1);
+
+    const auditCountBefore = await adminPool!.query<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt
+       FROM ludy_kernel.audit_event
+       WHERE org_id = $1
+         AND command = 'sign.bulk.mark_recipient_failed'
+         AND detail->>'bulkSendId' = $2`,
+      [orgA, created.bulkSendId],
+    );
+
+    const staleRetryRes = await workerRuntime.execute<{
+      bulkSendId: string;
+      recipientId: string;
+      status: string;
+      alreadyHandled?: boolean;
+    }>(
+      'sign.bulk.mark_recipient_failed',
+      {
+        bulkSendId: created.bulkSendId,
+        recipientId: r1Id,
+        errorCode: 'SIGN_BULK_DISPATCH_FAILED',
+        expectedEnvelopeId: env1,
+      },
+      { actor: asSystem('sign-bulk-worker'), orgId: orgA },
+    );
+    expect(staleRetryRes).toEqual({
+      bulkSendId: created.bulkSendId,
+      recipientId: r1Id,
+      status: 'merging',
+      alreadyHandled: true,
+    });
+
+    // Newer env2 stays draft, recipient 1 stays merging with attempts=2 (proc1 + proc2), and batch counters/status are untouched.
+    const env2Row = await adminPool!.query<{ status: string; void_reason: string | null }>(
+      'SELECT status, void_reason FROM ludy_sign.envelope WHERE org_id = $1 AND id = $2',
+      [orgA, env2],
+    );
+    expect(env2Row.rows[0]).toEqual({ status: 'draft', void_reason: null });
+
+    const r1AfterStale = await adminPool!.query<{ status: string; attempts: number; envelope_id: string | null }>(
+      'SELECT status, attempts, envelope_id FROM ludy_sign.bulk_send_recipient WHERE org_id = $1 AND id = $2',
+      [orgA, r1Id],
+    );
+    expect(r1AfterStale.rows[0]).toEqual({ status: 'merging', attempts: 2, envelope_id: env2 });
+
+    const batchAfterStale = await runtime.query<{
+      batch: { status: string; failedCount: number; sentCount: number };
+    }>(
+      'sign.bulk.get',
+      { bulkSendId: created.bulkSendId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(batchAfterStale.batch).toMatchObject({ status: 'processing', failedCount: 1, sentCount: 0 });
+
+    const auditCountAfter = await adminPool!.query<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt
+       FROM ludy_kernel.audit_event
+       WHERE org_id = $1
+         AND command = 'sign.bulk.mark_recipient_failed'
+         AND detail->>'bulkSendId' = $2`,
+      [orgA, created.bulkSendId],
+    );
+    expect(auditCountAfter.rows[0]?.cnt).toBe(auditCountBefore.rows[0]?.cnt);
+  });
+
+  it('rejects stale expectedTemplateVersion with 409 SIGN_TEMPLATE_VERSION_MISMATCH without inserting batch rows and accepts matching version (#6333)', async () => {
+    const tplId = await createActivePdfTemplate({ title: 'Version Guarded Template' });
+    const initialDetail = await runtime.query<{ template: { version: number } }>(
+      'sign.template.get',
+      { templateId: tplId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const initialVersion = initialDetail.template.version;
+
+    const updated = await runtime.execute<{ version: number }>(
+      'sign.template.update',
+      { templateId: tplId, title: 'Version Guarded Template vNext' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(updated.version).toBeGreaterThan(initialVersion);
+
+    await expect(
+      runtime.execute(
+        'sign.bulk.create',
+        {
+          templateId: tplId,
+          expectedTemplateVersion: initialVersion,
+          title: 'Stale Version Batch',
+          deliveryMode: 'email',
+          confirmedCount: 1,
+          recipients: [{ name: 'Stale Recipient', email: 'stale@version-guard.test' }],
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_TEMPLATE_VERSION_MISMATCH', status: 409 });
+
+    const batchesAfterReject = await adminPool!.query<{ id: string }>(
+      'SELECT id FROM ludy_sign.bulk_send WHERE org_id = $1 AND template_id = $2',
+      [orgA, tplId],
+    );
+    expect(batchesAfterReject.rows).toHaveLength(0);
+
+    const recipientsAfterReject = await adminPool!.query<{ id: string }>(
+      `SELECT r.id
+       FROM ludy_sign.bulk_send_recipient r
+       JOIN ludy_sign.bulk_send b ON b.org_id = r.org_id AND b.id = r.bulk_send_id
+       WHERE b.org_id = $1 AND b.template_id = $2`,
+      [orgA, tplId],
+    );
+    expect(recipientsAfterReject.rows).toHaveLength(0);
+
+    const created = await runtime.execute<{ bulkSendId: string; status: string; recipientCount: number }>(
+      'sign.bulk.create',
+      {
+        templateId: tplId,
+        expectedTemplateVersion: updated.version,
+        title: 'Matching Version Batch',
+        deliveryMode: 'email',
+        confirmedCount: 1,
+        recipients: [{ name: 'Fresh Recipient', email: 'fresh@version-guard.test' }],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(created).toMatchObject({ status: 'queued', recipientCount: 1 });
+
+    await runtime.execute(
+      'sign.bulk.cancel',
+      { bulkSendId: created.bulkSendId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+  });
 });

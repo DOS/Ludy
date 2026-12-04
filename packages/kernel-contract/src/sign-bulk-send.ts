@@ -91,6 +91,7 @@ export type SignBulkRecipientInput = z.infer<typeof zSignBulkRecipientInput>;
 
 export const zSignBulkCreateInput = z.strictObject({
   templateId: zId,
+  expectedTemplateVersion: z.number().int().min(1).optional(),
   title: z.string().trim().min(1).max(300),
   subject: z.string().trim().max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
@@ -151,6 +152,14 @@ export const zSignBulkMintLinkInput = z.strictObject({
   expiresInHours: z.number().int().min(1).max(720).default(168),
 });
 export type SignBulkMintLinkInput = z.infer<typeof zSignBulkMintLinkInput>;
+
+export const zSignBulkMarkRecipientFailedInput = z.strictObject({
+  bulkSendId: zId,
+  recipientId: zId,
+  errorCode: z.string().regex(/^[A-Z0-9_]{1,64}$/),
+  expectedEnvelopeId: zId.nullable().optional(),
+});
+export type SignBulkMarkRecipientFailedInput = z.infer<typeof zSignBulkMarkRecipientFailedInput>;
 
 export const zSignBulkMintLinkResult = z.strictObject({
   bulkSendId: zId,
