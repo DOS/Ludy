@@ -13,10 +13,6 @@ ALTER TABLE ludy_email.opt_in_token
 ALTER TABLE ludy_email.opt_in_token
   ADD COLUMN IF NOT EXISTS mail_id uuid;
 
-CREATE INDEX IF NOT EXISTS opt_in_token_pending_lookup_idx
-  ON ludy_email.opt_in_token (org_id, contact_point_id, topic_id)
-  WHERE consumed_at IS NULL;
-
 CREATE OR REPLACE FUNCTION ludy_email.signup_form_view(p_slug text)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -195,6 +191,25 @@ BEGIN
     RAISE EXCEPTION 'RATE_LIMITED' USING ERRCODE = '54000';
   END IF;
 
+  SELECT cp.id, cp.party_id
+    INTO v_cp_id, v_party_id
+    FROM ludy_kernel.contact_point cp
+    JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
+   WHERE cp.org_id = v_form.org_id
+     AND cp.kind = 'email'
+     AND cp.value_norm = v_email
+     AND cp.erased_at IS NULL
+     AND p.duplicate_of IS NULL
+   ORDER BY cp.created_at ASC, cp.id ASC
+   LIMIT 1
+   FOR UPDATE OF cp;
+
+  -- Serialize suppression checks against concurrent kernel.mail.event.record writes on (org_id, to_hash)
+  -- using the same cp -> advisory_xact_lock order as signup_form_confirm and unsubscribe_apply.
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || v_form.org_id::text || ':' || v_hash, 0)
+  );
+
   -- Never queue confirmation mail or subscribe when scope = 'all' or non-self-liftable suppression
   -- (hard_bounce, erasure, provider, manual) is active in either scope.
   SELECT EXISTS (
@@ -243,19 +258,6 @@ BEGIN
        AND ms.scope = 'marketing'
        AND ms.reason IN ('complaint', 'unsubscribe_all')
   ) INTO v_liftable_marketing_suppressed;
-
-  SELECT cp.id, cp.party_id
-    INTO v_cp_id, v_party_id
-    FROM ludy_kernel.contact_point cp
-    JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
-   WHERE cp.org_id = v_form.org_id
-     AND cp.kind = 'email'
-     AND cp.value_norm = v_email
-     AND cp.erased_at IS NULL
-     AND p.duplicate_of IS NULL
-   ORDER BY cp.created_at ASC, cp.id ASC
-   LIMIT 1
-   FOR UPDATE OF cp;
 
   IF v_cp_id IS NULL THEN
     SELECT p.id INTO v_party_id
@@ -419,6 +421,7 @@ AS $$
 DECLARE
   v_tok_org_id uuid;
   v_tok_cp_id uuid;
+  v_cp_email text;
   v_tok record;
   v_hash text;
   v_source text;
@@ -441,12 +444,21 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  -- Lock contact_point before opt_in_token to match unsubscribe_apply/opt_in_token_put lock ordering.
-  PERFORM 1
+  -- Lock contact_point, then acquire address advisory lock before locking opt_in_token
+  -- so lock ordering matches unsubscribe_apply and signup_form_submit cleanly.
+  SELECT cp.value_norm
+    INTO v_cp_email
     FROM ludy_kernel.contact_point cp
    WHERE cp.org_id = v_tok_org_id
      AND cp.id = v_tok_cp_id
      FOR UPDATE;
+
+  IF v_cp_email IS NOT NULL THEN
+    v_hash := ludy_kernel.mail_address_hash(v_cp_email);
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || v_tok_org_id::text || ':' || v_hash, 0)
+    );
+  END IF;
 
   SELECT ot.org_id, ot.id, ot.contact_point_id, ot.topic_id, ot.consent_event_id, ot.mail_id, ot.source, ot.consent_text_version,
          ot.expires_at, ot.consumed_at, ot.created_at, cp.value_norm, cp.erased_at,
@@ -554,12 +566,7 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  v_hash := ludy_kernel.mail_address_hash(v_tok.value_norm);
-  -- Serialize suppression checks and lifts with kernel.mail.event.record on (org_id, to_hash)
-  -- so a concurrent second complaint cannot interleave after mail_event check before lifting.
-  PERFORM pg_catalog.pg_advisory_xact_lock(
-    pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || v_tok.org_id::text || ':' || v_hash, 0)
-  );
+  v_hash := COALESCE(v_hash, ludy_kernel.mail_address_hash(v_tok.value_norm));
   IF EXISTS (
     SELECT 1
       FROM ludy_kernel.mail_suppression ms
@@ -925,6 +932,11 @@ BEGIN
        AND topic_id = p_topic_id
        AND consumed_at IS NULL;
   ELSIF p_action = 'unsubscribe_all' THEN
+    -- Serialize shared-address unsubscribe_all before writing any consent_event/opt_in_token rows so
+    -- two concurrent calls on sibling contact_points sharing value_norm cannot deadlock.
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || p_org_id::text || ':' || v_to_hash, 0)
+    );
     FOR v_target_topic_id IN
       SELECT DISTINCT tp_id FROM (
         SELECT s.topic_id AS tp_id
@@ -979,9 +991,6 @@ BEGIN
          )
        );
 
-    PERFORM pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || p_org_id::text || ':' || v_to_hash, 0)
-    );
     INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, source_message_id)
     VALUES (p_org_id, v_to_hash, 'marketing', 'unsubscribe_all', p_mail_id)
     ON CONFLICT (org_id, to_hash, scope) WHERE lifted_at IS NULL DO NOTHING;

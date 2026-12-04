@@ -1040,7 +1040,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       mailer: fakeMailer,
       publicUrl: 'https://ludy.test',
     });
-    const tok1 = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(sentMails[2]!.text)![1]!;
+    const tok1 = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(sentMails[sentMails.length - 1]!.text)![1]!;
     await emailSignupFormSubmit(api, {
       slug: doiSlug,
       email: 'supersede-tok@example.com',
@@ -1049,7 +1049,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       mailer: fakeMailer,
       publicUrl: 'https://ludy.test',
     });
-    const tok2 = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(sentMails[3]!.text)![1]!;
+    const tok2 = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(sentMails[sentMails.length - 1]!.text)![1]!;
     expect(await emailSignupConfirmCommit(api, tok1)).toBeNull();
     expect(await emailSignupConfirmCommit(api, tok2)).toMatchObject({ confirmed: true });
 
@@ -1062,7 +1062,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       mailer: fakeMailer,
       publicUrl: 'https://ludy.test',
     });
-    const tokBeforeOptOut = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(sentMails[4]!.text)![1]!;
+    const tokBeforeOptOut = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(sentMails[sentMails.length - 1]!.text)![1]!;
     const optOutTarget = await api.query<EmailContactList>('email.contact.list', { query: 'optout-supersede@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
     await api.execute(
       'email.subscription.change',
@@ -1440,6 +1440,35 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [orgId, formC.id],
       );
 
+      // Seed a pre-upgrade CSV double_opt_in contact with two retry opt_in_token_put rows sharing the same
+      // consent_event (and mail_id IS NULL); backfill must preserve both unconsumed retry tokens across upgrade.
+      const csvRetryCpId = randomUUID();
+      const csvRetryPartyId = randomUUID();
+      const csvRetryEventId = randomUUID();
+      const csvRetryTok1 = 'f'.repeat(64);
+      const csvRetryTok2 = '0'.repeat(64);
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust)
+         VALUES ($1, $2, 'person', 'CSV Retry', 'csv-retry-legacy@example.com', 'external')`,
+        [orgId, csvRetryPartyId],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust)
+         VALUES ($1, $2, $3, 'email', 'csv-retry-legacy@example.com', 'external')`,
+        [orgId, csvRetryCpId, csvRetryPartyId],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_email.consent_event (org_id, id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
+         VALUES ($1, $2, $3, $4, 'opt_in', 'double_opt_in', 'import:retry-seed', '{"consentTextVersion":"v1"}'::jsonb, now() - interval '3 minutes', now() - interval '3 minutes')`,
+        [orgId, csvRetryEventId, csvRetryCpId, topic.id],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, 'import:retry-seed', 'v1', now() + interval '1 day', now() - interval '2 minutes'),
+                ($1, $2, $3, $5, 'import:retry-seed', 'v1', now() + interval '1 day', now() - interval '1 minute')`,
+        [orgId, csvRetryCpId, topic.id, csvRetryTok1, csvRetryTok2],
+      );
+
       await upgAppPool.end();
       upgAppPool = undefined;
 
@@ -1524,6 +1553,19 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(migratedToken2?.consent_text_version).not.toBe('v2');
       expect(migratedToken2?.consent_event_id).toBeTruthy();
       expect(migratedToken2?.mail_id).toBe(expectedPreUpgradeMail?.id);
+
+      const csvRetryRowsAfterUpgrade = await upgAdmin<{ token_sha256: string; consent_event_id: string | null; consumed_at: Date | null }>(
+        `SELECT token_sha256, consent_event_id, consumed_at
+           FROM ludy_email.opt_in_token
+          WHERE org_id = $1 AND contact_point_id = $2
+          ORDER BY created_at ASC`,
+        [orgId, csvRetryCpId],
+      );
+      expect(csvRetryRowsAfterUpgrade).toHaveLength(2);
+      expect(csvRetryRowsAfterUpgrade[0]?.consent_event_id).toBe(csvRetryEventId);
+      expect(csvRetryRowsAfterUpgrade[1]?.consent_event_id).toBe(csvRetryEventId);
+      expect(csvRetryRowsAfterUpgrade[0]?.consumed_at).toBeNull();
+      expect(csvRetryRowsAfterUpgrade[1]?.consumed_at).toBeNull();
 
       // Re-issuing an opt-in token post-upgrade from the pre-upgrade consent_event resolves form:<formA.id> (formB's slug)
       // to form_id:<formB.id> and produces the exact same org-scoped keyed surrogate as midConfirmEvent and migratedToken2.

@@ -3,6 +3,10 @@
 -- ACCESS EXCLUSIVE across live-token history lookups, and touching only unconsumed non-expired tokens).
 SET LOCAL lock_timeout = '2s';
 
+CREATE INDEX IF NOT EXISTS opt_in_token_pending_lookup_idx
+  ON ludy_email.opt_in_token (org_id, contact_point_id, topic_id)
+  WHERE consumed_at IS NULL;
+
 -- Backfill consent_event_id and mail_id only on live confirmable tokens so suppression/ordering checks
 -- match the exact originating consent_event and preserve same-mail retry tokens on migration re-runs.
 UPDATE ludy_email.opt_in_token ot
@@ -109,6 +113,7 @@ UPDATE ludy_email.opt_in_token ot
           AND ot2.consumed_at IS NULL
           AND (ot2.created_at, ot2.id) > (ot.created_at, ot.id)
           AND (ot.mail_id IS NULL OR ot2.mail_id IS DISTINCT FROM ot.mail_id)
+          AND (ot.consent_event_id IS NULL OR ot2.consent_event_id IS DISTINCT FROM ot.consent_event_id)
      )
      OR EXISTS (
        SELECT 1
