@@ -1145,7 +1145,7 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
         gapTo: null,
         uncertain: {
           expectedPagesVersion: newerBegin.uncertainPagesVersion,
-          pages: { deferredThreads: [{ id: tLiveVideoThread, videoId: VIDEO, since: new Date().toISOString() }] },
+          pages: { deferredThreads: [{ id: tLiveVideoThread, videoId: VIDEO, since: new Date().toISOString(), pageToken: 'REPLIES_PAGE_2' }] },
         },
       },
       { actor: SYSTEM, orgId },
@@ -1165,12 +1165,14 @@ suite('YouTube comments on PostgreSQL (#3134)', () => {
       { actor: SYSTEM, orgId },
     );
     const mergedPages = await admin((c) =>
-      c.query<{ hide_uncertain_pages: { deferredThreads?: Array<{ id: string }> } }>(
+      c.query<{ hide_uncertain_pages: { deferredThreads?: Array<{ id: string; pageToken?: string }> } }>(
         'SELECT hide_uncertain_pages FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
         [orgId, connectionId],
       ),
     );
     expect(mergedPages.rows[0]?.hide_uncertain_pages?.deferredThreads?.map((d) => d.id)).toEqual([tLiveVideoThread]);
+    // The reply page a thread stopped at (#3143) is stored with it, so the next poll continues from there.
+    expect(mergedPages.rows[0]?.hide_uncertain_pages?.deferredThreads?.[0]?.pageToken).toBe('REPLIES_PAGE_2');
 
     // uncheckableTargets keeps hide_uncertain = true and hidden_at unchanged, scopes permanent vs 24h backoff strictly
     // to polled messageIds at checkedAt, and skips newer hide attempts started after checkedAt.
