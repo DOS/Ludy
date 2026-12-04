@@ -241,7 +241,7 @@ export function SignBrandingView({
                 style={previewAccentStyle}
                 data-testid="sign-branding-preview-ceremony"
               >
-                <div className="border-b border-border bg-muted/30 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                <div className="border-b border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
                   {t('previewCeremonyLabel')}
                 </div>
                 <div
@@ -308,7 +308,7 @@ export function SignBrandingView({
                 style={previewAccentStyle}
                 data-testid="sign-branding-preview-email"
               >
-                <div className="border-b border-border bg-muted/30 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                <div className="border-b border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
                   {t('previewEmailLabel')}
                 </div>
                 <div

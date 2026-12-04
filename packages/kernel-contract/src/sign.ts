@@ -307,8 +307,18 @@ export const SIGN_BRAND_ACCENT_HEX_PATTERN = /^#[0-9a-f]{6}$/;
 export const SIGN_BRAND_MIN_CONTRAST_ON_WHITE = 4.5;
 export const SIGN_BRAND_DEFAULT_ACCENT = '#0f766e';
 
+export type SignBrandAccentPresetKey =
+  | 'teal'
+  | 'navy'
+  | 'indigo'
+  | 'emerald'
+  | 'crimson'
+  | 'plum'
+  | 'amber'
+  | 'slate';
+
 export interface SignBrandAccentPreset {
-  key: string;
+  key: SignBrandAccentPresetKey;
   hex: string;
 }
 
