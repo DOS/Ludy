@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Email campaign draft of a connected marketing coworker (#6441, epic #3857, ADR-0051): `email.mcp.campaign_draft_save` as the runtime runs it for a company grant that holds `ludy.engage.write`.
-// It pins what the sealed write context lets in and what it keeps out: one NEW campaign row, a draft at revision 1, marked `ai_drafted`, by the person who connected the app, with the audit row naming the
-// grant; no campaign of a person edited, nothing submitted, approved or scheduled, no other table written, and every refusal (a grant without the scope, a member-bound grant, another org's topic).
+// It pins what the command does: one NEW campaign row, a draft at revision 1, marked `ai_drafted`, by the person who connected the app, with the audit row naming the
+// grant (the database's own bounds on that row are in test/invariant/mcp-email-draft.db.test.ts); no campaign of a person edited, nothing submitted, approved or scheduled, no other table written, and every refusal (a grant without the scope, a member-bound grant, another org's topic).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -175,34 +175,5 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     expect((await refusal(run(COMMAND, draft({ status: 'approved' }), g))).status).toBe(422);
     expect((await refusal(run(COMMAND, draft({ aiDrafted: false }), g))).status).toBe(422);
     expect(await one(`SELECT count(*)::int AS n FROM ludy_email.campaign WHERE org_id = $1 AND status <> 'draft'`, [orgA])).toMatchObject({ n: 0 });
-  });
-
-  it('the sealed context cannot write a campaign any other way (the database refuses it, not only the command)', async () => {
-    // A raw statement through the ludy_app role cannot make the sealed context speak; the shape is pinned by the guard function itself.
-    const ok = (op: string, table: string, oldRow: object | null, newRow: object | null) =>
-      one<{ ok: boolean }>(`SELECT ludy_kernel.mcp_write_row_ok('mcp_engage_write', $1, $2, $3::jsonb, $4::jsonb, $5::uuid) AS ok`, [table, op, oldRow && JSON.stringify(oldRow), newRow && JSON.stringify(newRow), users.owner]).then((r) => r.ok);
-    const fresh = { status: 'draft', ai_drafted: true, revision: 1, created_by: users.owner, updated_by: null, scheduled_at: null, started_at: null, sent_at: null, paused_at: null, pause_reason: null, cancelled_at: null, recipient_snapshot_done: false, total_recipients: 0, queued_count: 0, skipped_count: 0 };
-    expect(await ok('INSERT', 'ludy_email.campaign', null, fresh)).toBe(true);
-    for (const bad of [
-      { ...fresh, status: 'approved' },
-      { ...fresh, ai_drafted: false },
-      { ...fresh, revision: 2 },
-      { ...fresh, created_by: users.admin },
-      { ...fresh, updated_by: users.owner },
-      { ...fresh, scheduled_at: '2030-01-01T00:00:00Z' },
-      { ...fresh, total_recipients: 5 },
-      { ...fresh, recipient_snapshot_done: true },
-    ]) {
-      expect(await ok('INSERT', 'ludy_email.campaign', null, bad), JSON.stringify(bad)).toBe(false);
-    }
-    // No update or delete of a campaign, and no other Email table.
-    expect(await ok('UPDATE', 'ludy_email.campaign', fresh, { ...fresh, status: 'in_review' })).toBe(false);
-    expect(await ok('DELETE', 'ludy_email.campaign', fresh, null)).toBe(false);
-    for (const table of ['ludy_email.campaign_approval', 'ludy_email.campaign_recipient', 'ludy_email.template', 'ludy_email.marketing_setting', 'ludy_email.audience']) {
-      expect(await ok('INSERT', table, null, fresh), table).toBe(false);
-    }
-    // The ads kind never writes a campaign.
-    const ads = await one<{ ok: boolean }>(`SELECT ludy_kernel.mcp_write_row_ok('mcp_ads_draft', 'ludy_email.campaign', 'INSERT', NULL, $1::jsonb, $2::uuid) AS ok`, [JSON.stringify(fresh), users.owner]);
-    expect(ads.ok).toBe(false);
   });
 });

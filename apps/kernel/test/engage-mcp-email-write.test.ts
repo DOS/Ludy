@@ -11,7 +11,13 @@ import { McpWriteBudget } from '../src/mcp-write-limit.ts';
 const NAME = 'ludy_email_campaign_draft_save';
 const grant = (scopes: string[], kind: 'company' | 'member' = 'company'): UserActor => ({ type: 'user', userId: 'u1', aal: 'aal1', mcp: { grantId: 'g1', clientId: 'c', clientName: 'Test', scopes, kind } });
 const calls: Array<[string, unknown]> = [];
+const charges: string[] = [];
+let wait = 0;
 const runtime = {
+  orgless: async () => {
+    charges.push('charged');
+    return wait;
+  },
   execute: async (name: string, input: unknown) => {
     calls.push([name, input]);
     return {
@@ -54,9 +60,23 @@ describe('the Email campaign draft tool (#6441)', () => {
 
   it('runs the draft command as the grant and answers the id, state, AI mark and lint codes only', async () => {
     calls.length = 0;
+    charges.length = 0;
     const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === NAME)!;
     const out = await tool.read({ name: 'n', topicId: 't', audienceId: 'a', subject: 's', blocks: [{ type: 'text', text: 't' }] });
     expect(out).toEqual({ id: 'c1', status: 'draft', revision: 1, aiDrafted: true, issues: [{ code: 'MISSING_QC_LABEL', severity: 'warning' }] });
     expect(calls.map((c) => c[0])).toEqual(['email.mcp.campaign_draft_save']);
+    expect(charges).toEqual(['charged']);
+  });
+
+  it('charges the daily draft cap before the command and refuses, running nothing, when it is used up', async () => {
+    calls.length = 0;
+    charges.length = 0;
+    wait = 3600;
+    const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === NAME)!;
+    const err = await tool.read({ name: 'n', topicId: 't', audienceId: 'a', subject: 's', blocks: [{ type: 'text', text: 't' }] }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'RATE_LIMITED', status: 429, details: { retryAfterSeconds: 3600, what: 'daily_drafts' } });
+    expect(charges).toEqual(['charged']);
+    expect(calls).toEqual([]);
+    wait = 0;
   });
 });

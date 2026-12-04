@@ -6,8 +6,8 @@
 // It never submits, approves, schedules, sends, pauses or cancels (a person submits and decides in Ludy; scheduling is a proposal), spends nothing and is a NEW draft each time: it edits no draft, a person's
 // or its own. Audited with the ids and the AI mark, never the subject or the blocks.
 import { z } from 'zod';
-import { zEmailCampaignCreateCall, type EmailCampaign } from '@ludy/kernel-contract';
-import { defineCommand, tableWrite } from '@ludy/kernel-runtime';
+import { tableWrite, zEmailCampaignCreateCall, type EmailCampaign } from '@ludy/kernel-contract';
+import { defineCommand } from '@ludy/kernel-runtime';
 import { insertCampaignDraftRow } from './campaigns.ts';
 import { emailManifest } from './manifest.ts';
 
