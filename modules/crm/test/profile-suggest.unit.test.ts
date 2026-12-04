@@ -97,6 +97,20 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
         tainted: true,
       },
     ]);
+
+    const bareMst03 = extractDeterministicProfileCandidates({
+      party: baseParty({ kind: 'organization', name: 'Công ty MST 03' }),
+      messages: [
+        {
+          id: 'm3',
+          conversationId: 'c1',
+          head: 'Mã số thuế công ty: 0301234560',
+          tail: '',
+        },
+      ],
+    });
+    expect(bareMst03.fields.find((f) => f.field === 'phone')).toBeUndefined();
+    expect(bareMst03.fields.find((f) => f.field === 'taxCode')?.value).toBe('0301234560');
   });
 
   it('reads signature tail past 2,000 characters and strips control chars and truncates excerpt to 160 chars', () => {

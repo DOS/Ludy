@@ -135,24 +135,29 @@ describe('ContactProfileSuggestions (#6494)', () => {
   const domHarness = createScopedDomHarness();
   let storageData = new Map<string, string>();
   let savedWindow: { had: boolean; value: unknown } = { had: false, value: undefined };
+  let savedLocalStorage: { had: boolean; value: unknown } = { had: false, value: undefined };
 
   beforeEach(() => {
     storageData = new Map<string, string>();
+    const storageMock = {
+      getItem: (k: string) => storageData.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageData.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storageData.delete(k);
+      },
+    };
     savedWindow = {
       had: Object.prototype.hasOwnProperty.call(globalThis, 'window'),
       value: (globalThis as Record<string, unknown>).window,
     };
-    (globalThis as Record<string, unknown>).window = {
-      localStorage: {
-        getItem: (k: string) => storageData.get(k) ?? null,
-        setItem: (k: string, v: string) => {
-          storageData.set(k, v);
-        },
-        removeItem: (k: string) => {
-          storageData.delete(k);
-        },
-      },
+    savedLocalStorage = {
+      had: Object.prototype.hasOwnProperty.call(globalThis, 'localStorage'),
+      value: (globalThis as Record<string, unknown>).localStorage,
     };
+    (globalThis as Record<string, unknown>).localStorage = storageMock;
+    (globalThis as Record<string, unknown>).window = { localStorage: storageMock };
     testState.queryClient.clear();
     testState.suggestions = makeSuggestions();
     testState.updateCalls = [];
@@ -164,6 +169,8 @@ describe('ContactProfileSuggestions (#6494)', () => {
   afterEach(async () => {
     setActiveLocale('vi');
     await domHarness.teardownScopedDom();
+    if (savedLocalStorage.had) (globalThis as Record<string, unknown>).localStorage = savedLocalStorage.value;
+    else delete (globalThis as Record<string, unknown>).localStorage;
     if (savedWindow.had) (globalThis as Record<string, unknown>).window = savedWindow.value;
     else delete (globalThis as Record<string, unknown>).window;
   });
@@ -303,7 +310,7 @@ describe('ContactProfileSuggestions (#6494)', () => {
   });
 
   it('shows localized error message on 409 PARTY_CHANGED', async () => {
-    testState.updateError = new ApiError('PARTY_CHANGED', 409, 'stale');
+    testState.updateError = new ApiError('PARTY_CHANGED', 409, null);
     const root = await mountSuggestions('vi');
     const applyPhone = root.querySelector('[data-testid="profile-suggestion-apply-phone"]');
     expect(applyPhone).not.toBeNull();

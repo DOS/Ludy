@@ -53,8 +53,8 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       [orgId, member, dmMember, viewer],
     );
     await adminPool.query(
-      "INSERT INTO ludy_kernel.member_permission (org_id, user_id, permission) VALUES ($1, $2, 'kernel.conversation.direct.read')",
-      [orgId, dmMember],
+      "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $3)",
+      [orgId, dmMember, owner],
     );
     return { orgId, owner, member, dmMember, viewer };
   }

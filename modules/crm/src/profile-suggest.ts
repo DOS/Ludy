@@ -21,12 +21,11 @@ import { emailDomainOf, taxCodesIn } from './company-suggest.ts';
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const EMAIL_MAX_LENGTH = 254;
 const PHONE_PATTERN = /^\+?[0-9 ().-]{3,30}$/;
-const EMAIL_IN_TEXT = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
 const EMAIL_STRICT = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const PHONE_DIGITS_IN_TEXT = /(?<![\d+])(?<!\d[ .-])(?:(?:\+|00)?84|0)(?:[ .-]?\d){9}(?!\d)/g;
 const VN_MOBILE_PREFIX = /^0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9\d)/;
-const TAX_CUE_BEFORE = /(?:mst|mã\s*số\s*thuế|ma\s*so\s*thue|tax\s*(?:code|id)|tin)\s*[:#-]?\s*$/i;
-const PHONE_CUE_BEFORE = /(?:sđt|sdt|đt|tel|phone|hotline|zalo|mobile|fax|call|lh|liên\s*hệ)\s*[:#-]?\s*$/i;
+const TAX_CUE_BEFORE = /(?:mst|mã\s*số\s*thuế|ma\s*so\s*thue|tax\s*(?:code|id)|tin)\s*(?:[:#-]\s*)?$/i;
+const PHONE_CUE_BEFORE = /(?:sđt|sdt|đt|tel|phone|hotline|zalo|mobile|fax|call|lh|liên\s*hệ)\s*(?:[:#-]\s*)?$/i;
 
 export interface ProfileSuggestParty {
   id: string;
@@ -113,7 +112,8 @@ function buildEmailFilter(input: ExtractProfileCandidatesInput): EmailFilter {
 
 function validEmail(raw: string | null | undefined, filter: EmailFilter): string | null {
   if (!raw) return null;
-  const trimmed = raw.trim().replace(/\.+$/, '').toLowerCase();
+  let trimmed = raw.trim().toLowerCase();
+  while (trimmed.endsWith('.')) trimmed = trimmed.slice(0, -1);
   if (!trimmed || trimmed.startsWith('erased:') || trimmed.length > EMAIL_MAX_LENGTH || trimmed.includes('..')) return null;
   if (!EMAIL_STRICT.test(trimmed)) return null;
   const at = trimmed.lastIndexOf('@');
@@ -135,30 +135,59 @@ function validPhone(raw: string | null | undefined): string | null {
   return key;
 }
 
+function isEmailLocalChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    "!#$%&'*+/=?^_`{|}~.-".includes(ch)
+  );
+}
+
+function isEmailDomainChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ch === '-' || ch === '.';
+}
+
 function emailsWithSnippets(text: string, filter: EmailFilter): Array<{ value: string; excerpt: string }> {
   const out: Array<{ value: string; excerpt: string }> = [];
-  for (const match of text.matchAll(EMAIL_IN_TEXT)) {
-    const normalized = validEmail(match[0], filter);
+  let cursor = 0;
+  while (cursor < text.length) {
+    const at = text.indexOf('@', cursor);
+    if (at < 0) break;
+    let start = at;
+    while (start > 0 && isEmailLocalChar(text[start - 1]!)) start -= 1;
+    let end = at + 1;
+    while (end < text.length && isEmailDomainChar(text[end]!)) end += 1;
+    cursor = Math.max(at + 1, end);
+    if (start === at || end <= at + 1) continue;
+    const normalized = validEmail(text.slice(start, end), filter);
     if (!normalized || out.some((item) => item.value === normalized)) continue;
-    out.push({ value: normalized, excerpt: snippetAround(text, match.index ?? -1, match[0].length) });
+    out.push({ value: normalized, excerpt: snippetAround(text, start, end - start) });
   }
   return out;
 }
 
 function phonesWithSnippets(text: string): Array<{ value: string; excerpt: string }> {
-  const keys = phoneKeysIn(text, 5);
-  if (keys.length === 0) return [];
+  const allowedKeys = new Set(phoneKeysIn(text, 10));
+  if (allowedKeys.size === 0) return [];
+  const taxBases = new Set(taxCodesWithSnippets(text).map((item) => item.value.slice(0, 10)));
   const out: Array<{ value: string; excerpt: string }> = [];
-  for (const key of keys) {
-    if (!PHONE_PATTERN.test(key)) continue;
-    let excerpt = truncateExcerpt(cleanText(text));
-    for (const match of text.matchAll(PHONE_DIGITS_IN_TEXT)) {
-      if (phoneKey(match[0]) === key) {
-        excerpt = snippetAround(text, match.index ?? -1, match[0].length);
-        break;
-      }
-    }
-    out.push({ value: key, excerpt });
+  for (const match of text.matchAll(PHONE_DIGITS_IN_TEXT)) {
+    const raw = match[0];
+    const index = match.index ?? -1;
+    const end = index >= 0 ? index + raw.length : -1;
+    // Skip 10-digit enterprise tax codes (with -NNN branch suffix or preceded by MST/tax cue without a phone cue).
+    if (end >= 0 && /^-\d{3}(?!\d)/.test(text.slice(end, end + 5))) continue;
+    const before = index >= 0 ? text.slice(Math.max(0, index - 32), index) : '';
+    if (TAX_CUE_BEFORE.test(before) && !PHONE_CUE_BEFORE.test(before)) continue;
+    const key = phoneKey(raw);
+    if (key === null || !allowedKeys.has(key) || !PHONE_PATTERN.test(key)) continue;
+    if (taxBases.has(key) && !PHONE_CUE_BEFORE.test(before)) continue;
+    if (out.some((item) => item.value === key)) continue;
+    out.push({ value: key, excerpt: snippetAround(text, index, raw.length) });
+    if (out.length >= 5) break;
   }
   return out;
 }
