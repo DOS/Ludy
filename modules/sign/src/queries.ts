@@ -609,12 +609,14 @@ export const envelopeGet = defineQuery({
             updatedAt: new Date(d.updated_at).toISOString(),
           }))
         : await (async () => {
-            const baseFile = await ctx.trx
-              .selectFrom('ludy_kernel.file')
-              .select(['size_bytes'])
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', env.source_file_id)
-              .executeTakeFirst();
+            const baseFile = env.source_file_id
+              ? await ctx.trx
+                  .selectFrom('ludy_kernel.file')
+                  .select(['size_bytes'])
+                  .where('org_id', '=', ctx.orgId)
+                  .where('id', '=', env.source_file_id)
+                  .executeTakeFirst()
+              : undefined;
             return [
               {
                 id: null,
@@ -900,8 +902,11 @@ export const envelopeVerify = defineQuery({
       .execute();
     const byId = new Map(fileRows.map((f) => [f.id, f]));
 
-    const srcFile = byId.get(env.source_file_id);
+    const srcFile = env.source_file_id ? byId.get(env.source_file_id) : undefined;
     const rootSourceConsistent =
+      env.source_file_id !== null &&
+      env.source_storage_key !== null &&
+      env.source_generation !== null &&
       srcFile !== undefined &&
       srcFile.source === 'sign_document' &&
       srcFile.storage_key === env.source_storage_key &&
@@ -1064,6 +1069,7 @@ export const envelopeInspectJobData = defineQuery({
         sourceSha256: doc.source_sha256,
       };
     }
+    if (row.source_storage_key === null || row.source_generation === null) return null;
     const pendingDocs = await ctx.trx
       .selectFrom('ludy_sign.envelope_document')
       .select(['id', 'doc_index', 'inspect_status', 'storage_key', 'generation', 'source_sha256'])
@@ -1118,7 +1124,7 @@ export const envelopeSealJobData = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .executeTakeFirst();
-    if (!env) return null;
+    if (!env || env.source_storage_key === null || env.source_generation === null) return null;
 
     const signers = await ctx.trx
       .selectFrom('ludy_sign.signer')

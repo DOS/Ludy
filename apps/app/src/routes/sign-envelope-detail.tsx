@@ -319,12 +319,12 @@ export { canManageEnvelopeLinks, canVoidEnvelope };
  * evidence/obligation/playbook actions when original Doc 1 was removed from a draft packet.
  */
 export function resolvePrimaryEnvelopeSource(
-  envelope: { sourceFileId: string; sourceSha256: string; sealedFileId: string | null },
-  documents: ReadonlyArray<{ fileId: string; sourceSha256: string; docIndex: number }>,
+  envelope: { sourceFileId: string | null; sourceSha256: string; sealedFileId: string | null },
+  documents: ReadonlyArray<{ fileId: string | null; sourceSha256: string; docIndex: number }>,
   activeDoc: { docIndex: number } | null,
   loadedPdfBytes: Uint8Array | null,
 ): {
-  sourceFileId: string;
+  sourceFileId: string | null;
   sourceSha256: string;
   reusableDoc1Bytes: Uint8Array | null;
 } {
@@ -2915,16 +2915,18 @@ export function SignEnvelopeDetailPage() {
                 ) : null}
 
                 <div className="flex flex-col gap-1.5 pt-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      void handleDownload(primarySource?.sourceFileId ?? envelope.sourceFileId, `${envelope.id}-source.pdf`)
-                    }
-                  >
-                    {t('actions.downloadOriginal')}
-                  </Button>
+                  {primarySource?.sourceFileId ?? envelope.sourceFileId ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        void handleDownload(primarySource?.sourceFileId ?? envelope.sourceFileId, `${envelope.id}-source.pdf`)
+                      }
+                    >
+                      {t('actions.downloadOriginal')}
+                    </Button>
+                  ) : null}
                   {envelope.sealedFileId ? (
                     <Button
                       type="button"

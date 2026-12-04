@@ -1259,6 +1259,9 @@ export const templateCreate = defineCommand({
           sourceEnvelopeId: env.id,
         };
       } else {
+        if (!env.source_file_id || !env.source_storage_key || !env.source_generation) {
+          throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Source envelope not found');
+        }
         const baseFile = {
           id: env.source_file_id,
           storage_key: env.source_storage_key,

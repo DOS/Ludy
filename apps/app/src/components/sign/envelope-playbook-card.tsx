@@ -31,7 +31,7 @@ import { ErrorText } from '../ui.tsx';
 
 export interface EnvelopePlaybookCardProps {
   envelopeId: string;
-  sourceFileId: string;
+  sourceFileId: string | null;
   inspectStatus: SignInspectStatus;
   pdfBytes: Uint8Array | null;
   onJumpToPage: (pageNumber: number) => void;
@@ -128,11 +128,13 @@ export function EnvelopePlaybookCard({
       setRunningKind(useAi ? 'ai' : 'rule');
       setAiNoticeKey(null);
       let pages: Array<{ page: number; text: string }> = [];
-      const bytes = pdfBytes ?? (await downloadSignPdfBytes(sourceFileId));
-      try {
-        pages = await extractPdfPagesText(bytes);
-      } catch {
-        pages = [];
+      const bytes = pdfBytes ?? (sourceFileId ? await downloadSignPdfBytes(sourceFileId) : null);
+      if (bytes) {
+        try {
+          pages = await extractPdfPagesText(bytes);
+        } catch {
+          pages = [];
+        }
       }
       return signApi.evaluatePlaybook({
         envelopeId,
