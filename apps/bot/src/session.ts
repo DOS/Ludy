@@ -247,10 +247,14 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
   };
   const sleep = (ms: number): Promise<void> =>
     new Promise<void>((resolve) => {
-      const handle = timer(resolve, ms);
+      const finishSleep = (): void => {
+        wake = null;
+        resolve();
+      };
+      const handle = timer(finishSleep, ms);
       wake = () => {
         clear(handle);
-        resolve();
+        finishSleep();
       };
     });
   const pump = (): void => {
@@ -481,7 +485,7 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
   timer(() => end('MAX_DURATION'), grant.maxSeconds * 1000);
   if (deps.signal) {
     if (deps.signal.aborted) end('ABORTED');
-    else deps.signal.addEventListener('abort', () => end('ABORTED'), { once: true });
+    else deps.signal.addEventListener('abort', () => { wake?.(); end('ABORTED'); }, { once: true });
   }
   if (!hostAllowed(grant.stream.serverUrl, deps.allowedHosts)) end('BAD_SERVER_URL');
   else connectSignaling();
@@ -502,15 +506,30 @@ export async function runSession(grant: BotGrant, deps: SessionDeps): Promise<Se
         queue.push({ seq: nextSeq, lengthSeconds: Math.round((bytes.byteLength - WAV_HEADER_BYTES) / BYTES_PER_SECOND), bytes });
         nextSeq += 1;
       }
-      for (const piece of queue) {
-        const answer = await deliverPiece(piece, () => deps.signal?.aborted === true);
-        if (answer === 'stored' || answer === 'duplicate') {
-          stored += 1;
-          log('piece_stored', piece.seq);
-          continue;
+      if (queue.length > 0) {
+        const isExpired = (): boolean => clock.now() >= grant.expiresAtMs;
+        const stopDrain = (): boolean => deps.signal?.aborted === true || isExpired();
+        const drainEndReason = (): EndReason => (deps.signal?.aborted === true ? 'ABORTED' : isExpired() ? 'GRANT_EXPIRED' : 'SINK_FAILED');
+        const remainingMs = grant.expiresAtMs - clock.now();
+        const expiryTimer = remainingMs > 0 ? timer(() => wake?.(), remainingMs) : null;
+        try {
+          for (const piece of queue) {
+            if (stopDrain()) {
+              final = drainEndReason();
+              break;
+            }
+            const answer = await deliverPiece(piece, stopDrain);
+            if (answer === 'stored' || answer === 'duplicate') {
+              stored += 1;
+              log('piece_stored', piece.seq);
+              continue;
+            }
+            final = answer === 'refused' ? 'GRANT_REFUSED' : drainEndReason();
+            break;
+          }
+        } finally {
+          clear(expiryTimer);
         }
-        final = answer === 'refused' ? 'GRANT_REFUSED' : deps.signal?.aborted === true ? 'ABORTED' : 'SINK_FAILED';
-        break;
       }
     }
   }
