@@ -5912,9 +5912,9 @@ export interface SignEnvelopeTable {
   routing_mode: Generated<string>;
   source_kind: Generated<string>;
   source_id: string | null;
-  source_file_id: string;
-  source_storage_key: string;
-  source_generation: string;
+  source_file_id: string | null;
+  source_storage_key: string | null;
+  source_generation: string | null;
   source_sha256: string;
   inspect_status: Generated<string>;
   inspect_error: string | null;

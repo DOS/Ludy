@@ -2220,15 +2220,12 @@ export const PROJECT_WEEKLY_MAIL_SHORT_NUMBER_REASON =
   'Project weekly status mails whose text holds a number of fewer than 10 digits: such a number may as well be a date, task count or figure, and dropping a mail cannot be undone, so the erasure leaves these mails as they are; check them and tell the person, or ask for a longer value';
 export const PROJECT_WEEKLY_MAIL_DELIVERED_REASON =
   'Project weekly status mails that were already handed to their recipients (delivered, or possibly delivered) cannot be recalled: the erasure dropped the copy of the text that Ludy holds, not the copies in the recipients\' mailboxes';
-// The eSign envelopes made from the minutes of a meeting this erasure rewrote (#6110). What the erasure does: an envelope no one has signed is voided, and its title, subject, message, signers, fields, signing
-// tokens, KYC and CA records, packet document rows and indexed page text are erased, and the mail copies of its invitations lose their subject and payload. What it does NOT do (deferred to #6129): remove the
-// files of such an envelope from file storage (the minutes PDF as it was sent, the files of its packet documents, its attachments, PAdES and deposit files), because the envelope row still refers to the
-// first (NOT NULL with ON DELETE RESTRICT), the envelope guard does not let that reference change, and sign has no purge queue for storage objects. An envelope on which a person has already signed
-// (completed, still in progress after one signer signed, or declined by a later signer) is a signed record that the parties hold and the law may require, so it is kept whole and may hold the value.
+// The eSign envelopes made from the minutes of a meeting this erasure rewrote (#6110, #6129). What the erasure does: an envelope no one has signed is voided, its title, subject, message, signers, fields,
+// signing tokens, KYC and CA records, packet document rows, indexed page text and source file reference are erased, the mail copies of its invitations lose their subject and payload, and any unreferenced file
+// rows behind it are deleted and queued for BlobStore purge. An envelope on which a person has already signed (completed, still in progress after one signer signed, or declined by a later signer) is a signed
+// record that the parties hold and the law may require, so it is kept whole along with its files and may hold the value.
 export const MEETING_MINUTES_ENVELOPE_REASON =
-  "eSign envelopes of the minutes of a meeting this erasure rewrote on which a person has already signed (completed, still in progress after one signer signed, or declined by a later signer) are kept whole as signed records that the parties hold and the law may require; they may still hold the value in the signed file, and the sender can decide with the parties whether to issue a corrected copy. The envelopes nobody had signed were voided and their title, signers, fields, signing tokens, indexed text and invitation mails were erased; their files were not (see the file entry, tracked in #6129)";
-export const MEETING_MINUTES_ENVELOPE_FILE_REASON =
-  "The original file (the minutes PDF as it was sent) and the packet, attachment, signature-certificate and deposit files of each eSign minutes envelope this erasure voided still sit in file storage: they were NOT removed, and they may hold the value. Removing them (and refusing to read or reuse them) is tracked in #6129. The envelope itself, its signers, fields, signing tokens, indexed text and invitation mails were erased";
+  "eSign envelopes of the minutes of a meeting this erasure rewrote on which a person has already signed (completed, still in progress after one signer signed, or declined by a later signer) are kept whole as signed records that the parties hold and the law may require; they may still hold the value in the signed file, and the sender can decide with the parties whether to issue a corrected copy. The envelopes nobody had signed were voided and their title, signers, fields, signing tokens, indexed text, invitation mails, and unreferenced files were erased";
 export const MEMBER_VY_RESULT_REASON =
   "Answers of each member's Vy (the row count is all of the organization's, not this person's) are held privately for that member and cannot be read here; they expire on their own (at most 31 days) and are never sent anywhere. Those of a meeting this erasure rewrote were dropped with it";
 // What the owner is told when a member's private meeting translations are counted, not read (#3584): a member's machine translations of meetings
@@ -4352,7 +4349,6 @@ export const personalDataErase = defineCommand({
     const meetingCounts = (
       await sql<{ translations: string }>`SELECT COALESCE(pg_catalog.sum(translations), 0)::text AS translations FROM ludy_meetings.member_private_counts()`.execute(ctx.trx)
     ).rows[0];
-    if (minutesEnvelopes.erased > 0) kept.set('ludy_sign.envelope.source_file', { column: 'ludy_kernel.file', rows: minutesEnvelopes.erased, reason: MEETING_MINUTES_ENVELOPE_FILE_REASON });
     if (minutesEnvelopes.kept > 0) kept.set('ludy_sign.envelope.meeting_minutes', { column: 'ludy_sign.envelope', rows: minutesEnvelopes.kept, reason: MEETING_MINUTES_ENVELOPE_REASON });
     if (vyResults > 0) kept.set('ludy_kernel.member_vy_result.body', { column: 'ludy_kernel.member_vy_result.body', rows: vyResults, reason: MEMBER_VY_RESULT_REASON });
     // A member's translations of meetings (#3584): private to that member, counted per org as the results are, never read.

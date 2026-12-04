@@ -30,7 +30,11 @@ function workbookSheet(bytes: Uint8Array, index: number): { name: string; grid: 
     const cells = new Map<number, StatementCell>();
     for (const [col, cell] of row.cells) {
       if (cell.kind === 'date') cells.set(col, { kind: 'text', value: serialToDate(cell.value, sheet.date1904) ?? cell.value });
-      else cells.set(col, { kind: cell.kind === 'number' ? 'number' : 'text', value: cell.value });
+      else {
+        // An all-zero number format shows the leading zeros the stored digits lack (an account number, #2484); the statement reader takes them for the counterparty account only.
+        const shown = cell.kind === 'number' && cell.pad !== undefined && /^\d+$/.test(cell.value) && cell.value.length < cell.pad ? cell.value.padStart(cell.pad, '0') : undefined;
+        cells.set(col, { kind: cell.kind === 'number' ? 'number' : 'text', value: cell.value, ...(shown === undefined ? {} : { shown }) });
+      }
     }
     grid.set(row.rowNo, cells);
   }

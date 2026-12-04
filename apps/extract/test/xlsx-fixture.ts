@@ -3,8 +3,9 @@
 // the kernel tests and the e2e spec import it too.
 import { buildZip, type ZipEntrySpec } from './zip-fixture.ts';
 
-// A cell: text, a number (its exact digits), an Excel date serial shown with a date format, or empty.
-export type XlsxCell = string | number | { date: number } | { formula: string; cached: string } | null;
+// A cell: text, a number (its exact digits), an Excel date serial shown with a date format, a number shown with the 10-digit all-zero format "0000000000" (Excel stores 123456789 and
+// shows 0123456789, #2484), or empty.
+export type XlsxCell = string | number | { date: number } | { zeroPadded: number } | { formula: string; cached: string } | null;
 
 export interface XlsxOptions {
   sheetName?: string;
@@ -44,6 +45,7 @@ function inlineSheetXml(rows: XlsxCell[][]): string {
           const ref = `${columnName(c)}${r + 1}`;
           if (typeof cell === 'number') return `<c r="${ref}"><v>${cell}</v></c>`;
           if (typeof cell === 'object' && 'date' in cell) return `<c r="${ref}" s="1"><v>${cell.date}</v></c>`;
+          if (typeof cell === 'object' && 'zeroPadded' in cell) return `<c r="${ref}" s="2"><v>${cell.zeroPadded}</v></c>`;
           if (typeof cell === 'object') return `<c r="${ref}" t="str"><f>${escape(cell.formula)}</f><v>${escape(cell.cached)}</v></c>`;
           return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escape(cell)}</t></is></c>`;
         })
@@ -66,6 +68,7 @@ export function buildXlsx(rows: XlsxCell[][], options: XlsxOptions = {}): Uint8A
           const ref = `${columnName(c)}${r + 1}`;
           if (typeof cell === 'number') return `<c r="${ref}"><v>${cell}</v></c>`;
           if (typeof cell === 'object' && 'date' in cell) return `<c r="${ref}" s="1"><v>${cell.date}</v></c>`;
+          if (typeof cell === 'object' && 'zeroPadded' in cell) return `<c r="${ref}" s="2"><v>${cell.zeroPadded}</v></c>`;
           if (typeof cell === 'object') return `<c r="${ref}" t="str"><f>${escape(cell.formula)}</f><v>${escape(cell.cached)}</v></c>`;
           if (inline) return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escape(cell)}</t></is></c>`;
           let index = sharedIndex.get(cell);
@@ -93,7 +96,7 @@ export function buildXlsx(rows: XlsxCell[][], options: XlsxOptions = {}): Uint8A
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
       (options.moreSheets ?? []).map((_, i) => `<Relationship Id="rId${i + 10}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 2}.xml"/>`).join('') +
       '</Relationships>',
-    'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${options.dateFormat === 'custom' ? '<numFmts count="1"><numFmt numFmtId="164" formatCode="dd/MM/yyyy"/></numFmts>' : ''}<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="${dateFmt}" applyNumberFormat="1"/></cellXfs></styleSheet>`,
+    'xl/styles.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="${options.dateFormat === 'custom' ? 2 : 1}">${options.dateFormat === 'custom' ? '<numFmt numFmtId="164" formatCode="dd/MM/yyyy"/>' : ''}<numFmt numFmtId="165" formatCode="0000000000"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="${dateFmt}" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/></cellXfs></styleSheet>`,
     'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetRows}</sheetData></worksheet>`,
   };
   (options.moreSheets ?? []).forEach((m, i) => {
