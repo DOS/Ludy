@@ -1517,7 +1517,7 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
           } satisfies ToolDescriptor,
         ]),
     draftTool(runtime, actor, orgId, draftBudget, draftCaps),
-    ...engageWriteTools(runtime, actor, orgId, writeBudget),
+    ...engageWriteTools(runtime, actor, orgId, writeBudget, (grantId) => chargeDailyDraft(runtime, orgId, grantId, draftCaps)),
     // What an AI app asks a person for (E4 #3863): each runs the proposal-only twin of an Engage command, which leaves a pending proposal and nothing else.
     ...engageProposalTools(runtime, actor, orgId),
   ];
