@@ -66,6 +66,12 @@ describe('replaceWordOccurrences', () => {
     expect(replaceWordOccurrences('Không có từ đó', 'Crôp', 'Crove')).toEqual({ text: 'Không có từ đó', occurrences: 0 });
   });
 
+  it('leaves words inside redaction markers untouched even when the same word also appears outside', () => {
+    expect(wordOccurrences('Liên hệ [đã ẩn: email] nhé.', 'email')).toEqual([]);
+    expect(replaceWordOccurrences('Liên hệ [đã ẩn: email] nhé.', 'email', 'thư')).toEqual({ text: 'Liên hệ [đã ẩn: email] nhé.', occurrences: 0 });
+    expect(replaceWordOccurrences('Gửi email về [đã ẩn: email] nhé.', 'email', 'thư')).toEqual({ text: 'Gửi thư về [đã ẩn: email] nhé.', occurrences: 1 });
+  });
+
   it('does not take $ patterns of String.replace for a replacement', () => {
     expect(replaceWordOccurrences('Crôp ra mắt', 'Crôp', '$&$1$$')).toEqual({ text: '$&$1$$ ra mắt', occurrences: 1 });
   });

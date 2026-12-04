@@ -151,7 +151,11 @@ function assertSaveConstraints(input: {
   blocks: readonly EmailBlock[];
 }): void {
   const issues = lintEmailTemplate(input);
-  const blocking = issues.filter((issue) => issue.code === 'PROMOTIONAL_IN_TRANSACTIONAL' || issue.code === 'UNSAFE_URL');
+  const blocking = issues.filter(
+    (issue) =>
+      (issue.code === 'PROMOTIONAL_IN_TRANSACTIONAL' && issue.severity === 'error') ||
+      issue.code === 'UNSAFE_URL',
+  );
   if (blocking.length > 0) {
     const first = blocking[0]!;
     throw new DomainError(first.code, 422, first.detail, { issues: blocking });
@@ -329,8 +333,9 @@ export const emailTemplatePublish = defineCommand({
       preheader: row.preheader,
       blocks,
     });
-    if (issues.length > 0) {
-      throw new DomainError('TEMPLATE_LINT_FAILED', 422, issues[0]!.detail, { issues });
+    const blockingErrors = issues.filter((issue) => issue.severity === 'error');
+    if (blockingErrors.length > 0) {
+      throw new DomainError('TEMPLATE_LINT_FAILED', 422, blockingErrors[0]!.detail, { issues: blockingErrors });
     }
 
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
@@ -569,14 +574,39 @@ export const emailTemplatePreviewHtml = defineQuery({
     brandName: z.string().trim().min(1).max(120).default('Ludy'),
     publicUrl: z.string().trim().min(1).max(340).default('https://ludy.vn'),
   }),
-  access: MANAGERS,
+  access: MEMBERS,
   handler: async (ctx, input): Promise<{ subject: string; html: string; text: string }> => {
+    if (input.target.source !== 'campaign' && ctx.actor.type !== 'system' && ctx.role !== 'owner' && ctx.role !== 'admin') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem trước mẫu email');
+    }
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
     const fields = sampleMergeFields(tenant?.name ?? input.brandName, input.brandName, input.publicUrl);
 
     if (input.target.source === 'builtin') {
       const spec = builtinTemplateFor(input.target.slot, input.target.locale);
       const rendered = renderEmailTemplate({ kind: 'transactional', ...spec }, fields);
+      return { subject: rendered.subject, html: rendered.html, text: rendered.text };
+    }
+
+    if (input.target.source === 'campaign') {
+      const campaign = await ctx.trx
+        .selectFrom('ludy_email.campaign as c')
+        .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 'c.org_id').onRef('tp.id', '=', 'c.topic_id'))
+        .select(['c.locale', 'c.subject', 'c.preheader', 'c.blocks', 'tp.name as topic_name'])
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.id', '=', input.target.campaignId)
+        .executeTakeFirst();
+      if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+      const rendered = renderEmailTemplate(
+        {
+          kind: 'campaign',
+          locale: campaign.locale,
+          subject: campaign.subject,
+          preheader: campaign.preheader,
+          blocks: parseBlocks(campaign.blocks),
+        },
+        { ...fields, topic_name: campaign.topic_name },
+      );
       return { subject: rendered.subject, html: rendered.html, text: rendered.text };
     }
 

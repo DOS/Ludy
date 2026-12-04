@@ -46,7 +46,19 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_email.campaign_click_resolve(uuid,uuid,uuid,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'email-click.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Step 1 of 2 pre-registration for #545 (Email E8: safe campaign link redirect and optional click count increment gated by org_app_on and publicPageAllowed)',
+    expires: '2026-12-31',
+  },
+];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
     'ludy_meetings.bot_session_open(uuid,text,integer)',
@@ -77,6 +89,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_meetings.meeting_copies_clear(uuid)',
     'sealed-context definer (requires ctx_org_id; takes a meeting id only and writes only rows of the context org whose source is that meeting); reachable only from the meeting delete trigger path, the recorder-only redaction command and the text and draft retention shred',
     { reason: 'Step 1 of 2 pre-registration for #6037 (clears the roadmap signal quote and the triage item text copied from a meeting, on its delete, redaction and text shred)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_sign.active_member_roles_for_users(uuid,uuid[])',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, active non-agent org member); only reachable inside Runtime-gated eSign approval commands and triggers',
+    { reason: 'Step 1 of 2 pre-registration for #6346 (eSign Slice 9a pre-send internal approval active-member helper)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_sign.is_meeting_minutes_reader_for_user(uuid,uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, active non-agent org member and caller reader gate); only reachable inside Runtime-gated eSign approval commands and triggers',
+    { reason: 'Step 1 of 2 pre-registration for #6346 (eSign Slice 9a pre-send internal approval meeting-minutes reader helper)', expires: '2026-12-31' },
   ],
 ];
 

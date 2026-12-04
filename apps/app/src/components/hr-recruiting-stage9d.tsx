@@ -93,7 +93,7 @@ export function ReturningApplicantHistoryPanel({ candidate }: { candidate: HrCan
                 {item.scorecardCount > 0
                   ? ` | ${t('scorecardSummaryLabel', {
                       count: String(item.scorecardCount),
-                      avg: item.averageScore ?? '-',
+                      avg: item.averageScore === null ? '-' : f.decimal(item.averageScore, 2),
                     })}`
                   : ''}
               </p>

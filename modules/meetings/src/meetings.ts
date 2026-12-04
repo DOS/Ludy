@@ -3,10 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db, MemberRole } from '@ludy/db';
 import { CONSENT_NOTICE_VERSION, MEETING } from './manifest.ts';
+import { decisionRegisterQueries } from './decisions.ts';
 import { meetingSearch } from './search.ts';
 import { labelsOfMeetings } from './labels.ts';
 import { transcriptCorrect, transcriptDraftStore, transcriptGet } from './transcript.ts';
-import { transcriptReplaceWord, transcriptWordMatches } from './transcript-replace.ts';
+import {
+  transcriptReplaceWord,
+  transcriptWordLookalikesStart,
+  transcriptWordLookalikesStatus,
+  transcriptWordMatches,
+  transcriptWordMatchesBatch,
+} from './transcript-replace.ts';
 import { createRedactCommands, redactQueries } from './redact.ts';
 import { transcribeCommandList } from './transcribe.ts';
 import { transcribeRunCommands, transcribeRunQueries } from './transcribe-run.ts';
@@ -1236,6 +1243,7 @@ export const meetingsCommands = [
   transcriptDraftStore,
   transcriptCorrect,
   transcriptReplaceWord,
+  transcriptWordLookalikesStart,
   ...createRedactCommands(dropDraftTranslationsForMember),
   ...transcribeRunCommands,
   ...transcribeCommandList,
@@ -1312,8 +1320,11 @@ export const meetingsQueries = [
   meetingMediaOrphanKeys,
   transcriptGet,
   transcriptWordMatches,
+  transcriptWordMatchesBatch,
+  transcriptWordLookalikesStatus,
   ...redactQueries,
   meetingSearch,
+  ...decisionRegisterQueries,
   ...transcribeRunQueries,
   ...resultQueries,
   ...notesQueries,

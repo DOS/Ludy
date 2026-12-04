@@ -25,7 +25,7 @@ import { TaskConversationLink } from '../components/task-conversation-link.tsx';
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
 import { TaskTimeTrackingPanel } from '../components/project-time-panel.tsx';
 import { TaskRecurrenceControl, formatRecurrenceBadgeLabel } from '../components/task-recurrence-control.tsx';
-import { DataTable, Empty, ErrorText, ListSkeleton, PageHeader, PageSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { OPEN_TASK_STATUSES, TASK_LIST_LIMIT, TASK_STATUSES, agentPermissions, conversationOf, fromTodo, meetingItemOf, meetingSourceOf, socialPostOf, type TaskFilter, type TaskStatus, type TasksSearch } from '../lib/agents.ts';
@@ -225,7 +225,7 @@ export function TasksPage() {
       {tasks.isPending || waitingProjectFilter ? (
         <ListSkeleton />
       ) : tasks.error ? (
-        <ErrorText>{errorMessage(tasks.error)}</ErrorText>
+        <LoadError error={tasks.error} refetch={tasks.refetch} isFetching={tasks.isFetching} />
       ) : projectFilterError ? (
         <ErrorText>{errorMessage(projectFilterError)}</ErrorText>
       ) : tasks.data.length === 0 ? (
