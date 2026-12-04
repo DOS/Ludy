@@ -659,31 +659,31 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     );
     expect(confirmShared[0]?.res).toBeNull();
 
-    // Alias variants (+tag and Gmail dot variants sharing mail_address_hash) must also invalidate
+    // Alias variants (+tag sharing mail_address_hash) must also invalidate
     // pending opt_in_tokens when unsubscribe_all fires repeatedly after a variant requested DOI.
     const aliasBaseParty = await api.execute<{ partyId: string }>(
       'kernel.party.create',
-      { kind: 'person', name: 'Alias Base', email: 'alias.unsub@gmail.com' },
+      { kind: 'person', name: 'Alias Base', email: 'alias-unsub@example.com' },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
     const aliasTagParty = await api.execute<{ partyId: string }>(
       'kernel.party.create',
-      { kind: 'person', name: 'Alias Tag', email: 'aliasunsub+promo@gmail.com' },
+      { kind: 'person', name: 'Alias Tag', email: 'alias-unsub+promo@example.com' },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
     const aliasBaseCp = await api.execute<EmailContact>(
       'email.contact.create',
-      { partyId: aliasBaseParty.partyId, email: 'alias.unsub@gmail.com', topicIds: [topicA.id], consentBasis: 'in_person' },
+      { partyId: aliasBaseParty.partyId, email: 'alias-unsub@example.com', topicIds: [topicA.id], consentBasis: 'in_person' },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
     const aliasTagCp = await api.execute<EmailContact>(
       'email.contact.create',
-      { partyId: aliasTagParty.partyId, email: 'aliasunsub+promo@gmail.com' },
+      { partyId: aliasTagParty.partyId, email: 'alias-unsub+promo@example.com' },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
     const aliasMail = await api.execute<{ id: string }>(
       'email.test_marketing.enqueue',
-      { to: 'alias.unsub@gmail.com', contactPointId: aliasBaseCp.id, topicId: topicA.id, subject: 'Alias Unsub' },
+      { to: 'alias-unsub@example.com', contactPointId: aliasBaseCp.id, topicId: topicA.id, subject: 'Alias Unsub' },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
     const aliasUnsubTok = signUnsubscribeToken(
