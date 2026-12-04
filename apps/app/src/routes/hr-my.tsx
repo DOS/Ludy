@@ -473,6 +473,21 @@ export function HrSelfServicePage() {
   const receiptsByRunId = new Map<string, HrSelfPayslipReceiptView>(
     (payslipReceiptsQ.data ?? []).map((r) => [r.runId, r]),
   );
+  const deepLinkedRunId =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('runId') : null;
+  const deepLinkedRunHandledRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!deepLinkedRunId || payslipsQ.isPending) return;
+    if (deepLinkedRunHandledRef.current === deepLinkedRunId) return;
+    const matched = payslips.find((p) => p.runId === deepLinkedRunId);
+    if (matched) {
+      deepLinkedRunHandledRef.current = deepLinkedRunId;
+      setOpenLineId(matched.lineId);
+      if (typeof document !== 'undefined') {
+        document.getElementById('hr-my-payslips-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+  }, [deepLinkedRunId, payslips, payslipsQ.isPending]);
   const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
   const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
 
@@ -993,7 +1008,7 @@ export function HrSelfServicePage() {
       )}
 
       {profile && linked && (
-        <Card className="mb-6 block space-y-3 p-4" data-testid="hr-my-payslips">
+        <Card id="hr-my-payslips-section" className="mb-6 block space-y-3 p-4" data-testid="hr-my-payslips">
           <div>
             <h2 className="text-base font-medium text-foreground">{t('payslips.title')}</h2>
             <p className="mt-1 text-xs text-subtle-foreground">{t('payslips.subtitle')}</p>

@@ -244,6 +244,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage10c.sql',
       // #6406 (HR Stage 10B S10-2): org_purge restates the full table list with ludy_hr.salary_advance_installment deleted inside the ludy.org_purge GUC window.
       'ludy_kernel_org_purge_stage10b.sql',
+      // #2539 (HR Stage 10A S10-1): org_purge restates the full table list with ludy_hr.payslip_email_delivery added before payroll_run and payroll_employee.
+      'ludy_kernel_org_purge_stage10a.sql',
     ]);
   });
 });

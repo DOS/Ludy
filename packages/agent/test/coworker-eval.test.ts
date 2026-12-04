@@ -634,6 +634,12 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPayslipDeliverySummary: async () => ({
+      output: {
+        summary: 'Kỳ 2026-11 có 3 nhân sự: 1 đã gửi, 1 sẵn sàng gửi và 1 thiếu email. Nhân sự quyết định bấm gửi.',
+      },
+      usage: zeroUsage,
+    }),
     hrSalaryAdvanceSummary: async () => ({
       output: {
         summary: 'E1 đề nghị tạm ứng 3,000,000 VND trên cơ sở lương 10,000,000 VND (hạn mức 50% là 5,000,000 VND), chia 2 kỳ, thực nhận ước tính 8,950,000 VND -> 7,450,000 VND.',

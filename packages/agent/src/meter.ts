@@ -240,6 +240,8 @@ export const AI_FEATURES = {
   'hr.one_on_one_summary': 'hr',
   // Ly's anonymous pulse eNPS theme summary (#5425 Stage 8D): strictly gated on closed surveys with >= 5 responses, reads aggregate counts and anonymized comments only; zero respondent IDs.
   'hr.pulse_summary': 'hr',
+  // Ly's pseudonymized payslip email delivery-readiness summary (#2539 Stage 10A S10-1): reads aggregate counts and P1..Pn status rows only; zero salary or recipient PII.
+  'hr.payslip_delivery_summary': 'hr',
   // Ly's pseudonymized salary advance cap & net-pay impact summary (#6406 Stage 10B): reads alias E1 and deterministic cap/schedule figures only; zero PII or real names, human approves before payroll offset.
   'hr.salary_advance_summary': 'hr',
   // Ly's pseudonymized unreturned-asset clearance summary (#6407 Stage 10C): reads alias P1, asset counts/codes/due dates only; human HR confirms return or waiver.
