@@ -43,6 +43,8 @@ export const AI_FEATURES = {
   'finance.payment_reminder': 'finance',
   // The meetings coworker's wording of a follow-up email after a meeting (L3, #2590): the lead-in and the closing only, told none of the meeting's content.
   'meetings.followup_words': 'meetings',
+  // The meetings coworker's wording of the reminder for an overdue action item (#6055 step 2): the greeting and the closing only, told no content of the meeting, the item or the business.
+  'meetings.reminder_words': 'meetings',
   // The finance coworker's sentence on the Kế toán overview (#2631): written from the aggregated figures only, and dropped when it states a number they do not hold.
   'finance.overview_explain': 'finance',
   // The finance coworker's note on the month-close checklist: it puts the open items in the order to do them and says why, told which items are open and no count or date; refused when it states a number, a date, a link, a promise or a done step, or when its order is not exactly the open items.
@@ -176,6 +178,8 @@ export const AI_FEATURES = {
   'meetings.label_suggest': 'meetings',
   // The recorder's Vy suggesting up to five misheard look-alike tokens from the same draft transcript (#6190): one short foreground call over the draft, verified against exact transcript tokens, through their own meter.
   'meetings.word_lookalikes': 'meetings',
+  // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337): one foreground call, counts only stored, through the member's own meter.
+  'meetings.quote_check': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
   'projects.weekly_status': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
@@ -268,6 +272,8 @@ export const AI_FEATURES = {
   'sign.negotiation_assist': 'sign',
   // Vy (the general manager) checking a bulk-send recipient list and suggesting header mappings to template {{var_key}} placeholders (#6296, Slice 8a): zero tools, PII-masked <= 5 sample rows fenced in <<< >>>, deterministic validator authoritative, all AI suggestions tainted.
   'sign.bulk_list_check': 'sign',
+  // Vy (the general manager) preparing a pre-send internal approval readiness brief (#6346, Slice 9a): zero tools, <= 24,000 chars of PDF text fenced in <<< >>>, deterministic checks authoritative, verbatim quote + amount/date/currency grounding required.
+  'sign.approval_brief': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.
@@ -276,6 +282,9 @@ export const AI_FEATURES = {
   'notes.todo_plan': 'notes',
   // Member-scoped Vy inbox organizer proposing notebooks & #tags for unfiled notes (notes v2 E5b, #3563, ADR-0049): stores counts only; caller confirms every move/tag update.
   'notes.organize': 'notes',
+  // Email E9 (#546, email plan section 3.10): AI campaign drafting and rewrites, tainted and always landing as drafts for human approval.
+  'email.draft': 'email',
+  'email.rewrite': 'email',
 } as const satisfies Record<string, string>;
 export type AiFeature = keyof typeof AI_FEATURES;
 export const AI_FEATURE_KEYS = Object.keys(AI_FEATURES) as AiFeature[];

@@ -16,10 +16,14 @@ import { keyFromFile } from './key-file.ts';
 export const EMAIL_UNSUBSCRIBE_TOKEN_TTL_SECONDS = 400 * 86_400; // > 12 months rotation & validity overlap.
 const URL_TOKEN_VERSION = 1;
 const MAILTO_TOKEN_VERSION = 2;
+const CLICK_TOKEN_VERSION = 3;
 const URL_TOKEN_BYTES = 105; // 1 + 4 + 4 + 16*4 + 32
 const URL_TOKEN_RE = /^[A-Za-z0-9_-]{140}$/;
 const MAILTO_TOKEN_BYTES = 32; // 1 + 4 + 16 + 11
 const MAILTO_TOKEN_RE = /^[a-z2-7]{52}$/;
+const CLICK_TOKEN_BYTES = 121; // 1 + 4 + 4 + 16*3 + 32 + 32
+const CLICK_TOKEN_RE = /^[A-Za-z0-9_-]{162}$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
 
@@ -62,6 +66,17 @@ export interface VerifiedMailtoUnsubscribeToken {
   readonly tokenSha256: string;
 }
 
+export interface CampaignClickTokenPayload {
+  readonly orgId: string;
+  readonly campaignId: string;
+  readonly linkId: string;
+  readonly urlHash: string;
+}
+
+export interface VerifiedCampaignClickToken extends CampaignClickTokenPayload {
+  readonly exp: number;
+}
+
 let configuredUnsubscribeKeyRing: UnsubscribeKeyRing | undefined;
 
 export function setUnsubscribeKeyRing(ring: UnsubscribeKeyRing | undefined): void {
@@ -74,6 +89,10 @@ export function getConfiguredUnsubscribeKeyRing(): UnsubscribeKeyRing | undefine
 
 export function unsubscribeUrl(token: string, publicUrl: string): string {
   return `${publicUrl.replace(/\/$/, '')}/-/u/${token}`;
+}
+
+export function campaignClickUrl(token: string, publicUrl: string): string {
+  return `${publicUrl.replace(/\/$/, '')}/-/c/${token}`;
 }
 
 export function unsubscribeMailtoAddress(token: string, domain: string): string {
@@ -271,6 +290,10 @@ function mailtoMac(key: Buffer, body: Uint8Array): Buffer {
   return createHmac('sha256', key).update('ludy.email.unsub.mailto.v2|').update(body).digest().subarray(0, 11);
 }
 
+function clickMac(key: Buffer, body: Uint8Array): Buffer {
+  return createHmac('sha256', key).update('ludy.email.click.v1|').update(body).digest();
+}
+
 export function unsubscribeTokenSha256(token: string): string {
   return createHash('sha256').update(token, 'utf8').digest('hex');
 }
@@ -360,5 +383,56 @@ export function verifyUnsubscribeMailtoToken(
     mailId: bytesToUuid(body.subarray(5, 21)),
     exp,
     tokenSha256: unsubscribeTokenSha256(normalized),
+  };
+}
+
+export function signCampaignClickToken(
+  payload: CampaignClickTokenPayload,
+  ring: UnsubscribeKeyRing,
+  nowMs: number = Date.now(),
+  ttlSeconds: number = EMAIL_UNSUBSCRIBE_TOKEN_TTL_SECONDS,
+): string | null {
+  if (!ring.current) return null;
+  if (!SHA256_HEX_RE.test(payload.urlHash)) {
+    throw new Error('invalid urlHash');
+  }
+  const exp = Math.min(Math.floor(nowMs / 1000) + Math.max(1, Math.trunc(ttlSeconds)), 0xffffffff);
+  const body = Buffer.alloc(89); // 1 + 4 + 4 + 16*3 + 32
+  body[0] = CLICK_TOKEN_VERSION;
+  ring.current.kidBytes.copy(body, 1);
+  body.writeUInt32BE(exp, 5);
+  uuidToBytes(payload.orgId).copy(body, 9);
+  uuidToBytes(payload.campaignId).copy(body, 25);
+  uuidToBytes(payload.linkId).copy(body, 41);
+  Buffer.from(payload.urlHash, 'hex').copy(body, 57);
+  const mac = clickMac(ring.current.key, body);
+  return Buffer.concat([body, mac]).toString('base64url');
+}
+
+export function verifyCampaignClickToken(
+  token: string,
+  ring: UnsubscribeKeyRing,
+  nowMs: number = Date.now(),
+): VerifiedCampaignClickToken | null {
+  if (!CLICK_TOKEN_RE.test(token) || ring.keys.length === 0) return null;
+  const raw = Buffer.from(token, 'base64url');
+  if (raw.byteLength !== CLICK_TOKEN_BYTES || raw[0] !== CLICK_TOKEN_VERSION) return null;
+  // Reject non-canonical trailing Base64URL padding bits (121 bytes leaves 4 unused bits in the final char).
+  if (raw.toString('base64url') !== token) return null;
+  const body = raw.subarray(0, 89);
+  const mac = raw.subarray(89, CLICK_TOKEN_BYTES);
+  let matched = false;
+  for (const candidate of ring.keys) {
+    matched = timingSafeEqual(mac, clickMac(candidate.key, body)) || matched;
+  }
+  if (!matched) return null;
+  const exp = body.readUInt32BE(5);
+  if (exp <= Math.floor(nowMs / 1000)) return null;
+  return {
+    orgId: bytesToUuid(body.subarray(9, 25)),
+    campaignId: bytesToUuid(body.subarray(25, 41)),
+    linkId: bytesToUuid(body.subarray(41, 57)),
+    urlHash: body.subarray(57, 89).toString('hex'),
+    exp,
   };
 }

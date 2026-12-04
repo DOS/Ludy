@@ -4,8 +4,8 @@
 // hosted signup form (/-/f/:form) & double opt-in confirmation (/-/f/confirm/:token) with org_app_on opaque 404,
 // CSV import preview + commit (double opt-in and legally attested modes), and PDPL erasure keeping suppression hashes.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL.
-import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,11 +23,16 @@ import type {
   EmailTopic,
   PersonalDataErasure,
 } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
+import { createAuthenticator } from '../src/auth.ts';
+import { loadConfig } from '../src/config.ts';
 import { emailConfirmMailTemplate } from '../src/email-confirm-mail.ts';
 import { emailSignupConfirmCommit, emailSignupConfirmView, emailSignupFormSubmit, emailSignupFormView } from '../src/email-signup.ts';
+import { createHttpApp } from '../src/http.ts';
+import { runMailJob } from '../src/mail-queue.ts';
+import { MAIL_TEMPLATES } from '../src/mail-templates.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -983,4 +988,155 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       await dropRoot.end();
     }
   }, 120_000);
+
+  it('uses PUBLIC_URL (API origin) rather than APP_URL for /-/f/confirm/:token links in split-origin deploys (#6326)', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Khuyến mãi Split', preferenceText: 'Ưu đãi split-origin', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const slug = `split-${randomUUID().slice(0, 8)}`;
+    await api.execute<EmailSignupForm>(
+      'email.signup_form.create',
+      {
+        slug,
+        title: 'Đăng ký Split Origin',
+        topicId: topic.id,
+        consentText: 'Tôi đồng ý nhận email ưu đãi.',
+        doubleOptIn: true,
+        enabled: true,
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const webDistDir = mkdtempSync(join(tmpdir(), 'ludy-e5-split-web-'));
+    writeFileSync(join(webDistDir, 'index.html'), '<!doctype html><title>Ludy</title>');
+    try {
+      const apiOrigin = 'https://api.ludy-test.example';
+      const webOrigin = 'https://app.ludy-test.example';
+      const cfg = loadConfig({
+        DATABASE_URL: 'postgres://localhost/x',
+        AUTH_JWT_SECRET: 'e5-split-origin-test-secret-0123456789abcdef',
+        AUTH_ISSUER: 'ludy-auth',
+        AUTH_SESSION_CHECK: 'jwt',
+        PUBLIC_URL: apiOrigin,
+        APP_URL: webOrigin,
+        CORS_ALLOWED_ORIGINS: webOrigin,
+        PUBLIC_AUTH_URL: 'https://auth.ludy-test.example/auth/v1',
+        EXPORT_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+        WEB_DIST: webDistDir,
+      });
+
+      const sentMails: OutboundMail[] = [];
+      const fakeMailer: MailProvider = {
+        name: 'smtp',
+        enabled: true,
+        sendRetrySafety: 'idempotent',
+        send: async (mail) => {
+          sentMails.push(mail);
+          return { status: 'accepted', providerMessageId: `smtp-split-${sentMails.length}` };
+        },
+      };
+
+      const app = createHttpApp({
+        config: cfg,
+        runtime: api,
+        store: {} as BlobStore,
+        authenticate: createAuthenticator(cfg, createDb(pool)),
+        pool,
+        aiEnabled: false,
+        mailer: fakeMailer,
+      });
+
+      // 1. Hosted signup form HTTP POST uses PUBLIC_URL (API origin) rather than APP_URL.
+      const submitRes = await app.request(`/-/f/${slug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'split-form@example.com', name: 'Split Form' }),
+      });
+      expect(submitRes.status).toBe(202);
+      expect(await submitRes.json()).toEqual({ status: 'pending_confirmation', doubleOptIn: true });
+      expect(sentMails).toHaveLength(1);
+      const formMail = sentMails[0]!;
+      const formConfirmMatch = /https:\/\/api\.ludy-test\.example\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(formMail.text);
+      expect(formConfirmMatch?.[1]).toBeTruthy();
+      expect(formMail.html).toContain(`${apiOrigin}/-/f/confirm/${formConfirmMatch![1]!}`);
+      expect(formMail.text).not.toContain(webOrigin);
+      expect(formMail.html).not.toContain(webOrigin);
+
+      const formToken = formConfirmMatch![1]!;
+      const formGetConfirm = await app.request(`/-/f/confirm/${formToken}`);
+      expect(formGetConfirm.status).toBe(200);
+      const formPostConfirm = await app.request(`/-/f/confirm/${formToken}`, {
+        method: 'POST',
+        headers: { accept: 'application/json' },
+      });
+      expect(formPostConfirm.status).toBe(200);
+      expect(await formPostConfirm.json()).toMatchObject({ confirmed: true, topic_name: 'Khuyến mãi Split' });
+
+      // 2. Worker queued double opt-in confirmation mail uses apiPublicUrl (PUBLIC_URL) while keeping publicUrl on APP_URL.
+      const doiCommit = await api.execute<EmailImportCommitResult>(
+        'email.import.commit',
+        {
+          topicId: topic.id,
+          consentMode: 'double_opt_in',
+          rows: [{ email: 'split-import@example.com', name: 'Split Import' }],
+        },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      expect(doiCommit).toMatchObject({ createdContacts: 1, pendingConfirmCount: 1 });
+
+      const queued = await admin<{ id: string }>(
+        "SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND template_key = 'email.signup_confirm' AND to_address = 'split-import@example.com'",
+        [a.orgId],
+      );
+      expect(queued).toHaveLength(1);
+
+      let seenPublicUrl: string | undefined;
+      let seenApiPublicUrl: string | undefined;
+      const runRes = await runMailJob(
+        {
+          runtime: worker,
+          mailer: fakeMailer,
+          templates: {
+            ...MAIL_TEMPLATES,
+            'email.signup_confirm': {
+              async render(input) {
+                seenPublicUrl = input.publicUrl;
+                seenApiPublicUrl = input.apiPublicUrl;
+                return MAIL_TEMPLATES['email.signup_confirm']!.render(input);
+              },
+            },
+          },
+          publicUrl: webOrigin,
+          apiPublicUrl: apiOrigin,
+          bounceDomain: null,
+          workerDb,
+        },
+        { orgId: a.orgId, messageId: queued[0]!.id },
+      );
+      expect(runRes).toEqual({ action: 'recorded', outcome: 'sent', code: null });
+      expect(seenPublicUrl).toBe(webOrigin);
+      expect(seenApiPublicUrl).toBe(apiOrigin);
+      expect(sentMails).toHaveLength(2);
+      const importMail = sentMails[1]!;
+      const importConfirmMatch = /https:\/\/api\.ludy-test\.example\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(importMail.text);
+      expect(importConfirmMatch?.[1]).toBeTruthy();
+      expect(importMail.html).toContain(`${apiOrigin}/-/f/confirm/${importConfirmMatch![1]!}`);
+      expect(importMail.text).not.toContain(webOrigin);
+      expect(importMail.html).not.toContain(webOrigin);
+
+      const importToken = importConfirmMatch![1]!;
+      const importGetConfirm = await app.request(`/-/f/confirm/${importToken}`);
+      expect(importGetConfirm.status).toBe(200);
+      const importPostConfirm = await app.request(`/-/f/confirm/${importToken}`, {
+        method: 'POST',
+        headers: { accept: 'application/json' },
+      });
+      expect(importPostConfirm.status).toBe(200);
+      expect(await importPostConfirm.json()).toMatchObject({ confirmed: true, topic_name: 'Khuyến mãi Split' });
+    } finally {
+      rmSync(webDistDir, { recursive: true, force: true });
+    }
+  });
 });

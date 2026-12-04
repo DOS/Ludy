@@ -35,9 +35,10 @@ import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } fro
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMeetingStatusInput } from './meeting-next.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
+import { zMeetingTranscriptFileImportCall, zMeetingTranscriptFileImported } from './meeting-transcript-file.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
-import { zReminderOverdueItems } from './meeting-reminder.ts';
+import { zReminderOverdueItems, zReminderWordsAsk, zReminderWording } from './meeting-reminder.ts';
 import { zPayPromiseCheckOutput, zPayPromiseVyAnswer } from './meeting-pay-promise.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
@@ -276,6 +277,7 @@ import {
   zAskMeetingLinesInput,
   zAskStatus,
 } from './meeting-ask.ts';
+import { zDecisionAskAnswer, zDecisionAskInput, zDecisionRegister, zDecisionRegisterInput } from './meeting-decisions.ts';
 import {
   zBriefAnswer,
   zBriefEmpty,
@@ -371,6 +373,11 @@ import {
   zDealUpdateConfirmed,
   zDealUpdateStatus,
 } from './meeting-deal-update.ts';
+import {
+  zQuoteCheckAnswer,
+  zQuoteCheckInput,
+  zQuoteCheckStatus,
+} from './meeting-quote-check.ts';
 import {
   zFollowupDraft,
   zFollowupDraftAsk,
@@ -488,6 +495,8 @@ export const meetingsContract = {
   create: oc.input(zMeetingCreateCall).output(zMeetingCreated),
   // The click on "Nhập" for a recording a meeting platform finished (C1, #3173): makes the meeting with its consent record and starts the download. The app then claims the staged bytes through the media route.
   importStart: oc.input(zMeetingImportStart).output(zMeetingCreated),
+  // A transcript file the recorder already has (.vtt, .srt, .txt): one command makes the meeting with its consent record and stores the parsed lines, tainted (#6177).
+  importTranscriptFile: oc.input(zMeetingTranscriptFileImportCall).output(zMeetingTranscriptFileImported),
   // The app calls it after a failed import is dismissed and before its platform connection is disconnected: the empty meeting of the failed try goes (#3587).
   importDiscardEmpty: oc.input(zMeetingImportDiscardEmpty).output(zMeetingImportDiscarded),
   // The recorder picks the minutes template of their meeting (A4, #3162).
@@ -533,6 +542,9 @@ export const meetingsContract = {
   // the text is built on the screen by code from one item's title and due day and handed to the customer's reply box in Hộp thư.
   reminder: {
     overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems),
+    // The meetings coworker words the greeting and the closing (#6055 step 2): asked outside any transaction from the language and a coarse bucket of lateness, nothing else. Every state but `used` has no
+    // words and the screen keeps its fixed ones; nothing is stored or sent.
+    words: oc.input(zReminderWordsAsk).output(zReminderWording),
   },
   // Promise-to-pay pause proposal (#6098): `check` runs the deterministic pass (AI-off compatible),
   // `status` checks whether Vy is available for relative phrases, and `vy` runs meetings.pay_promise once.
@@ -644,6 +656,11 @@ export const meetingsContract = {
   },
   // Search across the transcript lines the caller reads (L2, #2589): plain folded text search, no model call.
   search: oc.input(zMeetingSearchInput).output(zMeetingSearchResult),
+  // Sổ quyết định (#6257): the decisions of the published minutes the caller reads, as a read with filters (list) and Vy's grounded answer across them (ask, reusing meetings.ask status).
+  decisions: {
+    list: oc.input(zDecisionRegisterInput).output(zDecisionRegister),
+    ask: oc.input(zDecisionAskInput).output(zDecisionAskAnswer),
+  },
   // How each speaker spoke (#4919): pace, filler words and the longest stretch without a pause, counted by code from the lines the caller reads. Counts and words of a fixed list only.
   speakingStyle: { get: oc.input(zSpeakingStyleInput).output(zSpeakingStyle) },
   // Ask across meetings (A3, #3161): the member's own Vy answers a question from the lines the member's own search finds, each sentence with a citation to a transcript line; nothing is stored or sent.
@@ -904,5 +921,10 @@ export const meetingsContract = {
   readers: {
     add: oc.input(zMeetingReaderAdd).output(zMeetingReaderResult),
     remove: oc.input(zMeetingReaderRemove).output(zMeetingReaderResult),
+  },
+  // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337, Proposal 3 on #932).
+  quoteCheck: {
+    status: oc.input(zQuoteCheckInput).output(zQuoteCheckStatus),
+    check: oc.input(zQuoteCheckInput).output(zQuoteCheckAnswer),
   },
 };

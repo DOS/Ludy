@@ -254,16 +254,22 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await form.getByLabel('Tên tài khoản quảng cáo').fill('Quảng cáo bằng đô la');
     await form.getByLabel('Đơn vị tiền').selectOption('USD');
     await form.getByRole('button', { name: 'Kết nối tài khoản thử' }).click();
-    // toSettings() already placed the first account's UUID in ?account=, so wait until the form closes and
-    // ?account= switches to the newly created account before navigating back to figures.
+    // toSettings() already placed the first account's UUID in ?account=, so wait until the connect form closes,
+    // the refreshed account list includes both accounts, ?account= switches to the new account, and the back link
+    // targets it before navigating back to figures.
     await expect(form).toHaveCount(0);
+    const picker = page.getByLabel('Tài khoản quảng cáo', { exact: true });
+    await expect(picker.locator('option')).toHaveCount(2);
     await expect.poll(() => new URL(page.url()).searchParams.get('account')).not.toBe(firstAccountId);
     await expect(page).toHaveURL(/\/ads\?.*account=[0-9a-f-]{36}/);
+    const secondAccountId = new URL(page.url()).searchParams.get('account') ?? '';
+    expect(secondAccountId).toMatch(/^[0-9a-f-]{36}$/);
+    await expect(picker).toHaveValue(secondAccountId);
+    await expect(page.getByTestId('ads-settings-back')).toHaveAttribute('href', new RegExp(`account=${secondAccountId}`));
     await toFigures();
     await expect(page.getByText('Tiền tệ USD, múi giờ America/Los_Angeles')).toBeVisible({ timeout: 90_000 });
-    await expect(totals).toBeVisible();
+    await expect(totals).toBeVisible({ timeout: 30_000 });
     // Each account is picked from the list, and the address keeps the pick.
-    const picker = page.getByLabel('Tài khoản quảng cáo', { exact: true });
     await expect(picker.locator('option')).toHaveCount(2);
     await page.getByLabel('Khoảng thời gian').selectOption('last13Months');
     await expect(stat(totals, 'Chi phí quảng cáo')).toHaveText(/[1-9]/, { timeout: 60_000 });

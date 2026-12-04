@@ -222,7 +222,7 @@ export const EXPORT_TABLES = {
   'ads.ad_account': { from: 'ludy_ads.ad_account', omit: ['granted_by_hash', 'write_granted_by_hash'] },
   'ads.ad_spend_day': { from: 'ludy_ads.ad_spend_day', omit: [] },
   'ads.ad_sync_run': { from: 'ludy_ads.ad_sync_run', omit: [] },
-  // Email (#540, #541, #542, #544, email plan 3.4-3.7, 3.12): sender domains, templates/versions, topics, signup forms, subscriptions, consent events, audiences, campaigns, recipients, and marketing settings. The DKIM private keys (ludy_email.dkim_key), opt-in token hashes (ludy_email.opt_in_token), and unsubscribe revocations (ludy_email.unsubscribe_revocation) are sealed/definer machinery and stay out; campaign_approval (AUTHOR_ONLY) is in OWNER_RUN_EXPORT_TABLES.
+  // Email (#540, #541, #542, #544, #545, email plan 3.4-3.8, 3.12): sender domains, templates/versions, topics, signup forms, subscriptions, consent events, audiences, campaigns, campaign links, recipients, and marketing settings. The DKIM private keys (ludy_email.dkim_key), opt-in token hashes (ludy_email.opt_in_token), and unsubscribe revocations (ludy_email.unsubscribe_revocation) are sealed/definer machinery and stay out; campaign_approval (AUTHOR_ONLY) is in OWNER_RUN_EXPORT_TABLES.
   'email.sender_domain': { from: 'ludy_email.sender_domain', omit: [] },
   'email.template': { from: 'ludy_email.template', omit: [] },
   'email.template_version': { from: 'ludy_email.template_version', omit: [] },
@@ -233,6 +233,7 @@ export const EXPORT_TABLES = {
   'email.audience': { from: 'ludy_email.audience', omit: [] },
   'email.audience_member': { from: 'ludy_email.audience_member', omit: [] },
   'email.campaign': { from: 'ludy_email.campaign', omit: [] },
+  'email.campaign_link': { from: 'ludy_email.campaign_link', omit: [] },
   'email.campaign_recipient': { from: 'ludy_email.campaign_recipient', omit: [] },
   'email.marketing_setting': { from: 'ludy_email.marketing_setting', omit: [] },
   // Notes (#1671, #3559, #3561, #3562, ADR-0037 §6): the shared notes, attachments, shared notebooks, shared templates and links, which the system context's row
@@ -364,6 +365,10 @@ export const EXPORT_TABLES = {
     from: '(SELECT e.* FROM ludy_sign.envelope e WHERE ludy_sign.is_exportable_envelope_id(e.org_id, e.id))',
     omit: [],
   },
+  'sign.envelope_approval_step': {
+    from: '(SELECT eas.* FROM ludy_sign.envelope_approval_step eas WHERE ludy_sign.is_exportable_envelope_id(eas.org_id, eas.envelope_id))',
+    omit: [],
+  },
   'sign.envelope_comment': {
     from: '(SELECT ec.* FROM ludy_sign.envelope_comment ec WHERE ludy_sign.is_exportable_envelope_id(ec.org_id, ec.envelope_id))',
     omit: ['ip_hash', 'signer_identity_hash', 'author_email_hash'],
@@ -407,6 +412,7 @@ export const EXPORT_TABLES = {
   'sign.template': { from: 'ludy_sign.template', omit: [] },
   'sign.template_document': { from: 'ludy_sign.template_document', omit: [] },
   'sign.template_role': { from: 'ludy_sign.template_role', omit: [] },
+  'sign.template_approver': { from: 'ludy_sign.template_approver', omit: [] },
   'sign.template_field': { from: 'ludy_sign.template_field', omit: [] },
   'sign.bulk_send': { from: 'ludy_sign.bulk_send', omit: [] },
   'sign.bulk_send_recipient': { from: 'ludy_sign.bulk_send_recipient', omit: [] },

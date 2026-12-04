@@ -1296,6 +1296,7 @@ export type EmailCampaignApprovalTable = Refine<
   G.EmailCampaignApprovalTable,
   { decision: ColumnType<EmailCampaignApprovalDecision, EmailCampaignApprovalDecision, G.NotGranted> }
 >;
+export type EmailCampaignLinkTable = G.EmailCampaignLinkTable;
 export type EmailCampaignRecipientTable = Refine<
   G.EmailCampaignRecipientTable,
   {
@@ -1920,7 +1921,7 @@ export type MeetingsMeetingBriefDraftTable = Refine<
 export const TRANSCRIPT_STAGES = ['draft', 'published'] as const;
 export type TranscriptStageValue = (typeof TRANSCRIPT_STAGES)[number];
 // Whose transcription a line is (C2, #3174; C4, #3176): Ludy's own (or typed by the recorder), or the one Google Meet or Microsoft Teams wrote.
-export const TRANSCRIPTION_MAKERS = ['ludy', 'google_meet', 'microsoft_teams', 'zoom'] as const;
+export const TRANSCRIPTION_MAKERS = ['ludy', 'google_meet', 'microsoft_teams', 'zoom', 'file'] as const;
 export type TranscriptionMakerValue = (typeof TRANSCRIPTION_MAKERS)[number];
 
 export type MeetingsTranscriptSegmentTable = Refine<
@@ -2286,6 +2287,20 @@ export const SIGN_COMMENT_STATUSES = ['open', 'answered', 'resolved'] as const;
 export type SignCommentStatus = (typeof SIGN_COMMENT_STATUSES)[number];
 export const SIGN_DEPOSIT_AMOUNT_MODES = ['fixed', 'formula'] as const;
 export type SignDepositAmountMode = (typeof SIGN_DEPOSIT_AMOUNT_MODES)[number];
+export const SIGN_APPROVAL_MODES = ['sequential', 'all', 'any'] as const;
+export type SignApprovalMode = (typeof SIGN_APPROVAL_MODES)[number];
+export const SIGN_APPROVAL_STATUSES = ['none', 'pending', 'approved', 'changes_requested'] as const;
+export type SignApprovalStatus = (typeof SIGN_APPROVAL_STATUSES)[number];
+export const SIGN_APPROVAL_STEP_STATUSES = [
+  'configured',
+  'waiting',
+  'pending',
+  'approved',
+  'changes_requested',
+  'skipped',
+  'withdrawn',
+] as const;
+export type SignApprovalStepStatus = (typeof SIGN_APPROVAL_STEP_STATUSES)[number];
 
 export type SignEnvelopeTable = Refine<
   G.SignEnvelopeTable,
@@ -2296,6 +2311,15 @@ export type SignEnvelopeTable = Refine<
     inspect_status: Generated<SignInspectStatus>;
     seal_status: SignSealStatus | null;
     relationship_kind: SignRelationshipKind | null;
+    approval_mode: Generated<SignApprovalMode>;
+    approval_status: Generated<SignApprovalStatus>;
+  }
+>;
+
+export type SignEnvelopeApprovalStepTable = Refine<
+  G.SignEnvelopeApprovalStepTable,
+  {
+    status: SignApprovalStepStatus;
   }
 >;
 
@@ -2347,8 +2371,10 @@ export type SignTemplateTable = Refine<
     routing_mode: Generated<SignRoutingMode>;
     inspect_status: Generated<SignInspectStatus>;
     status: Generated<SignTemplateStatus>;
+    approval_mode: Generated<SignApprovalMode>;
   }
 >;
+export type SignTemplateApproverTable = G.SignTemplateApproverTable;
 export type SignTemplateDocumentTable = Refine<
   G.SignTemplateDocumentTable,
   { inspect_status: Generated<SignInspectStatus> }
@@ -2424,6 +2450,7 @@ type Refined = Tables<{
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
   'ludy_email.campaign_approval': EmailCampaignApprovalTable;
+  'ludy_email.campaign_link': EmailCampaignLinkTable;
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
@@ -2537,6 +2564,7 @@ type Refined = Tables<{
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
   'ludy_sign.deposit_profile': G.SignDepositProfileTable;
   'ludy_sign.envelope': SignEnvelopeTable;
+  'ludy_sign.envelope_approval_step': SignEnvelopeApprovalStepTable;
   'ludy_sign.envelope_comment': SignEnvelopeCommentTable;
   'ludy_sign.envelope_deposit': SignEnvelopeDepositTable;
   'ludy_sign.envelope_document': SignEnvelopeDocumentTable;
@@ -2551,6 +2579,7 @@ type Refined = Tables<{
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
+  'ludy_sign.template_approver': SignTemplateApproverTable;
   'ludy_sign.template_document': SignTemplateDocumentTable;
   'ludy_sign.template_field': SignTemplateFieldTable;
   'ludy_sign.template_role': SignTemplateRoleTable;

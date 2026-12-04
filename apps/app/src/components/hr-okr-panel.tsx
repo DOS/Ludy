@@ -561,7 +561,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="min-w-28 text-right">
-                    <div className="text-xs font-medium tabular-nums text-foreground">{t('progressLabel', { pct: obj.progressPct })}</div>
+                    <div className="text-xs font-medium tabular-nums text-foreground">{t('progressLabel', { pct: f.decimal(obj.progressPct, 2) })}</div>
                     <div
                       role="progressbar"
                       aria-valuenow={Number(obj.progressPct)}
@@ -828,7 +828,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
                             <span className="text-sm font-medium text-foreground">{kr.title}</span>
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {kr.currentValue}/{kr.targetValue}
-                              {kr.unit ? ` ${kr.unit}` : ''} ({kr.progressPct}%)
+                              {kr.unit ? ` ${kr.unit}` : ''} ({f.decimal(kr.progressPct, 2)}%)
                             </span>
                             {kr.linkedProjectId && (
                               <Badge variant={kr.linkedProjectAccessible ? 'secondary' : 'outline'}>

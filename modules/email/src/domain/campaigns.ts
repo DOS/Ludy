@@ -5,12 +5,13 @@ import { createHash } from 'node:crypto';
 import {
   EMAIL_GUARD_MAX_COMPLAINT_RATE,
   EMAIL_GUARD_MAX_HARD_BOUNCE_RATE,
+  lintEmailCampaignContent,
   type EmailBlock,
   type EmailGuardPauseReason,
   type EmailTemplateLintIssue,
   type EmailTemplateLocale,
 } from '@ludy/kernel-contract';
-import { lintEmailTemplate } from './blocks.ts';
+import { safeRenderedUrl, substituteFields } from './render.ts';
 
 export function stripQcPrefix(subject: string): string {
   let s = subject.trimStart();
@@ -56,14 +57,10 @@ export function lintEmailCampaign(input: {
   subject: string;
   preheader: string;
   blocks: readonly EmailBlock[];
+  qcLabelEnabled?: boolean;
+  textBody?: string;
 }): EmailTemplateLintIssue[] {
-  return lintEmailTemplate({
-    kind: 'campaign',
-    slot: null,
-    subject: input.subject,
-    preheader: input.preheader,
-    blocks: input.blocks,
-  });
+  return lintEmailCampaignContent(input);
 }
 
 export function nextWarmupCap(currentWarmupCap: number, maxDailyCap: number): number {
@@ -108,4 +105,55 @@ export function extractEmailDomain(address: string): string {
   const at = address.lastIndexOf('@');
   if (at === -1 || at === address.length - 1) return 'unknown';
   return address.slice(at + 1).trim().toLowerCase() || 'unknown';
+}
+
+export interface CampaignOutboundLink {
+  readonly urlSha256: string;
+  readonly targetUrl: string;
+}
+
+export function extractCampaignOutboundLinks(
+  blocks: readonly EmailBlock[],
+  sharedFields: Readonly<Record<string, string | null | undefined>> = {},
+): CampaignOutboundLink[] {
+  const seen = new Set<string>();
+  const links: CampaignOutboundLink[] = [];
+
+  const consider = (raw: string | undefined) => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '#') return;
+    // Only record links whose merge tags are strictly campaign-shared fields; skip recipient-specific or unknown tags.
+    for (const match of trimmed.matchAll(/\{\{([a-z0-9_]+)\}\}/g)) {
+      const key = match[1]!;
+      const val = sharedFields[key];
+      if (val === undefined || val === null) return;
+    }
+    const resolved = substituteFields(trimmed, sharedFields).trim();
+    if (!resolved || resolved === '#' || /\{\{[^}]*\}\}/.test(resolved)) return;
+    const safe = safeRenderedUrl(resolved, ['https:', 'http:']);
+    if (safe === '#' || safe.length > 2048) return;
+    try {
+      const parsed = new URL(safe);
+      if (!parsed.hostname || parsed.username || parsed.password) return;
+      if (parsed.pathname.startsWith('/-/u/')) return;
+    } catch {
+      return;
+    }
+    if (seen.has(safe)) return;
+    seen.add(safe);
+    links.push({
+      urlSha256: createHash('sha256').update(safe, 'utf8').digest('hex'),
+      targetUrl: safe,
+    });
+  };
+
+  for (const block of blocks) {
+    if (block.type === 'button') {
+      consider(block.url);
+    } else if (block.type === 'promo') {
+      consider(block.buttonUrl);
+    }
+  }
+  return links;
 }

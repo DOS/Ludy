@@ -151,7 +151,11 @@ function assertSaveConstraints(input: {
   blocks: readonly EmailBlock[];
 }): void {
   const issues = lintEmailTemplate(input);
-  const blocking = issues.filter((issue) => issue.code === 'PROMOTIONAL_IN_TRANSACTIONAL' || issue.code === 'UNSAFE_URL');
+  const blocking = issues.filter(
+    (issue) =>
+      (issue.code === 'PROMOTIONAL_IN_TRANSACTIONAL' && issue.severity === 'error') ||
+      issue.code === 'UNSAFE_URL',
+  );
   if (blocking.length > 0) {
     const first = blocking[0]!;
     throw new DomainError(first.code, 422, first.detail, { issues: blocking });
@@ -329,8 +333,9 @@ export const emailTemplatePublish = defineCommand({
       preheader: row.preheader,
       blocks,
     });
-    if (issues.length > 0) {
-      throw new DomainError('TEMPLATE_LINT_FAILED', 422, issues[0]!.detail, { issues });
+    const blockingErrors = issues.filter((issue) => issue.severity === 'error');
+    if (blockingErrors.length > 0) {
+      throw new DomainError('TEMPLATE_LINT_FAILED', 422, blockingErrors[0]!.detail, { issues: blockingErrors });
     }
 
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();

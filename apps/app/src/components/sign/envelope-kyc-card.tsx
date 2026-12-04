@@ -13,6 +13,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import {
   downloadSignFile,
   downloadSignPdfBytes,
@@ -36,12 +37,6 @@ type AiNoticeKey =
   | 'aiNoTextNotice'
   | 'aiEmptyNotice'
   | 'aiFailedNotice';
-
-function formatByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 function statusBadgeVariant(
   status: 'unverified' | 'pending' | 'matched' | 'mismatch' | 'needs_review',
@@ -237,7 +232,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
                   ? 'PNG'
                   : 'JPEG'}
             </Badge>
-            <span className="text-[11px] text-muted-foreground">({formatByteSize(slot.sizeBytes)})</span>
+            <span className="text-[11px] text-muted-foreground">({f.fileSize(slot.sizeBytes)})</span>
           </div>
           <p className="text-[11px] text-muted-foreground">
             {t('kyc.signerLabel', { name: slot.signerName, role: slot.signerRoleLabel })}
@@ -328,7 +323,8 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
                 ? t('kyc.runningDeterministic')
                 : t('kyc.runDeterministicButton')}
             </Button>
-            <Button
+            <AiActionButton
+              aiModule="sign"
               type="button"
               size="sm"
               variant="outline"
@@ -341,7 +337,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
               <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
                 {t('kyc.proposalBadge')}
               </Badge>
-            </Button>
+            </AiActionButton>
           </>
         ) : null}
         <Button

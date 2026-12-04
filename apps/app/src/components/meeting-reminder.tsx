@@ -3,18 +3,20 @@
 // picks an item and says by that click that the customer owes it (an item has no contact owner: Ludy cannot tell), the text is built by code from that ONE item's title and due day and fixed words
 // (never the transcript, the summary, another item or an owner), and "Mở trong Hộp thư" leaves it in the reply box of the customer's Zalo thread. Nothing is sent from here and no AI takes part:
 // the person reads, edits and presses Hộp thư's own Send button, and the existing send path decides the rest (the 48-hour window, plan errors, `send_state`). A closed window disables the button
-// with the reason, as for "Gửi qua Zalo" (B5), whose thread and window rules this panel reuses; no template and no paid message is sent.
-import { useQueries, useQuery } from '@tanstack/react-query';
+// with the reason, as for "Gửi qua Zalo" (B5), whose thread and window rules this panel reuses; no template and no paid message is sent. On a click, the meetings coworker (Vy) may word the greeting and the
+// closing instead of the fixed words (#6055 step 2): it is told the language and how late the work is as a coarse bucket and nothing else, its two lines are checked by code on the server, and the item and
+// its due day stay the builder's; with AI off, busy, spent or failing the fixed words stay. The person reads the whole message in the preview and again in the reply box before pressing Send.
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
-import { useTranslations } from 'use-intl';
-import { MEETING_REMINDER_DRAFT_MAX, buildMeetingReminderDraft, type ConversationDetail } from '@ludy/kernel-contract';
+import { useLocale, useTranslations } from 'use-intl';
+import { MEETING_REMINDER_DRAFT_MAX, buildMeetingReminderDraft, reminderLateOf, type ConversationDetail, type ReminderWording } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { zaloThreadsOf } from './meeting-zalo.tsx';
-import { orpc } from '../lib/api.ts';
+import { errorMessage, orpc } from '../lib/api.ts';
 import { putReplyHandoff } from '../lib/reply-handoff.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
@@ -36,6 +38,15 @@ const installed = (): boolean => {
 };
 
 const dayText = (day: string): string => day.split('-').reverse().join('/');
+
+// Whole days since the due day began in Vietnam (UTC+7); never negative. Only its bucket (a few days, about a week, several weeks) ever leaves the browser.
+export const daysOverdue = (dueOn: string, now: Date = new Date()): number => {
+  const due = Date.parse(`${dueOn}T00:00:00+07:00`);
+  return Number.isNaN(due) ? 0 : Math.max(0, Math.floor((now.getTime() - due) / 86_400_000));
+};
+
+export const WORDING = { used: 'wording.used', off: 'wording.off', busy: 'wording.busy', budget: 'wording.budget', failed: 'wording.failed' } as const;
+type Words = NonNullable<ReminderWording['words']>;
 
 export function MeetingReminder({ meetingId }: { meetingId: string }) {
   useModulesVersion(); // the apps of the org can change while this screen is open
@@ -62,6 +73,8 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
   const [pickedItem, setPickedItem] = useState<string | null>(null);
   const [pickedThread, setPickedThread] = useState<string | null>(null);
   const [storageFailed, setStorageFailed] = useState(false);
+  // The two lines Vy worded for the picked item, or none (the fixed words); they belong to that item and go when another is picked.
+  const [words, setWords] = useState<Words | null>(null);
   const [opening, setOpening] = useState(false);
 
   const item = items.find((i) => i.itemId === pickedItem) ?? null;
@@ -75,7 +88,7 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
     ? buildMeetingReminderDraft({
         title: item.title,
         dueOn: item.dueOn,
-        labels: { greeting: t('greeting'), line: (title, date) => t('line', { title, date }), closing: t('closing') },
+        labels: { greeting: words?.greeting ?? t('greeting'), line: (title, date) => t('line', { title, date }), closing: words?.closing ?? t('closing') },
       })
     : null;
   // Open only while the last read says so, the read did not fail, and the window's own end has not passed on the clock (a page left open); the send command checks again.
@@ -116,7 +129,10 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
               {it.title}
               <span className="text-muted-foreground">{` (${t('due', { date: dayText(it.dueOn) })})`}</span>
             </span>
-            <Button type="button" size="sm" variant={pickedItem === it.itemId ? 'default' : 'outline'} aria-pressed={pickedItem === it.itemId} aria-label={`${t('write')}: ${it.title}`} onClick={() => setPickedItem(pickedItem === it.itemId ? null : it.itemId)} data-testid="meeting-reminder-write">
+            <Button type="button" size="sm" variant={pickedItem === it.itemId ? 'default' : 'outline'} aria-pressed={pickedItem === it.itemId} aria-label={`${t('write')}: ${it.title}`} onClick={() => {
+                setWords(null);
+                setPickedItem(pickedItem === it.itemId ? null : it.itemId);
+              }} data-testid="meeting-reminder-write">
               {t('write')}
             </Button>
           </li>
@@ -142,6 +158,7 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
               </NativeSelect>
             </div>
           )}
+          <ReminderVy key={item.itemId} dueOn={item.dueOn} words={words} onWords={setWords} />
           <div className="space-y-1">
             <label htmlFor="reminder-preview" className="text-xs font-medium text-muted-foreground">
               {t('preview')}
@@ -163,12 +180,54 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
             <Button type="button" size="sm" disabled={!canOpen} loading={opening} onClick={open} data-testid="meeting-reminder-open">
               {t('open')}
             </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => setPickedItem(null)}>
+            <Button type="button" size="sm" variant="ghost" onClick={() => {
+                setWords(null);
+                setPickedItem(null);
+              }}>
               {t('cancel')}
             </Button>
           </div>
         </div>
       )}
     </section>
+  );
+}
+
+// The click that has Vy word the greeting and the closing (#6055 step 2). It sends the language and a bucket of lateness, never the title or the day; whatever comes back is two checked lines or a fixed state, and
+// every state but `used` leaves the fixed words as they are. The preview below is the whole message, so the person reads exactly what would go into the reply box.
+export function ReminderVy({ dueOn, words, onWords }: { dueOn: string; words: Words | null; onWords: (words: Words | null) => void }) {
+  const t = useTranslations('meetings.reminder');
+  const locale = useLocale();
+  const wording = useMutation({
+    mutationFn: () => orpc.meetings.reminder.words.call({ late: reminderLateOf(daysOverdue(dueOn)), language: locale === 'en' ? 'en' : 'vi' }),
+  });
+  return (
+    <div className="space-y-1" data-testid="meeting-reminder-vy-box">
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" variant="outline" loading={wording.isPending} onClick={() => wording.mutate(undefined, { onSuccess: (answer: ReminderWording) => onWords(answer.ai === 'used' ? answer.words : null) })} data-testid="meeting-reminder-vy">
+          {t('vy')}
+        </Button>
+        {words && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              onWords(null);
+              wording.reset();
+            }}
+            data-testid="meeting-reminder-vy-undo"
+          >
+            {t('vyUndo')}
+          </Button>
+        )}
+      </div>
+      {wording.data && (
+        <p className="text-xs text-subtle-foreground" role="status" data-testid="meeting-reminder-vy-state">
+          {t(WORDING[wording.data.ai])}
+        </p>
+      )}
+      {wording.error && <ErrorText>{errorMessage(wording.error)}</ErrorText>}
+    </div>
   );
 }

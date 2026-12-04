@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db, MemberRole } from '@ludy/db';
 import { CONSENT_NOTICE_VERSION, MEETING } from './manifest.ts';
+import { decisionRegisterQueries } from './decisions.ts';
 import { meetingSearch } from './search.ts';
 import { labelsOfMeetings } from './labels.ts';
 import { transcriptCorrect, transcriptDraftStore, transcriptGet } from './transcript.ts';
@@ -85,6 +86,7 @@ import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
 import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
 import { followupReplyCommands, followupReplyQueries } from './followup-replies.ts';
+import { quoteCheckCommands, quoteCheckQueries } from './quote-check.ts';
 import {
   dayText,
   meetingMediaDiscard,
@@ -1291,6 +1293,7 @@ export const meetingsCommands = [
   ...linkCommands,
   ...followupCommands,
   ...followupReplyCommands,
+  ...quoteCheckCommands,
   ...dealUpdateCommands,
   ...nextMeetingCommands,
   ...liveCommands,
@@ -1325,6 +1328,7 @@ export const meetingsQueries = [
   transcriptWordLookalikesStatus,
   ...redactQueries,
   meetingSearch,
+  ...decisionRegisterQueries,
   ...transcribeRunQueries,
   ...resultQueries,
   ...notesQueries,
@@ -1371,6 +1375,7 @@ export const meetingsQueries = [
   ...reminderQueries,
   ...followupQueries,
   ...followupReplyQueries,
+  ...quoteCheckQueries,
   ...dealUpdateQueries,
   ...nextMeetingQueries,
   ...liveRunQueries,

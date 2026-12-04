@@ -14,6 +14,7 @@ const cleanOptionalInvoiceText = (value: string | null): string | null => (value
 
 export * from './ads-campaign.ts';
 export * from './conversation.ts';
+export * from './email.ts';
 export * from './errors.ts';
 export * from './eval.ts';
 export * from './external-agent-http.ts';
@@ -21,6 +22,7 @@ export * from './external-agent-port.ts';
 export * from './inbox.ts';
 export * from './reminder.ts';
 export * from './followup.ts';
+export * from './meeting-reminder-words.ts';
 export * from './month-close.ts';
 export * from './year-end.ts';
 export * from './household-qtt.ts';
@@ -115,6 +117,7 @@ export * from './label-suggest-model.ts';
 export * from './word-lookalikes-model.ts';
 export * from './followup-note-model.ts';
 export * from './followup-reply-model.ts';
+export * from './quote-check-model.ts';
 export * from './tasks-from-note-model.ts';
 export * from './note-ai-model.ts';
 export * from './today.ts';

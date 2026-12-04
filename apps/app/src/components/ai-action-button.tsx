@@ -45,6 +45,24 @@ export function blockedPress(reason: string) {
   };
 }
 
+/**
+ * Why an AI trigger of `aiModule` cannot run now, in the active language: AI is off, or the budget is spent (with the day it
+ * reopens). `reason` is null when it can run or the meter is not known. For a control that is not a button (a checkbox that
+ * asks for the AI part of a screen) and for the button below.
+ */
+export function useAiBlock(aiModule?: string, options: { enabled?: boolean } = {}): { kind: 'off' | 'budgetStop' | null; reason: string | null } {
+  const availability = useAiAvailability(aiModule, options);
+  const t = useTranslations('aiAction');
+  const f = useFormat();
+  // Short-circuit after hooks so disabled callers (like screenDecides) do not evaluate stale cached meter data.
+  if (options.enabled === false) return { kind: null, reason: null };
+  if (availability.status === 'off') return { kind: 'off', reason: t('off') };
+  if (availability.status === 'budgetStop') {
+    return { kind: 'budgetStop', reason: availability.resetAt == null ? t('off') : t('budgetStop', { date: f.date(availability.resetAt) }) };
+  }
+  return { kind: null, reason: null };
+}
+
 export type AiActionButtonProps = ComponentProps<typeof Button> & {
   /** The module whose budget covers this trigger ('hr', 'projects', 'conversation'). */
   aiModule?: string;
@@ -70,19 +88,11 @@ export function AiActionButton({
   ...props
 }: AiActionButtonProps) {
   const screenDecides = blockedReason !== undefined;
-  const availability = useAiAvailability(aiModule, { enabled: !screenDecides });
-  const t = useTranslations('aiAction');
-  const f = useFormat();
+  const block = useAiBlock(aiModule, { enabled: !screenDecides });
   const ownReasonId = useId();
 
-  let reason: string | null = null;
-  let kind = 'screen';
-  if (screenDecides) {
-    reason = blockedReason ?? null;
-  } else if (availability.status === 'off' || availability.status === 'budgetStop') {
-    kind = availability.status;
-    reason = availability.status === 'off' || availability.resetAt === null ? t('off') : t('budgetStop', { date: f.date(availability.resetAt) });
-  }
+  const reason = screenDecides ? (blockedReason ?? null) : block.reason;
+  const kind = screenDecides ? 'screen' : (block.kind ?? 'screen');
 
   if (reason === null || reason === '') {
     return (

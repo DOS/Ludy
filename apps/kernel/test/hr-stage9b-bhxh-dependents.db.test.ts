@@ -23,6 +23,7 @@ import {
   type HrDependentRequestApproveResult,
   type HrDependentRequestView,
   type HrEmployee,
+  type HrRunSheet,
   type HrRunWritten,
   type HrSelfDependentSubmitResult,
   type HrSelfDependentsState,
@@ -756,5 +757,203 @@ suite('HR Stage 9B BHXH claims, self-service dependents, age-18 alerts & Ly chec
       [o1.orgId],
     );
     expect(Number(leftCount.rows[0]?.c)).toBe(0);
+  }, 60_000);
+
+  it('preserves manual BHXH overrides and resets cleared ledger BHXH fields during leave_request.approve_final draft sync (#6273)', async () => {
+    const o = await setupOrg();
+    const month = '2027-05';
+
+    // Open a draft payroll run for 2027-05 before setting manual overrides and approving leave requests.
+    const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month });
+
+    // Seed an approved sickness_bhxh ledger entry for emp1 and sync it into the draft run first.
+    await o.exec(o.owner, 'hr.payroll.leave.set', {
+      employeeId: o.emp1,
+      month,
+      kind: 'sickness_bhxh',
+      days: '4',
+      approved: true,
+    });
+    await o.exec(o.owner, 'hr.payroll.run.sync_leave', { runId: run.runId });
+
+    let sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    let line1 = sheet.lines.find((l) => l.employeeId === o.emp1)!;
+    expect(line1.inputs).toMatchObject({
+      sicknessBhxhDays: '4',
+      sicknessBhxhFromLedger: true,
+      maternityBhxhDays: '0',
+      maternityBhxhFromLedger: null,
+    });
+
+    // Accountant manually overrides both sicknessBhxhDays (with approved ledger row present)
+    // and maternityBhxhDays (with no maternity ledger row yet).
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: line1.id,
+      inputs: {
+        ...line1.inputs,
+        sicknessBhxhDays: '2',
+        maternityBhxhDays: '5',
+      },
+    });
+    sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    line1 = sheet.lines.find((l) => l.employeeId === o.emp1)!;
+    expect(line1.inputs).toMatchObject({
+      sicknessBhxhDays: '2',
+      sicknessBhxhFromLedger: false,
+      maternityBhxhDays: '5',
+      maternityBhxhFromLedger: false,
+    });
+
+    // 1. Approving unpaid_leave must sync unpaidLeaveDays without overwriting manual BHXH overrides.
+    const unpaidReq = await o.exec<HrSelfLeaveSubmitResult>(o.staff1, 'hr.self.leave.request_submit', {
+      startOn: '2027-05-03',
+      endOn: '2027-05-03',
+      kind: 'unpaid_leave',
+      days: '1',
+    });
+    await o.exec(o.admin, 'hr.leave_request.approve_final', { requestId: unpaidReq.requestId });
+
+    sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    line1 = sheet.lines.find((l) => l.employeeId === o.emp1)!;
+    expect(line1.inputs).toMatchObject({
+      unpaidLeaveDays: '1',
+      unpaidLeaveFromLedger: true,
+      sicknessBhxhDays: '2',
+      sicknessBhxhFromLedger: false,
+      maternityBhxhDays: '5',
+      maternityBhxhFromLedger: false,
+    });
+
+    // 2. Approving sickness_bhxh must update the ledger (4 + 2 = 6) while preserving manual BHXH overrides.
+    const sickOverrideReq = await o.exec<HrSelfLeaveSubmitResult>(o.staff1, 'hr.self.leave.request_submit', {
+      startOn: '2027-05-10',
+      endOn: '2027-05-11',
+      kind: 'sickness_bhxh',
+      days: '2',
+    });
+    await o.exec(o.admin, 'hr.leave_request.approve_final', { requestId: sickOverrideReq.requestId });
+
+    const sickLedgerAfter = await adminPool.query<{ days: string; approved: boolean }>(
+      `SELECT days::text, approved
+       FROM ludy_hr.payroll_leave_entry
+       WHERE org_id = $1 AND employee_id = $2 AND month = $3 AND kind = 'sickness_bhxh'`,
+      [o.orgId, o.emp1, month],
+    );
+    expect(sickLedgerAfter.rows).toEqual([{ days: '6.00', approved: true }]);
+
+    sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    line1 = sheet.lines.find((l) => l.employeeId === o.emp1)!;
+    expect(line1.inputs).toMatchObject({
+      sicknessBhxhDays: '2',
+      sicknessBhxhFromLedger: false,
+      maternityBhxhDays: '5',
+      maternityBhxhFromLedger: false,
+    });
+
+    // 3. Approving maternity_bhxh must also preserve manual BHXH overrides.
+    const matOverrideReq = await o.exec<HrSelfLeaveSubmitResult>(o.staff1, 'hr.self.leave.request_submit', {
+      startOn: '2027-05-15',
+      endOn: '2027-05-20',
+      kind: 'maternity_bhxh',
+      days: '6',
+    });
+    await o.exec(o.admin, 'hr.leave_request.approve_final', { requestId: matOverrideReq.requestId });
+
+    sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    line1 = sheet.lines.find((l) => l.employeeId === o.emp1)!;
+    expect(line1.inputs).toMatchObject({
+      sicknessBhxhDays: '2',
+      sicknessBhxhFromLedger: false,
+      maternityBhxhDays: '5',
+      maternityBhxhFromLedger: false,
+    });
+
+    // 4. Explicit manual '0' BHXH override is also preserved across subsequent leave-triggered sync.
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: line1.id,
+      inputs: {
+        ...line1.inputs,
+        sicknessBhxhDays: '0',
+      },
+    });
+    const unpaidReq2 = await o.exec<HrSelfLeaveSubmitResult>(o.staff1, 'hr.self.leave.request_submit', {
+      startOn: '2027-05-22',
+      endOn: '2027-05-22',
+      kind: 'unpaid_leave',
+      days: '1',
+    });
+    await o.exec(o.admin, 'hr.leave_request.approve_final', { requestId: unpaidReq2.requestId });
+
+    sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    line1 = sheet.lines.find((l) => l.employeeId === o.emp1)!;
+    expect(line1.inputs).toMatchObject({
+      unpaidLeaveDays: '2',
+      unpaidLeaveFromLedger: true,
+      sicknessBhxhDays: '0',
+      sicknessBhxhFromLedger: false,
+      maternityBhxhDays: '5',
+      maternityBhxhFromLedger: false,
+    });
+
+    // 5. On emp2, ledger-synced BHXH fields (fromLedger === true) reset cleanly to '0' and null
+    // when the ledger entry is cleared or unapproved before a leave-triggered draft sync.
+    const emp2SickReq = await o.exec<HrSelfLeaveSubmitResult>(o.staff2, 'hr.self.leave.request_submit', {
+      startOn: '2027-05-04',
+      endOn: '2027-05-06',
+      kind: 'sickness_bhxh',
+      days: '3',
+    });
+    await o.exec(o.admin, 'hr.leave_request.approve_final', { requestId: emp2SickReq.requestId });
+
+    const emp2MatReq = await o.exec<HrSelfLeaveSubmitResult>(o.staff2, 'hr.self.leave.request_submit', {
+      startOn: '2027-05-10',
+      endOn: '2027-05-14',
+      kind: 'maternity_bhxh',
+      days: '5',
+    });
+    await o.exec(o.admin, 'hr.leave_request.approve_final', { requestId: emp2MatReq.requestId });
+
+    sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    let line2 = sheet.lines.find((l) => l.employeeId === o.emp2)!;
+    expect(line2.inputs).toMatchObject({
+      sicknessBhxhDays: '3',
+      sicknessBhxhFromLedger: true,
+      maternityBhxhDays: '5',
+      maternityBhxhFromLedger: true,
+    });
+
+    // Clear sickness_bhxh and unapprove maternity_bhxh in the leave ledger.
+    await o.exec(o.owner, 'hr.payroll.leave.set', {
+      employeeId: o.emp2,
+      month,
+      kind: 'sickness_bhxh',
+      days: '0',
+    });
+    await o.exec(o.owner, 'hr.payroll.leave.set', {
+      employeeId: o.emp2,
+      month,
+      kind: 'maternity_bhxh',
+      days: '5',
+      approved: false,
+    });
+
+    const emp2UnpaidReq = await o.exec<HrSelfLeaveSubmitResult>(o.staff2, 'hr.self.leave.request_submit', {
+      startOn: '2027-05-25',
+      endOn: '2027-05-25',
+      kind: 'unpaid_leave',
+      days: '1',
+    });
+    await o.exec(o.admin, 'hr.leave_request.approve_final', { requestId: emp2UnpaidReq.requestId });
+
+    sheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
+    line2 = sheet.lines.find((l) => l.employeeId === o.emp2)!;
+    expect(line2.inputs).toMatchObject({
+      unpaidLeaveDays: '1',
+      unpaidLeaveFromLedger: true,
+      sicknessBhxhDays: '0',
+      sicknessBhxhFromLedger: null,
+      maternityBhxhDays: '0',
+      maternityBhxhFromLedger: null,
+    });
   }, 60_000);
 });

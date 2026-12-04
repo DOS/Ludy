@@ -9,7 +9,7 @@ import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import type { PartnerApp } from '../src/marketplace-partner-app.ts';
-import { MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush } from '../src/marketplace-push-hook.ts';
+import { MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush, acceptMarketplacePush } from '../src/marketplace-push-hook.ts';
 import { marketplacePushSignature } from '../src/marketplace-push.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 
@@ -218,5 +218,28 @@ describe('the app-level marketplace push route: the budgets are charged by verif
     expect(calls.orgless).toBe(2);
     expect((await post(push(8, 'seller-c'))).status).toBe(200);
     expect(calls.orgless).toBe(2);
+  });
+});
+
+describe('the key route: the signature cap holds on the lower-case form too (#5550 cleanup)', () => {
+  it('drops, before any database call, a header within the cap as sent but longer once lower-cased, and lets a plain one of the same length through to the lookup', async () => {
+    const calls = { orgless: 0 };
+    const runtime = {
+      orgless: async () => {
+        calls.orgless += 1;
+        return undefined;
+      },
+    } as unknown as Runtime;
+    const budget = { take: () => ({ allowed: true, retryAfterSeconds: 1 }) };
+    const body = enc(push(1));
+    // U+0130 (capital I with a dot) lower-cases to TWO code points, so 200 of them are 200 as sent and 400 once lower-cased: over the 256 cap on the form that would be stored.
+    const expanding = 'İ'.repeat(200);
+    expect(expanding.length).toBe(200);
+    expect(expanding.toLowerCase().length).toBe(400);
+    expect(await acceptMarketplacePush(runtime, 'lazada', { key: KEY, authorization: expanding, body }, budget, 'http://localhost:8080')).toEqual({ status: 200 });
+    expect(calls.orgless).toBe(0);
+    // A plain header of the same length is not an expansion: it reaches the lookup (the fake finds no hook, so the answer is the bare 404).
+    expect(await acceptMarketplacePush(runtime, 'lazada', { key: KEY, authorization: 'a'.repeat(200), body }, budget, 'http://localhost:8080')).toEqual({ status: 404 });
+    expect(calls.orgless).toBe(1);
   });
 });

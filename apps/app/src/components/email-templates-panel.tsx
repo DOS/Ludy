@@ -8,6 +8,7 @@ import {
   EMAIL_TEMPLATE_KINDS,
   EMAIL_TEMPLATE_LOCALES,
   EMAIL_TEMPLATE_SLOTS,
+  lintEmailContent,
   type EmailBlock,
   type EmailBuiltinTemplate,
   type EmailPreviewTicketInput,
@@ -24,6 +25,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { EmailLintChecklist } from './email-lint-checklist.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
@@ -613,6 +615,17 @@ export function EmailTemplatesPanel() {
               />
             ))}
           </div>
+
+          <EmailLintChecklist
+            issues={lintEmailContent({
+              kind,
+              slot: kind === 'transactional' ? slot : null,
+              subject,
+              preheader,
+              blocks,
+            })}
+            testId="email-template-lint-checklist"
+          />
 
           {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
 

@@ -42,6 +42,9 @@ vi.mock('../src/lib/org-modules.ts', () => ({ installedModules: () => ['sign'], 
 const { TodayList } = await import('../src/components/today-list.tsx');
 
 const TITLES: Array<{ key: string; params: Record<string, string | number> }> = [
+  { key: 'sign.approvalWaiting', params: {} },
+  { key: 'sign.approvalChangesRequested', params: {} },
+  { key: 'sign.approvalReadyToSend', params: {} },
   { key: 'sign.countersignReady', params: {} },
   { key: 'sign.envelopeDeclinedToday', params: {} },
   { key: 'sign.envelopeDeclinedDays', params: { days: 3 } },

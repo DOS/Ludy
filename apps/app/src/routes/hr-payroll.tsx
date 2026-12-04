@@ -45,7 +45,7 @@ import {
 } from '../components/hr-stage8c-panels.tsx';
 import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TOTAL_RULE, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
@@ -474,7 +474,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
   const f = useFormat();
   const q = useQuery({ ...orpc.hr.payroll.lines.payslip.queryOptions({ input: { lineId } }), ...ONCE });
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;
-  if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
+  if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const p: HrPayslip = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
@@ -1248,7 +1248,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
     },
   });
   if (q.isPending) return <TableSkeleton columns={7} />;
-  if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
+  if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const s = q.data;
   const draft = s.run.status === 'draft';
   const hasPayLines = s.lines.some((l) => l.kind === 'pay');

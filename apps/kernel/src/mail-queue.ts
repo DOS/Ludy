@@ -13,7 +13,9 @@ import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { bounceAddress } from './invite-mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import {
+  campaignClickUrl,
   getConfiguredUnsubscribeKeyRing,
+  signCampaignClickToken,
   signUnsubscribeMailtoToken,
   signUnsubscribeToken,
   unsubscribeMailtoAddress,
@@ -53,6 +55,8 @@ export interface MailTemplateInput {
   subject: string | null;
   payload: Readonly<Record<string, unknown>>;
   publicUrl: string;
+  // API origin serving kernel-hosted public routes (e.g. /-/f/confirm/:token) when APP_URL is separate from PUBLIC_URL (#6326).
+  apiPublicUrl?: string;
   // The org's inbound address when this deployment receives mail (#669), else null. A template whose replies should
   // reach the org's Inbox returns it as replyTo.
   inboundAddress: string | null;
@@ -62,6 +66,8 @@ export interface MailTemplateInput {
   brand: string;
   // Signed E6 one-click unsubscribe URL (/-/u/<token>) when sending marketing mail for a contact point and topic (#543).
   unsubscribeUrl?: string | null;
+  // Signed E8 campaign click-count redirect URL (/-/c/<token>) when click tracking is enabled (#545).
+  campaignClickUrl?: ((target: { campaignId: string; linkId: string; urlHash: string }) => string | null) | undefined;
   store?: BlobStore;
   execute<T>(command: string, input: unknown): Promise<T>;
   query?<T>(name: string, input: unknown): Promise<T>;
@@ -95,7 +101,7 @@ export interface MailQueueDeps {
   templates: MailTemplates;
   broker?: CredentialBroker;
   publicUrl: string;
-  // API origin serving /-/u/:token when APP_URL is separate from PUBLIC_URL (#543).
+  // API origin serving /-/u/:token and /-/f/confirm/:token when APP_URL is separate from PUBLIC_URL (#543, #6326).
   apiPublicUrl?: string;
   // INBOUND_DOMAIN when mail reaches this deployment (INBOUND_SECRET set): the Return-Path of each mail, and the domain
   // of the org's inbound address a template may name as the Reply-To.
@@ -220,12 +226,12 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     mail.stream === 'marketing' && typeof mail.payload.topicId === 'string' && UUID_RE.test(mail.payload.topicId)
       ? mail.payload.topicId
       : null;
-  const unsubBaseUrl = deps.apiPublicUrl || deps.publicUrl;
+  const apiBaseUrl = deps.apiPublicUrl || deps.publicUrl;
   const mintUnsubscribeTargets = (contactPointId: string, topicId: string) => {
     if (!keyRing?.current) return { url: null, list: undefined };
     const urlTok = signUnsubscribeToken({ orgId: job.orgId, contactPointId, topicId, mailId: job.messageId }, keyRing);
     if (!urlTok) return { url: null, list: undefined };
-    const url = unsubscribeUrl(urlTok, unsubBaseUrl);
+    const url = unsubscribeUrl(urlTok, apiBaseUrl);
     const mailtoTok = deps.bounceDomain ? signUnsubscribeMailtoToken(job.messageId, keyRing) : null;
     const mailto = mailtoTok && deps.bounceDomain ? unsubscribeMailtoAddress(mailtoTok, deps.bounceDomain) : null;
     return { url, list: mailto ? [url, mailto] : [url] };
@@ -234,6 +240,21 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     return { outcome: 'failed', code: 'UNSUBSCRIBE_KEY_MISSING' };
   }
   const payloadUnsub = payloadContactPointId && payloadTopicId ? mintUnsubscribeTargets(payloadContactPointId, payloadTopicId) : { url: null, list: undefined };
+  const campaignClickUrlFor =
+    mail.stream === 'marketing' && keyRing?.current
+      ? (target: { campaignId: string; linkId: string; urlHash: string }) => {
+          const clickTok = signCampaignClickToken(
+            {
+              orgId: job.orgId,
+              campaignId: target.campaignId,
+              linkId: target.linkId,
+              urlHash: target.urlHash,
+            },
+            keyRing,
+          );
+          return clickTok ? campaignClickUrl(clickTok, unsubBaseUrl) : null;
+        }
+      : undefined;
   let content: Awaited<ReturnType<MailTemplate['render']>>;
   try {
     content = await template.render({
@@ -244,10 +265,12 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
       subject: mail.subject,
       payload: mail.payload,
       publicUrl: deps.publicUrl,
+      apiPublicUrl: apiBaseUrl,
       brand: deps.brand ?? DEFAULT_BRAND_NAME,
       inboundAddress: deps.bounceDomain ? `${mail.inboundToken}@${deps.bounceDomain.toLowerCase()}` : null,
       conversationAddress: deps.bounceDomain && mail.conversationToken ? `${mail.conversationToken}@${deps.bounceDomain.toLowerCase()}` : null,
       unsubscribeUrl: payloadUnsub.url,
+      ...(campaignClickUrlFor ? { campaignClickUrl: campaignClickUrlFor } : {}),
       ...(deps.store ? { store: deps.store } : {}),
       execute: <T>(command: string, input: unknown) => deps.runtime.execute<T>(command, input, { actor: ACTOR, orgId: job.orgId }),
       query: <T>(name: string, input: unknown) => deps.runtime.query<T>(name, input, { actor: ACTOR, orgId: job.orgId }),

@@ -37,6 +37,7 @@ import {
   insertEnvelopeGuardingProjectAcceptance,
 } from './acceptance.ts';
 import { signApiKeyCommands } from './api-keys.ts';
+import { signApprovalCommands } from './approval.ts';
 import { signDirectPublicCommands } from './direct-public.ts';
 import { signDocxConvertCommands, verifySourceDocxProvenance } from './docx-convert.ts';
 import { signDossierCommands } from './dossier.ts';
@@ -51,6 +52,7 @@ import {
   assertMeetingMinutesCurrent,
 } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
+import { signNotificationCommands } from './notifications.ts';
 import {
   ENVELOPE_PAGE_TEXT_WRITE_COLS,
   signPageTextCommands,
@@ -76,10 +78,12 @@ import {
   SIGN_MAX_LINK_HOURS,
   WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   assertSignSourceFileConfidentiality,
+  assertEnvelopeDraftUnlocked,
   assertValidEnvelopeExpiry,
   expireEnvelopeInTrx,
   isDirectLinkEnvelopeInTrx,
   parseFieldFormula,
+  ERASED_MINUTES_TITLE,
   requireSignSourceFile,
   resolvePrimaryEnvelopeDocMeta,
   rethrowSignInvalidSigner,
@@ -178,12 +182,16 @@ function assertDraft(status: string): void {
   }
 }
 
+// The title the cleanup gives an erased minutes envelope is reserved, so a member cannot set it by hand (#6129).
+const notErasedMinutesTitle = (t: string): boolean => t !== ERASED_MINUTES_TITLE;
+
 function assertEditableDraft(row: {
   status: string;
+  approval_status?: string | null | undefined;
   direct_link_id: string | null;
   pending_merge_values_json: unknown;
 }): void {
-  assertDraft(row.status);
+  assertEnvelopeDraftUnlocked(row);
   if (row.direct_link_id !== null || row.pending_merge_values_json !== null) {
     throw new DomainError(
       'SIGN_INVALID_SOURCE',
@@ -194,7 +202,7 @@ function assertEditableDraft(row: {
 }
 
 const zEnvelopeCreate = z.strictObject({
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved'),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
   routingMode: z.enum(SIGN_ROUTING_MODES).default('parallel'),
@@ -328,7 +336,7 @@ export const envelopeCreate = defineCommand({
 const zEnvelopeCreateFollowup = z.strictObject({
   parentEnvelopeId: zId,
   relationshipKind: z.enum(SIGN_FOLLOWUP_RELATIONSHIP_KINDS),
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved'),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
   sourceFileId: zId,
@@ -931,7 +939,7 @@ export const envelopeInspectComplete = defineCommand({
 const zEnvelopeUpdate = z.strictObject({
   envelopeId: zId,
   expectedVersion: z.number().int().positive().optional(),
-  title: z.string().trim().min(1).max(300).optional(),
+  title: z.string().trim().min(1).max(300).refine(notErasedMinutesTitle, 'This title is reserved').optional(),
   subject: z.string().trim().min(1).max(300).nullable().optional(),
   message: z.string().trim().max(5000).nullable().optional(),
   routingMode: z.enum(SIGN_ROUTING_MODES).optional(),
@@ -2155,6 +2163,7 @@ export const envelopeVoid = defineCommand({
       'updated_at',
     ]),
     tableWrite(signManifest.tables, 'ludy_sign', 'signer', ['status', 'updated_at']),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope_approval_step', ['status', 'updated_at']),
     tableWrite(signManifest.tables, 'ludy_sign', 'signing_token', ['revoked_at', 'revoked_by']),
     SIGNING_OTP_INVALIDATE_WRITE,
     SIGNING_EVENT_WRITE,
@@ -2190,6 +2199,14 @@ export const envelopeVoid = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .where('status', 'in', ['waiting', 'pending', 'viewed'])
+      .execute();
+
+    await ctx.trx
+      .updateTable('ludy_sign.envelope_approval_step')
+      .set({ status: 'withdrawn', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id)
+      .where('status', 'in', ['waiting', 'pending'])
       .execute();
 
     const { rows: revokedRows } = await sql<{ count: number }>`
@@ -2727,6 +2744,9 @@ export const envelopeSharedSummarySet = defineCommand({
     if (row.status !== 'draft' && row.status !== 'sent' && row.status !== 'in_progress') {
       throw new DomainError('SIGN_ENVELOPE_TERMINAL', 409, 'Counterparty summary cannot be modified on a closed envelope');
     }
+    if (row.status === 'draft') {
+      assertEnvelopeDraftUnlocked(row);
+    }
     if (input.expectedVersion !== undefined && row.version !== input.expectedVersion) {
       throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Envelope version conflict');
     }
@@ -2820,4 +2840,6 @@ export const signCommands = [
   ...signPageTextCommands,
   ...signCommentCommands,
   ...signBulkCommands,
+  ...signApprovalCommands,
+  ...signNotificationCommands,
 ];
