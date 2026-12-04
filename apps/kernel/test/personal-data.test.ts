@@ -2,7 +2,7 @@
 // whose name and 12-digit code are a person's) is kept by law, and only the org's default entity is the org's own.
 import { describe, expect, it } from 'vitest';
 import { PERSONAL_DATA_COLUMNS, PERSONAL_DATA_KINDS, PERSONAL_DATA_PENDING, PERSONAL_DATA_SCHEMAS, SEALED_COLUMNS, personalDataProbe, rowHandling, type PersonalDataColumn } from '@ludy/kernel';
-import { BANK_ACCOUNT_RULE_KEY_VERSION, bankAccountRuleKey, personalDataProbe as contractPersonalDataProbe } from '@ludy/kernel-contract';
+import { BANK_PARTY_ACCOUNT_KEY_VERSION, bankAccountRuleKey, personalDataProbe as contractPersonalDataProbe } from '@ludy/kernel-contract';
 import { crmManifest } from '@ludy/mod-crm';
 import { financeManifest } from '@ludy/mod-finance';
 import { hrManifest } from '@ludy/mod-hr';
@@ -64,7 +64,7 @@ describe('personal-data registry: bank rules and extraction results (#2484)', ()
   });
 
   it('builds the account rule key from one version constant (the finance learner imports it too; the DB test learns and erases through both)', () => {
-    expect(bankAccountRuleKey('123456789012')).toBe(`${BANK_ACCOUNT_RULE_KEY_VERSION}:123456789012`);
+    expect(bankAccountRuleKey('123456789012')).toBe(`${BANK_PARTY_ACCOUNT_KEY_VERSION}:123456789012`);
   });
 });
 

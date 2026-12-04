@@ -463,7 +463,7 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_kernel.extraction.result': {
     kind: 'other',
     handling: 'keep_record',
-    reason: "The result of reading an uploaded file. For a bank statement a version is staged until a person decides it (or the org leaves) and an older undecided version is deleted 90 days after a decision (#2195, finance.bank.statement_rows_purge); the erasure does not search or remove a staged version, and its answer never says it found or removed one. Other extraction kinds (invoice parses) are tracked in a separate follow-up issue (#6389)",
+    reason: "The result of reading an uploaded file. For a bank statement a version is staged until a person decides it (or the org leaves) and the staged version is deleted 90 days after the decision (#2195, finance.bank.statement_rows_purge); the erasure does not search or remove a staged version, and its answer never says it found or removed one. Other extraction kinds (invoice parses) are tracked in a separate follow-up issue (#6389)",
   },
   'ludy_finance.journal_line.memo': {
     kind: 'free_text',

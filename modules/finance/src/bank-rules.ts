@@ -15,7 +15,7 @@
 // definer alone.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { BANK_ACCOUNT_RULE_KEY_VERSION, bankAccountRuleKey, voucherCode, zId, type BankPartyRule } from '@ludy/kernel-contract';
+import { BANK_PARTY_ACCOUNT_KEY_VERSION, bankAccountRuleKey, voucherCode, zId, type BankPartyRule } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
@@ -30,7 +30,7 @@ export const BANK_RULE_LIST_LIMIT = 500;
 // The version of each key derivation (the words: domain/bank-rule-key.ts; the account: its digits), part of what is hashed, so a change
 // to one never orphans the rules of the other.
 // The account key is built by kernel-contract, which the personal-data erasure uses too (#2484), so a learned account rule and its erasure never drift apart.
-export const BANK_KEY_VERSIONS = { text: 1, account: BANK_ACCOUNT_RULE_KEY_VERSION } as const;
+export const BANK_KEY_VERSIONS = { text: 1, account: BANK_PARTY_ACCOUNT_KEY_VERSION } as const;
 const hashed = (kind: 'text' | 'account', key: string) => (kind === 'account' ? bankAccountRuleKey(key) : `${BANK_KEY_VERSIONS.text}:${key}`);
 
 // The parties whose rule this line hits, in the line's org and legal entity: by the key of its words (kind 'text') and by its
