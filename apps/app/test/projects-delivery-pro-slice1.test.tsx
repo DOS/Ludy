@@ -13,6 +13,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
+import type { ProjectSavedViewState } from '../src/components/project-saved-views-bar.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const authState = vi.hoisted(() => ({ modules: ['projects', 'notes'] as string[] }));
@@ -124,9 +125,8 @@ const MILESTONE: ProjectMilestone = {
 const SEAT: ProjectSeat = {
   id: '20000000-0000-4000-8000-000000000001',
   title: 'Tech Lead',
-  module: 'projects',
-  roleKey: 'projects.lead',
   status: 'active',
+  onProject: true,
   holder: { type: 'user', userId: 'u1', displayName: 'Minh', email: 'minh@example.com' },
 };
 const COLUMNS: ProjectColumn[] = [
@@ -138,6 +138,8 @@ const COLUMNS: ProjectColumn[] = [
     color: 'neutral',
     wipLimit: null,
     sortKey: 'a0',
+    createdAt: '2026-11-10T00:00:00.000Z',
+    updatedAt: '2026-11-10T00:00:00.000Z',
   },
   {
     id: '50000000-0000-4000-8000-000000000002',
@@ -147,6 +149,8 @@ const COLUMNS: ProjectColumn[] = [
     color: 'primary',
     wipLimit: null,
     sortKey: 'a1',
+    createdAt: '2026-11-10T00:00:00.000Z',
+    updatedAt: '2026-11-10T00:00:00.000Z',
   },
 ];
 
@@ -180,7 +184,6 @@ const makeCard = (over: Partial<ProjectTaskCard>): ProjectTaskCard => ({
   labels: [LABEL_A],
   taskKey: null,
   githubLinkCount: 0,
-  githubHasUnlinkedBranch: false,
   parentTaskId: null,
   subIssueCount: 0,
   subIssueDoneCount: 0,
@@ -213,21 +216,21 @@ describe('Projects Delivery Pro Slice 1 (#6486)', () => {
   });
 
   it('compares and normalizes project saved view state cleanly', () => {
-    const a = {
-      viewMode: 'board' as const,
+    const a: ProjectSavedViewState = {
+      viewMode: 'board',
       filters: normalizeProjectSavedViewFilters({
         labelIds: [LABEL_B.id, LABEL_A.id],
         bar: { v: 1, all: [{ field: 'status', op: 'is', value: 'in_progress' }] },
       }),
-      sort: { field: 'story_points' as const, dir: 'desc' as const },
+      sort: { field: 'story_points', dir: 'desc' },
     };
-    const b = {
-      viewMode: 'board' as const,
+    const b: ProjectSavedViewState = {
+      viewMode: 'board',
       filters: {
         labelIds: [LABEL_A.id, LABEL_B.id, LABEL_A.id],
         bar: { v: 1, all: [{ field: 'status', op: 'in', value: ['in_progress'] }] },
       },
-      sort: { field: 'story_points' as const, dir: 'desc' as const },
+      sort: { field: 'story_points', dir: 'desc' },
     };
     expect(sameProjectSavedViewState(a, b)).toBe(true);
     expect(sameProjectSavedViewState(a, { ...b, viewMode: 'list' })).toBe(false);
