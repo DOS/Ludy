@@ -72,8 +72,8 @@ export function ContactProfileSuggestions({
   canEdit,
 }: {
   partyId: string;
-  conversationId?: string;
-  hasCompany?: boolean;
+  conversationId?: string | undefined;
+  hasCompany?: boolean | undefined;
   canEdit: boolean;
 }) {
   const t = useTranslations('contacts.profileSuggestions');

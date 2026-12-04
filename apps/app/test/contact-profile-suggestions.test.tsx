@@ -149,6 +149,7 @@ async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 
 
 describe('ContactProfileSuggestions (#6494)', () => {
   const domHarness = createScopedDomHarness();
+  let activeRoot: ReturnType<typeof createRoot> | null = null;
   let storageData = new Map<string, string>();
   let savedWindow: { had: boolean; value: unknown } = { had: false, value: undefined };
   let savedLocalStorage: { had: boolean; value: unknown } = { had: false, value: undefined };
@@ -186,6 +187,7 @@ describe('ContactProfileSuggestions (#6494)', () => {
   });
 
   afterEach(async () => {
+    activeRoot = null;
     setActiveLocale('vi');
     await domHarness.teardownScopedDom();
     if (savedLocalStorage.had) (globalThis as Record<string, unknown>).localStorage = savedLocalStorage.value;
@@ -200,6 +202,7 @@ describe('ContactProfileSuggestions (#6494)', () => {
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    activeRoot = root;
     domHarness.setMountedRoot(root);
     const node: ReactNode = (
       <QueryClientProvider client={testState.queryClient}>
@@ -442,7 +445,7 @@ describe('ContactProfileSuggestions (#6494)', () => {
     testState.queryClient.setQueryData(['crm', 'contacts', 'profileSuggestions', { partyId: PARTY_B, conversationId: CONV_ID }], partyBSuggestions);
 
     await act(async () => {
-      domHarness.mountedRoot?.render(
+      activeRoot?.render(
         <QueryClientProvider client={testState.queryClient}>
           <IntlProvider locale="vi" messages={catalog('vi')}>
             <ContactProfileSuggestions partyId={PARTY_B} conversationId={CONV_ID} canEdit />

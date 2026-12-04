@@ -45,9 +45,9 @@ export interface ProfileSuggestParty {
   email: string | null;
   phone: string | null;
   taxCode: string | null;
-  jobTitle?: string | null;
-  website?: string | null;
-  hasCompany?: boolean;
+  jobTitle?: string | null | undefined;
+  website?: string | null | undefined;
+  hasCompany?: boolean | undefined;
   version: number;
 }
 
@@ -74,13 +74,13 @@ export interface ProfileSuggestMessage {
 
 export interface ExtractProfileCandidatesInput {
   party: ProfileSuggestParty;
-  preferredConversationId?: string;
-  channelIdentities?: readonly ProfileSuggestChannelIdentity[];
-  bookings?: readonly ProfileSuggestBooking[];
-  messages?: readonly ProfileSuggestMessage[];
-  excludedEmails?: readonly string[];
-  excludedDomains?: readonly string[];
-  excludedLocalTokens?: readonly string[];
+  preferredConversationId?: string | undefined;
+  channelIdentities?: readonly ProfileSuggestChannelIdentity[] | undefined;
+  bookings?: readonly ProfileSuggestBooking[] | undefined;
+  messages?: readonly ProfileSuggestMessage[] | undefined;
+  excludedEmails?: readonly string[] | undefined;
+  excludedDomains?: readonly string[] | undefined;
+  excludedLocalTokens?: readonly string[] | undefined;
 }
 
 interface EmailFilter {

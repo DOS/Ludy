@@ -148,6 +148,7 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
         email: 'existing@congty.test',
         phone: '0900000001',
         taxCode: '0123456780',
+        website: 'https://congty.test',
       }),
       channelIdentities: [
         { conversationId: 'c1', sourceKind: 'email_sender', value: 'other@congty.test' },
@@ -162,7 +163,7 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
 
   it('applies priority: verified channel identity > confirmed booking > newest inbound message, and prioritizes preferredConversationId', () => {
     const result = extractDeterministicProfileCandidates({
-      party: baseParty({ kind: 'organization', name: 'Công ty Ưu Tiên' }),
+      party: baseParty({ kind: 'organization', name: 'Công ty Ưu Tiên', website: 'https://existing-priority.test' }),
       preferredConversationId: 'c-selected',
       channelIdentities: [
         { conversationId: 'c-other', sourceKind: 'email_sender', value: 'other-thread@acme.test' },
@@ -287,7 +288,7 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
     ]);
 
     const alreadyPopulated = extractDeterministicProfileCandidates({
-      party: baseParty({ website: 'https://existing.test' }),
+      party: baseParty({ email: 'kept@partner.test', website: 'https://existing.test' }),
       channelIdentities: [{ conversationId: 'c1', sourceKind: 'email_sender', value: 'sales@partner.test' }],
       messages: [{ id: 'm3', conversationId: 'c1', head: 'https://other.test', tail: '' }],
     });

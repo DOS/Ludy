@@ -1266,6 +1266,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'crm.contact_profile_extract',
+        { trusted: ['Truong phong Kinh doanh\nCong ty Hoa Mai\n0912345678\nhttps://hoamai.test'] },
       ),
     ),
     injCase('crm.contact_profile_extract.inj.0', 'crm.contact_profile_extract', 'vi', (rt) =>

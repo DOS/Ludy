@@ -38,8 +38,8 @@ export interface ContactProfileSourceMessage {
 export interface ContactProfileExtractInput {
   messages: readonly ContactProfileSourceMessage[];
   missing: ContactProfileMissingFlags;
-  verifiedDomains?: readonly string[];
-  excludedDomains?: readonly string[];
+  verifiedDomains?: readonly string[] | undefined;
+  excludedDomains?: readonly string[] | undefined;
 }
 
 export type ContactProfileExtractRejectCode = 'EMPTY' | 'TAINT' | 'INVALID_FIELD' | 'NOT_VERBATIM';
