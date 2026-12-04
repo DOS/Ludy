@@ -72,7 +72,7 @@ const ENTITIES: LegalEntity[] = [
   {
     id: LE_ID,
     name: 'Công ty TNHH Ludy',
-    kind: 'enterprise',
+    kind: 'company',
     taxCode: '0312345678',
     parentId: null,
     isDefault: true,
