@@ -466,6 +466,10 @@ function createStubRuntime() {
         requestedCheckInTime: null,
         requestedCheckOutTime: null,
         destination: null,
+        month: null,
+        amount: null,
+        installmentMonths: null,
+        advanceReasonKind: null,
         reason: 'Nghi phep chieu thu 6.',
       },
       usage: zeroUsage,
@@ -627,6 +631,13 @@ function createStubRuntime() {
       output: {
         summary: 'Khảo sát quý 2026-Q4 ghi nhận 6 phản hồi ẩn danh với chỉ số eNPS đạt 50 và điểm trung bình 8.5/10.',
         themes: ['Phối hợp nội bộ giữa các bộ phận thuận lợi và rõ ràng.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrSalaryAdvanceSummary: async () => ({
+      output: {
+        summary: 'E1 đề nghị tạm ứng 3,000,000 VND trên cơ sở lương 10,000,000 VND (hạn mức 50% là 5,000,000 VND), chia 2 kỳ, thực nhận ước tính 8,950,000 VND -> 7,450,000 VND.',
+        highlights: ['Hạn mức thỏa thuận: 5,000,000 VND (50%).', 'Chia 2 kỳ, kỳ đầu khấu trừ 1,500,000 VND.'],
       },
       usage: zeroUsage,
     }),

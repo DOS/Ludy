@@ -44,6 +44,7 @@ const TS_TENANT_LOCKS: Readonly<Record<string, string>> = {
   'modules/meetings/src/minutes-esign.ts': "the owner's switch for sending meeting minutes for signing: an UPDATE of the tenant row only",
   'modules/meetings/src/minutes-link.ts': "the owner's switch for sharing published minutes with people outside the org (#4822): an UPDATE of the tenant row only; the link commands only read it, without a lock, and lock one meeting row",
   'modules/hr/src/overtime.ts': "the owner's switch requiring L1 overtime approval before final sign-off: an UPDATE of the tenant row only",
+  'modules/hr/src/salary-advance.ts': "the owner's salary advance policy cap settings switch (#6406): an UPDATE of the tenant row only; touches no member, assignment or position row",
   'modules/finance/src/own-tax-code.ts': "a purchase posting and an extraction read the org's and the entities' tax codes FOR SHARE (loadOwnTaxCodes); they write ledger rows, never a member or position row",
   'packages/kernel/src/personal-data.ts': "an erasure clears the org's contact email (a raw UPDATE of the tenant row); its only row lock, the parties FOR UPDATE, comes before, and it touches no member or position row",
   'packages/kernel/src/member-vy.ts':

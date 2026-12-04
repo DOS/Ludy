@@ -90,6 +90,12 @@ export type { HrAddendumCheckSource, HrAssetClearanceAiSource } from './addendum
 export type { HrOkrDraftSource } from './okr.ts';
 export type { HrOneOnOneAiSource, HrPulseThemeAiSource } from './stage8d.ts';
 export {
+  addMonthOffset,
+  buildInstallmentSchedule,
+  readAdvancePolicy,
+  type HrSalaryAdvanceAiSource,
+} from './salary-advance.ts';
+export {
   addendumPdfFilename,
   addendumPdfTitle,
   formatPayDeltaLabel,

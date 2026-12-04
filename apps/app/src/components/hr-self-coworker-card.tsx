@@ -10,6 +10,7 @@ import type {
   HrAttendanceCorrectionKind,
   HrLeaveRequestKind,
   HrOvertimeDayType,
+  HrSalaryAdvanceReasonKind,
   HrSelfPolicyQaResult,
   HrSelfRequestDraftResult,
 } from '@ludy/kernel-contract';
@@ -51,11 +52,20 @@ export interface HrSelfCorrectionPrefill {
   reason: string;
 }
 
+export interface HrSelfSalaryAdvancePrefill {
+  month: string;
+  amount: string;
+  installmentMonths: number;
+  advanceReasonKind: HrSalaryAdvanceReasonKind;
+  reason: string;
+}
+
 export interface HrSelfCoworkerCardProps {
   linked: boolean;
   onApplyLeave: (draft: HrSelfLeavePrefill) => void;
   onApplyOvertime: (draft: HrSelfOvertimePrefill) => void;
   onApplyCorrection?: (draft: HrSelfCorrectionPrefill) => void;
+  onApplySalaryAdvance?: (draft: HrSelfSalaryAdvancePrefill) => void;
   initialDraftResult?: HrSelfRequestDraftResult | null;
   initialQaResult?: HrSelfPolicyQaResult | null;
 }
@@ -65,6 +75,7 @@ export function HrSelfCoworkerCard({
   onApplyLeave,
   onApplyOvertime,
   onApplyCorrection,
+  onApplySalaryAdvance,
   initialDraftResult = null,
   initialQaResult = null,
 }: HrSelfCoworkerCardProps) {
@@ -373,6 +384,54 @@ export function HrSelfCoworkerCard({
                           data-testid="hr-my-ly-apply-correction"
                         >
                           {t('draft.applyCorrection')}
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {draftResult.draft.kind === 'salary_advance' && (() => {
+                  const d = draftResult.draft;
+                  return (
+                    <div className="space-y-2" data-testid="hr-my-ly-draft-salary-advance">
+                      <p className="font-medium text-foreground">{t('draft.previewSalaryAdvanceTitle')}</p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-foreground">
+                        <span>
+                          {t('draft.previewSalaryAdvanceMeta', {
+                            month: d.month,
+                            amount: f.money(d.amount, 'VND'),
+                            months: String(d.installmentMonths),
+                          })}
+                        </span>
+                        {d.advanceReasonKind === 'civic_duty' && (
+                          <Badge variant="brand" data-testid="hr-my-ly-civic-duty-chip">
+                            {t('draft.civicDutyChip')}
+                          </Badge>
+                        )}
+                      </div>
+                      {d.reason && (
+                        <p className="text-xs text-subtle-foreground">
+                          {t('draft.reasonLabel', { reason: d.reason })}
+                        </p>
+                      )}
+                      {onApplySalaryAdvance && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className={PHONE_TARGET}
+                          onClick={() => {
+                            onApplySalaryAdvance({
+                              month: d.month,
+                              amount: d.amount,
+                              installmentMonths: d.installmentMonths,
+                              advanceReasonKind: d.advanceReasonKind,
+                              reason: d.reason,
+                            });
+                            setAppliedHint(true);
+                          }}
+                          data-testid="hr-my-ly-apply-salary-advance"
+                        >
+                          {t('draft.applySalaryAdvance')}
                         </Button>
                       )}
                     </div>

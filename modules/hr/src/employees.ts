@@ -643,7 +643,10 @@ export const employmentAdd = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   target: targetOf,
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS)],
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['advance_terms_snapshot']),
+  ],
   handler: async (ctx, input): Promise<HrWritten> => {
     const employee = await loadEmployee(ctx, input.employeeId);
     requireActive(employee);
@@ -918,7 +921,8 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'onboarding_submission', ['status', 'address', 'birth_date', 'national_id_sealed', 'bank_code', 'bank_account_sealed', 'tax_code_sealed', 'insurance_number_sealed', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'overtime_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'probation_review', ['completed_tasks_snapshot', 'attendance_snapshot', 'review_note', 'ai_draft_note', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['status', 'reason', 'decision_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_installment', ['status', 'note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['status', 'reason', 'decision_note', 'cap_override_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_request', ['status', 'destination', 'purpose', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', [
@@ -1010,6 +1014,15 @@ export const employeeErase = defineCommand({
       .where('status', 'in', ['pending_l1', 'pending_final'])
       .returning('id')
       .execute();
+    if (cancelledAdvances.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_hr.salary_advance_installment')
+        .set({ status: 'cancelled', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('request_id', 'in', cancelledAdvances.map((row) => row.id))
+        .where('status', '=', 'scheduled')
+        .execute();
+    }
     const cancelledAdjustments = await ctx.trx
       .updateTable('ludy_hr.payroll_adjustment_item')
       .set({ status: 'cancelled', updated_at: ctx.now })
@@ -1197,10 +1210,19 @@ export const employeeErase = defineCommand({
       .execute();
     await ctx.trx
       .updateTable('ludy_hr.salary_advance_request')
-      .set({ reason: null, decision_note: null, updated_at: ctx.now })
+      .set({ reason: null, decision_note: null, cap_override_note: null, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
-      .where((eb) => eb.or([eb('reason', 'is not', null), eb('decision_note', 'is not', null)]))
+      .where((eb) =>
+        eb.or([eb('reason', 'is not', null), eb('decision_note', 'is not', null), eb('cap_override_note', 'is not', null)]),
+      )
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_hr.salary_advance_installment')
+      .set({ note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('note', 'is not', null)
       .execute();
     await ctx.trx
       .updateTable('ludy_hr.payroll_adjustment_item')
