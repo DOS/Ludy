@@ -235,11 +235,11 @@ function splitProblem(env: Env, appUrl: string | undefined, publicUrl: string | 
   return others.length > 0 ? `CORS_ALLOWED_ORIGINS also lists ${others.join(', ')}: only the web app's origin needs to call the API; remove the others` : null;
 }
 
-/** Checks the deployment's settings (the .env docker compose reads, or the environment of a non-compose deploy). */
 // The integrations a deployment switches on with the owner's registrations (issue #2522, #5491, #5492), read from the settings only: no secret is read into
 // a message and no platform is called. The owner registers Ludy's own marketplace apps in the platforms' consoles and the coordinator sets the keys; this
 // part gives the coordinator the exact addresses to register (a wrong one blocks the seller at the last step) and catches what the server leaves silently
-// off: a push listed for an adapter that is not offered or has no app, an app set for an adapter that is not named, a test-only flag on a public deployment.
+// off: a push listed for an adapter that is not offered or has no app, an app set for an adapter that is not named, a test-only flag on a public deployment. A listed push for `lazada` is
+// never flagged when Lazada is not named or has no app: the unset default lists it and a deployment without Lazada is valid.
 // The environment variables of each adapter's partner app (kernel.ts: lazadaPartnerApp, tiktokPartnerApp, shopeePartnerApp); pilot-check.test.ts keeps them in step with .env.example.
 export const MARKETPLACE_PARTNER_APP_ENV = {
   lazada: ['MARKETPLACE_LAZADA_APP_KEY', 'MARKETPLACE_LAZADA_APP_SECRET'],
@@ -277,7 +277,7 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
       continue;
     }
     if (complete && !named.has(adapter)) {
-      results.push({ item, status: 'fail', message: `the app is set (${names.join(', ')}) but ${adapter} is not named in MARKETPLACE_PROVIDERS: the app is unused and no seller sees ${adapter}` });
+      results.push({ item, status: 'manual', message: `the app is set (${names.join(', ')}) but ${adapter} is not named in MARKETPLACE_PROVIDERS: it is unused and no seller sees ${adapter} until it is named (name it when the owner's registration and the live check are done)` });
       continue;
     }
     if (!named.has(adapter)) continue;
@@ -295,16 +295,17 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
       results.push({ item, status: 'fail', message: 'PUBLIC_URL is unset or not a URL: the addresses to register on the platform cannot be built' });
       continue;
     }
-    const redirect = adapter === 'shopee' ? `the domain ${new URL(appBase).host} (Shopee: "Redirect URL Domain"; the return address is ${appBase}/marketplace/oauth/shopee/callback)` : `${appBase}/marketplace/oauth/${adapter}/callback`;
+    const redirect = adapter === 'shopee' ? `the domain ${new URL(appBase).host} as Shopee's "Redirect URL Domain" (the return address is ${appBase}/marketplace/oauth/shopee/callback)` : `${appBase}/marketplace/oauth/${adapter}/callback`;
     const push = !pushOn
       ? `push is off (${adapter} is not listed in MARKETPLACE_APP_PUSH): orders are read every 15 minutes; add it only after the callback is registered and the live check (#2522) has passed`
       : publicBase === null
         ? 'push: PUBLIC_URL is unset or not a URL'
         : `register ${publicBase}/api/marketplace/${adapter}/webhook as the app's push callback (one address per app)`;
-    results.push({ item, status: 'manual', message: `the app is set: register ${redirect} as the redirect address on the platform; ${push}. A different address blocks the seller at the last step (docs/guides/marketplace-partner-registration.vi.md)` });
+    results.push({ item, status: 'manual', message: `the app is set: register ${redirect}${adapter === 'shopee' ? '' : ' as the redirect address on the platform'}; ${push}. A different address blocks the seller at the last step (docs/guides/marketplace-partner-registration.vi.md)` });
   }
 
-  // A push listed for an adapter that is not offered or has no complete app is silently off; an id this build does not know is refused at start.
+  // A push listed for an adapter that is not offered or has no app is silently off; an id this build does not know is refused at start. `lazada` is the unset default, so it
+  // is not flagged when it is not named or has no app (a deployment without Lazada is valid); a part of an app is already a failure above.
   if (pushRaw !== undefined) {
     for (const id of pushListed) {
       if (!(MARKETPLACE_ADAPTERS as readonly string[]).includes(id)) {
@@ -313,12 +314,14 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
       }
       const adapter = id as (typeof MARKETPLACE_ADAPTERS)[number];
       const names: readonly string[] = MARKETPLACE_PARTNER_APP_ENV[adapter];
+      const anySet = names.some((name) => value(env, name) !== undefined);
       const complete = names.every((name) => value(env, name) !== undefined);
+      if (adapter === 'lazada' || (anySet && !complete)) continue;
       if (!named.has(adapter) || !complete) {
         results.push({
           item: 'Marketplace push',
           status: 'fail',
-          message: `MARKETPLACE_APP_PUSH lists ${adapter} but ${!named.has(adapter) ? `${adapter} is not named in MARKETPLACE_PROVIDERS` : `its app (${names.join(', ')}) is not complete`}: its push is off and orders are read every 15 minutes`,
+          message: `MARKETPLACE_APP_PUSH lists ${adapter} but ${!named.has(adapter) ? `${adapter} is not named in MARKETPLACE_PROVIDERS` : `its app (${names.join(', ')}) is not set`}: its push is off and orders are read every 15 minutes`,
         });
       }
     }
@@ -333,12 +336,14 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
 
   // Bank feeds: an adapter seals each org's token, and a test-host flag is for the UAT run only.
   const credentialKey = value(env, 'CREDENTIAL_KEY') !== undefined || value(env, 'CREDENTIAL_KEY_FILE') !== undefined;
+  const composeDeploy = value(env, 'COMPOSE_FILE') !== undefined || value(env, 'COMPOSE_PROFILES') !== undefined;
   for (const feed of BANK_FEED_FLAGS) {
     const on = env[feed.on] === 'true';
     const test = env[feed.test] === 'true';
     const item = `Bank feed (${feed.name})`;
     if (test && !on) results.push({ item, status: 'fail', message: `${feed.test}=true is set without ${feed.on}=true (the server refuses to start)` });
-    if (on && !credentialKey) results.push({ item, status: 'fail', message: `${feed.on}=true seals each org's ${feed.name} token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)` });
+    // Under docker compose the ludy service always has CREDENTIAL_KEY_FILE (docker-compose.yml), so the server's rule cannot fire there; only a deployment with no compose settings can lack the key.
+    if (on && !credentialKey && !composeDeploy) results.push({ item, status: 'fail', message: `${feed.on}=true seals each org's ${feed.name} token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)` });
     if (on && test && publicDeployment) {
       results.push({ item, status: 'fail', message: `${feed.test}=true reads ${feed.name}'s test environment, for the UAT run on a test machine only (the server refuses to start on a public address)` });
     } else if (on && test) {
@@ -355,6 +360,7 @@ export function checkIntegrations(env: Env, publicDeployment: boolean): CheckRes
   return results;
 }
 
+/** Checks the deployment's settings (the .env docker compose reads, or the environment of a non-compose deploy). */
 export function checkEnv(env: Env): CheckResult[] {
   const results: CheckResult[] = [];
   const add = (item: string, problems: (string | null)[], ok: string) => {

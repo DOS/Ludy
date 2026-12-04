@@ -41,6 +41,8 @@ const READY: Env = {
 
 const failures = (results: readonly CheckResult[]) => results.filter((r) => r.status === 'fail');
 const failing = (env: Env) => failures(checkEnv(env)).map((r) => `${r.item}: ${r.message}`);
+// The Secrets lines only: a part of a marketplace partner app is a failure of its own (the integrations checks), apart from the secret rule.
+const secretFailures = (env: Env) => failing(env).filter((message) => message.startsWith('Secrets:'));
 
 describe('pilot-check settings', () => {
   // #2261: the web app on its own origin, calling the API cross-origin.
@@ -115,15 +117,15 @@ describe('pilot-check settings', () => {
     // The MISA AMIS ClientID is an optional secret too: a sample value fails, an unset one does not (the connector is off).
     expect(failing({ ...READY, MISA_AMIS_CLIENT_ID: 'change-me' })).toEqual(['Secrets: MISA_AMIS_CLIENT_ID still has a sample value']);
     // Ludy's own Lazada partner app (#5491): its secret is an optional secret too.
-    expect(failing({ ...READY, MARKETPLACE_LAZADA_APP_SECRET: 'change-me' })).toEqual(['Secrets: MARKETPLACE_LAZADA_APP_SECRET still has a sample value']);
-    expect(failing({ ...READY, MARKETPLACE_LAZADA_APP_SECRET: fake('lazada-app-secret') })).toEqual([]);
+    expect(secretFailures({ ...READY, MARKETPLACE_LAZADA_APP_SECRET: 'change-me' })).toEqual(['Secrets: MARKETPLACE_LAZADA_APP_SECRET still has a sample value']);
+    expect(secretFailures({ ...READY, MARKETPLACE_LAZADA_APP_SECRET: fake('lazada-app-secret') })).toEqual([]);
     // The TikTok Shop partner app (#5491, slice 2): its key and secret are optional secrets too.
-    expect(failing({ ...READY, MARKETPLACE_TIKTOK_APP_SECRET: 'change-me' })).toEqual(['Secrets: MARKETPLACE_TIKTOK_APP_SECRET still has a sample value']);
-    expect(failing({ ...READY, MARKETPLACE_TIKTOK_APP_KEY: 'change-me' })).toEqual(['Secrets: MARKETPLACE_TIKTOK_APP_KEY still has a sample value']);
-    expect(failing({ ...READY, MARKETPLACE_TIKTOK_APP_SECRET: fake('tiktok-app-secret') })).toEqual([]);
+    expect(secretFailures({ ...READY, MARKETPLACE_TIKTOK_APP_SECRET: 'change-me' })).toEqual(['Secrets: MARKETPLACE_TIKTOK_APP_SECRET still has a sample value']);
+    expect(secretFailures({ ...READY, MARKETPLACE_TIKTOK_APP_KEY: 'change-me' })).toEqual(['Secrets: MARKETPLACE_TIKTOK_APP_KEY still has a sample value']);
+    expect(secretFailures({ ...READY, MARKETPLACE_TIKTOK_APP_SECRET: fake('tiktok-app-secret') })).toEqual([]);
     // The Shopee partner app (#5491, slice 3): its partner key is an optional secret too.
-    expect(failing({ ...READY, MARKETPLACE_SHOPEE_PARTNER_KEY: 'change-me' })).toEqual(['Secrets: MARKETPLACE_SHOPEE_PARTNER_KEY still has a sample value']);
-    expect(failing({ ...READY, MARKETPLACE_SHOPEE_PARTNER_KEY: fake('shopee-partner-key') })).toEqual([]);
+    expect(secretFailures({ ...READY, MARKETPLACE_SHOPEE_PARTNER_KEY: 'change-me' })).toEqual(['Secrets: MARKETPLACE_SHOPEE_PARTNER_KEY still has a sample value']);
+    expect(secretFailures({ ...READY, MARKETPLACE_SHOPEE_PARTNER_KEY: fake('shopee-partner-key') })).toEqual([]);
     expect(failing({ ...READY, MISA_AMIS_CLIENT_ID: '' })).toEqual([]);
     // The previous Zalo OA secret key: a sample value fails, and while it is set a manual item reminds to remove it (#2348).
     expect(failing({ ...READY, CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS: 'change-me' })).toEqual(['Secrets: CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS still has a sample value']);
@@ -1140,22 +1142,24 @@ describe('pilot-check integrations (#2522)', () => {
     expect(of({ ...READY, MARKETPLACE_PROVIDERS: 'lazada' }, 'Marketplace push')).toEqual([]);
   });
 
-  it('fails a push listed for an adapter that is not offered or has no complete app (it is silently off), and an id it does not know', () => {
-    const env = { ...READY, MARKETPLACE_PROVIDERS: 'lazada', MARKETPLACE_APP_PUSH: 'lazada,shopee,etsy' };
+  it('fails a push listed for an adapter that is not offered or has no app (it is silently off), and an id it does not know; lazada, the unset default, is never flagged', () => {
+    const env = { ...READY, MARKETPLACE_PROVIDERS: 'lazada,tiktok_shop', MARKETPLACE_APP_PUSH: 'lazada,tiktok_shop,shopee,etsy' };
     const messages = of(env, 'Marketplace push').map((r) => `${r.status}: ${r.message}`);
     expect(messages).toEqual([
-      expect.stringMatching(/^fail: MARKETPLACE_APP_PUSH lists lazada but its app \(MARKETPLACE_LAZADA_APP_KEY, MARKETPLACE_LAZADA_APP_SECRET\) is not complete: its push is off/),
+      expect.stringMatching(/^fail: MARKETPLACE_APP_PUSH lists tiktok_shop but its app \(MARKETPLACE_TIKTOK_APP_KEY, MARKETPLACE_TIKTOK_APP_SECRET, MARKETPLACE_TIKTOK_SERVICE_ID\) is not set: its push is off/),
       expect.stringMatching(/^fail: MARKETPLACE_APP_PUSH lists shopee but shopee is not named in MARKETPLACE_PROVIDERS: its push is off/),
       expect.stringMatching(/^fail: MARKETPLACE_APP_PUSH lists etsy, which is not one of lazada, tiktok_shop, shopee/),
     ]);
     // The offered adapter with no app is the self-hosted model: a manual note, not a failure.
     expect(of(env, 'Marketplace partner app (lazada)')).toEqual([expect.objectContaining({ status: 'manual', message: expect.stringContaining('each seller registers their own app') })]);
+    // MARKETPLACE_APP_PUSH=lazada is what unset means: a self-hosted deployment that uncomments the line of .env.example is not failed, named or not, app or not.
+    expect(of({ ...READY, MARKETPLACE_PROVIDERS: 'lazada', MARKETPLACE_APP_PUSH: 'lazada' }, 'Marketplace push')).toEqual([]);
+    expect(of({ ...READY, MARKETPLACE_PROVIDERS: 'shopee', MARKETPLACE_APP_PUSH: 'lazada' }, 'Marketplace push')).toEqual([]);
   });
 
-  it('fails an app that is set for an adapter that is not named, and an app with a part missing', () => {
-    expect(of({ ...READY, MARKETPLACE_PROVIDERS: '', MARKETPLACE_LAZADA_APP_KEY: 'k', MARKETPLACE_LAZADA_APP_SECRET: fake('s', 32) }, 'Marketplace partner app (lazada)')).toEqual([
-      expect.objectContaining({ status: 'fail', message: expect.stringContaining('lazada is not named in MARKETPLACE_PROVIDERS') }),
-    ]);
+  it('fails a part of an app, and says that an app set for an adapter that is not named is unused', () => {
+    const unused = of({ ...READY, MARKETPLACE_PROVIDERS: '', MARKETPLACE_LAZADA_APP_KEY: 'k', MARKETPLACE_LAZADA_APP_SECRET: fake('s', 32) }, 'Marketplace partner app (lazada)');
+    expect(unused).toEqual([expect.objectContaining({ status: 'manual', message: expect.stringContaining('lazada is not named in MARKETPLACE_PROVIDERS') })]);
     expect(of({ ...READY, MARKETPLACE_PROVIDERS: 'tiktok_shop', MARKETPLACE_TIKTOK_APP_KEY: 'k' }, 'Marketplace partner app (tiktok_shop)')).toEqual([
       expect.objectContaining({ status: 'fail', message: expect.stringContaining('only MARKETPLACE_TIKTOK_APP_KEY of MARKETPLACE_TIKTOK_APP_KEY, MARKETPLACE_TIKTOK_APP_SECRET, MARKETPLACE_TIKTOK_SERVICE_ID is set') }),
     ]);
@@ -1177,9 +1181,13 @@ describe('pilot-check integrations (#2522)', () => {
     }
   });
 
-  it('fails a bank feed that is on without a credential key, and a test flag without its feed', () => {
-    expect(of({ ...READY, BANK_FEED_SEPAY: 'true' }, 'Bank feed (SePay)').map((r) => `${r.status}: ${r.message}`)).toContain("fail: BANK_FEED_SEPAY=true seals each org's SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)");
-    expect(of({ ...READY, BANK_FEED_TINGEE: 'true' }, 'Bank feed (Tingee)').map((r) => r.status)).toContain('fail');
+  it('fails a bank feed that is on with no credential key only where docker compose cannot supply it, and a test flag without its feed', () => {
+    // Under docker compose the ludy service always has CREDENTIAL_KEY_FILE, so READY (a compose deployment with neither variable) is not failed.
+    expect(of({ ...READY, BANK_FEED_SEPAY: 'true' }, 'Bank feed (SePay)').map((r) => r.status)).toEqual(['manual']);
+    const bare: Env = { ...READY, COMPOSE_FILE: undefined, COMPOSE_PROFILES: undefined };
+    expect(of({ ...bare, BANK_FEED_SEPAY: 'true' }, 'Bank feed (SePay)').map((r) => `${r.status}: ${r.message}`)).toContain("fail: BANK_FEED_SEPAY=true seals each org's SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)");
+    expect(of({ ...bare, BANK_FEED_TINGEE: 'true' }, 'Bank feed (Tingee)').map((r) => r.status)).toContain('fail');
+    expect(of({ ...bare, BANK_FEED_TINGEE: 'true', CREDENTIAL_KEY_FILE: '/run/secrets/credential.key' }, 'Bank feed (Tingee)')).toEqual([]);
     expect(messageOf({ ...READY, BANK_FEED_SEPAY_SANDBOX: 'true' }, 'Bank feed (SePay)')).toContain('BANK_FEED_SEPAY_SANDBOX=true is set without BANK_FEED_SEPAY=true');
     expect(messageOf({ ...READY, BANK_FEED_TINGEE_UAT: 'true' }, 'Bank feed (Tingee)')).toContain('BANK_FEED_TINGEE_UAT=true is set without BANK_FEED_TINGEE=true');
   });
