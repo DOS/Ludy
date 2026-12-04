@@ -10,6 +10,7 @@ ALTER TABLE ludy_kernel.mail_suppression
 CREATE OR REPLACE FUNCTION ludy_kernel.mail_suppression_guard()
 RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
@@ -25,6 +26,15 @@ BEGIN
     END IF;
     IF NEW.reason IN ('complaint', 'hard_bounce') THEN
       NEW.last_blocked_at := GREATEST(COALESCE(NEW.last_blocked_at, NEW.created_at, pg_catalog.now()), COALESCE(NEW.created_at, pg_catalog.now()));
+    END IF;
+    IF NEW.reason = 'hard_bounce' THEN
+      -- Preserve the original reason while recording newer hard_bounce timestamps on conflicting live rows.
+      UPDATE ludy_kernel.mail_suppression ms
+         SET last_blocked_at = GREATEST(COALESCE(ms.last_blocked_at, ms.created_at), NEW.last_blocked_at)
+       WHERE ms.org_id = NEW.org_id
+         AND ms.to_hash = NEW.to_hash
+         AND ms.scope = NEW.scope
+         AND ms.lifted_at IS NULL;
     END IF;
     RETURN NEW;
   END IF;

@@ -1044,7 +1044,7 @@ async function classifyImportRows(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   topicId: string | null,
   rows: ReadonlyArray<{ email: string; name?: string | null | undefined; basis?: 'none' | 'form' | 'in_person' | 'api' | undefined }>,
-): Promise<ClassifiedImportRow[]> {
+): Promise<{ rows: ClassifiedImportRow[]; hashMap: Map<string, string> }> {
   const seen = new Set<string>();
   const normalizedPerRow = rows.map((r, i) => {
     const norm = normalizeContactEmail(r.email);
@@ -1118,7 +1118,7 @@ async function classifyImportRows(
     }
   }
 
-  return normalizedPerRow.map((r): ClassifiedImportRow => {
+  const classified = normalizedPerRow.map((r): ClassifiedImportRow => {
     if (!r.norm) {
       return {
         rowNumber: r.rowNumber,
@@ -1199,6 +1199,7 @@ async function classifyImportRows(
       alreadySubscribed: false,
     };
   });
+  return { rows: classified, hashMap };
 }
 
 export const emailImportPreview = defineQuery({
@@ -1219,7 +1220,7 @@ export const emailImportPreview = defineQuery({
       topicId = topic.id;
     }
 
-    const classified = await classifyImportRows(ctx, topicId, input.rows);
+    const { rows: classified } = await classifyImportRows(ctx, topicId, input.rows);
     let newCount = 0;
     let existingContactCount = 0;
     let existingPartyCount = 0;
@@ -1311,7 +1312,7 @@ export const emailImportCommit = defineCommand({
       if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
     }
 
-    const classified = await classifyImportRows(ctx, topic?.id ?? null, input.rows);
+    const { rows: classified, hashMap: allHashMap } = await classifyImportRows(ctx, topic?.id ?? null, input.rows);
     let createdContacts = 0;
     let updatedContacts = 0;
     let contactOnlyCount = 0;
@@ -1414,8 +1415,6 @@ export const emailImportCommit = defineCommand({
     }
 
     const attestedAtMs = att ? new Date(att.consentedAt).getTime() : Number.NaN;
-    const allWorkEmails = [...new Set(workItems.map((item) => item.emailNorm))];
-    const allHashMap = allWorkEmails.length > 0 ? await mailAddressHashes(ctx, allWorkEmails) : new Map<string, string>();
     const allExistingCpIds = [...new Set(workItems.filter((item) => item.existingCpId !== null).map((item) => item.existingCpId!))].sort();
     const aliveExistingCpIds = new Set<string>();
     for (let i = 0; i < allExistingCpIds.length; i += IMPORT_CHUNK_SIZE) {

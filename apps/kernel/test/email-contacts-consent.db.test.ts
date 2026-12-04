@@ -994,7 +994,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     expect(repeatComplaintContact.id).toBeTruthy();
 
     // Direct invalid_recipient hard_bounce from kernel.mail.queue.record (without any mail_event)
-    // also blocks older import_attested CSV consent after admin lifts the hard_bounce.
+    // updates last_blocked_at even on conflict and blocks older import_attested CSV consent after admin lifts it.
     await api.execute<EmailContact>(
       'email.contact.create',
       { email: 'direct-bounce-csv@example.com', name: 'Direct Bounce CSV', topicIds: [topic.id], consentBasis: 'in_person' },
@@ -1002,17 +1002,38 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     );
     const directBounceHash = (await admin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('direct-bounce-csv@example.com') AS h"))[0]!.h;
     const directBounceMailId = randomUUID();
+    const directBounceMailId2 = randomUUID();
     const tPreDirectBounce = new Date(Date.now() - 5_000);
     await admin(
-      `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
-       VALUES ($1, $2, 'transactional', 'email.test', 'email.test', 'direct-bounce-csv@example.com', $3, 'Direct Bounce', '{}'::jsonb, $4, 'sending', $5, $5)`,
-      [a.orgId, directBounceMailId, directBounceHash, `<${directBounceMailId}@ludy.test>`, tPreDirectBounce],
+      `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, attempts, created_at, updated_at)
+       VALUES ($1, $2, 'transactional', 'email.test', 'email.test', 'direct-bounce-csv@example.com', $3, 'Direct Bounce 1', '{}'::jsonb, $4, 'sending', 1, $5, $5),
+              ($1, $6, 'transactional', 'email.test', 'email.test', 'direct-bounce-csv@example.com', $3, 'Direct Bounce 2', '{}'::jsonb, $7, 'sending', 1, $5, $5)`,
+      [
+        a.orgId,
+        directBounceMailId,
+        directBounceHash,
+        `<${directBounceMailId}@ludy.test>`,
+        tPreDirectBounce,
+        directBounceMailId2,
+        `<${directBounceMailId2}@ludy.test>`,
+      ],
     );
-    await worker.execute(
-      'kernel.mail.queue.record',
-      { messageId: directBounceMailId, attempt: 1, outcome: 'failed', errorKind: 'invalid_recipient', errorCode: 'SMTP_550' },
-      { actor: SYSTEM, orgId: a.orgId },
-    );
+    expect(
+      await worker.execute(
+        'kernel.mail.queue.record',
+        { messageId: directBounceMailId, attempt: 1, outcome: 'failed', errorKind: 'invalid_recipient', errorCode: 'SMTP_550' },
+        { actor: SYSTEM, orgId: a.orgId },
+      ),
+    ).toEqual({ recorded: true });
+    const tBetweenDirectBounces = new Date();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(
+      await worker.execute(
+        'kernel.mail.queue.record',
+        { messageId: directBounceMailId2, attempt: 1, outcome: 'failed', errorKind: 'invalid_recipient', errorCode: 'SMTP_550' },
+        { actor: SYSTEM, orgId: a.orgId },
+      ),
+    ).toEqual({ recorded: true });
     await api.execute(
       'kernel.mail.suppression.lift',
       { email: 'direct-bounce-csv@example.com', scope: 'all', reason: 'Transient bounce cleared' },
@@ -1026,7 +1047,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         attestation: {
           source: 'front_desk',
           basis: 'in_person',
-          consentedAt: tPreDirectBounce.toISOString(),
+          consentedAt: tBetweenDirectBounces.toISOString(),
           legalConfirmed: true,
         },
         rows: [{ email: 'direct-bounce-csv@example.com' }],
@@ -1435,16 +1456,49 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       ),
     ).resolves.toMatchObject({ sealedToken: expect.any(String) });
 
-    // Mismatched messageId (belonging to another contact point) must fail with OPT_IN_SUPERSEDED.
-    const otherContact = await api.execute<{ id: string }>(
-      'email.contact.create',
-      { email: 'other-recipient-bind@example.com', name: 'Other Bind' },
-      { actor: asUser(a.userId), orgId: a.orgId },
+    // Swapping messageId across two recipients who both have valid pending DOI requests rejects with OPT_IN_SUPERSEDED.
+    await api.execute<EmailImportCommitResult>(
+      'email.import.commit',
+      {
+        topicId: topic.id,
+        consentMode: 'double_opt_in',
+        rows: [{ email: 'other-recipient-bind@example.com', name: 'Other Bind' }],
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
     );
+    const otherContact = (
+      await api.query<EmailContactList>(
+        'email.contact.list',
+        { query: 'other-recipient-bind@example.com' },
+        { actor: asUser(a.userId), orgId: a.orgId },
+      )
+    ).contacts[0]!;
+    const otherMailId = (
+      await admin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message
+          WHERE org_id = $1 AND source = 'email.import.commit' AND to_address = 'other-recipient-bind@example.com'
+          ORDER BY created_at DESC LIMIT 1`,
+        [a.orgId],
+      )
+    )[0]!.id;
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: otherContact.id, topicId: topic.id, messageId: otherMailId, wrapKey: 'd'.repeat(64) },
+        { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).resolves.toMatchObject({ sealedToken: expect.any(String) });
     await expect(
       worker.execute(
         'email.opt_in_token.issue',
         { contactPointId: otherContact.id, topicId: topic.id, messageId: singleLegacyMailId, wrapKey: 'd'.repeat(64) },
+        { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: singleLegacyCp.id, topicId: topic.id, messageId: otherMailId, wrapKey: 'd'.repeat(64) },
         { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
@@ -1840,6 +1894,50 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [orgId, csvMislabeledCpId, topic.id, csvMislabeledTok, `form:${formC.slug}`],
       );
 
+      // Seed a pre-upgrade contact suppressed at T-10m, hit by a repeat complaint mail_event at T-6m,
+      // and lifted before upgrade at T-5m; backfill must populate last_blocked_at = T-6m so CSV
+      // import_attested with consentedAt = T-8m (between suppression and complaint) is still skipped.
+      const upgTopicB = await upgApi.execute<EmailTopic>(
+        'email.topic.create',
+        { name: 'Bản tin phụ Nâng cấp', preferenceText: 'Tin phụ', isDefault: false },
+        { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+      );
+      const upgRepeatContact = await upgApi.execute<EmailContact>(
+        'email.contact.create',
+        { email: 'upg-repeat-comp@example.com', name: 'Upg Repeat Comp', topicIds: [topic.id], consentBasis: 'in_person' },
+        { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+      );
+      const upgRepeatHash = (await upgAdmin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('upg-repeat-comp@example.com') AS h"))[0]!.h;
+      const upgRepeatMailId = randomUUID();
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, created_at)
+         VALUES ($1, $2, 'marketing', 'unsubscribe_all', now() - interval '10 minutes')`,
+        [orgId, upgRepeatHash],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
+         VALUES ($1, $2, 'marketing', 'email.test', 'email.test', 'upg-repeat-comp@example.com', $3, 'Upg Comp', '{}'::jsonb, $4, 'sending', now() - interval '9 minutes', now() - interval '9 minutes')`,
+        [orgId, upgRepeatMailId, upgRepeatHash, `<${upgRepeatMailId}@ludy.test>`],
+      );
+      await upgAdmin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'sent', sent_at = now() - interval '9 minutes'
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, upgRepeatMailId],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at, created_at, detail)
+         VALUES ($1, $2, 'smtp', $3, 'complaint', now() - interval '6 minutes', now() - interval '6 minutes', '{}'::jsonb)`,
+        [orgId, upgRepeatMailId, `upg-ev-${upgRepeatMailId}`],
+      );
+      await upgAdmin(
+        `UPDATE ludy_kernel.mail_suppression
+            SET lifted_at = now() - interval '5 minutes', lifted_by = $3, lift_reason = 'double_opt_in'
+          WHERE org_id = $1 AND to_hash = $2 AND lifted_at IS NULL`,
+        [orgId, upgRepeatHash, uid],
+      );
+      expect(upgRepeatContact.id).toBeTruthy();
+
       await upgAppPool.end();
       upgAppPool = undefined;
 
@@ -1975,8 +2073,8 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       const csvMislabeledLiveTok = '8'.repeat(64);
       await upgAdmin(
         `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
-         VALUES ($1, $2, $3, $4, $5, 'fall-2026', now() + interval '1 day', now())`,
-        [orgId, csvMislabeledCpId, topic.id, csvMislabeledLiveTok, `form_id:${formC.id}`],
+         VALUES ($1, $2, $3, $4, $5, $6, now() + interval '1 day', now())`,
+        [orgId, csvMislabeledCpId, topic.id, csvMislabeledLiveTok, `form_id:${formC.id}`, migratedFormC!.consent_text_version],
       );
       const [mislabeledConfirmResult] = await upgAdmin<{ signup_form_confirm: unknown }>(
         `SELECT ludy_email.signup_form_confirm($1)`,
@@ -2062,6 +2160,35 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       );
       expect(reissued?.source).toBe(`form_id:${formB.id}`);
       expect(reissued?.consent_text_version).toBe(migratedToken2?.consent_text_version);
+
+      // Verify pre-upgrade lifted repeat-complaint row had last_blocked_at backfilled so older CSV consent is skipped.
+      const upgPostAppPool = createPool({ connectionString: appU.toString(), max: 2 });
+      try {
+        const postUpgApi = new Runtime(createDb(upgPostAppPool), { manifests: TEST_MANIFESTS }).register(registered);
+        const skippedUpgRepeat = await postUpgApi.execute<EmailImportCommitResult>(
+          'email.import.commit',
+          {
+            topicId: upgTopicB.id,
+            consentMode: 'import_attested',
+            attestation: {
+              source: 'front_desk',
+              basis: 'in_person',
+              consentedAt: new Date(Date.now() - 8 * 60_000).toISOString(),
+              legalConfirmed: true,
+            },
+            rows: [{ email: 'upg-repeat-comp@example.com' }],
+          },
+          { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+        );
+        expect(skippedUpgRepeat).toMatchObject({
+          createdContacts: 0,
+          updatedContacts: 0,
+          subscribedCount: 0,
+          skippedSuppressed: 1,
+        });
+      } finally {
+        await upgPostAppPool.end();
+      }
     } finally {
       await upgAppPool?.end();
       await upgWorkerPool?.end();
