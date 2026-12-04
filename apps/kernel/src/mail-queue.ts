@@ -13,7 +13,9 @@ import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { bounceAddress } from './invite-mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import {
+  campaignClickUrl,
   getConfiguredUnsubscribeKeyRing,
+  signCampaignClickToken,
   signUnsubscribeMailtoToken,
   signUnsubscribeToken,
   unsubscribeMailtoAddress,
@@ -62,6 +64,8 @@ export interface MailTemplateInput {
   brand: string;
   // Signed E6 one-click unsubscribe URL (/-/u/<token>) when sending marketing mail for a contact point and topic (#543).
   unsubscribeUrl?: string | null;
+  // Signed E8 campaign click-count redirect URL (/-/c/<token>) when click tracking is enabled (#545).
+  campaignClickUrl?: ((target: { campaignId: string; linkId: string; urlHash: string }) => string | null) | undefined;
   store?: BlobStore;
   execute<T>(command: string, input: unknown): Promise<T>;
   query?<T>(name: string, input: unknown): Promise<T>;
@@ -234,6 +238,21 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     return { outcome: 'failed', code: 'UNSUBSCRIBE_KEY_MISSING' };
   }
   const payloadUnsub = payloadContactPointId && payloadTopicId ? mintUnsubscribeTargets(payloadContactPointId, payloadTopicId) : { url: null, list: undefined };
+  const campaignClickUrlFor =
+    mail.stream === 'marketing' && keyRing?.current
+      ? (target: { campaignId: string; linkId: string; urlHash: string }) => {
+          const clickTok = signCampaignClickToken(
+            {
+              orgId: job.orgId,
+              campaignId: target.campaignId,
+              linkId: target.linkId,
+              urlHash: target.urlHash,
+            },
+            keyRing,
+          );
+          return clickTok ? campaignClickUrl(clickTok, unsubBaseUrl) : null;
+        }
+      : undefined;
   let content: Awaited<ReturnType<MailTemplate['render']>>;
   try {
     content = await template.render({
@@ -248,6 +267,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
       inboundAddress: deps.bounceDomain ? `${mail.inboundToken}@${deps.bounceDomain.toLowerCase()}` : null,
       conversationAddress: deps.bounceDomain && mail.conversationToken ? `${mail.conversationToken}@${deps.bounceDomain.toLowerCase()}` : null,
       unsubscribeUrl: payloadUnsub.url,
+      ...(campaignClickUrlFor ? { campaignClickUrl: campaignClickUrlFor } : {}),
       ...(deps.store ? { store: deps.store } : {}),
       execute: <T>(command: string, input: unknown) => deps.runtime.execute<T>(command, input, { actor: ACTOR, orgId: job.orgId }),
       query: <T>(name: string, input: unknown) => deps.runtime.query<T>(name, input, { actor: ACTOR, orgId: job.orgId }),

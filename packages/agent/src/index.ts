@@ -117,6 +117,7 @@ export * from './label-suggest-model.ts';
 export * from './word-lookalikes-model.ts';
 export * from './followup-note-model.ts';
 export * from './followup-reply-model.ts';
+export * from './quote-check-model.ts';
 export * from './tasks-from-note-model.ts';
 export * from './note-ai-model.ts';
 export * from './today.ts';

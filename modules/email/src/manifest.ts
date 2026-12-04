@@ -23,6 +23,9 @@ export const emailManifest = defineModule({
       campaign_approval: columns([
         'org_id', 'id', 'campaign_id', 'revision', 'content_hash', 'decision', 'decided_by', 'reason', 'snapshot', 'created_at',
       ]),
+      campaign_link: columns([
+        'org_id', 'id', 'campaign_id', 'revision', 'url_sha256', 'target_url', 'click_count', 'last_clicked_at', 'created_at', 'updated_at',
+      ]),
       campaign_recipient: columns([
         'org_id', 'id', 'campaign_id', 'contact_point_id', 'status', 'mail_message_id', 'skip_reason', 'queued_at', 'sent_at', 'created_at', 'updated_at',
       ]),
@@ -31,7 +34,7 @@ export const emailManifest = defineModule({
       // The sealed DKIM private key of a domain: definer-only machinery (dkim_key_put), no grant to any login role.
       dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
       marketing_setting: columns([
-        'org_id', 'id', 'qc_label_enabled', 'four_eyes_above', 'four_eyes_enabled',
+        'org_id', 'id', 'qc_label_enabled', 'four_eyes_above', 'four_eyes_enabled', 'click_tracking_enabled',
         'warmup_daily_cap', 'warmup_last_scaled_on', 'max_daily_cap',
         'guard_paused_at', 'guard_pause_reason', 'guard_complaint_rate', 'guard_bounce_rate',
         'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason', 'created_at', 'updated_at',
