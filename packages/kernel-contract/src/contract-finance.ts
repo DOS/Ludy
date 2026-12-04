@@ -153,6 +153,7 @@ import {
   zStockLowItem,
   zStockMove,
   zStockMoveReturn,
+  zStockMoveReverse,
   zStockPeriod,
   zStockPeriodsInput,
   zStockReorderAsk,
@@ -779,7 +780,7 @@ export const financeContractParts = {
     moves: {
       list: oc.input(z.object({ itemId: zId, limit: z.number().int().min(1).max(500).optional() })).output(z.array(zStockMove)),
       // The correction of a move: a reversing move of the opposite quantity. STOCK_MOVE_NOT_FOUND (404), STOCK_MOVE_IS_REVERSAL and STOCK_MOVE_REVERSED (409).
-      reverse: oc.input(z.object({ moveId: zId })).output(z.object({ id: zId })),
+      reverse: oc.input(zStockMoveReverse).output(z.object({ id: zId })),
       // A partial return of the goods of a sale (#3712, a document line or a delivered CRM order line; not a marketplace order line): a stock-in of the same item naming the sale's stock-out, today's date, priced by the month close like any return in; no entry is posted.
       // STOCK_MOVE_NOT_FOUND (404), STOCK_RETURN_NOT_SALE, STOCK_RETURN_REVERSED, STOCK_RETURN_EXCEEDS (409).
       // The key is the identity of the return: a retry with the same key (a lost response) returns the first result and writes no second move.
