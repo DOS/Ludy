@@ -438,4 +438,66 @@ suite('email sender domains on PostgreSQL (#540)', () => {
     expect(rejected[0]?.reason).toMatchObject({ code: 'SENDER_DOMAIN_LIMIT', status: 409 });
     expect(await list(capOrg)).toHaveLength(20);
   });
+
+  it('handles +include: SPF prefix, partial SPF timeout when TXT + DKIM pass, and confirmed DMARC removal during TXT timeout (#6276)', async () => {
+    await claimDueDomains(workerDb, 100);
+    const org = await newOwner('partial-dns');
+    const added = await add(org, 'partial-dns.vn');
+    const names = dnsNames('partial-dns.vn', materials.get(`${org.orgId}:partial-dns.vn`)!.dkimSelector);
+    const published = (purpose: string) => added.records.find((r) => r.purpose === purpose)!.value;
+
+    configureEmail({ spfInclude: 'spf.provider.test', deploymentFrom: 'Ludy <noreply@ludy.test>' });
+    try {
+      // 1. +include: verifies and SPF timeout alongside passing TXT + DKIM keeps domain verified without dns_unavailable.
+      const plusIncludeDns: DnsTxtReader = {
+        readTxt: async (name) => {
+          if (name === names.verify) return { ok: true, values: [published('verify')] };
+          if (name === names.spf) return { ok: true, values: ['v=spf1 +include:spf.provider.test ~all'] };
+          if (name === names.dkim) return { ok: true, values: [published('dkim')] };
+          if (name === names.dmarc) return { ok: true, values: [published('dmarc')] };
+          return { ok: true, values: [] };
+        },
+      };
+      expect(await runEmailDomainChecks({ runtime: worker, workerDb, dns: plusIncludeDns })).toEqual({ checked: 1, failed: 0 });
+      expect(await find(org, 'partial-dns.vn')).toMatchObject({ status: 'verified', marketingReady: true, checkError: null });
+
+      await age(added.id);
+      const spfTimeoutDns: DnsTxtReader = {
+        readTxt: async (name) => {
+          if (name === names.spf) return { ok: false };
+          return plusIncludeDns.readTxt(name);
+        },
+      };
+      expect(await runEmailDomainChecks({ runtime: worker, workerDb, dns: spfTimeoutDns })).toEqual({ checked: 1, failed: 0 });
+      const afterSpfTimeout = await find(org, 'partial-dns.vn');
+      expect(afterSpfTimeout).toMatchObject({ status: 'verified', marketingReady: true, checkError: null });
+      expect(afterSpfTimeout?.records.find((r) => r.purpose === 'spf')?.ok).toBeNull();
+
+      // 2. TXT timeout retains dmarc_present while DMARC also times out, but clears dmarc_present on confirmed DMARC removal.
+      await age(added.id);
+      const txtAndDmarcTimeoutDns: DnsTxtReader = {
+        readTxt: async (name) => {
+          if (name === names.verify || name === names.dmarc) return { ok: false };
+          return plusIncludeDns.readTxt(name);
+        },
+      };
+      expect(await runEmailDomainChecks({ runtime: worker, workerDb, dns: txtAndDmarcTimeoutDns })).toEqual({ checked: 1, failed: 0 });
+      expect(await find(org, 'partial-dns.vn')).toMatchObject({ status: 'verified', marketingReady: true, checkError: 'dns_unavailable' });
+
+      await age(added.id);
+      const txtTimeoutDmarcRemovedDns: DnsTxtReader = {
+        readTxt: async (name) => {
+          if (name === names.verify) return { ok: false };
+          if (name === names.dmarc) return { ok: true, values: [] };
+          return plusIncludeDns.readTxt(name);
+        },
+      };
+      expect(await runEmailDomainChecks({ runtime: worker, workerDb, dns: txtTimeoutDmarcRemovedDns })).toEqual({ checked: 1, failed: 0 });
+      const afterDmarcRemoved = await find(org, 'partial-dns.vn');
+      expect(afterDmarcRemoved).toMatchObject({ status: 'verified', marketingReady: false, checkError: 'dns_unavailable' });
+      expect(afterDmarcRemoved?.records.find((r) => r.purpose === 'dmarc')?.ok).toBe(false);
+    } finally {
+      configureEmail({ spfInclude: null, deploymentFrom: 'Ludy <noreply@ludy.test>' });
+    }
+  });
 });
