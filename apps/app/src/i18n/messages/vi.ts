@@ -5727,9 +5727,13 @@ export const vi = {
       rateError: 'Chưa tính được thuế suất đề xuất. Hãy thử lại.',
       rateConfirm: 'Tôi đã đọc và xác nhận cách tính thuế suất này',
       noCancel: 'Hóa đơn đã phát hành không hủy được, chỉ điều chỉnh hoặc thay thế.',
+      cashRegisterReplaceOnly: 'Hóa đơn khởi tạo từ máy tính tiền (Thông tư 91, khoản 1c Điều 10): khi có sai sót chỉ được lập hóa đơn thay thế, không lập hóa đơn điều chỉnh.',
     },
     subtitle: 'Soạn và kiểm tra bản nháp hóa đơn điện tử bán hàng. Ở bước này chưa phát hành hóa đơn nào.',
     new: 'Tạo bản nháp',
+    quickRetail: 'Bán lẻ nhanh (MTT)',
+    quickRetailBanner: 'Đang mở bản nháp bán lẻ nhanh (MTT): mặc định Người tiêu dùng, ngày hôm nay và ký hiệu máy tính tiền của pháp nhân. Bạn có thể nhờ {finance} soạn nhanh từ tin nhắn đơn hàng hoặc nhập tay khi AI tắt.',
+    quickRetailNoCashSeries: 'Pháp nhân này chưa có ký hiệu máy tính tiền (chữ thứ 4 là M). Bạn vẫn có thể lưu bản nháp với ký hiệu đang chọn hoặc đồng bộ ký hiệu M ở Cài đặt -> Tích hợp.',
     newTitle: 'Bản nháp mới',
     editTitle: 'Sửa bản nháp',
     formTitle: 'Bản nháp hóa đơn bán ra',
@@ -10821,6 +10825,17 @@ export const vi = {
     symbolType: 'loại {letter}',
     registrationNotice:
       '{brand} không xem được việc đăng ký sử dụng hóa đơn điện tử của bạn ở nhà cung cấp này. Hãy hỏi nhà cung cấp, hoặc kiểm tra với cơ quan thuế, xem bạn đã đăng ký chưa. Việc đăng ký và mọi thay đổi (mẫu 01/ĐKTĐ-HĐĐT) làm qua nhà cung cấp hoặc hệ thống thuế.',
+  },
+  einvoiceSeries: {
+    kinds: {
+      standard_coded: 'Có mã CQT',
+      non_coded: 'Không có mã',
+      cash_register: 'Máy tính tiền',
+    },
+    circular94Notice:
+      'Lưu ý Thông tư 94/2026/TT-BTC: người nộp thuế thuộc diện rủi ro cao về thuế bắt buộc dùng hóa đơn có mã của cơ quan thuế (ký hiệu C), không được dùng hóa đơn không có mã (ký hiệu K).',
+    circular91CashRegisterNotice:
+      'Hóa đơn máy tính tiền (ký hiệu M, khoản 1c Điều 10 Thông tư 91/2026/TT-BTC): khi có sai sót chỉ được lập hóa đơn thay thế (không lập hóa đơn điều chỉnh) và truyền dữ liệu lên cơ quan thuế cuối ngày.',
   },
   marketplaceVatRate: {
     title: 'Sàn: thuế GTGT trên doanh thu bán hàng',

@@ -17,10 +17,12 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DateInput } from '../components/date-input.tsx';
+import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldHintId, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
+import { defaultCashRegisterSeries, quickRetailPresetSeriesId, seriesKindOf } from '../lib/einvoice-connections.ts';
 import { reasonButtonOff, reasonFill } from '../lib/einvoice-reason.ts';
 import { applyPrevious } from '../lib/invoice-copy.ts';
 import { closesNoticeConfirm } from '../lib/notice-confirm.ts';
@@ -61,6 +63,13 @@ interface FormState {
 
 const blankLine = (): LineState => ({ description: '', unit: '', quantity: '1', unitPrice: '', vatRate: '10%', ai: null });
 const blankForm = (seriesId: string): FormState => ({ draftId: null, buyerAi: false, date: vietnamToday(), saleDate: '', lateReason: '', seriesId, correction: null, buyer: { kind: 'business', partyId: null, taxCode: '', name: '', address: '', email: '', identityKind: '', identity: '', nationality: '' }, lines: [blankLine()] });
+const quickRetailForm = (series: readonly { id: string; symbol: string; isDefault: boolean }[]): FormState => {
+  const form = blankForm(quickRetailPresetSeriesId(series));
+  return {
+    ...form,
+    buyer: { ...form.buyer, kind: 'consumer' },
+  };
+};
 const fromDraft = (d: EInvoiceDraft): FormState => ({
   draftId: d.id,
   buyerAi: false,
@@ -298,7 +307,7 @@ export function CoworkerBox({ date, room, legalEntityId, invoiceSource, buyerPar
         {/* Locked while a request is pending (#2713): an answer for the old text would otherwise fill the draft beside a text the person has since changed. */}
         <Textarea id="sales-invoice-ai-text" rows={2} value={text} maxLength={EINVOICE_SUGGEST_TEXT_MAX} placeholder={t('placeholder')} disabled={ask.isPending} onChange={(e) => onText(e.target.value)} data-testid="invoice-ai-text" />
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" size="sm" loading={ask.isPending} disabled={text.trim() === '' || ask.isPending} onClick={() => ask.mutate(date)} data-testid="invoice-ai-ask">
+          <Button type="button" variant="outline" size="sm" className="min-h-11 min-w-11" loading={ask.isPending} disabled={text.trim() === '' || ask.isPending} onClick={() => ask.mutate(date)} data-testid="invoice-ai-ask">
             {t('button')}
           </Button>
           <p className="text-xs text-subtle-foreground">{t('hint')}</p>
@@ -331,8 +340,9 @@ export function LateSaleNotice({ id, reason, error, onChange }: { id: string; re
   );
 }
 
-function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null }; onClose: () => void }) {
+function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null }; quickRetail?: boolean; onClose: () => void }) {
   const t = useTranslations('salesInvoices');
+  const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
   const [form, setForm] = useState(initial);
   const [sourceInvoice, setSourceInvoice] = useState<{ draftId: string; buyerPartyId: string } | null>(null);
@@ -361,9 +371,20 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const setLine = (index: number, patch: Partial<LineState>) => setForm((s) => ({ ...s, lines: s.lines.map((l, i) => (i === index ? { ...l, ai: null, ...patch } : l)) }));
   const id = 'sales-invoice';
   const buyer = form.buyer;
+  const selectedSeries = series.find((s) => s.id === form.seriesId);
+  const selectedSeriesKind = seriesKindOf(selectedSeries?.symbol);
+  const missingCashSeries = quickRetail && series.length > 0 && !defaultCashRegisterSeries(series);
   return (
     <Card className="mb-6 block p-4" aria-label={t('formTitle')} data-testid="invoice-form">
       <h2 className="text-base font-medium text-foreground">{form.draftId ? t('editTitle') : t('newTitle')}</h2>
+      {quickRetail && (
+        <Alert className="mt-2" data-testid="invoice-quick-retail-banner">
+          <AlertDescription className="text-xs">
+            <p>{t('quickRetailBanner')}</p>
+            {missingCashSeries && <p className="mt-1 text-subtle-foreground" data-testid="invoice-quick-retail-no-cash-series">{t('quickRetailNoCashSeries')}</p>}
+          </AlertDescription>
+        </Alert>
+      )}
       {handoffPrefill?.active && (
         <p className="mt-1 text-xs text-muted-foreground" data-testid="invoice-acceptance-prefill-note">
           {handoffPrefill.reference
@@ -389,12 +410,22 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           <Label htmlFor={`${id}-series`}>{t('series')}</Label>
           <NativeSelect id={`${id}-series`} value={form.seriesId} aria-invalid={bad('series')} onChange={(e) => setForm((s) => ({ ...s, seriesId: e.target.value }))}>
             <NativeSelectOption value="">{t('seriesChoose')}</NativeSelectOption>
-            {series.map((s) => (
-              <NativeSelectOption key={s.id} value={s.id}>
-                {s.templateNo}/{s.symbol} {s.description}
-              </NativeSelectOption>
-            ))}
+            {series.map((s) => {
+              const kind = seriesKindOf(s.symbol);
+              return (
+                <NativeSelectOption key={s.id} value={s.id}>
+                  {s.templateNo}/{s.symbol}
+                  {kind ? ` (${tSeries(`kinds.${kind}`)})` : ''}
+                  {s.description ? ` ${s.description}` : ''}
+                </NativeSelectOption>
+              );
+            })}
           </NativeSelect>
+          {selectedSeriesKind && (
+            <div className="pt-1">
+              <EInvoiceSeriesBadge kind={selectedSeriesKind} dataTestId="invoice-form-series-badge" />
+            </div>
+          )}
         </div>
         <div className="space-y-1">
           <Label htmlFor={`${id}-kind`}>{t('buyerKind')}</Label>
@@ -407,6 +438,16 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
           </NativeSelect>
         </div>
       </div>
+      {selectedSeriesKind === 'non_coded' && (
+        <Alert className="mt-3" data-testid="invoice-non-coded-notice">
+          <AlertDescription className="text-xs">{tSeries('circular94Notice')}</AlertDescription>
+        </Alert>
+      )}
+      {selectedSeriesKind === 'cash_register' && (
+        <Alert className="mt-3" data-testid="invoice-cash-register-notice">
+          <AlertDescription className="text-xs">{tSeries('circular91CashRegisterNotice')}</AlertDescription>
+        </Alert>
+      )}
       {check.data?.lateSale && <LateSaleNotice id={id} reason={form.lateReason} error={lateReasonIssue ? t(`issues.${lateReasonIssue.code satisfies DraftIssueCode}`, { line: '' }) : null} onChange={(lateReason) => setForm((s) => ({ ...s, lateReason }))} />}
       <PreviousInvoice
         date={form.saleDate || form.date}
@@ -523,7 +564,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
               <p className="pb-2 text-right text-sm tabular-nums" aria-label={t('lineAmount')} data-testid="invoice-line-amount">
                 {computed ? f.money(computed.amount, 'VND') : ''}
               </p>
-              <Button variant="ghost" size="sm" disabled={form.lines.length === 1} onClick={() => setForm((s) => ({ ...s, lines: s.lines.filter((_, i) => i !== index) }))} aria-label={t('removeLine', { n: String(index + 1) })}>
+              <Button variant="ghost" size="sm" className="min-h-11 min-w-11" disabled={form.lines.length === 1} onClick={() => setForm((s) => ({ ...s, lines: s.lines.filter((_, i) => i !== index) }))} aria-label={t('removeLine', { n: String(index + 1) })}>
                 {t('remove')}
               </Button>
             </div>
@@ -535,7 +576,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
             </div>
           );
         })}
-        <Button variant="outline" size="sm" disabled={form.lines.length >= EINVOICE_DRAFT_MAX_LINES} onClick={() => setForm((s) => ({ ...s, lines: [...s.lines, blankLine()] }))} data-testid="invoice-add-line">
+        <Button variant="outline" size="sm" className="min-h-11 min-w-11" disabled={form.lines.length >= EINVOICE_DRAFT_MAX_LINES} onClick={() => setForm((s) => ({ ...s, lines: [...s.lines, blankLine()] }))} data-testid="invoice-add-line">
           {t('addLine')}
         </Button>
       </div>
@@ -573,10 +614,10 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       {check.error && <ErrorText>{errorMessage(check.error)}</ErrorText>}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button loading={save.isPending} disabled={unsaveable} onClick={() => save.mutate()} data-testid="invoice-save">
+        <Button className="min-h-11 min-w-11" loading={save.isPending} disabled={unsaveable} onClick={() => save.mutate()} data-testid="invoice-save">
           {t('save')}
         </Button>
-        <Button variant="ghost" onClick={onClose}>
+        <Button className="min-h-11 min-w-11" variant="ghost" onClick={onClose}>
           {t('cancel')}
         </Button>
       </div>
@@ -607,8 +648,9 @@ export function CorrectionBanner({ correction, originalNumber }: { correction: E
 export function CorrectionAction({ draft, onStarted, openWith = null }: { draft: EInvoiceDraftSummary; onStarted: (draftId: string) => void; openWith?: EInvoiceCorrectionKind | null }) {
   const t = useTranslations('salesInvoices');
   const id = useId();
+  const isCashRegister = (draft.seriesKind ?? seriesKindOf(draft.seriesSymbol)) === 'cash_register';
   const options = useQuery(orpc.einvoice.drafts.correctionOptions.queryOptions({ input: {} }));
-  const [kind, setKind] = useState<EInvoiceCorrectionKind | null>(openWith);
+  const [kind, setKind] = useState<EInvoiceCorrectionKind | null>(isCashRegister && openWith === 'adjustment' ? null : openWith);
   const [reason, setReason] = useState('');
   // The coworker's proposal of the reason code (#3690): the person describes the error, the select is filled with the code proposed and the why is shown as the coworker's; nothing is saved until the
   // correction is started. Once an answer says the model is off or the AI budget is spent, the button stays off.
@@ -673,21 +715,35 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
   });
   // Nothing corrects an invoice that was replaced, nor an adjusting invoice (it is corrected through the invoice it adjusts).
   if (draft.replaced || draft.correction?.kind === 'adjustment') return null;
-  const methods: EInvoiceCorrectionKind[] = draft.correctedBy ? [draft.correctedBy] : ['adjustment', 'replacement'];
+  const allowedMethods: EInvoiceCorrectionKind[] = isCashRegister ? ['replacement'] : ['adjustment', 'replacement'];
+  const methods: EInvoiceCorrectionKind[] = draft.correctedBy ? allowedMethods.filter((m) => m === draft.correctedBy) : allowedMethods;
+  if (methods.length === 0) return null;
   const number = draft.issuedNumber ?? '-';
   return (
     <div className="mt-2" data-testid="invoice-correction">
       {kind === null ? (
-        <span className="flex flex-wrap gap-1">
-          {methods.map((m) => (
-            <Button key={m} variant="outline" size="sm" onClick={() => setKind(m)} data-testid={`invoice-correct-${m}`}>
-              {m === 'adjustment' ? t('correction.adjust') : t('correction.replace')}
-            </Button>
-          ))}
-        </span>
+        <>
+          <span className="flex flex-wrap gap-1">
+            {methods.map((m) => (
+              <Button key={m} variant="outline" size="sm" className="min-h-11 md:min-h-8" onClick={() => setKind(m)} data-testid={`invoice-correct-${m}`}>
+                {m === 'adjustment' ? t('correction.adjust') : t('correction.replace')}
+              </Button>
+            ))}
+          </span>
+          {isCashRegister && (
+            <p className="mt-1 text-xs text-subtle-foreground" data-testid="invoice-correction-cash-register-note">
+              {t('correction.cashRegisterReplaceOnly')}
+            </p>
+          )}
+        </>
       ) : (
         <Card className="block p-3" data-testid="invoice-correction-panel">
           <p className="text-sm font-medium">{kind === 'adjustment' ? t('correction.panelAdjust', { number }) : t('correction.panelReplace', { number })}</p>
+          {isCashRegister && (
+            <p className="mt-1 text-xs text-subtle-foreground" data-testid="invoice-correction-cash-register-note">
+              {t('correction.cashRegisterReplaceOnly')}
+            </p>
+          )}
           {draft.correctedBy && <p className="mt-1 text-xs text-subtle-foreground">{t('correction.methodKept', { method: draft.correctedBy === 'adjustment' ? t('correction.methodAdjustment') : t('correction.methodReplacement') })}</p>}
           {options.error ? (
             <div className="mt-2" data-testid="invoice-correction-options-error">
@@ -817,7 +873,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
                   </p>
                 )}
                 {proposal.precedentNote && <p className="mt-1 text-subtle-foreground" data-testid="invoice-correction-rate-precedent">{proposal.precedentNote}</p>}
-                <label className="mt-2 flex items-start gap-2">
+                <label className="mt-2 flex min-h-11 items-center gap-2">
                   <input type="checkbox" checked={rateConfirmed} onChange={(e) => setRateConfirmed(e.target.checked)} data-testid="invoice-correction-rate-confirm" />
                   <span>{t('correction.rateConfirm')}</span>
                 </label>
@@ -826,7 +882,7 @@ export function CorrectionAction({ draft, onStarted, openWith = null }: { draft:
           </div>
           {start.error && <ErrorText>{errorMessage(start.error)}</ErrorText>}
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button size="sm" loading={start.isPending} disabled={reason === '' || (needsAgreement && file === null) || proposal === null || !rateConfirmed} onClick={() => start.mutate(kind)} data-testid="invoice-correction-start">
+            <Button size="sm" className="min-h-11 md:min-h-8" loading={start.isPending} disabled={reason === '' || (needsAgreement && file === null) || proposal === null || !rateConfirmed} onClick={() => start.mutate(kind)} data-testid="invoice-correction-start">
               {t('correction.start')}
             </Button>
             <Button
@@ -1127,7 +1183,7 @@ function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canAp
   return (
     <div className="mt-2" data-testid="invoice-issue">
       {notice === null && !stepUp && (
-        <Button size="sm" loading={busy} disabled={busy} onClick={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())} data-testid="invoice-issue-button" title={t('issueHint')}>
+        <Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} disabled={busy} onClick={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())} data-testid="invoice-issue-button" title={t('issueHint')}>
           {t('issue')}
         </Button>
       )}
@@ -1172,6 +1228,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     refetchInterval: (query) => (query.state.data?.some((d) => d.state === 'submitting' || d.state === 'pending' || (d.state === 'issued' && !d.evidenceStored)) ? 3000 : false),
   });
   const [editing, setEditing] = useState<FormState | null>(null);
+  const [editingMode, setEditingMode] = useState<'standard' | 'quick_retail'>('standard');
   const [prefillDismissedKey, setPrefillDismissedKey] = useState<string | null>(null);
   const sync = useMutation({ mutationFn: () => client.einvoice.series.sync({ legalEntityId: entity.legalEntityId ?? null, provider: 'sandbox' }), onSuccess: refresh });
   const remove = useMutation({ mutationFn: (draftId: string) => client.einvoice.drafts.delete({ draftId }), onSuccess: refresh });
@@ -1225,11 +1282,18 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         }
       : null);
   const activeFormKey = editing
-    ? (editing.draftId ?? 'new')
+    ? (editing.draftId ?? (editingMode === 'quick_retail' ? 'quick-retail' : 'new'))
     : `prefill:${activePrefillKey}:${defaultSeries?.id ?? ''}`;
+
+  const openQuickRetail = () => {
+    if (activePrefillKey) setPrefillDismissedKey(activePrefillKey);
+    setEditingMode('quick_retail');
+    setEditing(quickRetailForm(series));
+  };
 
   const open = async (draftId: string | null) => {
     if (activePrefillKey) setPrefillDismissedKey(activePrefillKey);
+    setEditingMode('standard');
     if (draftId === null) {
       setEditing(blankForm(defaultSeries?.id ?? ''));
       return;
@@ -1244,9 +1308,14 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         subtitle={t('subtitle')}
         actions={
           canWrite ? (
-            <Button disabled={activeForm !== null} onClick={() => void open(null)} data-testid="invoice-new">
-              {t('new')}
-            </Button>
+            <>
+              <Button variant="outline" className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={openQuickRetail} data-testid="invoice-quick-retail">
+                {t('quickRetail')}
+              </Button>
+              <Button className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={() => void open(null)} data-testid="invoice-new">
+                {t('new')}
+              </Button>
+            </>
           ) : undefined
         }
       />
@@ -1280,9 +1349,11 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
           series={series}
           legalEntityId={entity.legalEntityId}
           originalNumber={activeForm.correction ? (drafts.data?.find((d) => d.id === activeForm.correction?.originalDraftId)?.issuedNumber ?? null) : null}
+          quickRetail={editing !== null && editingMode === 'quick_retail'}
           {...(prefillActive ? { handoffPrefill: { active: true, reference: prefill?.reference?.trim() || null } } : {})}
           onClose={() => {
             setEditing(null);
+            setEditingMode('standard');
             if (activePrefillKey) setPrefillDismissedKey(activePrefillKey);
           }}
         />
@@ -1302,6 +1373,12 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               <TableCell data-label={t('total')} className={NUM}>{f.money(d.total, 'VND')}</TableCell>
               <TableCell data-label={t('status')}>
                 <Badge variant="secondary">{t(STATE_KEY[d.state as keyof typeof STATE_KEY] ?? 'states.failed')}</Badge>
+                {(d.seriesSymbol !== null || d.seriesKind !== null) && (
+                  <span className="ml-2 inline-flex flex-wrap items-center gap-1" data-testid="invoice-draft-series">
+                    {d.seriesSymbol && <span className="text-xs text-subtle-foreground tabular-nums">{d.seriesSymbol}</span>}
+                    <EInvoiceSeriesBadge kind={d.seriesKind} symbol={d.seriesSymbol} />
+                  </span>
+                )}
                 {d.issuedNumber !== null && <span className="ml-2 text-xs text-subtle-foreground">{t('issuedNumber', { number: d.issuedNumber })}</span>}
                 {d.state === 'issued' && !d.evidenceStored && <span className="ml-2 text-xs text-subtle-foreground">{t('evidencePending')}</span>}
                 {d.issueCount > 0 && <span className="ml-2 text-xs text-subtle-foreground">{t('issueCount', { count: String(d.issueCount) })}</span>}
