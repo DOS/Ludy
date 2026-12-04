@@ -137,9 +137,19 @@ export const zHrAdvanceSettings = z.object({
 });
 export type HrAdvanceSettings = z.infer<typeof zHrAdvanceSettings>;
 
+function percentToBasisPoints(raw: string): bigint {
+  const [whole, frac = ''] = raw.trim().split('.');
+  return BigInt(whole || '0') * 100n + BigInt(frac.padEnd(2, '0'));
+}
+
 export const zHrAdvanceSettingsSet = z.strictObject({
   capPercent: zHrWage.refine(
-    (v) => /^\d{1,3}(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0 && Number(v) <= 100,
+    (v) => {
+      const trimmed = v.trim();
+      if (!/^\d{1,3}(\.\d{1,2})?$/.test(trimmed)) return false;
+      const bp = percentToBasisPoints(trimmed);
+      return bp > 0n && bp <= 10000n;
+    },
     'capPercent must be between 0.01 and 100',
   ),
   capMode: z.enum(HR_SALARY_ADVANCE_CAP_MODES),

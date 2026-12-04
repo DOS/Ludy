@@ -1147,13 +1147,6 @@ export const salaryAdvanceList = defineQuery({
       .selectFrom('ludy_hr.salary_advance_request as r')
       .leftJoin('ludy_hr.payroll_employee as e', (j) => j.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.employee_id'))
       .leftJoin('ludy_hr.department as d', (j) => j.onRef('d.org_id', '=', 'r.org_id').onRef('d.id', '=', 'r.department_id'))
-      .leftJoin('ludy_hr.payroll_run as pr', (j) =>
-        j
-          .onRef('pr.org_id', '=', 'r.org_id')
-          .onRef('pr.legal_entity_id', '=', 'r.legal_entity_id')
-          .onRef('pr.month', '=', 'r.month')
-          .on('pr.status', '!=', 'draft'),
-      )
       .select([
         'r.id', 'r.legal_entity_id', 'r.employee_id', 'e.display_name as employee_name',
         'r.department_id', 'd.name as department_name', 'r.month', 'r.amount',
@@ -1161,7 +1154,6 @@ export const salaryAdvanceList = defineQuery({
         'r.reason', 'r.status',
         'r.l1_approver_user_id', 'r.l1_acted_at', 'r.final_acted_by', 'r.final_acted_at',
         'r.decision_note', 'r.payroll_run_id',
-        sql<boolean>`pr.id IS NOT NULL`.as('payroll_run_locked'),
         'r.created_by', 'r.created_at', 'r.updated_at',
       ])
       .where('r.org_id', '=', ctx.orgId);
@@ -1182,15 +1174,26 @@ export const salaryAdvanceList = defineQuery({
       loadInstallmentsByRequestId(ctx.trx, ctx.orgId, rows.map((r) => r.id)),
     ]);
 
+    const lockedMonthsByEntity = new Map<string, Set<string>>();
+    for (const leId of new Set(rows.map((row) => row.legal_entity_id))) {
+      lockedMonthsByEntity.set(leId, new Set(await loadLockedPayrollMonths(ctx.trx, ctx.orgId, leId)));
+    }
+
     return rows.map((row) => {
-      const view = mapAdvanceView(row, {
-        callerUserId,
-        callerRole: role,
-        callerEmployeeId: emp?.id ?? null,
-        managedDeptIds,
-        soleOwnerOpc,
-        installments: installmentsByReq.get(row.id) ?? [],
-      });
+      const installments = installmentsByReq.get(row.id) ?? [];
+      const entityLocked = lockedMonthsByEntity.get(row.legal_entity_id);
+      const rowLocked = Boolean(entityLocked?.has(row.month) || installments.some((i) => entityLocked?.has(i.month)));
+      const view = mapAdvanceView(
+        { ...row, payroll_run_locked: rowLocked },
+        {
+          callerUserId,
+          callerRole: role,
+          callerEmployeeId: emp?.id ?? null,
+          managedDeptIds,
+          soleOwnerOpc,
+          installments,
+        },
+      );
       const dept = row.department_id ? deptMeta.get(row.department_id) : undefined;
       if (dept && dept.active && dept.managerUserId && dept.managerUserId !== callerUserId) {
         view.canApproveL1 = false;

@@ -315,13 +315,38 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_req_emp uuid;
   v_req_le uuid;
+  v_req_status text;
+  v_req_months integer;
+  v_req_amount numeric(14, 2);
+  v_scheduled_total numeric(14, 2);
 BEGIN
-  SELECT r.employee_id, r.legal_entity_id
-    INTO v_req_emp, v_req_le
+  SELECT r.employee_id, r.legal_entity_id, r.status, r.installment_months, r.amount
+    INTO v_req_emp, v_req_le, v_req_status, v_req_months, v_req_amount
     FROM ludy_hr.salary_advance_request r
    WHERE r.org_id = NEW.org_id AND r.id = NEW.request_id;
   IF NOT FOUND OR v_req_emp IS DISTINCT FROM NEW.employee_id OR v_req_le IS DISTINCT FROM NEW.legal_entity_id THEN
     RAISE EXCEPTION 'salary_advance_installment: parent request mismatch' USING ERRCODE = '42501';
+  END IF;
+  IF v_req_status NOT IN ('pending_l1', 'pending_final') THEN
+    RAISE EXCEPTION 'salary_advance_installment: parent request must be pending before inserting installments' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.installment_no < 1 OR NEW.installment_no > v_req_months THEN
+    RAISE EXCEPTION 'salary_advance_installment: installment_no exceeds parent installment_months' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.status IS DISTINCT FROM 'scheduled' OR NEW.payroll_run_id IS NOT NULL THEN
+    RAISE EXCEPTION 'salary_advance_installment: new installment must be unlinked scheduled' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.amount > v_req_amount THEN
+    RAISE EXCEPTION 'salary_advance_installment: amount exceeds parent request amount' USING ERRCODE = '42501';
+  END IF;
+  SELECT COALESCE(SUM(i.amount), 0)
+    INTO v_scheduled_total
+    FROM ludy_hr.salary_advance_installment i
+   WHERE i.org_id = NEW.org_id
+     AND i.request_id = NEW.request_id
+     AND i.status <> 'cancelled';
+  IF v_scheduled_total > v_req_amount THEN
+    RAISE EXCEPTION 'salary_advance_installment: total scheduled installments exceed parent request amount' USING ERRCODE = '42501';
   END IF;
   RETURN NULL;
 END $$;
@@ -414,6 +439,9 @@ BEGIN
    WHERE r.org_id = v_org AND r.id = OLD.request_id;
 
   IF NEW.status = 'cancelled' THEN
+    IF v_req_status IS NULL OR v_req_status NOT IN ('rejected', 'cancelled') THEN
+      RAISE EXCEPTION 'salary_advance_installment: HR_ADVANCE_INSTALLMENT_PARENT_ACTIVE' USING ERRCODE = '42501';
+    END IF;
     IF NEW.payroll_run_id IS NOT NULL OR OLD.payroll_run_id IS NOT NULL THEN
       RAISE EXCEPTION 'salary_advance_installment: cannot cancel linked installment' USING ERRCODE = '42501';
     END IF;
@@ -597,7 +625,7 @@ DECLARE
   v_emp uuid;
   v_terms jsonb;
 BEGIN
-  IF pg_catalog.current_setting('ludy.org_purge', true) = '1' THEN
+  IF TG_OP = 'DELETE' AND NULLIF(pg_catalog.current_setting('ludy.org_purge', true), '') = OLD.org_id::text THEN
     RETURN NULL;
   END IF;
   v_org := COALESCE(NEW.org_id, OLD.org_id);

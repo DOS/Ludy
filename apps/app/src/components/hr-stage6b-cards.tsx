@@ -57,6 +57,16 @@ const optionalNote = (notes: Record<string, string>, id: string): { note?: strin
   return trimmed ? { note: trimmed } : {};
 };
 
+function findLockedAdvanceMonth(item: HrAdvanceRequestView, lockedRunMonths: Set<string>): string | null {
+  if (lockedRunMonths.has(`${item.legalEntityId}:${item.month}`)) return item.month;
+  const lockedInst = (item.installments ?? []).find((inst) =>
+    lockedRunMonths.has(`${item.legalEntityId}:${inst.month}`),
+  );
+  if (lockedInst) return lockedInst.month;
+  if (item.payrollRunLocked === true) return item.month;
+  return null;
+}
+
 function ApprovalQueueRow(props: {
   id: string;
   testId: string;
@@ -361,7 +371,17 @@ export function HrSelfAdvanceTripCards({
   const advL1Queue = advList.data?.l1Queue ?? [];
   const lockedMonths = new Set(advList.data?.lockedMonths ?? []);
   const advMonthTrimmed = advMonth.trim();
-  const isAdvMonthLocked = /^\d{4}-(0[1-9]|1[0-2])$/.test(advMonthTrimmed) && lockedMonths.has(advMonthTrimmed);
+  const lockedScheduleMonths = new Set<string>(preview?.lockedInstallmentMonths ?? []);
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(advMonthTrimmed)) {
+    const [startY, startM] = advMonthTrimmed.split('-').map((part) => Number.parseInt(part, 10));
+    for (let idx = 0; idx < parsedInstallmentMonths; idx += 1) {
+      const d = new Date(Date.UTC(startY, startM - 1 + idx, 1));
+      const m = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      if (lockedMonths.has(m)) lockedScheduleMonths.add(m);
+    }
+  }
+  const isAdvMonthLocked = lockedScheduleMonths.size > 0 || Boolean(preview?.payrollRunLocked);
+  const advLockedMonthDisplay = [...lockedScheduleMonths][0] ?? advMonthTrimmed;
   const trips = tripList.data?.items ?? [];
   const tripL1Queue = tripList.data?.l1Queue ?? [];
 
@@ -564,7 +584,7 @@ export function HrSelfAdvanceTripCards({
                 className="sm:col-span-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs font-medium text-warning"
                 data-testid="hr-self-advance-month-locked"
               >
-                {t('advanceMonthLockedNotice', { month: advMonthTrimmed })}
+                {t('advanceMonthLockedNotice', { month: advLockedMonthDisplay })}
               </p>
             )}
             <div className="sm:col-span-3 flex flex-wrap items-center gap-3">
@@ -1341,7 +1361,8 @@ export function HrStage6bApprovalQueues(
           ) : (
             <div ref={advQueueRef} className="space-y-3">
               {pendingAdvances.map((item) => {
-                const runLocked = item.payrollRunLocked === true || lockedRunMonths.has(`${item.legalEntityId}:${item.month}`);
+                const lockedMonth = findLockedAdvanceMonth(item, lockedRunMonths);
+                const runLocked = lockedMonth !== null;
                 return (
                   <ApprovalQueueRow
                     key={item.id}
@@ -1374,7 +1395,7 @@ export function HrStage6bApprovalQueues(
                     onNoteChange={(val) => setAdvNotes((prev) => ({ ...prev, [item.id]: val }))}
                     canApproveL1={item.canApproveL1 && !runLocked}
                     canApproveFinal={item.canApproveFinal && !runLocked}
-                    lockedNotice={runLocked ? t('runLockedNotice', { month: item.month }) : undefined}
+                    lockedNotice={lockedMonth !== null ? t('runLockedNotice', { month: lockedMonth }) : undefined}
                     busy={advDecide.isPending}
                     l1Loading={advDecide.isPending && advDecide.variables?.requestId === item.id && advDecide.variables.action === 'l1'}
                     finalLoading={advDecide.isPending && advDecide.variables?.requestId === item.id && advDecide.variables.action === 'final'}
@@ -1403,7 +1424,8 @@ export function HrStage6bApprovalQueues(
           )}
           {advDecide.error && <ErrorText>{errorMessage(advDecide.error)}</ErrorText>}
           {activeAdvance ? (() => {
-            const runLocked = activeAdvance.payrollRunLocked === true || lockedRunMonths.has(`${activeAdvance.legalEntityId}:${activeAdvance.month}`);
+            const lockedMonth = findLockedAdvanceMonth(activeAdvance, lockedRunMonths);
+            const runLocked = lockedMonth !== null;
             return (
               <HrApprovalPeekSheet
                 peek={advPeek}
@@ -1422,9 +1444,9 @@ export function HrStage6bApprovalQueues(
                   ...(activeAdvance.reason ? [{ label: th('peek.reason'), value: activeAdvance.reason, span2: true }] : []),
                 ]}
                 extraContent={
-                  runLocked ? (
+                  lockedMonth !== null ? (
                     <p className="text-xs font-medium text-warning" data-testid="hr-advance-peek-locked">
-                      {t('runLockedNotice', { month: activeAdvance.month })}
+                      {t('runLockedNotice', { month: lockedMonth })}
                     </p>
                   ) : null
                 }

@@ -436,7 +436,7 @@ suite('HR Stage 10B salary advance cap, preview, and multi-run installment offse
       reason: 'Tạm ứng cần xóa PII',
     });
 
-    // Direct INSERT into salary_advance_installment as user fails trigger guard (42501).
+    // Direct INSERT (installment_no > installment_months) and direct UPDATE to 'cancelled' on an active parent reject with 42501.
     const client = await appPool.connect();
     try {
       await client.query('BEGIN');
@@ -449,8 +449,58 @@ suite('HR Stage 10B salary advance cap, preview, and multi-run installment offse
         ),
       ).rejects.toMatchObject({ code: '42501' });
       await client.query('ROLLBACK');
+
+      await client.query('BEGIN');
+      await enterUser(client, o.staff, o.orgId);
+      await expect(
+        client.query(
+          `UPDATE ludy_hr.salary_advance_installment
+              SET status = 'cancelled'
+            WHERE org_id = $1 AND request_id = $2 AND installment_no = 1`,
+          [o.orgId, adv.requestId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await client.query('ROLLBACK');
     } finally {
       client.release();
+    }
+
+    // Approved request installments also block direct UPDATE ... SET status = 'cancelled' even by owner/staff.
+    const advApproved = await o.exec<HrSelfAdvanceSubmitResult>(o.staff, 'hr.self.salary_advance.submit', {
+      month: '2026-11',
+      amount: '1000000',
+      installmentMonths: 2,
+      reason: 'Tạm ứng đã duyệt chặn hủy trực tiếp kỳ trả góp',
+    });
+    await o.exec(o.mgr, 'hr.salary_advance.approve_l1', { requestId: advApproved.requestId });
+    await o.exec(o.owner, 'hr.salary_advance.approve_final', { requestId: advApproved.requestId });
+    const approvedClient = await appPool.connect();
+    try {
+      await approvedClient.query('BEGIN');
+      await enterUser(approvedClient, o.staff, o.orgId);
+      await expect(
+        approvedClient.query(
+          `UPDATE ludy_hr.salary_advance_installment
+              SET status = 'cancelled'
+            WHERE org_id = $1 AND request_id = $2 AND installment_no = 2`,
+          [o.orgId, advApproved.requestId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await approvedClient.query('ROLLBACK');
+
+      await approvedClient.query('BEGIN');
+      await enterUser(approvedClient, o.owner, o.orgId);
+      await expect(
+        approvedClient.query(
+          `UPDATE ludy_hr.salary_advance_installment
+              SET status = 'cancelled'
+            WHERE org_id = $1 AND request_id = $2 AND installment_no = 2`,
+          [o.orgId, advApproved.requestId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await approvedClient.query('ROLLBACK');
+    } finally {
+      approvedClient.release();
     }
 
     // Cross-org isolation.
