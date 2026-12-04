@@ -255,7 +255,8 @@ describe('the guard over every org\'s live calls in a worker process (#2172)', (
     const a = adapter(async () => ({ busy: [] }));
     expect(await guarded(runtime, a, createLiveGuard({ perMinute: 1 }))).toEqual({ asked: 1, busy: 0, limited: 1 });
     expect(a.asked).toHaveLength(1);
-    expect(taken(calls)).toEqual([CONN_A]);
+    // The slot is checked without being taken, so both connections reach the org's budget; the second finds the slot gone.
+    expect(taken(calls)).toEqual([CONN_A, CONN_B]);
   });
 
   it('takes a deployment slot only after the org\'s own budget allowed the call, so an org over its budget starves nobody', async () => {
@@ -264,7 +265,12 @@ describe('the guard over every org\'s live calls in a worker process (#2172)', (
     expect(await guarded(over.runtime, adapter(async () => ({ busy: [] })), guard)).toEqual({ asked: 0, busy: 0, limited: 2 });
     // The slot is still free for another org.
     const a = adapter(async () => ({ busy: [] }));
-    expect(await guarded(fakeRuntime(target, [connA]).runtime, a, guard, OTHER_ORG)).toEqual({ asked: 1, busy: 0 });
+    const otherSealed = (() => {
+      const o = vault.seal(JSON.stringify({ accessToken: 'a-2', refreshToken: 'r-2' }), calendarBinding(OTHER_ORG, 'google', ACCOUNT));
+      return { provider: 'google', externalAccount: ACCOUNT, keyId: o.keyId, envelope: o.envelope.toString('base64') };
+    })();
+    const other = fakeRuntime(target, [connA], { credential: () => otherSealed });
+    expect(await guarded(other.runtime, a, guard, OTHER_ORG)).toEqual({ asked: 1, busy: 0 });
     expect(a.asked).toHaveLength(1);
   });
 
