@@ -27,7 +27,7 @@ export const emailConfirmMailTemplate: MailTemplate = {
       wrapKey,
       `email.opt_in_token:${parsed.contactPointId}:${parsed.topicId}`,
     );
-    const confirmUrl = new URL(`/-/f/confirm/${encodeURIComponent(rawToken)}`, input.publicUrl).toString();
+    const confirmUrl = new URL(`/-/f/confirm/${encodeURIComponent(rawToken)}`, input.apiPublicUrl || input.publicUrl).toString();
     return renderSignupConfirmMail(parsed, { confirmUrl });
   },
 };

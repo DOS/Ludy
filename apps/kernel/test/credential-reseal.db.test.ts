@@ -207,8 +207,8 @@ suite('credential reseal after a key rotation on PostgreSQL (#776)', () => {
         level: 'error',
         line:
           `[credential-reseal] ERROR sealed under a key this worker cannot open: ${oldKey.id} (1 active). The key was lost, or CREDENTIAL_KEY_PREVIOUS ` +
-          'removed before they were resealed: set that key again as CREDENTIAL_KEY_PREVIOUS on the API and the worker, or reconnect those ' +
-          'channels and save those team chats again (docs/runbooks/credential-key.md)',
+          'removed before they were resealed: set that key again as CREDENTIAL_KEY_PREVIOUS on the API and the worker, or reconnect or ' +
+          're-save the affected credentials (docs/runbooks/credential-key.md)',
       },
     ]);
     expect(JSON.stringify(log)).not.toContain('token-lost');

@@ -3975,7 +3975,7 @@ export function createHttpApp(deps: HttpDeps) {
           metaSha256,
           expectedFormVersion: isJson ? formVersion : (formVersion ?? ''),
           mailer: deps.mailer,
-          publicUrl: appUrl(config),
+          publicUrl: config.PUBLIC_URL,
         });
         if (!submitted) return emailNotFound(c);
         if (isJson) {
