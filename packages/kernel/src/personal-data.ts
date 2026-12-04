@@ -1854,7 +1854,7 @@ async function invoiceReadCounts(trx: QueryContext['trx'], orgId: string, probe:
         FROM (
           SELECT (f.held_until IS NOT NULL
                   OR EXISTS (SELECT 1 FROM ${POSTED_DOCUMENT} WHERE d.org_id = f.org_id AND d.source_file_id = f.id)
-                  OR EXISTS (SELECT 1 FROM ludy_kernel.extraction x WHERE x.org_id = f.org_id AND x.file_id = f.id
+                  OR EXISTS (SELECT 1 FROM ludy_kernel.extraction x WHERE x.org_id = f.org_id AND x.file_id = f.id AND x.method IN ('einvoice_xml', 'pdf_text_ai', 'image_ai')
                                AND EXISTS (SELECT 1 FROM ${POSTED_DOCUMENT} WHERE d.org_id = x.org_id AND d.proposal_id = x.original_of_proposal_id))) AS posted
             FROM ludy_kernel.file f
            WHERE f.org_id = ${orgId}::uuid AND ${freeTextMatch(probe, sql.ref('f.filename'))}
