@@ -28,7 +28,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { dropFollowupPayloads, lockFollowup } from './followup-erase.ts';
 
-// The quote and the text copied from a meeting into roadmap signals and triage items (#6037): cleared by the system's own definer, which answers how many rows it changed (never what they held).
+// The quote and the text copied from a meeting into roadmap signals, triage items (#6037), and unedited deal-update task descriptions (#6245): cleared by the system's own definer, which answers how many rows it changed (never what they held).
 async function clearCopies(ctx: CommandContext, meetingId: string): Promise<number> {
   const { rows } = await sql<{ n: number }>`SELECT ludy_meetings.meeting_copies_clear(${meetingId}::uuid) AS n`.execute(ctx.trx);
   return Number(rows[0]?.n ?? 0);
@@ -203,7 +203,7 @@ export const meetingRetentionShred = defineCommand({
       const { rows } = await sql<{ n: number }>`
         SELECT ludy_meetings.meeting_draft_purge(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS n`.execute(ctx.trx);
       const rowCount = rows[0]?.n ?? 0;
-      // The quote and the text copied from the meeting into roadmap signals and triage items go with its drafts when the purge deleted rows (#6037).
+      // The quote and the text copied from the meeting into roadmap signals, triage items (#6037), and unedited deal-update task descriptions (#6245) go with its drafts when the purge deleted rows.
       const draftCopies = rowCount > 0 ? await clearCopies(ctx, input.meetingId) : 0;
       // The follow-up mails hold a copy of the draft the purge just deleted: it goes with it, as with a redaction (#5945). Only when the purge deleted rows.
       const draftMailPayloads = rowCount > 0 ? await dropFollowupPayloads(ctx, input.meetingId) : 0;
@@ -218,7 +218,7 @@ export const meetingRetentionShred = defineCommand({
       applied = rows[0]?.done === true;
       // The follow-up mails hold a copy of the text the purge just deleted: it goes with it (#3016). Only when the purge ran (a meeting not yet due keeps its text).
       if (applied) mailPayloads = await dropFollowupPayloads(ctx, input.meetingId);
-      // The quote and the text copied into roadmap signals and triage items (#6037) go in the same statement: the purge deleted the meeting row, and the delete trigger clears them. The audit row holds no count of
+      // The quote and the text copied into roadmap signals, triage items (#6037), and unedited deal-update task descriptions (#6245) go in the same statement: the purge deleted the meeting row, and the delete trigger clears them. The audit row holds no count of
       // them (the draft shred, which keeps the meeting, calls the definer itself and records its count).
     } else {
       const { rows } = await sql<{ n: number }>`

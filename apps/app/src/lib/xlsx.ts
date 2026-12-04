@@ -22,6 +22,9 @@ export class XlsxError extends Error {
 export interface SheetCell {
   kind: 'number' | 'text';
   value: string;
+  // A number cell shown with an all-zero format of this many digits ("0000000000"): Excel stores 123456789 and shows
+  // 0123456789, so a long code such as a bank account keeps its leading zeros on screen only (#2484, #6384). Absent for every other cell.
+  pad?: number;
 }
 
 // Rows by their 1-based number; cells by 0-based column (A = 0). Missing cells are absent.
@@ -337,6 +340,40 @@ function sharedStrings(xml: string): string[] {
   return [...elements(unprefix(xml), 'si')].map((si) => runText(si.body ?? ''));
 }
 
+const ZERO_PAD_FORMAT = /^0{6,30}$/;
+
+// Style index -> digit width for custom all-zero formats of 6 to 30 digits ("0000000000", #6384).
+function paddedStyles(xml: string | null): ReadonlyMap<number, number> {
+  const padded = new Map<number, number>();
+  if (!xml) return padded;
+  const unprefixed = unprefix(xml);
+  const custom = new Map<number, number>();
+  const numFmts = firstBody(unprefixed, 'numFmts');
+  if (numFmts !== null) {
+    for (const fmt of elements(numFmts, 'numFmt')) {
+      const attrs = attributes(fmt.attrs);
+      const rawId = attrs.get('numFmtId')?.trim() ?? '';
+      const code = attrs.get('formatCode');
+      if (!/^\d+$/.test(rawId) || code === undefined || !ZERO_PAD_FORMAT.test(code)) continue;
+      custom.set(Number(rawId), code.length);
+    }
+  }
+  if (custom.size === 0) return padded;
+  // Only <cellXfs> entries are indexed by cell style `s`; <cellStyleXfs> holds named base styles and must not shift indices.
+  const cellXfs = firstBody(unprefixed, 'cellXfs');
+  if (cellXfs === null) return padded;
+  let index = 0;
+  for (const xf of elements(cellXfs, 'xf')) {
+    const rawId = attributes(xf.attrs).get('numFmtId')?.trim() ?? '0';
+    if (/^\d+$/.test(rawId)) {
+      const width = custom.get(Number(rawId));
+      if (width !== undefined) padded.set(index, width);
+    }
+    index++;
+  }
+  return padded;
+}
+
 // "AB12" -> column 27 (0-based), row 12.
 function cellRef(ref: string): { col: number; row: number } | null {
   const m = /^([A-Z]{1,3})(\d+)$/.exec(ref.toUpperCase());
@@ -346,7 +383,7 @@ function cellRef(ref: string): { col: number; row: number } | null {
   return { col: col - 1, row: Number(m[2]) };
 }
 
-function sheetRows(xml: string, strings: readonly string[]): SheetRows {
+function sheetRows(xml: string, strings: readonly string[], padded: ReadonlyMap<number, number> = new Map()): SheetRows {
   const rows: SheetRows = new Map();
   let nextRow = 1;
   for (const row of elements(unprefix(xml), 'row')) {
@@ -367,7 +404,14 @@ function sheetRows(xml: string, strings: readonly string[]): SheetRows {
       let cell: SheetCell | null = null;
       if (type === 's') cell = value === null ? null : { kind: 'text', value: strings[Number(value)] ?? '' };
       else if (type === 'inlineStr') cell = { kind: 'text', value: runText(firstBody(body, 'is') ?? '') };
-      else if (type === 'n') cell = value === null ? null : { kind: 'number', value: value.trim() };
+      else if (type === 'n') {
+        if (value !== null) {
+          const trimmed = value.trim();
+          const rawStyle = attrs.get('s')?.trim() ?? '0';
+          const pad = /^\d+$/.test(rawStyle) ? padded.get(Number(rawStyle)) : undefined;
+          cell = pad === undefined ? { kind: 'number', value: trimmed } : { kind: 'number', value: trimmed, pad };
+        }
+      }
       // A boolean as the word Excel shows, so it never reads as the amount 1 or 0; error and date cells as stored.
       else if (type === 'b') cell = value === null ? null : { kind: 'text', value: value.trim() === '1' ? 'TRUE' : 'FALSE' };
       else if (value !== null) cell = { kind: 'text', value };
@@ -419,8 +463,8 @@ export async function readFirstSheet(file: Uint8Array, options: ReadOptions = {}
   // The extension lists (x14 data validations, conditional formats) hold formulas that belong to no cell: they are left out.
   const cells = sheet.replace(/<((?:[A-Za-z_][\w.-]*:)?extLst)[\s>][\s\S]*?<\/\1>/g, '');
   if (options.refuseFormulas && /<(?:[A-Za-z_][\w.-]*:)?f[\s>/]/.test(cells)) throw new XlsxError('formula', 'the sheet holds a formula cell');
-  const strings = await text('xl/sharedStrings.xml');
-  return sheetRows(sheet, strings ? sharedStrings(strings) : []);
+  const [strings, styles] = await Promise.all([text('xl/sharedStrings.xml'), text('xl/styles.xml')]);
+  return sheetRows(sheet, strings ? sharedStrings(strings) : [], paddedStyles(styles));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
