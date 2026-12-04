@@ -442,7 +442,6 @@ export type EmailImportCommitResult = z.infer<typeof zEmailImportCommitResult>;
 export const zEmailSignupConfirmMailPayload = z.strictObject({
   contactPointId: zId,
   topicId: zId,
-  consentEventId: zId.optional(),
   orgName: z.string().max(200),
   topicName: z.string().max(120),
   preferenceText: z.string().max(500),

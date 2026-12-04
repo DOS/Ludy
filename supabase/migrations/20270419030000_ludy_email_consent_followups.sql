@@ -709,6 +709,7 @@ DECLARE
   v_cp_hash text;
   v_latest_event_id uuid;
   v_latest_action text;
+  v_latest_basis text;
   v_latest_created_at timestamptz;
   v_superseded_by_suppression boolean := false;
   v_source text := 'double_opt_in';
@@ -749,8 +750,8 @@ BEGIN
     );
   END IF;
 
-  SELECT ce.id, ce.action, ce.source, COALESCE(NULLIF(pg_catalog.btrim(ce.evidence ->> 'consentTextVersion'), ''), 'v1'), ce.created_at
-    INTO v_latest_event_id, v_latest_action, v_source, v_version, v_latest_created_at
+  SELECT ce.id, ce.action, ce.basis, ce.source, COALESCE(NULLIF(pg_catalog.btrim(ce.evidence ->> 'consentTextVersion'), ''), 'v1'), ce.created_at
+    INTO v_latest_event_id, v_latest_action, v_latest_basis, v_source, v_version, v_latest_created_at
     FROM ludy_email.consent_event ce
    WHERE ce.org_id = v_org AND ce.contact_point_id = p_contact_point_id AND ce.topic_id = p_topic_id
    ORDER BY ce.created_at DESC, ce.id DESC
@@ -787,7 +788,10 @@ BEGIN
     ) INTO v_superseded_by_suppression;
   END IF;
 
-  IF v_latest_event_id IS NULL OR v_latest_action = 'opt_out' OR v_superseded_by_suppression THEN
+  IF v_latest_event_id IS NULL
+     OR v_latest_action IS DISTINCT FROM 'opt_in'
+     OR v_latest_basis IS DISTINCT FROM 'double_opt_in'
+     OR v_superseded_by_suppression THEN
     RAISE EXCEPTION 'OPT_IN_SUPERSEDED' USING ERRCODE = 'P0001';
   END IF;
 
@@ -999,10 +1003,21 @@ BEGIN
        AND (
          ot.contact_point_id = p_contact_point_id
          OR ot.to_hash = v_to_hash
+         OR (
+           ot.to_hash IS NULL
+           AND EXISTS (
+             SELECT 1
+               FROM ludy_kernel.contact_point cp2
+              WHERE cp2.org_id = ot.org_id
+                AND cp2.id = ot.contact_point_id
+                AND cp2.value_norm IS NOT NULL
+                AND ludy_kernel.mail_address_hash(cp2.value_norm) = v_to_hash
+           )
+         )
        );
 
-    INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, source_message_id)
-    VALUES (p_org_id, v_to_hash, 'marketing', 'unsubscribe_all', p_mail_id)
+    INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, source_message_id, created_at)
+    VALUES (p_org_id, v_to_hash, 'marketing', 'unsubscribe_all', p_mail_id, pg_catalog.clock_timestamp())
     ON CONFLICT (org_id, to_hash, scope) WHERE lifted_at IS NULL DO NOTHING;
     GET DIAGNOSTICS v_sup_inserted = ROW_COUNT;
     IF v_sup_inserted > 0 THEN

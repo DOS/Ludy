@@ -20,7 +20,6 @@ export const emailConfirmMailTemplate: MailTemplate = {
       contactPointId: parsed.contactPointId,
       topicId: parsed.topicId,
       ...(input.messageId ? { messageId: input.messageId } : {}),
-      ...(parsed.consentEventId ? { expectedEventId: parsed.consentEventId } : {}),
       wrapKey,
     });
     const rawToken = openEphemeralOptInToken(

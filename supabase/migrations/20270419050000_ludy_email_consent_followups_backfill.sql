@@ -10,7 +10,10 @@ UPDATE ludy_email.opt_in_token ot
          ot.consent_event_id,
          CASE
            WHEN ot.source LIKE 'import:%' THEN (
-             SELECT ce.id
+             SELECT CASE
+                      WHEN pg_catalog.count(*) = 1 THEN (pg_catalog.array_agg(ce.id))[1]
+                      ELSE NULL::uuid
+                    END
                FROM ludy_email.consent_event ce
               WHERE ce.org_id = ot.org_id
                 AND ce.contact_point_id = ot.contact_point_id
@@ -18,8 +21,19 @@ UPDATE ludy_email.opt_in_token ot
                 AND ce.action = 'opt_in'
                 AND ce.basis = 'double_opt_in'
                 AND ce.created_at <= ot.created_at
-              ORDER BY (ce.source = ot.source) DESC, ce.created_at DESC, ce.id DESC
-              LIMIT 1
+                AND NOT EXISTS (
+                  SELECT 1
+                    FROM ludy_email.consent_event stop_ce
+                   WHERE stop_ce.org_id = ot.org_id
+                     AND stop_ce.contact_point_id = ot.contact_point_id
+                     AND stop_ce.topic_id = ot.topic_id
+                     AND stop_ce.created_at <= ot.created_at
+                     AND (
+                       stop_ce.action IN ('opt_out', 'confirm')
+                       OR (stop_ce.action = 'opt_in' AND stop_ce.basis <> 'double_opt_in')
+                     )
+                     AND (stop_ce.created_at, stop_ce.id) > (ce.created_at, ce.id)
+                )
            )
            ELSE COALESCE(
              (
@@ -146,4 +160,5 @@ UPDATE ludy_email.opt_in_token ot
         WHERE latest_ce.action IN ('opt_out', 'confirm')
            OR (latest_ce.action = 'opt_in' AND latest_ce.basis <> 'double_opt_in')
      )
+     OR (ot.source LIKE 'import:%' AND ot.consent_event_id IS NULL)
    );

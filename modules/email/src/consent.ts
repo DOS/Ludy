@@ -1634,7 +1634,7 @@ export const emailImportCommit = defineCommand({
             const payload = msg.payload as Record<string, unknown>;
             const cpId = typeof payload.contactPointId === 'string' ? payload.contactPointId : '';
             const consentEventId = eventIdByCp.get(cpId);
-            if (consentEventId) payload.consentEventId = consentEventId;
+            if (consentEventId) msg.sourceId = consentEventId;
           }
           await batchCreateMailMessages(ctx, mailBatch);
         }
@@ -1696,7 +1696,7 @@ export const emailOptInTokenIssue = defineCommand({
     }
     const latestEvent = await ctx.trx
       .selectFrom('ludy_email.consent_event')
-      .select(['id', 'action', 'basis', 'source', 'created_at'])
+      .select(['id', 'action', 'basis', 'source'])
       .where('org_id', '=', ctx.orgId)
       .where('contact_point_id', '=', input.contactPointId)
       .where('topic_id', '=', input.topicId)
@@ -1704,15 +1704,21 @@ export const emailOptInTokenIssue = defineCommand({
       .orderBy('id', 'desc')
       .limit(1)
       .executeTakeFirst();
-    if (!latestEvent || latestEvent.action === 'opt_out' || (input.expectedEventId && latestEvent.id !== input.expectedEventId)) {
-      throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
-    }
-    const emailHash = await mailAddressHash(ctx, lockedCp.value_norm);
-    if (!input.expectedEventId && input.messageId) {
+    let expectedEventId = input.expectedEventId ?? null;
+    if (input.messageId) {
       const mailStatus = await ctx.trx
         .selectFrom('ludy_kernel.mail_message as m1')
         .select([
           'm1.id',
+          sql<string | null>`(
+            SELECT ce.id::text
+              FROM ludy_email.consent_event ce
+             WHERE ce.org_id = m1.org_id
+               AND ce.contact_point_id = ${input.contactPointId}::uuid
+               AND ce.topic_id = ${input.topicId}::uuid
+               AND ce.id = m1.source_id
+             LIMIT 1
+          )`.as('source_consent_event_id'),
           sql<boolean>`EXISTS (
             SELECT 1
               FROM ludy_kernel.mail_message m2
@@ -1728,48 +1734,23 @@ export const emailOptInTokenIssue = defineCommand({
         .where('m1.org_id', '=', ctx.orgId)
         .where('m1.id', '=', input.messageId)
         .executeTakeFirst();
-      if (
-        !mailStatus ||
-        mailStatus.has_newer ||
-        latestEvent.action !== 'opt_in' ||
-        latestEvent.basis !== 'double_opt_in' ||
-        !latestEvent.source.startsWith('import:')
-      ) {
+      if (!mailStatus) {
+        throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
+      }
+      if (!expectedEventId && mailStatus.source_consent_event_id) {
+        expectedEventId = mailStatus.source_consent_event_id;
+      }
+      if (!expectedEventId && (mailStatus.has_newer || !latestEvent?.source.startsWith('import:'))) {
         throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
       }
     }
-    const liveSups = await ctx.trx
-      .selectFrom('ludy_kernel.mail_suppression')
-      .select(['scope', 'reason', 'created_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('to_hash', '=', emailHash)
-      .where('lifted_at', 'is', null)
-      .execute();
-    const blockingMailEvent = await ctx.trx
-      .selectFrom('ludy_kernel.mail_message as mm')
-      .innerJoin('ludy_kernel.mail_event as me', (join) =>
-        join.onRef('me.org_id', '=', 'mm.org_id').onRef('me.message_id', '=', 'mm.id'),
-      )
-      .select('me.id')
-      .where('mm.org_id', '=', ctx.orgId)
-      .where('mm.to_hash', '=', emailHash)
-      .where('me.kind', 'in', ['complaint', 'bounce_hard'])
-      .where(sql<boolean>`GREATEST(me.created_at, me.occurred_at) >= ${latestEvent.created_at}`)
-      .limit(1)
-      .executeTakeFirst();
     if (
-      Boolean(blockingMailEvent) ||
-      liveSups.some(
-        (s) =>
-          s.scope === 'all' ||
-          s.reason === 'erasure' ||
-          s.reason === 'hard_bounce' ||
-          s.reason === 'provider' ||
-          s.reason === 'manual' ||
-          s.created_at.getTime() >= latestEvent.created_at.getTime(),
-      )
+      !latestEvent ||
+      latestEvent.action !== 'opt_in' ||
+      latestEvent.basis !== 'double_opt_in' ||
+      (expectedEventId && latestEvent.id !== expectedEventId)
     ) {
-      throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã bị chặn bởi trạng thái hủy hoặc khiếu nại mới hơn');
+      throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
     }
     const rawToken = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');

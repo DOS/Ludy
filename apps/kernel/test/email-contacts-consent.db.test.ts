@@ -1567,16 +1567,17 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(csvRetryRowsAfterUpgrade[0]?.consumed_at).toBeNull();
       expect(csvRetryRowsAfterUpgrade[1]?.consumed_at).toBeNull();
 
-      // Retrying the same pre-upgrade CSV request post-upgrade (mail_id now set, same consent_event_id)
+      // Retrying the same pre-upgrade CSV request post-upgrade (mail_id now set, source_id = consent_event_id)
       // keeps pre-upgrade attempt 1 valid alongside the post-upgrade retry token.
       const postUpgradeCsvMailId = randomUUID();
       await upgAdmin(
-        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
-         VALUES ($1, $2, 'transactional', 'email.import.commit', 'email.signup_confirm', 'csv-retry-legacy@example.com',
-                 ludy_kernel.mail_address_hash('csv-retry-legacy@example.com'), 'Retry', $3::jsonb, $4, 'sending', now(), now())`,
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
+         VALUES ($1, $2, 'transactional', 'email.import.commit', $3, 'email.signup_confirm', 'csv-retry-legacy@example.com',
+                 ludy_kernel.mail_address_hash('csv-retry-legacy@example.com'), 'Retry', $4::jsonb, $5, 'sending', now(), now())`,
         [
           orgId,
           postUpgradeCsvMailId,
+          csvRetryEventId,
           JSON.stringify({
             contactPointId: csvRetryCpId,
             topicId: topic.id,
@@ -1585,7 +1586,6 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
             preferenceText: topic.preferenceText,
             source: 'import:system',
             consentTextVersion: 'v1',
-            consentEventId: csvRetryEventId,
           }),
           `<${postUpgradeCsvMailId}@ludy.test>`,
         ],
@@ -1597,7 +1597,6 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
             contactPointId: csvRetryCpId,
             topicId: topic.id,
             messageId: postUpgradeCsvMailId,
-            expectedEventId: csvRetryEventId,
             wrapKey: 'e'.repeat(64),
           },
           { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
@@ -1610,6 +1609,19 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [csvRetryTok1],
       );
       expect(confirmFirstRetry?.res).toMatchObject({ topicName: topic.name });
+      // After confirm, opt_in_token_put refuses issuing another token because latest action is no longer pending opt_in/double_opt_in.
+      await expect(
+        upgWorker.execute(
+          'email.opt_in_token.issue',
+          {
+            contactPointId: csvRetryCpId,
+            topicId: topic.id,
+            messageId: postUpgradeCsvMailId,
+            wrapKey: 'e'.repeat(64),
+          },
+          { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
       const [csvRetrySub] = await upgAdmin<{ status: string }>(
         `SELECT status FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3`,
         [orgId, csvRetryCpId, topic.id],
