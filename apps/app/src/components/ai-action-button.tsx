@@ -54,9 +54,11 @@ export function useAiBlock(aiModule?: string, options: { enabled?: boolean } = {
   const availability = useAiAvailability(aiModule, options);
   const t = useTranslations('aiAction');
   const f = useFormat();
+  // Short-circuit after hooks so disabled callers (like screenDecides) do not evaluate stale cached meter data.
+  if (options.enabled === false) return { kind: null, reason: null };
   if (availability.status === 'off') return { kind: 'off', reason: t('off') };
   if (availability.status === 'budgetStop') {
-    return { kind: 'budgetStop', reason: availability.resetAt === null ? t('off') : t('budgetStop', { date: f.date(availability.resetAt) }) };
+    return { kind: 'budgetStop', reason: availability.resetAt == null ? t('off') : t('budgetStop', { date: f.date(availability.resetAt) }) };
   }
   return { kind: null, reason: null };
 }

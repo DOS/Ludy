@@ -91,6 +91,8 @@ const SIGN_TRIGGERS = [
   ['components/sign/vy-clause-panel.tsx', 'onClick={onAnalyze}'],
   ['components/sign/envelope-kyc-card.tsx', 'data-testid={`sign-kyc-analyze-vy-${slot.fieldId}`}'],
   ['components/sign/contract-vault-bar.tsx', 'data-testid="sign-vault-ask-btn"'],
+  ['components/sign/envelope-comments-card.tsx', 'data-testid={`envelope-comment-vy-draft-${root.id}`}'],
+  ['components/project-acceptance-sign-handoff.tsx', 'data-testid="project-acceptance-ask-vy"'],
   ['routes/sign-envelope-detail.tsx', 'data-testid="vy-suggest-logic-btn"'],
 ] as const;
 

@@ -432,7 +432,7 @@ export function EnvelopeObligationsCard({
             type="button"
             size="sm"
             variant="outline"
-            className="w-full"
+            className="w-full max-md:min-h-11"
             loading={extractMutation.isPending}
             onClick={() => extractMutation.mutate()}
             data-testid="sign-obligation-extract-btn"

@@ -766,11 +766,11 @@ test.describe('eSign Slice 7c E2E', () => {
       await expect(internalThread).toContainText(questionQuote);
       await expect(internalThread).toContainText(questionBody);
 
-      await internalThread.locator('[data-testid^="envelope-comment-vy-draft-"]').first().click();
-      await expect(internalThread.locator('[data-testid^="envelope-comment-ai-notice-"]').first()).toContainText(
-        'AI đang tắt hoặc hết ngân sách; bạn vẫn soạn trả lời thủ công bên dưới.',
-        { timeout: 15_000 },
-      );
+      // AI off (#6170): the Vy draft reply button says so before the click; manual reply and resolve stay live.
+      const vyDraftBtn = internalThread.locator('[data-testid^="envelope-comment-vy-draft-"]').first();
+      await expect(vyDraftBtn).toHaveAttribute('aria-disabled', 'true');
+      await expect(vyDraftBtn).toHaveAttribute('data-ai-blocked', 'off');
+      await expect(internalThread.locator('[data-testid^="envelope-comment-ai-notice-"]')).toHaveCount(0);
 
       const replyText = 'Agreed: we will update Clause 3 to 50% upfront and 50% on delivery.';
       await internalThread.locator('[data-testid^="envelope-comment-reply-input-"]').first().fill(replyText);

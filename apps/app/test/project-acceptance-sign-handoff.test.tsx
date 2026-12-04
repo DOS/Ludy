@@ -527,6 +527,28 @@ describe('ProjectAcceptanceDialogBody 100% AI-off parity & SalesInvoicesPage pre
     expect(html).toContain('data-testid="project-acceptance-ask-vy"');
     expect(html).toContain('Nhờ Vy tóm tắt hạng mục bàn giao');
     expect(state.calls).toHaveLength(0);
+
+    state.client.setQueryData(['ai', 'meter', { module: 'sign' }], {
+      aiOn: false,
+      state: 'none',
+      percent: null,
+      scope: null,
+      resetAt: null,
+    });
+    const aiOffHtml = render(
+      <ProjectAcceptanceDialogBody
+        project={SAMPLE_PROJECT}
+        slug="acme"
+        completedTasks={COMPLETED_TASKS}
+        providerDefaultName="Công ty Cà Phê Việt"
+        onCancel={() => undefined}
+      />,
+    );
+    const vyBtn = /<button(?=[^>]*data-testid="project-acceptance-ask-vy")[^>]*>/.exec(aiOffHtml)?.[0] ?? '';
+    expect(vyBtn).toContain('aria-disabled="true"');
+    expect(vyBtn).toContain('data-ai-blocked="off"');
+    const submitBtn = /<button(?=[^>]*data-testid="project-acceptance-submit")[^>]*>/.exec(aiOffHtml)?.[0] ?? '';
+    expect(submitBtn).not.toContain('aria-disabled');
   });
 
   it('opens SalesInvoicesPage draft form prefilled from acceptance search params for writers, never for viewers', () => {
