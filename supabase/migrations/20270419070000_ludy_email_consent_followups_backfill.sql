@@ -9,38 +9,13 @@ UPDATE ludy_email.opt_in_token ot
    SET consent_event_id = COALESCE(
          ot.consent_event_id,
          CASE
-           WHEN ot.source LIKE 'import:%' THEN (
-             SELECT CASE
-                      WHEN pg_catalog.count(*) = 1 AND pg_catalog.bool_and(sub.is_live AND sub.is_import)
-                        THEN (pg_catalog.array_agg(sub.id))[1]
-                      ELSE NULL::uuid
-                    END
-               FROM (
-                 SELECT ce.id,
-                        (ce.source LIKE 'import:%') AS is_import,
-                        NOT EXISTS (
-                          SELECT 1
-                            FROM ludy_email.consent_event stop_ce
-                           WHERE stop_ce.org_id = ot.org_id
-                             AND stop_ce.contact_point_id = ot.contact_point_id
-                             AND stop_ce.topic_id = ot.topic_id
-                             AND stop_ce.created_at <= ot.created_at
-                             AND (
-                               stop_ce.action IN ('opt_out', 'confirm')
-                               OR (stop_ce.action = 'opt_in' AND stop_ce.basis <> 'double_opt_in')
-                             )
-                             AND (stop_ce.created_at, stop_ce.id) > (ce.created_at, ce.id)
-                        ) AS is_live
-                   FROM ludy_email.consent_event ce
-                  WHERE ce.org_id = ot.org_id
-                    AND ce.contact_point_id = ot.contact_point_id
-                    AND ce.topic_id = ot.topic_id
-                    AND ce.action = 'opt_in'
-                    AND ce.basis = 'double_opt_in'
-                    AND ce.created_at <= ot.created_at
-               ) AS sub
-           )
-           ELSE COALESCE(
+           WHEN EXISTS (
+             SELECT 1
+               FROM ludy_kernel.mail_message mm
+              WHERE mm.org_id = ot.org_id
+                AND mm.source = 'email.signup.confirm'
+                AND mm.source_id = ot.id
+           ) THEN COALESCE(
              (
                SELECT ce.id
                  FROM ludy_email.consent_event ce
@@ -78,6 +53,38 @@ UPDATE ludy_email.opt_in_token ot
                 LIMIT 1
              )
            )
+           WHEN ot.source LIKE 'import:%' THEN (
+             SELECT CASE
+                      WHEN pg_catalog.count(*) = 1 AND pg_catalog.bool_and(sub.is_live AND sub.is_import)
+                        THEN (pg_catalog.array_agg(sub.id))[1]
+                      ELSE NULL::uuid
+                    END
+               FROM (
+                 SELECT ce.id,
+                        (ce.source LIKE 'import:%') AS is_import,
+                        NOT EXISTS (
+                          SELECT 1
+                            FROM ludy_email.consent_event stop_ce
+                           WHERE stop_ce.org_id = ot.org_id
+                             AND stop_ce.contact_point_id = ot.contact_point_id
+                             AND stop_ce.topic_id = ot.topic_id
+                             AND stop_ce.created_at <= ot.created_at
+                             AND (
+                               stop_ce.action IN ('opt_out', 'confirm')
+                               OR (stop_ce.action = 'opt_in' AND stop_ce.basis <> 'double_opt_in')
+                             )
+                             AND (stop_ce.created_at, stop_ce.id) > (ce.created_at, ce.id)
+                        ) AS is_live
+                   FROM ludy_email.consent_event ce
+                  WHERE ce.org_id = ot.org_id
+                    AND ce.contact_point_id = ot.contact_point_id
+                    AND ce.topic_id = ot.topic_id
+                    AND ce.action = 'opt_in'
+                    AND ce.basis = 'double_opt_in'
+                    AND ce.created_at <= ot.created_at
+               ) AS sub
+           )
+           ELSE NULL::uuid
          END
        ),
        mail_id = COALESCE(
@@ -165,5 +172,5 @@ UPDATE ludy_email.opt_in_token ot
         WHERE latest_ce.action IN ('opt_out', 'confirm')
            OR (latest_ce.action = 'opt_in' AND latest_ce.basis <> 'double_opt_in')
      )
-     OR (ot.source LIKE 'import:%' AND ot.consent_event_id IS NULL)
+     OR ot.consent_event_id IS NULL
    );

@@ -874,6 +874,51 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     const resubscribed = await api.query<EmailContactList>('email.contact.list', { query: 'csv-recency@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
     expect(resubscribed.contacts[0]?.subscriptions.find((s) => s.topicId === topic.id)?.status).toBe('subscribed');
 
+    // Global unsubscribe_all (even after being lifted by another topic's DOI) blocks older import_attested
+    // CSV consent on a different topic and on newly imported +alias addresses sharing to_hash.
+    const topicB = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `Followups B ${randomUUID().slice(0, 6)}`, preferenceText: 'Second topic', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'global-unsub-csv@example.com', name: 'Global Unsub CSV', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const unsubGlobalAt = new Date();
+    const unsubGlobalHash = (await admin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('global-unsub-csv@example.com') AS h"))[0]!.h;
+    await admin(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, created_at, last_unsubscribed_at, lifted_at, lift_reason)
+       SELECT $1, $2, 'marketing', 'unsubscribe_all', $3, $3, NULL, NULL`,
+      [a.orgId, unsubGlobalHash, unsubGlobalAt],
+    );
+    await admin(
+      `UPDATE ludy_kernel.mail_suppression
+          SET lifted_at = $3, lifted_by = $4, lift_reason = 'double_opt_in'
+        WHERE org_id = $1 AND to_hash = $2 AND lifted_at IS NULL`,
+      [a.orgId, unsubGlobalHash, new Date(unsubGlobalAt.getTime() + 1000), a.userId],
+    );
+    const blockedByGlobalUnsub = await api.execute<EmailImportCommitResult>(
+      'email.import.commit',
+      {
+        topicId: topicB.id,
+        consentMode: 'import_attested',
+        attestation: {
+          source: 'front_desk',
+          basis: 'in_person',
+          consentedAt: new Date(unsubGlobalAt.getTime() - 60_000).toISOString(),
+          legalConfirmed: true,
+        },
+        rows: [
+          { email: 'global-unsub-csv@example.com' },
+          { email: 'global-unsub-csv+alias@example.com', name: 'Alias Global Unsub' },
+        ],
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(blockedByGlobalUnsub).toMatchObject({ subscribedCount: 0, skippedSuppressed: 2 });
+
     // 2. signup_form_submit hard_bounce suppression guard (including scope='marketing') & complaint DOI re-subscription for subscribed contacts.
     const doiSlug = `guard-doi-${randomUUID().slice(0, 6)}`;
     const soiSlug = `guard-soi-${randomUUID().slice(0, 6)}`;
@@ -1431,11 +1476,23 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(descChangedVer).toMatch(/^[0-9a-f]{32}$/);
       expect(descChangedVer).not.toBe(swappedTopicVer);
 
+      // Renaming the org (displayed on the signup page) also changes formVersion and invalidates descChangedVer.
+      await admin(`UPDATE ludy_kernel.tenant SET name = 'Ludy Renamed Org' WHERE org_id = $1`, [a.orgId]);
+      const orgRenamedPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: `email=org-renamed%40example.com&name=Renamed&formVersion=${descChangedVer}`,
+      });
+      expect(orgRenamedPost.status).toBe(409);
+      const orgRenamedVer = /name="formVersion" value="([0-9a-f]{32})"/.exec(await orgRenamedPost.text())?.[1];
+      expect(orgRenamedVer).toMatch(/^[0-9a-f]{32}$/);
+      expect(orgRenamedVer).not.toBe(descChangedVer);
+
       // Submitting with current formVersion succeeds and binds v2.
       const freshPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: `email=fresh-form%40example.com&name=Fresh&formVersion=${descChangedVer}`,
+        body: `email=fresh-form%40example.com&name=Fresh&formVersion=${orgRenamedVer}`,
       });
       expect(freshPost.status).toBe(202);
       const freshContacts = await api.query<EmailContactList>('email.contact.list', { query: 'fresh-form@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
@@ -1620,6 +1677,35 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [orgId, csvAmbCpId, topic.id, csvAmbTok],
       );
 
+      // Seed a pre-upgrade CSV token issued AFTER the contact later signed up via formC:
+      // pre-upgrade opt_in_token_put copied formC's source onto the CSV token (no email.signup.confirm mail_message),
+      // so backfill and signup_form_confirm must invalidate it instead of matching formC.
+      const csvMislabeledCpId = randomUUID();
+      const csvMislabeledPartyId = randomUUID();
+      const csvMislabeledTok = '9'.repeat(64);
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust)
+         VALUES ($1, $2, 'person', 'CSV Mislabeled', 'csv-mislabeled-legacy@example.com', 'external')`,
+        [orgId, csvMislabeledPartyId],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust)
+         VALUES ($1, $2, $3, 'email', 'csv-mislabeled-legacy@example.com', 'external')`,
+        [orgId, csvMislabeledCpId, csvMislabeledPartyId],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
+         VALUES ($1, $2, $3, 'opt_in', 'double_opt_in', 'import:system', '{"consentTextVersion":"v1"}'::jsonb, now() - interval '6 minutes', now() - interval '6 minutes'),
+                ($1, $2, $3, 'opt_out', 'api', 'unsubscribe:one_click', '{}'::jsonb, now() - interval '5 minutes', now() - interval '5 minutes'),
+                ($1, $2, $3, 'opt_in', 'double_opt_in', $4, '{"consentTextVersion":"fall-2026"}'::jsonb, now() - interval '4 minutes', now() - interval '4 minutes')`,
+        [orgId, csvMislabeledCpId, topic.id, `form:${formC.slug}`],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, 'fall-2026', now() + interval '1 day', now() - interval '30 seconds')`,
+        [orgId, csvMislabeledCpId, topic.id, csvMislabeledTok, `form:${formC.slug}`],
+      );
+
       await upgAppPool.end();
       upgAppPool = undefined;
 
@@ -1740,6 +1826,29 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [csvAmbLiveTok],
       );
       expect(ambConfirmResult?.signup_form_confirm).toBeNull();
+
+      const [csvMislabeledAfterUpgrade] = await upgAdmin<{ consent_event_id: string | null; consumed_at: Date | null }>(
+        `SELECT consent_event_id, consumed_at
+           FROM ludy_email.opt_in_token
+          WHERE org_id = $1 AND token_sha256 = $2`,
+        [orgId, csvMislabeledTok],
+      );
+      expect(csvMislabeledAfterUpgrade?.consent_event_id).toBeNull();
+      expect(csvMislabeledAfterUpgrade?.consumed_at).not.toBeNull();
+
+      // Without an email.signup.confirm mail_message pointing at ot.id, signup_form_confirm rejects
+      // an un-backfilled form_id:* token rather than matching the newer form signup event.
+      const csvMislabeledLiveTok = '8'.repeat(64);
+      await upgAdmin(
+        `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, token_sha256, source, consent_text_version, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, 'fall-2026', now() + interval '1 day', now())`,
+        [orgId, csvMislabeledCpId, topic.id, csvMislabeledLiveTok, `form_id:${formC.id}`],
+      );
+      const [mislabeledConfirmResult] = await upgAdmin<{ signup_form_confirm: unknown }>(
+        `SELECT ludy_email.signup_form_confirm($1)`,
+        [csvMislabeledLiveTok],
+      );
+      expect(mislabeledConfirmResult?.signup_form_confirm).toBeNull();
 
       // Retrying the same pre-upgrade CSV request post-upgrade (mail_id now set, source_id = consent_event_id)
       // keeps pre-upgrade attempt 1 valid alongside the post-upgrade retry token.

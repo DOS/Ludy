@@ -768,9 +768,21 @@ export const recordQueuedMail = defineCommand({
           ? ('provider' as const)
           : null;
     if (stop) {
+      await sql`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':' || ${mail.to_hash}, 0)
+        )
+      `.execute(ctx.trx);
       await ctx.trx
         .insertInto('ludy_kernel.mail_suppression')
-        .values({ org_id: ctx.orgId, to_hash: mail.to_hash, scope: 'all', reason: stop, source_message_id: mail.id })
+        .values({
+          org_id: ctx.orgId,
+          to_hash: mail.to_hash,
+          scope: 'all',
+          reason: stop,
+          source_message_id: mail.id,
+          created_at: sql<Date>`pg_catalog.clock_timestamp()`,
+        })
         .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
         .execute();
     }

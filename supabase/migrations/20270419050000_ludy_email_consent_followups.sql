@@ -120,9 +120,20 @@ DECLARE
   v_evidence jsonb;
   v_now timestamptz := pg_catalog.now();
   v_token_ts timestamptz;
+  v_slug_org_id uuid;
 BEGIN
   IF p_slug IS NULL OR p_slug !~ '^[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$' THEN
     RETURN NULL;
+  END IF;
+
+  SELECT f.org_id INTO v_slug_org_id
+    FROM ludy_email.signup_form f
+   WHERE f.slug = p_slug;
+  IF v_slug_org_id IS NOT NULL THEN
+    -- Match the shared topic -> contact_point lock order used by unsubscribe_apply(preferences) and emailTopicUpdate.
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+      pg_catalog.hashtextextended('ludy_email.topic:' || v_slug_org_id::text, 0)
+    );
   END IF;
 
   SELECT f.org_id, f.id, f.slug, f.title, f.description, f.topic_id, f.consent_text, f.consent_text_version, f.double_opt_in,
@@ -144,7 +155,8 @@ BEGIN
     v_actual_form_version := pg_catalog.left(
       pg_catalog.encode(
         pg_catalog.sha256(
-          pg_catalog.convert_to(v_form.slug, 'UTF8')
+          pg_catalog.convert_to(v_form.org_name, 'UTF8')
+          || '\x00'::bytea || pg_catalog.convert_to(v_form.slug, 'UTF8')
           || '\x00'::bytea || pg_catalog.convert_to(v_form.title, 'UTF8')
           || '\x00'::bytea || pg_catalog.convert_to(COALESCE(v_form.description, ''), 'UTF8')
           || '\x00'::bytea || pg_catalog.convert_to(v_form.topic_id::text, 'UTF8')
@@ -495,6 +507,37 @@ BEGIN
       FROM ludy_email.consent_event ce
      WHERE ce.org_id = v_tok.org_id
        AND ce.id = v_origin_event_id;
+  ELSIF EXISTS (
+    SELECT 1
+      FROM ludy_kernel.mail_message mm
+     WHERE mm.org_id = v_tok.org_id
+       AND mm.source = 'email.signup.confirm'
+       AND mm.source_id = v_tok.id
+  ) THEN
+    SELECT ce.id, ce.created_at
+      INTO v_origin_event_id, v_origin_at
+      FROM ludy_email.consent_event ce
+     WHERE ce.org_id = v_tok.org_id
+       AND ce.contact_point_id = v_tok.contact_point_id
+       AND ce.topic_id = v_tok.topic_id
+       AND ce.action = 'opt_in'
+       AND ce.basis = 'double_opt_in'
+       AND ce.occurred_at = v_tok.created_at
+     ORDER BY (ce.source = v_tok.source) DESC, ce.created_at DESC, ce.id DESC
+     LIMIT 1;
+    IF v_origin_at IS NULL THEN
+      SELECT ce.id, ce.created_at
+        INTO v_origin_event_id, v_origin_at
+        FROM ludy_email.consent_event ce
+       WHERE ce.org_id = v_tok.org_id
+         AND ce.contact_point_id = v_tok.contact_point_id
+         AND ce.topic_id = v_tok.topic_id
+         AND ce.action = 'opt_in'
+         AND ce.basis = 'double_opt_in'
+         AND ce.created_at <= v_tok.created_at
+       ORDER BY (ce.source = v_tok.source) DESC, ce.created_at DESC, ce.id DESC
+       LIMIT 1;
+    END IF;
   ELSIF v_tok.source LIKE 'import:%' THEN
     SELECT CASE
              WHEN pg_catalog.count(*) = 1 AND pg_catalog.bool_and(sub.is_live AND sub.is_import)
@@ -535,30 +578,7 @@ BEGIN
      WHERE ce.org_id = v_tok.org_id
        AND ce.id = v_origin_event_id;
   ELSE
-    SELECT ce.id, ce.created_at
-      INTO v_origin_event_id, v_origin_at
-      FROM ludy_email.consent_event ce
-     WHERE ce.org_id = v_tok.org_id
-       AND ce.contact_point_id = v_tok.contact_point_id
-       AND ce.topic_id = v_tok.topic_id
-       AND ce.action = 'opt_in'
-       AND ce.basis = 'double_opt_in'
-       AND ce.occurred_at = v_tok.created_at
-     ORDER BY (ce.source = v_tok.source) DESC, ce.created_at DESC, ce.id DESC
-     LIMIT 1;
-    IF v_origin_at IS NULL THEN
-      SELECT ce.id, ce.created_at
-        INTO v_origin_event_id, v_origin_at
-        FROM ludy_email.consent_event ce
-       WHERE ce.org_id = v_tok.org_id
-         AND ce.contact_point_id = v_tok.contact_point_id
-         AND ce.topic_id = v_tok.topic_id
-         AND ce.action = 'opt_in'
-         AND ce.basis = 'double_opt_in'
-         AND ce.created_at <= v_tok.created_at
-       ORDER BY (ce.source = v_tok.source) DESC, ce.created_at DESC, ce.id DESC
-       LIMIT 1;
-    END IF;
+    RETURN NULL;
   END IF;
   v_origin_at := COALESCE(v_origin_at, v_tok.created_at);
 
@@ -945,6 +965,14 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  IF p_action = 'preferences' THEN
+    -- Acquire shared per-org topic lock before contact_point FOR UPDATE to preserve topic -> cp order
+    -- against emailTopicUpdate/signup_form_submit without blocking concurrent preference saves.
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+      pg_catalog.hashtextextended('ludy_email.topic:' || p_org_id::text, 0)
+    );
+  END IF;
+
   SELECT t.name, cp.value_norm, tp.name, m.to_hash, m.payload
     INTO v_org_name, v_email_norm, v_topic_name, v_mail_to_hash, v_mail_payload
     FROM ludy_kernel.tenant t
@@ -1099,10 +1127,6 @@ BEGIN
       v_audit_changed := true;
     END IF;
   ELSIF p_action = 'preferences' THEN
-    -- Serialize with emailTopicCreate/emailTopicUpdate so topic default toggles and FOR SHARE preference snapshots never deadlock.
-    PERFORM pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtextextended('ludy_email.topic:' || p_org_id::text, 0)
-    );
     v_expected_prefs_version := NULLIF(pg_catalog.current_setting('ludy_email.expected_prefs_version', true), '');
     IF v_expected_prefs_version IS NOT NULL THEN
       SELECT pg_catalog.substr(

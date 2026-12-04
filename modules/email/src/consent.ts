@@ -1456,6 +1456,36 @@ export const emailImportCommit = defineCommand({
       const aliveExistingCpIds = new Set<string>();
       const existingSubStatusByCp = new Map<string, EmailSubscriptionStatus>();
       const lastOptOutMsByCp = new Map<string, number>();
+      const attestedHashByEmail = new Map<string, string>();
+      const lastGlobalUnsubMsByHash = new Map<string, number>();
+      if (input.consentMode === 'import_attested' && att) {
+        const attestedEmails = [...new Set(chunk.filter((item) => !item.contactOnly).map((item) => item.emailNorm))];
+        if (attestedEmails.length > 0) {
+          const hashMap = await mailAddressHashes(ctx, attestedEmails);
+          for (const [emailNorm, hash] of hashMap.entries()) attestedHashByEmail.set(emailNorm, hash);
+          const uniqueHashes = [...new Set(hashMap.values())];
+          if (uniqueHashes.length > 0) {
+            const globalUnsubRows = await ctx.trx
+              .selectFrom('ludy_kernel.mail_suppression')
+              .select([
+                'to_hash',
+                sql<Date | string | null>`max(CASE WHEN reason IN ('unsubscribe_all', 'complaint') THEN COALESCE(last_unsubscribed_at, created_at) ELSE last_unsubscribed_at END)`.as(
+                  'last_global_unsub_at',
+                ),
+              ])
+              .where('org_id', '=', ctx.orgId)
+              .where('to_hash', 'in', uniqueHashes)
+              .where((eb) => eb.or([eb('reason', 'in', ['unsubscribe_all', 'complaint']), eb('last_unsubscribed_at', 'is not', null)]))
+              .groupBy('to_hash')
+              .execute();
+            for (const row of globalUnsubRows) {
+              if (!row.last_global_unsub_at) continue;
+              const ms = row.last_global_unsub_at instanceof Date ? row.last_global_unsub_at.getTime() : Date.parse(String(row.last_global_unsub_at));
+              if (Number.isFinite(ms)) lastGlobalUnsubMsByHash.set(row.to_hash, ms);
+            }
+          }
+        }
+      }
       if (existingCpIds.length > 0) {
         const lockedCps = await ctx.trx
           .selectFrom('ludy_kernel.contact_point')
@@ -1526,13 +1556,20 @@ export const emailImportCommit = defineCommand({
           if (existingSubStatusByCp.get(item.existingCpId) === 'subscribed') {
             continue;
           }
-          if (input.consentMode === 'import_attested' && att) {
-            const lastOptOutMs = lastOptOutMsByCp.get(item.existingCpId);
-            if (lastOptOutMs !== undefined && attestedAtMs <= lastOptOutMs) {
-              skippedSuppressed += 1;
-              continue;
-            }
+        }
+        if (input.consentMode === 'import_attested' && att) {
+          const lastOptOutMs = item.existingCpId ? lastOptOutMsByCp.get(item.existingCpId) : undefined;
+          const itemHash = attestedHashByEmail.get(item.emailNorm);
+          const lastGlobalUnsubMs = itemHash ? lastGlobalUnsubMsByHash.get(itemHash) : undefined;
+          if (
+            (lastOptOutMs !== undefined && attestedAtMs <= lastOptOutMs) ||
+            (lastGlobalUnsubMs !== undefined && attestedAtMs <= lastGlobalUnsubMs)
+          ) {
+            skippedSuppressed += 1;
+            continue;
           }
+        }
+        if (item.existingCpId) {
           updatedContacts += 1;
         }
         if (input.consentMode === 'import_attested' && att) {
