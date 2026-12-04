@@ -148,11 +148,12 @@ suite('the Email campaign draft over MCP (#6441)', () => {
 
   it('works for an admin grantor and writes a new draft each time without touching a person\'s', async () => {
     const g = await uy('admin');
+    const person = await one<{ subject: string }>(`SELECT subject FROM ludy_email.campaign WHERE org_id = $1 AND id = $2`, [orgA, humanCampaign]);
     const a = await run<{ id: string }>(COMMAND, draft({ name: 'Bản nháp 1' }), g);
     const b = await run<{ id: string }>(COMMAND, draft({ name: 'Bản nháp 2' }), g);
     expect(a.id).not.toBe(b.id);
     expect(await one(`SELECT created_by, ai_drafted FROM ludy_email.campaign WHERE org_id = $1 AND id = $2`, [orgA, a.id])).toMatchObject({ created_by: users.admin, ai_drafted: true });
-    expect(await one(`SELECT ai_drafted, revision, subject FROM ludy_email.campaign WHERE org_id = $1 AND id = $2`, [orgA, humanCampaign])).toMatchObject({ ai_drafted: false, revision: 1, subject: 'Bản người viết' });
+    expect(await one(`SELECT ai_drafted, revision, subject FROM ludy_email.campaign WHERE org_id = $1 AND id = $2`, [orgA, humanCampaign])).toMatchObject({ ai_drafted: false, revision: 1, subject: person.subject });
   });
 
   it('refuses what is not the draft of a campaign: a person\'s command, a member-bound grant, a member, another org\'s topic, a smuggled field', async () => {
@@ -169,7 +170,9 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     const memberGrant = await grantFor('owner', orgA, ['ludy.member.read'], 'member');
     const claimed: UserActor = { ...memberGrant.actor, mcp: { ...(memberGrant.actor as { mcp: object }).mcp, scopes: [ENGAGE] } as never };
     expect((await refusal(run(COMMAND, draft(), { actor: claimed, orgId: orgA }))).status).toBe(403);
-    expect((await refusal(run(COMMAND, draft(), await uy('member')))).status).toBe(403);
+    // A plain member's company grant is no longer valid (the grant needs an owner or admin seat), so it is answered 401 as the rest of the endpoint answers a grant that has lapsed, as in engage-mcp-write.db.test.ts.
+    const lapsed = await refusal(run(COMMAND, draft(), await uy('member')));
+    expect([lapsed.status, lapsed.code]).toEqual([401, 'UNAUTHENTICATED']);
     // A topic of another org is not found, and an unknown key is refused by the strict input.
     expect((await refusal(run(COMMAND, draft({ topicId: topicB }), g))).code).toBe('TOPIC_NOT_FOUND');
     expect((await refusal(run(COMMAND, draft({ status: 'approved' }), g))).status).toBe(422);
