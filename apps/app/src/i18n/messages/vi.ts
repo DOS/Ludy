@@ -15853,6 +15853,7 @@ export const vi = {
       hr_scorecard_summary: 'Tổng hợp phiếu chấm điểm phỏng vấn dưới nhãn ẩn danh C1 mà không gửi tên ứng viên hay người chấm',
       hr_one_on_one_summary: 'Soạn nháp ghi chú buổi trao đổi 1:1 và đầu việc hành động tiếp theo từ mục tiêu OKR ẩn danh',
       hr_pulse_summary: 'Tóm tắt chủ đề góp ý ẩn danh của khảo sát gắn kết eNPS (chỉ mở khi khảo sát đã đóng và có từ 5 phản hồi trở lên)',
+      hr_asset_clearance_summary: 'Tổng hợp tài sản chưa thu hồi và trạng thái quá hạn trả dưới nhãn ẩn danh P1 để nhân sự đối chiếu trước khi chốt nghỉ việc',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',

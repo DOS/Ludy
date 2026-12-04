@@ -15850,6 +15850,7 @@ export const en = {
       hr_scorecard_summary: 'Synthesizing interview scorecards under pseudonymized alias C1 without candidate or interviewer names',
       hr_one_on_one_summary: 'Drafting pseudonymized 1:1 check-in summaries and next-step action items from linked OKRs',
       hr_pulse_summary: 'Summarizing anonymous pulse eNPS feedback themes (strictly gated on closed surveys with 5 or more responses)',
+      hr_asset_clearance_summary: 'Summarizing pseudonymized P1 unreturned assigned assets and overdue clearance status for HR review',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
