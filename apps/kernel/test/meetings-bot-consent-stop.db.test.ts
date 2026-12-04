@@ -289,7 +289,7 @@ suite('meeting bot consent, one-click stop and delete, and dropped-stream end (L
       await refusal(runtime.execute('meetings.bot.stream_ended', { sessionId: bot.started.sessionId, meetingId: bot.meetingId, reason: 'lost' }, { actor: asUser('other'), orgId })),
     ).toMatchObject({ code: 'FORBIDDEN', status: 403 });
     const appSqlDenied = await client(appUrl, (c) =>
-      c.query('SELECT ludy_meetings.bot_session_end_system($1::uuid, $2::uuid, $3::uuid)', [orgId, bot.started.sessionId, bot.meetingId]).then(
+      c.query('SELECT ludy_meetings.bot_session_end_system($1::uuid, $2::uuid, $3::uuid, $4::text)', [orgId, bot.started.sessionId, bot.meetingId, 'lost']).then(
         () => 'ok',
         (e: { code?: string }) => e.code,
       ),
@@ -322,7 +322,7 @@ suite('meeting bot consent, one-click stop and delete, and dropped-stream end (L
 
   it('never touches a non-bot capture when meetings.bot.stop is called', async () => {
     const meetingId = await create('recorder', {
-      captureStart: { joinUrl: zoom() },
+      capture: { joinUrl: zoom() },
     });
     const sha = createHash('sha256').update(randomBytes(16)).digest('hex');
     await runtime.execute(

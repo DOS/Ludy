@@ -342,23 +342,14 @@ export const meetingBotStreamEnded = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx: CommandContext, input): Promise<BotStreamEndedDone> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'System only');
-    await lockMeetingMedia(ctx, input.meetingId);
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const { rows } = await sql<{ ended: boolean }>`
-      SELECT ludy_meetings.bot_session_end_system(${ctx.orgId}::uuid, ${input.sessionId}::uuid, ${input.meetingId}::uuid) AS ended`.execute(ctx.trx);
-    const ended = rows[0]?.ended === true;
     const streamLost = input.reason === 'lost';
     const endedReason = streamLost ? 'lost' : 'stopped';
-    // End the capture only when this session was actually open and ended by this call, so a stale exit for an old session cannot close a restarted capture.
-    if (ended) {
-      await sql`
-        UPDATE ludy_meetings.capture_session
-           SET ended_at = COALESCE(ended_at, ${ctx.now}::timestamptz), ended_reason = ${endedReason}::text
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND meeting_id = ${input.meetingId}::uuid
-           AND kind = 'bot'
-           AND (ended_at IS NULL OR ended_reason = 'lost')`.execute(ctx.trx);
-    }
+    // System actors cannot read ludy_meetings.meeting or capture_session under RLS, so take the per-meeting media advisory lock and
+    // delegate both the bot_session and capture_session updates to the worker-only SECURITY DEFINER function.
+    await lockMeetingMedia(ctx, input.meetingId);
+    const { rows } = await sql<{ ended: boolean }>`
+      SELECT ludy_meetings.bot_session_end_system(${ctx.orgId}::uuid, ${input.sessionId}::uuid, ${input.meetingId}::uuid, ${endedReason}::text) AS ended`.execute(ctx.trx);
+    const ended = rows[0]?.ended === true;
     ctx.audit({ meetingId: input.meetingId, sessionId: input.sessionId, endedReason, ended });
     return zBotStreamEndedDone.parse({ sessionId: input.sessionId, meetingId: input.meetingId, ended });
   },

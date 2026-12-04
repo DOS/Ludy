@@ -164,7 +164,7 @@ GRANT EXECUTE ON FUNCTION ludy_meetings.bot_session_status(uuid) TO ludy_tenant,
 -- ---------------------------------------------------------------------------
 -- bot_session_end_system
 -- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION ludy_meetings.bot_session_end_system(p_org uuid, p_session uuid, p_meeting uuid)
+CREATE OR REPLACE FUNCTION ludy_meetings.bot_session_end_system(p_org uuid, p_session uuid, p_meeting uuid, p_ended_reason text DEFAULT 'lost')
 RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
@@ -178,7 +178,7 @@ BEGIN
      OR p_org IS DISTINCT FROM v_org THEN
     RAISE EXCEPTION 'BOT_SYSTEM_ONLY' USING ERRCODE = '42501';
   END IF;
-  IF p_session IS NULL OR p_meeting IS NULL THEN
+  IF p_session IS NULL OR p_meeting IS NULL OR p_ended_reason IS NULL OR p_ended_reason NOT IN ('lost', 'stopped') THEN
     RETURN false;
   END IF;
   UPDATE ludy_meetings.bot_session s
@@ -191,15 +191,24 @@ BEGIN
      AND s.meeting_id = p_meeting
      AND s.status IN ('waiting', 'claimed');
   GET DIAGNOSTICS v_ended = ROW_COUNT;
+  IF v_ended > 0 THEN
+    UPDATE ludy_meetings.capture_session c
+       SET ended_at = COALESCE(c.ended_at, pg_catalog.now()),
+           ended_reason = p_ended_reason
+     WHERE c.org_id = v_org
+       AND c.meeting_id = p_meeting
+       AND c.kind = 'bot'
+       AND (c.ended_at IS NULL OR c.ended_reason = 'lost');
+  END IF;
   RETURN v_ended > 0;
 END $$;
-REVOKE ALL ON FUNCTION ludy_meetings.bot_session_end_system(uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_meetings.bot_session_end_system(uuid, uuid, uuid, text) FROM PUBLIC;
 DO $$
 DECLARE
   r record;
 BEGIN
   FOR r IN SELECT rolname FROM pg_catalog.pg_roles WHERE (rolname LIKE 'ludy\_%' OR rolname LIKE 'crove\_%') AND rolname <> current_user AND rolname NOT IN ('ludy_worker') LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.bot_session_end_system(uuid, uuid, uuid) FROM %I', r.rolname);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.bot_session_end_system(uuid, uuid, uuid, text) FROM %I', r.rolname);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_meetings.bot_session_end_system(uuid, uuid, uuid) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_meetings.bot_session_end_system(uuid, uuid, uuid, text) TO ludy_worker;
