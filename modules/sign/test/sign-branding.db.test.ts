@@ -767,18 +767,21 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
          ($1::uuid, now() - interval '40 days', 'system', NULL, 'kernel.org.export.record', $4::uuid, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
       [orgA, ownerA, randomUUID(), randomUUID(), '0'.repeat(64)],
     );
-    const wClient = await workerPool!.connect();
+    const purgeClient = await adminPool!.connect();
     try {
-      await wClient.query('BEGIN');
-      await wClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
-      const p = await wClient.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
-        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
+      await purgeClient.query('BEGIN');
+      await purgeClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
+      const p = await purgeClient.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
       );
       expect(p.rows[0]?.outcome).toBe('ok');
       expect(p.rows[0]?.counts.deleted['ludy_sign.brand_settings']).toBe(1);
-      await wClient.query('COMMIT');
+      await purgeClient.query('COMMIT');
+    } catch (error) {
+      await purgeClient.query('ROLLBACK').catch(() => {});
+      throw error;
     } finally {
-      wClient.release();
+      purgeClient.release();
     }
     const remaining = await adminPool!.query(`SELECT id FROM ludy_sign.brand_settings WHERE org_id = $1::uuid`, [orgA]);
     expect(remaining.rows).toEqual([]);
