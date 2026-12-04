@@ -278,6 +278,9 @@ export const AI_FEATURES = {
   'notes.todo_plan': 'notes',
   // Member-scoped Vy inbox organizer proposing notebooks & #tags for unfiled notes (notes v2 E5b, #3563, ADR-0049): stores counts only; caller confirms every move/tag update.
   'notes.organize': 'notes',
+  // Email E9 (#546, email plan section 3.10): AI campaign drafting and rewrites, tainted and always landing as drafts for human approval.
+  'email.draft': 'email',
+  'email.rewrite': 'email',
 } as const satisfies Record<string, string>;
 export type AiFeature = keyof typeof AI_FEATURES;
 export const AI_FEATURE_KEYS = Object.keys(AI_FEATURES) as AiFeature[];

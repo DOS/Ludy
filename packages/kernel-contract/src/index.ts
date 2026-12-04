@@ -247,6 +247,7 @@ export * from './ads-boost.ts';
 export * from './ads-campaign.ts';
 export * from './ads-manage.ts';
 export * from './email.ts';
+export * from './email-lint.ts';
 export * from './email-text.ts';
 export * from './manifest.ts';
 export * from './apps.ts';
