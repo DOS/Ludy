@@ -216,6 +216,8 @@ export async function bookingManageAsk(runtime: Runtime, org: string, type: stri
       const code = (error as { code?: string } | null)?.code;
       if (code === '22023') throw invalid();
       if (code === '55000') throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Khung giờ này không còn nhận đặt lịch');
+      // Too many asks for this booking in the hour (#2172): the link keeps working, later.
+      if (code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Lịch hẹn này đã nhận quá nhiều yêu cầu thay đổi, hãy thử lại sau');
       throw error;
     }
   });

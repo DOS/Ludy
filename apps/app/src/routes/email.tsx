@@ -61,37 +61,45 @@ const SUB_VARIANT: Record<EmailSubscriptionStatus, 'outline' | 'secondary' | 'de
 const POLL_MS = 15_000;
 const WATCH_MS = 90_000;
 
-function parseCsvRecords(raw: string): { records: string[][]; unterminated: boolean } {
-  const clean = raw.replace(/^\uFEFF/, '');
-  const records: string[][] = [];
+export function parseCsvRecords(
+  raw: string,
+  onRecord: (record: string[]) => boolean | void,
+): { unterminated: boolean; stoppedEarly: boolean } {
+  const start = raw.charCodeAt(0) === 0xfeff ? 1 : 0;
   let row: string[] = [];
   let cur = '';
   let inQuotes = false;
+  let stoppedEarly = false;
 
   const pushCell = () => {
     row.push(cur.trim());
     cur = '';
   };
-  const pushRow = () => {
+  const pushRow = (): boolean => {
     pushCell();
     if (row.some((cell) => cell.length > 0)) {
-      records.push(row);
+      if (onRecord(row) === false) {
+        stoppedEarly = true;
+        row = [];
+        return false;
+      }
     }
     row = [];
+    return true;
   };
 
-  for (let i = 0; i < clean.length; i += 1) {
-    const ch = clean[i]!;
+  for (let i = start; i < raw.length; i += 1) {
+    const ch = raw[i]!;
     if (inQuotes) {
       if (ch === '"') {
-        if (clean[i + 1] === '"') {
+        if (raw[i + 1] === '"') {
           cur += '"';
           i += 1;
         } else {
           inQuotes = false;
         }
       } else if (ch === '\r') {
-        if (clean[i + 1] === '\n') i += 1;
+        if (raw[i + 1] === '\n') i += 1;
         cur += '\n';
       } else {
         cur += ch;
@@ -102,16 +110,18 @@ function parseCsvRecords(raw: string): { records: string[][]; unterminated: bool
     } else if (ch === ',') {
       pushCell();
     } else if (ch === '\r' || ch === '\n') {
-      if (ch === '\r' && clean[i + 1] === '\n') i += 1;
-      pushRow();
+      if (ch === '\r' && raw[i + 1] === '\n') i += 1;
+      if (!pushRow()) {
+        return { unterminated: false, stoppedEarly: true };
+      }
     } else {
       cur += ch;
     }
   }
-  if (cur.length > 0 || row.length > 0) {
+  if (!stoppedEarly && (cur.length > 0 || row.length > 0)) {
     pushRow();
   }
-  return { records, unterminated: inQuotes };
+  return { unterminated: stoppedEarly ? false : inQuotes, stoppedEarly };
 }
 
 const CSV_BASES = new Set(['none', 'form', 'in_person', 'api']);
@@ -157,53 +167,62 @@ export interface EmailCsvParseResult {
 }
 
 export function parseEmailCsvWithMeta(raw: string): EmailCsvParseResult {
-  const { records, unterminated } = parseCsvRecords(raw);
-  if (unterminated) {
-    return { rows: [], totalRows: 0, exceededLimit: false, unterminatedQuote: true };
-  }
-  if (records.length === 0) {
-    return { rows: [], totalRows: 0, exceededLimit: false, unterminatedQuote: false };
-  }
-  const first = records[0]!.map((c) => c.toLowerCase());
-  const detectedEmailCol = first.findIndex((c) => CSV_EMAIL_LIKE.test(c));
-  const firstHasEmailCell = detectedEmailCol !== -1;
-  const emailCol = firstHasEmailCell ? -1 : first.findIndex((h) => h === 'email' || h === 'e-mail' || h === 'mail');
-  const nameCol = firstHasEmailCell
-    ? -1
-    : first.findIndex((h) => h === 'name' || h === 'full_name' || h === 'fullname' || h === 'ten' || h === 'họ tên' || h === 'ho ten');
-  const basisCol = firstHasEmailCell ? -1 : first.findIndex((h) => h === 'basis' || h === 'consent_basis' || h === 'can_cu' || h === 'căn cứ');
-  const hasHeader = !firstHasEmailCell && (emailCol !== -1 || nameCol !== -1 || basisCol !== -1);
-  const startIdx = hasHeader ? 1 : 0;
-
+  let headerProcessed = false;
   let eIdx = 0;
-  if (firstHasEmailCell) {
-    eIdx = detectedEmailCol;
-  } else if (emailCol !== -1) {
-    eIdx = emailCol;
-  }
-
   let nIdx = -1;
-  if (firstHasEmailCell) {
-    nIdx = first.findIndex((_, idx) => idx !== eIdx);
-  } else if (nameCol !== -1) {
-    nIdx = nameCol;
-  } else if (!hasHeader) {
-    nIdx = 1;
-  }
-  const bIdx = basisCol;
+  let bIdx = -1;
   const rows: EmailImportRowInput[] = [];
-  for (let i = startIdx; i < records.length; i += 1) {
-    const cells = records[i]!;
+  let exceededLimit = false;
+
+  const { unterminated } = parseCsvRecords(raw, (cells) => {
+    if (!headerProcessed) {
+      headerProcessed = true;
+      const first = cells.map((c) => c.toLowerCase());
+      const detectedEmailCol = first.findIndex((c) => CSV_EMAIL_LIKE.test(c));
+      const firstHasEmailCell = detectedEmailCol !== -1;
+      const emailCol = firstHasEmailCell ? -1 : first.findIndex((h) => h === 'email' || h === 'e-mail' || h === 'mail');
+      const nameCol = firstHasEmailCell
+        ? -1
+        : first.findIndex((h) => h === 'name' || h === 'full_name' || h === 'fullname' || h === 'ten' || h === 'họ tên' || h === 'ho ten');
+      const basisCol = firstHasEmailCell ? -1 : first.findIndex((h) => h === 'basis' || h === 'consent_basis' || h === 'can_cu' || h === 'căn cứ');
+      const hasHeader = !firstHasEmailCell && (emailCol !== -1 || nameCol !== -1 || basisCol !== -1);
+
+      if (firstHasEmailCell) {
+        eIdx = detectedEmailCol;
+        nIdx = first.findIndex((_, idx) => idx !== eIdx);
+      } else {
+        eIdx = emailCol !== -1 ? emailCol : 0;
+        nIdx = nameCol !== -1 ? nameCol : !hasHeader ? 1 : -1;
+      }
+      bIdx = basisCol;
+
+      if (hasHeader) {
+        return true;
+      }
+    }
+
     const email = cells[eIdx] ?? '';
+    if (!email) {
+      return true;
+    }
     const name = nIdx >= 0 ? (cells[nIdx] || null) : null;
     const rawBasis = bIdx >= 0 ? (cells[bIdx]?.toLowerCase() ?? '') : '';
     const basis = bIdx >= 0 ? (CSV_BASES.has(rawBasis) ? (rawBasis as EmailImportRowInput['basis']) : ('none' as const)) : undefined;
-    if (email) rows.push({ email, ...(name ? { name } : {}), ...(basis ? { basis } : {}) });
+    rows.push({ email, ...(name ? { name } : {}), ...(basis ? { basis } : {}) });
+    if (rows.length > EMAIL_IMPORT_MAX_ROWS) {
+      exceededLimit = true;
+      return false;
+    }
+    return true;
+  });
+
+  if (unterminated) {
+    return { rows: [], totalRows: 0, exceededLimit: false, unterminatedQuote: true };
   }
   return {
     rows,
     totalRows: rows.length,
-    exceededLimit: rows.length > EMAIL_IMPORT_MAX_ROWS,
+    exceededLimit,
     unterminatedQuote: false,
   };
 }
@@ -913,7 +932,7 @@ export function CsvImportTab({
   const csvError = parsedCsv.unterminatedQuote
     ? t('unterminatedQuoteError')
     : parsedCsv.exceededLimit
-      ? t('tooManyRowsError', { total: format.number(parsedCsv.totalRows), max: format.number(EMAIL_IMPORT_MAX_ROWS) })
+      ? t('tooManyRowsError', { max: format.number(EMAIL_IMPORT_MAX_ROWS) })
       : null;
 
   const runPreview = () => {

@@ -19,7 +19,7 @@ import { SANDBOX_EINVOICE_SECRET, createSandboxEInvoiceProvider } from '@ludy/ei
 import { zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSeriesSync, zId, type EInvoiceDraft, type EInvoiceDraftCheck, type EInvoiceDraftLine, type EInvoiceDraftSummary, type EInvoiceSeries, type EInvoiceSeriesSynced } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { buyerNameOnInvoice, money, normalizeVatRate, parseTaxCode, writtenVatRate } from '@ludy/l10n-vn';
+import { buyerNameOnInvoice, classifyEInvoiceSeries, money, normalizeVatRate, parseTaxCode, writtenVatRate } from '@ludy/l10n-vn';
 import { checkDraft, computeDraft, isLateSale, isNationalityCode, maskBuyerIdentity, type ComputedDraft, type DraftInput } from './domain/einvoice-draft.ts';
 import { correctionRateDate } from './domain/einvoice-correction-rate.ts';
 import { einvoiceDraftSuggestSource, einvoicePreviousInvoice } from './einvoice-suggest.ts';
@@ -185,7 +185,7 @@ const rateDateOf = (row: Pick<DraftRow, 'correction_rate_basis' | 'invoice_date'
 
 // A draft as the API gives it, from its row and its line rows: the amounts as the API writes them, and the checks run on what is stored.
 // `rateDate` is the invoice date of the original a correcting draft corrects (#2504), or the draft's own invoice date when the rate follows the correction's date (#3709, `rateDateOf`).
-function buildDraft(row: DraftRow, lineRows: readonly LineRow[], today: string, rateDate: string | null = null): EInvoiceDraft {
+function buildDraft(row: DraftRow, lineRows: readonly LineRow[], today: string, rateDate: string | null = null, seriesSymbol: string | null = null): EInvoiceDraft {
   const lines: EInvoiceDraftLine[] = [...lineRows]
     .sort((x, y) => x.line_no - y.line_no)
     .map((l) => ({
@@ -215,6 +215,8 @@ function buildDraft(row: DraftRow, lineRows: readonly LineRow[], today: string, 
     legalEntityId: row.legal_entity_id,
     state: row.state,
     seriesId: row.series_id,
+    seriesSymbol,
+    seriesKind: seriesSymbol ? classifyEInvoiceSeries(seriesSymbol) : null,
     date: row.invoice_date,
     saleDate: row.sale_date,
     lateReason: row.late_reason,
@@ -241,7 +243,10 @@ export async function loadDraft(ctx: Ctx, id: string, today: string): Promise<EI
   const row = await selectDrafts(ctx).where('id', '=', id).executeTakeFirst();
   if (!row) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp hóa đơn');
   const original = row.original_draft_id ? await selectDrafts(ctx).select('invoice_date').where('id', '=', row.original_draft_id).executeTakeFirst() : undefined;
-  return buildDraft(row, await selectLines(ctx).where('draft_id', '=', id).execute(), today, rateDateOf(row, original?.invoice_date ?? null));
+  const series = row.series_id
+    ? await ctx.trx.selectFrom('ludy_finance.einvoice_series').select('symbol').where('org_id', '=', ctx.orgId).where('id', '=', row.series_id).executeTakeFirst()
+    : undefined;
+  return buildDraft(row, await selectLines(ctx).where('draft_id', '=', id).execute(), today, rateDateOf(row, original?.invoice_date ?? null), series?.symbol ?? null);
 }
 
 export const einvoiceDraftList = defineQuery({
@@ -260,6 +265,13 @@ export const einvoiceDraftList = defineQuery({
     const originalIds = [...new Set(rows.flatMap((r) => (r.original_draft_id ? [r.original_draft_id] : [])))];
     const originals = new Map(
       originalIds.length === 0 ? [] : (await selectDrafts(ctx).select(['id', 'invoice_date']).where('id', 'in', originalIds).execute()).map((o) => [o.id, o.invoice_date] as const),
+    );
+    // The series symbols of the drafts on this page, in one read (zero N+1).
+    const seriesIds = [...new Set(rows.flatMap((r) => (r.series_id ? [r.series_id] : [])))];
+    const seriesSymbols = new Map(
+      seriesIds.length === 0
+        ? []
+        : (await ctx.trx.selectFrom('ludy_finance.einvoice_series').select(['id', 'symbol']).where('org_id', '=', ctx.orgId).where('id', 'in', seriesIds).execute()).map((s) => [s.id, s.symbol] as const),
     );
     // The issued corrections of the issued invoices of this page, in one read: the method of the first one (the next correction keeps it) and whether the invoice was replaced (#2504). The
     // corrections are looked for beyond the page: a correction made later is not among the 200 newest only when the invoice is old, and the original is then on this page.
@@ -283,7 +295,9 @@ export const einvoiceDraftList = defineQuery({
       if (c.correction_kind === 'replacement') replaced.add(c.original_draft_id);
     }
     return rows.map((row) => {
-      const draft = buildDraft(row, lines.filter((l) => l.draft_id === row.id), today, rateDateOf(row, row.original_draft_id ? (originals.get(row.original_draft_id) ?? null) : null));
+      const seriesSymbol = row.series_id ? (seriesSymbols.get(row.series_id) ?? null) : null;
+      const seriesKind = seriesSymbol ? classifyEInvoiceSeries(seriesSymbol) : null;
+      const draft = buildDraft(row, lines.filter((l) => l.draft_id === row.id), today, rateDateOf(row, row.original_draft_id ? (originals.get(row.original_draft_id) ?? null) : null), seriesSymbol);
       return {
         id: row.id,
         state: row.state,
@@ -299,6 +313,8 @@ export const einvoiceDraftList = defineQuery({
         updatedAt: new Date(row.updated_at).toISOString(),
         buyerKind: row.buyer_kind,
         buyerHasTaxCode: row.buyer_tax_code !== null && row.buyer_tax_code !== '',
+        seriesSymbol,
+        seriesKind,
         correction:
           (row.correction_kind === 'adjustment' || row.correction_kind === 'replacement') && row.original_draft_id ? { kind: row.correction_kind, originalDraftId: row.original_draft_id } : null,
         correctedBy: firstKind.get(row.id) ?? null,

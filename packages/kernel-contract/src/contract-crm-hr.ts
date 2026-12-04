@@ -251,6 +251,14 @@ import {
   zHrSelfPulseSurveyView,
 } from './hr-stage8d.ts';
 import {
+  zHrPayslipDeliverySummaryAsk,
+  zHrPayslipDeliverySummaryResult,
+  zHrPayslipEmailList,
+  zHrPayslipEmailListResult,
+  zHrPayslipEmailSend,
+  zHrPayslipEmailSendResult,
+} from './hr-stage10a.ts';
+import {
   zHrLeaveBalanceAsk,
   zHrLeaveBalanceResult,
   zHrLeaveDelete,
@@ -357,10 +365,17 @@ import {
   zHrAdvanceList,
   zHrAdvanceRef,
   zHrAdvanceRequestView,
+  zHrAdvanceSettings,
+  zHrAdvanceSettingsGet,
+  zHrAdvanceSettingsSet,
   zHrSelfAdvanceList,
   zHrSelfAdvanceListResult,
+  zHrSelfAdvancePreview,
+  zHrSelfAdvancePreviewResult,
   zHrSelfAdvanceSubmit,
   zHrSelfAdvanceSubmitResult,
+  zHrSelfAdvanceSummaryAsk,
+  zHrSelfAdvanceSummaryResult,
   zHrSelfTripList,
   zHrSelfTripListResult,
   zHrSelfTripSubmit,
@@ -426,10 +441,16 @@ import {
   zHrAddendumVoid,
   zHrAddendumWriteResult,
   zHrAssetAssign,
+  zHrAssetClearanceSummaryAsk,
+  zHrAssetClearanceSummaryResult,
+  zHrAssetLedgerAsk,
+  zHrAssetLedgerResult,
   zHrAssetList,
   zHrAssetUpdateStatus,
   zHrAssetView,
   zHrAssetWriteResult,
+  zHrSelfAssetAcknowledge,
+  zHrSelfAssetAcknowledgeResult,
   zHrSelfAssetView,
   zHrTimelineAsk,
   zHrTimelineResult,
@@ -820,6 +841,8 @@ export const hrContract = {
     },
     salaryAdvance: {
       list: oc.input(zHrSelfAdvanceList).output(zHrSelfAdvanceListResult),
+      preview: oc.input(zHrSelfAdvancePreview).output(zHrSelfAdvancePreviewResult),
+      summary: oc.input(zHrSelfAdvanceSummaryAsk).output(zHrSelfAdvanceSummaryResult),
       submit: oc.input(zHrSelfAdvanceSubmit).output(zHrSelfAdvanceSubmitResult),
       cancel: oc.input(zHrAdvanceRef).output(zHrAdvanceActionResult),
     },
@@ -842,6 +865,7 @@ export const hrContract = {
     policyQa: oc.input(zHrSelfPolicyQaAsk).output(zHrSelfPolicyQaResult),
     assets: {
       list: oc.input(z.strictObject({})).output(z.array(zHrSelfAssetView)),
+      acknowledge: oc.input(zHrSelfAssetAcknowledge).output(zHrSelfAssetAcknowledgeResult),
     },
     certificates: {
       list: oc.input(zHrSelfCertificateListAsk).output(zHrSelfCertificateListResult),
@@ -938,6 +962,10 @@ export const hrContract = {
     approveL1: oc.input(zHrAdvanceDecide).output(zHrAdvanceActionResult),
     approveFinal: oc.input(zHrAdvanceDecide).output(zHrAdvanceActionResult),
     reject: oc.input(zHrAdvanceDecide).output(zHrAdvanceActionResult),
+    settings: {
+      get: oc.input(zHrAdvanceSettingsGet).output(zHrAdvanceSettings),
+      set: oc.input(zHrAdvanceSettingsSet).output(zHrAdvanceSettings),
+    },
   },
   businessTrips: {
     list: oc.input(zHrTripList).output(z.array(zHrTripRequestView)),
@@ -971,8 +999,10 @@ export const hrContract = {
   },
   assets: {
     list: oc.input(zHrAssetList).output(z.array(zHrAssetView)),
+    ledger: oc.input(zHrAssetLedgerAsk).output(zHrAssetLedgerResult),
     assign: oc.input(zHrAssetAssign).output(zHrAssetWriteResult),
     updateStatus: oc.input(zHrAssetUpdateStatus).output(zHrAssetWriteResult),
+    clearanceSummary: oc.input(zHrAssetClearanceSummaryAsk).output(zHrAssetClearanceSummaryResult),
   },
   certificates: {
     list: oc.input(zHrCertificateList).output(zHrCertificateListResult),
@@ -1111,6 +1141,9 @@ export const hrContract = {
       publish: oc.input(zHrPayslipPublish).output(zHrPayslipPublishResult),
       receipts: oc.input(zHrPayslipReceiptList).output(z.array(zHrPayslipReceiptView)),
       resolveDispute: oc.input(zHrPayslipDisputeResolve).output(zHrPayslipReceiptView),
+      emailList: oc.input(zHrPayslipEmailList).output(zHrPayslipEmailListResult),
+      emailSend: oc.input(zHrPayslipEmailSend).output(zHrPayslipEmailSendResult),
+      emailDeliverySummary: oc.input(zHrPayslipDeliverySummaryAsk).output(zHrPayslipDeliverySummaryResult),
     },
   },
   policies: {

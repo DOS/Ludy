@@ -145,7 +145,7 @@ import {
 import { z } from 'zod';
 import { zId, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type CommandDef, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { createMailMessage } from './mail.ts';
@@ -525,6 +525,24 @@ export const conversationIngest = defineCommand({
   handler: async (ctx, input): Promise<ConversationIngested> => {
     requireSystem(ctx);
     return ingestEvents(ctx, input.connectionId, input.events, input.businessConnectionId, input.receivedAt, input.observedAt);
+  },
+});
+
+// Folds one thread of a connection into another (#3139): the system's repair for a thread a reply split off from its parent's (Threads), and the one command
+// that moves messages between threads. Idempotent: a source already gone changes nothing. The intake makes the same fold in its own transaction when a
+// stored message is the id another thread was opened under; this command is for a split already in the data. The audit row holds ids and counts.
+export const conversationMerge = defineCommand({
+  name: 'kernel.conversation.merge',
+  input: z.strictObject({ sourceConversationId: zId, targetConversationId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation', id: input.targetConversationId }),
+  handler: async (ctx, input): Promise<{ merged: boolean; messages: number; notes: number }> => {
+    requireSystem(ctx);
+    const done = await mergeConversationInto(ctx, input.sourceConversationId, input.targetConversationId, true);
+    ctx.audit(done ? { source_conversation_id: done.sourceConversationId, target_conversation_id: done.targetConversationId, message_count: done.messageCount, note_count: done.noteCount } : { source_conversation_id: input.sourceConversationId, target_conversation_id: input.targetConversationId, merged: false });
+    return { merged: done !== null, messages: done?.messageCount ?? 0, notes: done?.noteCount ?? 0 };
   },
 });
 
@@ -1173,7 +1191,9 @@ async function ingestEvents(
     }
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
-  ctx.audit({ connection_id: connectionId, ...out });
+  const merged = mergesOfIngest.get(ctx);
+  const mergedConversations = merged?.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, message_count: m.messageCount, note_count: m.noteCount }));
+  ctx.audit({ connection_id: connectionId, ...out, ...(mergedConversations ? { merged_conversations: mergedConversations } : {}) });
   return reserved.length > 0 ? { ...out, images: reserved } : out;
 }
 
@@ -1322,6 +1342,143 @@ async function nestedThreadId(ctx: CommandContext, connectionId: string, provide
     .where('c.kind', '=', 'comment_thread')
     .executeTakeFirst();
   return row?.external_thread_id ?? event.threadId;
+}
+
+// What a merge did, for the audit row: ids and counts only, never a word of a message or a note.
+interface ConversationMergeDone {
+  sourceConversationId: string;
+  targetConversationId: string;
+  messageCount: number;
+  noteCount: number;
+}
+// The merges one ingest made, so its single audit row names them (a notice can carry several events, and each may fold a thread).
+const mergesOfIngest = new WeakMap<object, ConversationMergeDone[]>();
+
+// Folds thread `sourceId` into thread `targetId` of the same connection and kind (#3139), under the threads' row locks, and removes the source. Nothing is
+// lost and nothing is repeated:
+// - messages keep their rows (so attachments, hides and drafts' basis stay attached) and take the seq numbers after the target's last, in their own order:
+//   the (conversation, seq) key stays unique, and a member's read mark on the target keeps its meaning;
+// - a member who had read the whole target gets a mark that covers as much of the source as they had read; one who had not keeps theirs, so the merged
+//   messages show as unread for them (an unread mark is never invented away);
+// - notes follow their thread; private-reply threads that pointed at the source point at the target; the thread's contact (identity) stays the target's,
+//   and the assignee and the party come from the target, else from the source; the status is the more urgent of the two (a resolved target is reopened only by a customer's message newer than its
+//   resolution); the target's draft goes stale, since the thread has new messages the draft did not answer;
+// - the source's own drafts (a decided draft holds lengths only) and its typing marks go with it; its contact identity stays, and stays the author of its messages
+//   (the thread's own contact is the target's).
+// A source that is already gone is not an error (a replay). Not for a pair of threads of other connections or kinds, and not for a thread with itself;
+// `samePost` (the manual command) also asks both to be under the same post, which the intake leaves to the platform's own ids.
+async function mergeConversationInto(ctx: CommandContext, sourceId: string, targetId: string, samePost = false): Promise<ConversationMergeDone | null> {
+  if (sourceId === targetId) throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Không gộp một hội thoại với chính nó');
+  // Both rows in id order, so two merges of the same pair never wait for each other crosswise.
+  const locked = (await ctx.trx
+    .selectFrom('ludy_kernel.conversation')
+    .select(CONVERSATION_COLUMNS)
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', [sourceId, targetId])
+    .orderBy('id')
+    .forUpdate()
+    .execute()) as ConversationRow[];
+  const target = locked.find((c) => c.id === targetId);
+  if (!target) throw notFound();
+  const source = locked.find((c) => c.id === sourceId);
+  if (!source) return null;
+  // Only public comment threads fold: a direct or email thread carries a subject, an intent and a reply window that a merge does not reconcile.
+  if (source.kind !== 'comment_thread' || source.channel_connection_id !== target.channel_connection_id || source.kind !== target.kind) {
+    throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Chỉ gộp được hai chuỗi bình luận cùng kênh');
+  }
+  if (samePost && (source.external_post_id === null || source.external_post_id !== target.external_post_id)) {
+    throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Chỉ gộp được hai chuỗi bình luận dưới cùng một bài');
+  }
+  const offset = target.last_seq;
+
+  const moved = await ctx.trx
+    .updateTable('ludy_kernel.conversation_message')
+    .set({ conversation_id: target.id, seq: sql<number>`seq + ${offset}` })
+    .where('org_id', '=', ctx.orgId)
+    .where('conversation_id', '=', source.id)
+    .returning('id')
+    .execute();
+  const notes = await ctx.trx
+    .updateTable('ludy_kernel.conversation_note')
+    .set({ conversation_id: target.id })
+    .where('org_id', '=', ctx.orgId)
+    .where('conversation_id', '=', source.id)
+    .returning('id')
+    .execute();
+  // A member who read the whole target now has read as many of the moved messages as they had read of the source.
+  await sql`
+    UPDATE ludy_kernel.conversation_read t
+    SET last_read_seq = ${offset}::integer + LEAST(
+          COALESCE((SELECT s.last_read_seq FROM ludy_kernel.conversation_read s
+                    WHERE s.org_id = t.org_id AND s.conversation_id = ${source.id}::uuid AND s.user_id = t.user_id), 0),
+          ${source.last_seq}::integer),
+        updated_at = ${ctx.now}::timestamptz
+    WHERE t.org_id = ${ctx.orgId}::uuid AND t.conversation_id = ${target.id}::uuid AND t.last_read_seq >= ${offset}::integer`.execute(ctx.trx);
+  await ctx.trx.updateTable('ludy_kernel.conversation').set({ parent_conversation_id: target.id }).where('org_id', '=', ctx.orgId).where('parent_conversation_id', '=', source.id).executeTakeFirst();
+
+  const newer = (a: Date | null, b: Date | null): Date | null => (a && b ? (a.getTime() >= b.getTime() ? a : b) : (a ?? b));
+  const rank = { new: 2, pending: 1, resolved: 0 } as const;
+  let status: ConversationStatus = rank[source.status] > rank[target.status] ? source.status : target.status;
+  if (target.status === 'resolved' && status !== 'resolved') {
+    // A resolved thread comes back only for a customer's message dated after it was resolved, as in the intake.
+    const resolvedAt = target.resolved_at;
+    const fresh = resolvedAt
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.conversation_message')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('conversation_id', '=', target.id)
+          .where('seq', '>', offset)
+          .where('direction', '=', 'in')
+          .where('sent_at', '>', resolvedAt)
+          .limit(1)
+          .executeTakeFirst()
+      : undefined;
+    if (!fresh) status = 'resolved';
+  }
+  await ctx.trx
+    .updateTable('ludy_kernel.conversation')
+    .set({
+      last_seq: offset + source.last_seq,
+      last_message_at: newer(target.last_message_at, source.last_message_at),
+      last_inbound_at: newer(target.last_inbound_at, source.last_inbound_at),
+      party_id: target.party_id ?? source.party_id,
+      assignee_user_id: target.assignee_user_id ?? source.assignee_user_id,
+      status,
+      ...(status === 'resolved' ? {} : { resolved_at: null, resolved_by: null }),
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', target.id)
+    .executeTakeFirst();
+  await staleDrafts(ctx, [target.id, source.id]);
+
+  // Nothing may be left on the source: removing it would delete what stayed (the foreign keys cascade).
+  const left = await ctx.trx.selectFrom('ludy_kernel.conversation_message').select('id').where('org_id', '=', ctx.orgId).where('conversation_id', '=', source.id).limit(1).executeTakeFirst();
+  if (left) throw new DomainError('CONVERSATION_MERGE_INCOMPLETE', 409, 'Hội thoại gốc vẫn còn tin nhắn, không xóa được');
+  await ctx.trx.deleteFrom('ludy_kernel.conversation').where('org_id', '=', ctx.orgId).where('id', '=', source.id).execute();
+  return { sourceConversationId: source.id, targetConversationId: target.id, messageCount: moved.length, noteCount: notes.length };
+}
+
+// Threads (#3139): a reply names its direct parent, and a reply whose parent has not been stored opens a thread named by that parent's id. When the parent
+// is stored later (a lost notice, or notices that arrive out of order), the thread it opened is folded into the one the parent joined.
+async function foldThreadsOpenedByMessage(ctx: CommandContext, connectionId: string, provider: string, event: ConversationEvent, landedIn: string): Promise<void> {
+  if (provider !== 'threads' || event.kind !== 'comment_thread') return;
+  const opened = await ctx.trx
+    .selectFrom('ludy_kernel.conversation')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('channel_connection_id', '=', connectionId)
+    .where('kind', '=', 'comment_thread')
+    .where('external_thread_id', '=', event.messageId)
+    .where('id', '!=', landedIn)
+    .executeTakeFirst();
+  if (!opened) return;
+  const done = await mergeConversationInto(ctx, opened.id, landedIn);
+  if (!done) return;
+  const list = mergesOfIngest.get(ctx) ?? [];
+  list.push(done);
+  mergesOfIngest.set(ctx, list);
 }
 
 const SES_REWRITTEN_MESSAGE_ID = /^<([^<>\s@]+)@(?:[a-z0-9-]+\.)?amazonses\.com>$/i;
@@ -2317,6 +2474,7 @@ async function ingestEvent(
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', conversation.id)
     .execute();
+  await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
   // A thread that is New now and was not before (a first message, or a customer writing again after it was answered or resolved) is told to the
   // members who can answer it (CV3).
   // Not for a message the platform dated more than a day ago: an old thread brought in by a history read or a reconcile is not news, and a burst of
@@ -6879,12 +7037,14 @@ export const conversationDraftDiscard = defineCommand({
 });
 
 
-export function buildConversationCommands(options: ConversationQuotaOptions = {}) {
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and keeps the kernel's command union under the TS2590 limit (#3139 added one more member).
+export function buildConversationCommands(options: ConversationQuotaOptions = {}): CommandDef<any, any>[] {
   const hasCustomBudget = options.youtubeOrgDailyBudget !== undefined;
   return [
     conversationAddressIssue,
     conversationEmailIngest,
     conversationIngest,
+    conversationMerge,
     hasCustomBudget ? conversationReplyCommand(options) : conversationReply,
     conversationReplyPrivately,
     hasCustomBudget ? conversationReplyBeginCommand(options) : conversationReplyBegin,

@@ -452,6 +452,35 @@ suite('the public booking page on PostgreSQL (#1318)', () => {
     expect(activity.rows.map((a) => a.summary.split(' ').slice(0, 5).join(' '))).toEqual(['Người chủ trì đổi lịch', 'Người chủ trì hủy lịch']);
   });
 
+  it('caps the manage asks of one booking at 6 an hour, and the hour starts again later (#2172)', async () => {
+    const o = await org();
+    const day = bookableDay();
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 540)));
+    const id = (await o.bookings())[0]?.id as string;
+    await o.confirm(id);
+    const { token } = await worker.execute<{ token: string }>('crm.booking.mail_data', { bookingId: id, revision: 0 }, { actor: SYSTEM, orgId: o.orgId });
+    const asks = async () =>
+      Number((await admin((c) => c.query("SELECT count(*) AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'crm.booking.manage_requested' AND payload->>'booking_id' = $2", [o.orgId, id]))).rows[0]?.n);
+    for (let i = 0; i < 6; i += 1) expect(await bookingManageAsk(app, o.slug, 'tu-van', { manage: token, action: 'cancel' }), `ask ${i + 1}`).not.toBeNull();
+    expect(await asks()).toBe(6);
+    // The 7th is turned away and writes nothing: no event, no job, no audit row, and the last real ask stays the one on the booking.
+    const last = await bookingManageView(app, o.slug, 'tu-van', { manage: token });
+    await expect(bookingManageAsk(app, o.slug, 'tu-van', { manage: token, action: 'cancel' })).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+    await expect(bookingManageAsk(app, o.slug, 'tu-van', { manage: token, action: 'move', startsAt: at(day, 720) })).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+    expect(await asks()).toBe(6);
+    expect(await bookingManageView(app, o.slug, 'tu-van', { manage: token })).toEqual(last);
+    // Another booking of the same org is not held back by this one.
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 600), { email: 'khac@example.test' }));
+    const other = (await o.bookings()).find((b) => b.id !== id)?.id as string;
+    await o.confirm(other);
+    const otherToken = (await worker.execute<{ token: string }>('crm.booking.mail_data', { bookingId: other, revision: 0 }, { actor: SYSTEM, orgId: o.orgId })).token;
+    expect(await bookingManageAsk(app, o.slug, 'tu-van', { manage: otherToken, action: 'cancel' })).not.toBeNull();
+    // An hour on, the booking takes asks again.
+    await admin((c) => c.query("UPDATE ludy_crm.booking SET manage_ask_window_at = now() - interval '61 minutes' WHERE org_id = $1 AND id = $2", [o.orgId, id]));
+    expect(await bookingManageAsk(app, o.slug, 'tu-van', { manage: token, action: 'cancel' })).not.toBeNull();
+    expect(await asks()).toBe(7);
+  });
+
   it('caps requests per event type at 30 an hour', async () => {
     const o = await org();
     const day = bookableDay();

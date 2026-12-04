@@ -391,6 +391,37 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
     });
   }
 
+  const overdueAssetsAgg = await ctx.trx
+    .selectFrom('ludy_hr.employee_asset_handover as a')
+    .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+      join.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.employee_id'),
+    )
+    .select([
+      sql<number>`pg_catalog.count(*)::int`.as('total'),
+      sql<string | null>`pg_catalog.min(a.return_due_on)::text`.as('earliest_due'),
+    ])
+    .where('a.org_id', '=', ctx.orgId)
+    .where('a.status', '=', 'assigned')
+    .where('a.return_due_on', 'is not', null)
+    .where('a.return_due_on', '<', todayVn)
+    .where('e.erased_at', 'is', null)
+    .where(legalEntityScopeSql('a.legal_entity_id'))
+    .executeTakeFirst();
+  const overdueAssetsCount = Number(overdueAssetsAgg?.total ?? 0);
+  if (overdueAssetsCount > 0) {
+    const earliestDue = overdueAssetsAgg?.earliest_due ?? null;
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'assets-overdue-return',
+      title: hrTitle('assetsOverdueReturn', { count: overdueAssetsCount }),
+      count: overdueAssetsCount,
+      ...(earliestDue ? { dueAt: `${earliestDue}${HR_DUE_TIME}` } : {}),
+      severity: 'block',
+      href: '/hr/employees',
+    });
+  }
+
   if (activeEmployees.length > 0 && parseIsoCalendarDate(todayVn) !== null) {
     const todayCal = parseIsoCalendarDate(todayVn)!;
     const horizonIso = addDaysLocalDate(todayVn, HR_CERTIFICATE_NOTICE_DAYS);

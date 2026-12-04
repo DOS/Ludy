@@ -44,7 +44,7 @@ export interface AudienceRow {
   updated_at: Date;
 }
 
-const AUDIENCE_COLS = [
+export const AUDIENCE_COLS = [
   'id',
   'kind',
   'name',
@@ -178,7 +178,7 @@ export async function resolveSubscribedAudienceCandidates(
     }));
 }
 
-async function computeAudienceCounts(
+export async function computeAudienceCounts(
   ctx: Pick<QueryContext, 'orgId' | 'trx'>,
   audiences: readonly AudienceRow[],
 ): Promise<Map<string, number>> {

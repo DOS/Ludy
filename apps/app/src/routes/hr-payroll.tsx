@@ -38,6 +38,7 @@ import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
 import { HrPayslipPublishPanel, HrPolicyPublishPanel } from '../components/hr-stage7e-payroll-panels.tsx';
+import { HrPayslipEmailPanel } from '../components/hr-stage10a-payslip-email-panel.tsx';
 import {
   HrKpiCommissionsPanel,
   HrRaiseSimulatorPanel,
@@ -1549,6 +1550,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {s.run.status === 'approved' && <Settlement runId={runId} />}
       {s.run.status === 'approved' && <BankFile runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
       {!draft && <HrPayslipPublishPanel runId={runId} />}
+      {!draft && <HrPayslipEmailPanel runId={runId} />}
       {s.rules.length > 0 && (
         <details className="mt-6 text-xs text-muted-foreground">
           <summary className="cursor-pointer">{t('rulesUsed', { count: String(s.rules.length) })}</summary>

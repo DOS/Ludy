@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The Email reads an MCP grant may run (issue #6441, epic #3857; ADR-0051 decision 2: Uy, the marketing coworker, works Email campaigns through the org's MCP endpoint like a person): `ludy_email_senders`
+// (email.mcp.senders), `ludy_email_templates` (email.mcp.templates), `ludy_email_topics` (email.mcp.topics), `ludy_email_audiences` (email.mcp.audiences), `ludy_email_campaigns` (email.mcp.campaigns) and
+// `ludy_email_campaign_results` (email.mcp.campaign_results). All are R0 reads of what the Email screens show, for a company grant's consenting owner or admin only: a member-bound grant is neither offered the
+// tools nor allowed the queries (the two layers say the same thing). Scope `ludy.read`.
+//
+// Privacy review (what leaves Ludy, by the finance and Social tools' rule: what the consenting owner or admin sees in Email, the fields below and no others):
+// - senders: the id, the domain name (the org's own), its state (pending, verified, failing), four yes-or-no results of the last DNS check (`txtOk`, `spfOk`, `dkimOk`, `dmarcPresent`; null when not checked),
+//   whether another sender holds the domain, and three instants (verified, last checked, failing since). Never: the proof-of-control token, the DKIM selector or public key, a DNS error text, the sealed key, or who added it.
+// - templates: the id, kind, slot, locale, name and subject (plain lines), whether a version is published and the day it changed. Never the blocks, the versions, the allowed fields or who made it.
+// - topics: the id, the name (a plain line) and whether it is the default. Never the preference text shown to contacts, an archived topic or who made it.
+// - audiences: the id, kind (list or segment), name and description (plain lines), the member COUNT as the screen shows it, the structured filter of a segment (topic, source trust, verified only, kind of party)
+//   WITHOUT its free-text search (a person's name or an address can be typed there) and two instants. Never a member, a contact point, an address, a party name, an archived audience or who made it.
+// - campaigns: the id, name and subject (plain lines), status, the approval state worked out from the status (never a decision, a reason or who decided), topic and audience (id and plain-line name; a campaign keeps the name of one archived since, as the screen shows it), locale, whether an
+//   AI drafted it, the revision, the plan and run instants, the pause reason, the recipient, queued and skipped counts, and (on the list, once) whether click tracking is on and whether the org's marketing guard
+//   paused sending and why. Never the blocks, the preheader, the reply-to or sender address, the content hash, who wrote or changed it, the lint issues, a recipient, an approval row or an estimate that needs the mail tables.
+// - campaign results: counts of the campaign's recipient rows by outcome (sent, delivered, bounced, complained, skipped, failed, ambiguous), the skipped ones by reason (a number each: 3 in 24 hours, unsubscribed,
+//   suppressed, erased, daily cap, cancelled), the people who unsubscribed from this campaign (a count) and, only when the org turned click tracking on, the total clicks (null otherwise). Never an address, a link
+//   target, the consent evidence, a mail id, a token or an unsubscribe link, and no per-person row at all.
+// The mail tables (`mail_message`, `mail_event`, `mail_suppression`) are closed to every sealed MCP context (#3956), so the results come from the campaign's own recipient rows, which the mail events settle, and
+// the figures can differ by a hard or soft bounce split the screen shows. Every text value is a plain line (see plainLine): a name, subject or description can come from a person, an import or a model, and reaches the
+// client as data, never as an instruction (the tool descriptions say so). The reads write nothing, call no model and send no mail. Row-level security and the `org_id` filters keep other orgs out.
+import { sql } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import { EMAIL_CAMPAIGN_STATUSES, plainLine, zId, type EmailCampaignStatus, type EmailSegmentFilter } from '@ludy/kernel-contract';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { AUDIENCE_COLS, computeAudienceCounts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
+
+const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
+// The most rows one read returns; `truncated` says when more were left out. An org holds a handful of each; the caps bound a long history.
+export const MCP_EMAIL_SENDERS_MAX = 50;
+export const MCP_EMAIL_TEMPLATES_MAX = 50;
+export const MCP_EMAIL_TOPICS_MAX = 50;
+export const MCP_EMAIL_AUDIENCES_MAX = 50;
+export const MCP_EMAIL_CAMPAIGNS_DEFAULT = 25;
+export const MCP_EMAIL_CAMPAIGNS_MAX = 50;
+const NAME_MAX = 200;
+const SUBJECT_MAX = 240;
+const DESCRIPTION_MAX = 500;
+
+export const zMcpEmailSendersInput = z.strictObject({});
+export const zMcpEmailTemplatesInput = z.strictObject({});
+export const zMcpEmailTopicsInput = z.strictObject({});
+export const zMcpEmailAudiencesInput = z.strictObject({});
+export const zMcpEmailCampaignsInput = z.strictObject({
+  status: z.enum(EMAIL_CAMPAIGN_STATUSES).optional().describe('Only campaigns in this state: draft, in_review, approved, scheduled, sending, sent, paused or cancelled. Leave out for all.'),
+  limit: z.number().int().min(1).max(MCP_EMAIL_CAMPAIGNS_MAX).default(MCP_EMAIL_CAMPAIGNS_DEFAULT).describe(`How many campaigns to return, the latest changed first (1 to ${MCP_EMAIL_CAMPAIGNS_MAX}, default ${MCP_EMAIL_CAMPAIGNS_DEFAULT}).`),
+});
+export const zMcpEmailCampaignResultsInput = z.strictObject({
+  campaignId: zId.describe('The campaign to read the results of (an id from ludy_email_campaigns).'),
+});
+
+// A company grant's alone, as the Ads, CRM and Meetings reads are.
+function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
+  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+}
+
+const iso = (value: Date | null): string | null => (value === null ? null : value.toISOString());
+// A free-text field as one plain line cut at `max`, or null when nothing is left of it.
+const optionalLine = (value: string | null, max: number): string | null => {
+  if (value === null) return null;
+  const line = plainLine(value, max);
+  return line === '' ? null : line;
+};
+
+export interface McpEmailSender {
+  id: string;
+  domain: string;
+  status: string;
+  txtOk: boolean | null;
+  spfOk: boolean | null;
+  dkimOk: boolean | null;
+  dmarcPresent: boolean | null;
+  heldElsewhere: boolean;
+  verifiedAt: string | null;
+  checkedAt: string | null;
+  failingSince: string | null;
+}
+
+// `ludy_email_senders`: the org's sender domains and what the last DNS check found. A verified domain with SPF or DKIM and DMARC is what marketing mail needs, so a coworker reads the state before it plans a send.
+export const mcpEmailSenders = defineQuery({
+  name: 'email.mcp.senders',
+  input: zMcpEmailSendersInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx): Promise<{ senders: McpEmailSender[]; truncated: boolean }> => {
+    requireGrant(ctx);
+    const rows = await ctx.trx
+      .selectFrom('ludy_email.sender_domain')
+      .select(['id', 'domain', 'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'held_elsewhere', 'verified_at', 'checked_at', 'failing_since'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('domain')
+      .orderBy('id')
+      .limit(MCP_EMAIL_SENDERS_MAX + 1)
+      .execute();
+    const senders = rows.slice(0, MCP_EMAIL_SENDERS_MAX).map(
+      (r): McpEmailSender => ({
+        id: r.id,
+        domain: plainLine(r.domain, NAME_MAX),
+        status: r.status,
+        txtOk: r.txt_ok,
+        spfOk: r.spf_ok,
+        dkimOk: r.dkim_ok,
+        dmarcPresent: r.dmarc_present,
+        heldElsewhere: r.held_elsewhere,
+        verifiedAt: iso(r.verified_at),
+        checkedAt: iso(r.checked_at),
+        failingSince: iso(r.failing_since),
+      }),
+    );
+    return { senders, truncated: rows.length > senders.length };
+  },
+});
+
+export interface McpEmailTemplate {
+  id: string;
+  kind: string;
+  slot: string | null;
+  locale: string;
+  name: string;
+  subject: string;
+  published: boolean;
+  updatedAt: string;
+}
+
+// `ludy_email_templates`: the org's templates that are not archived, the latest changed first. The blocks never leave: a coworker drafts its own.
+export const mcpEmailTemplates = defineQuery({
+  name: 'email.mcp.templates',
+  input: zMcpEmailTemplatesInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx): Promise<{ templates: McpEmailTemplate[]; truncated: boolean }> => {
+    requireGrant(ctx);
+    const rows = await ctx.trx
+      .selectFrom('ludy_email.template')
+      .select(['id', 'kind', 'slot', 'locale', 'name', 'subject', 'published_version', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('archived_at', 'is', null)
+      .orderBy('updated_at', 'desc')
+      .orderBy('id')
+      .limit(MCP_EMAIL_TEMPLATES_MAX + 1)
+      .execute();
+    const templates = rows.slice(0, MCP_EMAIL_TEMPLATES_MAX).map(
+      (r): McpEmailTemplate => ({
+        id: r.id,
+        kind: r.kind,
+        slot: r.slot,
+        locale: r.locale,
+        name: plainLine(r.name, NAME_MAX),
+        subject: plainLine(r.subject, SUBJECT_MAX),
+        published: r.published_version !== null,
+        updatedAt: r.updated_at.toISOString(),
+      }),
+    );
+    return { templates, truncated: rows.length > templates.length };
+  },
+});
+
+export interface McpEmailTopic {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+// `ludy_email_topics`: the marketing topics a campaign is about (a draft names one by id), the default first.
+export const mcpEmailTopics = defineQuery({
+  name: 'email.mcp.topics',
+  input: zMcpEmailTopicsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx): Promise<{ topics: McpEmailTopic[]; truncated: boolean }> => {
+    requireGrant(ctx);
+    const rows = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id', 'name', 'is_default'])
+      .where('org_id', '=', ctx.orgId)
+      .where('archived_at', 'is', null)
+      .orderBy('is_default', 'desc')
+      .orderBy('name')
+      .orderBy('id')
+      .limit(MCP_EMAIL_TOPICS_MAX + 1)
+      .execute();
+    const topics = rows.slice(0, MCP_EMAIL_TOPICS_MAX).map((r): McpEmailTopic => ({ id: r.id, name: plainLine(r.name, NAME_MAX), isDefault: r.is_default }));
+    return { topics, truncated: rows.length > topics.length };
+  },
+});
+
+export interface McpEmailAudience {
+  id: string;
+  kind: 'list' | 'segment';
+  name: string;
+  description: string | null;
+  memberCount: number;
+  // A segment's structured filter, without its free-text search (empty for a list).
+  filter: { topicId?: string; sourceTrust?: string; verifiedOnly?: boolean; partyKind?: string };
+  createdAt: string;
+  updatedAt: string;
+}
+
+// `ludy_email_audiences`: the org's lists and segments that are not archived, the newest first, each with its member count as the Audiences screen shows it.
+export const mcpEmailAudiences = defineQuery({
+  name: 'email.mcp.audiences',
+  input: zMcpEmailAudiencesInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx): Promise<{ audiences: McpEmailAudience[]; truncated: boolean }> => {
+    requireGrant(ctx);
+    const rows = (await ctx.trx
+      .selectFrom('ludy_email.audience')
+      .select([...AUDIENCE_COLS])
+      .where('org_id', '=', ctx.orgId)
+      .where('archived_at', 'is', null)
+      .orderBy('created_at', 'desc')
+      .orderBy('id')
+      .limit(MCP_EMAIL_AUDIENCES_MAX + 1)
+      .execute()) as AudienceRow[];
+    const kept = rows.slice(0, MCP_EMAIL_AUDIENCES_MAX);
+    const counts = await computeAudienceCounts(ctx, kept);
+    const audiences = kept.map((a): McpEmailAudience => {
+      const parsed: EmailSegmentFilter = a.kind === 'segment' ? parseSegmentFilter(a.filter) : {};
+      return {
+        id: a.id,
+        kind: a.kind,
+        name: plainLine(a.name, NAME_MAX),
+        description: optionalLine(a.description, DESCRIPTION_MAX),
+        memberCount: counts.get(a.id) ?? 0,
+        // Listed key by key, so a field added to the filter later does not leave until it is reviewed here; `query` (typed words) is never one of them.
+        filter: {
+          ...(parsed.topicId !== undefined ? { topicId: parsed.topicId } : {}),
+          ...(parsed.sourceTrust !== undefined ? { sourceTrust: parsed.sourceTrust } : {}),
+          ...(parsed.verifiedOnly !== undefined ? { verifiedOnly: parsed.verifiedOnly } : {}),
+          ...(parsed.partyKind !== undefined ? { partyKind: parsed.partyKind } : {}),
+        },
+        createdAt: a.created_at.toISOString(),
+        updatedAt: a.updated_at.toISOString(),
+      };
+    });
+    return { audiences, truncated: rows.length > audiences.length };
+  },
+});
+
+// Where a campaign stands with the people who approve it, from its status alone: a draft has not gone to review, one in review waits for a decision, and every later state past the decision is approved.
+export type McpEmailApprovalState = 'not_submitted' | 'waiting_for_decision' | 'approved' | 'not_applicable';
+const approvalStateOf = (status: EmailCampaignStatus): McpEmailApprovalState =>
+  status === 'draft' ? 'not_submitted' : status === 'in_review' ? 'waiting_for_decision' : status === 'cancelled' ? 'not_applicable' : 'approved';
+
+export interface McpEmailCampaign {
+  id: string;
+  name: string;
+  subject: string;
+  status: EmailCampaignStatus;
+  approvalState: McpEmailApprovalState;
+  topic: { id: string; name: string };
+  audience: { id: string; name: string };
+  locale: string;
+  aiDrafted: boolean;
+  revision: number;
+  scheduledAt: string | null;
+  startedAt: string | null;
+  sentAt: string | null;
+  pausedAt: string | null;
+  pauseReason: string | null;
+  cancelledAt: string | null;
+  totalRecipients: number;
+  queuedCount: number;
+  skippedCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface McpEmailCampaigns {
+  campaigns: McpEmailCampaign[];
+  total: number;
+  truncated: boolean;
+  clickTrackingEnabled: boolean;
+  // Whether the org's marketing guard paused all sending (a complaint or hard bounce rate over the limit), when, and why; a person resumes it in Ludy.
+  guard: { paused: boolean; pausedAt: string | null; reason: string | null };
+}
+
+// `ludy_email_campaigns`: the org's campaigns, the latest changed first, with the state of the guard and of click tracking beside them.
+export const mcpEmailCampaigns = defineQuery({
+  name: 'email.mcp.campaigns',
+  input: zMcpEmailCampaignsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpEmailCampaigns> => {
+    requireGrant(ctx);
+    let list = ctx.trx
+      .selectFrom('ludy_email.campaign as c')
+      .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 'c.org_id').onRef('tp.id', '=', 'c.topic_id'))
+      .innerJoin('ludy_email.audience as au', (j) => j.onRef('au.org_id', '=', 'c.org_id').onRef('au.id', '=', 'c.audience_id'))
+      .select([
+        'c.id',
+        'c.name',
+        'c.subject',
+        'c.status',
+        'c.topic_id',
+        'tp.name as topic_name',
+        'c.audience_id',
+        'au.name as audience_name',
+        'c.locale',
+        'c.ai_drafted',
+        'c.revision',
+        'c.scheduled_at',
+        'c.started_at',
+        'c.sent_at',
+        'c.paused_at',
+        'c.pause_reason',
+        'c.cancelled_at',
+        'c.total_recipients',
+        'c.queued_count',
+        'c.skipped_count',
+        'c.created_at',
+        'c.updated_at',
+      ])
+      .where('c.org_id', '=', ctx.orgId);
+    let count = ctx.trx.selectFrom('ludy_email.campaign as c').select(sql<string>`count(*)::text`.as('cnt')).where('c.org_id', '=', ctx.orgId);
+    if (input.status) {
+      list = list.where('c.status', '=', input.status);
+      count = count.where('c.status', '=', input.status);
+    }
+    const rows = await list.orderBy('c.updated_at', 'desc').orderBy('c.id', 'desc').limit(input.limit).execute();
+    const total = Number((await count.executeTakeFirst())?.cnt ?? '0');
+    const setting = await ctx.trx
+      .selectFrom('ludy_email.marketing_setting')
+      .select(['click_tracking_enabled', 'guard_paused_at', 'guard_pause_reason'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const guardPausedAt = setting?.guard_paused_at ?? null;
+    const campaigns = rows.map(
+      (r): McpEmailCampaign => ({
+        id: r.id,
+        name: plainLine(r.name, NAME_MAX),
+        subject: plainLine(r.subject, SUBJECT_MAX),
+        status: r.status as EmailCampaignStatus,
+        approvalState: approvalStateOf(r.status as EmailCampaignStatus),
+        topic: { id: r.topic_id, name: plainLine(r.topic_name, NAME_MAX) },
+        audience: { id: r.audience_id, name: plainLine(r.audience_name, NAME_MAX) },
+        locale: r.locale,
+        aiDrafted: r.ai_drafted,
+        revision: r.revision,
+        scheduledAt: iso(r.scheduled_at),
+        startedAt: iso(r.started_at),
+        sentAt: iso(r.sent_at),
+        pausedAt: iso(r.paused_at),
+        pauseReason: r.pause_reason,
+        cancelledAt: iso(r.cancelled_at),
+        totalRecipients: r.total_recipients,
+        queuedCount: r.queued_count,
+        skippedCount: r.skipped_count,
+        createdAt: r.created_at.toISOString(),
+        updatedAt: r.updated_at.toISOString(),
+      }),
+    );
+    return {
+      campaigns,
+      total,
+      truncated: total > campaigns.length,
+      clickTrackingEnabled: setting?.click_tracking_enabled ?? false,
+      guard: { paused: guardPausedAt !== null, pausedAt: iso(guardPausedAt), reason: setting?.guard_pause_reason ?? null },
+    };
+  },
+});
+
+export interface McpEmailCampaignResults {
+  campaignId: string;
+  name: string;
+  status: EmailCampaignStatus;
+  // The campaign's recipient rows by outcome (the mail events settle them): `sent` counts every mail that went out, `delivered`, `bounced` and `complained` those a later event settled.
+  recipients: { total: number; sent: number; delivered: number; bounced: number; complained: number; skipped: number; failed: number; ambiguous: number };
+  // The skipped ones by reason, a number each: why people did not get the campaign (3 mails in 24 hours, unsubscribed, suppressed, erased, the daily cap, cancelled).
+  skippedByReason: Record<string, number>;
+  unsubscribed: number;
+  clickTrackingEnabled: boolean;
+  // Total clicks on the campaign's links, only when the org turned click tracking on; null otherwise.
+  totalClicks: number | null;
+}
+
+// `ludy_email_campaign_results`: the results of one campaign as counts, never a person.
+export const mcpEmailCampaignResults = defineQuery({
+  name: 'email.mcp.campaign_results',
+  input: zMcpEmailCampaignResultsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpEmailCampaignResults> => {
+    requireGrant(ctx);
+    const campaign = await ctx.trx
+      .selectFrom('ludy_email.campaign')
+      .select(['id', 'name', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.campaignId)
+      .executeTakeFirst();
+    if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+    // One pass over the campaign's recipient rows: the counts by status, and (from the same groups) the skipped ones by reason.
+    const groups = await ctx.trx
+      .selectFrom('ludy_email.campaign_recipient')
+      .select(['status', 'skip_reason', sql<string>`count(*)::text`.as('cnt')])
+      .where('org_id', '=', ctx.orgId)
+      .where('campaign_id', '=', campaign.id)
+      .groupBy(['status', 'skip_reason'])
+      .execute();
+    const status = new Map<string, number>();
+    const skippedByReason: Record<string, number> = {};
+    for (const g of groups) {
+      const count = Number(g.cnt);
+      status.set(g.status as string, (status.get(g.status as string) ?? 0) + count);
+      if (g.skip_reason !== null) skippedByReason[g.skip_reason] = (skippedByReason[g.skip_reason] ?? 0) + count;
+    }
+    const n = (key: string): number => status.get(key) ?? 0;
+    const total = [...status.values()].reduce((a, b) => a + b, 0);
+    const { rows: unsub } = await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(DISTINCT r.contact_point_id)::text AS cnt
+        FROM ludy_email.campaign_recipient r
+        JOIN ludy_email.consent_event ce
+          ON ce.org_id = r.org_id
+         AND ce.contact_point_id = r.contact_point_id
+       WHERE r.org_id = ${ctx.orgId}::uuid
+         AND r.campaign_id = ${campaign.id}::uuid
+         AND r.mail_message_id IS NOT NULL
+         AND ce.action = 'opt_out'
+         AND ce.evidence ? 'mailId'
+         AND (ce.evidence->>'mailId') = r.mail_message_id::text`.execute(ctx.trx);
+    const setting = await ctx.trx.selectFrom('ludy_email.marketing_setting').select(['click_tracking_enabled']).where('org_id', '=', ctx.orgId).executeTakeFirst();
+    const clickTrackingEnabled = setting?.click_tracking_enabled ?? false;
+    let totalClicks: number | null = null;
+    if (clickTrackingEnabled) {
+      const { rows: clicks } = await sql<{ total: string }>`
+        SELECT COALESCE(pg_catalog.sum(click_count), 0)::text AS total
+          FROM ludy_email.campaign_link
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND campaign_id = ${campaign.id}::uuid`.execute(ctx.trx);
+      totalClicks = Number(clicks[0]?.total ?? '0');
+    }
+    return {
+      campaignId: campaign.id,
+      name: plainLine(campaign.name, NAME_MAX),
+      status: campaign.status as EmailCampaignStatus,
+      recipients: {
+        total,
+        sent: n('sent') + n('delivered') + n('bounced') + n('complained'),
+        delivered: n('delivered'),
+        bounced: n('bounced'),
+        complained: n('complained'),
+        skipped: n('skipped') + n('suppressed'),
+        failed: n('failed'),
+        ambiguous: n('ambiguous'),
+      },
+      skippedByReason,
+      unsubscribed: Number(unsub[0]?.cnt ?? '0'),
+      clickTrackingEnabled,
+      totalClicks,
+    };
+  },
+});
+
+export const emailMcpQueries = [mcpEmailSenders, mcpEmailTemplates, mcpEmailTopics, mcpEmailAudiences, mcpEmailCampaigns, mcpEmailCampaignResults];
