@@ -2107,6 +2107,7 @@ export const emailCampaignDispatch = defineCommand({
           payload: {
             contactPointId: item.contactPointId,
             topicId: campaign.topic_id,
+            campaignRevision: campaign.revision,
             clickTrackingEnabled: settingRow.click_tracking_enabled,
           },
         })),
@@ -2359,6 +2360,7 @@ export const emailCampaignRenderContext = defineQuery({
     campaignId: zId,
     contactPointId: zId.optional(),
     topicId: zId.optional(),
+    campaignRevision: z.number().int().positive().optional(),
     clickTrackingSnapshot: z.boolean().optional(),
     testRecipientName: z.string().optional(),
     testRecipientEmail: z.string().optional(),
@@ -2526,6 +2528,7 @@ export const emailCampaignRenderContext = defineQuery({
       footer,
     );
 
+    const linkRevision = input.campaignRevision ?? campaign.revision;
     const trackingActive = setting.clickTrackingEnabled && (input.clickTrackingSnapshot ?? true);
     const clickLinks: CampaignRenderContextLink[] = trackingActive
       ? (
@@ -2534,7 +2537,7 @@ export const emailCampaignRenderContext = defineQuery({
             .select(['id', 'url_sha256', 'target_url'])
             .where('org_id', '=', ctx.orgId)
             .where('campaign_id', '=', campaign.id)
-            .where('revision', '=', campaign.revision)
+            .where('revision', '=', linkRevision)
             .orderBy('created_at', 'asc')
             .orderBy('id', 'asc')
             .execute()

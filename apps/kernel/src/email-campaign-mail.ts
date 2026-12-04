@@ -13,12 +13,19 @@ export const emailCampaignMailTemplate: MailTemplate = {
     if (!input.query || !input.sourceId) return null;
     const contactPointId = typeof input.payload.contactPointId === 'string' ? input.payload.contactPointId : undefined;
     const topicId = typeof input.payload.topicId === 'string' ? input.payload.topicId : undefined;
+    const campaignRevision =
+      typeof input.payload.campaignRevision === 'number' &&
+      Number.isInteger(input.payload.campaignRevision) &&
+      input.payload.campaignRevision > 0
+        ? input.payload.campaignRevision
+        : undefined;
     const clickTrackingSnapshot =
       typeof input.payload.clickTrackingEnabled === 'boolean' ? input.payload.clickTrackingEnabled : undefined;
     const rendered = await input.query<CampaignRenderContextResult>('email.campaign.render_context', {
       campaignId: input.sourceId,
       ...(contactPointId ? { contactPointId } : {}),
       ...(topicId ? { topicId } : {}),
+      ...(campaignRevision !== undefined ? { campaignRevision } : {}),
       ...(clickTrackingSnapshot !== undefined ? { clickTrackingSnapshot } : {}),
       brandName: input.brand,
       publicUrl: input.publicUrl,

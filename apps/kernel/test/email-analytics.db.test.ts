@@ -731,6 +731,53 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     expect(toggleMails[0]!.html).not.toContain('/-/c/');
     expect(toggleMails[0]!.html).toContain('brand=Ludy');
 
+    // Queued messages pinned to dispatched revision still resolve revision-1 campaign_link rows if campaign.revision bumps.
+    const revUrl = 'https://ludy.vn/promo/rev1';
+    const revCamp = await api.execute<EmailCampaign>(
+      'email.campaign.create',
+      {
+        name: 'Revision Pin Campaign',
+        topicId: toggleTopic.id,
+        audienceId: toggleList.id,
+        locale: 'vi',
+        fromLocalPart: 'news',
+        subject: 'Kiểm tra revision',
+        preheader: '',
+        blocks: [{ type: 'button', label: 'Xem ngay', url: revUrl }],
+      },
+      { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId },
+    );
+    await api.execute('email.campaign.submit', { id: revCamp.id }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });
+    await api.execute('email.campaign.decide', { id: revCamp.id, decision: 'approved' }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });
+    await api.execute('email.campaign.schedule', { id: revCamp.id }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });
+    expect(await sweepEmailCampaigns(workerDb, worker)).toBe(1);
+    await admin(`UPDATE ludy_email.campaign SET revision = 2 WHERE org_id = $1 AND id = $2`, [queuedToggleOrg.orgId, revCamp.id]);
+    const revMails: OutboundMail[] = [];
+    expect(
+      await drainCampaignMail(
+        {
+          name: 'resend',
+          enabled: true,
+          sendRetrySafety: 'idempotent',
+          async send(mail) {
+            revMails.push(mail);
+            return { status: 'accepted', providerMessageId: 'e8-rev-1' };
+          },
+        },
+        ring,
+        queuedToggleOrg.orgId,
+      ),
+    ).toBe(1);
+    const revMatch = /href="https:\/\/api\.ludy-test\.example\/-\/c\/([A-Za-z0-9_-]{162})"/.exec(revMails[0]!.html);
+    expect(revMatch).not.toBeNull();
+    expect(revMails[0]!.text).toContain(`https://api.ludy-test.example/-/c/${revMatch![1]!}`);
+    const revClickRes = await rotatedApp.request(`/-/c/${revMatch![1]!}`);
+    expect(revClickRes.status).toBe(302);
+    expect(revClickRes.headers.get('location')).toBe(revUrl);
+    const revAnalytics = await api.query<EmailCampaignAnalytics>('email.campaign.analytics', { id: revCamp.id }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });
+    expect(revAnalytics.totalClicks).toBe(1);
+    expect(revAnalytics.links[0]?.revision).toBe(1);
+
     // Org purge cleans up ludy_email.campaign_link cleanly.
     const dayMs = 86_400_000;
     const cAdmin = new pg.Client({ connectionString: adminUrl });
