@@ -86,9 +86,15 @@ export { buildHrMinutesCopyCommands } from './minutes-copy.ts';
 export { computeCertificateExpiryState, type HrCertificateComplianceSource } from './certificates.ts';
 export type { HrProbationBriefSource } from './probation.ts';
 export type { HrSelfAiStatusContext, HrSelfPolicyNoteCandidate, HrSelfPolicySearchContext } from './self-coworker.ts';
-export type { HrAddendumCheckSource } from './addendum-assets.ts';
+export type { HrAddendumCheckSource, HrAssetClearanceAiSource } from './addendum-assets.ts';
 export type { HrOkrDraftSource } from './okr.ts';
 export type { HrOneOnOneAiSource, HrPulseThemeAiSource } from './stage8d.ts';
+export {
+  addMonthOffset,
+  buildInstallmentSchedule,
+  readAdvancePolicy,
+  type HrSalaryAdvanceAiSource,
+} from './salary-advance.ts';
 export {
   addendumPdfFilename,
   addendumPdfTitle,

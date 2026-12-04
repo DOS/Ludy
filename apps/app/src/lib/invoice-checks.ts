@@ -79,6 +79,7 @@ export function invoiceCheckMessage(check: Check, t: Translate, format: { money:
     case 'issue_date.invalid':
     case 'issue_date.future':
     case 'tax_authority_code.present':
+    case 'tax_authority_code.non_coded':
     case 'tax_authority_code.missing':
       return t(`invoiceChecks.${code}`);
     // Its own case: grouped with the codes above, every one of them read "Chữ ký số hợp lệ, đã xác minh".

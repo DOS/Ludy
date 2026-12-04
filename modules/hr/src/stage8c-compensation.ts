@@ -1598,7 +1598,10 @@ export const raiseApplyCommand = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   target: (input: { employeeId: string }) => ({ type: 'hr.payroll_employee', id: input.employeeId }),
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS)],
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['advance_terms_snapshot']),
+  ],
   handler: async (ctx, input: HrRaiseApplyInput): Promise<HrWritten> => {
     const callerUserId = userOf(ctx.actor);
     const role = requireStage6bRole(ctx.role);

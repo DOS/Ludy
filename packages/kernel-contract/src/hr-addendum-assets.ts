@@ -36,7 +36,11 @@ export const HR_ASSET_CODE_MAX = 64;
 export const HR_ASSET_NAME_MAX = 200;
 export const HR_ASSET_SERIAL_MAX = 120;
 export const HR_ASSET_NOTES_MAX = 1000;
+export const HR_ASSET_CONDITION_MAX = 200;
+export const HR_ASSET_ACK_NOTE_MAX = 500;
 export const HR_END_ASSET_OVERRIDE_NOTE_MAX = 500;
+export const HR_ASSET_AI_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'locked', 'no_data'] as const;
+export type HrAssetAiState = (typeof HR_ASSET_AI_STATES)[number];
 
 export const zHrAddendumMoney = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/, 'decimal string');
 
@@ -231,6 +235,14 @@ export const zHrAssetView = z.object({
   assetCode: z.string(),
   assetName: z.string(),
   serialNumber: z.string().nullable(),
+  conditionOnIssue: z.string().nullable(),
+  conditionOnReturn: z.string().nullable(),
+  warrantyExpiresOn: zLocalDate.nullable(),
+  returnDueOn: zLocalDate.nullable(),
+  acknowledgedByEmployeeAt: z.string().nullable(),
+  acknowledgedNote: z.string().nullable(),
+  onboardingSubmissionId: zId.nullable(),
+  overdue: z.boolean(),
   handedOverOn: zLocalDate,
   returnedOn: zLocalDate.nullable(),
   status: z.enum(HR_ASSET_STATUSES),
@@ -242,22 +254,78 @@ export const zHrAssetView = z.object({
 });
 export type HrAssetView = z.infer<typeof zHrAssetView>;
 
+export const zHrAssetLedgerAsk = z.strictObject({
+  status: z.enum(HR_ASSET_STATUSES).optional(),
+  employeeId: zId.optional(),
+  overdueOnly: z.boolean().optional(),
+  unacknowledgedOnly: z.boolean().optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+});
+export type HrAssetLedgerAsk = z.infer<typeof zHrAssetLedgerAsk>;
+
+export const zHrAssetLedgerRow = zHrAssetView.extend({
+  employeeName: z.string(),
+  employeeStatus: z.enum(['active', 'ended']),
+  departmentName: z.string().nullable(),
+  onboardingSubmissionStatus: z.string().nullable(),
+});
+export type HrAssetLedgerRow = z.infer<typeof zHrAssetLedgerRow>;
+
+export const zHrAssetLedgerResult = z.object({
+  asOfDate: zLocalDate,
+  counts: z.object({
+    assigned: z.number().int().nonnegative(),
+    overdue: z.number().int().nonnegative(),
+    unacknowledged: z.number().int().nonnegative(),
+    returned: z.number().int().nonnegative(),
+    lostWaived: z.number().int().nonnegative(),
+  }),
+  rows: z.array(zHrAssetLedgerRow),
+});
+export type HrAssetLedgerResult = z.infer<typeof zHrAssetLedgerResult>;
+
 export const zHrSelfAssetView = z.object({
   id: zId,
   assetCode: z.string(),
   assetName: z.string(),
   serialNumber: z.string().nullable(),
+  conditionOnIssue: z.string().nullable(),
+  conditionOnReturn: z.string().nullable(),
+  warrantyExpiresOn: zLocalDate.nullable(),
+  returnDueOn: zLocalDate.nullable(),
+  acknowledgedByEmployeeAt: z.string().nullable(),
+  acknowledgedNote: z.string().nullable(),
+  onboardingSubmissionId: zId.nullable(),
+  overdue: z.boolean(),
   handedOverOn: zLocalDate,
   returnedOn: zLocalDate.nullable(),
   status: z.enum(HR_ASSET_STATUSES),
 });
 export type HrSelfAssetView = z.infer<typeof zHrSelfAssetView>;
 
+export const zHrSelfAssetAcknowledge = z.strictObject({
+  assetId: zId,
+  note: z.string().trim().min(1).max(HR_ASSET_ACK_NOTE_MAX).nullable().optional(),
+});
+export type HrSelfAssetAcknowledge = z.infer<typeof zHrSelfAssetAcknowledge>;
+
+export const zHrSelfAssetAcknowledgeResult = z.object({
+  assetId: zId,
+  status: z.enum(HR_ASSET_STATUSES),
+  acknowledgedAt: z.string(),
+  acknowledgedNote: z.string().nullable(),
+});
+export type HrSelfAssetAcknowledgeResult = z.infer<typeof zHrSelfAssetAcknowledgeResult>;
+
 export const zHrAssetAssign = z.strictObject({
   employeeId: zId,
   assetCode: z.string().trim().min(1).max(HR_ASSET_CODE_MAX),
   assetName: z.string().trim().min(1).max(HR_ASSET_NAME_MAX),
   serialNumber: z.string().trim().min(1).max(HR_ASSET_SERIAL_MAX).nullable().optional(),
+  conditionOnIssue: z.string().trim().min(1).max(HR_ASSET_CONDITION_MAX).nullable().optional(),
+  warrantyExpiresOn: zLocalDate.nullable().optional(),
+  returnDueOn: zLocalDate.nullable().optional(),
+  onboardingSubmissionId: zId.nullable().optional(),
   handedOverOn: zLocalDate,
   notes: z.string().trim().min(1).max(HR_ASSET_NOTES_MAX).nullable().optional(),
 });
@@ -267,6 +335,7 @@ export const zHrAssetUpdateStatus = z.strictObject({
   assetId: zId,
   status: z.enum(['returned', 'lost_waived']),
   returnedOn: zLocalDate.nullable().optional(),
+  conditionOnReturn: z.string().trim().min(1).max(HR_ASSET_CONDITION_MAX).nullable().optional(),
   notes: z.string().trim().min(1).max(HR_ASSET_NOTES_MAX).nullable().optional(),
 });
 export type HrAssetUpdateStatus = z.infer<typeof zHrAssetUpdateStatus>;
@@ -276,3 +345,28 @@ export const zHrAssetWriteResult = z.object({
   status: z.enum(HR_ASSET_STATUSES),
 });
 export type HrAssetWriteResult = z.infer<typeof zHrAssetWriteResult>;
+
+export const zHrAssetClearanceSummaryAsk = z.strictObject({
+  employeeId: zId,
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type HrAssetClearanceSummaryAsk = z.infer<typeof zHrAssetClearanceSummaryAsk>;
+
+export const zHrAssetClearanceSummaryResult = z.object({
+  status: z.enum(HR_ASSET_AI_STATES),
+  tainted: z.literal(true),
+  summary: z.string(),
+  deterministicSummary: z.string(),
+  unreturnedCount: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+  unacknowledgedCount: z.number().int().nonnegative(),
+});
+export type HrAssetClearanceSummaryResult = z.infer<typeof zHrAssetClearanceSummaryResult>;
+
+export const zHrAssetClearanceAudit = z.strictObject({
+  employeeId: zId,
+  aiStatus: z.enum(HR_ASSET_AI_STATES),
+  unreturnedCount: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+});
+export type HrAssetClearanceAudit = z.infer<typeof zHrAssetClearanceAudit>;

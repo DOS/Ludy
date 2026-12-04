@@ -731,6 +731,9 @@ suite('HR Stage 6B salary advance, retro/offset adjustments, and business trips 
     const o = await setupOrg('standard');
     const month = '2026-07';
 
+    // Enable warn mode so 60% request succeeds with capWarning while still testing finance.payroll_flag large_salary_advance.
+    await o.exec(o.owner, 'hr.salary_advance.settings.set', { capPercent: '50', capMode: 'warn' });
+
     // One pending_l1 advance, one pending_final trip, and one pending large adjustment.
     const advL1 = await o.exec<HrSelfAdvanceSubmitResult>(o.staff, 'hr.self.salary_advance.submit', {
       month,

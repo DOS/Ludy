@@ -60,6 +60,7 @@ export const INVOICE_CHECK_CODES = [
   'issue_date.future',
   'issue_date.ok',
   'tax_authority_code.present',
+  'tax_authority_code.non_coded',
   'tax_authority_code.missing',
   'signature.unverified',
   'signature.missing',
