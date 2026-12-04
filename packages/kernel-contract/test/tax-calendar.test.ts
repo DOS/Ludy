@@ -114,8 +114,8 @@ describe('tax calendar rules', () => {
     // Its finalization is due at the end of June 2027; the PIT finalization stays on the calendar year.
     expect(dues(march, '2027-03-01', '2027-06-30')).toEqual([
       ['pit_finalization', '2026', '2027-03-31'],
-      // 30 April 2027, a holiday.
-      ['cit_provisional', '2027-Q4', '2027-05-04'],
+      // 30 April 2027, a Friday and a holiday, then 1 May (a Saturday holiday) and the weekend: Monday 3 May.
+      ['cit_provisional', '2027-Q4', '2027-05-03'],
       ['cit_finalization', '2027', '2027-06-30'],
     ]);
   });

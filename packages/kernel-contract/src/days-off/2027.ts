@@ -37,6 +37,7 @@ export const DAYS_OFF_2027: DaysOffYear = {
     { date: '2027-02-08', kind: 'statutory', name: 'Tết Nguyên đán', source: '10065/VPCP-KGVX' },
     { date: '2027-02-09', kind: 'compensatory', name: 'Nghỉ bù Tết', source: '10065/VPCP-KGVX' },
     { date: '2027-02-10', kind: 'compensatory', name: 'Nghỉ bù Tết', source: '10065/VPCP-KGVX', note: 'Last day of the break; work resumes on Thursday 11 February.' },
+    // Listed without a notice: the law fixes this holiday (the 10th day of the third lunar month), only its Gregorian date is read from the lunar calendar. No filing deadline is on or near it.
     { date: '2027-04-16', kind: 'statutory', name: 'Giỗ Tổ Hùng Vương', source: 'Labor Code Art. 112(1)(e)' },
     { date: '2027-09-03', kind: 'statutory', name: 'Quốc khánh (ngày liền kề)', source: '11483/TB-BNV', note: 'The adjacent day of the two National Day days (2 and 3 September).' },
   ],
