@@ -436,9 +436,18 @@ export const recordMailEvent = defineCommand({
       .select(['id', 'status', 'to_hash'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!mail) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy thư');
+    const suppression =
+      input.kind === 'bounce_hard' ? { scope: 'all' as const, reason: 'hard_bounce' as const } : input.kind === 'complaint' ? { scope: 'marketing' as const, reason: 'complaint' as const } : null;
+    if (suppression) {
+      await sql`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':' || ${mail.to_hash}, 0)
+        )
+      `.execute(ctx.trx);
+    }
     const event = await ctx.trx
       .insertInto('ludy_kernel.mail_event')
       .values({
@@ -469,18 +478,18 @@ export const recordMailEvent = defineCommand({
     if (input.kind === 'bounce_hard') await settleConversationReply(ctx, mail.id, 'failed', 'BOUNCED');
     // A complaint (the customer marked it as spam) fails it too, though the mailer had taken it.
     if (input.kind === 'complaint') await settleConversationReply(ctx, mail.id, 'failed', 'COMPLAINED');
-    const suppression =
-      input.kind === 'bounce_hard' ? { scope: 'all' as const, reason: 'hard_bounce' as const } : input.kind === 'complaint' ? { scope: 'marketing' as const, reason: 'complaint' as const } : null;
     let suppressed: MailScope | null = null;
     if (suppression) {
-      await sql`
-        SELECT pg_catalog.pg_advisory_xact_lock(
-          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':' || ${mail.to_hash}, 0)
-        )
-      `.execute(ctx.trx);
       const added = await ctx.trx
         .insertInto('ludy_kernel.mail_suppression')
-        .values({ org_id: ctx.orgId, to_hash: mail.to_hash, scope: suppression.scope, reason: suppression.reason, source_message_id: mail.id })
+        .values({
+          org_id: ctx.orgId,
+          to_hash: mail.to_hash,
+          scope: suppression.scope,
+          reason: suppression.reason,
+          source_message_id: mail.id,
+          created_at: sql<Date>`pg_catalog.clock_timestamp()`,
+        })
         .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
         .returning('id')
         .executeTakeFirst();

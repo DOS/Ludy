@@ -1567,12 +1567,49 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(csvRetryRowsAfterUpgrade[0]?.consumed_at).toBeNull();
       expect(csvRetryRowsAfterUpgrade[1]?.consumed_at).toBeNull();
 
-      // Confirming via the FIRST pre-upgrade retry token succeeds cleanly (not invalidated by attempt 2).
+      // Retrying the same pre-upgrade CSV request post-upgrade (mail_id now set, same consent_event_id)
+      // keeps pre-upgrade attempt 1 valid alongside the post-upgrade retry token.
+      const postUpgradeCsvMailId = randomUUID();
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
+         VALUES ($1, $2, 'transactional', 'email.import.commit', 'email.signup_confirm', 'csv-retry-legacy@example.com',
+                 ludy_kernel.mail_address_hash('csv-retry-legacy@example.com'), 'Retry', $3::jsonb, $4, 'sending', now(), now())`,
+        [
+          orgId,
+          postUpgradeCsvMailId,
+          JSON.stringify({
+            contactPointId: csvRetryCpId,
+            topicId: topic.id,
+            orgName: 'Legacy',
+            topicName: topic.name,
+            preferenceText: topic.preferenceText,
+            source: 'import:system',
+            consentTextVersion: 'v1',
+            consentEventId: csvRetryEventId,
+          }),
+          `<${postUpgradeCsvMailId}@ludy.test>`,
+        ],
+      );
+      await expect(
+        upgWorker.execute(
+          'email.opt_in_token.issue',
+          {
+            contactPointId: csvRetryCpId,
+            topicId: topic.id,
+            messageId: postUpgradeCsvMailId,
+            expectedEventId: csvRetryEventId,
+            wrapKey: 'e'.repeat(64),
+          },
+          { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+        ),
+      ).resolves.toMatchObject({ sealedToken: expect.any(String) });
+
+      // Confirming via the FIRST pre-upgrade retry token succeeds cleanly (not invalidated by pre/post-upgrade retries).
       const [confirmFirstRetry] = await upgAdmin<{ res: Record<string, unknown> | null }>(
         `SELECT ludy_email.signup_form_confirm($1) AS res`,
         [csvRetryTok1],
       );
-      expect(confirmFirstRetry?.res).toMatchObject({ confirmed: true });
+      expect(confirmFirstRetry?.res).toMatchObject({ topicName: topic.name });
       const [csvRetrySub] = await upgAdmin<{ status: string }>(
         `SELECT status FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3`,
         [orgId, csvRetryCpId, topic.id],

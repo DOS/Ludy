@@ -709,8 +709,8 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
       [owner.orgId, aliasDoiEventId, aliasTagCp.id, topicA.id],
     );
     await admin(
-      `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, consent_event_id, token_sha256, source, consent_text_version, expires_at)
-       VALUES ($1, $2, $3, $4, $5, 'double_opt_in', 'v1', now() + interval '1 day')`,
+      `INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, consent_event_id, to_hash, token_sha256, source, consent_text_version, expires_at)
+       VALUES ($1, $2, $3, $4, ludy_kernel.mail_address_hash('alias-unsub+promo@example.com'), $5, 'double_opt_in', 'v1', now() + interval '1 day')`,
       [owner.orgId, aliasTagCp.id, topicA.id, aliasDoiEventId, aliasTokHash],
     );
     // Second unsubscribe_all on the base address invalidates the +tag variant's pending token too.

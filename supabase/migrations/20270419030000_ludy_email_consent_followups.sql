@@ -13,6 +13,9 @@ ALTER TABLE ludy_email.opt_in_token
 ALTER TABLE ludy_email.opt_in_token
   ADD COLUMN IF NOT EXISTS mail_id uuid;
 
+ALTER TABLE ludy_email.opt_in_token
+  ADD COLUMN IF NOT EXISTS to_hash text;
+
 CREATE OR REPLACE FUNCTION ludy_email.signup_form_view(p_slug text)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -130,7 +133,8 @@ BEGIN
     JOIN ludy_kernel.tenant t ON t.org_id = f.org_id AND t.status = 'active'
    WHERE f.slug = p_slug
      AND f.enabled
-     AND ludy_kernel.org_app_on(t.org_id, 'email');
+     AND ludy_kernel.org_app_on(t.org_id, 'email')
+     FOR SHARE OF f, tp;
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
@@ -341,8 +345,8 @@ BEGIN
     v_token_ts := pg_catalog.clock_timestamp();
     v_expires_at := v_token_ts + interval '24 hours';
     v_token_id := ludy_kernel.uuid_v7();
-    INSERT INTO ludy_email.opt_in_token (org_id, id, contact_point_id, topic_id, consent_event_id, token_sha256, source, consent_text_version, expires_at, created_at)
-    VALUES (v_form.org_id, v_token_id, v_cp_id, v_form.topic_id, v_event_id, p_token_sha256, v_source, v_version, v_expires_at, v_token_ts);
+    INSERT INTO ludy_email.opt_in_token (org_id, id, contact_point_id, topic_id, consent_event_id, to_hash, token_sha256, source, consent_text_version, expires_at, created_at)
+    VALUES (v_form.org_id, v_token_id, v_cp_id, v_form.topic_id, v_event_id, v_hash, p_token_sha256, v_source, v_version, v_expires_at, v_token_ts);
 
     v_msg_id := ludy_kernel.uuid_v7();
     v_msg_hdr := '<' || v_msg_id::text || '@ludy.local>';
@@ -797,15 +801,17 @@ BEGIN
      AND contact_point_id = p_contact_point_id
      AND topic_id = p_topic_id
      AND consumed_at IS NULL
-     AND (v_mail_id IS NULL OR mail_id IS DISTINCT FROM v_mail_id);
+     AND (v_mail_id IS NULL OR mail_id IS DISTINCT FROM v_mail_id)
+     AND (v_latest_event_id IS NULL OR consent_event_id IS DISTINCT FROM v_latest_event_id);
 
-  INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, consent_event_id, mail_id, token_sha256, source, consent_text_version, expires_at, created_at)
+  INSERT INTO ludy_email.opt_in_token (org_id, contact_point_id, topic_id, consent_event_id, mail_id, to_hash, token_sha256, source, consent_text_version, expires_at, created_at)
   VALUES (
     v_org,
     p_contact_point_id,
     p_topic_id,
     v_latest_event_id,
     v_mail_id,
+    v_cp_hash,
     p_token_sha256,
     v_source,
     v_version,
@@ -988,14 +994,11 @@ BEGIN
 
     UPDATE ludy_email.opt_in_token ot
        SET consumed_at = v_now
-      FROM ludy_kernel.contact_point cp2
      WHERE ot.org_id = p_org_id
        AND ot.consumed_at IS NULL
-       AND cp2.org_id = ot.org_id
-       AND cp2.id = ot.contact_point_id
        AND (
          ot.contact_point_id = p_contact_point_id
-         OR (cp2.value_norm IS NOT NULL AND ludy_kernel.mail_address_hash(cp2.value_norm) = v_to_hash)
+         OR ot.to_hash = v_to_hash
        );
 
     INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, source_message_id)

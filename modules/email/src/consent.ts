@@ -1681,7 +1681,7 @@ export const emailOptInTokenIssue = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   sealedInput: ['wrapKey'],
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['org_id', 'contact_point_id', 'topic_id', 'consent_event_id', 'mail_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['org_id', 'contact_point_id', 'topic_id', 'consent_event_id', 'mail_id', 'to_hash', 'token_sha256', 'source', 'consent_text_version', 'expires_at'])],
   handler: async (ctx, input): Promise<{ sealedToken: string }> => {
     const lockedCp = await ctx.trx
       .selectFrom('ludy_kernel.contact_point')

@@ -71,12 +71,24 @@ UPDATE ludy_email.opt_in_token ot
               AND mm.source_id = ot.id
             LIMIT 1
          )
+       ),
+       to_hash = COALESCE(
+         ot.to_hash,
+         (
+           SELECT ludy_kernel.mail_address_hash(cp.value_norm)
+             FROM ludy_kernel.contact_point cp
+            WHERE cp.org_id = ot.org_id
+              AND cp.id = ot.contact_point_id
+              AND cp.erased_at IS NULL
+              AND cp.value_norm IS NOT NULL
+         )
        )
  WHERE ot.consumed_at IS NULL
    AND ot.expires_at > pg_catalog.now()
    AND (
      ot.consent_event_id IS NULL
      OR ot.mail_id IS NULL
+     OR ot.to_hash IS NULL
    );
 
 -- Supersede unconsumed non-expired tokens replaced by a newer token of a different mail or invalidated by
