@@ -28,6 +28,10 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
+import {
+  HrAttendanceCorrectionsQueuePanel,
+  HrCompOffLedgerPanel,
+} from '../components/hr-stage9a-attendance-panels.tsx';
 import { DataTable, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -666,25 +670,23 @@ export function HrAttendancePage() {
           <h2 className="text-base font-semibold">
             {t('anomaliesTitle')} ({anomalies.length})
           </h2>
-          {anomalies.length > 0 && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              loading={askLy.isPending}
-              className={PHONE_TARGET}
-              onClick={() =>
-                askLy.mutate({
-                  month,
-                  ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
-                  lang: locale === 'en' ? 'en' : 'vi',
-                })
-              }
-              data-testid="hr-attendance-anomalies-ask"
-            >
-              {t('anomaliesAskLy')}
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            loading={askLy.isPending}
+            className={PHONE_TARGET}
+            onClick={() =>
+              askLy.mutate({
+                month,
+                ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
+                lang: locale === 'en' ? 'en' : 'vi',
+              })
+            }
+            data-testid="hr-attendance-anomalies-ask"
+          >
+            {t('anomaliesAskLy')}
+          </Button>
         </div>
 
         {askLy.error && <ErrorText>{errorMessage(askLy.error)}</ErrorText>}
@@ -704,6 +706,14 @@ export function HrAttendancePage() {
         {lyBrief && (
           <div className="rounded-md border border-border bg-muted/20 p-3 text-sm space-y-1" data-testid="hr-attendance-ly-brief">
             {lyBrief.summary && <p className="font-medium">{lyBrief.summary}</p>}
+            {(lyBrief.pendingCorrections?.length ?? 0) > 0 && (
+              <p className="text-xs font-medium text-foreground" data-testid="hr-attendance-ly-corrections-summary">
+                {t('lyPendingCorrections', {
+                  count: String(lyBrief.pendingCorrections?.length ?? 0),
+                  clean: String(lyBrief.cleanCorrectionCount ?? 0),
+                })}
+              </p>
+            )}
             {lyBrief.highlights.length > 0 && (
               <ul className="list-disc pl-5 text-xs text-muted-foreground space-y-0.5">
                 {lyBrief.highlights.map((h) => (
@@ -715,6 +725,17 @@ export function HrAttendancePage() {
           </div>
         )}
       </Card>
+
+      {/* Self-service Attendance Corrections Queue & Comp-Off Ledger */}
+      <HrAttendanceCorrectionsQueuePanel
+        month={month}
+        legalEntityId={activeEntityId}
+        onChanged={refreshAttendance}
+      />
+      <HrCompOffLedgerPanel
+        legalEntityId={activeEntityId}
+        employees={scopedEmployees}
+      />
 
       {/* Monthly Rollup to Draft Payroll */}
       <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-rollup-card">

@@ -253,13 +253,70 @@ export function rulesOf(profile: TaxProfileSettings): TaxRule[] {
   });
 }
 
+function assertFiscalYearEndMonth(fiscalYearEndMonth: number): void {
+  if (!Number.isInteger(fiscalYearEndMonth) || fiscalYearEndMonth < 1 || fiscalYearEndMonth > 12) {
+    throw new Error(`not a month: ${fiscalYearEndMonth}`);
+  }
+}
+
+/**
+ * First and last calendar date (YYYY-MM-DD, both included) of a fiscal year named by the calendar year it ends in.
+ * With `fiscalYearEndMonth = 12` (the default) this is the calendar year (`YYYY-01-01` to `YYYY-12-31`).
+ */
+export function fiscalYearBounds(year: number, fiscalYearEndMonth = 12): { from: string; to: string } {
+  if (!Number.isInteger(year) || year < 1 || year > 9999) throw new Error(`not a year: ${year}`);
+  assertFiscalYearEndMonth(fiscalYearEndMonth);
+  const last = monthIndex(year, fiscalYearEndMonth);
+  const first = last - 11;
+  return { from: dateOf(first, 1), to: dateOf(last, 31) };
+}
+
+/** The fiscal year (named by the calendar year it ends in) that `date` (YYYY-MM-DD) falls in. */
+export function fiscalYearOfDate(date: string, fiscalYearEndMonth = 12): number {
+  parseDate(date);
+  assertFiscalYearEndMonth(fiscalYearEndMonth);
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  return month <= fiscalYearEndMonth ? year : year + 1;
+}
+
+/** The twelve YYYY-MM months of fiscal year `year` in chronological order. */
+export function fiscalYearMonths(year: number, fiscalYearEndMonth = 12): string[] {
+  if (!Number.isInteger(year) || year < 1 || year > 9999) throw new Error(`not a year: ${year}`);
+  assertFiscalYearEndMonth(fiscalYearEndMonth);
+  const last = monthIndex(year, fiscalYearEndMonth);
+  const months: string[] = [];
+  for (let index = last - 11; index <= last; index += 1) {
+    months.push(`${yearOf(index)}-${pad(monthOf(index))}`);
+  }
+  return months;
+}
+
+/**
+ * Latest date (YYYY-MM-DD) that must be period-locked before archiving fiscal year `year`: the fiscal year's end
+ * date, or the end of the final calendar quarter covered by its VAT filings when filing quarterly.
+ */
+export function archiveLockEnd(
+  year: number,
+  fiscalYearEndMonth = 12,
+  vatFilingPeriod: 'month' | 'quarter' | null = null,
+): string {
+  const fyEnd = fiscalYearBounds(year, fiscalYearEndMonth).to;
+  if (vatFilingPeriod !== 'quarter') return fyEnd;
+  const quarterEndMonth = Math.ceil(fiscalYearEndMonth / 3) * 3;
+  return dateOf(monthIndex(year, quarterEndMonth), 31);
+}
+
+/** Shifts a YYYY-MM-DD calendar date by `days` days. */
+export function addCalendarDays(date: string, days: number): string {
+  return iso(new Date(parseDate(date).getTime() + days * DAY_MS));
+}
+
 /** Every obligation of the profile due between two dates (both included), by due date, then obligation and period. */
 export function taxDues(profile: TaxProfileSettings, from: string, to: string): TaxDue[] {
   parseDate(from);
   parseDate(to);
-  if (!Number.isInteger(profile.fiscalYearEndMonth) || profile.fiscalYearEndMonth < 1 || profile.fiscalYearEndMonth > 12) {
-    throw new Error(`not a month: ${profile.fiscalYearEndMonth}`);
-  }
+  assertFiscalYearEndMonth(profile.fiscalYearEndMonth);
   const fromIndex = monthIndex(Number(from.slice(0, 4)), Number(from.slice(5, 7)));
   const toIndex = monthIndex(Number(to.slice(0, 4)), Number(to.slice(5, 7)));
   const out: TaxDue[] = [];

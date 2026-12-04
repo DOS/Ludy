@@ -124,6 +124,8 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
   }, [testedAtStart]);
   const pull = useMutation(orpc.marketplace.connections.pollNow.mutationOptions({ onSuccess: refresh }));
   const disconnect = useMutation(orpc.marketplace.connections.disconnect.mutationOptions({ onSuccess: refresh }));
+  const setAutoConfirm = useMutation(orpc.marketplace.connections.setAutoConfirm.mutationOptions({ onSuccess: refresh }));
+  const autoConfirmId = useId();
   // Authorize: the API answers the address of the platform's consent page with a state in it; the org is remembered under that state (the page the platform returns to has no org in its address), then the
   // browser goes there. Nothing is stored of the code: the return page hands it to the API.
   const authorize = useMutation(
@@ -199,6 +201,28 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
           />
         </div>
       )}
+      {canManage && live && (
+        <div className="mt-2 space-y-1">
+          <div className="flex items-center space-x-2">
+            <Checkbox
+              id={autoConfirmId}
+              checked={connection.autoConfirm}
+              disabled={setAutoConfirm.isPending}
+              data-testid="marketplace-auto-confirm-toggle"
+              onCheckedChange={(checked) => setAutoConfirm.mutate({ id: connection.id, autoConfirm: checked === true })}
+            />
+            <Label htmlFor={autoConfirmId} className="min-h-11 flex-1 cursor-pointer text-xs font-normal text-muted-foreground">
+              {t('autoConfirmLabel')}
+            </Label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {connection.platformConfirmed ? t('autoConfirmReadyNote') : t('autoConfirmNeedsManualNote')}
+          </p>
+        </div>
+      )}
+      {!canManage && live && connection.autoConfirm && (
+        <p className="mt-1 text-xs text-muted-foreground">{t('autoConfirmReadOnlyOn')}</p>
+      )}
       {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). A
           connection on Ludy's own partner app (#5491) has no address to make: it is said below instead. An own-app connection of the same deployment still has its own. */}
       {canManage && live && connection.partnerApp !== true && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
@@ -218,7 +242,7 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       )}
       {pull.isSuccess && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
-          {t('pollQueued')}
+          {t(connection.autoConfirm && connection.platformConfirmed ? 'pollQueuedAuto' : 'pollQueued')}
         </p>
       )}
       {connection.authorizeState && <p role="status" className="mt-1 text-sm text-muted-foreground">{t(authorizeStateKey(adapterIdOf(connection), connection.authorizeState) as never)}{connection.authorizeState === 'authorized' && connection.reauthorizeBy ? ` · ${t('reauthorizeBy', { when: f.dateTime(connection.reauthorizeBy) })}` : ''}</p>}
@@ -236,6 +260,7 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       {authorize.error && <ErrorText>{errorMessage(authorize.error)}</ErrorText>}
       {pull.error && <ErrorText>{errorMessage(pull.error)}</ErrorText>}
       {disconnect.error && <ErrorText>{errorMessage(disconnect.error)}</ErrorText>}
+      {setAutoConfirm.error && <ErrorText>{errorMessage(setAutoConfirm.error)}</ErrorText>}
     </li>
   );
 }

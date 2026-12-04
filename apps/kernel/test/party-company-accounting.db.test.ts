@@ -280,6 +280,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_meetings.morning_brief_lines.party_id',
       // SG1 per-member seen markers (#4993) store party_id only to attach seen markers to a contact/party page; they never read party.kind.
       'ludy_crm.party_attention_seen.party_id',
+      // Email contact points (#542, Email E5) attach email/phone contact points to a party without reading party.kind.
+      'ludy_kernel.contact_point.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

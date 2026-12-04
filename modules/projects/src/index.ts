@@ -304,29 +304,48 @@ export {
   roadmapItemSyncStage,
   roadmapOtpMailData,
 } from './roadmap.ts';
+export {
+  renderPortalOtpMail,
+} from './portal-mail.ts';
 import {
+  portalOtpMailData,
   projectPortalCommands,
+  projectPortalFeedbackList,
+  projectPortalFeedbackReply,
   projectPortalLinkCreate,
   projectPortalLinkList,
   projectPortalLinkRevoke,
   projectPortalLinkRotate,
   projectPortalLinkUpdate,
   projectPortalQueries,
+  projectPortalStatusDraftSource,
   projectPortalTaskAdd,
   projectPortalTaskRemove,
   projectPortalTaskReorder,
   projectPortalTaskUpdate,
+  projectPortalUpdateDelete,
+  projectPortalUpdatePublish,
+  projectPortalUpdateSaveDraft,
+  type ProjectPortalStatusDraftSource,
 } from './portal.ts';
 export {
+  portalOtpMailData,
+  projectPortalFeedbackList,
+  projectPortalFeedbackReply,
   projectPortalLinkCreate,
   projectPortalLinkList,
   projectPortalLinkRevoke,
   projectPortalLinkRotate,
   projectPortalLinkUpdate,
+  projectPortalStatusDraftSource,
   projectPortalTaskAdd,
   projectPortalTaskRemove,
   projectPortalTaskReorder,
   projectPortalTaskUpdate,
+  projectPortalUpdateDelete,
+  projectPortalUpdatePublish,
+  projectPortalUpdateSaveDraft,
+  type ProjectPortalStatusDraftSource,
 };
 export {
   projectArchive,

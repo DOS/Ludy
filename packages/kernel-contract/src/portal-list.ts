@@ -97,6 +97,9 @@ export const zLudyInvoice = z.object({
   // A recorded document's posting date, the date of its journal entry, which picks its VAT period (#478); null for a
   // proposal.
   postingDate: zLocalDate.nullable(),
+  // True when a foreign-currency invoice lacks stored original foreign amounts (#963), so raw VND book figures are not
+  // compared against foreign portal numbers.
+  foreignAmountsMissing: z.boolean().optional(),
 });
 
 export const zReconcileItem = z.object({

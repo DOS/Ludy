@@ -59,6 +59,13 @@ async function lockDraftEnvelope(ctx: CommandContext, envelopeId: string) {
   await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
   assertCanActOnMeetingMinutesEnvelope(ctx, row, userIdOf(ctx));
   assertDraftEnvelopeStatus(row.status);
+  if (row.direct_link_id !== null || row.pending_merge_values_json !== null) {
+    throw new DomainError(
+      'SIGN_INVALID_SOURCE',
+      409,
+      'Cannot modify packet documents on a self-serve intake or pending Word merge envelope',
+    );
+  }
   return row;
 }
 
