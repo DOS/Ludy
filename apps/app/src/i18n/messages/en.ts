@@ -11207,6 +11207,7 @@ export const en = {
       attestedOriginPlaceholder: 'Select collection origin...',
       attestedBasis: 'Original consent basis',
       attestedDate: 'Consent date',
+      attestedTime: 'Consent time (optional)',
       attestedLegal: 'I attest this list has explicit, verifiable consent meeting Decree 91/2020/ND-CP and PDPL requirements, and I accept compliance responsibility.',
       reviewExisting: 'Also link contact points for existing CRM parties matching these emails',
       previewButton: 'Preview import',

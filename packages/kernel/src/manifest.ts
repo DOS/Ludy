@@ -72,7 +72,7 @@ export const kernelManifest = defineModule({
       mail_event_pending: columns(['seq', 'provider', 'provider_event_id', 'provider_message_id', 'kind', 'occurred_at', 'received_at'], { detail: 'pii' }),
       mail_hash_key: columns(['id', 'created_at'], { k_ipad: 'sensitive', k_opad: 'sensitive' }),
       mail_message: columns(['org_id', 'id', 'stream', 'source', 'source_id', 'template_key', 'template_version', 'to_hash', 'message_id_header', 'status', 'attempts', 'provider', 'provider_message_id', 'error_code', 'created_by', 'created_at', 'updated_at', 'sent_at'], { to_address: 'contact', subject: 'pii', payload: 'pii' }),
-      mail_suppression: columns(['org_id', 'id', 'to_hash', 'scope', 'reason', 'source_message_id', 'created_by', 'created_at', 'lifted_at', 'lifted_by', 'lift_reason']),
+      mail_suppression: columns(['org_id', 'id', 'to_hash', 'scope', 'reason', 'source_message_id', 'last_unsubscribed_at', 'last_blocked_at', 'created_by', 'created_at', 'lifted_at', 'lifted_by', 'lift_reason']),
       // A member's availability for the inbox (CV3, #2306): available or away, which decides whom a new conversation is told to.
       mcp_member_table: columns(['table_name', 'mode', 'adr']),
       mcp_proposal_command: columns(['command', 'scope', 'kind', 'adr']),

@@ -5,13 +5,14 @@
 // and returns the exact same generic page for forged, tampered, expired, revoked, or inactive-org tokens.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import type { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import { verifyUnsubscribeToken, type UnsubscribeKeyRing, type VerifiedUnsubscribeToken } from './email-unsubscribe-tokens.ts';
 import { publicPageAllowed } from './public-page-gate.ts';
 
 export const EMAIL_UNSUBSCRIBE_VIEWS_PER_MINUTE = 120;
 export const EMAIL_UNSUBSCRIBE_POSTS_PER_MINUTE = 30;
+export const UNSUBSCRIBE_PREFS_MAX_BODY = 32 * 1024;
 
 export const EMAIL_UNSUBSCRIBE_PAGE_CSP = [
   "default-src 'none'",
@@ -96,6 +97,7 @@ export async function emailUnsubscribeApply(
     action: UnsubscribeAction;
     optInTopicIds?: readonly string[] | undefined;
     optOutTopicIds?: readonly string[] | undefined;
+    expectedPrefsVersion?: string | undefined;
     nowMs?: number | undefined;
   },
 ): Promise<EmailUnsubscribeApplyResult | null> {
@@ -105,20 +107,40 @@ export async function emailUnsubscribeApply(
   if (!(await publicPageAllowed(runtime, { module: 'email', kind: 'unsubscribe' }, gateKey))) return null;
   const optIn = [...new Set((opts.optInTopicIds ?? []).filter((id) => UUID_RE.test(id)).map((id) => id.toLowerCase()))];
   const optOut = [...new Set((opts.optOutTopicIds ?? []).filter((id) => UUID_RE.test(id)).map((id) => id.toLowerCase()))];
+  const expectedVerConfig =
+    opts.expectedPrefsVersion === undefined || opts.expectedPrefsVersion === null
+      ? ''
+      : opts.expectedPrefsVersion || '__MISSING__';
   return runtime.orgless(async (db) => {
-    const { rows } = await sql<{ result: EmailUnsubscribeApplyResult | null }>`
-      SELECT ludy_email.unsubscribe_apply(
-        ${verified.orgId}::uuid,
-        ${verified.contactPointId}::uuid,
-        ${verified.topicId}::uuid,
-        ${verified.mailId}::uuid,
-        ${verified.tokenSha256},
-        ${opts.action},
-        ${optIn}::uuid[],
-        ${optOut}::uuid[]
-      ) AS result
-    `.execute(db);
-    return rows[0]?.result ?? null;
+    try {
+      const { rows } = await sql<{ result: EmailUnsubscribeApplyResult | null }>`
+        WITH _cfg AS MATERIALIZED (
+          SELECT pg_catalog.set_config('ludy_email.expected_prefs_version', ${expectedVerConfig}, true) AS _v
+        )
+        SELECT ludy_email.unsubscribe_apply(
+          ${verified.orgId}::uuid,
+          ${verified.contactPointId}::uuid,
+          ${verified.topicId}::uuid,
+          ${verified.mailId}::uuid,
+          ${verified.tokenSha256},
+          ${opts.action},
+          ${optIn}::uuid[],
+          ${optOut}::uuid[]
+        ) AS result
+        FROM _cfg
+      `.execute(db);
+      return rows[0]?.result ?? null;
+    } catch (error: unknown) {
+      const err = error as { message?: string };
+      if (err.message?.includes('PREFS_VERSION_CHANGED')) {
+        throw new DomainError(
+          'PREFS_VERSION_CHANGED',
+          409,
+          'Tùy chọn chủ đề vừa được cập nhật, vui lòng kiểm tra lại và lưu lại',
+        );
+      }
+      throw error;
+    }
   });
 }
 
@@ -175,7 +197,7 @@ export function computePreferencesVersion(topics: readonly EmailUnsubscribeTopic
   const hash = createHash('sha256');
   const sorted = [...topics].sort((a, b) => a.id.localeCompare(b.id));
   for (const t of sorted) {
-    hash.update(t.id).update('\0').update(t.preferenceText).update('\n');
+    hash.update(t.id).update('\0').update(t.name).update('\0').update(t.preferenceText).update('\n');
   }
   return hash.digest('hex').slice(0, 32);
 }

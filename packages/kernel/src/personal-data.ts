@@ -2493,69 +2493,87 @@ export const personalDataErase = defineCommand({
     add('ludy_kernel.tax_lookup_cache.tax_code', erasedTaxLookupCache.length);
     add('ludy_kernel.tax_lookup_cache.name', erasedTaxLookupCache.filter((r) => r.name).length);
     add('ludy_kernel.tax_lookup_cache.address', erasedTaxLookupCache.filter((r) => r.address).length);
-    const { rows: parties } = await sql<{ id: string; email: boolean; phone: boolean; address: boolean; tax_code: boolean; company: boolean; documented: boolean }>`
-      SELECT p.id, p.email IS NOT NULL AS email, p.phone IS NOT NULL AS phone, p.address IS NOT NULL AS address,
-             p.tax_code IS NOT NULL AS tax_code, p.company_id IS NOT NULL AS company,
-             (EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = p.org_id AND d.party_id = p.id)
-              OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
-              OR EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = p.org_id AND l.party_id = p.id)) AS documented
-        FROM ludy_kernel.party p
-       WHERE p.org_id = ${ctx.orgId}::uuid AND ${partyMatch}
-       -- personalDataErase never changes party PK (org_id, id) or deletes party rows; FOR NO KEY UPDATE blocks concurrent party edits without conflicting with FK FOR KEY SHARE inserts (e.g. notes.link.add -> private_erase).
-       FOR NO KEY UPDATE OF p`.execute(ctx.trx);
+    type MatchedPartyRow = {
+      id: string;
+      email: boolean;
+      phone: boolean;
+      address: boolean;
+      tax_code: boolean;
+      company: boolean;
+      documented: boolean;
+    };
+    const queryMatchingParties = async (excludeIds: string[]): Promise<MatchedPartyRow[]> => {
+      const excludeClause = excludeIds.length > 0 ? sql`AND p.id <> ALL(${excludeIds}::uuid[])` : sql``;
+      const { rows } = await sql<MatchedPartyRow>`
+        SELECT p.id, p.email IS NOT NULL AS email, p.phone IS NOT NULL AS phone, p.address IS NOT NULL AS address,
+               p.tax_code IS NOT NULL AS tax_code, p.company_id IS NOT NULL AS company,
+               (EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = p.org_id AND d.party_id = p.id)
+                OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
+                OR EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = p.org_id AND l.party_id = p.id)) AS documented
+          FROM ludy_kernel.party p
+         WHERE p.org_id = ${ctx.orgId}::uuid AND ${partyMatch} ${excludeClause}
+         ORDER BY p.id ASC
+         -- personalDataErase never changes party PK (org_id, id) or deletes party rows; FOR NO KEY UPDATE blocks concurrent party edits without conflicting with FK FOR KEY SHARE inserts (e.g. notes.link.add -> private_erase).
+         FOR NO KEY UPDATE OF p`.execute(ctx.trx);
+      return rows;
+    };
     let keptParties = 0;
     const forgottenPartyIds: string[] = [];
     const documentedPartyIds: string[] = [];
-    for (const party of parties) {
-      const forget = !party.documented;
-      if (forget) forgottenPartyIds.push(party.id);
-      else documentedPartyIds.push(party.id);
-      await ctx.trx
-        .updateTable('ludy_kernel.party')
-        .set((eb) => ({
-          email: null,
-          phone: null,
-          address: null,
-          // The company a person works at (#2438) is a fact about the person, not a line of the books: it goes with the contact details, for a party the books name
-          // (which keeps its name and tax code) as for one they do not (which loses its name too).
-          company_id: null,
-          ...(forget ? { tax_code: null, name: ERASED_PARTY_NAME } : {}),
-          version: eb('version', '+', 1),
-          updated_at: ctx.now,
-        }))
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', party.id)
-        .execute();
-      // The people who worked at a forgotten company are not left pointing at the placeholder name.
-      if (forget) {
-        // The matched parties count their own link in the loop; the others are counted here.
-        const unlinked = await ctx.trx
+    const parties: MatchedPartyRow[] = [];
+    const partyIdList: string[] = [];
+    const erasePartyBatch = async (batch: MatchedPartyRow[]): Promise<void> => {
+      if (batch.length === 0) return;
+      for (const party of batch) {
+        const forget = !party.documented;
+        if (forget) forgottenPartyIds.push(party.id);
+        else documentedPartyIds.push(party.id);
+        await ctx.trx
           .updateTable('ludy_kernel.party')
-          .set((eb) => ({ company_id: null, version: eb('version', '+', 1), updated_at: ctx.now }))
+          .set((eb) => ({
+            email: null,
+            phone: null,
+            address: null,
+            // The company a person works at (#2438) is a fact about the person, not a line of the books: it goes with the contact details, for a party the books name
+            // (which keeps its name and tax code) as for one they do not (which loses its name too).
+            company_id: null,
+            ...(forget ? { tax_code: null, name: ERASED_PARTY_NAME } : {}),
+            version: eb('version', '+', 1),
+            updated_at: ctx.now,
+          }))
           .where('org_id', '=', ctx.orgId)
-          .where('company_id', '=', party.id)
-          .$if(parties.length > 0, (qb) => qb.where('id', 'not in', parties.map((p) => p.id)))
-          .executeTakeFirst();
-        add('ludy_kernel.party.company_id', Number(unlinked.numUpdatedRows));
+          .where('id', '=', party.id)
+          .execute();
+        // The people who worked at a forgotten company are not left pointing at the placeholder name.
+        if (forget) {
+          // The matched parties count their own link in the loop; the others are counted here.
+          const unlinked = await ctx.trx
+            .updateTable('ludy_kernel.party')
+            .set((eb) => ({ company_id: null, version: eb('version', '+', 1), updated_at: ctx.now }))
+            .where('org_id', '=', ctx.orgId)
+            .where('company_id', '=', party.id)
+            .$if(partyIdList.length > 0, (qb) => qb.where('id', 'not in', partyIdList))
+            .executeTakeFirst();
+          add('ludy_kernel.party.company_id', Number(unlinked.numUpdatedRows));
+        }
+        add('ludy_kernel.party.email', Number(party.email));
+        add('ludy_kernel.party.phone', Number(party.phone));
+        add('ludy_kernel.party.address', Number(party.address));
+        add('ludy_kernel.party.company_id', Number(party.company));
+        if (forget) {
+          add('ludy_kernel.party.name', 1);
+          add('ludy_kernel.party.tax_code', Number(party.tax_code));
+        } else {
+          keptParties += 1;
+        }
       }
-      add('ludy_kernel.party.email', Number(party.email));
-      add('ludy_kernel.party.phone', Number(party.phone));
-      add('ludy_kernel.party.address', Number(party.address));
-      add('ludy_kernel.party.company_id', Number(party.company));
-      if (forget) {
-        add('ludy_kernel.party.name', 1);
-        add('ludy_kernel.party.tax_code', Number(party.tax_code));
-      } else {
-        keptParties += 1;
-      }
-    }
-    // The learned bank-line rules of those parties (#2402): the keyed hash of a payer's name in a statement line points at the
-    // person, and a party the books keep (a voucher names it) is never deleted, so the cascade never reaches them. They go,
-    // documented or not; the vouchers they were learned from stay as the books keep them.
-    if (parties.length > 0) {
+      const batchIds = batch.map((p) => p.id);
+      // The learned bank-line rules of those parties (#2402): the keyed hash of a payer's name in a statement line points at the
+      // person, and a party the books keep (a voucher names it) is never deleted, so the cascade never reaches them. They go,
+      // documented or not; the vouchers they were learned from stay as the books keep them.
       const { rows: rules } = await sql<{ id: string }>`
         DELETE FROM ludy_finance.bank_party_rule
-         WHERE org_id = ${ctx.orgId}::uuid AND party_id = ANY(${parties.map((p) => p.id)}::uuid[])
+         WHERE org_id = ${ctx.orgId}::uuid AND party_id = ANY(${batchIds}::uuid[])
          RETURNING id`.execute(ctx.trx);
       add('ludy_finance.bank_party_rule.key_hash', rules.length);
       // The name matches of those parties (#4124): a proposal holds the name of a catalogue entry that was found because it is the party's name, and a confirmation says the entry is that party. They go whole, documented
@@ -2564,12 +2582,16 @@ export const personalDataErase = defineCommand({
       await sql`SELECT 1 FROM ludy_finance.misa_amis_match_check WHERE org_id = ${ctx.orgId}::uuid FOR UPDATE`.execute(ctx.trx);
       const { rows: nameMatches } = await sql<{ proposal: boolean }>`
         DELETE FROM ludy_finance.misa_amis_match
-         WHERE org_id = ${ctx.orgId}::uuid AND kind = 'party_name' AND match_key = ANY(${parties.map((p) => p.id)}::text[])
+         WHERE org_id = ${ctx.orgId}::uuid AND kind = 'party_name' AND match_key = ANY(${batchIds}::text[])
          RETURNING candidate_name IS NOT NULL AS proposal`.execute(ctx.trx);
       add('ludy_finance.misa_amis_match.candidate_name', nameMatches.filter((r) => r.proposal).length);
       // Always, not only when a row went: a job may have read the party's name and not yet recorded a proposal for it, and that proposal is exactly what must not land after this erasure.
       await sql`UPDATE ludy_finance.misa_amis_match_check SET requested_at = pg_catalog.clock_timestamp() WHERE org_id = ${ctx.orgId}::uuid AND state = 'requested'`.execute(ctx.trx);
-    }
+    };
+    const initialParties = await queryMatchingParties([]);
+    parties.push(...initialParties);
+    partyIdList.push(...initialParties.map((p) => p.id));
+    await erasePartyBatch(initialParties);
     // The learned rule of a counterparty ACCOUNT NUMBER (#2484): an erasure by the number itself (a probe of 8 to 20 digits, the finder's own gate) removes the rules that point it at a party, even when
     // no party matched the probe. The rule holds only the keyed hash of "<version>:<digits>", built here by the same function the learner uses (kernel-contract), so no digits are read back, compared in
     // SQL or written to the audit trail. An owner's context always carries the whole-org le_scope (enter_context gives owner and admin '*'), so no rule of an entity is hidden from this delete.
@@ -2585,43 +2607,93 @@ export const personalDataErase = defineCommand({
     // Contact points and email consent ledger (ADR-0017, #542): erase matching contact points (matched by email probe or erased party),
     // revoke pending opt-in tokens, append an erasure opt-out event to unsubscribe live subscriptions, and record a non-liftable
     // 'erasure' hash in mail_suppression so the address stays suppressed after the value is cleared.
-    const partyIdList = parties.map((p) => p.id);
     const phoneCpMatch = probe.kind === 'digits' ? match('phone', 'value_norm') : null;
-    const contactPoints =
-      probe.kind === 'email' || phoneCpMatch !== null || partyIdList.length > 0
-        ? await ctx.trx
-            .selectFrom('ludy_kernel.contact_point')
-            .select(['id', 'party_id', 'kind', 'value_norm'])
-            .where('org_id', '=', ctx.orgId)
-            .where('erased_at', 'is', null)
-            .where((eb) => {
-              const ors = [];
-              if (probe.kind === 'email') {
-                ors.push(eb.and([eb('kind', '=', 'email'), eb(sql<string>`pg_catalog.lower(value_norm)`, '=', probe.email)]));
-              }
-              if (phoneCpMatch) {
-                ors.push(eb.and([eb('kind', '=', 'phone'), phoneCpMatch]));
-              }
-              if (partyIdList.length > 0) {
-                ors.push(eb('party_id', 'in', partyIdList));
-              }
-              return eb.or(ors);
-            })
-            .orderBy('id')
-            .forUpdate()
-            .execute()
-        : [];
-    const suppressionEmails = new Set<string>();
-    if (probe.kind === 'email') suppressionEmails.add(probe.email);
-    for (const cp of contactPoints) {
-      if (cp.kind === 'email' && cp.value_norm) {
-        const norm = cp.value_norm.trim().toLowerCase();
-        if (norm) suppressionEmails.add(norm);
+    type MatchedContactPointRow = { id: string; party_id: string; kind: string; value_norm: string | null };
+    const queryMatchingContactPoints = async (
+      matchedPartyIds: string[],
+      excludeCpIds: string[],
+    ): Promise<MatchedContactPointRow[]> => {
+      if (probe.kind !== 'email' && phoneCpMatch === null && matchedPartyIds.length === 0) return [];
+      return ctx.trx
+        .selectFrom('ludy_kernel.contact_point')
+        .select(['id', 'party_id', 'kind', 'value_norm'])
+        .where('org_id', '=', ctx.orgId)
+        .where('erased_at', 'is', null)
+        .$if(excludeCpIds.length > 0, (qb) => qb.where('id', 'not in', excludeCpIds))
+        .where((eb) => {
+          const ors = [];
+          if (probe.kind === 'email') {
+            ors.push(eb.and([eb('kind', '=', 'email'), eb(sql<string>`pg_catalog.lower(value_norm)`, '=', probe.email)]));
+          }
+          if (phoneCpMatch) {
+            ors.push(eb.and([eb('kind', '=', 'phone'), phoneCpMatch]));
+          }
+          if (matchedPartyIds.length > 0) {
+            ors.push(eb('party_id', 'in', matchedPartyIds));
+          }
+          return eb.or(ors);
+        })
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .execute();
+    };
+    const contactPoints = await queryMatchingContactPoints(partyIdList, []);
+    const suppressionHashes = new Map<string, string>();
+    const lockedSuppressionBuckets = new Set<number>();
+    const lockSuppressionBucketsFor = async (addrs: Iterable<string>): Promise<void> => {
+      const newBuckets = new Set<number>();
+      for (const addr of addrs) {
+        let toHash = suppressionHashes.get(addr);
+        if (!toHash) {
+          toHash = await mailAddressHash(ctx, addr);
+          suppressionHashes.set(addr, toHash);
+        }
+        const bucket = Number.parseInt(toHash.slice(0, 2), 16) & 31;
+        if (!lockedSuppressionBuckets.has(bucket)) newBuckets.add(bucket);
+      }
+      const sortedBuckets = [...newBuckets].sort((a, b) => a - b);
+      if (sortedBuckets.length === 0) return;
+      // Acquire shared 32-bucket mail_suppression advisory locks after party/contact_point locks, matching email.import.commit.
+      await sql`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':b' || u.b::text, 0)
+        )
+        FROM pg_catalog.unnest(${sortedBuckets}::int[]) WITH ORDINALITY AS u(b, ord)
+        ORDER BY u.ord ASC
+      `.execute(ctx.trx);
+      for (const b of sortedBuckets) lockedSuppressionBuckets.add(b);
+    };
+    const collectEmailsFromCps = (cps: MatchedContactPointRow[]): string[] => {
+      const out: string[] = [];
+      for (const cp of cps) {
+        if (cp.kind === 'email' && cp.value_norm) {
+          const norm = cp.value_norm.trim().toLowerCase();
+          if (norm) out.push(norm);
+        }
+      }
+      return out;
+    };
+    const initialEmails = [...(probe.kind === 'email' ? [probe.email] : []), ...collectEmailsFromCps(contactPoints)];
+    await lockSuppressionBucketsFor(initialEmails);
+    if (probe.kind === 'email') {
+      // If a concurrent brand-new import/signup committed right before releasing the bucket lock, erase its newly created rows too.
+      const extraParties = await queryMatchingParties(partyIdList);
+      if (extraParties.length > 0) {
+        parties.push(...extraParties);
+        partyIdList.push(...extraParties.map((p) => p.id));
+        await erasePartyBatch(extraParties);
+      }
+      const extraCps = await queryMatchingContactPoints(
+        partyIdList,
+        contactPoints.map((c) => c.id),
+      );
+      if (extraCps.length > 0) {
+        contactPoints.push(...extraCps);
+        await lockSuppressionBucketsFor(collectEmailsFromCps(extraCps));
       }
     }
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-    for (const addr of suppressionEmails) {
-      const toHash = await mailAddressHash(ctx, addr);
+    for (const toHash of [...new Set(suppressionHashes.values())].sort()) {
       await ctx.trx
         .updateTable('ludy_kernel.mail_suppression')
         .set({ lifted_at: ctx.now, lifted_by: actorUserId, lift_reason: 'superseded_by_erasure' })
