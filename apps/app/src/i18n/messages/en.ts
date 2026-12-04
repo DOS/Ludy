@@ -11422,7 +11422,7 @@ export const en = {
       previewButton: 'Preview import',
       commitButton: 'Commit import',
       emptyRowsError: 'No valid email rows found in CSV.',
-      tooManyRowsError: 'CSV has {total} email rows, exceeding the {max}-row limit per batch. Please split the file before importing.',
+      tooManyRowsError: 'CSV has more than {max} email rows, exceeding the per-batch limit. Please split the file before importing.',
       unterminatedQuoteError: 'CSV contains an unclosed quote. Please check quoted fields and try again.',
       needAttestationError: 'Fill in collection source, consent date, and check the legal attestation box.',
       previewSummary: 'Total {total}: {newCount} new · {existingContactCount} existing · {existingPartyCount} matched parties · {duplicateInFileCount} duplicate in file · {suppressedCount} suppressed · {invalidCount} invalid.',

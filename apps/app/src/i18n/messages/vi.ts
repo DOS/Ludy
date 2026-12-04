@@ -11423,7 +11423,7 @@ export const vi = {
       previewButton: 'Xem trước dữ liệu',
       commitButton: 'Xác nhận nhập danh sách',
       emptyRowsError: 'Chưa đọc được dòng email hợp lệ nào từ CSV.',
-      tooManyRowsError: 'Tệp CSV có {total} dòng email, vượt quá giới hạn {max} dòng mỗi lần nhập. Vui lòng chia nhỏ tệp trước khi nhập.',
+      tooManyRowsError: 'Tệp CSV có hơn {max} dòng email, vượt quá giới hạn mỗi lần nhập. Vui lòng chia nhỏ tệp trước khi nhập.',
       unterminatedQuoteError: 'Tệp CSV có dấu ngoặc kép chưa được đóng. Vui lòng kiểm tra lại dữ liệu trước khi nhập.',
       needAttestationError: 'Vui lòng điền đủ nguồn, ngày đồng ý và tích ô cam kết pháp lý.',
       previewSummary: 'Tổng {total} dòng: {newCount} mới · {existingContactCount} đã có · {existingPartyCount} trùng đối tác · {duplicateInFileCount} trùng tệp · {suppressedCount} đang chặn · {invalidCount} lỗi.',
