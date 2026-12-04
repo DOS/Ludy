@@ -3969,7 +3969,7 @@ export const vi = {
       filterAssigned: 'Đang bàn giao',
       filterAll: 'Tất cả trạng thái',
       overdueOnlyBtn: 'Chỉ quá hạn thu hồi',
-      unackOnlyBtn: 'Chỉ chờ xác nhận nhận',
+      unackOnlyBtn: 'Chưa ký nhận',
       empty: 'Không có bản ghi tài sản nào khớp bộ lọc.',
       colEmployee: 'Nhân viên',
       colDates: 'Ngày giao / hạn trả',

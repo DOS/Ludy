@@ -1316,7 +1316,6 @@ export const selfAssetAcknowledge = defineCommand({
       assetId: existing.id,
       employeeId: selfEmp.id,
       assetCode: existing.asset_code,
-      hasNote: acknowledgedNote !== null,
     });
     return {
       assetId: existing.id,
