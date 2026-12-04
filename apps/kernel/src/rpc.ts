@@ -116,6 +116,11 @@ import {
   type HrStage8dPorts,
 } from './hr-stage8d-ai.ts';
 import {
+  hrAssetClearanceAi,
+  summarizeEmployeeAssetClearance,
+  type HrAssetClearancePorts,
+} from './hr-asset-clearance-ai.ts';
+import {
   hrCertificatesAi,
   summarizeEmployeeCertificates,
   type HrCertificatesPorts,
@@ -156,6 +161,7 @@ import type {
 } from '@ludy/kernel-contract';
 import type {
   HrAddendumCheckSource,
+  HrAssetClearanceAiSource,
   HrCandidateCvMeta,
   HrCertificateComplianceSource,
   HrContractRenewalCheckSource,
@@ -930,6 +936,12 @@ export function createRpcHandler(
     suggestionBudget(),
     suggestionBudget(),
   );
+  const assetClearanceAi = hrAssetClearanceAi(
+    conversationReader?.hrAssetClearanceSummary
+      ? { hrAssetClearanceSummary: conversationReader.hrAssetClearanceSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const certificatesAi = hrCertificatesAi(
     conversationReader?.hrCertificateComplianceSummary
       ? {
@@ -1321,6 +1333,11 @@ export function createRpcHandler(
     recordOneOnOneAudit: (input) => runtime.execute('hr.one_on_one.draft_audit', input, { actor, orgId }),
     readPulseSource: (input) => runtime.query<HrPulseThemeAiSource>('hr.pulse.survey.ai_source', input, { actor, orgId }),
     recordPulseAudit: (input) => runtime.execute('hr.pulse.survey.theme_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrAssetClearancePorts = (orgId: string, actor: UserActor): HrAssetClearancePorts => ({
+    readSource: (input) => runtime.query<HrAssetClearanceAiSource>('hr.assets.clearance_ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.assets.clearance_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
@@ -1923,6 +1940,7 @@ export function createRpcHandler(
         ),
         assets: {
           list: os.hr.self.assets.list.handler(hrQuery('hr.self.assets.list')),
+          acknowledge: os.hr.self.assets.acknowledge.handler(hrCommand('hr.self.assets.acknowledge')),
         },
         certificates: {
           list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
@@ -2105,8 +2123,23 @@ export function createRpcHandler(
       },
       assets: {
         list: os.hr.assets.list.handler(hrQuery('hr.assets.list')),
+        ledger: os.hr.assets.ledger.handler(hrQuery('hr.assets.ledger')),
         assign: os.hr.assets.assign.handler(hrCommand('hr.assets.assign')),
         updateStatus: os.hr.assets.updateStatus.handler(hrCommand('hr.assets.update_status')),
+        clearanceSummary: os.hr.assets.clearanceSummary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeAssetClearance(
+              assetClearanceAi,
+              hrAssetClearancePorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       certificates: {
         list: os.hr.certificates.list.handler(hrQuery('hr.certificates.list')),

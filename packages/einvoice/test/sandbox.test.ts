@@ -43,7 +43,7 @@ describe('the offline e-invoice provider', () => {
     const { provider } = createSandboxEInvoiceProvider();
     expect(await provider.testConnection(secret)).toBe('works');
     expect(await provider.testConnection('other')).toBe('wrong_credentials');
-    expect((await provider.listTemplates(secret)).map((t) => `${t.templateNo}/${t.symbol}`)).toEqual(['1/C26TSB', '2/C26TSM']);
+    expect((await provider.listTemplates(secret)).map((t) => `${t.templateNo}/${t.symbol}`)).toEqual(['1/C26TSB', '2/C26TSM', '1/K26TSB', '1/C26MSB']);
     await expect(provider.listTemplates('other')).rejects.toMatchObject({ kind: 'credentials' });
   });
 
@@ -201,6 +201,24 @@ describe('the offline e-invoice provider', () => {
     const real = createSandboxEInvoiceProvider().provider;
     expect(ADJUST_REPLACE_REASON_CODES.codes).toEqual([]);
     expect(await real.adjust(secret, { ...request('44444444-4444-4444-8444-444444444444'), original: { ...original, reasonCode: 'TEST-1' } })).toEqual(refused);
+  });
+
+  it('issues non-coded (K) with null taxAuthorityCode and no MCCQT tag, and cash-register (M) with M1 code', async () => {
+    const { provider } = createSandboxEInvoiceProvider({ now: () => new Date('2026-11-03T03:00:00Z') });
+    const nonCoded = await provider.issue(secret, request('12121212-1212-4121-8121-121212121212', { templateNo: '1', symbol: 'K26TSB' }));
+    expect(nonCoded).toMatchObject({ state: 'issued', number: '0000001', taxAuthorityCode: null });
+    if (nonCoded.state !== 'issued') throw new Error('not issued');
+    const nonCodedXml = new TextDecoder().decode((await provider.files(secret, nonCoded.ref)).xml);
+    expect(nonCodedXml).toContain('<KHHDon>K26TSB</KHHDon>');
+    expect(nonCodedXml).not.toContain('<MCCQT>');
+
+    const cashRegister = await provider.issue(secret, request('34343434-3434-4343-8343-343434343434', { templateNo: '1', symbol: 'C26MSB' }));
+    expect(cashRegister).toMatchObject({ state: 'issued', number: '0000001' });
+    if (cashRegister.state !== 'issued') throw new Error('not issued');
+    expect(cashRegister.taxAuthorityCode).toMatch(/^M1-26-[0-9A-F]{5}-00000000001$/);
+    const cashRegisterXml = new TextDecoder().decode((await provider.files(secret, cashRegister.ref)).xml);
+    expect(cashRegisterXml).toContain('<KHHDon>C26MSB</KHHDon>');
+    expect(cashRegisterXml).toContain(`<MCCQT>${cashRegister.taxAuthorityCode}</MCCQT>`);
   });
 
   it('never records a credential', async () => {

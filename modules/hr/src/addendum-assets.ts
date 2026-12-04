@@ -16,17 +16,24 @@ import {
   zHrAddendumUpdate,
   zHrAddendumVoid,
   zHrAssetAssign,
+  zHrAssetClearanceAudit,
+  zHrAssetClearanceSummaryAsk,
+  zHrAssetLedgerAsk,
   zHrAssetList,
   zHrAssetUpdateStatus,
+  zHrSelfAssetAcknowledge,
   zHrSelfAssetsAsk,
   zHrTimelineAsk,
   type HrAddendumStatus,
   type HrAddendumView,
   type HrAddendumWriteResult,
+  type HrAssetLedgerResult,
+  type HrAssetLedgerRow,
   type HrAssetStatus,
   type HrAssetView,
   type HrAssetWriteResult,
   type HrAddendumPdfResult,
+  type HrSelfAssetAcknowledgeResult,
   type HrSelfAssetView,
   type HrTimelineEvent,
   type HrTimelineResult,
@@ -47,6 +54,7 @@ const sanitizeNoEmDash = (value: string): string =>
   sanitizeBaseNoEmDash(value).replace(/[\u2013\u2014]/gu, '-');
 import {
   MANAGERS,
+  legalEntityScopeSql,
   loadEmployee,
   lockEmployeeErasure,
   requireActive,
@@ -137,22 +145,63 @@ function mapAddendumView(row: {
   };
 }
 
-function mapAssetView(row: {
-  id: string;
-  employee_id: string;
-  legal_entity_id: string;
-  asset_code: string;
-  asset_name: string;
-  serial_number: string | null;
-  handed_over_on: Date | string;
-  returned_on: Date | string | null;
-  status: HrAssetStatus;
-  notes: string | null;
-  cleared_by: string | null;
-  created_by: string | null;
-  created_at: Date | string;
-  updated_at: Date | string;
-}): HrAssetView {
+function isAssetOverdue(status: HrAssetStatus, returnDueOn: Date | string | null, todayVn: string): boolean {
+  if (status !== 'assigned' || returnDueOn === null) return false;
+  return iso(returnDueOn) < todayVn;
+}
+
+export interface HrAssetClearanceAiSource {
+  employeeId: string;
+  departmentName: string | null;
+  jobTitle: string | null;
+  employeeStatus: 'active' | 'ended';
+  asOfDate: string;
+  unreturnedCount: number;
+  overdueCount: number;
+  unacknowledgedCount: number;
+  returnedCount: number;
+  lostWaivedCount: number;
+  unreturnedItems: ReadonlyArray<{
+    assetCode: string;
+    assetName: string;
+    handedOverOn: string;
+    returnDueOn: string | null;
+    overdue: boolean;
+    acknowledged: boolean;
+    conditionOnIssue: string | null;
+  }>;
+  forbiddenNames: readonly string[];
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+function mapAssetView(
+  row: {
+    id: string;
+    employee_id: string;
+    legal_entity_id: string;
+    asset_code: string;
+    asset_name: string;
+    serial_number: string | null;
+    condition_on_issue: string | null;
+    condition_on_return: string | null;
+    warranty_expires_on: Date | string | null;
+    return_due_on: Date | string | null;
+    acknowledged_by_employee_at: Date | string | null;
+    acknowledged_note: string | null;
+    onboarding_submission_id: string | null;
+    handed_over_on: Date | string;
+    returned_on: Date | string | null;
+    status: HrAssetStatus;
+    notes: string | null;
+    cleared_by: string | null;
+    created_by: string | null;
+    created_at: Date | string;
+    updated_at: Date | string;
+  },
+  todayVn: string = vietnamToday(),
+): HrAssetView {
+  const returnDueOn = row.return_due_on === null ? null : iso(row.return_due_on);
   return {
     id: row.id,
     employeeId: row.employee_id,
@@ -160,6 +209,14 @@ function mapAssetView(row: {
     assetCode: row.asset_code,
     assetName: row.asset_name,
     serialNumber: row.serial_number,
+    conditionOnIssue: row.condition_on_issue,
+    conditionOnReturn: row.condition_on_return,
+    warrantyExpiresOn: row.warranty_expires_on === null ? null : iso(row.warranty_expires_on),
+    returnDueOn,
+    acknowledgedByEmployeeAt: isoTimestamp(row.acknowledged_by_employee_at),
+    acknowledgedNote: row.acknowledged_note,
+    onboardingSubmissionId: row.onboarding_submission_id,
+    overdue: isAssetOverdue(row.status, returnDueOn, todayVn),
     handedOverOn: iso(row.handed_over_on),
     returnedOn: row.returned_on === null ? null : iso(row.returned_on),
     status: row.status,
@@ -805,6 +862,7 @@ export const assetList = defineQuery({
   target: empTarget,
   handler: async (ctx, input): Promise<HrAssetView[]> => {
     await assertEmployeeExists(ctx, input.employeeId);
+    const todayVn = vietnamToday();
     const rows = await ctx.trx
       .selectFrom('ludy_hr.employee_asset_handover')
       .selectAll()
@@ -814,7 +872,129 @@ export const assetList = defineQuery({
       .orderBy('created_at', 'desc')
       .limit(200)
       .execute();
-    return rows.map(mapAssetView);
+    return rows.map((r) => mapAssetView(r, todayVn));
+  },
+});
+
+export const assetLedger = defineQuery({
+  name: 'hr.assets.ledger',
+  input: zHrAssetLedgerAsk,
+  access: MANAGERS,
+  sensitive: true,
+  handler: async (ctx, input): Promise<HrAssetLedgerResult> => {
+    const todayVn = vietnamToday();
+    const aggRow = await ctx.trx
+      .selectFrom('ludy_hr.employee_asset_handover as a')
+      .select([
+        sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'assigned')::int`.as('assigned_count'),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'assigned' AND a.return_due_on IS NOT NULL AND a.return_due_on < ${todayVn}::date)::int`.as('overdue_count'),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'assigned' AND a.acknowledged_by_employee_at IS NULL)::int`.as('unacknowledged_count'),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'returned')::int`.as('returned_count'),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE a.status = 'lost_waived')::int`.as('lost_waived_count'),
+      ])
+      .where('a.org_id', '=', ctx.orgId)
+      .where(legalEntityScopeSql('a.legal_entity_id'))
+      .executeTakeFirst();
+
+    let q = ctx.trx
+      .selectFrom('ludy_hr.employee_asset_handover as a')
+      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+        join.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.employee_id'),
+      )
+      .leftJoin('ludy_hr.department as d', (join) =>
+        join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
+      )
+      .leftJoin('ludy_hr.onboarding_submission as ob', (join) =>
+        join.onRef('ob.org_id', '=', 'a.org_id').onRef('ob.id', '=', 'a.onboarding_submission_id'),
+      )
+      .select([
+        'a.id',
+        'a.employee_id',
+        'a.legal_entity_id',
+        'a.asset_code',
+        'a.asset_name',
+        'a.serial_number',
+        'a.condition_on_issue',
+        'a.condition_on_return',
+        'a.warranty_expires_on',
+        'a.return_due_on',
+        'a.acknowledged_by_employee_at',
+        'a.acknowledged_note',
+        'a.onboarding_submission_id',
+        'a.handed_over_on',
+        'a.returned_on',
+        'a.status',
+        'a.notes',
+        'a.cleared_by',
+        'a.created_by',
+        'a.created_at',
+        'a.updated_at',
+        'e.display_name as employee_name',
+        'e.status as employee_status',
+        'e.erased_at as employee_erased_at',
+        'd.name as department_name',
+        'ob.status as onboarding_submission_status',
+      ])
+      .where('a.org_id', '=', ctx.orgId)
+      .where(legalEntityScopeSql('a.legal_entity_id'));
+
+    if (input.employeeId !== undefined) {
+      q = q.where('a.employee_id', '=', input.employeeId);
+    }
+    if (input.status !== undefined) {
+      q = q.where('a.status', '=', input.status);
+    }
+    if (input.overdueOnly) {
+      q = q
+        .where('a.status', '=', 'assigned')
+        .where('a.return_due_on', 'is not', null)
+        .where('a.return_due_on', '<', todayVn);
+    }
+    if (input.unacknowledgedOnly) {
+      q = q
+        .where('a.status', '=', 'assigned')
+        .where('a.acknowledged_by_employee_at', 'is', null);
+    }
+
+    const rawRows = await q
+      .orderBy(sql`CASE WHEN a.status = 'assigned' THEN 0 ELSE 1 END`, 'asc')
+      .orderBy(sql`a.return_due_on ASC NULLS LAST`)
+      .orderBy('a.handed_over_on', 'desc')
+      .orderBy('a.created_at', 'desc')
+      .limit(input.limit ?? 200)
+      .execute();
+
+    const rows: HrAssetLedgerRow[] = rawRows.map((row) => {
+      const erased = row.employee_erased_at !== null;
+      const base = mapAssetView(
+        {
+          ...row,
+          serial_number: erased ? null : row.serial_number,
+          notes: erased ? null : row.notes,
+          acknowledged_note: erased ? null : row.acknowledged_note,
+        },
+        todayVn,
+      );
+      return {
+        ...base,
+        employeeName: row.employee_name,
+        employeeStatus: row.employee_status,
+        departmentName: erased ? null : row.department_name,
+        onboardingSubmissionStatus: row.onboarding_submission_status,
+      };
+    });
+
+    return {
+      asOfDate: todayVn,
+      counts: {
+        assigned: Number(aggRow?.assigned_count ?? 0),
+        overdue: Number(aggRow?.overdue_count ?? 0),
+        unacknowledged: Number(aggRow?.unacknowledged_count ?? 0),
+        returned: Number(aggRow?.returned_count ?? 0),
+        lostWaived: Number(aggRow?.lost_waived_count ?? 0),
+      },
+      rows,
+    };
   },
 });
 
@@ -834,6 +1014,13 @@ export const assetAssign = defineCommand({
       'asset_code',
       'asset_name',
       'serial_number',
+      'condition_on_issue',
+      'condition_on_return',
+      'warranty_expires_on',
+      'return_due_on',
+      'acknowledged_by_employee_at',
+      'acknowledged_note',
+      'onboarding_submission_id',
       'handed_over_on',
       'returned_on',
       'status',
@@ -850,6 +1037,32 @@ export const assetAssign = defineCommand({
     const employee = await loadEmployee(ctx, input.employeeId);
     requireActive(employee);
 
+    if (input.returnDueOn && input.returnDueOn < input.handedOverOn) {
+      throw new DomainError(
+        'HR_ASSET_RETURN_DUE_BEFORE_HANDOVER',
+        422,
+        'Hạn thu hồi tài sản dự kiến không thể trước ngày bàn giao',
+      );
+    }
+
+    let onboardingSubmissionId: string | null = null;
+    if (input.onboardingSubmissionId) {
+      const ob = await ctx.trx
+        .selectFrom('ludy_hr.onboarding_submission')
+        .select(['id', 'employee_id', 'legal_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.onboardingSubmissionId)
+        .executeTakeFirst();
+      if (!ob || ob.employee_id !== employee.id || ob.legal_entity_id !== employee.legal_entity_id) {
+        throw new DomainError(
+          'HR_ONBOARDING_NOT_FOUND',
+          404,
+          'Không tìm thấy phiếu xác nhận nhận việc tương ứng của nhân viên này',
+        );
+      }
+      onboardingSubmissionId = ob.id;
+    }
+
     const id = randomUUID();
     await ctx.trx
       .insertInto('ludy_hr.employee_asset_handover')
@@ -861,6 +1074,13 @@ export const assetAssign = defineCommand({
         asset_code: sanitizeNoEmDash(input.assetCode),
         asset_name: sanitizeNoEmDash(input.assetName),
         serial_number: input.serialNumber ? sanitizeNoEmDash(input.serialNumber) : null,
+        condition_on_issue: input.conditionOnIssue ? sanitizeNoEmDash(input.conditionOnIssue) : null,
+        condition_on_return: null,
+        warranty_expires_on: input.warrantyExpiresOn ?? null,
+        return_due_on: input.returnDueOn ?? null,
+        acknowledged_by_employee_at: null,
+        acknowledged_note: null,
+        onboarding_submission_id: onboardingSubmissionId,
         handed_over_on: input.handedOverOn,
         returned_on: null,
         status: 'assigned',
@@ -877,6 +1097,8 @@ export const assetAssign = defineCommand({
       assetId: id,
       assetCode: input.assetCode,
       handedOverOn: input.handedOverOn,
+      returnDueOn: input.returnDueOn ?? null,
+      hasOnboardingLink: onboardingSubmissionId !== null,
       status: 'assigned',
     });
     return { assetId: id, status: 'assigned' };
@@ -895,6 +1117,7 @@ export const assetUpdateStatus = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', [
       'status',
       'returned_on',
+      'condition_on_return',
       'notes',
       'cleared_by',
       'updated_at',
@@ -928,12 +1151,19 @@ export const assetUpdateStatus = defineCommand({
           ? sanitizeNoEmDash(input.notes)
           : null
         : existing.notes;
+    const conditionOnReturn =
+      input.conditionOnReturn !== undefined
+        ? input.conditionOnReturn
+          ? sanitizeNoEmDash(input.conditionOnReturn)
+          : null
+        : null;
 
     await ctx.trx
       .updateTable('ludy_hr.employee_asset_handover')
       .set({
         status: input.status,
         returned_on: returnedOn,
+        ...(input.conditionOnReturn !== undefined ? { condition_on_return: conditionOnReturn } : {}),
         notes: nextNotes,
         cleared_by: actorUserId,
         updated_at: ctx.now,
@@ -962,6 +1192,7 @@ export const selfAssetList = defineQuery({
     const callerUserId = userOf(ctx.actor);
     const selfEmp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
     if (!selfEmp) throw selfNotLinked();
+    const todayVn = vietnamToday();
 
     const rows = await ctx.trx
       .selectFrom('ludy_hr.employee_asset_handover')
@@ -970,6 +1201,13 @@ export const selfAssetList = defineQuery({
         'asset_code',
         'asset_name',
         'serial_number',
+        'condition_on_issue',
+        'condition_on_return',
+        'warranty_expires_on',
+        'return_due_on',
+        'acknowledged_by_employee_at',
+        'acknowledged_note',
+        'onboarding_submission_id',
         'handed_over_on',
         'returned_on',
         'status',
@@ -981,15 +1219,244 @@ export const selfAssetList = defineQuery({
       .limit(200)
       .execute();
 
-    return rows.map((row) => ({
-      id: row.id,
-      assetCode: row.asset_code,
-      assetName: row.asset_name,
-      serialNumber: row.serial_number,
-      handedOverOn: iso(row.handed_over_on),
-      returnedOn: row.returned_on === null ? null : iso(row.returned_on),
-      status: row.status,
-    }));
+    return rows.map((row) => {
+      const returnDueOn = row.return_due_on === null ? null : iso(row.return_due_on);
+      return {
+        id: row.id,
+        assetCode: row.asset_code,
+        assetName: row.asset_name,
+        serialNumber: row.serial_number,
+        conditionOnIssue: row.condition_on_issue,
+        conditionOnReturn: row.condition_on_return,
+        warrantyExpiresOn: row.warranty_expires_on === null ? null : iso(row.warranty_expires_on),
+        returnDueOn,
+        acknowledgedByEmployeeAt: isoTimestamp(row.acknowledged_by_employee_at),
+        acknowledgedNote: row.acknowledged_note,
+        onboardingSubmissionId: row.onboarding_submission_id,
+        overdue: isAssetOverdue(row.status, returnDueOn, todayVn),
+        handedOverOn: iso(row.handed_over_on),
+        returnedOn: row.returned_on === null ? null : iso(row.returned_on),
+        status: row.status,
+      };
+    });
+  },
+});
+
+export const selfAssetAcknowledge = defineCommand({
+  name: 'hr.self.assets.acknowledge',
+  input: zHrSelfAssetAcknowledge,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  target: assetTarget,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', [
+      'acknowledged_by_employee_at',
+      'acknowledged_note',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<HrSelfAssetAcknowledgeResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const selfEmp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+    if (!selfEmp) throw selfNotLinked();
+
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, selfEmp.id);
+    const empRecord = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', selfEmp.id)
+      .executeTakeFirst();
+    if (!empRecord) {
+      throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 404, 'Không tìm thấy nhân viên này');
+    }
+    if (empRecord.erased_at !== null) {
+      throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên này đã được xóa theo yêu cầu');
+    }
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.employee_asset_handover')
+      .select([
+        'id',
+        'employee_id',
+        'asset_code',
+        'status',
+        'acknowledged_by_employee_at',
+        'acknowledged_note',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.assetId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!existing || existing.employee_id !== selfEmp.id) {
+      throw assetNotFound();
+    }
+
+    if (existing.acknowledged_by_employee_at !== null) {
+      return {
+        assetId: existing.id,
+        status: existing.status,
+        acknowledgedAt: isoTimestamp(existing.acknowledged_by_employee_at) ?? '',
+        acknowledgedNote: existing.acknowledged_note,
+      };
+    }
+
+    if (existing.status !== 'assigned') {
+      throw new DomainError(
+        'HR_ASSET_ALREADY_CLEARED',
+        409,
+        'Tài sản này đã được xác nhận thu hồi hoặc xử lý trước đó',
+      );
+    }
+
+    const acknowledgedNote = input.note ? sanitizeNoEmDash(input.note) : null;
+    await ctx.trx
+      .updateTable('ludy_hr.employee_asset_handover')
+      .set({
+        acknowledged_by_employee_at: ctx.now,
+        acknowledged_note: acknowledgedNote,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    ctx.audit({
+      assetId: existing.id,
+      employeeId: selfEmp.id,
+      assetCode: existing.asset_code,
+    });
+    return {
+      assetId: existing.id,
+      status: existing.status,
+      acknowledgedAt: ctx.now.toISOString(),
+      acknowledgedNote,
+    };
+  },
+});
+
+export const assetClearanceAiSource = defineQuery({
+  name: 'hr.assets.clearance_ai_source',
+  input: zHrAssetClearanceSummaryAsk,
+  access: MANAGERS,
+  sensitive: true,
+  target: empTarget,
+  handler: async (ctx, input): Promise<HrAssetClearanceAiSource> => {
+    userOf(ctx.actor);
+    const emp = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee as e')
+      .leftJoin('ludy_hr.department as d', (join) =>
+        join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
+      )
+      .select([
+        'e.id',
+        'e.display_name',
+        'e.job_title',
+        'e.status',
+        'e.erased_at',
+        'd.name as department_name',
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where('e.id', '=', input.employeeId)
+      .executeTakeFirst();
+    if (!emp) throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 404, 'Không tìm thấy nhân viên này');
+    if (emp.erased_at !== null) {
+      throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên này đã được xóa theo yêu cầu');
+    }
+
+    const todayVn = vietnamToday();
+    const [{ rows: aiRows }, assetRows] = await Promise.all([
+      sql<{ ai_stopped: boolean; budget_spent: boolean }>`
+        SELECT
+          (
+            ludy_kernel.global_kill_switch_on('ai')
+            OR EXISTS (
+              SELECT 1 FROM ludy_kernel.kill_switch k
+               WHERE k.org_id = ${ctx.orgId}::uuid
+                 AND k.released_at IS NULL
+                 AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'hr'))
+            )
+          ) AS ai_stopped,
+          ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'hr', NULL::uuid) AS budget_spent
+      `.execute(ctx.trx),
+      ctx.trx
+        .selectFrom('ludy_hr.employee_asset_handover')
+        .select([
+          'asset_code',
+          'asset_name',
+          'serial_number',
+          'condition_on_issue',
+          'return_due_on',
+          'acknowledged_by_employee_at',
+          'handed_over_on',
+          'status',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', '=', emp.id)
+        .orderBy('handed_over_on', 'asc')
+        .limit(200)
+        .execute(),
+    ]);
+
+    const assignedRows = assetRows.filter((r) => r.status === 'assigned');
+    const returnedCount = assetRows.filter((r) => r.status === 'returned').length;
+    const lostWaivedCount = assetRows.filter((r) => r.status === 'lost_waived').length;
+    const unreturnedItems = assignedRows.map((r) => {
+      const due = r.return_due_on === null ? null : iso(r.return_due_on);
+      return {
+        assetCode: r.asset_code,
+        assetName: r.asset_name,
+        handedOverOn: iso(r.handed_over_on),
+        returnDueOn: due,
+        overdue: due !== null && due < todayVn,
+        acknowledged: r.acknowledged_by_employee_at !== null,
+        conditionOnIssue: r.condition_on_issue,
+      };
+    });
+
+    const forbiddenSet = new Set<string>([emp.display_name]);
+    for (const r of assetRows) {
+      if (r.serial_number && r.serial_number.trim().length >= 3) {
+        forbiddenSet.add(r.serial_number.trim());
+      }
+    }
+
+    return {
+      employeeId: emp.id,
+      departmentName: emp.department_name ?? null,
+      jobTitle: emp.job_title,
+      employeeStatus: emp.status,
+      asOfDate: todayVn,
+      unreturnedCount: assignedRows.length,
+      overdueCount: unreturnedItems.filter((i) => i.overdue).length,
+      unacknowledgedCount: unreturnedItems.filter((i) => !i.acknowledged).length,
+      returnedCount,
+      lostWaivedCount,
+      unreturnedItems,
+      forbiddenNames: Array.from(forbiddenSet),
+      aiStopped: aiRows[0]?.ai_stopped === true,
+      aiBudgetSpent: aiRows[0]?.budget_spent === true,
+    };
+  },
+});
+
+export const assetClearanceAiAudit = defineCommand({
+  name: 'hr.assets.clearance_audit',
+  input: zHrAssetClearanceAudit,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: MANAGERS,
+  target: empTarget,
+  handler: async (ctx, input): Promise<{ ok: true }> => {
+    ctx.audit({
+      employeeId: input.employeeId,
+      aiStatus: input.aiStatus,
+      unreturnedCount: input.unreturnedCount,
+      overdueCount: input.overdueCount,
+    });
+    return { ok: true };
   },
 });
 
@@ -1001,6 +1468,8 @@ export const hrAddendumAssetsCommands = [
   addendumCheckAudit,
   assetAssign,
   assetUpdateStatus,
+  selfAssetAcknowledge,
+  assetClearanceAiAudit,
 ];
 
 export const hrAddendumAssetsQueries = [
@@ -1010,5 +1479,7 @@ export const hrAddendumAssetsQueries = [
   addendumAiStatus,
   timelineGet,
   assetList,
+  assetLedger,
   selfAssetList,
+  assetClearanceAiSource,
 ];

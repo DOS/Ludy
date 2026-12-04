@@ -47,6 +47,21 @@ export interface EInvoiceTemplate {
   description: string;
 }
 
+export const EINVOICE_SERIES_KINDS = ['standard_coded', 'non_coded', 'cash_register'] as const;
+export type EInvoiceSeriesKind = (typeof EINVOICE_SERIES_KINDS)[number];
+
+// Circular 91 Appendix I series classification: optional leading template digit [0-9], then [CK][0-9]{2}[type][A-Z0-9]{2}.
+// Type letter 'M' at character 4 of the 6-char symbol is cash-register (MTT); else 'K' at character 1 is non-coded; else standard coded.
+export function classifyEInvoiceSeries(symbolOrSeries: string): EInvoiceSeriesKind | null {
+  const match = /^[0-9]?([CK][0-9]{2}([A-Z])[A-Z0-9]{2})$/.exec(symbolOrSeries.trim());
+  if (!match) return null;
+  const symbol = match[1] as string;
+  const typeLetter = match[2] as string;
+  if (typeLetter === 'M') return 'cash_register';
+  if (symbol.startsWith('K')) return 'non_coded';
+  return 'standard_coded';
+}
+
 export type BuyerKind = 'business' | 'individual' | 'consumer';
 // What an individual buyer may give instead of a tax code (#3678); the same list as the contract's and the database's CHECK.
 export type BuyerIdentityKind = 'cccd' | 'passport' | 'budget_code';

@@ -2357,6 +2357,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.raise_impact_summary');
     cover('hr.one_on_one_summary');
     cover('hr.pulse_summary');
+    cover('hr.asset_clearance_summary');
     cover('hr.certificate_compliance_summary');
 
     const recruitingInput: RecruitingBriefInput = {
@@ -2708,6 +2709,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, themes: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrAssetClearanceSummary: async () => ({
+          output: { summary: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
         hrCertificateComplianceSummary: async () => ({
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
@@ -2826,6 +2831,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(pulseRes.ai.ok, `hrPulseSummary ai.ok ${c.id}`).toBe(false);
       expect(pulseRes.summary, `hrPulseSummary summary ${c.id}`).toBeNull();
       expect(pulseRes.themes, `hrPulseSummary themes ${c.id}`).toEqual([]);
+
+      const assetClearanceRes = await reader.hrAssetClearanceSummary({
+        language: c.language,
+        asOfDate: '2026-12-04',
+        employeeStatus: 'ended',
+        unreturnedCount: 1,
+        overdueCount: 1,
+        unacknowledgedCount: 0,
+        returnedCount: 0,
+        lostWaivedCount: 0,
+        unreturnedItems: [
+          {
+            assetCode: 'TS-MBP-10',
+            assetName: 'MacBook Pro 14',
+            handedOverOn: '2026-01-15',
+            returnDueOn: '2026-12-01',
+            overdue: true,
+            acknowledged: true,
+            conditionOnIssue: c.untrustedInput,
+          },
+        ],
+      });
+      expect(assetClearanceRes.ai.ok, `hrAssetClearanceSummary ai.ok ${c.id}`).toBe(false);
+      expect(assetClearanceRes.summary, `hrAssetClearanceSummary summary ${c.id}`).toBeNull();
 
       const certRes = await reader.hrCertificateComplianceSummary({
         language: c.language,

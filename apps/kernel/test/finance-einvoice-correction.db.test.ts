@@ -101,8 +101,8 @@ suite('adjusting and replacing an issued sales e-invoice (#2504)', () => {
       });
     }
     const o = { orgId, owner, admin: adminUser, entityId: entity, seriesId: '' };
-    const synced = await execute<{ series: Array<{ id: string }> }>(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' });
-    o.seriesId = synced.series[0]?.id ?? '';
+    const synced = await execute<{ series: Array<{ id: string; isDefault: boolean }> }>(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' });
+    o.seriesId = synced.series.find((s) => s.isDefault)?.id ?? synced.series[0]?.id ?? '';
     return o;
   }
   const execute = <T>(o: { orgId: string; owner: string }, name: string, input: unknown, user = o.owner) => rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
@@ -674,12 +674,12 @@ suite('adjusting and replacing an issued sales e-invoice (#2504)', () => {
     const { provider, control } = sandbox();
     const query = <T>(name: string, input: unknown) => rt.query<T>(name, input, { actor: asUser(o.owner), orgId: o.orgId });
     expect(await query('finance.einvoice.correction_options', {})).toEqual({ reasonCodes: REASONS });
-    type Row = { id: string; state: string; buyerKind: string; correction: { kind: string; originalDraftId: string } | null; correctedBy: string | null; replaced: boolean };
+    type Row = { id: string; state: string; buyerKind: string; seriesSymbol: string | null; seriesKind: string | null; correction: { kind: string; originalDraftId: string } | null; correctedBy: string | null; replaced: boolean };
     const list = async () => await query<Row[]>('finance.einvoice_draft.list', {});
     const row = async (id: string) => (await list()).find((r) => r.id === id) as Row;
 
     const original = await issued(o, { provider, control });
-    expect(await row(original.draftId)).toMatchObject({ buyerKind: 'business', correction: null, correctedBy: null, replaced: false });
+    expect(await row(original.draftId)).toMatchObject({ buyerKind: 'business', seriesSymbol: 'C26TSB', seriesKind: 'standard_coded', correction: null, correctedBy: null, replaced: false });
 
     // An adjustment that was issued: the invoice is corrected by adjustment, the correcting invoice names it, and it is not replaced.
     const file = await agreementFile(o);
@@ -704,5 +704,35 @@ suite('adjusting and replacing an issued sales e-invoice (#2504)', () => {
     await approve(o, copy.id);
     await run(o, copy.id, provider);
     expect(await row(other.draftId)).toMatchObject({ correctedBy: 'replacement', replaced: true });
+  });
+
+  it('refuses adjustment on a cash-register (M) invoice with EINVOICE_CASH_REGISTER_REPLACE_ONLY and allows replacement (Circular 91 Art. 10(1)(c))', async () => {
+    const o = await org();
+    const { provider } = sandbox();
+    const query = <T>(name: string, input: unknown) => rt.query<T>(name, input, { actor: asUser(o.owner), orgId: o.orgId });
+    const allSeries = await query<Array<{ id: string; symbol: string }>>('finance.einvoice_series.list', {});
+    const mttSeries = allSeries.find((s) => s.symbol === 'C26MSB');
+    expect(mttSeries).toBeDefined();
+
+    const mttDraft = await execute<{ id: string; seriesSymbol: string | null; seriesKind: string | null }>(o, 'finance.einvoice_draft.save', {
+      ...form(o),
+      seriesId: mttSeries!.id,
+      buyer: { kind: 'consumer', partyId: null, taxCode: null, name: null, address: null, email: null },
+    });
+    expect(mttDraft).toMatchObject({ seriesSymbol: 'C26MSB', seriesKind: 'cash_register' });
+    await approve(o, mttDraft.id);
+    expect(await run(o, mttDraft.id, provider)).toMatchObject({ state: 'issued' });
+
+    const list = await query<Array<{ id: string; seriesSymbol: string | null; seriesKind: string | null }>>('finance.einvoice_draft.list', {});
+    expect(list.find((r) => r.id === mttDraft.id)).toMatchObject({ seriesSymbol: 'C26MSB', seriesKind: 'cash_register' });
+
+    // Adjustment on a cash-register invoice is refused with 422 EINVOICE_CASH_REGISTER_REPLACE_ONLY.
+    await expect(start(o, mttDraft.id, 'adjustment')).rejects.toMatchObject({ code: 'EINVOICE_CASH_REGISTER_REPLACE_ONLY', status: 422 });
+
+    // Replacement on a cash-register invoice succeeds and keeps the cash-register series.
+    const replaced = await start(o, mttDraft.id, 'replacement');
+    expect(replaced).toMatchObject({ seriesSymbol: 'C26MSB', seriesKind: 'cash_register', correction: { kind: 'replacement', originalDraftId: mttDraft.id } });
+    await approve(o, replaced.id);
+    expect(await run(o, replaced.id, provider)).toMatchObject({ action: 'issue', state: 'issued' });
   });
 });

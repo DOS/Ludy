@@ -240,6 +240,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_sign_branding.sql',
       // #6408 (HR Stage 10D S10-4): org_purge restates the full table list with ludy_hr.employee_certificate deleted inside the ludy.org_purge GUC window.
       'ludy_kernel_org_purge_stage10d.sql',
+      // #6407 (Stage 10C): org_purge restates the full table list deleting ludy_hr.employee_asset_handover before ludy_hr.onboarding_submission.
+      'ludy_kernel_org_purge_stage10c.sql',
     ]);
   });
 });
