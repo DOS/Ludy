@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // What an MCP grant can reach once it is past the HTTP edge (ADR-0051 decision 2, ADR-0032, issue #2975), through the runtime every command and query runs on:
-// - exactly the commands WRITES and ENGAGE_WRITES run for a grant (the Social draft command of #3227, owner decision 2026-11-14, and the thirteen Engage R1 twins of #3861), each pinned to its scope and to the narrow shape
+// - exactly the commands WRITES and ENGAGE_WRITES run for a grant (the Social draft command of #3227, owner decision 2026-11-14, and the fourteen Engage R1 twins of #3861 and #6441), each pinned to its scope and to the narrow shape
 //   the sealed write context runs (R1, internal, owners and admins, no permission, extension, agent or member-mode declaration), and a grant runs no other command, whatever the command declares; the only other
 //   commands that carry `mcp` are the proposal-only Engage twins of E4 (#3863, #4181, #4148), each declared `{ scope, mode: 'proposal' }`: a call to one never runs it, it leaves a pending proposal a person approves
 //   (pinned below, and in mcp-proposals.db.test.ts);
@@ -177,12 +177,12 @@ const EMAIL_READS: readonly string[] = [
 const WRITES = ['social.mcp.draft_create:ludy.social.draft'];
 // The R1 write twins of the Engage coworkers (epic #3857, E2, issue #3861; ADR-0051 decisions 10 and 11, owner decision 2026-11-19): each runs the same steps a person's click runs for the app's own
 // command (assign, resolve, reopen, note, link a contact, new contact, new deal, move a deal, save or revise a draft quote, mark a next step done or snoozed, save an ads draft), under
-// `ludy.engage.write` (the ads draft under `ludy.ads.draft`), each in its own sealed write context (test/invariant/mcp-engage-write.db.test.ts pins the database side). This list is exact: all thirteen
+// `ludy.engage.write` (the ads draft under `ludy.ads.draft`), each in its own sealed write context (test/invariant/mcp-engage-write.db.test.ts pins the database side). This list is exact: all fourteen
 // carry `mcp`, none else does, and each with the scope named here. (`kernel.conversation.follow_up` has no R1 twin: its task is an event and wakes an agent, which the sealed context does not allow; a coworker asks for it as a proposal, #4148.)
-// The Email R1 drafts of the connected marketing coworker (#6441, step 0 of the landing; the commands arrive in a later PR): save a campaign draft and a template draft, under the existing `ludy.engage.write`
-// scope (no new scope: a draft sends nothing and spends nothing). Optional here like EMAIL_READS: this list lets the names in and does not require them; every other check of the test applies to them
-// (R1, internal, owners and admins, no permission, extension, agent or member-mode declaration). A person's own `email.campaign.create` stays off MCP. They graduate into ENGAGE_WRITES when registered.
-const EMAIL_WRITES: readonly string[] = ['email.mcp.campaign_draft_save:ludy.engage.write', 'email.mcp.template_draft_save:ludy.engage.write'];
+// The Email R1 drafts of the connected marketing coworker (#6441): the campaign draft is in ENGAGE_WRITES below (`email.mcp.campaign_draft_save`, under the existing `ludy.engage.write` scope: a draft sends nothing
+// and spends nothing); the template draft is not built yet, so it stays optional here, like EMAIL_READS (this list lets the name in and does not require it; every other check of the test applies to it: R1, internal,
+// owners and admins, no permission, extension, agent or member-mode declaration). A person's own `email.campaign.create` stays off MCP. It graduates into ENGAGE_WRITES when registered.
+const EMAIL_WRITES: readonly string[] = ['email.mcp.template_draft_save:ludy.engage.write'];
 const ENGAGE_WRITES: readonly string[] = [
   'kernel.mcp.conversation_assign:ludy.engage.write',
   'kernel.mcp.conversation_resolve:ludy.engage.write',
@@ -196,6 +196,7 @@ const ENGAGE_WRITES: readonly string[] = [
   'crm.mcp.quote_revise:ludy.engage.write',
   'crm.mcp.next_step_done:ludy.engage.write',
   'crm.mcp.next_step_snooze:ludy.engage.write',
+  'email.mcp.campaign_draft_save:ludy.engage.write',
   'ads.mcp.campaign_draft_save:ludy.ads.draft',
 ];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
