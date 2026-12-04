@@ -58,6 +58,7 @@ import {
   projectIssueTemplateQueries,
   projectIssueTemplateUpdate,
 } from './issue-templates.ts';
+import { projectIssueTriageSuggestSource, type ProjectIssueTriageSuggestSource } from './issue-triage.ts';
 import {
   projectSubIssueCommands,
   projectSubIssueQueries,
@@ -229,6 +230,7 @@ export {
   resolveTaskColumnId,
   type ProjectOrderRow,
 } from './columns.ts';
+export { projectIssueTriageSuggestSource, type ProjectIssueTriageSuggestSource };
 import { roadmapCommands, roadmapQueries } from './roadmap.ts';
 import {
   projectGithubAiIssueMatchSource,
@@ -495,6 +497,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectLabelQueries,
   ...projectMilestoneQueries,
   ...projectIssueTemplateQueries,
+  projectIssueTriageSuggestSource,
   ...projectSubIssueQueries,
   ...projectTaskAttachmentQueries,
   ...roadmapQueries,

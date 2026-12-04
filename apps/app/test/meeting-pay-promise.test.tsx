@@ -37,7 +37,9 @@ vi.mock('../src/lib/auth.ts', () => ({
   },
 }));
 
-const { MeetingPayPromise, payPromiseRunCodeOf, payPromiseNoneKey } = await import('../src/components/meeting-pay-promise.tsx');
+const { MeetingPayPromise, payPromiseRunCodeOf, payPromiseNoneKey, buildPayPromisePauseInput, resolvePayPromiseNotice } = await import(
+  '../src/components/meeting-pay-promise.tsx'
+);
 
 const P1 = '0197a3c0-1111-7000-8000-000000000011';
 const P2 = '0197a3c0-1111-7000-8000-000000000012';
@@ -178,5 +180,23 @@ describe('MeetingPayPromise', () => {
     for (const val of flatValues(en.meetings.payPromise as unknown as Record<string, unknown>)) {
       expect(val.includes(String.fromCharCode(0x2014))).toBe(false);
     }
+  });
+
+  it('sends keepLongerPausedUntil and distinguishes a longer concurrent pause in notice state', () => {
+    expect(buildPayPromisePauseInput(P1, '2026-12-20')).toEqual({
+      partyId: P1,
+      pausedUntil: '2026-12-20',
+      keepLongerPausedUntil: true,
+    });
+    expect(resolvePayPromiseNotice('Công ty Hoa Mai', '2026-12-20', '2026-12-20')).toEqual({
+      partyName: 'Công ty Hoa Mai',
+      date: '20/12/2026',
+      alreadyLonger: false,
+    });
+    expect(resolvePayPromiseNotice('Công ty Hoa Mai', '2026-12-20', '2026-12-28')).toEqual({
+      partyName: 'Công ty Hoa Mai',
+      date: '28/12/2026',
+      alreadyLonger: true,
+    });
   });
 });

@@ -161,23 +161,35 @@ async function loadLinkedOverdueParties(
   const overdueParties = keptList.filter((p) => overdueSet.has(p.partyId));
   if (overdueParties.length === 0) return { parties: [], overdueInvoiceCount: 0 };
 
-  const parties: PayPromiseParty[] = [];
-  for (const party of overdueParties) {
-    let pausedUntil: string | null = null;
-    try {
-      const colRes = await ctx.query<{ partyId: string; pausedUntil: string | null }>('finance.customer_collection.get', {
-        partyId: party.partyId,
-      });
-      if (colRes.status === 'ok') {
-        pausedUntil = colRes.value.pausedUntil;
-      }
-    } catch (error) {
-      if (!(error instanceof DomainError && (error.code === 'PARTY_NOT_FOUND' || error.code === 'FORBIDDEN'))) {
-        throw error;
-      }
+  const COLLECTION_GET_CONCURRENCY = 5;
+  const pausedByParty = new Map<string, string | null>();
+  for (let offset = 0; offset < overdueParties.length; offset += COLLECTION_GET_CONCURRENCY) {
+    const batch = overdueParties.slice(offset, offset + COLLECTION_GET_CONCURRENCY);
+    const settled = await Promise.all(
+      batch.map(async (party) => {
+        try {
+          const colRes = await ctx.query<{ partyId: string; pausedUntil: string | null }>('finance.customer_collection.get', {
+            partyId: party.partyId,
+          });
+          return [party.partyId, colRes.status === 'ok' ? colRes.value.pausedUntil : null] as const;
+        } catch (error) {
+          if (error instanceof DomainError && (error.code === 'PARTY_NOT_FOUND' || error.code === 'FORBIDDEN')) {
+            return [party.partyId, null] as const;
+          }
+          throw error;
+        }
+      }),
+    );
+    for (const [partyId, pausedUntil] of settled) {
+      pausedByParty.set(partyId, pausedUntil);
     }
-    parties.push({ partyId: party.partyId, name: party.name, pausedUntil });
   }
+
+  const parties: PayPromiseParty[] = overdueParties.map((party) => ({
+    partyId: party.partyId,
+    name: party.name,
+    pausedUntil: pausedByParty.get(party.partyId) ?? null,
+  }));
 
   return { parties, overdueInvoiceCount };
 }

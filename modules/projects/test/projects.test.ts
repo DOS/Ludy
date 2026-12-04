@@ -250,6 +250,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.github.outbound_context',
       'projects.github.sync_log',
       'projects.github.task_links',
+      'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
       'projects.label.list',
       'projects.mcp.roadmap_demand_summary',
