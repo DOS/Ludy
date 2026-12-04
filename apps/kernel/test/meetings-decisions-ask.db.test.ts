@@ -379,12 +379,16 @@ suite('ask Vy about published decisions (#6257 slice 2)', () => {
     // VY_RUN_NOT_LIVE when run ends before store discards the answer and returns AI_STOPPED with hits
     const cancelledModel: ModelPort = {
       generate: async () => {
-        await exec('owner', 'kernel.member.permission.set', { userId: users.attendee, permission: 'vy.use', allowed: false });
+        const running = await sqlAdmin<{ id: string }>(
+          `SELECT id FROM ludy_kernel.ai_run WHERE org_id = $1 AND status = 'running' ORDER BY started_at DESC LIMIT 1`,
+          [orgId],
+        );
+        const runId = running.rows[0]?.id as string;
+        await exec('attendee', 'kernel.member_vy.run.cancel', { runId });
         return { text: JSON.stringify({ sentences: [{ text: 'GateCheck99 đồng ý thanh toán 10 triệu.', cites: [1] }] }), usage: { inputTokens: 10, outputTokens: 5 } };
       },
     };
     const stopped = await ask('attendee', { question: 'GateCheck99 là gì?' }, { model: cancelledModel });
-    await exec('owner', 'kernel.member.permission.set', { userId: users.attendee, permission: 'vy.use', allowed: null });
     expect(stopped).toMatchObject({ state: 'failed', errorCode: 'AI_STOPPED', sentences: [], sources: [], dropped: 0 });
     expect(stopped.hits).toHaveLength(1);
     expect(modelCalls).toBe(0);

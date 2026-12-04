@@ -401,9 +401,11 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     expect(searchIdx).toBeGreaterThan(askIdx);
 
     // Select active scope filters in the register before asking.
+    await waitUntil(() => container.querySelector('#decisions-deal') !== null, 'deal select');
     const seriesSelect = container.querySelector('#decisions-series');
     const dealSelect = container.querySelector('#decisions-deal');
-    await waitUntil(() => container.querySelector('#decisions-deal') !== null, 'deal select');
+    expect(seriesSelect).not.toBeNull();
+    expect(dealSelect).not.toBeNull();
     await act(async () => {
       if (seriesSelect) setSelectValue(seriesSelect, SERIES_ID);
       if (dealSelect) setSelectValue(dealSelect, DEAL_ID);
@@ -411,7 +413,9 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     });
 
     const textarea = container.querySelector('#decision-ask-input');
-    const askForm = container.querySelector('[data-testid="meeting-decisions-ask"] form');
+    const askForm = container.querySelector('[data-testid="meeting-decisions-ask"]')?.querySelector('form') ?? null;
+    expect(textarea).not.toBeNull();
+    expect(askForm).not.toBeNull();
     expect(textarea?.getAttribute('maxlength') ?? textarea?.getAttribute('maxLength')).toBe('300');
     expect(container.querySelector('[data-testid="decision-ask-budget"]')?.textContent).toContain('60%');
 
