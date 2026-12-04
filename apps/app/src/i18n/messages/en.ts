@@ -25299,6 +25299,9 @@ export const en = {
       speaking_style: {
         get: 'See how each speaker spoke in a meeting: pace, filler words and longest stretch',
       },
+      bot: {
+        start: 'Send the bot into one of your Zoom meetings to record it (the recorder confirms, one meeting at a time)',
+      },
       deal: {
         minutes_excerpt: 'Read the published minutes of the meetings linked to a deal, so Dy can suggest quote lines',
       },

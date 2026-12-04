@@ -334,6 +334,15 @@ suite('Projects Software Core Slice 1 (#6339, ADR-0064)', () => {
       }),
     ).rejects.toMatchObject({ code: 'TASK_CHECKED_OUT', status: 409 });
 
+    // Checked-out task belonging to another project must fail closed with 404 TASK_NOT_FOUND (no existence/lock leak)
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.task.set_metadata', {
+        projectId: otherProjectId,
+        taskId: defaultTaskId,
+        priority: 'low',
+      }),
+    ).rejects.toMatchObject({ code: 'TASK_NOT_FOUND', status: 404 });
+
     // ON DELETE SET NULL (milestone_id) preserves project_task when milestone deleted
     const deletedMs = await exec<ProjectMilestoneDeleteResult>(owner.userId, org.orgId, 'projects.milestone.delete', {
       projectId,

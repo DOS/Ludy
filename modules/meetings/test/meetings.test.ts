@@ -201,6 +201,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.live.chunk',
       'meetings.capture.heartbeat',
       'meetings.capture.detach_event',
+      'meetings.bot.start',
       'meetings.live.assemble_record',
       'meetings.live.start',
       'meetings.live.stop',

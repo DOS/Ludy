@@ -420,14 +420,6 @@ export const projectTaskSetMetadata = defineCommand({
       .executeTakeFirst();
     if (!task) throw taskNotFound();
 
-    if (
-      task.checkout_run_id !== null &&
-      task.lock_expires_at !== null &&
-      new Date(task.lock_expires_at).getTime() > ctx.now.getTime()
-    ) {
-      throw new DomainError('TASK_CHECKED_OUT', 409, 'Việc này đang được xử lý');
-    }
-
     const pt = await ctx.trx
       .selectFrom('ludy_projects.project_task')
       .select(['id', 'priority', 'issue_type', 'milestone_id'])
@@ -437,6 +429,14 @@ export const projectTaskSetMetadata = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!pt) throw taskNotFound();
+
+    if (
+      task.checkout_run_id !== null &&
+      task.lock_expires_at !== null &&
+      new Date(task.lock_expires_at).getTime() > ctx.now.getTime()
+    ) {
+      throw new DomainError('TASK_CHECKED_OUT', 409, 'Việc này đang được xử lý');
+    }
 
     const nextPriority: ProjectTaskPriority = input.priority ?? pt.priority;
     const nextIssueType: ProjectTaskIssueType = input.issueType ?? pt.issue_type;

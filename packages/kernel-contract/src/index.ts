@@ -190,6 +190,7 @@ export * from './notes-import.ts';
 export * from './extension.ts';
 export * from './mcp.ts';
 export * from './meeting-agenda.ts';
+export * from './meeting-bot.ts';
 export * from './meeting-capture.ts';
 export * from './meeting-transcript-file.ts';
 export * from './meeting-chat.ts';
