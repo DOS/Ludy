@@ -261,7 +261,9 @@ BEGIN
         SELECT 1 FROM ludy_finance.einvoice_series s
         WHERE s.org_id = OLD.org_id AND s.id = OLD.series_id AND s.symbol ~ '^[CK][0-9]{2}M[A-Z0-9]{2}$'
       ) THEN
-        IF NEW.eod_transmission_state NOT IN ('pending_eod', 'transmitted', 'failed')
+        IF NEW.eod_transmission_state = 'not_applicable' AND NEW.eod_transmitted_at IS NULL THEN
+          NEW.eod_transmission_state := 'pending_eod';
+        ELSIF NEW.eod_transmission_state NOT IN ('pending_eod', 'transmitted', 'failed')
            OR (NEW.eod_transmission_state = 'transmitted' AND NEW.eod_transmitted_at IS NULL)
            OR (NEW.eod_transmission_state <> 'transmitted' AND NEW.eod_transmitted_at IS NOT NULL) THEN
           RAISE EXCEPTION 'EINVOICE_STATE' USING ERRCODE = '42501';

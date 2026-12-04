@@ -24053,6 +24053,7 @@ export const vi = {
         issue: 'Phát hành hóa đơn bán ra',
         issue_request: 'Xem đề nghị phát hành hóa đơn bán ra',
         job_begin: 'Bắt đầu gửi hóa đơn bán ra tới nhà cung cấp',
+        job_eod: 'Ghi nhận trạng thái truyền dữ liệu cuối ngày của hóa đơn bán ra từ máy tính tiền',
         job_files: 'Lưu bản gốc của hóa đơn bán ra đã phát hành',
         job_record: 'Ghi kết quả phát hành hóa đơn bán ra',
         notice_list: 'Xem các sai sót đã ghi nhận của một hóa đơn bán ra',
