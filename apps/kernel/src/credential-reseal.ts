@@ -16,12 +16,15 @@
 // counted all the same (#1878), apart: they reseal only once Social is on again, so the previous key must stay until
 // then, or those targets never open again.
 //
-// The DKIM private keys of sender domains (E3, #540, ludy_email.dkim_key) go through the same pass when the Email module is on, and are counted whatever is
-// installed: with Email left out they wait for it, so the previous key must stay until then.
+// The DKIM private keys of sender domains (E3, #540, ludy_email.dkim_key) and Meetings secrets (media keys,
+// #2576, ludy_meetings.media_key; minutes chat channels, #3168, ludy_meetings.chat_channel_target) go through the
+// same pass when their module is on, and are counted whatever is installed: with a module left out they wait for it,
+// so the previous key must stay until then.
 //
 // The opposite mistake, the previous key retired too early, is reported too (#1888): each pass names the key ids that
-// still seal usable credentials or waiting chat alert targets but that the broker cannot open, with their counts. The
-// worker logs it as an error; nothing stops, since a lost key is a runbook path (reconnect), not an outage.
+// still seal usable credentials or waiting module credentials but that the broker cannot open, with their counts. The
+// worker logs active ones as an error (and waiting-only ones as a warning); nothing stops, since a lost key is a
+// runbook path (reconnect or re-save), not an outage.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
