@@ -299,6 +299,9 @@ suite('Projects Software Core Slice 3 DB (#6341, ADR-0064)', () => {
       projectId,
       title: 'EXCLUDED_CANCELLED_TASK',
       assigneePositionId: null,
+    });
+    await exec(owner.userId, org.orgId, 'kernel.task.set_status', {
+      id: cancelledTaskId,
       status: 'cancelled',
     });
 
