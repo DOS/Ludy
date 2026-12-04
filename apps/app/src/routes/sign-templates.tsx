@@ -34,6 +34,7 @@ import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
+import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
 import { Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import {
@@ -43,6 +44,8 @@ import {
   isSignDocxFile,
   signApi,
   uploadSignPdf,
+  useSetTemplateApproversMutation,
+  type SignApprovalMode,
   type SignDocxConvertCompletedResult,
   type SignDocxToPdfWarning,
   type SignSharedSummary,
@@ -199,7 +202,8 @@ function nextRoleKey(existing: readonly EditableTemplateRole[]): string {
 }
 
 export function canAutoSendTemplate(detail: SignTemplateDetail): boolean {
-  const { template, documents, roles, fields } = detail;
+  const { template, documents, roles, fields, approvers } = detail;
+  if ((approvers?.length ?? 0) > 0) return false;
   if ((template.mergeVariables?.length ?? 0) > 0) return false;
   if (template.inspectStatus !== 'passed' || template.pageCount === null) return false;
   if (documents && documents.some((d) => d.inspectStatus !== 'passed' || d.pageCount === null)) {
@@ -667,10 +671,13 @@ export function hasDirectLinkEligibleRoles(
 
 export function isDirectLinkEligible(detail: SignTemplateDetail): {
   eligible: boolean;
-  reason: 'multi_doc' | 'merge_vars_no_docx' | 'role_shape' | 'ok';
+  reason: 'has_approvers' | 'multi_doc' | 'merge_vars_no_docx' | 'role_shape' | 'ok';
   nonCcCount: number;
 } {
   const nonCcCount = detail.roles.filter((r) => r.signerRole !== 'cc').length;
+  if ((detail.approvers?.length ?? 0) > 0) {
+    return { eligible: false, reason: 'has_approvers', nonCcCount };
+  }
   const isMultiDoc = (detail.documents?.length ?? 1) > 1;
   const hasMergeVars = (detail.template.mergeVariables?.length ?? 0) > 0;
   const hasSourceDocx = Boolean(detail.template.sourceDocxFileId || detail.documents?.[0]?.sourceDocxFileId);
@@ -724,11 +731,13 @@ export function DirectLinkCard({
       <CardContent className="space-y-3 text-sm">
         {!eligible ? (
           <p className="text-xs text-muted-foreground">
-            {reason === 'multi_doc'
-              ? t('directLinkMultiDocBlockedHint')
-              : reason === 'merge_vars_no_docx'
-                ? t('directLinkMergeVarsBlockedHint')
-                : t('directLinkRuleHint', { count: String(nonCcCount) })}
+            {reason === 'has_approvers'
+              ? t('directLinkApproversBlockedHint')
+              : reason === 'multi_doc'
+                ? t('directLinkMultiDocBlockedHint')
+                : reason === 'merge_vars_no_docx'
+                  ? t('directLinkMergeVarsBlockedHint')
+                  : t('directLinkRuleHint', { count: String(nonCcCount) })}
           </p>
         ) : (
           <>
@@ -980,6 +989,7 @@ export function InstantiateTemplateForm({
   prefillPending = false,
   autoSend,
   autoSendAllowed,
+  hasDefaultApprovers = false,
   error,
   pending,
   onChangeTitle,
@@ -1011,6 +1021,7 @@ export function InstantiateTemplateForm({
   prefillPending?: boolean;
   autoSend: boolean;
   autoSendAllowed: boolean;
+  hasDefaultApprovers?: boolean;
   error: string | null;
   pending: boolean;
   onChangeTitle: (value: string) => void;
@@ -1271,8 +1282,12 @@ export function InstantiateTemplateForm({
           <Label htmlFor="sign-tpl-inst-autosend">{t('autoSendLabel')}</Label>
         </div>
         {!autoSendAllowed ? (
-          <p className="text-xs text-muted-foreground">
-            {hasMergeVars ? t('mergeAutoSendBlockedHint') : t('autoSendBlockedHint')}
+          <p className="text-xs text-muted-foreground" data-testid="sign-tpl-inst-autosend-blocked-hint">
+            {hasDefaultApprovers
+              ? t('approversAutoSendBlockedHint')
+              : hasMergeVars
+                ? t('mergeAutoSendBlockedHint')
+                : t('autoSendBlockedHint')}
           </p>
         ) : null}
       </div>
@@ -1893,6 +1908,22 @@ export function SignTemplatesPage() {
     onError: (err) => toast(errorMessage(err), 'error'),
   });
 
+  const setTemplateApproversMutation = useSetTemplateApproversMutation();
+
+  const handleSaveTemplateApprovers = async (
+    templateId: string,
+    input: { approvalMode: SignApprovalMode; approvers: Array<{ userId: string; stepOrder: number }> },
+  ) => {
+    try {
+      await setTemplateApproversMutation.mutateAsync({ templateId, ...input });
+      await invalidateTemplates(templateId);
+      toast(t('approvers.savedToast'));
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+      throw err;
+    }
+  };
+
   const instantiateMutation = useMutation({
     mutationFn: async (vars: { capturedSlug: string | undefined }) => {
       if (!detail) throw new Error('No template selected');
@@ -2287,8 +2318,16 @@ export function SignTemplatesPage() {
                   <p className="mt-1 text-xs text-muted-foreground">
                     {t('roleSummary', { roles: String(item.roleCount), fields: String(item.fieldCount) })}
                   </p>
-                  {item.directLink?.enabled || (item.mergeVariables?.length ?? 0) > 0 || (item.documentCount ?? 1) > 1 ? (
+                  {item.directLink?.enabled ||
+                  (item.mergeVariables?.length ?? 0) > 0 ||
+                  (item.documentCount ?? 1) > 1 ||
+                  (item.approverCount ?? 0) > 0 ? (
                     <div className="mt-2 flex flex-wrap gap-1.5">
+                      {(item.approverCount ?? 0) > 0 ? (
+                        <Badge variant="outline" data-testid={`sign-tpl-approvers-badge-${item.id}`}>
+                          {t('approvers.countBadge', { count: String(item.approverCount) })}
+                        </Badge>
+                      ) : null}
                       {(item.documentCount ?? 1) > 1 ? (
                         <Badge variant="outline" data-testid={`sign-tpl-multi-doc-badge-${item.id}`}>
                           {t('multiDocBadge', { count: String(item.documentCount) })}
@@ -2369,7 +2408,10 @@ export function SignTemplatesPage() {
                             {t('instantiateButton')}
                           </Button>
                         ) : null}
-                        {canWriteSign && slug && evaluateBulkTemplateEligibility(detail).eligible ? (
+                        {canWriteSign &&
+                        slug &&
+                        (detail.approvers?.length ?? 0) === 0 &&
+                        evaluateBulkTemplateEligibility(detail).eligible ? (
                           <Link
                             to="/o/$slug/sign/bulk"
                             params={{ slug }}
@@ -2604,6 +2646,16 @@ export function SignTemplatesPage() {
                       })),
                     })
                   }
+                />
+
+                <TemplateApproversCard
+                  templateId={detail.template.id}
+                  initialMode={detail.template.approvalMode ?? 'sequential'}
+                  initialApprovers={detail.approvers ?? []}
+                  members={orgQuery.data?.members ?? []}
+                  editable={editable && canWriteSign}
+                  saving={setTemplateApproversMutation.isPending}
+                  onSave={(input) => handleSaveTemplateApprovers(detail.template.id, input)}
                 />
 
                 <DirectLinkCard
@@ -3192,6 +3244,7 @@ export function SignTemplatesPage() {
               prefillPending={prefillMutation.isPending}
               autoSend={instAutoSend}
               autoSendAllowed={autoSendAllowed}
+              hasDefaultApprovers={(detail?.approvers?.length ?? 0) > 0}
               error={instError}
               pending={instantiateMutation.isPending}
               onChangeTitle={setInstTitle}
