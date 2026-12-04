@@ -157,6 +157,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #6483 / #6484 Step 0 / #6486 Slice 1 (Projects Software Delivery Pro, ADR-0065): project-scoped saved views with #2604 project_visibility.
+  'ludy_projects.project_saved_view',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -335,6 +337,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.task_attachment', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_sign.brand_settings', () => 'false'], // Per-org custom branding settings for signing pages and invite emails (#6410 Slice 10a); user or system context only, agent reads none.
@@ -620,6 +623,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_issue_template',
   'ludy_projects.project_label',
   'ludy_projects.project_milestone',
+  'ludy_projects.project_saved_view',
   'ludy_projects.project_task_label',
   'ludy_projects.task_attachment',
 ]);
@@ -629,11 +633,16 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_issue_template',
   'ludy_projects.project_milestone',
 ]);
+// Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose shared rows are readable across project members, while UPDATE/DELETE are owned by user_id (or org owner/admin).
+const USER_OWNED_WRITE_TABLES = new Set<string>([
+  'ludy_projects.project_saved_view',
+]);
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.task_attachment', ['SELECT', 'INSERT', 'DELETE']],
 ]);
@@ -5679,6 +5688,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Software Delivery Pro Slice 1 (#6483 / #6484 Step 0 / #6486, ADR-0065): project-scoped saved views with #2604 project_visibility; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_saved_view': {
+    update: { set: 'view_mode = view_mode', blindSet: "view_mode = 'list'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          user_id: o.owner,
+          name: `RLS view ${tag()}`,
+          view_mode: 'board',
+          filters: '{}',
+          shared: true,
+        },
+      };
+    },
+  },
   'ludy_projects.project_task': {
     make: (o) => {
       const project = projectsProjectRow(o);
@@ -8902,7 +8931,14 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             return { projectId: String(setup[0]!.values.id), setup, rowId: String(built.row.id), row: built.row };
           };
           const priv = asPrivate(factory.make(orgs.A));
-          const ownedPriv = PROJECT_OWNER_WRITE_TABLES.has(table) ? asPrivate(factory.make(orgs.A), invitedProjectMemberUser) : undefined;
+          const ownedPriv = PROJECT_OWNER_WRITE_TABLES.has(table)
+            ? asPrivate(factory.make(orgs.A), invitedProjectMemberUser)
+            : USER_OWNED_WRITE_TABLES.has(table)
+              ? (() => {
+                  const built = factory.make(orgs.A);
+                  return asPrivate({ ...built, row: { ...built.row, user_id: invitedProjectMemberUser } });
+                })()
+              : undefined;
           const otherPriv = asPrivate(factory.make(orgs.A));
           const writePriv = ownedPriv ?? priv;
           const probeBuilt = factory.make(orgs.A);
@@ -8915,6 +8951,19 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             table: 'ludy_projects.project_member',
             values: { org_id: orgs.A.id, id: randomUUID(), project_id: priv.projectId, user_id: invitedProjectMemberUser },
           };
+          const ownedPrivMemberRows: Row[] = ownedPriv
+            ? USER_OWNED_WRITE_TABLES.has(table)
+              ? [
+                  ownedPriv.setup[0]!,
+                  {
+                    table: 'ludy_projects.project_member',
+                    values: { org_id: orgs.A.id, id: randomUUID(), project_id: ownedPriv.projectId, user_id: invitedProjectMemberUser },
+                  },
+                  ...ownedPriv.setup.slice(1),
+                  { table, values: ownedPriv.row },
+                ]
+              : [...ownedPriv.setup, { table, values: ownedPriv.row }]
+            : [];
           const probeSetup = probeBuilt.setup ?? [];
           const orgRowId = String(orgBuilt.row.id);
           const seededRows: Row[] = [
@@ -8925,7 +8974,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             ...priv.setup.slice(1),
             ...(extraPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraPrivLabel }] : []),
             { table, values: priv.row },
-            ...(ownedPriv ? [...ownedPriv.setup, { table, values: ownedPriv.row }] : []),
+            ...ownedPrivMemberRows,
             ...otherPriv.setup,
             ...(extraOtherPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraOtherPrivLabel }] : []),
             { table, values: otherPriv.row },
@@ -8937,6 +8986,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...target.row,
               id: nextId,
               ...('name' in target.row ? { name: `RLS priv ${tag()}` } : {}),
+              ...('user_id' in target.row ? { user_id: actorUserId } : {}),
               ...('created_by' in target.row ? { created_by: actorUserId } : {}),
               ...('uploaded_by' in target.row ? { uploaded_by: actorUserId } : {}),
               ...('storage_key' in target.row ? { storage_key: `projects/${orgs.A.id}/${nextId}` } : {}),
