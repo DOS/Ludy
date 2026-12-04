@@ -129,7 +129,7 @@ describe('Stage 10C Ly asset clearance coworker (#6407)', () => {
 
     const budgetOut = await summarizeAssetClearance(sampleInput(), {
       generate: async () => {
-        throw new AiBudgetExhaustedError('hr', 'monthly');
+        throw new AiBudgetExhaustedError('module', 'monthly');
       },
     });
     expect(budgetOut).toEqual({ summary: null, ai: { ok: false, reason: 'budget' } });
