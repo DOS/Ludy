@@ -1433,6 +1433,26 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
       },
       { actor: asSystem('sign-pdf-inspect'), orgId },
     );
+    const { signerId } = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: orgEnvId,
+        signerRole: 'signer',
+        roleLabel: 'Nguoi ky',
+        name: 'External Signer',
+        email: 'external-signer@example.com',
+        deliveryMode: 'link',
+      },
+      { actor: asUser(recorderId), orgId },
+    );
+    await runtime.execute(
+      'sign.field.set',
+      {
+        envelopeId: orgEnvId,
+        fields: [{ signerId, fieldType: 'signature', pageNumber: 1, xNorm: 0.1, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true }],
+      },
+      { actor: asUser(recorderId), orgId },
+    );
 
     // Branch-scoped member lacks org-wide '*' le_scope and explicit meeting_reader grant, so approval request refuses them.
     await expect(
