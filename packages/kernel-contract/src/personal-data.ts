@@ -25,6 +25,11 @@ export function personalDataProbe(value: string): Probe | null {
   return null;
 }
 
+// (Not the version of the ledger-account rule in finance's bank-account-rules.ts, a different key.) The learned bank-line rule that points a counterparty account number at a party (#2402, #2484) holds only a keyed hash of "<version>:<digits>". The version and the
+// shape of that key live here, so the finance module that learns a rule and the erasure that removes it by the digits of a searched account number build the same key.
+export const BANK_PARTY_ACCOUNT_KEY_VERSION = 1;
+export const bankAccountRuleKey = (digits: string): string => `${BANK_PARTY_ACCOUNT_KEY_VERSION}:${digits}`;
+
 export const zPersonalDataMatch = z.object({
   // schema.table.column where the value was found.
   column: z.string(),
