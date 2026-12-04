@@ -596,7 +596,7 @@ interface EnvelopeRow {
   certificate_code: string | null;
   source_kind: string;
   source_id: string | null;
-  source_file_id: string;
+  source_file_id: string | null;
   sealed_file_id: string | null;
   sealed_sha256: string | null;
   certificate_file_id: string | null;
@@ -763,7 +763,7 @@ async function hydrateDossierEnvelopes(
   // even when includeFiles is false (readiness check), so restricted files or KYC findings never leak.
   const collectedIds: string[] = [];
   for (const env of envRows) {
-    collectedIds.push(env.source_file_id);
+    if (env.source_file_id) collectedIds.push(env.source_file_id);
     if (env.sealed_file_id) collectedIds.push(env.sealed_file_id);
     if (env.certificate_file_id) collectedIds.push(env.certificate_file_id);
     for (const doc of docsByEnv.get(env.id) ?? []) {
@@ -815,12 +815,13 @@ async function hydrateDossierEnvelopes(
     const dep = depositByEnv.get(env.id);
     const docs = docsByEnv.get(env.id) ?? [];
 
+    const hasMissingCoreSource = docs.length === 0 && !env.source_file_id;
     const coreFileIds = [
       ...(env.sealed_file_id ? [env.sealed_file_id] : []),
       ...(env.certificate_file_id ? [env.certificate_file_id] : []),
-      ...(docs.length > 0 ? docs.map((d) => d.file_id) : [env.source_file_id]),
+      ...(docs.length > 0 ? docs.map((d) => d.file_id) : env.source_file_id ? [env.source_file_id] : []),
     ];
-    const restrictedCoreFiles = coreFileIds.some((id) => !readableIds.has(id));
+    const restrictedCoreFiles = hasMissingCoreSource || coreFileIds.some((id) => !readableIds.has(id));
     if (restrictedCoreFiles && options.throwOnCoreFileBlocked) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
     }

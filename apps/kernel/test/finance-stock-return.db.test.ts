@@ -139,7 +139,7 @@ suite('a partial return of the goods of a sale (#3712)', () => {
     await expect(giveBack(o, manual, '1')).rejects.toMatchObject({ code: 'STOCK_RETURN_NOT_SALE' });
     const back = await giveBack(o, sale, '2');
     await expect(giveBack(o, back.id, '1')).rejects.toMatchObject({ code: 'STOCK_RETURN_NOT_SALE' });
-    const undo = await execute<{ id: string }>(o, 'finance.stock_move.reverse', { moveId: back.id });
+    const undo = await execute<{ id: string }>(o, 'finance.stock_move.reverse', { moveId: back.id, reason: 'Nhập nhầm' });
     await expect(giveBack(o, undo.id, '1')).rejects.toMatchObject({ code: 'STOCK_RETURN_NOT_SALE' });
     await expect(giveBack(o, randomUUID(), '1')).rejects.toMatchObject({ code: 'STOCK_MOVE_NOT_FOUND' });
   });
@@ -156,12 +156,12 @@ suite('a partial return of the goods of a sale (#3712)', () => {
     const { o, item, sale } = await sold();
     const back = await giveBack(o, sale, '4');
     // The sale move cannot be reversed under its return, by the command or by the database.
-    await expect(execute(o, 'finance.stock_move.reverse', { moveId: sale })).rejects.toMatchObject({ code: 'STOCK_MOVE_HAS_RETURN' });
+    await expect(execute(o, 'finance.stock_move.reverse', { moveId: sale, reason: 'Nhập nhầm' })).rejects.toMatchObject({ code: 'STOCK_MOVE_HAS_RETURN' });
     await expect(rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, current_date, 10, 'reversal', $3)", [o.orgId, item, sale])).rejects.toMatchObject({
       code: '23514',
       message: expect.stringContaining('STOCK_MOVE_HAS_RETURN'),
     });
-    await execute(o, 'finance.stock_move.reverse', { moveId: back.id });
+    await execute(o, 'finance.stock_move.reverse', { moveId: back.id, reason: 'Nhập nhầm' });
     expect(await onHand(o, item)).toBe('10');
     const list = await moves(o, item);
     expect(list.find((m) => m.id === back.id)?.reversed).toBe(true);
@@ -170,8 +170,8 @@ suite('a partial return of the goods of a sale (#3712)', () => {
     expect(await onHand(o, item)).toBe('20');
     // With the returns undone the sale can be reversed whole, and then no return is taken against it.
     const second = (await moves(o, item)).find((m) => m.returnOfMoveId === sale && !m.reversed) as Move;
-    await execute(o, 'finance.stock_move.reverse', { moveId: second.id });
-    await execute(o, 'finance.stock_move.reverse', { moveId: sale });
+    await execute(o, 'finance.stock_move.reverse', { moveId: second.id, reason: 'Nhập nhầm' });
+    await execute(o, 'finance.stock_move.reverse', { moveId: sale, reason: 'Nhập nhầm' });
     await expect(giveBack(o, sale, '1')).rejects.toMatchObject({ code: 'STOCK_RETURN_REVERSED' });
   });
 

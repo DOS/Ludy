@@ -179,7 +179,7 @@ suite('the count of stock (#2513, part b)', () => {
     // Confirmed once, and an adjustment is not reversed: the count that was wrong is put right by a new one.
     await expect(ask(o, countId)).rejects.toMatchObject({ code: 'STOCK_COUNT_NOT_DRAFT' });
     const [adjustment] = await rows<{ id: string }>("SELECT id FROM ludy_finance.stock_move WHERE org_id = $1 AND source_type = 'count' AND item_id = $2", [o.orgId, a]);
-    await expect(execute(o, 'finance.stock_move.reverse', { moveId: adjustment?.id })).rejects.toMatchObject({ code: 'STOCK_MOVE_COUNT' });
+    await expect(execute(o, 'finance.stock_move.reverse', { moveId: adjustment?.id, reason: 'Nhập nhầm' })).rejects.toMatchObject({ code: 'STOCK_MOVE_COUNT' });
     await expect(
       rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type, reverses_move_id) VALUES ($1, $2, '2026-10-02', 2, 'reversal', $3)", [o.orgId, a, adjustment?.id]),
     ).rejects.toThrow(/STOCK_MOVE_COUNT/);

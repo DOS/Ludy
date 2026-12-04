@@ -185,14 +185,21 @@ suite('stock items, aliases and moves (#2512)', () => {
     await expect(asRuntime('UPDATE ludy_finance.stock_move SET quantity = 99 WHERE org_id = $1', o.owner)).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('permission denied') });
     await expect(asRuntime('DELETE FROM ludy_finance.stock_move WHERE org_id = $1', o.owner)).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('permission denied') });
     // A correction is a reversing move of the opposite quantity, written by the command, once.
-    const reversal = await execute<{ id: string }>(o, 'finance.stock_move.reverse', { moveId: outMove });
+    const reversal = await execute<{ id: string }>(o, 'finance.stock_move.reverse', { moveId: outMove, reason: 'Nhập nhầm' });
+    // The reason is required (#2618 L3): it goes to the audit trail with the move and its reversal, so the book says why a move was undone.
+    expect(await rows<{ detail: { moveId: string; reversalId: string; reason: string } }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.stock_move.reverse' AND outcome = 'ok'", [o.orgId])).toEqual([
+      { detail: expect.objectContaining({ moveId: outMove, reversalId: reversal.id, reason: 'Nhập nhầm' }) },
+    ]);
     expect((await list(o))[0]).toMatchObject({ onHand: '5.5', moves: 3 });
     expect(await rows<{ quantity: string; source_type: string; reverses_move_id: string }>('SELECT quantity::text, source_type, reverses_move_id FROM ludy_finance.stock_move WHERE org_id = $1 AND id = $2', [o.orgId, reversal.id])).toEqual([
       { quantity: '3.000000', source_type: 'reversal', reverses_move_id: outMove },
     ]);
-    await expect(execute(o, 'finance.stock_move.reverse', { moveId: outMove })).rejects.toMatchObject({ code: 'STOCK_MOVE_REVERSED' });
-    await expect(execute(o, 'finance.stock_move.reverse', { moveId: reversal.id })).rejects.toMatchObject({ code: 'STOCK_MOVE_IS_REVERSAL' });
-    await expect(execute(o, 'finance.stock_move.reverse', { moveId: randomUUID() })).rejects.toMatchObject({ code: 'STOCK_MOVE_NOT_FOUND' });
+    await expect(execute(o, 'finance.stock_move.reverse', { moveId: outMove, reason: 'Nhập nhầm' })).rejects.toMatchObject({ code: 'STOCK_MOVE_REVERSED' });
+    await expect(execute(o, 'finance.stock_move.reverse', { moveId: reversal.id, reason: 'Nhập nhầm' })).rejects.toMatchObject({ code: 'STOCK_MOVE_IS_REVERSAL' });
+    await expect(execute(o, 'finance.stock_move.reverse', { moveId: randomUUID(), reason: 'Nhập nhầm' })).rejects.toMatchObject({ code: 'STOCK_MOVE_NOT_FOUND' });
+    // No reason, or only spaces, is refused before anything is looked at or written.
+    await expect(execute(o, 'finance.stock_move.reverse', { moveId: randomUUID() })).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(execute(o, 'finance.stock_move.reverse', { moveId: randomUUID(), reason: '   ' })).rejects.toMatchObject({ code: 'VALIDATION' });
     // The list says which move was reversed; and the database refuses a reversal that is not the exact opposite of one move, or a second one.
     const moves = await query<Array<{ id: string; reversed: boolean; source: string }>>(o, 'finance.stock_move.list', { itemId: id });
     expect(moves.find((m) => m.id === outMove)?.reversed).toBe(true);

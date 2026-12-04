@@ -11,6 +11,9 @@ import { Decimal } from './money.ts';
 export interface StatementCell {
   kind: string;
   value: string;
+  // What an Excel number cell shows when that is not the stored digits: an all-zero format ("0000000000") keeps the leading zeros of an account on screen only (#2484).
+  // Read for the counterparty account, nowhere else.
+  shown?: string;
 }
 
 // Rows by their 1-based number; cells by 0-based column (A = 0). Missing cells are absent.
@@ -58,6 +61,7 @@ const WORDS: Record<StatementColumn, { contains: string[]; exact?: string[] }> =
 const CLAIM_ORDER: StatementColumn[] = ['date', 'balance', 'moneyOut', 'moneyIn', 'reference', 'counterpartyAccount', 'description', 'amount'];
 
 const cellText = (cell: StatementCell | undefined) => (cell?.value ?? '').trim();
+const cellShownText = (cell: StatementCell | undefined) => (cell?.shown ?? cell?.value ?? '').trim();
 
 function claim(headers: Map<number, string>): Record<StatementColumn, number | null> {
   const columns = Object.fromEntries(STATEMENT_COLUMNS.map((c) => [c, null])) as Record<StatementColumn, number | null>;
@@ -270,7 +274,7 @@ export function readStatementSheet(
       date: date.slice(0, 40),
       description: cellText(cell(row, columns.description)).slice(0, 1000),
       reference: cellText(cell(row, columns.reference)).slice(0, 100),
-      counterpartyAccount: cellText(cell(row, columns.counterpartyAccount)).slice(0, 40),
+      counterpartyAccount: cellShownText(cell(row, columns.counterpartyAccount)).slice(0, 40),
       moneyIn,
       moneyOut,
       balance: cell(row, columns.balance),

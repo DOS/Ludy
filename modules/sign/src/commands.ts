@@ -650,7 +650,7 @@ export const envelopeInspectComplete = defineCommand({
     assertSystem(ctx);
     const row = await lockEnvelope(ctx, input.envelopeId);
     let resolvedDocumentId = input.documentId;
-    if (!resolvedDocumentId) {
+    if (!resolvedDocumentId && row.source_file_id) {
       const materializedDoc = await ctx.trx
         .selectFrom('ludy_sign.envelope_document')
         .select(['id'])

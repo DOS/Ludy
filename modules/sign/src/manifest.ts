@@ -456,6 +456,7 @@ export const signManifest = defineModule({
         ],
         { key_sha256: 'sensitive' },
       ),
+      blob_doomed: columns(['storage_key', 'queued_at', 'not_before', 'claimed_until', 'attempts']),
       bulk_send: SIGN_BULK_SEND_TABLE,
       bulk_send_recipient: SIGN_BULK_SEND_RECIPIENT_TABLE,
       ca_connection: columns(
