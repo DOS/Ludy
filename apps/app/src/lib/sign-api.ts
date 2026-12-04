@@ -280,7 +280,7 @@ export interface SignEnvelopeSummary {
   sourceId: string | null;
   parentEnvelopeId?: string | null | undefined;
   relationshipKind?: SignRelationshipKind | null | undefined;
-  sourceFileId: string;
+  sourceFileId: string | null;
   inspectStatus: SignInspectStatus;
   sealStatus: SignSealStatus | null;
   certificateCode: string | null;

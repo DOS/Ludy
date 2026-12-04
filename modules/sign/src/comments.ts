@@ -907,20 +907,31 @@ export const envelopeCreateRevision = defineCommand({
       }
     }
 
-    let primaryFile =
-      parentDocs.length > 0
-        ? {
-            id: parentDocs[0]!.file_id,
-            storage_key: parentDocs[0]!.storage_key,
-            generation: parentDocs[0]!.generation,
-            sha256: parentDocs[0]!.source_sha256,
-          }
-        : {
-            id: parent.source_file_id,
-            storage_key: parent.source_storage_key,
-            generation: parent.source_generation,
-            sha256: parent.source_sha256,
-          };
+    let primaryFile: { id: string; storage_key: string; generation: string; sha256: string };
+    if (parentDocs.length > 0) {
+      primaryFile = {
+        id: parentDocs[0]!.file_id,
+        storage_key: parentDocs[0]!.storage_key,
+        generation: parentDocs[0]!.generation,
+        sha256: parentDocs[0]!.source_sha256,
+      };
+    } else if (parent.source_file_id && parent.source_storage_key && parent.source_generation) {
+      primaryFile = {
+        id: parent.source_file_id,
+        storage_key: parent.source_storage_key,
+        generation: parent.source_generation,
+        sha256: parent.source_sha256,
+      };
+    } else if (!input.sourceFileId) {
+      throw new DomainError('SIGN_INVALID_PARENT', 422, 'Parent envelope has no source document');
+    } else {
+      primaryFile = {
+        id: '',
+        storage_key: '',
+        generation: '',
+        sha256: parent.source_sha256,
+      };
+    }
     if (input.sourceFileId) {
       const replacement = await requireSignSourceFile(ctx, input.sourceFileId);
       await assertSignSourceFileConfidentiality(ctx, {

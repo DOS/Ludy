@@ -1675,3 +1675,59 @@ export async function sweepSignPendingWork(
   }
   return { inspect, seal, caReconcile, bulk };
 }
+
+const SIGN_BLOB_SWEEP_MS = 60_000;
+const SIGN_BLOB_SWEEP_BATCH = 200;
+let lastSignBlobSweep = 0;
+
+/**
+ * Deletes doomed sign storage objects queued in ludy_sign.blob_doomed after
+ * double-checking ludy_kernel.org_referenced_blobs. Keys are never logged.
+ */
+export async function sweepSignBlobs(deps: {
+  workerDb: Db;
+  store: BlobStore;
+  now?: () => number;
+  force?: boolean;
+}): Promise<number> {
+  const now = (deps.now ?? Date.now)();
+  if (!deps.force && now - lastSignBlobSweep < SIGN_BLOB_SWEEP_MS) return 0;
+  lastSignBlobSweep = now;
+  let deleted = 0;
+  for (let pass = 0; pass < 10; pass++) {
+    const { rows } = await sql<{ blob_key: string }>`
+      SELECT blob_key FROM ludy_sign.blob_claim(${SIGN_BLOB_SWEEP_BATCH}::int)
+    `.execute(deps.workerDb);
+    if (rows.length === 0) break;
+    const keys = rows.map((r) => r.blob_key);
+    const { rows: refRows } = await sql<{ key: string }>`
+      SELECT ludy_kernel.org_referenced_blobs(${keys}::text[]) AS key
+    `.execute(deps.workerDb);
+    const referenced = new Set(refRows.map((r) => r.key));
+    const done: string[] = [];
+    let failedDeletes = 0;
+    for (const key of keys) {
+      if (referenced.has(key)) {
+        done.push(key);
+        continue;
+      }
+      try {
+        await deps.store.delete(key, { retention: 'expire' });
+        done.push(key);
+        deleted += 1;
+      } catch {
+        // Left to its 5-minute lease; keys are never logged.
+        failedDeletes += 1;
+      }
+    }
+    if (done.length > 0) {
+      await sql`SELECT ludy_sign.blob_done(${done}::text[])`.execute(deps.workerDb);
+    }
+    if (failedDeletes > 0) {
+      console.error(`[sign] ${failedDeletes} blob(s) not deleted; claimed again after the lease`);
+      break;
+    }
+    if (rows.length < SIGN_BLOB_SWEEP_BATCH) break;
+  }
+  return deleted;
+}
