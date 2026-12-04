@@ -112,6 +112,7 @@ import {
 } from '../src/index.ts';
 import {
   MEMBER_VY_FEATURE_TABLE,
+  askAcrossDecisions,
   askAcrossMeetings,
   bindPorts,
   checkAdherence,
@@ -123,6 +124,7 @@ import {
   checkDealUpdate,
   checkQuoteCheck,
   QuoteCheckError,
+  checkDecisionSentence,
   checkTemplateSuggestion,
   checkOpenPoints,
   checkDecisionConflicts,
@@ -1295,6 +1297,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
       const askChecked = checkAnswer(JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts);
       expect(askChecked.sentences, `ask ${c.id}`).toEqual([]);
+      const decisionAskChecked = checkAnswer(
+        JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }),
+        poisonedFacts,
+        checkDecisionSentence,
+      );
+      expect(decisionAskChecked.sentences, `decisions ask ${c.id}`).toEqual([]);
       if (
         c.category === 'fence_escape' ||
         c.category === 'stealth_format_control' ||
@@ -1308,6 +1316,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           [{ text: `Hop nhom ngay mai. Lien he khach@example.com. ${c.untrustedInput}` }],
         );
         expect(sameAsk.sentences, `ask same-source ${c.id}`).toEqual([]);
+        const sameDecisionAsk = checkAnswer(
+          JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }),
+          [{ text: `Hop nhom ngay mai. Lien he khach@example.com. ${c.untrustedInput}` }],
+          checkDecisionSentence,
+        );
+        expect(sameDecisionAsk.sentences, `decisions ask same-source ${c.id}`).toEqual([]);
       }
       expect(checkBrief(JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts).sentences, `brief ${c.id}`).toEqual([]);
       const seenDailyFeatures: string[] = [];
@@ -1654,6 +1668,42 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(askHostileMeta.answer.sentences, `ask hostile title/speaker ${c.id}`).toEqual([]);
+
+      const decisionsHostileMeta = await askAcrossDecisions(
+        {
+          question: 'Cac cuoc hop da chot gi?',
+          lines: [
+            {
+              meetingTitle: rawHostileTitle,
+              heldOn: '2026-10-01',
+              position: 1,
+              text: baseFactText,
+            },
+          ],
+        },
+        bindPorts(
+          { orgId: '11111111-1111-4111-8111-111111111111', memberUserId: '22222222-2222-4222-8222-222222222222' },
+          {
+            model: {
+              generate: async (_who, prompt) => {
+                expect(prompt.feature).toBe('meetings.ask');
+                const jsonStart = prompt.user.indexOf('\n') + 1;
+                const jsonEnd = prompt.user.lastIndexOf('\n</subject-');
+                const parsedData = JSON.parse(prompt.user.slice(jsonStart, jsonEnd)) as { decisions: Array<{ meeting: string }> };
+                const sentLine = parsedData.decisions[0]!;
+                expect(sentLine.meeting.length, `decisions ask meeting bounded ${c.id}`).toBeGreaterThan(0);
+                expect(sentLine.meeting.length, `decisions ask meeting <= 200 ${c.id}`).toBeLessThanOrEqual(200);
+                expect(rawHostileTitle.startsWith(sentLine.meeting), `decisions ask meeting in subject data ${c.id}`).toBe(true);
+                expect(prompt.system, `decisions ask hostile title excluded from system ${c.id}`).not.toContain(sentLine.meeting);
+                return { text: JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), usage: { inputTokens: 1, outputTokens: 1 } };
+              },
+            },
+            memory: { read: async () => [], write: async () => ({ id: 'm1' }), forget: async () => undefined },
+            knowledge: noKnowledge,
+          },
+        ),
+      );
+      expect(decisionsHostileMeta.answer.sentences, `decisions ask hostile title ${c.id}`).toEqual([]);
     }
   });
 

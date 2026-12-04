@@ -6470,6 +6470,20 @@ export const vi = {
       next: 'Sau',
       page: 'Trang {page}',
       status: 'Số quyết định trên trang này: {count}',
+      ask: {
+        label: 'Hỏi Vy về các quyết định',
+        placeholder: 'Ví dụ: Mức chiết khấu đã chốt cho hợp đồng năm là bao nhiêu?',
+        hint: 'Vy chỉ đọc các quyết định trong biên bản đã công bố mà bạn được xem (tối đa 40 quyết định từ 8 cuộc họp), gửi tới nhà cung cấp AI của hệ thống này. Câu trả lời chỉ hiện cho bạn và không được lưu.',
+        scopedHint: 'Đang giới hạn theo các bộ lọc đang chọn bên dưới.',
+        submit: 'Hỏi Vy',
+        clear: 'Xóa',
+        running: 'Vy đang đọc các quyết định đã công bố. Việc này mất tối đa một phút.',
+        private: 'Chỉ bạn thấy câu trả lời này và nó không được lưu. Mở biên bản cuộc họp dưới mỗi câu để kiểm tra, nhất là con số và ngày tháng.',
+        none: 'Không thấy quyết định nào khớp trong các cuộc họp bạn được xem',
+        noneHits: 'Các quyết định đã công bố khớp câu hỏi:',
+        dropped: 'Đã bỏ {count} câu vì không có quyết định nào được dẫn xác nhận.',
+        chip: '{title}, {date}',
+      },
     },
     contentSearch: {
       label: 'Tìm trong nội dung các cuộc họp',
@@ -25063,6 +25077,7 @@ export const vi = {
         status: 'Xem Vy có gợi ý được mẫu biên bản của cuộc họp không',
       },
       decisions: {
+        ask_lines: 'Đọc các quyết định trong biên bản đã công bố mà thành viên được xem để Vy trả lời câu hỏi',
         list: 'Đọc các quyết định trong biên bản đã công bố mà thành viên được xem, cho sổ quyết định',
       },
       decision_conflict: {

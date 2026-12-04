@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Sổ quyết định, the decision register (Meetings #6257, slice 1). A read of the decisions of the PUBLISHED minutes the caller can read, newest meeting first, as a page of the Meetings app. Nothing is stored or
+// Sổ quyết định, the decision register (Meetings #6257). Slice 1 reads the decisions of the PUBLISHED minutes the caller can read, newest meeting first, as a page of the Meetings app.
+// Slice 2 ("Hỏi Vy về các quyết định") reuses the grounded ask (`meetings.ask` feature) over the published decisions the caller reads, with optional register scope filters. Nothing is stored or
 // copied: every row is read at the time of the question from `ludy_meetings.meeting_result` (stage published) under the caller's own row security, so an attendees-only meeting the caller does not read is not a row, a
-// redacted line shows its redaction mark, and an erased or deleted meeting is simply gone. No model is used, so the page works with AI off.
+// redacted line shows its redaction mark, and an erased or deleted meeting is simply gone. No model is used for the register list, so the page works with AI off.
 //
-//   meetings.decisions.list   one page of decisions with the filters (series, linked deal, linked project, date range, text), and the series the caller can filter by.
+//   meetings.decisions.list       one page of decisions with the filters (series, linked deal, linked project, date range, text), and the series the caller can filter by.
+//   meetings.decisions.ask_lines  the matching or recent published decisions for a question, read under caller RLS (sensitive read, input hashed in audit).
+//   meetings.decisions.ask        the member's own Vy answering a question across those decisions, citing each sentence back to its decision's meeting.
 //
 // The text filter is folded the way search folds (case and Vietnamese marks). The read is a sensitive one (like meetings.result.get and meetings.ask.lines): its audit row holds a hash of the input, never the words typed.
 import { z } from 'zod';
+import { ASK_HITS_MAX, ASK_LINES_MAX, ASK_QUESTION_MAX, ASK_QUESTION_MIN, ASK_SENTENCES_MAX, ASK_STATES, zAskSentence } from './meeting-ask.ts';
 import { zId } from './schemas.ts';
 
 export const DECISIONS_PAGE_DEFAULT = 30;
@@ -27,6 +31,18 @@ const onCalendar = (v: string): boolean => {
 };
 const zDay = z.string().regex(DAY_RE).refine(onCalendar, 'a day on the calendar');
 
+const scopeFields = {
+  seriesId: zId.optional(),
+  dealId: zId.optional(),
+  projectId: zId.optional(),
+  // The day the meeting was held, in Vietnam, both ends included.
+  from: zDay.optional(),
+  to: zDay.optional(),
+};
+const validDateOrder = (v: { from?: string | undefined; to?: string | undefined }): boolean =>
+  v.from === undefined || v.to === undefined || v.from <= v.to;
+const dateOrderIssue = { message: 'from is not after to', path: ['to'] };
+
 export const zDecisionRegisterInput = z
   .strictObject({
     // Words of the decision, folded as search folds. Empty or only spaces behaves as unset.
@@ -36,17 +52,25 @@ export const zDecisionRegisterInput = z
       .max(200)
       .refine((v) => !v.includes('\u0000'), 'Control character NUL is not allowed')
       .optional(),
-    seriesId: zId.optional(),
-    dealId: zId.optional(),
-    projectId: zId.optional(),
-    // The day the meeting was held, in Vietnam, both ends included.
-    from: zDay.optional(),
-    to: zDay.optional(),
+    ...scopeFields,
     limit: z.number().int().min(1).max(DECISIONS_PAGE_MAX).optional(),
     offset: z.number().int().min(0).max(DECISIONS_OFFSET_MAX).optional(),
   })
-  .refine((v) => v.from === undefined || v.to === undefined || v.from <= v.to, { message: 'from is not after to', path: ['to'] });
+  .refine(validDateOrder, dateOrderIssue);
 export type DecisionRegisterInput = z.infer<typeof zDecisionRegisterInput>;
+
+export const zDecisionAskInput = z
+  .strictObject({
+    question: z
+      .string()
+      .trim()
+      .min(ASK_QUESTION_MIN)
+      .max(ASK_QUESTION_MAX)
+      .refine((v) => !v.includes('\u0000'), 'Control character NUL is not allowed'),
+    ...scopeFields,
+  })
+  .refine(validDateOrder, dateOrderIssue);
+export type DecisionAskInput = z.infer<typeof zDecisionAskInput>;
 
 export const zDecisionRegisterRow = z.strictObject({
   meetingId: zId,
@@ -78,3 +102,18 @@ export const zDecisionRegister = z.strictObject({
   projects: z.array(zId).max(DECISIONS_LINKS_MAX),
 });
 export type DecisionRegister = z.infer<typeof zDecisionRegister>;
+
+export const zDecisionAskAnswer = z.strictObject({
+  state: z.enum(ASK_STATES),
+  errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable(),
+  sentences: z.array(zAskSentence).max(ASK_SENTENCES_MAX),
+  sources: z.array(zDecisionRegisterRow).max(ASK_LINES_MAX),
+  hits: z.array(zDecisionRegisterRow).max(ASK_HITS_MAX),
+  dropped: z.number().int().min(0).max(100),
+});
+export type DecisionAskAnswer = z.infer<typeof zDecisionAskAnswer>;
+
+export const zDecisionAskLines = z.strictObject({
+  lines: z.array(zDecisionRegisterRow).max(ASK_LINES_MAX),
+});
+export type DecisionAskLines = z.infer<typeof zDecisionAskLines>;
