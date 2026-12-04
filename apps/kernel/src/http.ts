@@ -4053,10 +4053,11 @@ export function createHttpApp(deps: HttpDeps) {
 
         let optInTopicIds: string[] = [];
         let optOutTopicIds: string[] = [];
+        let submittedVersion: string | null = null;
         if (action === 'preferences') {
           const current = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
           if (!current) return genericUnsubscribeResponse();
-          const submittedVersion = pickSingle(rawBody.prefsVersion);
+          submittedVersion = pickSingle(rawBody.prefsVersion);
           if (submittedVersion === null || submittedVersion !== computePreferencesVersion(current.state.topics)) {
             return c.html(
               renderUnsubscribePage({ token, state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
@@ -4091,6 +4092,7 @@ export function createHttpApp(deps: HttpDeps) {
           action,
           optInTopicIds,
           optOutTopicIds,
+          ...(action === 'preferences' ? { expectedPrefsVersion: submittedVersion ?? '' } : {}),
         });
         if (!applied) return genericUnsubscribeResponse();
         return c.html(
@@ -4099,6 +4101,15 @@ export function createHttpApp(deps: HttpDeps) {
           EMAIL_UNSUBSCRIBE_HEADERS,
         );
       } catch (error) {
+        if (error instanceof DomainError && error.code === 'PREFS_VERSION_CHANGED') {
+          const current = await emailUnsubscribeView(runtime, c.req.param('token'), unsubscribeKeyRing);
+          if (!current) return genericUnsubscribeResponse();
+          return c.html(
+            renderUnsubscribePage({ token: c.req.param('token'), state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
+            200,
+            EMAIL_UNSUBSCRIBE_HEADERS,
+          );
+        }
         return problem(c, error);
       }
     });

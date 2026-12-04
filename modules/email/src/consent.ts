@@ -1707,37 +1707,38 @@ export const emailOptInTokenIssue = defineCommand({
     if (!latestEvent || latestEvent.action === 'opt_out' || (input.expectedEventId && latestEvent.id !== input.expectedEventId)) {
       throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
     }
+    const emailHash = await mailAddressHash(ctx, lockedCp.value_norm);
     if (!input.expectedEventId && input.messageId) {
       const mailRow = await ctx.trx
         .selectFrom('ludy_kernel.mail_message')
-        .select(['created_at'])
+        .select(['id', 'created_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.messageId)
         .executeTakeFirst();
-      const windowStart = mailRow ? new Date(mailRow.created_at.getTime() - 1000) : null;
-      const nearbyDoiCount = windowStart
+      const newerImportMail = mailRow
         ? await ctx.trx
-            .selectFrom('ludy_email.consent_event')
-            .select(sql<number>`count(*)::int`.as('n'))
+            .selectFrom('ludy_kernel.mail_message')
+            .select('id')
             .where('org_id', '=', ctx.orgId)
-            .where('contact_point_id', '=', input.contactPointId)
-            .where('topic_id', '=', input.topicId)
-            .where('action', '=', 'opt_in')
-            .where('basis', '=', 'double_opt_in')
-            .where('created_at', '>=', windowStart)
+            .where('to_hash', '=', emailHash)
+            .where('source', '=', 'email.import.commit')
+            .where('template_key', '=', 'email.signup_confirm')
+            .where(sql<boolean>`payload->>'contactPointId' = ${input.contactPointId}`)
+            .where(sql<boolean>`payload->>'topicId' = ${input.topicId}`)
+            .where(sql<boolean>`(created_at, id) > (${mailRow.created_at}, ${mailRow.id}::uuid)`)
+            .limit(1)
             .executeTakeFirst()
         : null;
       if (
         !mailRow ||
+        Boolean(newerImportMail) ||
         latestEvent.action !== 'opt_in' ||
         latestEvent.basis !== 'double_opt_in' ||
-        !latestEvent.source.startsWith('import:') ||
-        Number(nearbyDoiCount?.n ?? 0) !== 1
+        !latestEvent.source.startsWith('import:')
       ) {
         throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
       }
     }
-    const emailHash = await mailAddressHash(ctx, lockedCp.value_norm);
     const liveSups = await ctx.trx
       .selectFrom('ludy_kernel.mail_suppression')
       .select(['scope', 'reason', 'created_at'])
@@ -1745,7 +1746,20 @@ export const emailOptInTokenIssue = defineCommand({
       .where('to_hash', '=', emailHash)
       .where('lifted_at', 'is', null)
       .execute();
+    const blockingMailEvent = await ctx.trx
+      .selectFrom('ludy_kernel.mail_message as mm')
+      .innerJoin('ludy_kernel.mail_event as me', (join) =>
+        join.onRef('me.org_id', '=', 'mm.org_id').onRef('me.message_id', '=', 'mm.id'),
+      )
+      .select('me.id')
+      .where('mm.org_id', '=', ctx.orgId)
+      .where('mm.to_hash', '=', emailHash)
+      .where('me.kind', 'in', ['complaint', 'bounce_hard'])
+      .where(sql<boolean>`GREATEST(me.created_at, me.occurred_at) >= ${latestEvent.created_at}`)
+      .limit(1)
+      .executeTakeFirst();
     if (
+      Boolean(blockingMailEvent) ||
       liveSups.some(
         (s) =>
           s.scope === 'all' ||

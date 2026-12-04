@@ -17,11 +17,96 @@ CREATE INDEX IF NOT EXISTS opt_in_token_pending_lookup_idx
   ON ludy_email.opt_in_token (org_id, contact_point_id, topic_id)
   WHERE consumed_at IS NULL;
 
+-- Backfill consent_event_id and mail_id on pre-upgrade opt_in_token rows so supersession
+-- and suppression comparisons use the exact originating consent_event (not <= now() approximations).
+UPDATE ludy_email.opt_in_token ot
+   SET consent_event_id = COALESCE(
+         ot.consent_event_id,
+         CASE
+           WHEN ot.source LIKE 'import:%' THEN (
+             SELECT ce.id
+               FROM ludy_email.consent_event ce
+              WHERE ce.org_id = ot.org_id
+                AND ce.contact_point_id = ot.contact_point_id
+                AND ce.topic_id = ot.topic_id
+                AND ce.action = 'opt_in'
+                AND ce.basis = 'double_opt_in'
+                AND ce.created_at <= ot.created_at
+              ORDER BY (ce.source = ot.source) DESC, ce.created_at DESC, ce.id DESC
+              LIMIT 1
+           )
+           ELSE COALESCE(
+             (
+               SELECT ce.id
+                 FROM ludy_email.consent_event ce
+                WHERE ce.org_id = ot.org_id
+                  AND ce.contact_point_id = ot.contact_point_id
+                  AND ce.topic_id = ot.topic_id
+                  AND ce.action = 'opt_in'
+                  AND ce.basis = 'double_opt_in'
+                  AND ce.occurred_at = ot.created_at
+                ORDER BY (ce.source = ot.source) DESC, ce.created_at DESC, ce.id DESC
+                LIMIT 1
+             ),
+             (
+               SELECT ce.id
+                 FROM ludy_email.consent_event ce
+                WHERE ce.org_id = ot.org_id
+                  AND ce.contact_point_id = ot.contact_point_id
+                  AND ce.topic_id = ot.topic_id
+                  AND ce.action = 'opt_in'
+                  AND ce.basis = 'double_opt_in'
+                  AND ce.created_at <= ot.created_at
+                ORDER BY (ce.source = ot.source) DESC, ce.created_at DESC, ce.id DESC
+                LIMIT 1
+             ),
+             (
+               SELECT ce.id
+                 FROM ludy_email.consent_event ce
+                WHERE ce.org_id = ot.org_id
+                  AND ce.contact_point_id = ot.contact_point_id
+                  AND ce.topic_id = ot.topic_id
+                  AND ce.action = 'opt_in'
+                  AND ce.basis = 'double_opt_in'
+                  AND ce.created_at >= ot.created_at
+                ORDER BY (ce.source = ot.source) DESC, ce.created_at ASC, ce.id ASC
+                LIMIT 1
+             )
+           )
+         END
+       ),
+       mail_id = COALESCE(
+         ot.mail_id,
+         (
+           SELECT mm.id
+             FROM ludy_kernel.mail_message mm
+            WHERE mm.org_id = ot.org_id
+              AND mm.source = 'email.signup_form'
+              AND mm.source_id = ot.id
+            LIMIT 1
+         )
+       )
+ WHERE ot.consent_event_id IS NULL
+    OR ot.mail_id IS NULL;
+
 -- Supersede pre-upgrade unconsumed tokens replaced by a newer token or invalidated by any subsequent
--- opt_out/confirm/non-DOI opt_in (even if a newer double_opt_in import event arrived afterwards).
+-- consent_event (including newer queued double_opt_in CSV imports not yet sent by the worker).
 UPDATE ludy_email.opt_in_token ot
    SET consumed_at = pg_catalog.now()
- WHERE ot.consumed_at IS NULL
+  FROM (
+    SELECT t.org_id,
+           t.id,
+           COALESCE(orig.created_at, t.created_at) AS origin_at,
+           COALESCE(orig.id, t.id) AS origin_id
+      FROM ludy_email.opt_in_token t
+      LEFT JOIN ludy_email.consent_event orig
+        ON orig.org_id = t.org_id
+       AND orig.id = t.consent_event_id
+     WHERE t.consumed_at IS NULL
+  ) meta
+ WHERE ot.org_id = meta.org_id
+   AND ot.id = meta.id
+   AND ot.consumed_at IS NULL
    AND (
      EXISTS (
        SELECT 1
@@ -38,11 +123,8 @@ UPDATE ludy_email.opt_in_token ot
         WHERE ce.org_id = ot.org_id
           AND ce.contact_point_id = ot.contact_point_id
           AND ce.topic_id = ot.topic_id
-          AND ce.created_at > ot.created_at
-          AND (
-            ce.action IN ('opt_out', 'confirm')
-            OR (ce.action = 'opt_in' AND ce.basis <> 'double_opt_in')
-          )
+          AND ce.id IS DISTINCT FROM ot.consent_event_id
+          AND (ce.created_at, ce.id) > (meta.origin_at, meta.origin_id)
      )
      OR EXISTS (
        SELECT 1
@@ -528,8 +610,21 @@ BEGIN
        AND ce.topic_id = v_tok.topic_id
        AND ce.action = 'opt_in'
        AND ce.basis = 'double_opt_in'
+       AND ce.occurred_at = v_tok.created_at
+     ORDER BY (ce.source = v_tok.source) DESC, ce.created_at DESC, ce.id DESC
+     LIMIT 1;
+  END IF;
+  IF v_origin_at IS NULL THEN
+    SELECT ce.created_at
+      INTO v_origin_at
+      FROM ludy_email.consent_event ce
+     WHERE ce.org_id = v_tok.org_id
+       AND ce.contact_point_id = v_tok.contact_point_id
+       AND ce.topic_id = v_tok.topic_id
+       AND ce.action = 'opt_in'
+       AND ce.basis = 'double_opt_in'
        AND ce.created_at <= v_tok.created_at
-     ORDER BY ce.created_at DESC, ce.id DESC
+     ORDER BY (ce.source = v_tok.source) DESC, ce.created_at DESC, ce.id DESC
      LIMIT 1;
   END IF;
   v_origin_at := COALESCE(v_origin_at, v_tok.created_at);
@@ -553,11 +648,20 @@ BEGIN
      WHERE ce.org_id = v_tok.org_id
        AND ce.contact_point_id = v_tok.contact_point_id
        AND ce.topic_id = v_tok.topic_id
-       AND ce.id IS DISTINCT FROM v_tok.consent_event_id
-       AND (ce.created_at, ce.id) > (v_origin_at, COALESCE(v_tok.consent_event_id, v_tok.id))
        AND (
-         ce.action IN ('opt_out', 'confirm')
-         OR (ce.action = 'opt_in' AND ce.basis <> 'double_opt_in')
+         (
+           v_tok.consent_event_id IS NOT NULL
+           AND ce.id IS DISTINCT FROM v_tok.consent_event_id
+           AND (ce.created_at, ce.id) > (v_origin_at, v_tok.consent_event_id)
+         )
+         OR (
+           v_tok.consent_event_id IS NULL
+           AND ce.created_at > v_origin_at
+           AND (
+             ce.action IN ('opt_out', 'confirm')
+             OR (ce.action = 'opt_in' AND ce.basis <> 'double_opt_in')
+           )
+         )
        )
   ) THEN
     RETURN NULL;
@@ -587,6 +691,17 @@ BEGIN
          OR ms.reason IN ('erasure', 'hard_bounce', 'provider', 'manual')
          OR ms.created_at >= v_origin_at
        )
+  )
+  OR EXISTS (
+    SELECT 1
+      FROM ludy_kernel.mail_message mm
+      JOIN ludy_kernel.mail_event me
+        ON me.org_id = mm.org_id
+       AND me.message_id = mm.id
+     WHERE mm.org_id = v_tok.org_id
+       AND mm.to_hash = v_hash
+       AND me.kind IN ('complaint', 'bounce_hard')
+       AND GREATEST(me.created_at, me.occurred_at) >= v_origin_at
   ) THEN
     RETURN NULL;
   END IF;
@@ -744,17 +859,33 @@ BEGIN
 
   IF v_cp_email IS NOT NULL THEN
     v_cp_hash := ludy_kernel.mail_address_hash(v_cp_email);
-    SELECT EXISTS (
-      SELECT 1
-        FROM ludy_kernel.mail_suppression ms
-       WHERE ms.org_id = v_org
-         AND ms.to_hash = v_cp_hash
-         AND ms.lifted_at IS NULL
-         AND (
-           ms.scope = 'all'
-           OR ms.reason IN ('erasure', 'hard_bounce', 'provider', 'manual')
-           OR (v_latest_created_at IS NOT NULL AND ms.created_at >= v_latest_created_at)
-         )
+    SELECT (
+      EXISTS (
+        SELECT 1
+          FROM ludy_kernel.mail_suppression ms
+         WHERE ms.org_id = v_org
+           AND ms.to_hash = v_cp_hash
+           AND ms.lifted_at IS NULL
+           AND (
+             ms.scope = 'all'
+             OR ms.reason IN ('erasure', 'hard_bounce', 'provider', 'manual')
+             OR (v_latest_created_at IS NOT NULL AND ms.created_at >= v_latest_created_at)
+           )
+      )
+      OR (
+        v_latest_created_at IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+            FROM ludy_kernel.mail_message mm
+            JOIN ludy_kernel.mail_event me
+              ON me.org_id = mm.org_id
+             AND me.message_id = mm.id
+           WHERE mm.org_id = v_org
+             AND mm.to_hash = v_cp_hash
+             AND me.kind IN ('complaint', 'bounce_hard')
+             AND GREATEST(me.created_at, me.occurred_at) >= v_latest_created_at
+        )
+      )
     ) INTO v_superseded_by_suppression;
   END IF;
 
@@ -824,6 +955,9 @@ DECLARE
   v_event_id uuid;
   v_opt_in_ids uuid[] := COALESCE(p_opt_in_topic_ids, ARRAY[]::uuid[]);
   v_opt_out_ids uuid[] := COALESCE(p_opt_out_topic_ids, ARRAY[]::uuid[]);
+  v_checked_opt_in_ids uuid[] := ARRAY[]::uuid[];
+  v_expected_prefs_version text;
+  v_actual_prefs_version text;
   v_topics jsonb := '[]'::jsonb;
   v_audit_changed boolean := false;
   v_sup_inserted integer := 0;
@@ -973,6 +1107,47 @@ BEGIN
       v_audit_changed := true;
     END IF;
   ELSIF p_action = 'preferences' THEN
+    v_expected_prefs_version := NULLIF(pg_catalog.current_setting('ludy_email.expected_prefs_version', true), '');
+    IF v_expected_prefs_version IS NOT NULL THEN
+      SELECT pg_catalog.substr(
+               pg_catalog.encode(
+                 pg_catalog.sha256(
+                   COALESCE(
+                     (
+                       SELECT pg_catalog.string_agg(
+                                pg_catalog.convert_to(t_row.id::text, 'UTF8')
+                                || '\x00'::bytea
+                                || pg_catalog.convert_to(t_row.name, 'UTF8')
+                                || '\x00'::bytea
+                                || pg_catalog.convert_to(t_row.preference_text, 'UTF8')
+                                || '\x0a'::bytea,
+                                ''::bytea
+                                ORDER BY t_row.id::text COLLATE "C"
+                              )
+                         FROM (
+                           SELECT tp.id, tp.name, tp.preference_text
+                             FROM ludy_email.topic tp
+                            WHERE tp.org_id = p_org_id
+                              AND tp.archived_at IS NULL
+                            ORDER BY tp.is_default DESC, tp.created_at ASC, tp.id ASC
+                            LIMIT 200
+                            FOR SHARE
+                         ) AS t_row
+                     ),
+                     ''::bytea
+                   )
+                 ),
+                 'hex'
+               ),
+               1,
+               32
+             )
+        INTO v_actual_prefs_version;
+      IF v_expected_prefs_version IS DISTINCT FROM v_actual_prefs_version THEN
+        RAISE EXCEPTION 'PREFS_VERSION_CHANGED' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
+
     FOR v_target_topic_id IN
       SELECT tp.id
         FROM ludy_email.topic tp
@@ -1066,13 +1241,16 @@ BEGIN
           v_audit_changed := true;
         END IF;
 
+        v_checked_opt_in_ids := pg_catalog.array_append(v_checked_opt_in_ids, v_target_topic_id);
+      END LOOP;
+      IF pg_catalog.cardinality(v_checked_opt_in_ids) > 0 THEN
         UPDATE ludy_email.opt_in_token
            SET consumed_at = v_now
          WHERE org_id = p_org_id
            AND contact_point_id = p_contact_point_id
-           AND topic_id = v_target_topic_id
+           AND topic_id = ANY (v_checked_opt_in_ids)
            AND consumed_at IS NULL;
-      END LOOP;
+      END IF;
     END IF;
   END IF;
 

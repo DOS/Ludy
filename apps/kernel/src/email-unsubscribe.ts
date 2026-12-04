@@ -5,7 +5,7 @@
 // and returns the exact same generic page for forged, tampered, expired, revoked, or inactive-org tokens.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import type { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 import { verifyUnsubscribeToken, type UnsubscribeKeyRing, type VerifiedUnsubscribeToken } from './email-unsubscribe-tokens.ts';
 import { publicPageAllowed } from './public-page-gate.ts';
@@ -97,6 +97,7 @@ export async function emailUnsubscribeApply(
     action: UnsubscribeAction;
     optInTopicIds?: readonly string[] | undefined;
     optOutTopicIds?: readonly string[] | undefined;
+    expectedPrefsVersion?: string | undefined;
     nowMs?: number | undefined;
   },
 ): Promise<EmailUnsubscribeApplyResult | null> {
@@ -106,21 +107,42 @@ export async function emailUnsubscribeApply(
   if (!(await publicPageAllowed(runtime, { module: 'email', kind: 'unsubscribe' }, gateKey))) return null;
   const optIn = [...new Set((opts.optInTopicIds ?? []).filter((id) => UUID_RE.test(id)).map((id) => id.toLowerCase()))];
   const optOut = [...new Set((opts.optOutTopicIds ?? []).filter((id) => UUID_RE.test(id)).map((id) => id.toLowerCase()))];
-  return runtime.orgless(async (db) => {
-    const { rows } = await sql<{ result: EmailUnsubscribeApplyResult | null }>`
-      SELECT ludy_email.unsubscribe_apply(
-        ${verified.orgId}::uuid,
-        ${verified.contactPointId}::uuid,
-        ${verified.topicId}::uuid,
-        ${verified.mailId}::uuid,
-        ${verified.tokenSha256},
-        ${opts.action},
-        ${optIn}::uuid[],
-        ${optOut}::uuid[]
-      ) AS result
-    `.execute(db);
-    return rows[0]?.result ?? null;
-  });
+  const expectedVerConfig =
+    opts.expectedPrefsVersion === undefined || opts.expectedPrefsVersion === null
+      ? ''
+      : opts.expectedPrefsVersion || '__MISSING__';
+  return runtime.orgless((db) =>
+    db.transaction().execute(async (trx) => {
+      await sql`
+        SELECT pg_catalog.set_config('ludy_email.expected_prefs_version', ${expectedVerConfig}, true)
+      `.execute(trx);
+      try {
+        const { rows } = await sql<{ result: EmailUnsubscribeApplyResult | null }>`
+          SELECT ludy_email.unsubscribe_apply(
+            ${verified.orgId}::uuid,
+            ${verified.contactPointId}::uuid,
+            ${verified.topicId}::uuid,
+            ${verified.mailId}::uuid,
+            ${verified.tokenSha256},
+            ${opts.action},
+            ${optIn}::uuid[],
+            ${optOut}::uuid[]
+          ) AS result
+        `.execute(trx);
+        return rows[0]?.result ?? null;
+      } catch (error: unknown) {
+        const err = error as { message?: string };
+        if (err.message?.includes('PREFS_VERSION_CHANGED')) {
+          throw new DomainError(
+            'PREFS_VERSION_CHANGED',
+            409,
+            'Tùy chọn chủ đề vừa được cập nhật, vui lòng kiểm tra lại và lưu lại',
+          );
+        }
+        throw error;
+      }
+    }),
+  );
 }
 
 function pageShell(title: string, bodyHtml: string, brand = DEFAULT_BRAND_NAME): string {

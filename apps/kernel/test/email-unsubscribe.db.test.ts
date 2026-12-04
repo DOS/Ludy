@@ -32,7 +32,7 @@ import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
-import { computePreferencesVersion, EMAIL_UNSUBSCRIBE_HEADERS, UNSUBSCRIBE_PREFS_MAX_BODY } from '../src/email-unsubscribe.ts';
+import { computePreferencesVersion, emailUnsubscribeApply, EMAIL_UNSUBSCRIBE_HEADERS, UNSUBSCRIBE_PREFS_MAX_BODY } from '../src/email-unsubscribe.ts';
 import { emailSignupConfirmCommit, emailSignupFormSubmit } from '../src/email-signup.ts';
 import {
   parseUnsubscribeKeyRing,
@@ -712,6 +712,28 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
       [owner.orgId, contact.id],
     );
     expect(subCount[0]?.n).toBe('200');
+
+    // SQL-level PREFS_VERSION_CHANGED enforcement rejects stale prefsVersion inside unsubscribe_apply tx.
+    await api.execute(
+      'email.topic.update',
+      { id: topicIds[1]!, name: 'Topic 001 Updated' },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      emailUnsubscribeApply(api, {
+        rawToken: token,
+        keyRing: ring,
+        action: 'preferences',
+        optInTopicIds: topicIds.slice(0, 2),
+        optOutTopicIds: topicIds.slice(2),
+        expectedPrefsVersion: prefsVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'PREFS_VERSION_CHANGED', status: 409 });
+    const subAfterStaleSql = await admin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2 AND status = 'subscribed'`,
+      [owner.orgId, contact.id],
+    );
+    expect(subAfterStaleSql[0]?.n).toBe('200');
   });
 
   it('supports 12-month key rotation overlap, RPC token revocation, and PDPL erasure', async () => {

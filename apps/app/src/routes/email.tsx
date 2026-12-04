@@ -101,8 +101,13 @@ function localDateInputValue(d: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-export function localDateStartIso(dateStr: string): string {
+export function localDateStartIso(dateStr: string, timeStr?: string): string {
   const [y, m, d] = dateStr.split('-').map(Number);
+  const trimmedTime = timeStr?.trim();
+  if (trimmedTime && /^\d{2}:\d{2}(:\d{2})?$/.test(trimmedTime)) {
+    const [hh, mm, ss = 0] = trimmedTime.split(':').map(Number);
+    return new Date(y!, m! - 1, d!, hh!, mm!, ss, 0).toISOString();
+  }
   return new Date(y!, m! - 1, d!, 0, 0, 0, 0).toISOString();
 }
 
@@ -779,6 +784,7 @@ export function CsvImportTab({
   const [attestedSource, setAttestedSource] = useState<'' | EmailConsentOrigin>('');
   const [attestedBasis, setAttestedBasis] = useState<'form' | 'in_person' | 'api'>('form');
   const [attestedDate, setAttestedDate] = useState(() => localDateInputValue(new Date()));
+  const [attestedTime, setAttestedTime] = useState('');
   const [legalConfirmed, setLegalConfirmed] = useState(false);
   const [reviewExistingChanges, setReviewExistingChanges] = useState(false);
   const [preview, setPreview] = useState<EmailImportPreviewResult | null>(null);
@@ -861,7 +867,7 @@ export function CsvImportTab({
             attestation: {
               source: attestedSource,
               basis: attestedBasis,
-              consentedAt: localDateStartIso(attestedDate),
+              consentedAt: localDateStartIso(attestedDate, attestedTime),
               legalConfirmed: true as const,
             },
           }
@@ -957,6 +963,9 @@ export function CsvImportTab({
             </div>
             <Field label={t('attestedDate')}>
               {(control) => <Input {...control} type="date" value={attestedDate} onChange={(e) => setAttestedDate(e.target.value)} />}
+            </Field>
+            <Field label={t('attestedTime')}>
+              {(control) => <Input {...control} type="time" value={attestedTime} onChange={(e) => setAttestedTime(e.target.value)} />}
             </Field>
           </div>
           <label className="flex min-h-[44px] items-start gap-2 text-sm text-foreground cursor-pointer">

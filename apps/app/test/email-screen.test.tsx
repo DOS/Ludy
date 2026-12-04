@@ -196,10 +196,12 @@ describe('Email E4 UI panels (#541)', () => {
     const viHtml = renderWithIntl('vi', <CsvImportTab topics={[]} initialConsentMode="import_attested" />);
     expect(viHtml).toContain('Quầy lễ tân');
     expect(viHtml).toContain('Hội thảo / sự kiện');
+    expect(viHtml).toContain('type="time"');
 
     const enHtml = renderWithIntl('en', <CsvImportTab topics={[]} initialConsentMode="import_attested" />);
     expect(enHtml).toContain('Front desk');
     expect(enHtml).toContain('Trade show / event');
+    expect(enHtml).toContain('type="time"');
   });
 
   it('detects full_name/fullname/ten headers accurately in parseEmailCsv and defers recipient search (#6327)', () => {
@@ -220,6 +222,7 @@ describe('Email E4 UI panels (#541)', () => {
       { email: 'bob@example.com', name: 'Bob' },
     ]);
     expect(localDateStartIso('2026-12-04')).toBe(new Date(2026, 11, 4, 0, 0, 0, 0).toISOString());
+    expect(localDateStartIso('2026-12-04', '15:30')).toBe(new Date(2026, 11, 4, 15, 30, 0, 0).toISOString());
 
     const panelSource = readFileSync(new URL('../src/components/email-messages-panel.tsx', import.meta.url), 'utf8');
     expect(panelSource).toContain('useDeferredValue');
