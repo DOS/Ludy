@@ -220,12 +220,16 @@ suite('conversation_message update guard on PostgreSQL (#2341)', () => {
     const inbound = await message(o, t, { direction: 'in', body: 'gốc' });
     const outbound = await message(o, t, { direction: 'out', sendState: 'queued', body: 'trả lời' });
     // Nobody rewrites an outbound body; a member or an agent does not rewrite a customer's either.
-    for (const ctx of [systemCtx(o), person(o, o.owner, 'owner'), person(o, o.member, 'member'), agentCtx(o)]) {
+    // An agent is refused earlier still, by the agent write allowlist (AGENT_FORBIDDEN), before this guard runs; either way it is refused.
+    const refusedBody = /CONVERSATION_MESSAGE_BODY|AGENT_FORBIDDEN/;
+    for (const ctx of [systemCtx(o), person(o, o.owner, 'owner'), person(o, o.member, 'member')]) {
       await expect(update(ctx, o, outbound, "body = 'đã sửa'")).rejects.toThrow(/CONVERSATION_MESSAGE_BODY/);
     }
-    for (const ctx of [person(o, o.owner, 'owner'), person(o, o.member, 'member'), agentCtx(o)]) {
+    await expect(update(agentCtx(o), o, outbound, "body = 'đã sửa'")).rejects.toThrow(refusedBody);
+    for (const ctx of [person(o, o.owner, 'owner'), person(o, o.member, 'member')]) {
       await expect(update(ctx, o, inbound, "body = 'đã sửa'")).rejects.toThrow(/CONVERSATION_MESSAGE_BODY/);
     }
+    await expect(update(agentCtx(o), o, inbound, "body = 'đã sửa'")).rejects.toThrow(refusedBody);
     await expect(update(systemCtx(o), o, inbound, "body = ''")).rejects.toThrow(/CONVERSATION_MESSAGE_BODY/);
     await update(systemCtx(o), o, inbound, "body = 'sửa bởi nền tảng'");
     expect((await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE id = $1', [inbound]))[0]?.body).toBe('sửa bởi nền tảng');
