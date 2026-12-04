@@ -25,7 +25,7 @@ import type {
   HrWritten,
 } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
-import { PAYROLL_POSTING_MAPS, PAYROLL_RULES, money } from '@ludy/l10n-vn';
+import { PAYROLL_POSTING_MAPS, PAYROLL_RULES, money, type PayrollBreakdown } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { hrCommands, hrQueries, type HrSalaryAdvanceAiSource, type HrSelfAiStatusContext } from '@ludy/mod-hr';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -366,7 +366,8 @@ suite('HR Stage 10B salary advance cap, preview, and multi-run installment offse
 
     const maySheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: runMay.runId });
     expect(maySheet.lines[0]?.inputs.advance).toBe('333333');
-    expect(maySheet.lines[0]?.figures?.deductions.advance).toBe('333333');
+    const mayBd = maySheet.lines[0]?.breakdown as unknown as PayrollBreakdown | null;
+    expect(mayBd?.deductions.advance).toBe('333333');
 
     // Approve May run (R3 MFA) -> installment 1 becomes 'deducted', installments 2 & 3 remain 'scheduled'.
     await o.exec(o.owner, 'hr.payroll.run.approve', { runId: runMay.runId, fingerprint: maySheet.fingerprint, acceptFlags: true }, asMfa(o.owner));
@@ -590,7 +591,7 @@ suite('HR Stage 10B salary advance cap, preview, and multi-run installment offse
     };
 
     const usedRes = await summarizeSelfSalaryAdvance(
-      hrSalaryAdvanceAi({ hrSalaryAdvanceSummary: reader.hrSalaryAdvanceSummary.bind(reader) }, new DraftBudget(5, 60_000)),
+      hrSalaryAdvanceAi({ hrSalaryAdvanceSummary: reader.hrSalaryAdvanceSummary.bind(reader) }, new DraftBudget()),
       ports,
       rt,
       o.orgId,
@@ -603,7 +604,7 @@ suite('HR Stage 10B salary advance cap, preview, and multi-run installment offse
     expect(usedRes.summary).not.toContain('Nguyễn Thị Lan Canary');
 
     const budgetRes = await summarizeSelfSalaryAdvance(
-      hrSalaryAdvanceAi({ hrSalaryAdvanceSummary: reader.hrSalaryAdvanceSummary.bind(reader) }, new DraftBudget(5, 60_000)),
+      hrSalaryAdvanceAi({ hrSalaryAdvanceSummary: reader.hrSalaryAdvanceSummary.bind(reader) }, new DraftBudget()),
       ports,
       rt,
       o.orgId,
