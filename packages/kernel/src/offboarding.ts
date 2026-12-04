@@ -662,6 +662,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.business_trip_expense': { from: 'ludy_hr.business_trip_expense', omit: [] },
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
+  'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },
   'hr.okr_objective': { from: 'ludy_hr.okr_objective', omit: [] },
   'hr.okr_key_result': { from: 'ludy_hr.okr_key_result', omit: [] },
   'hr.shift_template': { from: 'ludy_hr.shift_template', omit: [] },

@@ -298,10 +298,79 @@ export const SIGN_BRAND_DISPLAY_NAME_MAX = 100;
 export const SIGN_BRAND_FOOTER_TEXT_MAX = 300;
 export const SIGN_BRAND_GREETING_MAX = 500;
 export const SIGN_BRAND_LOGO_MAX_BYTES = 64 * 1024;
+export const SIGN_BRAND_LOGO_MAX_SIDE = 256;
 export const SIGN_BRAND_LOGO_INPUT_MAX = 'data:image/jpeg;base64,'.length + Math.ceil(SIGN_BRAND_LOGO_MAX_BYTES / 3) * 4 + 1024;
+export const SIGN_BRAND_LOGO_DATA_URL_PATTERN =
+  /^data:image\/(?:png|jpeg|webp);base64,((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$/;
 export const SIGN_BRAND_ACCENT_INPUT_MAX = 16;
 export const SIGN_BRAND_ACCENT_HEX_PATTERN = /^#[0-9a-f]{6}$/;
 export const SIGN_BRAND_MIN_CONTRAST_ON_WHITE = 4.5;
+export const SIGN_BRAND_DEFAULT_ACCENT = '#0f766e';
+
+export type SignBrandAccentPresetKey =
+  | 'teal'
+  | 'navy'
+  | 'indigo'
+  | 'emerald'
+  | 'crimson'
+  | 'plum'
+  | 'amber'
+  | 'slate';
+
+export interface SignBrandAccentPreset {
+  key: SignBrandAccentPresetKey;
+  hex: string;
+}
+
+/** Curated WCAG AA (>= 4.5:1 vs white) accent swatches for eSign org branding. */
+export const SIGN_BRAND_ACCENT_PRESETS: readonly SignBrandAccentPreset[] = [
+  { key: 'teal', hex: '#0f766e' },
+  { key: 'navy', hex: '#1e3a8a' },
+  { key: 'indigo', hex: '#3730a3' },
+  { key: 'emerald', hex: '#047857' },
+  { key: 'crimson', hex: '#be123c' },
+  { key: 'plum', hex: '#6d28d9' },
+  { key: 'amber', hex: '#b45309' },
+  { key: 'slate', hex: '#334155' },
+] as const;
+
+export function isValidSignBrandHex(value: unknown): value is string {
+  return typeof value === 'string' && SIGN_BRAND_ACCENT_HEX_PATTERN.test(value);
+}
+
+export function normalizeSignBrandHex(raw: string): string | null {
+  const normalized = raw.trim().toLowerCase();
+  return SIGN_BRAND_ACCENT_HEX_PATTERN.test(normalized) ? normalized : null;
+}
+
+function signBrandRelativeLuminance(hex: string): number {
+  const channel = (offset: number): number => {
+    const c = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+}
+
+/** WCAG 2.x contrast ratio of a #rrggbb hex color against white (#ffffff). Returns 0 for invalid hex. */
+export function signBrandContrastRatioOnWhite(hex: string): number {
+  const normalized = normalizeSignBrandHex(hex);
+  if (!normalized) return 0;
+  return 1.05 / (signBrandRelativeLuminance(normalized) + 0.05);
+}
+
+export function isAccessibleSignBrandAccent(hex: string): boolean {
+  const normalized = normalizeSignBrandHex(hex);
+  if (!normalized) return false;
+  return signBrandContrastRatioOnWhite(normalized) >= SIGN_BRAND_MIN_CONTRAST_ON_WHITE;
+}
+
+export function isValidSignBrandLogoDataUrl(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= SIGN_BRAND_LOGO_INPUT_MAX &&
+    SIGN_BRAND_LOGO_DATA_URL_PATTERN.test(value)
+  );
+}
 
 export const zSignPublicBranding = z.strictObject({
   displayName: z.string().nullable(),
@@ -311,6 +380,35 @@ export const zSignPublicBranding = z.strictObject({
   hideLudyBadge: z.boolean(),
 });
 export type SignPublicBranding = z.infer<typeof zSignPublicBranding>;
+
+export function sanitizeSignPublicBranding(raw: unknown): SignPublicBranding | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const displayName =
+    typeof obj.displayName === 'string' && obj.displayName.trim()
+      ? obj.displayName.trim().slice(0, SIGN_BRAND_DISPLAY_NAME_MAX)
+      : null;
+  const logoDataUrl = isValidSignBrandLogoDataUrl(obj.logoDataUrl) ? obj.logoDataUrl : null;
+  const accentColor =
+    typeof obj.accentColor === 'string' && isAccessibleSignBrandAccent(obj.accentColor)
+      ? obj.accentColor.trim().toLowerCase()
+      : null;
+  const footerText =
+    typeof obj.footerText === 'string' && obj.footerText.trim()
+      ? obj.footerText.trim().slice(0, SIGN_BRAND_FOOTER_TEXT_MAX)
+      : null;
+  const hideLudyBadge = obj.hideLudyBadge === true;
+  if (!displayName && !logoDataUrl && !accentColor && !footerText && !hideLudyBadge) {
+    return null;
+  }
+  return {
+    displayName,
+    logoDataUrl,
+    accentColor,
+    footerText,
+    hideLudyBadge,
+  };
+}
 
 export type SignPublicView =
   | {
