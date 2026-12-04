@@ -2598,7 +2598,11 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       if (holderOpen) await holder.query('ROLLBACK');
       await holder.end();
     }
-    const erasedRows = await admin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.contact_point WHERE org_id = $1 AND value_norm = $2 AND erased_at IS NULL', [a.orgId, probeEmail]);
-    expect(erasedRows[0]?.n).toBe('0');
+    const probeHash = hashRow!.h;
+    const supRows = await admin<{ reason: string }>(
+      "SELECT reason FROM ludy_kernel.mail_suppression WHERE org_id = $1 AND to_hash = $2 AND scope = 'marketing' AND lifted_at IS NULL",
+      [a.orgId, probeHash],
+    );
+    expect(supRows.map((r) => r.reason)).toEqual(['erasure']);
   });
 });
