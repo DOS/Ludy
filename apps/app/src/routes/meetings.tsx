@@ -193,8 +193,9 @@ export function NewMeetingFormPanel({
   const [transcriptProblem, setTranscriptProblem] = useState<TranscriptFileProblem | null>(null);
   const [transcriptReading, setTranscriptReading] = useState(false);
   const transcriptPick = useRef(0);
-  // One key per transcript file picked: a double click or a retry after a lost answer is the same request and makes one meeting.
+  // One key per distinct transcript file picked in this open form: a double click, or a retry after a lost answer (even if re-picked), is the same request and makes one meeting.
   const transcriptKey = useRef(crypto.randomUUID());
+  const transcriptKeysByContent = useRef(new Map<string, string>());
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -218,7 +219,6 @@ export function NewMeetingFormPanel({
 
   const pickTranscript = async (file: File | null): Promise<void> => {
     const pick = (transcriptPick.current += 1);
-    transcriptKey.current = crypto.randomUUID();
     setTranscriptFile(null);
     setTranscriptProblem(null);
     if (file === null) {
@@ -241,6 +241,13 @@ export function NewMeetingFormPanel({
       setTranscriptProblem(read.problem);
       return;
     }
+    const contentKey = `${read.file.format}\0${read.file.text}`;
+    let key = transcriptKeysByContent.current.get(contentKey);
+    if (key === undefined) {
+      key = crypto.randomUUID();
+      transcriptKeysByContent.current.set(contentKey, key);
+    }
+    transcriptKey.current = key;
     setTranscriptFile(read.file);
     setTitle((current) => (current.trim() === '' ? titleFromFileName(read.file.name) : current));
   };
