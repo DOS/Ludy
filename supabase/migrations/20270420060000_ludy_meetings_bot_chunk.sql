@@ -196,13 +196,19 @@ BEGIN
   IF v_org IS NULL OR ludy_kernel.ctx_user_id() IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' OR NOT ludy_meetings.is_meeting_recorder(v_org, p_meeting) THEN
     RAISE EXCEPTION 'BOT_NOT_RECORDER' USING ERRCODE = '42501';
   END IF;
-  -- A piece was stored for this meeting: the capture is not "never started", so it stays as it is.
-  IF EXISTS (SELECT 1 FROM ludy_meetings.live_chunk k WHERE k.org_id = v_org AND k.meeting_id = p_meeting) THEN
+  -- Final media or an ended meeting is never restarted, even when live_chunk was discarded or started_at was unset.
+  IF EXISTS (SELECT 1 FROM ludy_meetings.meeting m WHERE m.org_id = v_org AND m.id = p_meeting AND m.ended_at IS NOT NULL) THEN
+    RETURN false;
+  END IF;
+  -- A piece or final recording was stored for this meeting: the capture is not "never started", so it stays as it is.
+  IF EXISTS (SELECT 1 FROM ludy_meetings.live_chunk k WHERE k.org_id = v_org AND k.meeting_id = p_meeting)
+     OR EXISTS (SELECT 1 FROM ludy_meetings.audio_segment a WHERE a.org_id = v_org AND a.meeting_id = p_meeting)
+     OR EXISTS (SELECT 1 FROM ludy_meetings.meeting_video mv WHERE mv.org_id = v_org AND mv.meeting_id = p_meeting) THEN
     RETURN false;
   END IF;
   DELETE FROM ludy_meetings.capture_session c
    WHERE c.org_id = v_org AND c.meeting_id = p_meeting AND c.kind = 'bot'
-     AND (c.ended_at IS NOT NULL OR c.last_seen_at < pg_catalog.now() - interval '90 seconds');
+     AND (c.ended_reason IN ('stopped', 'lost') OR (c.ended_at IS NULL AND c.last_seen_at < pg_catalog.now() - interval '90 seconds'));
   GET DIAGNOSTICS v_gone = ROW_COUNT;
   IF v_gone = 0 THEN
     RETURN false;

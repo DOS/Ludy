@@ -284,6 +284,10 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     await send(kept.actor, piece(kept.meetingId));
     await sqlAdmin("UPDATE ludy_meetings.capture_session SET last_seen_at = now() - interval '5 minutes' WHERE meeting_id = $1", [kept.meetingId]);
     expect(await refusal(start('other', kept.meetingId))).toMatchObject({ code: 'LIVE_CLOSED' });
+    // Final media (ended_reason = 'media') never restarts even with zero live_chunk rows and ended_at NULL.
+    const mediaEnded = await liveBot('other');
+    await sqlAdmin("UPDATE ludy_meetings.capture_session SET ended_at = now(), ended_reason = 'media' WHERE meeting_id = $1", [mediaEnded.meetingId]);
+    expect(await refusal(start('other', mediaEnded.meetingId))).toMatchObject({ code: 'LIVE_CLOSED' });
   });
 
   it('refuses a piece with BOT_OFF while the deployment switch is off', async () => {

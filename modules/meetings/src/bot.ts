@@ -61,8 +61,12 @@ export const meetingBotStart = defineCommand({
     if (meeting.ended_at !== null) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
     const call = captureCallOf(input.joinUrl);
     if (call === null || call.platform !== 'zoom') throw new DomainError('BOT_PLATFORM_UNSUPPORTED', 422, 'The bot joins Zoom calls only');
-    // One lock per meeting, shared with the recording's own commands: a start and a piece or a stop of the same meeting never run side by side.
+    // Lock order matches meetings.bot.chunk, meetingRecordingStopped, and recordSealedMedia: live media advisory lock first, then meeting row, then capture/session.
+    await lockMeetingMedia(ctx, input.meetingId);
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const { rows: lockedMeeting } = await sql<{ ended: boolean }>`
+      SELECT (ended_at IS NOT NULL) AS ended FROM ludy_meetings.meeting WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.meetingId}::uuid`.execute(ctx.trx);
+    if (lockedMeeting[0]?.ended === true) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
     // A meeting has one capture row for its whole life (capture_session_meeting_uq): when it has one, the meeting is either being recorded by something (the call is held) or its recording is over.
     const { rows: existing } = await sql<{ kind: CaptureRunning['kind']; since: Date | string; live: boolean }>`
       SELECT kind, started_at AS since, (ended_at IS NULL AND last_seen_at >= pg_catalog.now() - interval '90 seconds') AS live
