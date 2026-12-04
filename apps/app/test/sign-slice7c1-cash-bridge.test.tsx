@@ -114,9 +114,11 @@ function renderWithIntl(node: React.ReactElement, locale: 'vi' | 'en' = 'vi') {
 beforeEach(() => {
   testState.modules = ['sign', 'finance', 'crm'];
   testState.throwOnModules = false;
+  testState.qc.clear();
 });
 
 afterEach(() => {
+  testState.qc.clear();
   vi.restoreAllMocks();
 });
 
@@ -471,6 +473,112 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
       />,
     );
     expect(unconfiguredHtml).toBe('');
+  });
+
+  it('links disabled invoice draft button to rendered warning note IDs via aria-describedby (#6295)', () => {
+    const tagByTestId = (html: string, tag: string, testId: string) =>
+      html.match(new RegExp(`<${tag}[^>]*data-testid="${testId}"[^>]*>`))?.[0] ?? '';
+    const attrOf = (tagHtml: string, name: string) =>
+      tagHtml.match(new RegExp(`\\s${name}="([^"]+)"`))?.[1] ?? null;
+
+    const orderId = '01900000-0000-7000-8000-000000000310';
+    const cancelledOrder: SalesOrder = {
+      id: orderId,
+      number: 'SO-2026-310',
+      quoteId: '01900000-0000-7000-8000-000000000315',
+      quoteNumber: 'BG-2026-310',
+      dealId: '01900000-0000-7000-8000-000000000311',
+      dealTitle: 'Deal 310',
+      partyId: '01900000-0000-7000-8000-000000000312',
+      buyerName: 'Cong ty 310',
+      orderDate: '2026-12-01',
+      status: 'cancelled',
+      subtotal: '1000000',
+      vatAmount: '100000',
+      total: '1100000',
+      lineCount: 1,
+      version: 1,
+      confirmedAt: '2026-12-01T08:00:00Z',
+      cancelledAt: '2026-12-02T08:00:00Z',
+      issuerEntityId: '01900000-0000-7000-8000-000000000313',
+      currency: 'VND',
+      buyer: {
+        kind: 'business',
+        name: 'Cong ty 310',
+        taxCode: '0301234567',
+        address: null,
+        email: null,
+      },
+      acceptedVia: null,
+      cancelReason: 'Khach doi ke hoach',
+      lines: [],
+      deliveries: [],
+    };
+    const orderEnvelope = {
+      id: '01900000-0000-7000-8000-000000000314',
+      title: 'Hop dong don hang da huy',
+      status: 'completed',
+      sealStatus: 'sealed',
+      certificateCode: 'CERT-6295',
+      sourceKind: 'crm_order',
+      sourceId: orderId,
+      createdAt: '2026-12-01T08:00:00Z',
+    };
+
+    // Standalone finance-enabled card: invoice button is enabled and has no aria-describedby.
+    const enabledHtml = renderWithIntl(
+      <PostSealBridgeCard
+        slug="acme"
+        envelope={{ ...orderEnvelope, sourceKind: 'standalone', sourceId: null }}
+        deposit={null}
+        canEdit
+      />,
+    );
+    const enabledBtn = tagByTestId(enabledHtml, 'button', 'post-seal-create-invoice-btn');
+    expect(enabledBtn).not.toMatch(/\sdisabled(=""|\s|>)/);
+    expect(attrOf(enabledBtn, 'aria-describedby')).toBeNull();
+
+    // Pending crm_order query (no cached order yet, CRM on): disabled without dangling aria-describedby.
+    const pendingHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={orderEnvelope} deposit={null} canEdit />,
+    );
+    const pendingBtn = tagByTestId(pendingHtml, 'button', 'post-seal-create-invoice-btn');
+    expect(pendingBtn).toMatch(/\sdisabled(=""|\s|>)/);
+    expect(attrOf(pendingBtn, 'aria-describedby')).toBeNull();
+
+    // CRM disabled with no cached order: aria-describedby points to post-seal-crm-disabled-note ID.
+    testState.modules = ['sign', 'finance'];
+    const crmDisabledHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={orderEnvelope} deposit={null} canEdit />,
+    );
+    const crmDisabledBtn = tagByTestId(crmDisabledHtml, 'button', 'post-seal-create-invoice-btn');
+    const crmNoteId = attrOf(tagByTestId(crmDisabledHtml, 'p', 'post-seal-crm-disabled-note'), 'id');
+    expect(crmNoteId).toMatch(/-crm-disabled-note$/);
+    expect(attrOf(crmDisabledBtn, 'aria-describedby')).toBe(crmNoteId);
+    expect(crmDisabledHtml).not.toContain('post-seal-order-cancelled-note');
+
+    // CRM enabled with cancelled cached order: aria-describedby points to post-seal-order-cancelled-note ID.
+    testState.modules = ['sign', 'finance', 'crm'];
+    testState.qc.setQueryData(['crm', 'salesOrders', 'get', { orderId }], cancelledOrder);
+    const cancelledHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={orderEnvelope} deposit={null} canEdit />,
+    );
+    const cancelledBtn = tagByTestId(cancelledHtml, 'button', 'post-seal-create-invoice-btn');
+    const cancelledNoteId = attrOf(tagByTestId(cancelledHtml, 'p', 'post-seal-order-cancelled-note'), 'id');
+    expect(cancelledNoteId).toMatch(/-order-cancelled-note$/);
+    expect(attrOf(cancelledBtn, 'aria-describedby')).toBe(cancelledNoteId);
+
+    // Both notes rendered at once (cached cancelled order + CRM disabled): combines both IDs in aria-describedby.
+    testState.modules = ['sign', 'finance'];
+    const bothHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={orderEnvelope} deposit={null} canEdit />,
+    );
+    const bothBtn = tagByTestId(bothHtml, 'button', 'post-seal-create-invoice-btn');
+    const bothCrmId = attrOf(tagByTestId(bothHtml, 'p', 'post-seal-crm-disabled-note'), 'id');
+    const bothOrderId = attrOf(tagByTestId(bothHtml, 'p', 'post-seal-order-cancelled-note'), 'id');
+    expect(bothCrmId).toMatch(/-crm-disabled-note$/);
+    expect(bothOrderId).toMatch(/-order-cancelled-note$/);
+    expect(attrOf(bothBtn, 'aria-describedby')).toBe(`${bothCrmId} ${bothOrderId}`);
   });
 
   it('compares decimals exactly, guards VAT double-charging, ignores mismatched KYC, and gates OrderSignHandoff', () => {
