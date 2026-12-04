@@ -56,6 +56,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
   let workerPool: pg.Pool;
   let orgId = '';
   let otherOrgId = '';
+  let foreignOrgId = '';
   let boardId = '';
   let projectId = '';
   let otherBoardId = '';
@@ -164,9 +165,10 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Bản sao')).orgId;
     otherOrgId = (await createOrg(runtime, asUser('owner2'), 'Công ty Khác')).orgId;
+    foreignOrgId = (await createOrg(runtime, asUser('owner2'), 'Công ty Ngoại Lai')).orgId;
     await sqlAdmin("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'admin')", [orgId, users.recorder, users.attendee, users.admin]);
     await exec('recorder', 'crm.pipeline.setup', {});
-    await runtime.execute('crm.pipeline.setup', {}, { actor: asUser('owner2'), orgId: otherOrgId });
+    await runtime.execute('crm.pipeline.setup', {}, { actor: asUser('owner2'), orgId: foreignOrgId });
     for (const [org, owner, slug] of [[orgId, users.owner, 'bang-a'], [otherOrgId, users.owner2, 'bang-b']] as const) {
       const board = (await sqlAdmin<{ id: string }>('INSERT INTO ludy_projects.roadmap_board (org_id, slug, title, created_by) VALUES ($1, $2, $3, $4) RETURNING id', [org, slug, `Bảng ${slug}`, owner]))[0]?.id as string;
       const project = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by) VALUES ($1, $2, 'org', $3, $3) RETURNING id", [org, `Dự án ${slug}`, owner]))[0]?.id as string;
@@ -467,8 +469,8 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     const dealTask = await seedDealUpdateTask(gone);
     const editedTask = await seedDealUpdateTask(gone);
     const otherDealTask = await seedDealUpdateTask(other);
-    const foreignMeeting = await seedMeeting('owner2', otherOrgId);
-    const foreignDealTask = await seedDealUpdateTask(foreignMeeting, { org: otherOrgId, recorder: 'owner2' });
+    const foreignMeeting = await seedMeeting('owner2', foreignOrgId);
+    const foreignDealTask = await seedDealUpdateTask(foreignMeeting, { org: foreignOrgId, recorder: 'owner2' });
 
     // Moving status to done bumps revision without editing description; noteFromSource stays and the note still clears on delete.
     expect((await taskRow(dealTask))?.source_ref).toEqual({ type: 'meetings.meeting', id: gone, noteFromSource: true });
@@ -522,7 +524,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     expect((await taskRow(accepted.taskId))?.description).toBe(ACTION_NOTE);
     expect((await taskRow(triaged.taskId))?.description).toBe('Mô tả phân loại đã nhận');
     expect((await taskRow(otherDealTask))?.description).toContain(CANARY);
-    expect((await taskRow(foreignDealTask, otherOrgId))?.description).toContain(CANARY);
+    expect((await taskRow(foreignDealTask, foreignOrgId))?.description).toContain(CANARY);
     await noCanaryInAudit();
   });
 
@@ -589,6 +591,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
       recurrence: { cadence: 'weekly', interval: 1, weekday: 1, timeZone: 'Asia/Ho_Chi_Minh' },
     });
     await exec('owner', 'kernel.task.set_status', { id: dealTask, status: 'done' });
+    await sqlAdmin("UPDATE ludy_projects.project_task SET recurrence_next_at = now() - interval '1 hour' WHERE org_id = $1 AND project_id = $2 AND task_id = $3", [orgId, projectId, dealTask]);
     const advanced = await worker.execute<{ createdTaskId: string | null; reason: string }>(
       'projects.recurring.advance',
       { projectId, taskId: dealTask },
@@ -620,7 +623,7 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     const goneLegacy = await insertTask(orgId, `${CANARY} legacy`, { type: 'meetings.meeting', id: goneId });
     const goneEdited = await insertTask(orgId, 'Người dùng đã sửa', { type: 'meetings.meeting', id: goneId });
     await exec('owner', 'kernel.task.update', { id: goneEdited, description: 'Người dùng đã sửa bản 2' });
-    const foreignGone = await insertTask(otherOrgId, `${CANARY} foreign`, { type: 'meetings.meeting', id: goneId, noteFromSource: true });
+    const foreignGone = await insertTask(foreignOrgId, `${CANARY} foreign`, { type: 'meetings.meeting', id: goneId, noteFromSource: true });
 
     const triageGoneId = (
       await sqlAdmin<{ id: string }>(
@@ -631,13 +634,13 @@ suite('the copies of a meeting in roadmap signals and triage items (#6037)', () 
     const goneTriaged = await exec<{ taskId: string }>('owner', 'projects.triage.accept', { itemId: triageGoneId });
 
     const { readFileSync } = await import('node:fs');
-    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270421010000_ludy_meetings_deal_update_note_clear.sql', import.meta.url)), 'utf8');
+    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270421020000_ludy_meetings_deal_update_note_clear.sql', import.meta.url)), 'utf8');
     const backfill = file.slice(file.indexOf('-- The backfill:'));
     await admin((c) => c.query(backfill));
 
     expect((await taskRow(goneMarked))?.description).toBeNull();
     expect((await taskRow(goneLegacy))?.description).toBeNull();
-    expect((await taskRow(foreignGone, otherOrgId))?.description).toBeNull();
+    expect((await taskRow(foreignGone, foreignOrgId))?.description).toBeNull();
     expect((await taskRow(liveTask))?.description).toContain(CANARY);
     expect((await taskRow(goneEdited))?.description).toBe('Người dùng đã sửa bản 2');
     expect((await taskRow(goneTriaged.taskId))?.description).toBe('Ghi chú phân loại cũ');
