@@ -829,7 +829,7 @@ export const emailCampaignAnalytics = defineQuery({
   },
 });
 
-async function insertCampaignDraftRow(
+export async function insertCampaignDraftRow(
   ctx: CommandContext,
   input: {
     name: string;

@@ -15650,7 +15650,7 @@ export const vi = {
     memberSwitch: 'Cho thành viên tự kết nối ứng dụng AI của họ',
     memberSwitchHint: 'Mặc định tắt. Khi bật, thành viên hoặc người chỉ xem kết nối được một ứng dụng AI chỉ đọc những gì họ nhìn thấy ở đây. Tắt đi thì mọi kết nối như vậy của thành viên hoặc người chỉ xem dừng ở yêu cầu tiếp theo của ứng dụng; kết nối của bạn và của quản trị viên vẫn giữ.',
     none: 'Chưa có ứng dụng AI nào kết nối.',
-    scope: { ludy_read: 'Chỉ đọc', ludy_member_read: 'Đọc các mục riêng tư của bạn', ludy_social_draft: 'Soạn bản nháp bài đăng Engage', ludy_engage_write: 'Làm việc trong Hộp thư và CRM của Engage', ludy_ads_draft: 'Lưu bản nháp quảng cáo', ludy_reads_writes: 'Đọc dữ liệu và ghi những việc đã liệt kê' },
+    scope: { ludy_read: 'Chỉ đọc', ludy_member_read: 'Đọc các mục riêng tư của bạn', ludy_social_draft: 'Soạn bản nháp bài đăng Engage', ludy_engage_write: 'Làm việc trong Hộp thư và CRM của Engage và lưu bản nháp chiến dịch Email', ludy_ads_draft: 'Lưu bản nháp quảng cáo', ludy_reads_writes: 'Đọc dữ liệu và ghi những việc đã liệt kê' },
     givenBy: 'Do {name} cho phép',
     lastUsed: 'dùng gần nhất {at}',
     neverUsed: 'chưa dùng lần nào',

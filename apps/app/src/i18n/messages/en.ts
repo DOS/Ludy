@@ -15649,7 +15649,7 @@ export const en = {
     memberSwitch: 'Let members connect their own AI app',
     memberSwitchHint: 'Off by default. When on, a member or viewer can connect an AI app that reads only what they can see here. Turning it off ends every such connection of a member or viewer at the app’s next request; yours and the admins’ stay.',
     none: 'No AI app is connected.',
-    scope: { ludy_read: 'Read only', ludy_member_read: 'Reads your private items', ludy_social_draft: 'Writes Engage post drafts', ludy_engage_write: 'Works in the Engage inbox and CRM', ludy_ads_draft: 'Saves ad drafts', ludy_reads_writes: 'Reads data and writes what is listed' },
+    scope: { ludy_read: 'Read only', ludy_member_read: 'Reads your private items', ludy_social_draft: 'Writes Engage post drafts', ludy_engage_write: 'Works in the Engage inbox and CRM and saves Email campaign drafts', ludy_ads_draft: 'Saves ad drafts', ludy_reads_writes: 'Reads data and writes what is listed' },
     givenBy: 'Allowed by {name}',
     lastUsed: 'last used {at}',
     neverUsed: 'never used',

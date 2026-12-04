@@ -18,6 +18,7 @@ import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime'
 import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpPartyCreate } from '@ludy/kernel';
 import type { McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
+import { mcpEmailCampaignDraftSave } from '@ludy/mod-email';
 import { mcpDealCreate, mcpDealMove, mcpNextStepDone, mcpNextStepSnooze, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
@@ -222,6 +223,23 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       project: (v) => ({
         ...pick(v, ['id', 'status', 'revision', 'maxSpend', 'currency']),
         issues: Array.isArray(v.issues) ? (v.issues as Obj[]).map((i) => pick(i, ['code', 'severity', 'field'])) : [],
+      }),
+    }),
+    tool({
+      name: 'ludy_email_campaign_draft_save',
+      module: 'email',
+      scope: ENGAGE,
+      title: 'Save an Email campaign draft',
+      description: `Saves ONE NEW Email campaign DRAFT: a name, the topic and audience it goes to (topicId and audienceId from ludy_email_topics and ludy_email_audiences), the language, the sender's local part (the domain is the organization's verified one), an optional reply-to, the subject, the preheader and the content blocks (heading, text, button, image, divider, columns, promo, footer). Ludy applies the same checks and the [QC] label a person's draft gets and answers with the draft's id, status, revision and the lint issues (code and severity). The draft is marked as written by an AI coworker; it is NOT submitted, approved, scheduled or sent: a person reads it in Email, changes it, sends it for review and approves it, and only then can scheduling it be proposed. Every call makes a new draft and edits none, so do not repeat one that succeeded. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpEmailCampaignDraftSave,
+      outputSchema: {
+        type: 'object',
+        properties: { id: ID, status: { enum: ['draft'] }, revision: { type: 'integer' }, aiDrafted: { type: 'boolean' }, issues: { type: 'array', items: { type: 'object', properties: { code: ID, severity: { enum: ['error', 'warning'] } }, required: ['code', 'severity'] } } },
+        required: ['id', 'status', 'revision', 'aiDrafted', 'issues'],
+      },
+      project: (v) => ({
+        ...pick(v, ['id', 'status', 'revision', 'aiDrafted']),
+        issues: Array.isArray(v.lintIssues) ? (v.lintIssues as Obj[]).map((i) => pick(i, ['code', 'severity'])) : [],
       }),
     }),
   ];
