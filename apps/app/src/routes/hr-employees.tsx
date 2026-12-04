@@ -69,7 +69,7 @@ import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, FieldError, PageHeader, TableSkeleton, fieldControl, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
@@ -1982,7 +1982,7 @@ export function Detail({
   const linkableMembers = members.filter((m) => m.role !== 'viewer');
   const erase = useMutation(run(() => client.hr.payroll.employees.erase({ employeeId }), () => setConfirmErase(false)));
   if (q.isPending) return <TableSkeleton columns={3} />;
-  if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
+  if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const e = q.data;
   const active = e.status === 'active' && !e.erased;
   const none = <span className="text-subtle-foreground">{t('none')}</span>;
