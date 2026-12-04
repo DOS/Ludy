@@ -2,7 +2,7 @@
 // The numbered facts of the brief before a meeting (#3543): one fixed order and numbering both the model's prompt and the page use, the day a task is due as the Vietnam day (a day starts at 17:00 UTC the
 // evening before, so a slice of the instant is a day early), and the amounts as the books write them.
 import { describe, expect, it } from 'vitest';
-import { briefItemDue, briefLines, groupedAmount, vnDateOf, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
+import { briefItemDue, briefLines, groupedAmount, vnDateOf, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
 
 const ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const item = (over: Partial<BriefFacts['items'][number]> = {}): BriefFacts['items'][number] => ({
@@ -62,6 +62,7 @@ describe('the numbered facts', () => {
           { currency: 'VND', amount: '25000000' },
           { currency: 'USD', amount: '1200.5' },
         ],
+        omittedCurrencyCount: 0,
         oldestPayableDate: '2026-11-01',
         recentBills: [
           { id: ID, number: 'HD-003', date: '2026-11-25', total: '15000000', currency: 'VND', paid: false },
@@ -82,12 +83,35 @@ describe('the numbered facts', () => {
     expect(lines[1]?.text).toBe('Recent supplier bill for NCC Minh Long: number: HD-003; date: 2026-11-25; total: 15.000.000 VND; unpaid');
     expect(lines[3]?.text).toBe('Recent supplier bill for NCC Minh Long: number: HD-001; date: 2026-10-15; total: 8.000.000 VND; paid');
 
+    const withOneOmitted = briefLines({
+      ...supplierFacts,
+      supplier: { ...supplierFacts.supplier!, payableCount: 6, omittedCurrencyCount: 1 },
+    });
+    expect(withOneOmitted[0]?.text).toBe('Supplier payable for NCC Minh Long: 25.000.000 VND, 1.200,5 USD; +1 other currency; 6 unpaid bills; since 2026-11-01');
+
+    const withTwoOmitted = briefLines({
+      ...supplierFacts,
+      supplier: { ...supplierFacts.supplier!, payableCount: 7, omittedCurrencyCount: 2 },
+    });
+    expect(withTwoOmitted[0]?.text).toBe('Supplier payable for NCC Minh Long: 25.000.000 VND, 1.200,5 USD; +2 other currencies; 7 unpaid bills; since 2026-11-01');
+
+    const parsedDefaults = zBriefSupplier.parse({
+      partyId: ID,
+      payableCount: 1,
+      payableTotals: [{ currency: 'VND', amount: '1000' }],
+      oldestPayableDate: null,
+      recentBills: [],
+    });
+    expect(parsedDefaults.omittedCurrencyCount).toBe(0);
+    expect(zBriefSupplier.safeParse({ ...parsedDefaults, omittedCurrencyCount: -1 }).success).toBe(false);
+
     const paidOnly = briefLines({
       ...supplierFacts,
       supplier: {
         partyId: ID,
         payableCount: 0,
         payableTotals: [],
+        omittedCurrencyCount: 0,
         oldestPayableDate: null,
         recentBills: [{ id: ID, number: 'HD-001', date: '2026-10-15', total: '8000000', currency: 'VND', paid: true }],
       },

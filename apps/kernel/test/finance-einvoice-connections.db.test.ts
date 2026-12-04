@@ -231,7 +231,16 @@ suite('e-invoice provider connections (#2501)', () => {
     for (const who of [member, viewer]) expect(await call('connections/test', who, { id })).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
     const tested = await call('connections/test', owner, { id });
     expect(tested.status).toBe(200);
-    expect(tested.body).toMatchObject({ state: 'works', added: 2, series: [{ templateNo: '1', symbol: 'C26TSB', isDefault: true }, { templateNo: '2', symbol: 'C26TSM', isDefault: false }] });
+    expect(tested.body).toMatchObject({
+      state: 'works',
+      added: 4,
+      series: [
+        { templateNo: '1', symbol: 'C26MSB', isDefault: false },
+        { templateNo: '1', symbol: 'C26TSB', isDefault: true },
+        { templateNo: '1', symbol: 'K26TSB', isDefault: false },
+        { templateNo: '2', symbol: 'C26TSM', isDefault: false },
+      ],
+    });
     const [after] = (await call('connections/list', member)).body as Array<{ lastTestState: string; lastTestedAt: string }>;
     expect(after).toMatchObject({ lastTestState: 'works', lastTestedAt: expect.any(String) });
     // A second test adds nothing and keeps the default.
@@ -242,7 +251,12 @@ suite('e-invoice provider connections (#2501)', () => {
     const second = tested.body.series.find((s: { symbol: string }) => s.symbol === 'C26TSM') as { id: string };
     expect(await call('series/setDefault', member, { seriesId: second.id })).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
     const moved = await call('series/setDefault', adminUser, { seriesId: second.id });
-    expect(moved.body.series.map((s: { symbol: string; isDefault: boolean }) => [s.symbol, s.isDefault])).toEqual([['C26TSB', false], ['C26TSM', true]]);
+    expect(moved.body.series.map((s: { symbol: string; isDefault: boolean }) => [s.symbol, s.isDefault])).toEqual([
+      ['C26MSB', false],
+      ['C26TSB', false],
+      ['K26TSB', false],
+      ['C26TSM', true],
+    ]);
     expect((await call('series/setDefault', owner, { seriesId: randomUUID() })).body).toMatchObject({ code: 'EINVOICE_SERIES_NOT_FOUND' });
     // The audit facts name ids, a state and a count, never the tax code.
     const audits = await rows<{ command: string; detail: Record<string, unknown>; target_id: string | null }>(
@@ -261,7 +275,7 @@ suite('e-invoice provider connections (#2501)', () => {
     expect(await rows('SELECT status FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgId, connectionId])).toEqual([{ status: 'revoked' }]);
     expect(await rows('SELECT 1 FROM ludy_kernel.credential WHERE org_id = $1', [orgId])).toEqual([]);
     expect((await call('connections/disconnect', owner, { id })).body).toEqual({ removed: false });
-    expect(Number((await rows<{ n: string }>('SELECT count(*) AS n FROM ludy_finance.einvoice_series WHERE org_id = $1', [orgId]))[0]?.n)).toBe(2);
+    expect(Number((await rows<{ n: string }>('SELECT count(*) AS n FROM ludy_finance.einvoice_series WHERE org_id = $1', [orgId]))[0]?.n)).toBe(4);
     // Connecting again is a new connection of the same account.
     const again = await call('connections/connect', owner, connectInput());
     expect(again.status).toBe(200);

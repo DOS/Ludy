@@ -101,8 +101,8 @@ suite('the notice of an error in the non-core content of an issued sales e-invoi
       });
     }
     const o = { orgId, owner, admin: adminUser, entityId: entity, seriesId: '' };
-    const synced = await execute<{ series: Array<{ id: string }> }>(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' });
-    o.seriesId = synced.series[0]?.id ?? '';
+    const synced = await execute<{ series: Array<{ id: string; isDefault: boolean }> }>(o, 'finance.einvoice_series.sync', { legalEntityId: null, provider: 'sandbox' });
+    o.seriesId = synced.series.find((s) => s.isDefault)?.id ?? synced.series[0]?.id ?? '';
     return o;
   }
   const execute = <T>(o: { orgId: string; owner: string }, name: string, input: unknown, user = o.owner) => rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });

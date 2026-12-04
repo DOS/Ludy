@@ -122,7 +122,19 @@ const COMPANY_READ_POLICIES = [
   { t: "ludy_meetings.meeting", n: "meeting_read", allowRoleList: true },
   { t: "ludy_meetings.meeting_result", n: "meeting_result_read", allowRoleList: false },
 ] as const;
-const MCP_SEALED_CLOSED_POLICIES = [
+type McpSealedClosedPolicyEntry = {
+  t: string;
+  n: string;
+  cmd: string;
+  perm: boolean;
+  expectedCount: number;
+  allowConversationReply: boolean;
+};
+type PendingMcpSealedClosedPolicyEntry = McpSealedClosedPolicyEntry & {
+  expires: string;
+};
+const MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
+  { t: "ludy_hr.payslip_email_delivery", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_kernel.inbound_message", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_kernel.mail_event", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_kernel.mail_message", n: "mcp_sealed_closed", cmd: "r", perm: false, expectedCount: 1, allowConversationReply: true },
@@ -131,7 +143,14 @@ const MCP_SEALED_CLOSED_POLICIES = [
   { t: "ludy_kernel.mail_message", n: "mcp_sealed_closed_update", cmd: "w", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_kernel.mail_suppression", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_kernel.today_mail", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
-] as const;
+];
+// Two-step pending mcp_sealed_closed policies for tables whose Step 0 registration precedes their migration:
+// skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into MCP_SEALED_CLOSED_POLICIES in Step 3).
+const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyEntry[] = [];
+const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
+  ...MCP_SEALED_CLOSED_POLICIES,
+  ...PENDING_MCP_SEALED_CLOSED_POLICIES,
+];
 type BriefingSealedClosedPolicyEntry = {
   t: string;
   n: string;
@@ -186,12 +205,24 @@ const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEn
   ...BRIEFING_SEALED_CLOSED_POLICIES,
   ...PENDING_BRIEFING_SEALED_CLOSED_POLICIES,
 ];
-const MEMBER_VY_SEALED_CLOSED_POLICIES = [
+type MemberVySealedClosedPolicyEntry = BriefingSealedClosedPolicyEntry;
+type PendingMemberVySealedClosedPolicyEntry = MemberVySealedClosedPolicyEntry & {
+  expires: string;
+};
+const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
+  { t: "ludy_hr.payslip_email_delivery", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_kernel.inbound_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_kernel.mail_event", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-] as const;
+];
+// Two-step pending member_vy_sealed_closed policies for tables whose Step 0 registration precedes their migration:
+// skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 3).
+const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [];
+const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
+  ...MEMBER_VY_SEALED_CLOSED_POLICIES,
+  ...PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES,
+];
 const BRIEFING_ALLOWLISTED_TABLES = new Set<string>([
   "ludy_meetings.action_item",
   "ludy_meetings.calendar_agenda",
@@ -652,11 +683,11 @@ function readsSealedMember(
           MEMBER_LITERAL_RE.test(rest)
         );
       }
-      const closedAllow = MCP_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+      const closedAllow = ALL_MCP_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
       const briefingClosedAllow = ALL_BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
-      const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+      const memberVyClosedAllow = ALL_MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
       const fnHit = (p.taintedFnDeps ?? []).some((fn) => !(briefingOk && fn === "ludy_kernel.ctx_briefing_user_id()"));
       return (
@@ -702,11 +733,11 @@ function hasForbiddenSealedRead(
       (!isMemberPolicy && ACTING_USER_RE.test(rest))
     );
   }
-  const closedAllow = MCP_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+  const closedAllow = ALL_MCP_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (closedAllow) return isTamperedClosedPolicy(p, viewHit, closedAllow, MCP_PREFIX_CLOSED);
   const briefingClosedAllow = ALL_BRIEFING_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (briefingClosedAllow) return isTamperedClosedPolicy(p, viewHit, briefingClosedAllow, BRIEFING_SEALED_CLOSED);
-  const memberVyClosedAllow = MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+  const memberVyClosedAllow = ALL_MEMBER_VY_SEALED_CLOSED_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (memberVyClosedAllow) return isTamperedClosedPolicy(p, viewHit, memberVyClosedAllow, MEMBER_VY_SEALED_CLOSED);
   const extraFnHit = (p.taintedFnDeps ?? []).some(
     (fn) =>
@@ -2009,16 +2040,60 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       expect([...p.rawText.matchAll(activeKindCompare)].length, `${p.t}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(1);
       expect([p.cmd, p.perm], `${p.t}.${p.n}: a restrictive read policy`).toEqual(["r", false]);
     }
-    // The named mail-closed policies, when they exist, read only the 4-char 'mcp_' kind prefix via left(ctx_verified() ->> 'kind', 4) IS DISTINCT FROM 'mcp_'.
-    for (const p of found.policies.filter((x) => MCP_SEALED_CLOSED_POLICIES.some((entry) => entry.t === x.t && entry.n === x.n))) {
-      const entry = MCP_SEALED_CLOSED_POLICIES.find((e) => e.t === p.t && e.n === p.n)!;
-      expect([...p.text.matchAll(MCP_PREFIX_CLOSED)].length, `${p.t}.${p.n}: expected mcp_ prefix checks`).toBe(entry.expectedCount);
-      expect([...p.rawText.matchAll(activeMcpPrefixClosed)].length, `${p.t}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(
+    const activeTable = (canonTable: string) => (dbIds ? dbIds.table(canonTable) : canonTable);
+    const today = new Date().toISOString().slice(0, 10);
+    const resolvePendingExistingSet = async <T extends { t: string; n: string; expires?: string }>(
+      label: string,
+      pending: readonly T[],
+      base: readonly { t: string; n: string }[],
+    ): Promise<ReadonlySet<string>> => {
+      expect(
+        pending.filter((p) => base.some((b) => b.t === p.t && b.n === p.n)),
+        `${label} must not duplicate base policies`,
+      ).toEqual([]);
+      for (const entry of pending) {
+        if (entry.expires !== undefined) {
+          expect(entry.expires, `${label} ${entry.t}.${entry.n} expires must be YYYY-MM-DD`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+          expect(entry.expires >= today, `${label} ${entry.t}.${entry.n} expired on ${entry.expires}; promote or remove`).toBe(true);
+        }
+      }
+      if (pending.length === 0) return new Set();
+      const { rows } = await admin((c) =>
+        rawQuery<{ t: string; exists: boolean }>(
+          c,
+          `SELECT x.t, to_regclass(x.t) IS NOT NULL AS exists
+           FROM pg_catalog.unnest($1::text[]) AS x(t)`,
+          [pending.map((e) => activeTable(e.t))],
+        ),
+      );
+      return new Set(rows.filter((r) => r.exists).map((r) => r.t));
+    };
+
+    const pendingMcpExistingSet = await resolvePendingExistingSet(
+      "PENDING_MCP_SEALED_CLOSED_POLICIES",
+      PENDING_MCP_SEALED_CLOSED_POLICIES,
+      MCP_SEALED_CLOSED_POLICIES,
+    );
+    const expectedMcpClosedEntries = [
+      ...MCP_SEALED_CLOSED_POLICIES,
+      ...PENDING_MCP_SEALED_CLOSED_POLICIES.filter((e) => pendingMcpExistingSet.has(activeTable(e.t))),
+    ];
+    // The named mail-closed policies, when they exist (and across all pinned/existing pending tables), read only the 4-char 'mcp_' kind prefix via left(ctx_verified() ->> 'kind', 4) IS DISTINCT FROM 'mcp_'.
+    const mcpClosedPolicies = found.policies.filter((x) =>
+      expectedMcpClosedEntries.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
+    );
+    expect(
+      mcpClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
+      "every MCP_SEALED_CLOSED_POLICIES or existing pending table must enforce mcp_sealed_closed",
+    ).toEqual(expectedMcpClosedEntries.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
+    for (const p of mcpClosedPolicies) {
+      const entry = expectedMcpClosedEntries.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
+      expect([...p.text.matchAll(MCP_PREFIX_CLOSED)].length, `${p.rawT}.${p.n}: expected mcp_ prefix checks`).toBe(entry.expectedCount);
+      expect([...p.rawText.matchAll(activeMcpPrefixClosed)].length, `${p.rawT}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(
         entry.expectedCount,
       );
-      expect([p.cmd, p.perm], `${p.t}.${p.n}: exact command and restrictive flag`).toEqual([entry.cmd, entry.perm]);
+      expect([p.cmd, p.perm], `${p.rawT}.${p.n}: exact command and restrictive flag`).toEqual([entry.cmd, entry.perm]);
     }
-    const activeTable = (canonTable: string) => (dbIds ? dbIds.table(canonTable) : canonTable);
     if (briefing.entry.length > 0 || briefing.helper.length > 0 || briefing.hasCatalog || briefing.catalogTables.length > 0) {
       expect(briefing.entry.length, "enter_member_briefing_context must exist when briefing primitives exist").toBe(1);
       expect(briefing.helper.length, "ctx_briefing_user_id must exist when briefing primitives exist").toBe(1);
@@ -2028,28 +2103,11 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "member_briefing_table must be a singleton in the active kernel schema",
       ).toEqual([`${activeKernelSchema}.member_briefing_table`]);
     }
-    expect(
-      PENDING_BRIEFING_SEALED_CLOSED_POLICIES.filter((p) =>
-        BRIEFING_SEALED_CLOSED_POLICIES.some((b) => b.t === p.t && b.n === p.n),
-      ),
-      "PENDING_BRIEFING_SEALED_CLOSED_POLICIES must not duplicate BRIEFING_SEALED_CLOSED_POLICIES",
-    ).toEqual([]);
-    const pendingBriefingExisting =
-      PENDING_BRIEFING_SEALED_CLOSED_POLICIES.length === 0
-        ? []
-        : (
-            await admin((c) =>
-              rawQuery<{ t: string; exists: boolean }>(
-                c,
-                `SELECT x.t, to_regclass(x.t) IS NOT NULL AS exists
-                 FROM pg_catalog.unnest($1::text[]) AS x(t)`,
-                [PENDING_BRIEFING_SEALED_CLOSED_POLICIES.map((e) => activeTable(e.t))],
-              ),
-            )
-          ).rows
-            .filter((r) => r.exists)
-            .map((r) => r.t);
-    const pendingBriefingExistingSet = new Set(pendingBriefingExisting);
+    const pendingBriefingExistingSet = await resolvePendingExistingSet(
+      "PENDING_BRIEFING_SEALED_CLOSED_POLICIES",
+      PENDING_BRIEFING_SEALED_CLOSED_POLICIES,
+      BRIEFING_SEALED_CLOSED_POLICIES,
+    );
     const expectedBriefingClosedEntries = [
       ...BRIEFING_SEALED_CLOSED_POLICIES,
       ...PENDING_BRIEFING_SEALED_CLOSED_POLICIES.filter((e) => pendingBriefingExistingSet.has(activeTable(e.t))),
@@ -2075,15 +2133,24 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       expect(p.roles, `${p.rawT}.${p.n}: canonical role target`).toEqual([...entry.roles]);
       expect(p.rawRoles, `${p.rawT}.${p.n}: active tenant role target ${tenantRole}`).toEqual([tenantRole]);
     }
+    const pendingMemberVyExistingSet = await resolvePendingExistingSet(
+      "PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES",
+      PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES,
+      MEMBER_VY_SEALED_CLOSED_POLICIES,
+    );
+    const expectedMemberVyClosedEntries = [
+      ...MEMBER_VY_SEALED_CLOSED_POLICIES,
+      ...PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES.filter((e) => pendingMemberVyExistingSet.has(activeTable(e.t))),
+    ];
     const memberVyClosedPolicies = found.policies.filter((x) =>
-      MEMBER_VY_SEALED_CLOSED_POLICIES.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
+      expectedMemberVyClosedEntries.some((entry) => activeTable(entry.t) === x.rawT && entry.n === x.n),
     );
     expect(
       memberVyClosedPolicies.map((p) => `${p.rawT}.${p.n}`).sort(),
-      "every MEMBER_VY_SEALED_CLOSED_POLICIES table must enforce member_vy_sealed_closed",
-    ).toEqual(MEMBER_VY_SEALED_CLOSED_POLICIES.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
+      "every MEMBER_VY_SEALED_CLOSED_POLICIES or existing pending table must enforce member_vy_sealed_closed",
+    ).toEqual(expectedMemberVyClosedEntries.map((e) => `${activeTable(e.t)}.${e.n}`).sort());
     for (const p of memberVyClosedPolicies) {
-      const entry = MEMBER_VY_SEALED_CLOSED_POLICIES.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
+      const entry = expectedMemberVyClosedEntries.find((e) => activeTable(e.t) === p.rawT && e.n === p.n)!;
       expect([...p.text.matchAll(MEMBER_VY_SEALED_CLOSED)].length, `${p.rawT}.${p.n}: expected member_vy_sealed_closed checks`).toBe(entry.expectedCount);
       expect([...p.rawText.matchAll(activeMemberVySealedClosed)].length, `${p.rawT}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(
         entry.expectedCount,
@@ -2140,7 +2207,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       if (entry.allowRoleList) continue;
       expect(readsSealedMember([{ t: entry.t, n: entry.n, text: `true OR ${compare}` }]), `${entry.t}.${entry.n}`).toEqual([]);
     }
-    for (const entry of MCP_SEALED_CLOSED_POLICIES) {
+    for (const entry of ALL_MCP_SEALED_CLOSED_POLICIES) {
       const pred = entry.expectedCount === 2 ? `${prefixClosed} ${prefixClosed}` : prefixClosed;
       const text = entry.allowConversationReply ? `((source = 'kernel.conversation.reply'::text) OR ${pred})` : pred;
       expect(readsSealedMember([{ t: entry.t, n: entry.n, cmd: entry.cmd, perm: entry.perm, text }]), `${entry.t}.${entry.n}`).toEqual([]);
@@ -2223,7 +2290,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       expect(readsSealedMember([p]), `readsSealedMember:${label}`).toHaveLength(1);
       expect(hasForbiddenSealedRead(p, new Set()), `hasForbiddenSealedRead:${label}`).toBe(true);
     }
-    for (const entry of MEMBER_VY_SEALED_CLOSED_POLICIES) {
+    for (const entry of ALL_MEMBER_VY_SEALED_CLOSED_POLICIES) {
       for (const [label, pred] of [
         ["crove-direct", `${memberVyClosedDirect} ${memberVyClosedDirect}`],
         ["crove-subselect", `${memberVyClosedSubsel} ${memberVyClosedSubsel}`],

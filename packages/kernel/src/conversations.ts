@@ -5709,6 +5709,7 @@ export interface HistoryDeferredThread {
   id: string;
   videoId: string;
   since: string;
+  pageToken?: string;
 }
 
 export interface HistoryUncertainPages {
@@ -5738,7 +5739,7 @@ function parseUncertainPages(raw: unknown): HistoryUncertainPages {
   if (Array.isArray(obj.deferredThreads)) {
     for (const item of obj.deferredThreads.slice(0, 20)) {
       if (!item || typeof item !== 'object') continue;
-      const d = item as { id?: unknown; videoId?: unknown; since?: unknown };
+      const d = item as { id?: unknown; videoId?: unknown; since?: unknown; pageToken?: unknown };
       if (
         typeof d.id === 'string' &&
         DEFERRED_THREAD_ID_RE.test(d.id) &&
@@ -5747,7 +5748,8 @@ function parseUncertainPages(raw: unknown): HistoryUncertainPages {
         typeof d.since === 'string' &&
         Number.isFinite(Date.parse(d.since))
       ) {
-        deferredThreads.push({ id: d.id, videoId: d.videoId, since: d.since });
+        const pageToken = typeof d.pageToken === 'string' && d.pageToken.length >= 1 && d.pageToken.length <= 200 ? d.pageToken : undefined;
+        deferredThreads.push({ id: d.id, videoId: d.videoId, since: d.since, ...(pageToken ? { pageToken } : {}) });
       }
     }
   }

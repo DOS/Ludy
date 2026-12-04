@@ -468,6 +468,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
       { currency: 'VND', amount: '35000000' },
       { currency: 'USD', amount: '1000.5' },
     ]);
+    expect(out.supplier?.omittedCurrencyCount).toBe(0);
     expect(out.supplier?.oldestPayableDate).toBe('2026-09-01');
     expect(out.supplier?.recentBills.map((b) => [b.number, b.date, b.total, b.currency, b.paid])).toEqual([
       ['HD-02', '2026-11-22', '7000000', 'VND', true],
@@ -507,5 +508,33 @@ suite("Vy's brief before a meeting (#3543)", () => {
     ]);
     expect(vyOut.dropped).toBe(1);
     expect(logged.join('\n')).not.toMatch(/35\.000\.000|18\.000\.000|Phú Thịnh/);
+  });
+
+  it('caps supplier payableTotals at 5 currencies (VND first) and reports omittedCurrencyCount when unpaid bills span 6+ currencies (#6320)', async () => {
+    const sup = await party('NCC Đa Tiền Tệ');
+    await purchaseBill(sup, 'MC-THB', '2026-08-15', '1000000', { currency: 'THB', foreignTotal: '1400' });
+    await purchaseBill(sup, 'MC-USD', '2026-09-01', '2500000', { currency: 'USD', foreignTotal: '100' });
+    await purchaseBill(sup, 'MC-SGD', '2026-09-10', '3500000', { currency: 'SGD', foreignTotal: '190' });
+    await purchaseBill(sup, 'MC-JPY', '2026-09-20', '4500000', { currency: 'JPY', foreignTotal: '27000' });
+    await purchaseBill(sup, 'MC-EUR', '2026-10-01', '5500000', { currency: 'EUR', foreignTotal: '210' });
+    await purchaseBill(sup, 'MC-AUD', '2026-10-15', '6500000', { currency: 'AUD', foreignTotal: '390' });
+    await purchaseBill(sup, 'MC-VND', '2026-11-01', '12000000');
+
+    const multiMeeting = await meeting('rec', 'Họp NCC nhiều ngoại tệ', -10, ['lan'], null);
+    await linkParty(multiMeeting, sup);
+
+    const out = await facts('lan', { meetingId: multiMeeting });
+    expect(out.supplier).not.toBeNull();
+    expect(out.supplier?.payableCount).toBe(7);
+    expect(out.supplier?.omittedCurrencyCount).toBe(2);
+    expect(out.supplier?.oldestPayableDate).toBe('2026-08-15');
+    expect(out.supplier?.payableTotals).toEqual([
+      { currency: 'VND', amount: '12000000' },
+      { currency: 'AUD', amount: '390' },
+      { currency: 'EUR', amount: '210' },
+      { currency: 'JPY', amount: '27000' },
+      { currency: 'SGD', amount: '190' },
+    ]);
+    expect(briefLines(out)[0]?.text).toContain('+2 other currencies');
   });
 });

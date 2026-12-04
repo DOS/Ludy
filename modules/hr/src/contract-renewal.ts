@@ -493,6 +493,7 @@ export const contractRenew = defineCommand({
   target: empTarget,
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['advance_terms_snapshot']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', EXCEPTION_ADDENDUM_COLUMNS),
   ],
   handler: async (ctx, input): Promise<HrWritten> => {

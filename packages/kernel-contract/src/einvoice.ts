@@ -8,6 +8,22 @@ import { zId, zLocalDate } from './schemas.ts';
 export const BUYER_KINDS = ['business', 'individual', 'consumer'] as const;
 export type BuyerKind = (typeof BUYER_KINDS)[number];
 
+export const EINVOICE_SERIES_KINDS = ['standard_coded', 'non_coded', 'cash_register'] as const;
+export type EInvoiceSeriesKind = (typeof EINVOICE_SERIES_KINDS)[number];
+export const zEInvoiceSeriesKind = z.enum(EINVOICE_SERIES_KINDS);
+
+// Circular 91 Appendix I series classification: optional leading template digit [0-9], then [CK][0-9]{2}[type][A-Z0-9]{2}.
+// Type letter 'M' at character 4 of the 6-char symbol is cash-register (MTT); else 'K' at character 1 is non-coded; else standard coded.
+export function classifyEInvoiceSeries(symbolOrSeries: string): EInvoiceSeriesKind | null {
+  const match = /^[0-9]?([CK][0-9]{2}([A-Z])[A-Z0-9]{2})$/.exec(symbolOrSeries.trim());
+  if (!match) return null;
+  const symbol = match[1] as string;
+  const typeLetter = match[2] as string;
+  if (typeLetter === 'M') return 'cash_register';
+  if (symbol.startsWith('K')) return 'non_coded';
+  return 'standard_coded';
+}
+
 // What an individual buyer may give instead of a tax code (Decree 123/2020 as read in plan einvoice-issue.md section 3a, row 4): the personal ID number (CCCD, 12 digits), a passport
 // number or the code of a unit with a budget relation (7 digits), one at a time. Personal data (class `national_id` in the finance manifest); the shapes are checked, never the person.
 export const BUYER_IDENTITY_KINDS = ['cccd', 'passport', 'budget_code'] as const;
@@ -156,7 +172,7 @@ export type EInvoiceCorrection = z.infer<typeof zEInvoiceCorrection>;
 
 // Starts a correcting draft from an issued invoice (#2504): "Điều chỉnh" or "Thay thế". The original's series, number and date are read from its stored row. The reason code is one of
 // Appendix XVII (refused while the list is empty); a buyer with a tax code needs the signed agreement file, an individual buyer none. EINVOICE_DRAFT_NOT_FOUND (404),
-// EINVOICE_ORIGINAL_NOT_ISSUED, EINVOICE_ORIGINAL_REPLACED, EINVOICE_CORRECTION_METHOD, EINVOICE_CORRECTION_OPEN (409), EINVOICE_REASON_CODE_INVALID, EINVOICE_AGREEMENT_REQUIRED (422),
+// EINVOICE_ORIGINAL_NOT_ISSUED, EINVOICE_ORIGINAL_REPLACED, EINVOICE_CORRECTION_METHOD, EINVOICE_CORRECTION_OPEN (409), EINVOICE_CASH_REGISTER_REPLACE_ONLY (422), EINVOICE_REASON_CODE_INVALID, EINVOICE_AGREEMENT_REQUIRED (422),
 // EINVOICE_AGREEMENT_FILE_NOT_FOUND (404). `rateNature` is what the person says the correction is about and `rateBasis` the basis the screen proposed and they confirmed (#3709): the command works the
 // basis out from the nature itself and refuses a different one with EINVOICE_RATE_BASIS_MISMATCH (422), so a stale screen cannot confirm a wrong rate.
 export const zEInvoiceStartCorrection = z.strictObject({
@@ -243,6 +259,8 @@ export const zEInvoiceDraft = z.object({
   legalEntityId: zId,
   state: z.string(),
   seriesId: zId.nullable(),
+  seriesSymbol: z.string().nullable(),
+  seriesKind: zEInvoiceSeriesKind.nullable(),
   date: z.string(),
   saleDate: z.string().nullable(),
   lateReason: z.string().nullable(),
@@ -291,6 +309,8 @@ export const zEInvoiceDraftSummary = z.object({
   buyerKind: z.enum(BUYER_KINDS),
   // The buyer has a tax code: with the kind it decides whether the screen asks for the agreement (#5266). Never the code itself.
   buyerHasTaxCode: z.boolean(),
+  seriesSymbol: z.string().nullable(),
+  seriesKind: zEInvoiceSeriesKind.nullable(),
   // Set on an adjusting or a replacing invoice (#2504): its method and the issued draft it corrects.
   correction: z.strictObject({ kind: z.enum(EINVOICE_CORRECTION_KINDS), originalDraftId: zId }).nullable().default(null),
   // On an issued invoice: the method of the first correction that was issued for it, so the screen offers only that one for the next (#2504); null when none was issued.

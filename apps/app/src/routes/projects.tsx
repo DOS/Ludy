@@ -1247,6 +1247,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
 
           <ProjectBoardView
             slug={slug}
+            projectId={project.id}
             view={view}
             tasks={tasks}
             seats={seats}
@@ -1426,6 +1427,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         canManage={project.canManage && project.status !== 'archived'}
       />
       <CreateProjectTaskWithTemplateDialog
+        slug={slug}
+        projectId={project.id}
         open={createFromTemplateOpen}
         onOpenChange={setCreateFromTemplateOpen}
         templates={board.issueTemplates ?? []}

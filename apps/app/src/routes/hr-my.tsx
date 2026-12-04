@@ -29,14 +29,16 @@ import { cn } from '@ludy/ui/lib/utils';
 import { HrApprovalPeekSheet } from '../components/hr-approval-peek.tsx';
 import { normalizeLeaveDaysInput } from '../components/hr-leave-panel.tsx';
 import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } from '../components/hr-onboarding-ot-card.tsx';
-import { HrSelfAdvanceTripCards } from '../components/hr-stage6b-cards.tsx';
+import { HrSelfAdvanceTripCards, type HrSelfAdvancePrefill } from '../components/hr-stage6b-cards.tsx';
 import {
   HrSelfCoworkerCard,
   type HrSelfCorrectionPrefill,
   type HrSelfLeavePrefill,
   type HrSelfOvertimePrefill,
+  type HrSelfSalaryAdvancePrefill,
 } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
+import { HrSelfCertificatesCard } from '../components/hr-certificates-panels.tsx';
 import { HrSelfDependentsCard } from '../components/hr-dependents-cards.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
 import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
@@ -280,6 +282,7 @@ export function HrSelfServicePage() {
   const [leaveAiDrafted, setLeaveAiDrafted] = useState(false);
   const [otPrefill, setOtPrefill] = useState<HrOvertimeCardPrefill | null>(null);
   const [correctionPrefill, setCorrectionPrefill] = useState<HrAttendanceCorrectionPrefill | null>(null);
+  const [advancePrefill, setAdvancePrefill] = useState<HrSelfAdvancePrefill | null>(null);
   const [lastSubmit, setLastSubmit] = useState<HrSelfLeaveSubmitResult | null>(null);
   const [teamNotes, setTeamNotes] = useState<Record<string, string>>({});
   const [openLineId, setOpenLineId] = useState<string | null>(null);
@@ -431,6 +434,20 @@ export function HrSelfServicePage() {
     }
   };
 
+  const handleApplySalaryAdvanceDraft = (draft: HrSelfSalaryAdvancePrefill) => {
+    setAdvancePrefill({
+      month: draft.month,
+      amount: draft.amount,
+      installmentMonths: draft.installmentMonths,
+      advanceReasonKind: draft.advanceReasonKind,
+      reason: draft.reason,
+      aiDrafted: true,
+    });
+    if (typeof document !== 'undefined') {
+      document.getElementById('hr-self-advance-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
   const allRequests: readonly HrLeaveRequestView[] = requestsQ.data ?? [];
   const managedDeptIds = new Set((profile?.managedDepartments ?? []).map((d) => d.id));
   const myRequests = profile?.employeeId ? allRequests.filter((r) => r.employeeId === profile.employeeId) : [];
@@ -495,6 +512,7 @@ export function HrSelfServicePage() {
           onApplyLeave={handleApplyLeaveDraft}
           onApplyOvertime={handleApplyOvertimeDraft}
           onApplyCorrection={handleApplyCorrectionDraft}
+          onApplySalaryAdvance={handleApplySalaryAdvanceDraft}
         />
       )}
 
@@ -1048,8 +1066,9 @@ export function HrSelfServicePage() {
       {profile && (linked || managesTeam) && <HrAttendanceCorrectionCard linked={linked} managesTeam={managesTeam} prefill={correctionPrefill} />}
       {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
-      {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} />}
+      {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} prefill={advancePrefill} />}
       {profile && linked && <HrSelfAssetsCard />}
+      {profile && linked && <HrSelfCertificatesCard />}
       {profile && (linked || managesTeam) && <HrOkrPanel mode="self" />}
       {profile && (linked || managesTeam) && <HrOneOnOnePanel mode="self" />}
       {profile && linked && <HrSelfPulseCard />}

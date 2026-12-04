@@ -43,6 +43,8 @@ const summary = (over: Partial<EInvoiceDraftSummary> = {}): EInvoiceDraftSummary
   updatedAt: '2026-11-17T10:00:00.000Z',
   buyerKind: 'business',
   buyerHasTaxCode: true,
+  seriesSymbol: 'C26TSB',
+  seriesKind: 'standard_coded',
   correction: null,
   correctedBy: null,
   replaced: false,

@@ -740,6 +740,8 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.probation_review.ai_draft_note': { kind: 'other', handling: 'erase', reason: "Optional AI summary draft saved on an employee's probation evaluation; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.salary_advance_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text salary advance reason; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.salary_advance_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's note on an employee's salary advance request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.salary_advance_request.cap_override_note': { kind: 'other', handling: 'erase', reason: "An optional note explaining a salary advance cap override; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.salary_advance_installment.note': { kind: 'other', handling: 'erase', reason: "Optional note on an employee's salary advance installment schedule entry; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.payroll_adjustment_item.reason': { kind: 'other', handling: 'erase', reason: "A manager's free-text note on an employee's retro pay or offset deduction item; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.payroll_adjustment_item.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's note on an employee's payroll adjustment item; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.business_trip_request.destination': { kind: 'other', handling: 'erase', reason: "An employee's business trip destination text; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -755,7 +757,15 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.contract_addendum.new_title': { kind: 'other', handling: 'erase', reason: "New role title recorded on an employee's contract addendum; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.contract_addendum.void_reason': { kind: 'other', handling: 'erase', reason: "Optional void reason recorded on an employee's contract addendum; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_asset_handover.serial_number': { kind: 'other', handling: 'erase', reason: "Assigned equipment serial number linked to an employee handover row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_asset_handover.condition_on_issue': { kind: 'other', handling: 'not_personal', reason: 'Equipment physical condition recorded at handover; describes hardware state only, not personal data' },
+  'ludy_hr.employee_asset_handover.condition_on_return': { kind: 'other', handling: 'not_personal', reason: 'Equipment physical condition recorded on return/waiver; describes hardware state only, not personal data' },
   'ludy_hr.employee_asset_handover.notes': { kind: 'other', handling: 'erase', reason: "Free-text handover/return note on an employee asset checklist row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_asset_handover.acknowledged_note': { kind: 'other', handling: 'erase', reason: "Employee's free-text receipt acknowledgement note on an assigned asset row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_certificate.title': { kind: 'other', handling: 'erase', reason: "Training course or certificate title linked to an employee; hr.payroll.employee.erase redacts it to '[erased]' once the retention after the last day of work has passed" },
+  'ludy_hr.employee_certificate.issuer': { kind: 'other', handling: 'erase', reason: "Issuing organization name on an employee certificate; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_certificate.certificate_no': { kind: 'other', handling: 'erase', reason: "Certificate or license reference number linked to an employee; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_certificate.note': { kind: 'other', handling: 'erase', reason: "Free-text remark on an employee training/certificate row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_certificate.revoke_reason': { kind: 'other', handling: 'erase', reason: "Optional revocation note on an employee certificate; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.okr_objective.title': { kind: 'other', handling: 'erase', reason: "Quarterly OKR objective title; hr.payroll.employee.erase redacts scope = 'individual' titles to '[erased]' once retention after the last day of work has passed (company and department objectives hold organizational goals)" },
   'ludy_hr.okr_key_result.last_checkin_note': { kind: 'other', handling: 'erase', reason: "Optional human check-in note on an employee's quarterly OKR key result; hr.payroll.employee.erase clears it once retention after the last day of work has passed" },
   'ludy_hr.shift_assignment.note': { kind: 'other', handling: 'erase', reason: "Optional manager or coordinator note on a scheduled shift assignment; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -1174,6 +1184,16 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'name',
     handling: 'keep_org',
     reason: "Organization's own bank account holder name configured to receive eSign post-sign deposits; deleted with the profile or org",
+  },
+  'ludy_sign.brand_settings.display_name': {
+    kind: 'name',
+    handling: 'keep_org',
+    reason: "Organization's own public eSign branding display name (#6410); deleted on reset or org purge",
+  },
+  'ludy_sign.brand_settings.default_email_greeting': {
+    kind: 'free_text',
+    handling: 'keep_org',
+    reason: "Organization's own default eSign email greeting template (#6410); deleted on reset or org purge",
   },
   'ludy_sign.envelope_deposit.snapshot_bank_code': {
     kind: 'other',
@@ -2771,6 +2791,14 @@ export const personalDataErase = defineCommand({
         }
         const bucket = Number.parseInt(toHash.slice(0, 2), 16) & 31;
         if (!lockedSuppressionBuckets.has(bucket)) newBuckets.add(bucket);
+      }
+      // An email probe re-queries after this lock (pass 2) and may find rows whose addresses fall in lower buckets than the ones held.
+      // Taking those later would break the ascending order every other writer uses (email.import.commit locks its buckets ascending),
+      // so two transactions could wait on each other. Take all 32 buckets once, in order, so pass 2 never needs a new lock (#6399).
+      if (probe.kind === 'email') {
+        for (let b = 0; b < 32; b += 1) {
+          if (!lockedSuppressionBuckets.has(b)) newBuckets.add(b);
+        }
       }
       const sortedBuckets = [...newBuckets].sort((a, b) => a - b);
       if (sortedBuckets.length === 0) return;

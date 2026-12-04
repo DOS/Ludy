@@ -171,6 +171,21 @@ export function normalizeSeries(series: string): string {
   return series.trim().toUpperCase().replace(/\s+/g, '');
 }
 
+export const EINVOICE_SERIES_KINDS = ['standard_coded', 'non_coded', 'cash_register'] as const;
+export type EInvoiceSeriesKind = (typeof EINVOICE_SERIES_KINDS)[number];
+
+// Circular 91 Appendix I series classification: optional leading template digit [0-9], then [CK][0-9]{2}[type][A-Z0-9]{2}.
+// Type letter 'M' at character 4 of the 6-char symbol is cash-register (MTT); else 'K' at character 1 is non-coded; else standard coded.
+export function classifyEInvoiceSeries(symbolOrSeries: string): EInvoiceSeriesKind | null {
+  const match = /^[0-9]?([CK][0-9]{2}([A-Z])[A-Z0-9]{2})$/.exec(symbolOrSeries.trim());
+  if (!match) return null;
+  const symbol = match[1] as string;
+  const typeLetter = match[2] as string;
+  if (typeLetter === 'M') return 'cash_register';
+  if (symbol.startsWith('K')) return 'non_coded';
+  return 'standard_coded';
+}
+
 export function normalizeNumber(number: string): string {
   const trimmed = number.trim().replace(/\s+/g, '');
   return /^\d+$/.test(trimmed) ? trimmed.replace(/^0+(?=\d)/, '') : trimmed.toUpperCase();
@@ -401,10 +416,13 @@ export function checkInvoice(
   }
 
   if (invoice.source === 'einvoice_xml') {
+    const seriesKind = classifyEInvoiceSeries(normalizeSeries(invoice.series));
     checks.push(
-      invoice.taxAuthorityCode
+      invoice.taxAuthorityCode?.trim()
         ? { id: 'tax_authority_code', status: 'pass', code: 'tax_authority_code.present', message: 'Có mã của cơ quan thuế' }
-        : { id: 'tax_authority_code', status: 'warn', code: 'tax_authority_code.missing', message: 'Không có mã của cơ quan thuế' },
+        : seriesKind === 'non_coded'
+          ? { id: 'tax_authority_code', status: 'pass', code: 'tax_authority_code.non_coded', message: 'Hóa đơn không có mã của cơ quan thuế' }
+          : { id: 'tax_authority_code', status: 'warn', code: 'tax_authority_code.missing', message: 'Không có mã của cơ quan thuế' },
     );
     // Verified in the sandbox (#674). An unverified signature is a warning, never a failed check: it must not block
     // the invoice; approving it needs the approver's confirmation (kernel.proposal.approve). Without a verification

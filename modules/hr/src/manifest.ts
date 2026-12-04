@@ -111,10 +111,35 @@ export const hrManifest = defineModule({
           decision_note: 'pii',
         },
       ),
-      // Employee hardware/asset handover checklist (#4528 Stage 6C): owners/admins manage, linked employee reads non-sensitive own items.
+      // Employee hardware/asset handover checklist (#4528 Stage 6C, #6407 Stage 10C): owners/admins manage, linked employee reads and acknowledges own items.
       employee_asset_handover: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'asset_code', 'asset_name', 'handed_over_on', 'returned_on', 'status', 'cleared_by', 'created_by', 'created_at', 'updated_at'],
-        { serial_number: 'pii', notes: 'pii' },
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'employee_id',
+          'asset_code',
+          'asset_name',
+          'condition_on_issue',
+          'condition_on_return',
+          'warranty_expires_on',
+          'return_due_on',
+          'acknowledged_by_employee_at',
+          'onboarding_submission_id',
+          'handed_over_on',
+          'returned_on',
+          'status',
+          'cleared_by',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { serial_number: 'pii', notes: 'pii', acknowledged_note: 'pii' },
+      ),
+      // Employee training courses and mandatory certificate/license expiry tracking (#6408 Stage 10D S10-4): owners/admins manage, linked employee reads own items.
+      employee_certificate: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
+        { title: 'pii', issuer: 'pii', certificate_no: 'pii', note: 'pii', revoke_reason: 'pii' },
       ),
       // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
       interview_booking_link: columns(
@@ -266,7 +291,7 @@ export const hrManifest = defineModule({
         national_id_sealed: 'national_id',
         tax_code_sealed: 'national_id',
       }),
-      payroll_employee: columns(['org_id', 'id', 'legal_entity_id', 'department_id', 'job_title', 'user_id', 'status', 'ended_on', 'erased_at', 'finalization_authorized_years', 'is_foreign', 'work_permit_exempt', 'created_by', 'created_at', 'updated_at'], {
+      payroll_employee: columns(['org_id', 'id', 'legal_entity_id', 'department_id', 'job_title', 'user_id', 'status', 'ended_on', 'erased_at', 'finalization_authorized_years', 'is_foreign', 'work_permit_exempt', 'advance_terms_snapshot', 'created_by', 'created_at', 'updated_at'], {
         display_name: 'pii',
         // The code of the bank the person is paid at (#2897): a plain column (a bank's code alone identifies no one), read only by the audited sensitive paths, cleared by the erasure.
         bank_code: 'payment',
@@ -379,11 +404,16 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'code', 'amount', 'tax_exempt_amount', 'named_in_contract', 'active', 'effective_from', 'effective_to', 'created_by', 'created_at', 'updated_at'],
         { label: 'pii', note: 'pii' },
       ),
-      // Employee salary advance requests with 2-level approval feeding monthly draft payroll deduction Cr 141 (#4527 Stage 6B).
+      // Employee salary advance installment offset schedule (#6406 Stage 10B): <= 1 installment per month per request, feeding monthly draft payroll deduction Cr 141.
+      salary_advance_installment: columns(
+        ['org_id', 'id', 'legal_entity_id', 'request_id', 'employee_id', 'installment_no', 'month', 'amount', 'status', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
+        { note: 'pii' },
+      ),
+      // Employee salary advance requests with 2-level approval feeding monthly draft payroll deduction Cr 141 (#4527 Stage 6B, #6406 Stage 10B).
       // `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): HR Stage 6B commands omit raw `amount` from `ctx.audit` so employee monetary figures never enter WORM `audit_event`, while DB RLS, `sensitive: true` read queries, and `OWNER_RUN_EXPORT_TABLES` restrict access.
       salary_advance_request: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'amount', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
-        { reason: 'pii', decision_note: 'pii' },
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'amount', 'installment_months', 'advance_reason_kind', 'cap_policy_percent', 'cap_warning', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
+        { reason: 'pii', decision_note: 'pii', cap_override_note: 'pii' },
       ),
       // Weekly employee shift roster assignments (#5216 Stage 7A).
       shift_assignment: columns(
@@ -427,6 +457,7 @@ export const hrManifest = defineModule({
     { type: 'hr.department', table: 'department', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employee_certificate', table: 'employee_certificate', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_booking_link', table: 'interview_booking_link', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },
@@ -455,7 +486,8 @@ export const hrManifest = defineModule({
     { type: 'hr.pulse_survey', table: 'pulse_survey', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.record_minutes', table: 'record_minutes', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.recurring_allowance', table: 'recurring_allowance', legalEntityScoped: true, audit: 'command' },
-    // Employee salary advance requests (#4527 Stage 6B).
+    // Employee salary advance requests and installment schedules (#4527 Stage 6B, #6406 Stage 10B).
+    { type: 'hr.salary_advance_installment', table: 'salary_advance_installment', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },
     // SME shift templates, weekly roster assignments, and 1-step shift swap requests (#5216 Stage 7A).
     { type: 'hr.shift_assignment', table: 'shift_assignment', legalEntityScoped: true, audit: 'command' },
