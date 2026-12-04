@@ -190,7 +190,7 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
 
     const a = await seedEmail(orgA, 'owner', 'A');
     const b = await seedEmail(orgB, 'foreign', 'ORG-B-CANARY');
-    Object.assign(ids, { topicA: a.topic, listA: a.list, segmentA: a.segment, campaignA: a.campaign, campaignB: b.campaign, templateA: a.template });
+    Object.assign(ids, { contactA0: a.contacts[0] as string, topicA: a.topic, listA: a.list, segmentA: a.segment, campaignA: a.campaign, campaignB: b.campaign, templateA: a.template });
 
     // A second campaign of org A that is only a scheduled one, so the status filter has something to tell apart.
     const second = await exec<{ id: string }>(orgA, 'owner', 'email.campaign.create', {
@@ -326,6 +326,24 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
     expect(off.recipients).toEqual({ total: 6, sent: 4, delivered: 2, bounced: 1, complained: 1, skipped: 1, failed: 1, ambiguous: 0 });
     expect(off.skippedByReason).toEqual({ freq_cap_24h: 1 });
     expect(off).toMatchObject({ campaignId: ids.campaignA, unsubscribed: 0, clickTrackingEnabled: false, totalClicks: null });
+    // A real opt-out: the mail the contact was sent, and the opt-out their click on its unsubscribe link recorded with that mail's id. The count is read through the sealed company context from the
+    // consent events and the recipient rows, never from the mail tables, so it must come out as 1 (and nothing of the mail or the contact leaves).
+    const mail = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, message_id_header, status)
+       VALUES ($1, 'transactional', 'email.campaign.test', 'email.campaign', $2, $3, $4, 'sent') RETURNING id`,
+      [orgA, 'optout-' + randomUUID() + '@example.test', 'b'.repeat(64), `<optout-${randomUUID()}@test>`],
+    );
+    const mailId = mail.rows[0]!.id;
+    await sqlAdmin('UPDATE ludy_email.campaign_recipient SET mail_message_id = $1 WHERE org_id = $2 AND campaign_id = $3 AND contact_point_id = $4', [mailId, orgA, ids.campaignA, ids.contactA0]);
+    await sqlAdmin(
+      `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence) VALUES ($1, $2, $3, 'opt_out', 'api', 'unsubscribe:one_click', $4::jsonb)`,
+      [orgA, ids.contactA0, ids.topicA, JSON.stringify({ mailId })],
+    );
+    const unsub = await read<Row & { recipients: Row }>('email.mcp.campaign_results', { campaignId: ids.campaignA });
+    expect(unsub).toMatchObject({ unsubscribed: 1 });
+    expect(sorted(unsub)).toEqual(RESULTS_KEYS);
+    expect(JSON.stringify(unsub)).not.toContain(mailId);
+    expect(JSON.stringify(unsub)).not.toContain('optout-');
     await sqlAdmin('INSERT INTO ludy_email.marketing_setting (org_id, click_tracking_enabled) VALUES ($1, true) ON CONFLICT (org_id) DO UPDATE SET click_tracking_enabled = true', [orgA]);
     const on = await read<Row>('email.mcp.campaign_results', { campaignId: ids.campaignA });
     expect(on).toMatchObject({ clickTrackingEnabled: true, totalClicks: 7 });
