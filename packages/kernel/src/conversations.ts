@@ -1379,8 +1379,9 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
   if (!target) throw notFound();
   const source = locked.find((c) => c.id === sourceId);
   if (!source) return null;
-  if (source.channel_connection_id !== target.channel_connection_id || source.kind !== target.kind) {
-    throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Chỉ gộp được hai hội thoại cùng kênh và cùng loại');
+  // Only public comment threads fold: a direct or email thread carries a subject, an intent and a reply window that a merge does not reconcile.
+  if (source.kind !== 'comment_thread' || source.channel_connection_id !== target.channel_connection_id || source.kind !== target.kind) {
+    throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Chỉ gộp được hai chuỗi bình luận cùng kênh');
   }
   const offset = target.last_seq;
 
@@ -1444,7 +1445,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', target.id)
     .execute();
-  await staleDrafts(ctx, target.id);
+  await staleDrafts(ctx, [target.id, source.id]);
 
   // Nothing may be left on the source: removing it would delete what stayed (the foreign keys cascade).
   const left = await ctx.trx.selectFrom('ludy_kernel.conversation_message').select('id').where('org_id', '=', ctx.orgId).where('conversation_id', '=', source.id).limit(1).executeTakeFirst();
@@ -7034,6 +7035,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationAddressIssue,
     conversationEmailIngest,
     conversationIngest,
+    conversationMerge,
     hasCustomBudget ? conversationReplyCommand(options) : conversationReply,
     conversationReplyPrivately,
     hasCustomBudget ? conversationReplyBeginCommand(options) : conversationReplyBegin,

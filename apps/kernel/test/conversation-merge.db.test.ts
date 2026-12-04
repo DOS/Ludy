@@ -139,7 +139,7 @@ suite('Threads thread merge on PostgreSQL (#3139)', () => {
     expect((await messagesOf(o, final[0]!.id)).map((m) => m.external_message_id)).toEqual([A, B, C, '18100000000000004']);
     expect((await rt.query<ConversationListed>('kernel.conversation.list', {}, o.asOwner)).conversations).toHaveLength(1);
     // The ingest's audit row names the merge by ids and counts and holds no text.
-    const audit = await admin((c) => c.query("SELECT payload FROM ludy_kernel.audit_event WHERE org_id = $1 AND payload::text LIKE '%merged_conversations%'", [o.orgId]));
+    const audit = await admin((c) => c.query("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text LIKE '%merged_conversations%'", [o.orgId]));
     expect(audit.rows).toHaveLength(1);
     expect(JSON.stringify(audit.rows[0])).not.toContain('Trả lời');
   });
@@ -203,7 +203,7 @@ suite('Threads thread merge on PostgreSQL (#3139)', () => {
     expect(byUser.get(o.owner)).toBe(4);
     expect(byUser.get(member)).toBe(2);
     // The merge is audited with ids and counts, never text.
-    const audit = await admin((c) => c.query("SELECT payload FROM ludy_kernel.audit_event WHERE org_id = $1 AND payload::text LIKE '%source_conversation_id%'", [o.orgId]));
+    const audit = await admin((c) => c.query("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text LIKE '%source_conversation_id%'", [o.orgId]));
     expect(audit.rows.length).toBeGreaterThanOrEqual(1);
     expect(JSON.stringify(audit.rows)).not.toContain('Khách quen');
   });
