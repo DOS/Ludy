@@ -540,7 +540,7 @@ export const conversationMerge = defineCommand({
   target: (input) => ({ type: 'kernel.conversation', id: input.targetConversationId }),
   handler: async (ctx, input): Promise<{ merged: boolean; messages: number; notes: number }> => {
     requireSystem(ctx);
-    const done = await mergeConversationInto(ctx, input.sourceConversationId, input.targetConversationId);
+    const done = await mergeConversationInto(ctx, input.sourceConversationId, input.targetConversationId, true);
     ctx.audit(done ? { source_conversation_id: done.sourceConversationId, target_conversation_id: done.targetConversationId, messages: done.messages, notes: done.notes } : { source_conversation_id: input.sourceConversationId, target_conversation_id: input.targetConversationId, merged: false });
     return { merged: done !== null, messages: done?.messages ?? 0, notes: done?.notes ?? 0 };
   },
@@ -1359,12 +1359,14 @@ const mergesOfIngest = new WeakMap<object, ConversationMergeDone[]>();
 //   the (conversation, seq) key stays unique, and a member's read mark on the target keeps its meaning;
 // - a member who had read the whole target gets a mark that covers as much of the source as they had read; one who had not keeps theirs, so the merged
 //   messages show as unread for them (an unread mark is never invented away);
-// - notes follow their thread; private-reply threads that pointed at the source point at the target; the contact, the assignee and the party come from the
-//   target, else from the source; the status is the more urgent of the two (a resolved target is reopened only by a customer's message newer than its
+// - notes follow their thread; private-reply threads that pointed at the source point at the target; the thread's contact (identity) stays the target's,
+//   and the assignee and the party come from the target, else from the source; the status is the more urgent of the two (a resolved target is reopened only by a customer's message newer than its
 //   resolution); the target's draft goes stale, since the thread has new messages the draft did not answer;
-// - the source's own drafts (a decided draft holds lengths only) and its typing marks go with it; its contact identity stays, and stays the author of its messages.
-// A source that is already gone is not an error (a replay). Not for a pair of threads of other connections or kinds, and not for a thread with itself.
-async function mergeConversationInto(ctx: CommandContext, sourceId: string, targetId: string): Promise<ConversationMergeDone | null> {
+// - the source's own drafts (a decided draft holds lengths only) and its typing marks go with it; its contact identity stays, and stays the author of its messages
+//   (the thread's own contact is the target's).
+// A source that is already gone is not an error (a replay). Not for a pair of threads of other connections or kinds, and not for a thread with itself;
+// `samePost` (the manual command) also asks both to be under the same post, which the intake leaves to the platform's own ids.
+async function mergeConversationInto(ctx: CommandContext, sourceId: string, targetId: string, samePost = false): Promise<ConversationMergeDone | null> {
   if (sourceId === targetId) throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Không gộp một hội thoại với chính nó');
   // Both rows in id order, so two merges of the same pair never wait for each other crosswise.
   const locked = (await ctx.trx
@@ -1382,6 +1384,9 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
   // Only public comment threads fold: a direct or email thread carries a subject, an intent and a reply window that a merge does not reconcile.
   if (source.kind !== 'comment_thread' || source.channel_connection_id !== target.channel_connection_id || source.kind !== target.kind) {
     throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Chỉ gộp được hai chuỗi bình luận cùng kênh');
+  }
+  if (samePost && source.external_post_id !== target.external_post_id) {
+    throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Chỉ gộp được hai chuỗi bình luận dưới cùng một bài');
   }
   const offset = target.last_seq;
 
