@@ -96,6 +96,21 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
     return { fileId, sha256, storageKey, generation };
   }
 
+  async function adminReplica(queryText: string, params: unknown[]) {
+    const client = await adminPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(queryText, params);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   beforeAll(async () => {
     const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
     await rootPool.query(`CREATE DATABASE ${dbName}`);
@@ -307,30 +322,32 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
     expect(audit.rows[0]?.detail.logoBytes).toBe(12);
     expect(JSON.stringify(audit.rows[0]?.detail)).not.toContain('data:image/png');
 
-    // Direct SQL RLS check: agent context reads zero rows from ludy_sign.brand_settings.
-    const agentId = randomUUID();
-    const agentClient = await appPool!.connect();
+    // Direct SQL RLS & member_vy checks: fail-closed without context, cross-tenant isolated under Org B, and excluded from member_vy_table.
+    const unauthRes = await appPool!.query(`SELECT id FROM ludy_sign.brand_settings WHERE org_id = $1::uuid`, [orgA]);
+    expect(unauthRes.rows).toEqual([]);
+
+    const orgBClient = await appPool!.connect();
     try {
-      await agentClient.query('BEGIN');
-      const tokRes = await agentClient.query<{ tok: string }>(
-        `SELECT $1::text AS tok`,
-        [
-          mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
-            orgId: orgA,
-            actorType: 'user',
-            userId: ownerA,
-            agentId,
-            aal: 'aal1',
-          }),
-        ],
-      );
-      await agentClient.query(`SELECT ludy_kernel.set_context($1)`, [tokRes.rows[0]!.tok]);
-      const r = await agentClient.query(`SELECT id FROM ludy_sign.brand_settings WHERE org_id = $1::uuid`, [orgA]);
-      expect(r.rows).toEqual([]);
-      await agentClient.query('ROLLBACK');
+      await orgBClient.query('BEGIN');
+      const tok = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+        userId: ownerB,
+        orgId: orgB,
+        sessionId: null,
+        aal: 'aal1',
+        mfaAt: null,
+      });
+      await orgBClient.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgB, tok]);
+      const crossRows = await orgBClient.query(`SELECT id FROM ludy_sign.brand_settings WHERE org_id = $1::uuid`, [orgA]);
+      expect(crossRows.rows).toEqual([]);
+      await orgBClient.query('ROLLBACK');
     } finally {
-      agentClient.release();
+      orgBClient.release();
     }
+
+    const vyRows = await adminPool!.query<{ mode: string }>(
+      `SELECT mode FROM ludy_kernel.member_vy_table WHERE table_name = 'ludy_sign.brand_settings'`,
+    );
+    expect(vyRows.rows).toEqual([]);
 
     // ludy_sign.org_branding_json is ungranted to the app pool role and PUBLIC.
     await expect(appPool!.query(`SELECT ludy_sign.org_branding_json($1::uuid)`, [orgA])).rejects.toThrow();
@@ -600,7 +617,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
     expect(renderedDirectOtp.text).not.toContain('Ludy');
 
     // Delegated & Completed mail data via helper renderers + seeded completed/delegated rows.
-    await adminPool!.query(
+    await adminReplica(
       `UPDATE ludy_sign.signer
        SET delegated_from_name = 'Le Thi Lan',
            delegated_from_email = 'lan@example.test',
@@ -647,7 +664,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
     expect(renderedDelegated.html).toContain('background:#0f766e');
     expect(renderedDelegated.text).not.toContain('Ludy');
 
-    await adminPool!.query(
+    await adminReplica(
       `UPDATE ludy_sign.envelope
        SET status = 'completed',
            seal_status = 'sealed',
@@ -686,10 +703,10 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
 
     // 3. Confidentiality check on sign.ai.invite_draft_source (hr_contract refused to standard member, allowed to owner; viewer refused).
     const hrEnvId = randomUUID();
-    await adminPool!.query(
-      `INSERT INTO ludy_sign.envelope (org_id, id, title, routing_mode, source_kind, created_by)
-       VALUES ($1::uuid, $2::uuid, 'Hop dong lao dong Bi mat', 'parallel', 'hr_contract', $3::uuid)`,
-      [orgA, hrEnvId, ownerA],
+    await adminReplica(
+      `INSERT INTO ludy_sign.envelope (org_id, id, title, routing_mode, source_kind, source_file_id, source_storage_key, source_generation, source_sha256, created_by)
+       VALUES ($1::uuid, $2::uuid, 'Hop dong lao dong Bi mat', 'parallel', 'hr_contract', $3::uuid, $4, $5, $6, $7::uuid)`,
+      [orgA, hrEnvId, file.fileId, file.storageKey, file.generation, file.sha256, ownerA],
     );
     await expect(
       runtime.query<SignInviteDraftSource>(
@@ -739,15 +756,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
       { displayName: 'Before Purge', hideLudyBadge: false },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    const adminClient = await adminPool!.connect();
-    try {
-      await adminClient.query('BEGIN');
-      await adminClient.query('SET LOCAL session_replication_role = replica');
-      await adminClient.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1::uuid`, [orgA]);
-      await adminClient.query('COMMIT');
-    } finally {
-      adminClient.release();
-    }
+    await adminReplica(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1::uuid`, [orgA]);
     await adminPool!.query(
       `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
        VALUES
@@ -758,12 +767,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
     const wClient = await workerPool!.connect();
     try {
       await wClient.query('BEGIN');
-      await wClient.query(`SELECT ludy_kernel.set_context($1)`, [
-        mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
-          orgId: orgA,
-          actorType: 'system',
-        }),
-      ]);
+      await wClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
       const p = await wClient.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
         `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
       );
