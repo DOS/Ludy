@@ -241,6 +241,7 @@ describe('deterministic email content lint (E9)', () => {
   it('flags MISSING_TEXT_PART as error when plain-text rendering or textBody is empty', () => {
     const emptyBlocksIssues = lintEmailTemplate({
       kind: 'campaign',
+      slot: null,
       subject: 'Hello',
       preheader: 'Summary',
       blocks: [{ type: 'divider' }],
