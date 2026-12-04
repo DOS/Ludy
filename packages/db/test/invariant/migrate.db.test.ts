@@ -84,6 +84,10 @@ async function dropRoles(prefix: string, exact = false): Promise<void> {
 // roles finds a role that inherits EXECUTE from the runtime roles. The role is shared by concurrent runs (beforeAll), so
 // it stays while any database it owns or any session of its own is left; the next run creates it again. DROP ROLE is refused
 // while the role is the grantor of a membership, so those go first.
+// Assumes no other test process on the cluster at the same moment (CI runs one file at a time, each job on its own cluster):
+// a run that starts between the check and the DROP makes this afterAll, or that run's CREATE DATABASE, fail loudly, and a
+// membership the runner granted and a concurrent process relies on (a migrate that skipped a grant because the row existed)
+// is gone until that process's next migrate. Not handled: it would need a re-grant by the superuser first.
 async function dropRunnerRole(): Promise<void> {
   const idle = await withClient(ADMIN as string, async (admin) => {
     const { rows: busy } = await admin.query(
