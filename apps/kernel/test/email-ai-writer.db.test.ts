@@ -46,6 +46,7 @@ import {
   emailQueries,
   newDomainMaterial,
 } from '@ludy/mod-email';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { memberMeter } from '../src/ai-meter.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
@@ -267,8 +268,8 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
 
     const registered = {
-      commands: [...kernelCommands, ...emailCommands],
-      queries: [...kernelQueries({ inboundDomain: INBOUND_DOMAIN }), ...emailQueries],
+      commands: [...kernelCommands, ...emailCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: INBOUND_DOMAIN }), ...emailQueries, ...financeQueries],
     };
     api = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
