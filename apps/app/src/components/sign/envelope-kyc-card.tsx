@@ -13,6 +13,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import {
   downloadSignFile,
   downloadSignPdfBytes,
@@ -328,7 +329,8 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
                 ? t('kyc.runningDeterministic')
                 : t('kyc.runDeterministicButton')}
             </Button>
-            <Button
+            <AiActionButton
+              aiModule="sign"
               type="button"
               size="sm"
               variant="outline"
@@ -341,7 +343,7 @@ function KycSlotRow({ envelopeId, slot, canWrite, onDownloadAttachment }: KycSlo
               <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
                 {t('kyc.proposalBadge')}
               </Badge>
-            </Button>
+            </AiActionButton>
           </>
         ) : null}
         <Button
