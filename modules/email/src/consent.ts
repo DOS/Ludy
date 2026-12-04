@@ -1415,6 +1415,18 @@ export const emailImportCommit = defineCommand({
     }
 
     const attestedAtMs = att ? new Date(att.consentedAt).getTime() : Number.NaN;
+    const allExistingPartyIds = [...new Set(workItems.filter((item) => item.existingPartyId !== null).map((item) => item.existingPartyId!))].sort();
+    for (let i = 0; i < allExistingPartyIds.length; i += IMPORT_CHUNK_SIZE) {
+      const partyChunk = allExistingPartyIds.slice(i, i + IMPORT_CHUNK_SIZE);
+      await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', partyChunk)
+        .orderBy('id', 'asc')
+        .forNoKeyUpdate()
+        .execute();
+    }
     const allExistingCpIds = [...new Set(workItems.filter((item) => item.existingCpId !== null).map((item) => item.existingCpId!))].sort();
     const aliveExistingCpIds = new Set<string>();
     for (let i = 0; i < allExistingCpIds.length; i += IMPORT_CHUNK_SIZE) {

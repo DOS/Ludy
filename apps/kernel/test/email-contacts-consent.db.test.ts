@@ -1693,6 +1693,53 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     } finally {
       rmSync(webDist, { recursive: true, force: true });
     }
+
+    // 5. Concurrent CSV import vs PDPL erasure on a brand-new email serializes via mail_suppression bucket locks
+    //    so zero unerased PII survives regardless of which transaction runs first.
+    const raceEmail = `race-pdpl-${randomUUID().slice(0, 8)}@example.com`;
+    const [raceImportRes, raceEraseRes] = await Promise.all([
+      api.execute<EmailImportCommitResult>(
+        'email.import.commit',
+        {
+          topicId: topic.id,
+          consentMode: 'import_attested',
+          attestation: {
+            source: 'front_desk',
+            basis: 'in_person',
+            consentedAt: new Date().toISOString(),
+            legalConfirmed: true,
+          },
+          rows: [{ email: raceEmail, name: 'Race PDPL Target' }],
+        },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+      api.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: raceEmail },
+        { actor: asMfa(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ]);
+    expect(raceImportRes).toBeDefined();
+    expect(raceEraseRes).toBeDefined();
+    const raceRemainingParties = await admin<{ id: string }>(
+      `SELECT id FROM ludy_kernel.party
+        WHERE org_id = $1 AND ((email IS NOT NULL AND pg_catalog.lower(email) = $2) OR name = 'Race PDPL Target')`,
+      [a.orgId, raceEmail],
+    );
+    expect(raceRemainingParties).toHaveLength(0);
+    const raceRemainingCps = await admin<{ id: string }>(
+      `SELECT id FROM ludy_kernel.contact_point
+        WHERE org_id = $1 AND erased_at IS NULL AND pg_catalog.lower(value_norm) = $2`,
+      [a.orgId, raceEmail],
+    );
+    expect(raceRemainingCps).toHaveLength(0);
+    const raceSuppressions = await admin<{ reason: string; lifted_at: Date | null }>(
+      `SELECT reason, lifted_at FROM ludy_kernel.mail_suppression
+        WHERE org_id = $1 AND to_hash = ludy_kernel.mail_address_hash($2) AND lifted_at IS NULL`,
+      [a.orgId, raceEmail],
+    );
+    expect(raceSuppressions).toHaveLength(1);
+    expect(raceSuppressions[0]?.reason).toBe('erasure');
   });
 
   it('migrates pre-upgrade form:<uuid-slug> opt_in_token and consent_event rows to form_id:<id> without colliding with form A (#6306)', async () => {
@@ -1894,18 +1941,26 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         [orgId, csvMislabeledCpId, topic.id, csvMislabeledTok, `form:${formC.slug}`],
       );
 
-      // Seed a pre-upgrade contact suppressed at T-10m, hit by a repeat complaint mail_event at T-6m,
-      // and lifted before upgrade at T-5m; backfill must populate last_blocked_at = T-6m so CSV
-      // import_attested with consentedAt = T-8m (between suppression and complaint) is still skipped.
+      // Seed a pre-upgrade contact suppressed at T-10m, hit by a repeat complaint mail_event,
+      // and lifted strictly after the complaint; plus a manual-suppressed contact with an unsubscribe:all
+      // event lifted strictly after unsubscribe. Backfill migration 20270419110000 must populate
+      // last_blocked_at and last_unsubscribed_at on lifted rows so CSV import_attested with an earlier consentedAt is skipped.
       const upgTopicB = await upgApi.execute<EmailTopic>(
         'email.topic.create',
         { name: 'Bản tin phụ Nâng cấp', preferenceText: 'Tin phụ', isDefault: false },
         { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
       );
-      const upgRepeatContact = await upgApi.execute<EmailContact>(
-        'email.contact.create',
-        { email: 'upg-repeat-comp@example.com', name: 'Upg Repeat Comp', topicIds: [topic.id], consentBasis: 'in_person' },
-        { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+      const upgRepeatPartyId = randomUUID();
+      const upgRepeatCpId = randomUUID();
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust)
+         VALUES ($1, $2, 'person', 'Upg Repeat Comp', 'upg-repeat-comp@example.com', 'user')`,
+        [orgId, upgRepeatPartyId],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust)
+         VALUES ($1, $2, $3, 'email', 'upg-repeat-comp@example.com', 'user')`,
+        [orgId, upgRepeatCpId, upgRepeatPartyId],
       );
       const upgRepeatHash = (await upgAdmin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('upg-repeat-comp@example.com') AS h"))[0]!.h;
       const upgRepeatMailId = randomUUID();
@@ -1925,18 +1980,57 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
           WHERE org_id = $1 AND id = $2`,
         [orgId, upgRepeatMailId],
       );
-      await upgAdmin(
+      const [upgRepeatEv] = await upgAdmin<{ created_at: Date }>(
         `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at, created_at, detail)
-         VALUES ($1, $2, 'smtp', $3, 'complaint', now() - interval '6 minutes', now() - interval '6 minutes', '{}'::jsonb)`,
+         VALUES ($1, $2, 'smtp', $3, 'complaint', now() - interval '6 minutes', now() - interval '6 minutes', '{}'::jsonb)
+         RETURNING created_at`,
         [orgId, upgRepeatMailId, `upg-ev-${upgRepeatMailId}`],
       );
+      const upgRepeatCompAtMs = upgRepeatEv!.created_at.getTime();
       await upgAdmin(
         `UPDATE ludy_kernel.mail_suppression
-            SET lifted_at = now() - interval '5 minutes', lifted_by = $3, lift_reason = 'double_opt_in'
+            SET lifted_at = $4, lifted_by = $3, lift_reason = 'double_opt_in'
           WHERE org_id = $1 AND to_hash = $2 AND lifted_at IS NULL`,
-        [orgId, upgRepeatHash, uid],
+        [orgId, upgRepeatHash, uid, new Date(upgRepeatCompAtMs + 1000)],
       );
-      expect(upgRepeatContact.id).toBeTruthy();
+
+      const upgManualPartyId = randomUUID();
+      const upgManualCpId = randomUUID();
+      const upgManualMailId = randomUUID();
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust)
+         VALUES ($1, $2, 'person', 'Upg Manual Unsub', 'upg-manual-unsub@example.com', 'user')`,
+        [orgId, upgManualPartyId],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust)
+         VALUES ($1, $2, $3, 'email', 'upg-manual-unsub@example.com', 'user')`,
+        [orgId, upgManualCpId, upgManualPartyId],
+      );
+      const upgManualHash = (await upgAdmin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('upg-manual-unsub@example.com') AS h"))[0]!.h;
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason, created_at)
+         VALUES ($1, $2, 'marketing', 'manual', now() - interval '10 minutes')`,
+        [orgId, upgManualHash],
+      );
+      await upgAdmin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
+         VALUES ($1, $2, 'marketing', 'email.test', 'email.test', 'upg-manual-unsub@example.com', $3, 'Upg Manual', '{}'::jsonb, $4, 'sent', now() - interval '9 minutes', now() - interval '9 minutes')`,
+        [orgId, upgManualMailId, upgManualHash, `<${upgManualMailId}@ludy.test>`],
+      );
+      const [upgManualEv] = await upgAdmin<{ created_at: Date }>(
+        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at, created_at)
+         VALUES ($1, $2, $3, 'opt_out', 'unsubscribe_all', 'unsubscribe:all', pg_catalog.jsonb_build_object('mailId', $4::text), now() - interval '6 minutes', now() - interval '6 minutes')
+         RETURNING created_at`,
+        [orgId, upgManualCpId, topic.id, upgManualMailId],
+      );
+      const upgManualUnsubAtMs = upgManualEv!.created_at.getTime();
+      await upgAdmin(
+        `UPDATE ludy_kernel.mail_suppression
+            SET lifted_at = $4, lifted_by = $3, lift_reason = 'double_opt_in'
+          WHERE org_id = $1 AND to_hash = $2 AND lifted_at IS NULL`,
+        [orgId, upgManualHash, uid, new Date(upgManualUnsubAtMs + 1000)],
+      );
 
       await upgAppPool.end();
       upgAppPool = undefined;
@@ -2161,7 +2255,25 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(reissued?.source).toBe(`form_id:${formB.id}`);
       expect(reissued?.consent_text_version).toBe(migratedToken2?.consent_text_version);
 
-      // Verify pre-upgrade lifted repeat-complaint row had last_blocked_at backfilled so older CSV consent is skipped.
+      // Verify pre-upgrade lifted repeat-complaint and manual+unsubscribe:all rows had last_blocked_at /
+      // last_unsubscribed_at backfilled so older CSV import_attested consent is skipped.
+      const [upgRepeatMsRow] = await upgAdmin<{ last_blocked_at: Date | null; last_unsubscribed_at: Date | null }>(
+        `SELECT last_blocked_at, last_unsubscribed_at
+           FROM ludy_kernel.mail_suppression
+          WHERE org_id = $1 AND to_hash = $2`,
+        [orgId, upgRepeatHash],
+      );
+      expect(upgRepeatMsRow?.last_blocked_at?.getTime()).toBe(upgRepeatCompAtMs);
+      expect(upgRepeatMsRow?.last_unsubscribed_at).not.toBeNull();
+
+      const [upgManualMsRow] = await upgAdmin<{ last_unsubscribed_at: Date | null }>(
+        `SELECT last_unsubscribed_at
+           FROM ludy_kernel.mail_suppression
+          WHERE org_id = $1 AND to_hash = $2`,
+        [orgId, upgManualHash],
+      );
+      expect(upgManualMsRow?.last_unsubscribed_at?.getTime()).toBe(upgManualUnsubAtMs);
+
       const upgPostAppPool = createPool({ connectionString: appU.toString(), max: 2 });
       try {
         const postUpgApi = new Runtime(createDb(upgPostAppPool), { manifests: TEST_MANIFESTS }).register(registered);
@@ -2173,7 +2285,7 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
             attestation: {
               source: 'front_desk',
               basis: 'in_person',
-              consentedAt: new Date(Date.now() - 8 * 60_000).toISOString(),
+              consentedAt: new Date(upgRepeatCompAtMs - 10_000).toISOString(),
               legalConfirmed: true,
             },
             rows: [{ email: 'upg-repeat-comp@example.com' }],
@@ -2181,6 +2293,28 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
           { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
         );
         expect(skippedUpgRepeat).toMatchObject({
+          createdContacts: 0,
+          updatedContacts: 0,
+          subscribedCount: 0,
+          skippedSuppressed: 1,
+        });
+
+        const skippedUpgManual = await postUpgApi.execute<EmailImportCommitResult>(
+          'email.import.commit',
+          {
+            topicId: upgTopicB.id,
+            consentMode: 'import_attested',
+            attestation: {
+              source: 'front_desk',
+              basis: 'in_person',
+              consentedAt: new Date(upgManualUnsubAtMs - 10_000).toISOString(),
+              legalConfirmed: true,
+            },
+            rows: [{ email: 'upg-manual-unsub@example.com' }],
+          },
+          { actor: asUser(uid), orgId, idempotencyKey: randomUUID() },
+        );
+        expect(skippedUpgManual).toMatchObject({
           createdContacts: 0,
           updatedContacts: 0,
           subscribedCount: 0,
