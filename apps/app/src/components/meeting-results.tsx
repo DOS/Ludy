@@ -885,6 +885,7 @@ export function MeetingResults({
               lastRedacted={redaction ? redaction.lastRedacted : localLastRedacted}
               showDone={redaction ? redaction.showDone : localLastRedacted !== null}
               doneRef={redaction ? redaction.doneRef : localDoneRef}
+              {...(slug ? { slug } : {})}
             />
             {!redaction && (
               <DraftRedactionDialog
