@@ -1557,11 +1557,14 @@ suite('finding a person in the org (#923)', () => {
         await c.query("SET LOCAL session_replication_role = 'replica'");
         const entity = (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`, [org.orgId])).rows[0]?.id;
         const sha = (n: string) => randomUUID().replaceAll('-', '').padEnd(64, n);
-        const file = (orgId: string, id: string, name: string, held: string | null) =>
-          c.query(
+        // The storage key is the content address of the file (file_storage_key_content_address).
+        const file = (orgId: string, id: string, name: string, held: string | null) => {
+          const digest = sha('5');
+          return c.query(
             `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, held_until) VALUES ($1, $2, $3, $4, 's3:v1', $5, 'application/pdf', 1, 'upload', $6)`,
-            [orgId, id, sha('5'), `org/${orgId}/${id}`, name, held],
+            [orgId, id, digest, `org/${orgId}/${digest}`, name, held],
           );
+        };
         // A posted invoice: its file is held, a purchase document with a journal entry names it, its proposal is executed.
         await file(org.orgId, ids.postedFile, `hoa-don-${TAX}.pdf`, '2036-11-20T00:00:00.000Z');
         await c.query(
@@ -1569,8 +1572,8 @@ suite('finding a person in the org (#923)', () => {
           [org.orgId, ids.postedProposal, JSON.stringify({ seller: party(SELLER, { taxCode: TAX, email: MAIL }), buyer: party('Người mua', {}) }), ids.postedFile, entity],
         );
         const doc = await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.purchase_document (org_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, source_file_id, proposal_id) VALUES ($1, 'C26TAB', '90', '2026-09-05', 100, 10, 110, $2, $3) RETURNING id`,
-          [org.orgId, ids.postedFile, ids.postedProposal],
+          `INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, source_file_id, proposal_id) VALUES ($1, $4, 'C26TAB', '90', '2026-09-05', 100, 10, 110, $2, $3) RETURNING id`,
+          [org.orgId, ids.postedFile, ids.postedProposal, randomUUID()],
         );
         await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id) VALUES ($1, '2026-09-05', 'HĐ 90', 'finance.purchase_document', $2)`, [org.orgId, doc.rows[0]?.id]);
         await c.query(
@@ -1580,7 +1583,7 @@ suite('finding a person in the org (#923)', () => {
         // An unposted invoice: nothing holds its file, its proposal is pending, its read names the value as the BUYER, and holds the account number on the seller.
         await file(org.orgId, ids.plainFile, `scan-${TAX}.pdf`, null);
         await c.query(
-          `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, source_file_id, legal_entity_id) VALUES ($1, $2, 'finance.purchase_document.record', 'finance.purchase_document.record', 'pending', 'HĐ 91', $3::jsonb, $4, $5)`,
+          `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, source_file_id, legal_entity_id, eligible_approvers, authors) VALUES ($1, $2, 'finance.purchase_document.record', 'finance.purchase_document.record', 'pending', 'HĐ 91', $3::jsonb, $4, $5, ARRAY[]::uuid[], '[]'::jsonb)`,
           [org.orgId, ids.pendingProposal, JSON.stringify({ seller: party('Người bán', {}), buyer: party(SELLER, { taxCode: TAX }) }), ids.plainFile, entity],
         );
         await c.query(

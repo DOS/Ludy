@@ -1794,8 +1794,6 @@ function partySignalReason(sourceType: string, documented: boolean): string {
     : `${prefix} copied from a matched party`;
 }
 
-// Every row of the org that holds the value, column by column (the finder's answer), and, when privateCounts, per author
-// how many of their private notes and to-dos mention it (ADR-0037: counted, never shown, whoever runs the finder).
 // Invoice reads, proposals and file names that hold the value (#6389). The read of an uploaded invoice (ludy_kernel.extraction.result, the parse of an e-invoice XML, a PDF or an image), the proposal raised from
 // it (ludy_kernel.proposal.payload) and the name of its file copy the seller's and the buyer's name, tax code, address, email, phone and bank account. They are found by the probe alone (a tax code, an email, a
 // phone number or an account number, the same rule as every other column: a name is never a probe) and are only COUNTED, per column and handling, never listed and never changed: a row is kept by law when
@@ -1873,6 +1871,8 @@ async function invoiceReadCounts(trx: QueryContext['trx'], orgId: string, probe:
   return out;
 }
 
+// Every row of the org that holds the value, column by column (the finder's answer), and, when privateCounts, per author
+// how many of their private notes and to-dos mention it (ADR-0037: counted, never shown, whoever runs the finder).
 async function findPersonalData(
   trx: QueryContext['trx'],
   orgId: string,
