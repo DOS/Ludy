@@ -20101,6 +20101,20 @@ export const en = {
       copy: 'Copy',
       copied: 'Copied',
     },
+    calendarFlights: {
+      ad: 'Ad: {name}',
+      period: '{from} to {to}',
+      budget: '{amount} a day',
+      state: {
+        draft: 'draft',
+        aiDraft: 'Drafted by {marketing}, for you to review',
+        waiting: 'waiting for approval',
+        queued: 'approved, waiting to run',
+        launching: 'being created',
+        live: 'running',
+        needs_attention: 'needs a look',
+      },
+    },
     calendarNotes: {
       add: 'Add a note',
       edit: 'Change the note',
@@ -23578,6 +23592,7 @@ export const en = {
         suggestions: 'Read the pauses or lower budgets the AI coworker suggests for poor performers',
       },
       committed: 'Read the ad spend committed this month, the monthly cap and the room left',
+      flights: 'See the ad campaigns being drafted, waiting for approval or running in a range of days, for the Social calendar',
       flag_settings: 'Read the thresholds of the spend flags',
       flag_settings_set: 'Set the thresholds of the spend flags',
       flags: 'Read the spend-pace and cost-per-result flags of the ad accounts',

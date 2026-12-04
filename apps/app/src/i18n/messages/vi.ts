@@ -20105,6 +20105,20 @@ export const vi = {
       copy: 'Sao chép',
       copied: 'Đã sao chép',
     },
+    calendarFlights: {
+      ad: 'Quảng cáo: {name}',
+      period: '{from} đến {to}',
+      budget: '{amount} mỗi ngày',
+      state: {
+        draft: 'bản nháp',
+        aiDraft: 'Do {marketing} soạn, chờ bạn xem',
+        waiting: 'chờ duyệt',
+        queued: 'đã duyệt, chờ chạy',
+        launching: 'đang tạo',
+        live: 'đang chạy',
+        needs_attention: 'cần xem lại',
+      },
+    },
     calendarNotes: {
       add: 'Thêm ghi chú',
       edit: 'Sửa ghi chú',
@@ -23582,6 +23596,7 @@ export const vi = {
         suggestions: 'Đọc các gợi ý tạm dừng hoặc giảm ngân sách của đồng nghiệp AI cho quảng cáo kém hiệu quả',
       },
       committed: 'Xem số chi tiêu quảng cáo đã cam kết trong tháng, hạn mức tháng và số còn lại',
+      flights: 'Xem các chiến dịch quảng cáo đang soạn, chờ duyệt hoặc đang chạy trong một khoảng ngày, cho lịch Social',
       flag_settings: 'Xem các ngưỡng của cảnh báo chi tiêu',
       flag_settings_set: 'Đặt các ngưỡng của cảnh báo chi tiêu',
       flags: 'Xem các cảnh báo tốc độ chi tiêu và chi phí cho mỗi kết quả của tài khoản quảng cáo',

@@ -74,7 +74,10 @@ import {
   type SlotRequest,
   type View,
 } from '../lib/social-calendar.ts';
+import { FlightChip } from './social-calendar-flights.tsx';
 import { NoteChip, NoteEditor, type NoteDraft } from './social-calendar-notes.tsx';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { flightsByDay, flightsRange, flightsWanted } from '../lib/social-flights.ts';
 import { useLabels } from './social-labels.tsx';
 import { PlanExportPanel } from './social-plan-export.tsx';
 import { occasionStart, occasionsShown, setOccasionsShown } from '../lib/social-occasions.ts';
@@ -711,6 +714,15 @@ export function SocialCalendar({
   const undated = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { undated: true, ...filters, limit: UNDATED_LIMIT } }), enabled: canWrite });
   const notes = useQuery(orpc.social.calendarNotes.list.queryOptions({ input: { from: dayId(days[0] as Date), to: dayId(days.at(-1) as Date) } }));
   const notesOn = useMemo(() => notesByDay(notes.data ?? [], days), [notes.data, days]);
+  // The ad flights (ads W5, #6491) beside the notes: read only, for members and above, and only where Ads and Social are both installed; a failed read leaves the calendar as it was.
+  useModulesVersion();
+  const flightRange = useMemo(() => flightsRange(days), [days]);
+  const flights = useQuery({
+    ...orpc.ads.flights.queryOptions({ input: flightRange ?? { from: '2000-01-01', to: '2000-01-01' } }),
+    enabled: flightRange !== null && flightsWanted(installedModules(), canWrite, view),
+    retry: false,
+  });
+  const flightsOn = useMemo(() => flightsByDay(flights.data ?? [], days), [flights.data, days]);
   // Under a campaign label's filter (#1169), the days outside its dates are shaded.
   const labelList = useLabels();
   const campaign = filters.labelId ? (labelList.data ?? []).find((l) => l.id === filters.labelId) : undefined;
@@ -1127,6 +1139,9 @@ export function SocialCalendar({
                       </div>
                       {(notesOn.get(id) ?? []).map((n) => (
                         <NoteChip key={n.id} note={n} onOpen={canWrite ? (note) => setNoteDraft({ note }) : null} />
+                      ))}
+                      {(flightsOn.get(id) ?? []).map((fl) => (
+                        <FlightChip key={`${fl.draftId}:${fl.launchId ?? ''}`} slug={slug} flight={fl} />
                       ))}
                       {(occasionsByDay.get(id) ?? []).map((o) => (
                         <OccasionChip key={o.id} occasion={o} onStart={startFor} />

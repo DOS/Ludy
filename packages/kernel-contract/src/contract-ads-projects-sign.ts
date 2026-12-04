@@ -336,6 +336,8 @@ import {
   zAdsCampaignRequestAsked,
   zAdsCampaignRequestCall,
   zAdsCampaignRequestView,
+  zAdsFlightView,
+  zAdsFlightsInput,
   zAdsLaunchCancelCall,
   zAdsLaunchLiveView,
   zAdsLaunchRetryCall,
@@ -738,6 +740,8 @@ export const adsContract = {
   // with change campaign_launch, owners and admins.
   campaignDrafts: oc.input(z.strictObject({ adAccountId: zId.optional() })).output(z.array(zAdsCampaignDraftView)),
   campaignDraft: oc.input(z.strictObject({ draftId: zId })).output(zAdsCampaignDraftView),
+  // The ad flights (drafts, requests waiting for approval, launches going or running) that overlap a range of days, for the Social calendar (W5, #6491). Read only; members read it as they read the drafts.
+  flights: oc.input(zAdsFlightsInput).output(z.array(zAdsFlightView)),
   saveCampaignDraft: oc.input(zAdsCampaignDraftSaveCall).output(zAdsCampaignDraftView),
   discardCampaignDraft: oc.input(zAdsCampaignDraftDiscardCall).output(z.object({ draftId: zId })),
   // Boost a published Social post (W3, #3834): the options (is it possible, with which accounts), the newest boost of each of some posts, and drafting one from a
