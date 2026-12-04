@@ -1107,7 +1107,8 @@ export function initialInputsFor(
     overtime: overtimeList,
     overtimeFromRequests: overtimeList.length > 0 ? true : null,
     advance: stage6b?.advance ?? '0',
-    advanceFromRequests: stage6b && stage6b.advanceIds.length > 0 ? true : null,
+    advanceFromRequests:
+      stage6b && (stage6b.advanceIds.length > 0 || stage6b.installmentIds.length > 0) ? true : null,
     retroPay: stage6b?.retroPay ?? '0',
     retroPayFromAdjustments: hasStage6bRetro ? true : null,
     expenseReimbursement: stage6b?.expenseReimbursement ?? '0',
