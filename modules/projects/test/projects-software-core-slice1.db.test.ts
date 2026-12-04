@@ -8,7 +8,9 @@
 //   6) #2603 Client Portal non-leakage, Offboarding export, PDPL find+erase (collision-safe), and ludy_kernel.org_purge
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
@@ -22,7 +24,7 @@ import type {
   ProjectMilestonesListResult,
   ProjectTaskSetMetadataResult,
 } from '@ludy/kernel-contract';
-import { Runtime, type AgentActor } from '@ludy/kernel-runtime';
+import { defineCommand, Runtime, type AgentActor } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsManifest, projectsQueries } from '../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
@@ -138,8 +140,21 @@ suite('Projects Software Core Slice 1 (#6339, ADR-0064)', () => {
       commands: [...kernelCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
+    const testOrgPurgeCommand = defineCommand({
+      name: 'kernel.org.purge',
+      input: z.strictObject({ minDays: z.number().int() }),
+      risk: 'R3',
+      sideEffect: 'irreversible',
+      access: 'system',
+      handler: async (ctx, input): Promise<{ outcome: string }> => {
+        const { rows } = await sql<{ outcome: string }>`
+          SELECT outcome FROM ludy_kernel.org_purge(${input.minDays}::int)`.execute(ctx.trx);
+        return { outcome: rows[0]?.outcome ?? '' };
+      },
+    });
+
     workerRt = new Runtime(createDb(workerPool), { manifests }).register({
-      commands: [...kernelCommands, ...projectsCommands],
+      commands: [...kernelCommands, ...projectsCommands, testOrgPurgeCommand],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
   }, 120_000);
@@ -713,16 +728,12 @@ suite('Projects Software Core Slice 1 (#6339, ADR-0064)', () => {
       );
     });
 
-    const workerClient = await workerPool!.connect();
-    try {
-      await workerClient.query('BEGIN');
-      await workerClient.query(`SELECT ludy_kernel.enter_system_context($1)`, [org.orgId]);
-      const purgeRes = await workerClient.query<{ outcome: string }>(`SELECT outcome FROM ludy_kernel.org_purge(30)`);
-      expect(purgeRes.rows[0]?.outcome).toBe('ok');
-      await workerClient.query('COMMIT');
-    } finally {
-      workerClient.release();
-    }
+    const purgeRes = await workerRt.execute<{ outcome: string }>(
+      'kernel.org.purge',
+      { minDays: 30 },
+      { actor: { type: 'system', component: 'operator' }, orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(purgeRes.outcome).toBe('ok');
 
     await withAdmin(async (c) => {
       for (const tbl of ['ludy_projects.project_task_label', 'ludy_projects.project_label', 'ludy_projects.project_milestone']) {
