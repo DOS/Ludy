@@ -2,21 +2,29 @@
 // Client-side ordering, filtering and view helpers for Projects (issue #2591, ADR-0048, plan §9 P2).
 import {
   PROJECT_COLUMN_COLORS,
+  PROJECT_LABEL_COLOR_TOKENS,
+  PROJECT_TASK_ISSUE_TYPES,
+  PROJECT_TASK_PRIORITIES,
   type BoardTaskStatus,
   type FilterAst,
   type ProjectBoard,
   type ProjectColumn,
   type ProjectColumnColor,
+  type ProjectLabelColorToken,
+  type ProjectMilestoneStatus,
   type ProjectStatus,
   type ProjectSummary,
   type ProjectTaskCard,
+  type ProjectTaskIssueType,
+  type ProjectTaskPriority,
   type ProjectTaskProjectEntry,
   type ProjectTaskRef,
 } from '@ludy/kernel-contract';
+import type { ProjectIconName } from '@ludy/ui/components/project-icon';
 import type { TaskStatus } from './agents.ts';
 import { installedModules } from './org-modules.ts';
 
-export { PROJECT_COLUMN_COLORS };
+export { PROJECT_COLUMN_COLORS, PROJECT_LABEL_COLOR_TOKENS, PROJECT_TASK_ISSUE_TYPES, PROJECT_TASK_PRIORITIES };
 
 export const COLUMN_COLOR_DOT_CLASS: Record<ProjectColumnColor, string> = {
   neutral: 'bg-muted-foreground/50',
@@ -26,6 +34,86 @@ export const COLUMN_COLOR_DOT_CLASS: Record<ProjectColumnColor, string> = {
   success: 'bg-success',
   destructive: 'bg-destructive',
 };
+
+export const PROJECT_LABEL_TONE: Record<ProjectLabelColorToken, string> = {
+  neutral: 'border-border bg-muted text-muted-foreground',
+  primary: 'border-primary/30 bg-primary/10 text-primary',
+  warning: 'border-warning/30 bg-warning/10 text-warning',
+  proposal: 'border-proposal/30 bg-proposal/10 text-proposal',
+  success: 'border-success/30 bg-success/10 text-success',
+  destructive: 'border-destructive/30 bg-destructive/10 text-destructive',
+  'label-red': 'border-label-red/30 bg-label-red/10 text-label-red',
+  'label-orange': 'border-label-orange/30 bg-label-orange/10 text-label-orange',
+  'label-yellow': 'border-label-yellow/30 bg-label-yellow/10 text-label-yellow',
+  'label-green': 'border-label-green/30 bg-label-green/10 text-label-green',
+  'label-teal': 'border-label-teal/30 bg-label-teal/10 text-label-teal',
+  'label-blue': 'border-label-blue/30 bg-label-blue/10 text-label-blue',
+  'label-purple': 'border-label-purple/30 bg-label-purple/10 text-label-purple',
+  'label-pink': 'border-label-pink/30 bg-label-pink/10 text-label-pink',
+};
+
+export const PROJECT_LABEL_SWATCH: Record<ProjectLabelColorToken, string> = {
+  neutral: 'bg-muted-foreground',
+  primary: 'bg-primary',
+  warning: 'bg-warning',
+  proposal: 'bg-proposal',
+  success: 'bg-success',
+  destructive: 'bg-destructive',
+  'label-red': 'bg-label-red',
+  'label-orange': 'bg-label-orange',
+  'label-yellow': 'bg-label-yellow',
+  'label-green': 'bg-label-green',
+  'label-teal': 'bg-label-teal',
+  'label-blue': 'bg-label-blue',
+  'label-purple': 'bg-label-purple',
+  'label-pink': 'bg-label-pink',
+};
+
+export type NonDefaultPriority = Exclude<ProjectTaskPriority, 'none'>;
+export type NonDefaultIssueType = Exclude<ProjectTaskIssueType, 'task'>;
+
+export const PRIORITY_BADGE_VARIANT: Record<NonDefaultPriority, 'destructive' | 'warning' | 'brand' | 'outline'> = {
+  urgent: 'destructive',
+  high: 'warning',
+  medium: 'brand',
+  low: 'outline',
+};
+
+export const PRIORITY_ICON_NAME: Record<NonDefaultPriority, ProjectIconName> = {
+  urgent: 'alertTriangle',
+  high: 'arrowUp',
+  medium: 'flag',
+  low: 'arrowDown',
+};
+
+export const ISSUE_TYPE_BADGE_VARIANT: Record<NonDefaultIssueType, 'destructive' | 'brand' | 'secondary'> = {
+  bug: 'destructive',
+  feature: 'brand',
+  improvement: 'secondary',
+};
+
+export const ISSUE_TYPE_ICON_NAME: Record<NonDefaultIssueType, ProjectIconName> = {
+  bug: 'bug',
+  feature: 'sparkles',
+  improvement: 'trendingUp',
+};
+
+export const MILESTONE_STATUS_VARIANT: Record<ProjectMilestoneStatus, 'default' | 'success' | 'outline'> = {
+  open: 'default',
+  completed: 'success',
+  archived: 'outline',
+};
+
+export function normalizeStringSet(values: readonly string[]): string[] {
+  return [...new Set(values)].sort();
+}
+
+export function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  const left = normalizeStringSet(a);
+  const right = normalizeStringSet(b);
+  if (left.length !== right.length) return false;
+  return left.every((val, i) => val === right[i]);
+}
 
 export const projectsInstalled = (): boolean => installedModules().includes('projects');
 

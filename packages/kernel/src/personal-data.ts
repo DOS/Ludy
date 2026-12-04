@@ -29,6 +29,10 @@ import {
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
+  PROJECT_LABEL_DESCRIPTION_MAX,
+  PROJECT_LABEL_NAME_MAX,
+  PROJECT_MILESTONE_DESCRIPTION_MAX,
+  PROJECT_MILESTONE_NAME_MAX,
   PROJECT_NAME_MAX,
   PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX,
   PROJECT_PORTAL_FEEDBACK_BODY_MAX,
@@ -779,6 +783,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project cycle's goal, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_label.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project label's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_label.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project label's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_milestone.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project milestone's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_milestone.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project milestone's description, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.portal_link.label': {
     kind: 'free_text',
@@ -2221,6 +2245,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_column.name',
   'ludy_projects.project_cycle.name',
   'ludy_projects.project_cycle.goal',
+  'ludy_projects.project_label.name',
+  'ludy_projects.project_label.description',
+  'ludy_projects.project_milestone.name',
+  'ludy_projects.project_milestone.description',
   'ludy_projects.portal_link.label',
   'ludy_projects.portal_task.client_title',
   'ludy_projects.portal_task.client_summary',
@@ -3718,6 +3746,136 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = pc.org_id AND o.id = pc.id AND pc.org_id = ${ctx.orgId}::uuid AND ${projectColumnName}
          RETURNING ${freeTextMatch(probe, sql.ref('o.name'))} AS name`.execute(ctx.trx);
       add('ludy_projects.project_column.name', projectColumns.filter((c) => c.name).length);
+
+      // Project labels and milestones (#6339, ADR-0064): replace mentions bounded to column limits while preserving per-project lowercase name uniqueness.
+      const labelNameMatch = freeTextMatch(probe, sql.ref('pl.name'));
+      const labelDescriptionMatch = freeTextMatch(probe, sql.ref('pl.description'));
+      const { rows: projectLabels } = await sql<{ name: boolean; description: boolean }>`
+        WITH matched AS (
+          SELECT pl.org_id,
+                 pl.id,
+                 pl.project_id,
+                 ${labelNameMatch} AS name_matched,
+                 coalesce(${labelDescriptionMatch}, false) AS description_matched,
+                 CASE
+                   WHEN ${labelNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pl.name'), REDACTED_MARK)}, ${PROJECT_LABEL_NAME_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pl.name
+                 END AS base_name,
+                 CASE
+                   WHEN pl.description IS NOT NULL AND ${labelDescriptionMatch}
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pl.description'), REDACTED_MARK)}, ${PROJECT_LABEL_DESCRIPTION_MAX}::int)
+                   ELSE pl.description
+                 END AS next_description
+            FROM ludy_projects.project_label pl
+           WHERE pl.org_id = ${ctx.orgId}::uuid
+             AND (${labelNameMatch} OR coalesce(${labelDescriptionMatch}, false))
+        ),
+        deduped AS (
+          SELECT m.org_id,
+                 m.id,
+                 m.name_matched,
+                 m.description_matched,
+                 m.next_description,
+                 CASE
+                   WHEN m.name_matched AND (
+                     EXISTS (
+                       SELECT 1
+                         FROM ludy_projects.project_label ex
+                        WHERE ex.org_id = m.org_id
+                          AND ex.project_id = m.project_id
+                          AND ex.id <> m.id
+                          AND NOT EXISTS (SELECT 1 FROM matched m2 WHERE m2.org_id = ex.org_id AND m2.id = ex.id)
+                          AND pg_catalog.lower(ex.name) = pg_catalog.lower(m.base_name)
+                     )
+                     OR pg_catalog.row_number() OVER (
+                       PARTITION BY m.org_id, m.project_id, pg_catalog.lower(m.base_name)
+                       ORDER BY m.id
+                     ) > 1
+                   )
+                     THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_LABEL_NAME_MAX - 9}::int)) || ' ' || pg_catalog.left(m.id::text, 8)
+                   ELSE m.base_name
+                 END AS final_name
+            FROM matched m
+        )
+        UPDATE ludy_projects.project_label pl
+           SET name = d.final_name,
+               description = d.next_description
+          FROM deduped d
+         WHERE pl.org_id = d.org_id
+           AND pl.id = d.id
+         RETURNING d.name_matched AS name, d.description_matched AS description`.execute(ctx.trx);
+      add('ludy_projects.project_label.name', projectLabels.filter((l) => l.name).length);
+      add('ludy_projects.project_label.description', projectLabels.filter((l) => l.description).length);
+
+      const milestoneNameMatch = freeTextMatch(probe, sql.ref('pm.name'));
+      const milestoneDescriptionMatch = freeTextMatch(probe, sql.ref('pm.description'));
+      const { rows: projectMilestones } = await sql<{ name: boolean; description: boolean }>`
+        WITH matched AS (
+          SELECT pm.org_id,
+                 pm.id,
+                 pm.project_id,
+                 pm.status,
+                 ${milestoneNameMatch} AS name_matched,
+                 coalesce(${milestoneDescriptionMatch}, false) AS description_matched,
+                 CASE
+                   WHEN ${milestoneNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pm.name'), REDACTED_MARK)}, ${PROJECT_MILESTONE_NAME_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pm.name
+                 END AS base_name,
+                 CASE
+                   WHEN pm.description IS NOT NULL AND ${milestoneDescriptionMatch}
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pm.description'), REDACTED_MARK)}, ${PROJECT_MILESTONE_DESCRIPTION_MAX}::int)
+                   ELSE pm.description
+                 END AS next_description
+            FROM ludy_projects.project_milestone pm
+           WHERE pm.org_id = ${ctx.orgId}::uuid
+             AND (${milestoneNameMatch} OR coalesce(${milestoneDescriptionMatch}, false))
+        ),
+        deduped AS (
+          SELECT m.org_id,
+                 m.id,
+                 m.name_matched,
+                 m.description_matched,
+                 m.next_description,
+                 CASE
+                   WHEN m.name_matched AND m.status <> 'archived' AND (
+                     EXISTS (
+                       SELECT 1
+                         FROM ludy_projects.project_milestone ex
+                        WHERE ex.org_id = m.org_id
+                          AND ex.project_id = m.project_id
+                          AND ex.status <> 'archived'
+                          AND ex.id <> m.id
+                          AND NOT EXISTS (SELECT 1 FROM matched m2 WHERE m2.org_id = ex.org_id AND m2.id = ex.id)
+                          AND pg_catalog.lower(ex.name) = pg_catalog.lower(m.base_name)
+                     )
+                     OR pg_catalog.row_number() OVER (
+                       PARTITION BY m.org_id, m.project_id, pg_catalog.lower(m.base_name), (m.status <> 'archived')
+                       ORDER BY m.id
+                     ) > 1
+                   )
+                     THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_MILESTONE_NAME_MAX - 9}::int)) || ' ' || pg_catalog.left(m.id::text, 8)
+                   ELSE m.base_name
+                 END AS final_name
+            FROM matched m
+        )
+        UPDATE ludy_projects.project_milestone pm
+           SET name = d.final_name,
+               description = d.next_description,
+               updated_at = ${ctx.now}
+          FROM deduped d
+         WHERE pm.org_id = d.org_id
+           AND pm.id = d.id
+         RETURNING d.name_matched AS name, d.description_matched AS description`.execute(ctx.trx);
+      add('ludy_projects.project_milestone.name', projectMilestones.filter((m) => m.name).length);
+      add('ludy_projects.project_milestone.description', projectMilestones.filter((m) => m.description).length);
 
       // Cash forecast items whose label quotes the person (#5326): replace the mention, cut to the column's limit and trimmed, since the table checks a label has no edge spaces (a label is never emptied: the mark stands in).
       const itemLabel = freeTextMatch(probe, sql.ref('i.label'));

@@ -33,6 +33,23 @@ import { projectDependencyAdd, projectDependencyList, projectDependencyRemove } 
 import { projectTaskSetDates, projectTimeline } from './timeline.ts';
 import { projectCycleCommands, projectCycleQueries } from './cycles.ts';
 import {
+  projectLabelCommands,
+  projectLabelCreate,
+  projectLabelDelete,
+  projectLabelList,
+  projectLabelQueries,
+  projectLabelUpdate,
+  projectTaskSetMetadata,
+} from './labels.ts';
+import {
+  projectMilestoneCommands,
+  projectMilestoneCreate,
+  projectMilestoneDelete,
+  projectMilestoneList,
+  projectMilestoneQueries,
+  projectMilestoneUpdate,
+} from './milestones.ts';
+import {
   projectTimeDelete,
   projectTimeExportCsv,
   projectTimeLog,
@@ -348,6 +365,17 @@ export {
   type ProjectPortalStatusDraftSource,
 };
 export {
+  projectLabelCreate,
+  projectLabelDelete,
+  projectLabelList,
+  projectLabelUpdate,
+  projectTaskSetMetadata,
+  projectMilestoneCreate,
+  projectMilestoneDelete,
+  projectMilestoneList,
+  projectMilestoneUpdate,
+};
+export {
   projectArchive,
   projectBoard,
   projectBoardSnapshots,
@@ -390,6 +418,8 @@ export const projectsCommands = [
   projectDependencyRemove,
   projectTaskSetDates,
   ...projectCycleCommands,
+  ...projectLabelCommands,
+  ...projectMilestoneCommands,
   ...roadmapCommands,
   ...projectTriageCommands,
   ...roadmapSignalCommands,
@@ -422,6 +452,8 @@ export const projectsQueries = [
   projectDependencyList,
   projectTimeline,
   ...projectCycleQueries,
+  ...projectLabelQueries,
+  ...projectMilestoneQueries,
   ...roadmapQueries,
   ...roadmapMcpQueries,
   ...projectTriageQueries,

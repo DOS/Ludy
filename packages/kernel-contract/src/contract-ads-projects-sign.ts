@@ -132,6 +132,28 @@ import {
   validTimeUpdateRange,
   PROJECT_TIME_LOG_RANGE_ISSUE,
   PROJECT_TIME_UPDATE_RANGE_ISSUE,
+  PROJECT_LABEL_UPDATE_ISSUE,
+  PROJECT_MILESTONE_UPDATE_ISSUE,
+  PROJECT_TASK_SET_METADATA_ISSUE,
+  validLabelUpdateInput,
+  validMilestoneUpdateInput,
+  validTaskSetMetadataInput,
+  zProjectLabelCreateInput,
+  zProjectLabelDeleteInput,
+  zProjectLabelDeleteResult,
+  zProjectLabelMutateResult,
+  zProjectLabelUpdateFields,
+  zProjectLabelsListInput,
+  zProjectLabelsListResult,
+  zProjectMilestoneCreateInput,
+  zProjectMilestoneDeleteInput,
+  zProjectMilestoneDeleteResult,
+  zProjectMilestoneMutateResult,
+  zProjectMilestoneUpdateFields,
+  zProjectMilestonesListInput,
+  zProjectMilestonesListResult,
+  zProjectTaskSetMetadataFields,
+  zProjectTaskSetMetadataResult,
   zProjectUpdate,
   zProjectWeeklyStatus,
   zProjectWeeklyStatusInput,
@@ -811,6 +833,43 @@ export const projectsContract = {
     .output(zProjectWorkloadRebalanceResult),
   workloadRebalanceAssist: oc.input(zProjectWorkloadRebalanceAssistInput).output(zProjectWorkloadRebalanceAssistResult),
   exportWorkloadCsv: oc.input(zProjectWorkloadExportCsvInput).output(zProjectWorkloadExportCsvResult),
+  task: {
+    setMetadata: oc
+      .input(
+        zProjectTaskSetMetadataFields
+          .extend({ idempotencyKey: zId })
+          .refine(validTaskSetMetadataInput, PROJECT_TASK_SET_METADATA_ISSUE),
+      )
+      .output(zProjectTaskSetMetadataResult),
+  },
+  labels: {
+    list: oc.input(zProjectLabelsListInput).output(zProjectLabelsListResult),
+    create: oc.input(zProjectLabelCreateInput.extend({ idempotencyKey: zId })).output(zProjectLabelMutateResult),
+    update: oc
+      .input(
+        zProjectLabelUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validLabelUpdateInput, PROJECT_LABEL_UPDATE_ISSUE),
+      )
+      .output(zProjectLabelMutateResult),
+    delete: oc.input(zProjectLabelDeleteInput.extend({ idempotencyKey: zId })).output(zProjectLabelDeleteResult),
+  },
+  milestones: {
+    list: oc.input(zProjectMilestonesListInput).output(zProjectMilestonesListResult),
+    create: oc
+      .input(zProjectMilestoneCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMilestoneMutateResult),
+    update: oc
+      .input(
+        zProjectMilestoneUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validMilestoneUpdateInput, PROJECT_MILESTONE_UPDATE_ISSUE),
+      )
+      .output(zProjectMilestoneMutateResult),
+    delete: oc
+      .input(zProjectMilestoneDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMilestoneDeleteResult),
+  },
   roadmap: {
     boards: oc.input(z.strictObject({})).output(zRoadmapBoardListResult),
     boardDetail: oc.input(zRoadmapBoardDetailInput).output(zRoadmapBoardDetailResult),

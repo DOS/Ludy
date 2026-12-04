@@ -11,6 +11,8 @@ import type {
   ProjectStatus,
   ProjectSummary,
   ProjectTaskCard,
+  ProjectTaskIssueType,
+  ProjectTaskPriority,
   ProjectTimelineInput,
   SavedViewSort,
   TaskChecklistStep,
@@ -36,7 +38,9 @@ import { ProjectAcceptanceSignHandoff } from '../components/project-acceptance-s
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
 import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
+import { ProjectLabelsDialog } from '../components/project-labels-dialog.tsx';
 import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
+import { ProjectMilestonesDialog, ProjectMilestonesStrip } from '../components/project-milestones-panel.tsx';
 import { ProjectPortalPanel } from '../components/project-portal-panel.tsx';
 import { ProjectRoadmapPanel } from '../components/project-roadmap-panel.tsx';
 import { ProjectTriagePanel } from '../components/project-triage-panel.tsx';
@@ -61,6 +65,8 @@ import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   PROJECT_STATUSES,
+  PROJECT_TASK_ISSUE_TYPES,
+  PROJECT_TASK_PRIORITIES,
   boardPlaceholderForProject,
   commitBoardColumnMove,
   commitBoardStatusMove,
@@ -349,6 +355,10 @@ export function buildProjectBoardInput({
   positionId,
   includeCancelled,
   cycleFilter,
+  priorityFilter,
+  issueTypeFilter,
+  labelFilter,
+  milestoneFilter,
   filters,
   sort,
 }: {
@@ -356,6 +366,10 @@ export function buildProjectBoardInput({
   positionId: string;
   includeCancelled: boolean;
   cycleFilter: ProjectCycleFilter;
+  priorityFilter?: ProjectTaskPriority | '';
+  issueTypeFilter?: ProjectTaskIssueType | '';
+  labelFilter?: string;
+  milestoneFilter?: string;
   filters: FilterAst;
   sort: SavedViewSort | null;
 }): ProjectBoardInput {
@@ -364,6 +378,10 @@ export function buildProjectBoardInput({
     ...(positionId ? { positionId } : {}),
     ...(includeCancelled ? { includeCancelled: true } : {}),
     ...(cycleFilter.mode !== 'all' ? { cycleFilter } : {}),
+    ...(priorityFilter ? { priority: priorityFilter } : {}),
+    ...(issueTypeFilter ? { issueType: issueTypeFilter } : {}),
+    ...(labelFilter ? { labelId: labelFilter } : {}),
+    ...(milestoneFilter ? { milestoneId: milestoneFilter } : {}),
     ...(filters.all.length > 0 ? { filters } : {}),
     ...(sort ? { sort } : {}),
   };
@@ -426,6 +444,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const [proposeSourceOpen, setProposeSourceOpen] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
+  const [labelsOpen, setLabelsOpen] = useState(false);
+  const [milestonesOpen, setMilestonesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<ProjectTaskCard | null>(null);
@@ -433,6 +453,10 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const [bar, setBar] = useState<TaskFilterState>(EMPTY_TASK_FILTER);
   const [sort, setSort] = useState<SavedViewSort | null>(null);
   const [cycleFilter, setCycleFilter] = useState<ProjectCycleFilter>({ mode: 'all' });
+  const [priorityFilter, setPriorityFilter] = useState<ProjectTaskPriority | ''>('');
+  const [issueTypeFilter, setIssueTypeFilter] = useState<ProjectTaskIssueType | ''>('');
+  const [labelFilter, setLabelFilter] = useState('');
+  const [milestoneFilter, setMilestoneFilter] = useState('');
   const [selectedMetricsCycleId, setSelectedMetricsCycleId] = useState('');
   const filters: FilterAst = taskFilterToAst(bar);
   const searchTerm = useDebounced(bar.search.trim(), 300);
@@ -455,8 +479,14 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     setSort(null);
     setMoveError(null);
     setEditingTask(null);
+    setLabelsOpen(false);
+    setMilestonesOpen(false);
     setGithubOpen(false);
     setCycleFilter({ mode: 'all' });
+    setPriorityFilter('');
+    setIssueTypeFilter('');
+    setLabelFilter('');
+    setMilestoneFilter('');
     setSelectedMetricsCycleId('');
   }, [slug, id]);
 
@@ -476,6 +506,10 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     positionId,
     includeCancelled,
     cycleFilter,
+    priorityFilter,
+    issueTypeFilter,
+    labelFilter,
+    milestoneFilter,
     filters: applied,
     sort,
   });
@@ -547,6 +581,12 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
       setSelectedMetricsCycleId('');
     }
   }, [cyclesQuery.data, selectedMetricsCycleId]);
+  useEffect(() => {
+    const boardLabels = boardQuery.data?.labels;
+    if (labelFilter && boardLabels && !boardLabels.some((l) => l.id === labelFilter)) {
+      setLabelFilter('');
+    }
+  }, [boardQuery.data?.labels, labelFilter]);
   const cycleMetricsQuery = useQuery({
     ...orpc.projects.cycleMetrics.queryOptions({
       input: {
@@ -634,7 +674,14 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     .filter((item) => item.status === 'done')
     .map((item) => ({ id: item.id, title: item.title, tainted: item.tainted }));
   const doneCount = completedTasks.length;
-  const boardFiltered = Boolean(positionId) || applied.all.length > 0 || validCycleFilter.mode !== 'all';
+  const boardFiltered =
+    Boolean(positionId) ||
+    applied.all.length > 0 ||
+    validCycleFilter.mode !== 'all' ||
+    Boolean(priorityFilter) ||
+    Boolean(issueTypeFilter) ||
+    Boolean(labelFilter) ||
+    Boolean(milestoneFilter);
   const pct = projectCompletionPct(openCount, doneCount);
   const showSeatHint = hasUnseatedTeamMembers(board);
 
@@ -691,6 +738,14 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                   {t('detail.customizeColumns')}
                 </Button>
               )}
+              <Button variant="outline" onClick={() => setLabelsOpen(true)} data-testid="project-labels-button">
+                <ProjectIcon name="tag" />
+                {t('softwareMeta.labelsButton')}
+              </Button>
+              <Button variant="outline" onClick={() => setMilestonesOpen(true)} data-testid="project-milestones-button">
+                <ProjectIcon name="target" />
+                {t('softwareMeta.milestonesButton')}
+              </Button>
               <Button variant="outline" onClick={() => setSettingsOpen(true)} data-testid="project-settings-button">
                 <NavIcon name="settings" />
                 {t('detail.settingsTeam')}
@@ -780,6 +835,14 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
           selectedMetricsCycleId={validMetricsCycleId}
           onSelectMetricsCycleId={setSelectedMetricsCycleId}
           onCycleFilterChange={setCycleFilter}
+        />
+      )}
+
+      {(view === 'board' || view === 'list') && (board.milestones?.length ?? 0) > 0 && (
+        <ProjectMilestonesStrip
+          milestones={board.milestones ?? []}
+          selectedMilestoneId={milestoneFilter}
+          onSelectMilestoneId={setMilestoneFilter}
         />
       )}
 
@@ -894,6 +957,120 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
               />
               <span>{t('detail.includeCancelled')}</span>
             </label>
+
+            {(view === 'board' || view === 'list') && (
+              <>
+                <div className="flex min-w-36 items-center gap-2">
+                  <Label htmlFor="project-priority-filter" className="sr-only">
+                    {t('softwareMeta.priorityLabel')}
+                  </Label>
+                  <NativeSelect
+                    id="project-priority-filter"
+                    data-testid="project-priority-filter"
+                    aria-label={t('softwareMeta.priorityLabel')}
+                    value={priorityFilter}
+                    onChange={(e) => setPriorityFilter(e.target.value as ProjectTaskPriority | '')}
+                    className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                  >
+                    <NativeSelectOption value="">{t('softwareMeta.filters.priorityAll')}</NativeSelectOption>
+                    {PROJECT_TASK_PRIORITIES.map((p) => (
+                      <NativeSelectOption key={p} value={p}>
+                        {t(`softwareMeta.priorities.${p}`)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+
+                <div className="flex min-w-36 items-center gap-2">
+                  <Label htmlFor="project-issue-type-filter" className="sr-only">
+                    {t('softwareMeta.issueTypeLabel')}
+                  </Label>
+                  <NativeSelect
+                    id="project-issue-type-filter"
+                    data-testid="project-issue-type-filter"
+                    aria-label={t('softwareMeta.issueTypeLabel')}
+                    value={issueTypeFilter}
+                    onChange={(e) => setIssueTypeFilter(e.target.value as ProjectTaskIssueType | '')}
+                    className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                  >
+                    <NativeSelectOption value="">{t('softwareMeta.filters.issueTypeAll')}</NativeSelectOption>
+                    {PROJECT_TASK_ISSUE_TYPES.map((kind) => (
+                      <NativeSelectOption key={kind} value={kind}>
+                        {t(`softwareMeta.issueTypes.${kind}`)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+
+                {(board.labels?.length ?? 0) > 0 && (
+                  <div className="flex min-w-36 items-center gap-2">
+                    <Label htmlFor="project-label-filter" className="sr-only">
+                      {t('softwareMeta.labelsLabel')}
+                    </Label>
+                    <NativeSelect
+                      id="project-label-filter"
+                      data-testid="project-label-filter"
+                      aria-label={t('softwareMeta.labelsLabel')}
+                      value={labelFilter}
+                      onChange={(e) => setLabelFilter(e.target.value)}
+                      className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                    >
+                      <NativeSelectOption value="">{t('softwareMeta.filters.labelAll')}</NativeSelectOption>
+                      {(board.labels ?? []).map((label) => (
+                        <NativeSelectOption key={label.id} value={label.id}>
+                          {label.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                )}
+
+                {((board.milestones?.length ?? 0) > 0 || Boolean(milestoneFilter)) && (
+                  <div className="flex min-w-36 items-center gap-2">
+                    <Label htmlFor="project-milestone-filter" className="sr-only">
+                      {t('softwareMeta.milestonesLabel')}
+                    </Label>
+                    <NativeSelect
+                      id="project-milestone-filter"
+                      data-testid="project-milestone-filter"
+                      aria-label={t('softwareMeta.milestonesLabel')}
+                      value={milestoneFilter}
+                      onChange={(e) => setMilestoneFilter(e.target.value)}
+                      className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                    >
+                      <NativeSelectOption value="">{t('softwareMeta.filters.milestoneAll')}</NativeSelectOption>
+                      {milestoneFilter &&
+                        !(board.milestones ?? []).some((m) => m.id === milestoneFilter) && (
+                          <NativeSelectOption value={milestoneFilter}>{milestoneFilter}</NativeSelectOption>
+                        )}
+                      {(board.milestones ?? []).map((ms) => (
+                        <NativeSelectOption key={ms.id} value={ms.id}>
+                          {ms.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                )}
+
+                {(priorityFilter || issueTypeFilter || labelFilter || milestoneFilter) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setPriorityFilter('');
+                      setIssueTypeFilter('');
+                      setLabelFilter('');
+                      setMilestoneFilter('');
+                    }}
+                    data-testid="project-software-filters-clear"
+                    className="min-h-11 sm:min-h-8"
+                  >
+                    {t('softwareMeta.filters.clearAll')}
+                  </Button>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>
@@ -1001,6 +1178,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
             tasks={tasks}
             seats={seats}
             columns={board.columns}
+            labels={board.labels ?? []}
+            milestones={board.milestones ?? []}
             canEdit={project.canWrite}
             includeCancelled={effectiveIncludeCancelled}
             creatingTask={createTask.isPending}
@@ -1065,6 +1244,10 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                 checklist?: TaskChecklistStep[];
                 status: BoardColumnStatus;
                 columnId?: string;
+                priority?: ProjectTaskPriority;
+                issueType?: ProjectTaskIssueType;
+                milestoneId?: string | null;
+                labelIds?: string[];
               },
               done,
             ) => {
@@ -1090,6 +1273,10 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                   ...(autoCycleId ? { cycleId: autoCycleId } : {}),
                   status: input.status,
                   ...(input.columnId ? { columnId: input.columnId } : {}),
+                  ...(input.priority && input.priority !== 'none' ? { priority: input.priority } : {}),
+                  ...(input.issueType && input.issueType !== 'task' ? { issueType: input.issueType } : {}),
+                  ...(input.milestoneId ? { milestoneId: input.milestoneId } : {}),
+                  ...(input.labelIds?.length ? { labelIds: input.labelIds } : {}),
                   idempotencyKey: crypto.randomUUID(),
                 },
                 { onSuccess: done },
@@ -1142,6 +1329,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         pointsEnabled={pointsEnabled}
         githubEnabled={githubEnabled}
         cycles={cyclesQuery.data?.cycles ?? []}
+        labels={board.labels ?? []}
+        milestones={board.milestones ?? []}
         open={editingTask !== null}
         onOpenChange={(next) => {
           if (!next) setEditingTask(null);
@@ -1179,6 +1368,25 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         projectId={project.id}
         columns={board.columns ?? []}
         canManage={project.canManage && project.status !== 'archived'}
+      />
+      <ProjectLabelsDialog
+        open={labelsOpen}
+        onOpenChange={setLabelsOpen}
+        projectId={project.id}
+        labels={board.labels ?? []}
+        canWrite={project.canWrite && project.status !== 'archived'}
+      />
+      <ProjectMilestonesDialog
+        open={milestonesOpen}
+        onOpenChange={setMilestonesOpen}
+        projectId={project.id}
+        activeMilestones={board.milestones ?? []}
+        canManage={project.canManage && project.status !== 'archived'}
+        selectedMilestoneId={milestoneFilter}
+        onFilterMilestone={(nextMilestoneId) => {
+          setMilestoneFilter(nextMilestoneId);
+          if (nextMilestoneId) setMilestonesOpen(false);
+        }}
       />
     </div>
   );

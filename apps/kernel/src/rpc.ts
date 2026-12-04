@@ -6935,6 +6935,21 @@ export function createRpcHandler(
         }),
       ),
       exportWorkloadCsv: os.projects.exportWorkloadCsv.handler(projectsQuery('projects.workload.export_csv')),
+      task: {
+        setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
+      },
+      labels: {
+        list: os.projects.labels.list.handler(projectsQuery('projects.label.list')),
+        create: os.projects.labels.create.handler(projectsCommand('projects.label.create')),
+        update: os.projects.labels.update.handler(projectsCommand('projects.label.update')),
+        delete: os.projects.labels.delete.handler(projectsCommand('projects.label.delete')),
+      },
+      milestones: {
+        list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),
+        create: os.projects.milestones.create.handler(projectsCommand('projects.milestone.create')),
+        update: os.projects.milestones.update.handler(projectsCommand('projects.milestone.update')),
+        delete: os.projects.milestones.delete.handler(projectsCommand('projects.milestone.delete')),
+      },
       roadmap: {
         boards: os.projects.roadmap.boards.handler(projectsQuery('projects.roadmap.boards')),
         boardDetail: os.projects.roadmap.boardDetail.handler(projectsQuery('projects.roadmap.board.get')),

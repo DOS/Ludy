@@ -161,12 +161,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6290 / #6338 Step 0 (Projects Software Core, ADR-0064): Slice 1 (#6339) adds project_label, project_milestone, project_task_label;
+  // #6290 / #6338 Step 0 (Projects Software Core, ADR-0064): Slice 1 (#6339) tables landed;
   // Slice 2 (#6340) adds project_issue_template, task_attachment, and MACHINERY task_attachment_blob_cleanup.
   'ludy_projects.project_issue_template',
-  'ludy_projects.project_label',
-  'ludy_projects.project_milestone',
-  'ludy_projects.project_task_label',
   'ludy_projects.task_attachment',
   'ludy_projects.task_attachment_blob_cleanup',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
