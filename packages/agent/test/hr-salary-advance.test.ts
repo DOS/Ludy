@@ -125,6 +125,17 @@ describe('Stage 10B Ly salary advance summary (hr.salary_advance_summary, #6406)
     });
     expect(wrongAliasOut.ai).toEqual({ ok: false, reason: 'refused' });
 
+    // Consecutive unauthorized alias at index 0 must also be rejected (no sticky /g lastIndex).
+    const consecutiveAliasOut = await summarizeSalaryAdvanceWithLy(sampleInput(), {
+      generate: async () => ({
+        output: {
+          summary: 'P1 xin tạm ứng 3,000,000 VND.',
+          highlights: ['Hạn mức 5,000,000 VND.'],
+        },
+      }),
+    });
+    expect(consecutiveAliasOut.ai).toEqual({ ok: false, reason: 'refused' });
+
     const ungroundedOut = await summarizeSalaryAdvanceWithLy(sampleInput(), {
       generate: async () => ({
         output: {

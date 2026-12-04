@@ -44,6 +44,7 @@ export const zHrStage6bMoney = zHrWage.refine(withinNumeric14_2, 'amount exceeds
 export const zHrPositiveMoney = zHrStage6bMoney.refine(positiveDecimal, 'amount must be greater than zero');
 export const zHrStage6bReason = z.string().trim().min(1).max(2000).refine(noNul, 'no NUL character');
 export const zHrStage6bDecisionNote = z.string().trim().min(1).max(1000).refine(noNul, 'no NUL character');
+export const zHrAdvanceCapOverrideNote = z.string().trim().min(1).max(500).refine(noNul, 'no NUL character');
 export const zHrTripDestination = z.string().trim().min(1).max(200).refine(noNul, 'no NUL character');
 
 // Salary advance requests.
@@ -70,7 +71,7 @@ export const zHrSelfAdvanceSubmit = z.strictObject({
   installmentMonths: z.number().int().min(1).max(12).optional(),
   advanceReasonKind: z.enum(HR_SALARY_ADVANCE_REASON_KINDS).optional(),
   installments: z.array(zHrAdvanceInstallmentInput).min(1).max(12).optional(),
-  capOverrideNote: zHrStage6bDecisionNote.optional(),
+  capOverrideNote: zHrAdvanceCapOverrideNote.optional(),
 });
 export type HrSelfAdvanceSubmit = z.input<typeof zHrSelfAdvanceSubmit>;
 

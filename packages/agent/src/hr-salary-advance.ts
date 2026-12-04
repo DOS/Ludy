@@ -41,7 +41,7 @@ export type HrSalaryAdvanceAiReason =
   | 'no_data';
 
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
-const OTHER_ALIAS_RE = /(?<![\p{L}\p{N}])(?:E(?:0|[2-9]|\d{2,6})|[PC]\d{1,6})(?![\p{L}\p{N}])/giu;
+const OTHER_ALIAS_RE = /(?<![\p{L}\p{N}])(?:E(?:0|[2-9]|\d{2,6})|[PC]\d{1,6})(?![\p{L}\p{N}])/iu;
 const CONTROL_FORMAT_TEST_RE = /[\p{Cc}\p{Cf}]/u;
 
 export interface HrSalaryAdvanceScheduleFact {
