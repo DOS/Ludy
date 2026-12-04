@@ -4,9 +4,10 @@
 // platform_removed_at, send_state or send_attempt through only as the commands make it (queued -> sending -> sent, failed or
 // unknown; a retry from failed or unknown; a sent reply never goes back; the body blanked once by a platform removal or replaced
 // by the system actor on an inbound message that was not removed; one attachment appended). A direct UPDATE of the same columns
-// that rewrites a customer's or an outbound message, marks a queued reply sent in an unlisted way, or un-removes a message is
-// refused, on ludy_tenant and on an RLS-bypassed connection alike; hide bookkeeping and genuine maintenance sessions are not
-// restricted.
+// that rewrites a customer's or an outbound message, moves a state the commands never move (a sent reply back to queued), or
+// un-removes a message is refused, on ludy_tenant and on an RLS-bypassed connection alike; hide bookkeeping and genuine
+// maintenance sessions are not restricted. Residual, by design: queued -> sent and queued -> unknown stay open because the email
+// reply path settles from queued; INSERTs are not guarded.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md). Set
 // LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
