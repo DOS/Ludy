@@ -374,10 +374,12 @@ export function HrSelfAdvanceTripCards({
   const lockedScheduleMonths = new Set<string>(preview?.lockedInstallmentMonths ?? []);
   if (/^\d{4}-(0[1-9]|1[0-2])$/.test(advMonthTrimmed)) {
     const [startY, startM] = advMonthTrimmed.split('-').map((part) => Number.parseInt(part, 10));
-    for (let idx = 0; idx < parsedInstallmentMonths; idx += 1) {
-      const d = new Date(Date.UTC(startY, startM - 1 + idx, 1));
-      const m = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-      if (lockedMonths.has(m)) lockedScheduleMonths.add(m);
+    if (startY !== undefined && startM !== undefined) {
+      for (let idx = 0; idx < parsedInstallmentMonths; idx += 1) {
+        const d = new Date(Date.UTC(startY, startM - 1 + idx, 1));
+        const m = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        if (lockedMonths.has(m)) lockedScheduleMonths.add(m);
+      }
     }
   }
   const isAdvMonthLocked = lockedScheduleMonths.size > 0 || Boolean(preview?.payrollRunLocked);
