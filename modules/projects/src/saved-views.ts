@@ -265,6 +265,9 @@ export const projectSavedViewSave = defineCommand({
 
     if ('viewId' in input) {
       const existing = await lockChangeableView(ctx, me, input.viewId, 'sửa', input.projectId);
+      if (existing.shared && ctx.role === 'viewer') {
+        throw new DomainError('FORBIDDEN', 403, 'Người chỉ xem không sửa được chế độ xem chia sẻ');
+      }
       await validateSavedViewFilters(ctx, existing.project_id, filters);
       const nextViewMode = input.viewMode ?? existing.view_mode;
       const nextSort = input.sort === undefined ? toSavedViewSort(existing.sort) : sort;
@@ -368,6 +371,9 @@ export const projectSavedViewRename = defineCommand({
   handler: async (ctx, input): Promise<ProjectSavedViewRenameResult> => {
     const me = userOf(ctx.actor);
     const existing = await lockChangeableView(ctx, me, input.viewId, 'sửa');
+    if (existing.shared && ctx.role === 'viewer') {
+      throw new DomainError('FORBIDDEN', 403, 'Người chỉ xem không sửa được chế độ xem chia sẻ');
+    }
     await lockSavedViewScope(ctx, existing.project_id, existing.user_id);
 
     const name = input.name.trim();

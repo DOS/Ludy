@@ -102,7 +102,8 @@ async function applyBulkLabelChanges(
   for (const ptId of projectTaskIds) {
     const labels = byTask.get(ptId) ?? new Set<string>();
     const afterRemoveCount = [...labels].filter((id) => !removeSet.has(id)).length;
-    const toAdd = addLabelIds.filter((id) => removeSet.has(id) || !labels.has(id));
+    // addLabelIds and removeLabelIds are already verified disjoint (BULK_LABEL_CONFLICT), preventing double-counting.
+    const toAdd = addLabelIds.filter((id) => !labels.has(id));
     if (afterRemoveCount + toAdd.length > PROJECT_TASK_LABELS_MAX) {
       throw new DomainError('PROJECT_TASK_LABELS_MAX', 422, 'Mỗi việc chỉ gắn tối đa 10 nhãn');
     }

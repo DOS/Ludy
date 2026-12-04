@@ -317,12 +317,35 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
       exec(admin.userId, org.orgId, 'projects.saved_view.set_shared', { viewId: sharedId, shared: false }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Creator can unshare and delete; admin can also delete shared view
+    // Creator demoted to viewer cannot overwrite filters or rename their shared view (403),
+    // but can still unshare and delete it.
+    await rt.execute(
+      'kernel.member.change_role',
+      { userId: member.userId, role: 'viewer' },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      exec(member.userId, org.orgId, 'projects.saved_view.save', {
+        viewId: sharedId,
+        viewMode: 'board',
+        filters: {},
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec(member.userId, org.orgId, 'projects.saved_view.rename', { viewId: sharedId, name: 'Demoted Hijack' }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Creator (even while viewer) can unshare and delete; admin loses access once unshared
     await exec(member.userId, org.orgId, 'projects.saved_view.set_shared', { viewId: sharedId, shared: false });
     await expect(
       exec(admin.userId, org.orgId, 'projects.saved_view.rename', { viewId: sharedId, name: 'After Unshare' }),
     ).rejects.toMatchObject({ code: 'SAVED_VIEW_NOT_FOUND', status: 404 });
     await exec(member.userId, org.orgId, 'projects.saved_view.delete', { viewId: sharedId });
+    await rt.execute(
+      'kernel.member.change_role',
+      { userId: member.userId, role: 'member' },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
 
     // Enforce 30-view cap per (org_id, project_id, user_id)
     for (let i = 1; i <= PROJECT_SAVED_VIEWS_MAX; i++) {

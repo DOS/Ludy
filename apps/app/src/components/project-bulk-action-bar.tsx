@@ -136,12 +136,12 @@ export function ProjectBulkActionBar({
       setSubmitError(null);
       setDraft(INITIAL_BULK_DRAFT);
       onClearSelection();
-      toast.success(t('softwareMeta.bulk.updatedToast', { count: String(result.updatedCount) }));
+      toast(t('softwareMeta.bulk.updatedToast', { count: String(result.updatedCount) }), 'success');
       void refreshProjectQueries();
     },
     onError: (err) => {
       setSubmitError(err);
-      toast.error(errorMessage(err));
+      toast(errorMessage(err), 'error');
     },
   });
 
