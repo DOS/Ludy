@@ -381,7 +381,7 @@ suite('HR Stage 10D training & certificates on PostgreSQL 17 (#6408)', () => {
     };
 
     const offRes = await summarizeEmployeeCertificates(
-      hrCertificatesAi(null, new DraftBudget(5, 60_000)),
+      hrCertificatesAi(null, new DraftBudget()),
       ports,
       rt,
       o.orgId,
@@ -402,7 +402,7 @@ suite('HR Stage 10D training & certificates on PostgreSQL 17 (#6408)', () => {
               usage: { inputTokens: 80, outputTokens: 30 },
             })),
         },
-        new DraftBudget(5, 60_000),
+        new DraftBudget(),
       ),
       ports,
       rt,
@@ -431,7 +431,7 @@ suite('HR Stage 10D training & certificates on PostgreSQL 17 (#6408)', () => {
               usage: { inputTokens: 10, outputTokens: 10 },
             })),
         },
-        new DraftBudget(5, 60_000),
+        new DraftBudget(),
       ),
       ports,
       rt,
