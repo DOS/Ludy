@@ -14,7 +14,12 @@ import {
   zContactPage,
 } from './contacts.ts';
 import { zCompanySuggest, zCompanySuggested } from './contact-company.ts';
-import { zContactProfileSuggestInput, zContactProfileSuggestions } from './contact-profile.ts';
+import {
+  zContactProfileExtractInput,
+  zContactProfileExtractOutput,
+  zContactProfileSuggestInput,
+  zContactProfileSuggestions,
+} from './contact-profile.ts';
 import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
@@ -661,6 +666,8 @@ export const crmContract = {
     companySuggestions: oc.input(zCompanySuggest).output(zCompanySuggested),
     // Deterministic first-party profile field suggestions from conversations and bookings (#6494): read-only, works with AI off.
     profileSuggestions: oc.input(zContactProfileSuggestInput).output(zContactProfileSuggestions),
+    // Opt-in Dy signature extraction for missing contact profile fields (#6496): runs only on explicit ask.
+    profileExtract: oc.input(zContactProfileExtractInput).output(zContactProfileExtractOutput),
     // The conversations linked to the contact (#2333; for a company, its people's too), newest activity first, with no message body.
     conversations: oc.input(zPartyDealsQuery).output(z.array(zConversationOther)),
     // Pre-meeting deterministic facts brief for an agenda event, booking, or meeting matched by case-folded attendee email (#4991 PM1, AI-free).
