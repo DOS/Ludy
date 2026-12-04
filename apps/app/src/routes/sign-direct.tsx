@@ -8,9 +8,15 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { cn } from '@ludy/ui/lib/utils';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
-import { ErrorText, ListSkeleton, Logo, ScreenTitle } from '../components/ui.tsx';
+import {
+  getBrandedCtaAttributes,
+  SignBrandedFooter,
+  SignBrandedHeader,
+} from '../components/sign/sign-public-branding.tsx';
+import { ErrorText, ListSkeleton, ScreenTitle } from '../components/ui.tsx';
 import {
   publicDirectSignApi,
   PublicSignError,
@@ -158,6 +164,7 @@ export function SignDirectOtpCard({
 }: SignDirectOtpCardProps) {
   const t = useTranslations('sign.direct');
   const emailValid = SIMPLE_EMAIL_PATTERN.test(email.trim());
+  const ctaBrand = getBrandedCtaAttributes(viewState.branding);
 
   return (
     <Card className="mx-auto max-w-md" data-testid="sign-direct-otp">
@@ -231,7 +238,9 @@ export function SignDirectOtpCard({
           </div>
           <Button
             type="submit"
-            className="min-h-11 w-full"
+            className={cn('min-h-11 w-full', ctaBrand.className)}
+            style={ctaBrand.style}
+            {...(ctaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': ctaBrand['data-sign-branded-cta'] } : {})}
             disabled={!emailValid || otpLocked || otpCode.trim().length < 6}
             loading={otpVerifying}
             data-testid="direct-otp-verify-btn"
@@ -287,6 +296,7 @@ export function SignDirectReadyView({
   const isApprover = viewState.signerRole === 'approver';
   const emailLocked = Boolean(viewState.otpVerified && viewState.verifiedEmail);
   const mergeVars = viewState.mergeVariables ?? [];
+  const ctaBrand = getBrandedCtaAttributes(viewState.branding);
 
   return (
     <div className="space-y-4" data-testid="sign-direct-ready">
@@ -416,7 +426,9 @@ export function SignDirectReadyView({
 
             <Button
               type="submit"
-              className="min-h-11 w-full"
+              className={cn('min-h-11 w-full', ctaBrand.className)}
+              style={ctaBrand.style}
+              {...(ctaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': ctaBrand['data-sign-branded-cta'] } : {})}
               loading={starting}
               data-testid="direct-start-btn"
             >
@@ -566,6 +578,7 @@ export function SignDirectPage() {
               setViewState({
                 state: 'otp_required',
                 orgName: view.orgName,
+                ...(view.branding !== undefined ? { branding: view.branding } : {}),
                 title: view.title,
                 description: view.description,
                 roleLabel: view.roleLabel,
@@ -728,6 +741,7 @@ export function SignDirectPage() {
         setViewState({
           state: 'otp_required',
           orgName: snapshotView.orgName,
+          ...(snapshotView.branding !== undefined ? { branding: snapshotView.branding } : {}),
           title: snapshotView.title,
           description: snapshotView.description,
           roleLabel: snapshotView.roleLabel,
@@ -751,17 +765,16 @@ export function SignDirectPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
       <ScreenTitle name={viewState?.title ?? t('invalidTitle')} />
 
-      <header className="border-b bg-card px-4 py-3">
-        <div className="mx-auto flex max-w-3xl flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-          <Logo />
-          <span className="text-xs leading-relaxed text-muted-foreground">{t('securityNote')}</span>
-        </div>
-      </header>
+      <SignBrandedHeader
+        branding={viewState?.branding}
+        orgName={viewState?.orgName}
+        rightContent={<span className="text-xs leading-relaxed text-muted-foreground">{t('securityNote')}</span>}
+      />
 
-      <main className="mx-auto max-w-3xl px-3 py-5 pb-20 sm:px-6">
+      <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-5 pb-20 sm:px-6">
         {!token || viewError ? (
           <Card data-testid="sign-direct-invalid">
             <CardHeader>
@@ -834,6 +847,7 @@ export function SignDirectPage() {
           />
         ) : null}
       </main>
+      <SignBrandedFooter branding={viewState?.branding} />
     </div>
   );
 }

@@ -77,6 +77,47 @@ export interface MeetingPayPromiseResult {
 const DAY_MS = 86_400_000;
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/u;
 
+const INTERNAL_REMINDER_PHRASES = [
+  'gui nhac',
+  'goi nhac',
+  'nhan nhac',
+  'can nhac',
+  'phai nhac',
+  'nho nhac',
+  'tu nhac',
+  'cho nhac',
+  'nhac nho',
+  'loi nhac',
+  'tin nhac',
+  'thu nhac',
+  'email nhac',
+  'thong bao nhac',
+  'lich nhac',
+  'tao nhac',
+  'dat nhac',
+  'nhac minh',
+  'thuc giuc',
+  'giuc khach',
+  'doi no',
+  'gui de nghi thanh toan',
+  'gui yeu cau thanh toan',
+  'gui thong bao thu no',
+  'gui thong bao nhac no',
+  'gui email nhac no',
+  'send payment request',
+  'request payment',
+  'send dunning',
+  'follow up',
+  'followup',
+  'following up',
+] as const;
+
+const INTERNAL_REMINDER_RE =
+  /\b(?:remind(?:er|ers|ing|ed)?|chase|nhac\s+(?:nho|khach|ben\s+mua|doi\s+tac|thanh\s+toan|chuyen|tra|nop|tat\s+toan|no|cong\s+no|thu\s+(?:no|tien|cong\s+no|hoa\s+don)|hoa\s+don|han|viec|lich|ke\s+toan|nhan\s+vien|sale))\b/u;
+
+const INTERNAL_TASK_CHECK_RE =
+  /(?:^|\s)(?:can|phai|se|de|viec)?\s*(?:theo doi|kiem tra|doi soat|doi chieu|ra soat|xac minh|check|verify|reconcile|monitor|track)\s+(?:on\s+|the\s+|for\s+|viec\s+|tinh hinh\s+|tien do\s+|lai\s+|xem\s+)?(?:khach\s+|customer\s+)?(?:thanh toan|chuyen khoan|chuyen tien|tra no|tra tien|nop tien|tat toan|cong no|payment|wire|transfer|remittance|settlement|pay)\b/u;
+
 const NEGATED_PAYMENT_PHRASES = [
   'khong thanh toan',
   'chua thanh toan',
@@ -313,9 +354,19 @@ function hasNonOrdinalPhrase(foldedWords: string, unaccentedPhrase: string): boo
   }
 }
 
+const WEEK_MODIFIERS = ['tuan', 'next', 'last', 'previous'] as const;
+
+function hasInternalReminderWording(words: string): boolean {
+  for (const phrase of INTERNAL_REMINDER_PHRASES) {
+    if (words.includes(` ${phrase} `)) return true;
+  }
+  return INTERNAL_REMINDER_RE.test(words) || INTERNAL_TASK_CHECK_RE.test(words);
+}
+
 function isPayPromiseLine(text: string): boolean {
   const words = paddedWords(foldForMatch(text));
   if (words.trim() === '') return false;
+  if (hasInternalReminderWording(words)) return false;
   for (const neg of NEGATED_PAYMENT_PHRASES) {
     if (words.includes(` ${neg} `)) return false;
   }
@@ -419,7 +470,6 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
   }
 
   if (invalid) return { dates: [], invalid: true };
-  if (explicitSet.size > 0) return { dates: [...explicitSet], invalid: false };
 
   const nfcLower = stripInvisibleAndSelectors(text).toLowerCase();
   const nfcWords = paddedWords(nfcLower);
@@ -506,16 +556,50 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
   const hasPastWeek = has('tuan truoc') || has('last week') || has('previous week') || EN_WEEKDAYS.some(([w]) => has(`last ${w}`) || has(`previous ${w}`));
   if (hasPastWeek) return { dates: [], invalid: true };
 
-  if (matchedWeekdays.size > 0) {
-    const hasNextWeek =
-      (!endNextWeek && !startNextWeek && (has('tuan sau') || has('tuan toi') || has('sang tuan'))) ||
-      has('next week') ||
-      EN_WEEKDAYS.some(([w]) => has(`next ${w}`));
-    const hasThisWeek =
-      (!endThisWeek && has('tuan nay')) ||
-      has('this week') ||
-      EN_WEEKDAYS.some(([w]) => has(`this ${w}`));
+  const hasNextWeek =
+    (!endNextWeek && !startNextWeek && (has('tuan sau') || has('tuan toi') || has('sang tuan'))) ||
+    has('next week') ||
+    EN_WEEKDAYS.some(([w]) => has(`next ${w}`));
+  const hasThisWeek =
+    (!endThisWeek && has('tuan nay')) ||
+    has('this week') ||
+    EN_WEEKDAYS.some(([w]) => has(`this ${w}`));
+  const hasAnyWeekModifier = WEEK_MODIFIERS.some((mod) => has(mod));
 
+  if (explicitSet.size > 0) {
+    if (hasNextWeek && hasThisWeek) return { dates: [], invalid: true };
+    if (hasAnyWeekModifier && !hasNextWeek && !hasThisWeek && !endNextWeek && !startNextWeek && !endThisWeek && matchedWeekdays.size > 0) {
+      return { dates: [], invalid: true };
+    }
+    if (relativeSet.size > 0) {
+      if (explicitSet.size !== 1) return { dates: [], invalid: true };
+      for (const d of relativeSet) {
+        if (!explicitSet.has(d)) return { dates: [], invalid: true };
+      }
+    }
+    if (hasNextWeek || hasThisWeek) {
+      const rangeStart = hasNextWeek ? addDays(weekMonday, 7) : weekMonday;
+      const rangeEnd = hasNextWeek ? addDays(weekMonday, 13) : addDays(weekMonday, 6);
+      if (rangeStart === null || rangeEnd === null) return { dates: [], invalid: true };
+      for (const d of explicitSet) {
+        if (d < rangeStart || d > rangeEnd) return { dates: [], invalid: true };
+      }
+    }
+    if (matchedWeekdays.size > 0) {
+      const explicitDows = new Set<number>();
+      for (const d of explicitSet) {
+        const dow = new Date(`${d}T12:00:00Z`).getUTCDay();
+        if (!matchedWeekdays.has(dow)) return { dates: [], invalid: true };
+        explicitDows.add(dow);
+      }
+      for (const w of matchedWeekdays) {
+        if (!explicitDows.has(w)) return { dates: [], invalid: true };
+      }
+    }
+    return { dates: [...explicitSet], invalid: false };
+  }
+
+  if (matchedWeekdays.size > 0) {
     if (hasNextWeek && hasThisWeek) return { dates: [], invalid: true };
 
     for (const weekday of matchedWeekdays) {

@@ -51,6 +51,31 @@ import {
   projectMilestoneUpdate,
 } from './milestones.ts';
 import {
+  projectIssueTemplateCommands,
+  projectIssueTemplateCreate,
+  projectIssueTemplateDelete,
+  projectIssueTemplateList,
+  projectIssueTemplateQueries,
+  projectIssueTemplateUpdate,
+} from './issue-templates.ts';
+import { projectIssueTriageSuggestSource, type ProjectIssueTriageSuggestSource } from './issue-triage.ts';
+import {
+  projectSubIssueCommands,
+  projectSubIssueQueries,
+  projectTaskCreateSubIssue,
+  projectTaskListSubIssues,
+  projectTaskSetParent,
+} from './sub-issues.ts';
+import {
+  projectTaskAttachmentCommands,
+  projectTaskAttachmentCreate,
+  projectTaskAttachmentDelete,
+  projectTaskAttachmentDownloadMeta,
+  projectTaskAttachmentList,
+  projectTaskAttachmentQueries,
+  type ProjectTaskAttachmentDownloadMeta,
+} from './attachments.ts';
+import {
   projectTimeDelete,
   projectTimeExportCsv,
   projectTimeLog,
@@ -205,6 +230,7 @@ export {
   resolveTaskColumnId,
   type ProjectOrderRow,
 } from './columns.ts';
+export { projectIssueTriageSuggestSource, type ProjectIssueTriageSuggestSource };
 import { roadmapCommands, roadmapQueries } from './roadmap.ts';
 import {
   projectGithubAiIssueMatchSource,
@@ -375,6 +401,18 @@ export {
   projectMilestoneDelete,
   projectMilestoneList,
   projectMilestoneUpdate,
+  projectIssueTemplateCreate,
+  projectIssueTemplateDelete,
+  projectIssueTemplateList,
+  projectIssueTemplateUpdate,
+  projectTaskCreateSubIssue,
+  projectTaskListSubIssues,
+  projectTaskSetParent,
+  projectTaskAttachmentCreate,
+  projectTaskAttachmentDelete,
+  projectTaskAttachmentDownloadMeta,
+  projectTaskAttachmentList,
+  type ProjectTaskAttachmentDownloadMeta,
 };
 export {
   projectArchive,
@@ -421,6 +459,9 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCycleCommands,
   ...projectLabelCommands,
   ...projectMilestoneCommands,
+  ...projectIssueTemplateCommands,
+  ...projectSubIssueCommands,
+  ...projectTaskAttachmentCommands,
   ...roadmapCommands,
   ...projectTriageCommands,
   ...roadmapSignalCommands,
@@ -455,6 +496,10 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCycleQueries,
   ...projectLabelQueries,
   ...projectMilestoneQueries,
+  ...projectIssueTemplateQueries,
+  projectIssueTriageSuggestSource,
+  ...projectSubIssueQueries,
+  ...projectTaskAttachmentQueries,
   ...roadmapQueries,
   ...roadmapMcpQueries,
   ...projectTriageQueries,

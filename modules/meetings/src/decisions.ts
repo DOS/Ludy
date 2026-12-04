@@ -35,7 +35,6 @@ import { ROLES, userOf } from './transcript.ts';
 const HELD_AT = sql`coalesce(m.started_at, m.created_at)`;
 // The day the meeting was held, in Vietnam.
 const HELD_ON = sql`(coalesce(m.started_at, m.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;
-const SINGLE_PASS_LINES = 15;
 
 const clean = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
@@ -244,6 +243,29 @@ function balanceDecisionLines(rows: ReadonlyArray<DecisionRegisterRow>): Decisio
   return picked.sort((a, b) => (meetingOrder.get(a.meetingId) ?? 0) - (meetingOrder.get(b.meetingId) ?? 0) || a.position - b.position);
 }
 
+/**
+ * Collect up to ASK_LINES_MAX rows per keyword query pass before ranking so older higher-ranked
+ * or secondary-pass decisions behind >15 newer partial matches are not truncated prior to pickDecisionLines.
+ * Stops right after pass 0 only when the all-keywords pass already fills ASK_LINES_MAX.
+ */
+export async function collectKeywordDecisionLines(
+  words: readonly string[],
+  fetchPass: (q: string, limit: number) => Promise<ReadonlyArray<DecisionRegisterRow>>,
+): Promise<DecisionRegisterRow[]> {
+  const queries = askQueries(words);
+  const passes = queries.length > 0 ? queries : [words.join(' ')];
+  const found = new Map<string, DecisionRegisterRow>();
+  for (const [index, q] of passes.entries()) {
+    if (index === 1 && found.size >= ASK_LINES_MAX) break;
+    const rows = await fetchPass(q, ASK_LINES_MAX);
+    for (const row of rows) {
+      const key = `${row.meetingId}:${row.position}`;
+      if (!found.has(key)) found.set(key, row);
+    }
+  }
+  return pickDecisionLines([...found.values()], words);
+}
+
 // The published decisions a question reads, under the caller's own row security: sensitive read (the question is hashed into its audit row, never kept).
 export const decisionAskLines = defineQuery({
   name: 'meetings.decisions.ask_lines',
@@ -256,18 +278,11 @@ export const decisionAskLines = defineQuery({
     const conditions = scopeConditions(input);
     const words = askKeywords(input.question);
     if (words.length > 0) {
-      const queries = askQueries(words);
-      const passes = queries.length > 0 ? queries : [words.join(' ')];
-      const found = new Map<string, DecisionRegisterRow>();
-      for (const [index, q] of passes.entries()) {
-        if (index > 0 && found.size >= ASK_LINES_MAX) break;
-        const { rows } = await queryDecisionRows(ctx, live, conditions, q, index === 0 ? ASK_LINES_MAX : SINGLE_PASS_LINES, 0);
-        for (const row of rows) {
-          const key = `${row.meetingId}:${row.position}`;
-          if (!found.has(key)) found.set(key, row);
-        }
-      }
-      return zDecisionAskLines.parse({ lines: pickDecisionLines([...found.values()], words) });
+      const lines = await collectKeywordDecisionLines(words, async (q, limit) => {
+        const { rows } = await queryDecisionRows(ctx, live, conditions, q, limit, 0);
+        return rows;
+      });
+      return zDecisionAskLines.parse({ lines });
     }
 
     // General question with no search keywords: take newest readable published decisions balanced across up to ASK_MEETINGS_MAX meetings.

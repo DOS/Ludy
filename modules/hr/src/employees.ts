@@ -935,6 +935,7 @@ export const employeeErase = defineCommand({
     ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', ['change_summary', 'previous_title', 'new_title', 'void_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_certificate', ['title', 'issuer', 'certificate_no', 'note', 'revoke_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_key_result', ['last_checkin_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_objective', ['title', 'owner_employee_id', 'status', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_assignment', ['note', 'updated_at']),
@@ -1248,6 +1249,29 @@ export const employeeErase = defineCommand({
       .where((eb) => eb.or([eb('serial_number', 'is not', null), eb('notes', 'is not', null)]))
       .returning('id')
       .execute();
+    const erasedCertificates = await ctx.trx
+      .updateTable('ludy_hr.employee_certificate')
+      .set({
+        title: '[erased]',
+        issuer: null,
+        certificate_no: null,
+        note: null,
+        revoke_reason: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('title', '!=', '[erased]'),
+          eb('issuer', 'is not', null),
+          eb('certificate_no', 'is not', null),
+          eb('note', 'is not', null),
+          eb('revoke_reason', 'is not', null),
+        ]),
+      )
+      .returning('id')
+      .execute();
     const erasedOkrKeyResults = await ctx.trx
       .updateTable('ludy_hr.okr_key_result')
       .set({ last_checkin_note: null, updated_at: ctx.now })
@@ -1416,6 +1440,7 @@ export const employeeErase = defineCommand({
       erasedProbationReviews: erasedProbation.length,
       erasedAddendums: erasedAddendums.length,
       erasedAssetHandovers: erasedAssets.length,
+      erasedCertificates: erasedCertificates.length,
       erasedOkrKeyResults: erasedOkrKeyResults.length,
       erasedOkrObjectives: erasedOkrObjectives.length,
       erasedShiftAssignments: erasedShiftAssignments.length,
@@ -1453,6 +1478,7 @@ export const employeeErase = defineCommand({
         'business trip expense details and receipts',
         'contract addendum summaries, titles and void reasons',
         'asset handover serial numbers and notes',
+        'employee certificate details and notes',
         'okr individual objective titles, ownership and check-in notes',
         'shift assignment notes and swap notes',
         'payslip dispute and resolution notes',

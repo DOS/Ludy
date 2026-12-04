@@ -397,4 +397,46 @@ suite('ask Vy about published decisions (#6257 slice 2)', () => {
     expect(cancelledModelCalls).toBe(1);
     expect(modelCalls).toBe(1);
   });
+
+  it('widens secondary passes in meetings.decisions.ask_lines so older higher-ranked matches behind >15 newer partial matches surface first (#6370)', async () => {
+    const olderStrong = await meeting({
+      daysAgo: 20,
+      title: 'Họp cũ khớp 3 từ',
+      decisions: ['PassAlpha01 PassBeta02 PassDelta chốt điều khoản cũ'],
+    });
+    for (let d = 1; d <= 3; d += 1) {
+      await meeting({
+        daysAgo: d,
+        title: `Họp mới ${d}`,
+        decisions: [
+          ...Array.from({ length: 6 }, (_, i) => `PassAlpha01 mục mới ${d}.${i + 1}`),
+          ...Array.from({ length: 6 }, (_, i) => `PassBeta02 mục mới ${d}.${i + 1}`),
+        ],
+      });
+    }
+
+    const res = await askLines('attendee', { question: 'PassAlpha01 PassBeta02 PassGamma PassDelta là gì?' });
+    expect(res.lines).toHaveLength(37);
+    expect(res.lines[0]?.meetingId).toBe(olderStrong);
+    expect(res.lines[0]?.text).toBe('PassAlpha01 PassBeta02 PassDelta chốt điều khoản cũ');
+
+    // Even when pass 1 fills 40 rows of a single keyword, pass 2 still runs and surfaces a higher-ranked older match.
+    const olderSecondary = await meeting({
+      daysAgo: 25,
+      title: 'Họp cũ khớp pass 2',
+      decisions: ['StarveBeta02 StarveGamma chốt ngân sách cũ'],
+    });
+    for (let d = 1; d <= 2; d += 1) {
+      await meeting({
+        daysAgo: d,
+        title: `Họp mới Starve ${d}`,
+        decisions: Array.from({ length: 20 }, (_, i) => `StarveAlpha01 mục mới ${d}.${i + 1}`),
+      });
+    }
+
+    const secondaryRes = await askLines('attendee', { question: 'StarveAlpha01 StarveBeta02 StarveGamma là gì?' });
+    expect(secondaryRes.lines).toHaveLength(40);
+    expect(secondaryRes.lines[0]?.meetingId).toBe(olderSecondary);
+    expect(secondaryRes.lines[0]?.text).toBe('StarveBeta02 StarveGamma chốt ngân sách cũ');
+  });
 });

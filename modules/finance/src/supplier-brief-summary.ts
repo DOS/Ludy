@@ -153,6 +153,8 @@ export const supplierBriefSummaryQuery = defineQuery({
       }
     }
 
+    const omittedCurrencyCount = Math.max(0, payableRows.length - BRIEF_PAYABLE_CURRENCIES_MAX);
+
     return zBriefSupplierSummaryOutput.parse({
       supplier: {
         partyId: input.partyId,
@@ -161,6 +163,7 @@ export const supplierBriefSummaryQuery = defineQuery({
           currency: row.currency,
           amount: canonical(money(row.total)),
         })),
+        omittedCurrencyCount,
         oldestPayableDate,
         recentBills: recentRows.map((row) => ({
           id: row.id,

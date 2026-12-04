@@ -29,6 +29,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_cycle',
       'project_cycle_snapshot',
       'project_cycle_task_history',
+      'project_issue_template',
       'project_label',
       'project_member',
       'project_milestone',
@@ -42,6 +43,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'roadmap_signal',
       'roadmap_subscriber',
       'roadmap_vote',
+      'task_attachment',
+      'task_attachment_blob_cleanup',
       'task_dependency',
       'time_entry',
     ]);
@@ -123,7 +126,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 99 commands and 52 queries with consistent module prefix', () => {
+  it('exports all 106 commands and 56 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.capacity.upsert',
       'projects.column.create',
@@ -149,6 +152,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.github.record_outbound',
       'projects.github.repo.bind',
       'projects.github.repo.unbind',
+      'projects.issue_template.create',
+      'projects.issue_template.delete',
+      'projects.issue_template.update',
       'projects.label.create',
       'projects.label.delete',
       'projects.label.update',
@@ -193,7 +199,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.create',
       'projects.roadmap.signal.delete',
       'projects.task.add',
+      'projects.task.attachment.create',
+      'projects.task.attachment.delete',
       'projects.task.create',
+      'projects.task.create_sub_issue',
       'projects.task.move_column',
       'projects.task.recurrence.clear',
       'projects.task.recurrence.set',
@@ -203,6 +212,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.task.set_dates',
       'projects.task.set_estimate',
       'projects.task.set_metadata',
+      'projects.task.set_parent',
       'projects.task.set_points',
       'projects.tasks_from_note.confirm',
       'projects.tasks_from_note.start',
@@ -240,6 +250,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.github.outbound_context',
       'projects.github.sync_log',
       'projects.github.task_links',
+      'projects.issue.triage_suggest_source',
+      'projects.issue_template.list',
       'projects.label.list',
       'projects.mcp.roadmap_demand_summary',
       'projects.mcp.roadmap_ideas',
@@ -260,6 +272,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.shipped_mail_data',
       'projects.roadmap.signal.list',
       'projects.roadmap.signal.rollup',
+      'projects.task.attachment.download_meta',
+      'projects.task.attachment.list',
+      'projects.task.list_sub_issues',
       'projects.task.recurrence.get',
       'projects.task_projects',
       'projects.tasks_from_note.seats',
@@ -300,6 +315,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       }
       if (
         command.name === 'projects.task.create' ||
+        command.name === 'projects.task.create_sub_issue' ||
         command.name === 'projects.task.move_column' ||
         command.name === 'projects.column.delete' ||
         command.name === 'projects.project.create_from_template' ||
