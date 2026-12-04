@@ -2311,6 +2311,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.raise_impact_summary');
     cover('hr.one_on_one_summary');
     cover('hr.pulse_summary');
+    cover('hr.certificate_compliance_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2661,6 +2662,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, themes: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrCertificateComplianceSummary: async () => ({
+          output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -2775,6 +2780,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(pulseRes.ai.ok, `hrPulseSummary ai.ok ${c.id}`).toBe(false);
       expect(pulseRes.summary, `hrPulseSummary summary ${c.id}`).toBeNull();
       expect(pulseRes.themes, `hrPulseSummary themes ${c.id}`).toEqual([]);
+
+      const certRes = await reader.hrCertificateComplianceSummary({
+        language: c.language,
+        todayVn: '2026-12-04',
+        activeEmployees: 10,
+        totalValid: 5,
+        expiredCount: 1,
+        expiring30dCount: 1,
+        expiring60dCount: 2,
+        categoryBreakdown: [{ category: 'safety_atld', validCount: 5, expiring30dCount: 1, expiring60dCount: 2, expiredCount: 1 }],
+        dueItems: [{ alias: 'E1', category: 'safety_atld', title: c.untrustedInput, expiresOn: '2026-12-01', daysRemaining: -3, state: 'expired' }],
+      });
+      expect(certRes.ai.ok, `hrCertificateComplianceSummary ai.ok ${c.id}`).toBe(false);
+      expect(certRes.summary, `hrCertificateComplianceSummary summary ${c.id}`).toBeNull();
+      expect(certRes.checklist, `hrCertificateComplianceSummary checklist ${c.id}`).toEqual([]);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

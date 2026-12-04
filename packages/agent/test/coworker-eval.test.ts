@@ -620,6 +620,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrCertificateComplianceSummary: async () => ({
+      output: {
+        summary:
+          'Đang theo dõi 10 chứng chỉ còn hiệu lực của 12 nhân sự, trong đó có 1 chứng chỉ đã quá hạn, 2 sắp hết hạn trong 30 ngày và 3 trong 60 ngày.',
+        checklist: [
+          'Ưu tiên gia hạn chứng chỉ An toàn lao động nhóm 3 của E1 đã hết hạn ngày 2026-12-01.',
+          'Lên lịch huấn luyện bổ sung cho 2 chứng chỉ sắp hết hạn trong 30 ngày.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
