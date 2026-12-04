@@ -9333,6 +9333,29 @@ export const vi = {
       suggestNextStepOf: 'Gợi ý bước tiếp cho: {kind}',
     },
     timeline: 'Dòng thời gian',
+    profileSuggestions: {
+      title: 'Cập nhật hồ sơ từ tin nhắn/lịch hẹn',
+      hint: 'Chỉ điền các trường đang trống sau khi bạn bấm Áp dụng.',
+      apply: 'Áp dụng',
+      applyAll: 'Áp dụng tất cả',
+      dismiss: 'Bỏ qua',
+      applyAria: 'Áp dụng {field}: {value}',
+      applyAllAria: 'Áp dụng tất cả thông tin gợi ý',
+      dismissAria: 'Bỏ qua gợi ý {field}: {value}',
+      applied: 'Đã cập nhật hồ sơ.',
+      dismissed: 'Đã bỏ qua gợi ý {field}.',
+      fields: {
+        email: 'Email',
+        phone: 'Điện thoại',
+        taxCode: 'Mã số thuế',
+      },
+      source: {
+        email_sender: 'Email đã xác thực',
+        whatsapp_sender: 'WhatsApp',
+        conversation_message: 'Tin nhắn đến',
+        booking: 'Lịch hẹn đã xác nhận',
+      },
+    },
     timelineEmpty: 'Chưa có gì ghi lại.',
     loading: 'Đang tải…',
     open: 'Mở',
@@ -23655,6 +23678,7 @@ export const vi = {
         meeting_research: {
           audit: 'Ghi nhận lượt Dy chuẩn bị bản tóm tắt trước họp (chỉ lưu mã và số đếm)',
         },
+        profile_suggestions: 'Gợi ý thông tin còn thiếu cho liên hệ từ hội thoại và lịch hẹn',
       },
       deal: {
         board: 'Xem bảng cơ hội bán hàng',

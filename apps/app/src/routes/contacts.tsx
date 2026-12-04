@@ -19,6 +19,7 @@ import { AddContactPanel } from '../components/add-contact-panel.tsx';
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
 import { ContactDeals } from '../components/contact-deals.tsx';
+import { ContactProfileSuggestions } from '../components/contact-profile-suggestions.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { EditParty } from '../components/party-edit.tsx';
@@ -155,6 +156,7 @@ function ContactPanel({ contact, canEdit, columns }: { contact: Contact; canEdit
             {t('edit')}
           </Button>
         )}
+        {canEdit && !editing && <ContactProfileSuggestions partyId={contact.id} canEdit={canEdit} />}
         {contact.kind === 'person' ? <PersonCompany person={contact} canEdit={canEdit} /> : <CompanyPeople company={contact} canEdit={canEdit} />}
         <ContactAttention partyId={contact.id} canEdit={canEdit} />
         <ContactDeals contact={contact} canEdit={canEdit} />

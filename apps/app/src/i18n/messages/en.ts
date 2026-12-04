@@ -9332,6 +9332,29 @@ export const en = {
       suggestNextStepOf: 'Suggest next step for: {kind}',
     },
     timeline: 'Timeline',
+    profileSuggestions: {
+      title: 'Profile suggestions from messages & bookings',
+      hint: 'Only fills empty fields when you click Apply.',
+      apply: 'Apply',
+      applyAll: 'Apply all',
+      dismiss: 'Dismiss',
+      applyAria: 'Apply {field}: {value}',
+      applyAllAria: 'Apply all suggested profile fields',
+      dismissAria: 'Dismiss suggestion for {field}: {value}',
+      applied: 'Profile updated.',
+      dismissed: 'Dismissed suggestion for {field}.',
+      fields: {
+        email: 'Email',
+        phone: 'Phone',
+        taxCode: 'Tax code',
+      },
+      source: {
+        email_sender: 'Verified email sender',
+        whatsapp_sender: 'WhatsApp sender',
+        conversation_message: 'Inbound message',
+        booking: 'Confirmed booking',
+      },
+    },
     timelineEmpty: 'Nothing recorded yet.',
     loading: 'Loading…',
     open: 'Open',
@@ -23651,6 +23674,7 @@ export const en = {
         meeting_research: {
           audit: 'Record Dy pre-meeting preparation run (IDs and counts only)',
         },
+        profile_suggestions: 'Suggest missing contact profile fields from conversations and bookings',
       },
       deal: {
         board: 'View the deal board',
