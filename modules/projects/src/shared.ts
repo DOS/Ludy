@@ -16,6 +16,19 @@ export const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'view
 export const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
+export function assertTaskNotCheckedOut(
+  task: { checkout_run_id: string | null; lock_expires_at: Date | string | null },
+  now: Date,
+): void {
+  if (
+    task.checkout_run_id !== null &&
+    task.lock_expires_at !== null &&
+    new Date(task.lock_expires_at).getTime() > now.getTime()
+  ) {
+    throw new DomainError('TASK_CHECKED_OUT', 409, 'Việc này đang được xử lý');
+  }
+}
+
 export type Trx = QueryContext['trx'];
 
 export interface ProjectRow {

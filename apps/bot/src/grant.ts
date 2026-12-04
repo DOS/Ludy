@@ -33,13 +33,49 @@ export interface BotGrant {
   sinkToken: string;
   expiresAtMs: number;
   maxSeconds: number;
+  // Optional on stdin when BOT_KERNEL_URL is unset (keeps --network none image checks returning 78); required once wired.
+  meetingId?: string;
 }
 
 const ID = /^[A-Za-z0-9_=+/.-]{1,200}$/;
 const SIGNATURE = /^[A-Za-z0-9_=+/.-]{16,512}$/;
 const TOKEN = /^[A-Za-z0-9_=+/.-]{16,2048}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const hasOnly = (value: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(value).every((key) => keys.includes(key));
+
+export class KernelUrlError extends Error {
+  readonly code = 'KERNEL_URL_INVALID' as const;
+  constructor() {
+    // The message is a fixed word: the address is never repeated.
+    super('KERNEL_URL_INVALID');
+    this.name = 'KernelUrlError';
+  }
+}
+
+export function parseKernelUrl(value: string | undefined): URL | null {
+  const trimmed = value?.trim() ?? '';
+  if (trimmed === '') return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new KernelUrlError();
+  }
+  if (
+    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    trimmed.includes('?') ||
+    trimmed.includes('#')
+  ) {
+    throw new KernelUrlError();
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '') || '/';
+  return url;
+}
 
 // `.zoom.us` allows zoom.us and every host under it; `media.example.test` allows that host alone. IP addresses are allowed only by an exact entry. Empty entries are dropped. Setting the variable REPLACES the Zoom
 // default (it does not add to it): an operator who sets it lists every host the stream may come from, Zoom's included. An entry must have at least two labels after any leading dot (`.com`, `.us` and a lone `.` would
@@ -87,15 +123,22 @@ export function parseGrant(text: string, nowMs: number, allowed: readonly string
   }
   if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.stream)) throw new GrantError('GRANT_MALFORMED');
   // Strict: a key the bot does not know is a grant it was not written for.
-  if (!hasOnly(parsed, ['version', 'stream', 'sinkToken', 'expiresAtMs', 'maxSeconds']) || !hasOnly(parsed.stream, ['serverUrl', 'meetingUuid', 'streamId', 'signature'])) throw new GrantError('GRANT_MALFORMED');
+  if (!hasOnly(parsed, ['version', 'stream', 'sinkToken', 'expiresAtMs', 'maxSeconds', 'meetingId']) || !hasOnly(parsed.stream, ['serverUrl', 'meetingUuid', 'streamId', 'signature'])) throw new GrantError('GRANT_MALFORMED');
   const { serverUrl, meetingUuid, streamId, signature } = parsed.stream;
-  const { sinkToken, expiresAtMs, maxSeconds } = parsed;
+  const { sinkToken, expiresAtMs, maxSeconds, meetingId } = parsed;
   if (typeof serverUrl !== 'string' || typeof meetingUuid !== 'string' || !ID.test(meetingUuid) || typeof streamId !== 'string' || !ID.test(streamId)) throw new GrantError('GRANT_MALFORMED');
   if (typeof signature !== 'string' || !SIGNATURE.test(signature) || typeof sinkToken !== 'string' || !TOKEN.test(sinkToken)) throw new GrantError('GRANT_MALFORMED');
+  if (meetingId !== undefined && (typeof meetingId !== 'string' || !UUID.test(meetingId))) throw new GrantError('GRANT_MALFORMED');
   if (typeof expiresAtMs !== 'number' || !Number.isSafeInteger(expiresAtMs) || typeof maxSeconds !== 'number' || !Number.isInteger(maxSeconds) || maxSeconds < 1 || maxSeconds > MAX_GRANT_SECONDS) {
     throw new GrantError('GRANT_MALFORMED');
   }
   if (expiresAtMs <= nowMs || expiresAtMs - nowMs > MAX_GRANT_SECONDS * 1000) throw new GrantError('GRANT_EXPIRED');
   if (!hostAllowed(serverUrl, allowed)) throw new GrantError('GRANT_HOST_REFUSED');
-  return { stream: { serverUrl, meetingUuid, streamId, signature }, sinkToken, expiresAtMs, maxSeconds };
+  return {
+    stream: { serverUrl, meetingUuid, streamId, signature },
+    sinkToken,
+    expiresAtMs,
+    maxSeconds,
+    ...(meetingId !== undefined ? { meetingId } : {}),
+  };
 }

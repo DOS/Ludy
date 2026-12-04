@@ -590,6 +590,8 @@ const UNIONS = unions({
   'ludy_projects.project_cycle.status': PROJECT_CYCLE_STATUSES,
   'ludy_projects.project_cycle_snapshot.task_status': TASK_STATUSES,
   'ludy_projects.project_cycle_task_history.left_reason': PROJECT_CYCLE_HISTORY_LEFT_REASONS,
+  'ludy_projects.project_issue_template.default_priority': PROJECT_TASK_PRIORITIES,
+  'ludy_projects.project_issue_template.issue_type': PROJECT_TASK_ISSUE_TYPES,
   'ludy_projects.project_label.color_token': PROJECT_LABEL_COLOR_TOKENS,
   'ludy_projects.project_milestone.status': PROJECT_MILESTONE_STATUSES,
   'ludy_projects.project_task.issue_type': PROJECT_TASK_ISSUE_TYPES,

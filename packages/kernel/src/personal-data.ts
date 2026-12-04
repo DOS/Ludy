@@ -30,6 +30,9 @@ import {
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
+  PROJECT_ISSUE_TEMPLATE_BODY_MAX,
+  PROJECT_ISSUE_TEMPLATE_NAME_MAX,
+  PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX,
   PROJECT_LABEL_DESCRIPTION_MAX,
   PROJECT_LABEL_NAME_MAX,
   PROJECT_MILESTONE_DESCRIPTION_MAX,
@@ -826,6 +829,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project milestone's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_issue_template.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project issue template's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_issue_template.title_prefix': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project issue template's title prefix, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_issue_template.body_template': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project issue template's body template, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.task_attachment.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project task attachment's filename, which may mention a person: matching attachments are deleted and queued for blob cleanup",
   },
   'ludy_projects.portal_link.label': {
     kind: 'free_text',
@@ -2379,6 +2402,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_label.description',
   'ludy_projects.project_milestone.name',
   'ludy_projects.project_milestone.description',
+  'ludy_projects.project_issue_template.name',
+  'ludy_projects.project_issue_template.title_prefix',
+  'ludy_projects.project_issue_template.body_template',
+  'ludy_projects.task_attachment.filename',
   'ludy_projects.portal_link.label',
   'ludy_projects.portal_task.client_title',
   'ludy_projects.portal_task.client_summary',
@@ -4105,6 +4132,116 @@ export const personalDataErase = defineCommand({
          RETURNING d.name_matched AS name, d.description_matched AS description`.execute(ctx.trx);
       add('ludy_projects.project_milestone.name', projectMilestones.filter((m) => m.name).length);
       add('ludy_projects.project_milestone.description', projectMilestones.filter((m) => m.description).length);
+
+      const templateNameMatch = freeTextMatch(probe, sql.ref('pit.name'));
+      const templatePrefixMatch = freeTextMatch(probe, sql.ref('pit.title_prefix'));
+      const templateBodyMatch = freeTextMatch(probe, sql.ref('pit.body_template'));
+      const { rows: issueTemplates } = await sql<{ name: boolean; title_prefix: boolean; body_template: boolean }>`
+        WITH matched AS (
+          SELECT pit.org_id,
+                 pit.id,
+                 pit.project_id,
+                 ${templateNameMatch} AS name_matched,
+                 coalesce(${templatePrefixMatch}, false) AS prefix_matched,
+                 coalesce(${templateBodyMatch}, false) AS body_matched,
+                 CASE
+                   WHEN ${templateNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pit.name'), REDACTED_MARK)}, ${PROJECT_ISSUE_TEMPLATE_NAME_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pit.name
+                 END AS base_name,
+                 CASE
+                   WHEN pit.title_prefix IS NOT NULL AND ${templatePrefixMatch}
+                     THEN NULLIF(
+                       pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pit.title_prefix'), REDACTED_MARK)}, ${PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX}::int)),
+                       ''
+                     )
+                   ELSE pit.title_prefix
+                 END AS next_prefix,
+                 CASE
+                   WHEN pit.body_template IS NOT NULL AND ${templateBodyMatch}
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pit.body_template'), REDACTED_MARK)}, ${PROJECT_ISSUE_TEMPLATE_BODY_MAX}::int)
+                   ELSE pit.body_template
+                 END AS next_body
+            FROM ludy_projects.project_issue_template pit
+           WHERE pit.org_id = ${ctx.orgId}::uuid
+             AND (${templateNameMatch} OR coalesce(${templatePrefixMatch}, false) OR coalesce(${templateBodyMatch}, false))
+        ),
+        deduped AS (
+          SELECT m.org_id,
+                 m.id,
+                 m.name_matched,
+                 m.prefix_matched,
+                 m.body_matched,
+                 m.next_prefix,
+                 m.next_body,
+                 CASE
+                   WHEN m.name_matched AND (
+                     EXISTS (
+                       SELECT 1
+                         FROM ludy_projects.project_issue_template ex
+                        WHERE ex.org_id = m.org_id
+                          AND ex.project_id = m.project_id
+                          AND ex.id <> m.id
+                          AND NOT EXISTS (
+                            SELECT 1
+                              FROM matched m2
+                             WHERE m2.org_id = ex.org_id
+                               AND m2.id = ex.id
+                               AND m2.name_matched
+                          )
+                          AND pg_catalog.lower(ex.name) = pg_catalog.lower(m.base_name)
+                     )
+                     OR pg_catalog.row_number() OVER (
+                       PARTITION BY m.org_id, m.project_id, pg_catalog.lower(m.base_name), m.name_matched
+                       ORDER BY m.id
+                     ) > 1
+                   )
+                     THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_ISSUE_TEMPLATE_NAME_MAX - 9}::int)) || ' ' || pg_catalog.right(m.id::text, 8)
+                   ELSE m.base_name
+                 END AS final_name
+            FROM matched m
+        )
+        UPDATE ludy_projects.project_issue_template pit
+           SET name = d.final_name,
+               title_prefix = d.next_prefix,
+               body_template = d.next_body,
+               updated_at = ${ctx.now}
+          FROM deduped d
+         WHERE pit.org_id = d.org_id
+           AND pit.id = d.id
+         RETURNING d.name_matched AS name, d.prefix_matched AS title_prefix, d.body_matched AS body_template`.execute(ctx.trx);
+      add('ludy_projects.project_issue_template.name', issueTemplates.filter((t) => t.name).length);
+      add('ludy_projects.project_issue_template.title_prefix', issueTemplates.filter((t) => t.title_prefix).length);
+      add('ludy_projects.project_issue_template.body_template', issueTemplates.filter((t) => t.body_template).length);
+
+      // Lock parent project_task rows in ID order before deleting matching task attachments (UPDATE is revoked on task_attachment; AFTER DELETE enqueues blob cleanup).
+      const { rows: lockedAttachmentPts } = await sql<{ id: string }>`
+        SELECT pt.id
+          FROM ludy_projects.project_task pt
+         WHERE pt.org_id = ${ctx.orgId}::uuid
+           AND EXISTS (
+             SELECT 1
+               FROM ludy_projects.task_attachment ta
+              WHERE ta.org_id = pt.org_id
+                AND ta.project_task_id = pt.id
+                AND ${freeTextMatch(probe, sql.ref('ta.filename'))}
+           )
+         ORDER BY pt.id ASC
+         FOR UPDATE OF pt`.execute(ctx.trx);
+      const lockedPtIds = lockedAttachmentPts.map((r) => r.id);
+      const { rows: erasedTaskAttachments } =
+        lockedPtIds.length === 0
+          ? { rows: [] as Array<{ id: string }> }
+          : await sql<{ id: string }>`
+              DELETE FROM ludy_projects.task_attachment ta
+               WHERE ta.org_id = ${ctx.orgId}::uuid
+                 AND ta.project_task_id = ANY(${lockedPtIds}::uuid[])
+                 AND ${freeTextMatch(probe, sql.ref('ta.filename'))}
+               RETURNING ta.id`.execute(ctx.trx);
+      add('ludy_projects.task_attachment.filename', erasedTaskAttachments.length);
 
       // Cash forecast items whose label quotes the person (#5326): replace the mention, cut to the column's limit and trimmed, since the table checks a label has no edge spaces (a label is never emptied: the mark stands in).
       const itemLabel = freeTextMatch(probe, sql.ref('i.label'));

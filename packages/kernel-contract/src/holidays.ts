@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vietnamese public holidays (Labor Code 45/2019/QH14, Article 112), moved out of calendar.ts so the deadline rules (deadline-day.ts)
 // can use them without importing the calendar's schemas. calendar.ts re-exports everything here.
-// This list serves the calendar, booking slots, attendance and the e-invoice draft, and its Tết and Hùng Kings dates are a default for those: a
-// guess for a year with no notice is harmless there. A TAX DEADLINE does not read it (issue #2143): deadline-day.ts reads only the fixed holidays
-// (isFixedHoliday below) and the yearly files of days-off/, each day with its source, so a year not yet announced never moves a deadline later.
+// This list serves the calendar, booking slots, interview windows, attendance, shift planning, the HR assistant and the unusual-entries control (which adds the days-off files to it), and its Tết and Hùng Kings dates are a
+// default for those: a guess for a year with no notice costs a lost slot or a flag in most of them, and a pay error in attendance, which is why #6385 asks the HR line to choose its own rule.
+// A TAX DEADLINE does not read it (issue #2143): deadline-day.ts reads only the fixed holidays (isFixedHoliday below) and the yearly files of days-off/, each day with its source, so a year not yet announced never moves
+// a deadline later. An INVOICE CUT-OFF does not read it either (#6385): it reads the fixed holidays and the days the files list as statutory.
 
 export interface PublicHoliday {
   date: string;

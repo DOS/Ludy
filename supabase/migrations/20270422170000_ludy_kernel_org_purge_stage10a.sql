@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Stage 10A (#2539): Restate ludy_kernel.org_purge verbatim from 20270421030000_ludy_kernel_org_purge_projects_software_core_slice1.sql
+-- Stage 10A (#2539): Restate ludy_kernel.org_purge verbatim from 20270421160000_ludy_kernel_org_purge_projects_software_core_slice2.sql
 -- adding ludy_hr.payslip_email_delivery in FK-safe order before ludy_hr.payroll_run and ludy_hr.payroll_employee.
 SET LOCAL lock_timeout = '2s';
 
@@ -31,6 +31,7 @@ DECLARE
   v_keys text[];
   v_conversation_keys text[];
   v_note_attachment_keys text[];
+  v_project_attachment_keys text[];
   v_hr_cv_keys text[];
   -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
   v_kernel_first text[] := ARRAY[
@@ -58,7 +59,7 @@ DECLARE
     'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_task', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
-    'ludy_projects.project_task_label', 'ludy_projects.project_label', 'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_milestone', 'ludy_projects.project_member', 'ludy_projects.member_capacity', 'ludy_projects.project',
+    'ludy_projects.task_attachment', 'ludy_projects.task_attachment_blob_cleanup', 'ludy_projects.project_issue_template', 'ludy_projects.project_task_label', 'ludy_projects.project_label', 'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_milestone', 'ludy_projects.project_member', 'ludy_projects.member_capacity', 'ludy_projects.project',
     'ludy_kernel.activity', 'ludy_kernel.agent_wakeup', 'ludy_kernel.extraction',
     'ludy_kernel.push_subscription', 'ludy_kernel.native_push_device', 'ludy_kernel.native_push_sent', 'ludy_kernel.notification', 'ludy_kernel.notification_mute', 'ludy_kernel.inbox_item',
     'ludy_kernel.mail_event', 'ludy_kernel.mail_suppression', 'ludy_kernel.mail_message',
@@ -305,6 +306,14 @@ BEGIN
   v_note_attachment_keys := ARRAY(
     SELECT a.storage_key FROM ludy_notes.attachment a
     WHERE a.org_id = v_org AND a.storage_key LIKE 'notes/' || v_org::text || '/%' ORDER BY 1);
+  v_project_attachment_keys := ARRAY(
+    SELECT DISTINCT k FROM (
+      SELECT a.storage_key AS k FROM ludy_projects.task_attachment a
+      WHERE a.org_id = v_org AND a.storage_key LIKE 'projects/' || v_org::text || '/%'
+      UNION
+      SELECT d.storage_key AS k FROM ludy_projects.task_attachment_blob_cleanup d
+      WHERE d.org_id = v_org AND d.storage_key LIKE 'projects/' || v_org::text || '/%'
+    ) s ORDER BY 1);
   v_hr_cv_keys := ARRAY(
     SELECT DISTINCT c.cv_storage_key FROM ludy_hr.candidate c
     WHERE c.org_id = v_org AND c.cv_storage_key IS NOT NULL AND c.cv_storage_key LIKE 'org/' || v_org::text || '/%'
@@ -378,7 +387,7 @@ BEGIN
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_kernel.file', v_n);
   v_keys := ARRAY(
     SELECT DISTINCT x FROM pg_catalog.unnest(COALESCE(v_keys, ARRAY[]::text[]) || v_hr_cv_keys) AS x ORDER BY 1
-  ) || v_conversation_keys || v_note_attachment_keys;
+  ) || v_conversation_keys || v_note_attachment_keys || v_project_attachment_keys;
 
   DELETE FROM ludy_kernel.inbound_message m WHERE m.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;

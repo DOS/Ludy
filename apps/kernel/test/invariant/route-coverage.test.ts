@@ -430,6 +430,17 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/notes/attachments/delete'],
       ['POST', `/api/notes/${UUID}/attachments`],
       ['GET', `/api/notes/attachments/${UUID}`],
+      ['POST', `/api/projects/${UUID}/tasks/${UUID}/attachments`],
+      ['GET', `/api/projects/attachments/${UUID}`],
+      ['POST', '/api/rpc/projects/task/listSubIssues'],
+      ['POST', '/api/rpc/projects/task/createSubIssue'],
+      ['POST', '/api/rpc/projects/task/setParent'],
+      ['POST', '/api/rpc/projects/task/attachmentsList'],
+      ['POST', '/api/rpc/projects/task/attachmentsDelete'],
+      ['POST', '/api/rpc/projects/issueTemplates/list'],
+      ['POST', '/api/rpc/projects/issueTemplates/create'],
+      ['POST', '/api/rpc/projects/issueTemplates/update'],
+      ['POST', '/api/rpc/projects/issueTemplates/delete'],
       ['GET', `/api/meetings/${UUID}/audio`],
       ['GET', `/api/meetings/${UUID}/video`],
       ['GET', `/api/files/${UUID}`],
@@ -453,7 +464,7 @@ describe('route enumeration with an extension token (#2582)', () => {
       // The RPC procedures live under the one wildcard route; every other entry is a route of its own.
       const own = route.path.startsWith('/api/rpc/') ? '/api/rpc/*' : route.path;
       expect(paths.has(own), `${route.method} ${route.path}`).toBe(true);
-      expect(route.path, 'a route that streams media or files').not.toMatch(/\/(audio|video|attachments)$|^\/api\/(files|notes\/attachments)\/:id$|export/);
+      expect(route.path, 'a route that streams media or files').not.toMatch(/\/(audio|video|attachments)$|^\/api\/(files|notes\/attachments|projects\/attachments)\/:id$|export/);
     }
   });
 });
