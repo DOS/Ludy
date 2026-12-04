@@ -3968,7 +3968,7 @@ export function createHttpApp(deps: HttpDeps) {
           email,
           name,
           metaSha256,
-          ...(formVersion !== undefined ? { expectedFormVersion: formVersion } : {}),
+          expectedFormVersion: formVersion ?? '',
           mailer: deps.mailer,
           publicUrl: appUrl(config),
         });

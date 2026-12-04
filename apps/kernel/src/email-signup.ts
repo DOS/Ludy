@@ -48,6 +48,7 @@ export interface EmailSignupFormPublicView {
   slug: string;
   title: string;
   description: string | null;
+  topicId?: string | undefined;
   topicName: string;
   preferenceText: string;
   consentText: string;
@@ -76,10 +77,12 @@ interface SqlConfirmResult {
 }
 
 export function computeSignupFormVersion(
-  form: Pick<EmailSignupFormPublicView, 'slug' | 'topicName' | 'preferenceText' | 'consentText' | 'consentTextVersion' | 'doubleOptIn'>,
+  form: Pick<EmailSignupFormPublicView, 'slug' | 'topicId' | 'topicName' | 'preferenceText' | 'consentText' | 'consentTextVersion' | 'doubleOptIn'>,
 ): string {
   return createHash('sha256')
     .update(form.slug)
+    .update('\0')
+    .update(form.topicId ?? '')
     .update('\0')
     .update(form.topicName)
     .update('\0')

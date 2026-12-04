@@ -1403,6 +1403,12 @@ export const emailImportCommit = defineCommand({
     const sourceTag = actorUserId ? `import:${actorUserId}` : 'import:system';
     const att = input.consentMode === 'import_attested' ? input.attestation! : undefined;
     const attConsentVersion = att?.consentTextVersion ?? 'import-attestation-v1';
+    if (att) {
+      const attMs = new Date(att.consentedAt).getTime();
+      if (!Number.isFinite(attMs) || attMs > ctx.now.getTime()) {
+        throw new DomainError('VALIDATION', 422, 'Thời điểm đồng ý không thể ở tương lai');
+      }
+    }
 
     for (let offset = 0; offset < workItems.length; offset += IMPORT_CHUNK_SIZE) {
       const chunk = workItems.slice(offset, offset + IMPORT_CHUNK_SIZE);
@@ -1623,9 +1629,15 @@ export const emailImportCommit = defineCommand({
             })),
           )
           .execute();
-      }
-      if (mailBatch.length > 0) {
-        await batchCreateMailMessages(ctx, mailBatch);
+        if (mailBatch.length > 0) {
+          for (const msg of mailBatch) {
+            const payload = msg.payload as Record<string, unknown>;
+            const cpId = typeof payload.contactPointId === 'string' ? payload.contactPointId : '';
+            const consentEventId = eventIdByCp.get(cpId);
+            if (consentEventId) payload.consentEventId = consentEventId;
+          }
+          await batchCreateMailMessages(ctx, mailBatch);
+        }
       }
     }
 
@@ -1661,6 +1673,7 @@ export const emailOptInTokenIssue = defineCommand({
   input: z.strictObject({
     contactPointId: zId,
     topicId: zId,
+    expectedEventId: zId.optional(),
     wrapKey: z.string().regex(/^[a-p]{64}$/),
   }),
   risk: 'R1',
@@ -1669,6 +1682,27 @@ export const emailOptInTokenIssue = defineCommand({
   sealedInput: ['wrapKey'],
   writes: [tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['org_id', 'contact_point_id', 'topic_id', 'token_sha256', 'source', 'consent_text_version', 'expires_at'])],
   handler: async (ctx, input): Promise<{ sealedToken: string }> => {
+    await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.contactPointId)
+      .where('erased_at', 'is', null)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    const latestEvent = await ctx.trx
+      .selectFrom('ludy_email.consent_event')
+      .select(['id', 'action'])
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', input.contactPointId)
+      .where('topic_id', '=', input.topicId)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!latestEvent || latestEvent.action === 'opt_out' || (input.expectedEventId && latestEvent.id !== input.expectedEventId)) {
+      throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
+    }
     const rawToken = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
     const expiresAt = new Date(ctx.now.getTime() + EMAIL_OPT_IN_TOKEN_TTL_DAYS * 86_400_000);

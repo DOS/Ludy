@@ -809,7 +809,8 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     );
     const optOutAt = new Date(optOutHistory.events.find((e) => e.action === 'opt_out')!.occurredAt);
     const olderAt = new Date(optOutAt.getTime() - 60_000).toISOString();
-    const newerAt = new Date(optOutAt.getTime() + 60_000).toISOString();
+    const newerPastAt = new Date(optOutAt.getTime() + 60_000).toISOString();
+    const futureAt = new Date(optOutAt.getTime() + 86_400_000).toISOString();
 
     for (const staleTs of [olderAt, optOutAt.toISOString()]) {
       const skippedRes = await api.execute<EmailImportCommitResult>(
@@ -829,25 +830,47 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       );
       expect(skippedRes).toMatchObject({ updatedContacts: 0, subscribedCount: 0, skippedSuppressed: 1 });
     }
+    await expect(
+      api.execute(
+        'email.import.commit',
+        {
+          topicId: topic.id,
+          consentMode: 'import_attested',
+          attestation: {
+            source: 'front_desk',
+            basis: 'in_person',
+            consentedAt: futureAt,
+            legalConfirmed: true,
+          },
+          rows: [{ email: 'csv-recency@example.com' }],
+        },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
     const stillUnsub = await api.query<EmailContactList>('email.contact.list', { query: 'csv-recency@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
     expect(stillUnsub.contacts[0]?.subscriptions.find((s) => s.topicId === topic.id)?.status).toBe('unsubscribed');
 
-    const newerRes = await api.execute<EmailImportCommitResult>(
-      'email.import.commit',
-      {
-        topicId: topic.id,
-        consentMode: 'import_attested',
-        attestation: {
-          source: 'front_desk',
-          basis: 'in_person',
-          consentedAt: newerAt,
-          legalConfirmed: true,
+    vi.useFakeTimers({ now: new Date(optOutAt.getTime() + 120_000), toFake: ['Date'] });
+    try {
+      const newerRes = await api.execute<EmailImportCommitResult>(
+        'email.import.commit',
+        {
+          topicId: topic.id,
+          consentMode: 'import_attested',
+          attestation: {
+            source: 'front_desk',
+            basis: 'in_person',
+            consentedAt: newerPastAt,
+            legalConfirmed: true,
+          },
+          rows: [{ email: 'csv-recency@example.com' }],
         },
-        rows: [{ email: 'csv-recency@example.com' }],
-      },
-      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(newerRes).toMatchObject({ updatedContacts: 1, subscribedCount: 1, skippedSuppressed: 0 });
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      expect(newerRes).toMatchObject({ updatedContacts: 1, subscribedCount: 1, skippedSuppressed: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
     const resubscribed = await api.query<EmailContactList>('email.contact.list', { query: 'csv-recency@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
     expect(resubscribed.contacts[0]?.subscriptions.find((s) => s.topicId === topic.id)?.status).toBe('subscribed');
 
@@ -1018,12 +1041,13 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       { contactPointId: workerCp.id, topicId: topic.id, action: 'opt_out', basis: 'in_person' },
       { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
     );
-    const issuedSecondAfterOptOut = await worker.execute<{ sealedToken: string }>(
-      'email.opt_in_token.issue',
-      { contactPointId: workerCp.id, topicId: topic.id, wrapKey: 'c'.repeat(64) },
-      { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(issuedSecondAfterOptOut.sealedToken).toMatch(/^gcm1\./);
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: workerCp.id, topicId: topic.id, wrapKey: 'c'.repeat(64) },
+        { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
     const unconsumedAfterOptOut = await admin<{ n: string }>(
       `SELECT count(*)::text AS n FROM ludy_email.opt_in_token WHERE org_id = $1 AND contact_point_id = $2 AND consumed_at IS NULL`,
       [a.orgId, workerCp.id],
@@ -1118,11 +1142,48 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(staleJsonPost.status).toBe(409);
       expect(await staleJsonPost.json()).toMatchObject({ code: 'SIGNUP_FORM_VERSION_CHANGED' });
 
+      // Omitting formVersion on POST /-/f/:form fails closed with 409 for both HTML and JSON.
+      const omittedHtmlPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'email=omitted-html%40example.com&name=Omitted',
+      });
+      expect(omittedHtmlPost.status).toBe(409);
+      const omittedJsonPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'omitted-json@example.com' }),
+      });
+      expect(omittedJsonPost.status).toBe(409);
+      expect(await omittedJsonPost.json()).toMatchObject({ code: 'SIGNUP_FORM_VERSION_CHANGED' });
+
+      // Swapping to a new topic with identical name & preferenceText changes topicId and invalidates updatedVer.
+      await api.execute('email.topic.update', { id: topic.id, archived: true }, { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() });
+      const replacementTopic = await api.execute<EmailTopic>(
+        'email.topic.create',
+        { name: topic.name, preferenceText: topic.preferenceText, isDefault: false },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      await api.execute(
+        'email.signup_form.update',
+        { id: formRow.id, topicId: replacementTopic.id },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      const swappedTopicPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: `email=swapped-topic%40example.com&name=Swapped&formVersion=${updatedVer}`,
+      });
+      expect(swappedTopicPost.status).toBe(409);
+      const swappedTopicVer = /name="formVersion" value="([0-9a-f]{32})"/.exec(await swappedTopicPost.text())?.[1];
+      expect(swappedTopicVer).toMatch(/^[0-9a-f]{32}$/);
+      expect(swappedTopicVer).not.toBe(updatedVer);
+
       // Submitting with current formVersion succeeds and binds v2.
       const freshPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: `email=fresh-form%40example.com&name=Fresh&formVersion=${updatedVer}`,
+        body: `email=fresh-form%40example.com&name=Fresh&formVersion=${swappedTopicVer}`,
       });
       expect(freshPost.status).toBe(202);
       const freshContacts = await api.query<EmailContactList>('email.contact.list', { query: 'fresh-form@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });

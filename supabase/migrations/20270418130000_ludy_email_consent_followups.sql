@@ -11,6 +11,74 @@ CREATE INDEX IF NOT EXISTS opt_in_token_pending_lookup_idx
   ON ludy_email.opt_in_token (org_id, contact_point_id, topic_id)
   WHERE consumed_at IS NULL;
 
+-- Supersede pre-upgrade unconsumed tokens that were already replaced by a newer token or invalidated by opt_out/confirm/non-DOI opt_in.
+UPDATE ludy_email.opt_in_token ot
+   SET consumed_at = pg_catalog.now()
+ WHERE ot.consumed_at IS NULL
+   AND (
+     EXISTS (
+       SELECT 1
+         FROM ludy_email.opt_in_token ot2
+        WHERE ot2.org_id = ot.org_id
+          AND ot2.contact_point_id = ot.contact_point_id
+          AND ot2.topic_id = ot.topic_id
+          AND ot2.consumed_at IS NULL
+          AND (ot2.created_at, ot2.id) > (ot.created_at, ot.id)
+     )
+     OR EXISTS (
+       SELECT 1
+         FROM (
+           SELECT ce.action, ce.basis
+             FROM ludy_email.consent_event ce
+            WHERE ce.org_id = ot.org_id
+              AND ce.contact_point_id = ot.contact_point_id
+              AND ce.topic_id = ot.topic_id
+            ORDER BY ce.created_at DESC, ce.id DESC
+            LIMIT 1
+         ) latest_ce
+        WHERE latest_ce.action IN ('opt_out', 'confirm')
+           OR (latest_ce.action = 'opt_in' AND latest_ce.basis <> 'double_opt_in')
+     )
+   );
+
+CREATE OR REPLACE FUNCTION ludy_email.signup_form_view(p_slug text)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_out jsonb;
+BEGIN
+  IF p_slug IS NULL OR p_slug !~ '^[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$' THEN
+    RETURN NULL;
+  END IF;
+  SELECT pg_catalog.jsonb_build_object(
+           'slug', f.slug,
+           'title', f.title,
+           'description', f.description,
+           'orgName', t.name,
+           'topicId', f.topic_id,
+           'topicName', tp.name,
+           'preferenceText', tp.preference_text,
+           'consentText', f.consent_text,
+           'consentTextVersion', f.consent_text_version,
+           'doubleOptIn', f.double_opt_in
+         )
+    INTO v_out
+    FROM ludy_email.signup_form f
+    JOIN ludy_email.topic tp ON tp.org_id = f.org_id AND tp.id = f.topic_id AND tp.archived_at IS NULL
+    JOIN ludy_kernel.tenant t ON t.org_id = f.org_id AND t.status = 'active'
+   WHERE f.slug = p_slug
+     AND f.enabled
+     AND ludy_kernel.org_app_on(t.org_id, 'email');
+  RETURN v_out;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_email.signup_form_view(text)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_email.signup_form_view(text) TO ludy_app;
+
 -- ---------------------------------------------------------------------------
 -- 1. Supersede earlier unconsumed opt_in_token rows whenever consent_event advances
 -- ---------------------------------------------------------------------------
@@ -359,7 +427,7 @@ BEGIN
   END IF;
 
   SELECT ot.org_id, ot.id, ot.contact_point_id, ot.topic_id, ot.source, ot.consent_text_version,
-         ot.expires_at, ot.consumed_at, cp.value_norm, cp.erased_at,
+         ot.expires_at, ot.consumed_at, ot.created_at, cp.value_norm, cp.erased_at,
          t.name AS org_name, tp.name AS topic_name, tp.preference_text, tp.archived_at
     INTO v_tok
     FROM ludy_email.opt_in_token ot
@@ -376,6 +444,30 @@ BEGIN
      OR v_tok.erased_at IS NOT NULL
      OR v_tok.value_norm IS NULL
      OR v_tok.archived_at IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+      FROM ludy_email.opt_in_token ot2
+     WHERE ot2.org_id = v_tok.org_id
+       AND ot2.contact_point_id = v_tok.contact_point_id
+       AND ot2.topic_id = v_tok.topic_id
+       AND ot2.consumed_at IS NULL
+       AND (ot2.created_at, ot2.id) > (v_tok.created_at, v_tok.id)
+  ) THEN
+    RETURN NULL;
+  END IF;
+
+  IF (
+    SELECT ce.action
+      FROM ludy_email.consent_event ce
+     WHERE ce.org_id = v_tok.org_id
+       AND ce.contact_point_id = v_tok.contact_point_id
+       AND ce.topic_id = v_tok.topic_id
+     ORDER BY ce.created_at DESC, ce.id DESC
+     LIMIT 1
+  ) = 'opt_out' THEN
     RETURN NULL;
   END IF;
 
@@ -500,10 +592,11 @@ BEGIN
   IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' OR p_expires_at IS NULL THEN
     RAISE EXCEPTION 'VALIDATION' USING ERRCODE = '22023';
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM ludy_kernel.contact_point cp
-    WHERE cp.org_id = v_org AND cp.id = p_contact_point_id AND cp.erased_at IS NULL
-  ) THEN
+  PERFORM 1
+    FROM ludy_kernel.contact_point cp
+   WHERE cp.org_id = v_org AND cp.id = p_contact_point_id AND cp.erased_at IS NULL
+     FOR NO KEY UPDATE;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'CONTACT_POINT_NOT_FOUND' USING ERRCODE = 'P0002';
   END IF;
   IF NOT EXISTS (

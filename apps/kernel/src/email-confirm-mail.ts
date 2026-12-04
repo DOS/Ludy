@@ -19,6 +19,7 @@ export const emailConfirmMailTemplate: MailTemplate = {
     const issued = await input.execute<{ sealedToken: string }>('email.opt_in_token.issue', {
       contactPointId: parsed.contactPointId,
       topicId: parsed.topicId,
+      ...(parsed.consentEventId ? { expectedEventId: parsed.consentEventId } : {}),
       wrapKey,
     });
     const rawToken = openEphemeralOptInToken(

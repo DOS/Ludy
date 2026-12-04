@@ -409,7 +409,7 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     expect(sent).toHaveLength(1);
 
     // Stale or missing prefsVersion re-renders the current preference form with a notice and applies no changes.
-    const prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(getHtml)?.[1];
+    let prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(getHtml)?.[1];
     expect(prefsVersion).toMatch(/^[0-9a-f]{32}$/);
     for (const badPrefBody of [
       `action=preferences&prefsVersion=stale-version&shownTopics=${encodeURIComponent(topicB.id)}`,
@@ -457,6 +457,32 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     );
     expect(auditRows.length).toBeGreaterThanOrEqual(2);
     expect(auditRows[0]).toMatchObject({ command: 'email.unsubscribe.apply', actor_type: 'system', target_id: contact.id });
+
+    // Renaming a topic changes computePreferencesVersion so stale prefsVersion is rejected while canResubscribe is true (#6327).
+    const beforeRenameRes = await app.request(`http://api.ludy-test.example/-/u/${token}`);
+    const beforeRenameVer = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(await beforeRenameRes.text())?.[1];
+    expect(beforeRenameVer).toMatch(/^[0-9a-f]{32}$/);
+    await api.execute(
+      'email.topic.update',
+      { id: topicB.id, name: 'Sản phẩm mới (Đổi tên)' },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(
+      computePreferencesVersion([
+        { id: topicA.id, name: topicA.name, preferenceText: topicA.preferenceText, subscribed: false },
+        { id: topicB.id, name: 'Sản phẩm mới (Đổi tên)', preferenceText: topicB.preferenceText, subscribed: true },
+      ]),
+    ).not.toBe(beforeRenameVer);
+    const staleRenamePost = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `action=preferences&prefsVersion=${beforeRenameVer}&topics=${encodeURIComponent(topicB.id)}`,
+    });
+    expect(staleRenamePost.status).toBe(200);
+    const staleRenameHtml = await staleRenamePost.text();
+    expect(staleRenameHtml).toContain('Topic options changed');
+    prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(staleRenameHtml)?.[1];
+    expect(prefsVersion).toMatch(/^[0-9a-f]{32}$/);
 
     // A contact without a 'subscribed' row for the topic is also suppressed at send time (requires status === 'subscribed').
     const unsubContact = await api.execute<EmailContact>(
@@ -544,29 +570,6 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
       [owner.orgId, contact.id, topicB.id],
     );
     expect(stillUnsub[0]?.status).toBe('unsubscribed');
-
-    // Renaming a topic changes computePreferencesVersion so stale prefsVersion is rejected (#6327).
-    const beforeRenameRes = await app.request(`http://api.ludy-test.example/-/u/${token}`);
-    const beforeRenameVer = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(await beforeRenameRes.text())?.[1];
-    expect(beforeRenameVer).toMatch(/^[0-9a-f]{32}$/);
-    await api.execute(
-      'email.topic.update',
-      { id: topicB.id, name: 'Sản phẩm mới (Đổi tên)' },
-      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(
-      computePreferencesVersion([
-        { id: topicA.id, name: topicA.name, preferenceText: topicA.preferenceText, subscribed: false },
-        { id: topicB.id, name: 'Sản phẩm mới (Đổi tên)', preferenceText: topicB.preferenceText, subscribed: false },
-      ]),
-    ).not.toBe(beforeRenameVer);
-    const staleRenamePost = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: `action=preferences&prefsVersion=${beforeRenameVer}&topics=${encodeURIComponent(topicB.id)}`,
-    });
-    expect(staleRenamePost.status).toBe(200);
-    expect(await staleRenamePost.text()).toContain('Topic options changed');
 
     // Re-subscribe topicA via DOI then verify unsubscribe_apply supersedes an unredeemed opt_in_token (#6327).
     const doiSent: OutboundMail[] = [];

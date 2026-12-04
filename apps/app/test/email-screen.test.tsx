@@ -40,7 +40,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { EmailTemplatesPanel } = await import('../src/components/email-templates-panel.tsx');
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
-const { CsvImportTab, hostedSignupFormUrl, parseEmailCsv } = await import('../src/routes/email.tsx');
+const { CsvImportTab, hostedSignupFormUrl, localDateStartIso, parseEmailCsv } = await import('../src/routes/email.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   setActiveLocale(locale);
@@ -215,6 +215,11 @@ describe('Email E4 UI panels (#541)', () => {
     expect(parseEmailCsv('alice@example.com,Alice')).toEqual([
       { email: 'alice@example.com', name: 'Alice' },
     ]);
+    expect(parseEmailCsv('an@example.com,Ten\nbob@example.com,Bob')).toEqual([
+      { email: 'an@example.com', name: 'Ten' },
+      { email: 'bob@example.com', name: 'Bob' },
+    ]);
+    expect(localDateStartIso('2026-12-04')).toBe(new Date(2026, 11, 4, 0, 0, 0, 0).toISOString());
 
     const panelSource = readFileSync(new URL('../src/components/email-messages-panel.tsx', import.meta.url), 'utf8');
     expect(panelSource).toContain('useDeferredValue');
