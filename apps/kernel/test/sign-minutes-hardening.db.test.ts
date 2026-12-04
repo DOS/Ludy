@@ -1856,9 +1856,9 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
       holdClient.release();
     }
     await adminPool!.query(
-      `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, source_file_id)
-       VALUES ($1::uuid, 'test', 'finance.invoice.ingest', 'pending', 'Non-FK protect', '{}'::jsonb, $2::uuid)`,
-      [orgId, richProt.kycFileId],
+      `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, source_file_id, eligible_approvers, authors)
+       VALUES ($1::uuid, 'test', 'finance.invoice.ingest', 'pending', 'Non-FK protect', '{}'::jsonb, $2::uuid, ARRAY[$3::uuid], '[]'::jsonb)`,
+      [orgId, richProt.kycFileId, ownerId],
     );
 
     const protKeepIds = [sharedComp.sourceFileId, richProt.attFileId, richProt.kycFileId];
