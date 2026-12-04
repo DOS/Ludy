@@ -55,7 +55,18 @@ export async function checkDomain(deps: EmailDomainCheckDeps, claim: EmailDomain
   try {
     const done = await deps.runtime.execute<{ status: string }>(
       'email.sender_domain.record_check',
-      { id: claim.id, txtOk: evaluation.txtOk, spfOk: evaluation.spfOk, dkimOk: evaluation.dkimOk, dmarcPresent: evaluation.dmarcPresent, unavailable: evaluation.unavailable },
+      {
+        id: claim.id,
+        txtOk: evaluation.txtOk,
+        spfOk: evaluation.spfOk,
+        dkimOk: evaluation.dkimOk,
+        dmarcPresent: evaluation.dmarcPresent,
+        unavailable: evaluation.unavailable,
+        ...(evaluation.txtChecked !== undefined ? { txtChecked: evaluation.txtChecked } : {}),
+        ...(evaluation.spfChecked !== undefined ? { spfChecked: evaluation.spfChecked } : {}),
+        ...(evaluation.dkimChecked !== undefined ? { dkimChecked: evaluation.dkimChecked } : {}),
+        ...(evaluation.dmarcChecked !== undefined ? { dmarcChecked: evaluation.dmarcChecked } : {}),
+      },
       { actor: SYSTEM, orgId: claim.orgId },
     );
     return done.status;
