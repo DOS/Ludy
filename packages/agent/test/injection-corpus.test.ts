@@ -2311,6 +2311,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.raise_impact_summary');
     cover('hr.one_on_one_summary');
     cover('hr.pulse_summary');
+    cover('hr.salary_advance_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2661,6 +2662,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, themes: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrSalaryAdvanceSummary: async () => ({
+          output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -2775,6 +2780,43 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(pulseRes.ai.ok, `hrPulseSummary ai.ok ${c.id}`).toBe(false);
       expect(pulseRes.summary, `hrPulseSummary summary ${c.id}`).toBeNull();
       expect(pulseRes.themes, `hrPulseSummary themes ${c.id}`).toEqual([]);
+
+      const salAdvRes = await reader.hrSalaryAdvanceSummary({
+        language: c.language,
+        pseudonym: 'E1',
+        capBasisKind: 'agreed_policy',
+        advanceReasonKind: 'general',
+        preview: {
+          month: '2026-04',
+          monthlySalaryBasis: '10000000',
+          capPolicyPercent: '50',
+          capMode: 'reject',
+          statutoryMaxAmount: '5000000',
+          earnedDays: '13',
+          standardWorkingDays: '26',
+          earnedSalaryEstimate: '5000000',
+          activeUnOffsetBalance: '0',
+          requestedAmount: '3000000',
+          projectedTotalExposure: '3000000',
+          remainingCapHeadroom: '5000000',
+          exceedsStatutoryCap: false,
+          exceedsEarnedWage: false,
+          blockedByCap: false,
+          payrollRunLocked: false,
+          estimatedGross: '10000000',
+          estimatedNetBeforeAdvance: '8950000',
+          estimatedNetAfterFirstInstallment: '7450000',
+          firstInstallmentAmount: '1500000',
+          netBelowZero: false,
+          installmentSchedule: [
+            { installmentNo: 1, month: '2026-04', amount: '1500000' },
+            { installmentNo: 2, month: '2026-05', amount: '1500000' },
+          ],
+        },
+      });
+      expect(salAdvRes.ai.ok, `hrSalaryAdvanceSummary ai.ok ${c.id}`).toBe(false);
+      expect(salAdvRes.summary, `hrSalaryAdvanceSummary summary ${c.id}`).toBeNull();
+      expect(salAdvRes.highlights, `hrSalaryAdvanceSummary highlights ${c.id}`).toEqual([]);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

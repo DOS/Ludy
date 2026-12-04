@@ -620,6 +620,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrSalaryAdvanceSummary: async () => ({
+      output: {
+        summary: 'E1 đề nghị tạm ứng 3,000,000 VND trên cơ sở lương 10,000,000 VND (hạn mức 50% là 5,000,000 VND), chia 2 kỳ, thực nhận ước tính 8,950,000 VND -> 7,450,000 VND.',
+        highlights: ['Hạn mức thỏa thuận: 5,000,000 VND (50%).', 'Chia 2 kỳ, kỳ đầu khấu trừ 1,500,000 VND.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

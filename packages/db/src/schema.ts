@@ -74,6 +74,8 @@ export const TENANT_STATUSES = ['active', 'offboarding', 'closed'] as const;
 export const VAT_FILING_PERIODS = ['month', 'quarter'] as const;
 // "Cần xác nhận trước khi ghi" (Meetings A2, #3160): which consent methods a new meeting may use.
 export const MEETING_CONSENT_POLICIES = ['standard', 'strict'] as const;
+export const HR_ADVANCE_CAP_MODES = ['reject', 'warn'] as const;
+export type HrAdvanceCapMode = (typeof HR_ADVANCE_CAP_MODES)[number];
 
 export type TenantTable = Refine<
   G.KernelTenantTable,
@@ -82,6 +84,7 @@ export type TenantTable = Refine<
     status: Generated<(typeof TENANT_STATUSES)[number]>;
     vat_filing_period: (typeof VAT_FILING_PERIODS)[number] | null;
     meeting_consent_policy: Generated<(typeof MEETING_CONSENT_POLICIES)[number]>;
+    hr_advance_cap_mode: Generated<HrAdvanceCapMode>;
     // inbound_token is the active inbound token. Every token ever issued, retired ones included, is in
     // ludy_kernel.inbound_address, which only definers read and write; rotation is the command kernel.inbound.rotate.
   }
@@ -1639,10 +1642,23 @@ export type HrProbationReviewTable = Refine<
 >;
 export const HR_SALARY_ADVANCE_STATUSES = ['pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
 export type HrSalaryAdvanceStatus = (typeof HR_SALARY_ADVANCE_STATUSES)[number];
+export const HR_SALARY_ADVANCE_REASON_KINDS = ['general', 'civic_duty'] as const;
+export type HrSalaryAdvanceReasonKind = (typeof HR_SALARY_ADVANCE_REASON_KINDS)[number];
 export type HrSalaryAdvanceRequestTable = Refine<
   G.HrSalaryAdvanceRequestTable,
   {
     status: Generated<HrSalaryAdvanceStatus>;
+    advance_reason_kind: ColumnType<HrSalaryAdvanceReasonKind, HrSalaryAdvanceReasonKind | undefined, never>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_SALARY_ADVANCE_INSTALLMENT_STATUSES = ['scheduled', 'deducted', 'cancelled'] as const;
+export type HrSalaryAdvanceInstallmentStatus = (typeof HR_SALARY_ADVANCE_INSTALLMENT_STATUSES)[number];
+export type HrSalaryAdvanceInstallmentTable = Refine<
+  G.HrSalaryAdvanceInstallmentTable,
+  {
+    status: Generated<HrSalaryAdvanceInstallmentStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2569,6 +2585,7 @@ type Refined = Tables<{
   'ludy_hr.pulse_survey': HrPulseSurveyTable;
   'ludy_hr.record_minutes': HrRecordMinutesTable;
   'ludy_hr.recurring_allowance': HrRecurringAllowanceTable;
+  'ludy_hr.salary_advance_installment': HrSalaryAdvanceInstallmentTable;
   'ludy_hr.salary_advance_request': HrSalaryAdvanceRequestTable;
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;

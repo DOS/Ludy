@@ -840,4 +840,75 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
       requestedCheckInTime: '08:45',
     });
   });
+
+  it('deterministically parses and validates VN/EN salary_advance drafts including installmentMonths and civic_duty (#6406)', async () => {
+    const viAdv = parseSelfHrRequestDeterministic({
+      text: 'xin tạm ứng lương tháng 5 3 triệu chia 2 kỳ để lo chi phí gia đình',
+      language: 'vi',
+      referenceDate: '2026-04-10',
+    });
+    expect(viAdv).toMatchObject({
+      kind: 'salary_advance',
+      month: '2026-05',
+      amount: '3000000',
+      installmentMonths: 2,
+      advanceReasonKind: 'general',
+    });
+
+    const enCivic = parseSelfHrRequestDeterministic({
+      text: 'salary advance 4500k next month over 3 months for civic duty leave',
+      language: 'en',
+      referenceDate: '2026-04-10',
+    });
+    expect(enCivic).toMatchObject({
+      kind: 'salary_advance',
+      month: '2026-05',
+      amount: '4500000',
+      installmentMonths: 3,
+      advanceReasonKind: 'civic_duty',
+    });
+
+    const aiAdv = await draftSelfHrRequestWithLy(
+      {
+        text: 'ứng lương 2.5 triệu tháng 2026-06 chia 2 tháng',
+        language: 'vi',
+        referenceDate: '2026-04-10',
+      },
+      {
+        generate: async () => ({
+          output: {
+            kind: 'salary_advance',
+            startOn: null,
+            endOn: null,
+            leaveKind: null,
+            days: null,
+            halfDaySession: null,
+            workDate: null,
+            hours: null,
+            dayType: null,
+            isNight: null,
+            creditToCompOff: null,
+            correctionKind: null,
+            attendanceDate: null,
+            requestedCheckInTime: null,
+            requestedCheckOutTime: null,
+            month: '2026-06',
+            amount: '2500000',
+            installmentMonths: 2,
+            advanceReasonKind: 'general',
+            destination: null,
+            reason: 'Tạm ứng lương tháng 2026-06',
+          },
+        }),
+      },
+    );
+    expect(aiAdv.aiStatus).toBe('used');
+    expect(aiAdv.draft).toMatchObject({
+      kind: 'salary_advance',
+      month: '2026-06',
+      amount: '2500000',
+      installmentMonths: 2,
+      advanceReasonKind: 'general',
+    });
+  });
 });

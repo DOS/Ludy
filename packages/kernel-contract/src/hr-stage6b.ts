@@ -16,6 +16,18 @@ const positiveDecimal = (value: string): boolean => {
 export const HR_SALARY_ADVANCE_STATUSES = ['pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
 export type HrSalaryAdvanceStatus = (typeof HR_SALARY_ADVANCE_STATUSES)[number];
 
+export const HR_SALARY_ADVANCE_INSTALLMENT_STATUSES = ['scheduled', 'deducted', 'cancelled'] as const;
+export type HrSalaryAdvanceInstallmentStatus = (typeof HR_SALARY_ADVANCE_INSTALLMENT_STATUSES)[number];
+
+export const HR_SALARY_ADVANCE_REASON_KINDS = ['general', 'civic_duty'] as const;
+export type HrSalaryAdvanceReasonKind = (typeof HR_SALARY_ADVANCE_REASON_KINDS)[number];
+
+export const HR_SALARY_ADVANCE_CAP_MODES = ['reject', 'warn'] as const;
+export type HrSalaryAdvanceCapMode = (typeof HR_SALARY_ADVANCE_CAP_MODES)[number];
+
+export const HR_SALARY_ADVANCE_AI_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'locked', 'no_data'] as const;
+export type HrSalaryAdvanceAiState = (typeof HR_SALARY_ADVANCE_AI_STATES)[number];
+
 export const HR_PAYROLL_ADJUSTMENT_KINDS = ['retro_pay', 'offset_deduction'] as const;
 export type HrPayrollAdjustmentKind = (typeof HR_PAYROLL_ADJUSTMENT_KINDS)[number];
 
@@ -35,18 +47,122 @@ export const zHrStage6bDecisionNote = z.string().trim().min(1).max(1000).refine(
 export const zHrTripDestination = z.string().trim().min(1).max(200).refine(noNul, 'no NUL character');
 
 // Salary advance requests.
+export const zHrAdvanceInstallmentInput = z.strictObject({
+  month: zHrMonth,
+  amount: zHrPositiveMoney,
+});
+export type HrAdvanceInstallmentInput = z.input<typeof zHrAdvanceInstallmentInput>;
+
+export const zHrAdvanceInstallmentView = z.object({
+  id: zId,
+  installmentNo: z.number().int().min(1).max(12),
+  month: zHrMonth,
+  amount: z.string(),
+  status: z.enum(HR_SALARY_ADVANCE_INSTALLMENT_STATUSES),
+  payrollRunId: zId.nullable(),
+});
+export type HrAdvanceInstallmentView = z.infer<typeof zHrAdvanceInstallmentView>;
+
 export const zHrSelfAdvanceSubmit = z.strictObject({
   month: zHrMonth,
   amount: zHrPositiveMoney,
   reason: zHrStage6bReason,
+  installmentMonths: z.number().int().min(1).max(12).optional(),
+  advanceReasonKind: z.enum(HR_SALARY_ADVANCE_REASON_KINDS).optional(),
+  installments: z.array(zHrAdvanceInstallmentInput).min(1).max(12).optional(),
+  capOverrideNote: zHrStage6bDecisionNote.optional(),
 });
 export type HrSelfAdvanceSubmit = z.input<typeof zHrSelfAdvanceSubmit>;
 
 export const zHrSelfAdvanceSubmitResult = z.object({
   requestId: zId,
   status: z.enum(HR_SALARY_ADVANCE_STATUSES),
+  capWarning: z.boolean().optional(),
+  installmentMonths: z.number().int().min(1).max(12).optional(),
 });
 export type HrSelfAdvanceSubmitResult = z.infer<typeof zHrSelfAdvanceSubmitResult>;
+
+export const zHrSelfAdvancePreview = z.strictObject({
+  month: zHrMonth,
+  amount: zHrStage6bMoney.default('0'),
+  installmentMonths: z.number().int().min(1).max(12).default(1),
+  advanceReasonKind: z.enum(HR_SALARY_ADVANCE_REASON_KINDS).default('general'),
+  installments: z.array(zHrAdvanceInstallmentInput).min(1).max(12).optional(),
+});
+export type HrSelfAdvancePreview = z.input<typeof zHrSelfAdvancePreview>;
+
+export const zHrSelfAdvancePreviewScheduleRow = z.object({
+  installmentNo: z.number().int().min(1).max(12),
+  month: zHrMonth,
+  amount: z.string(),
+});
+export type HrSelfAdvancePreviewScheduleRow = z.infer<typeof zHrSelfAdvancePreviewScheduleRow>;
+
+export const zHrSelfAdvancePreviewResult = z.object({
+  month: zHrMonth,
+  employeeId: zId,
+  baseWage: z.string(),
+  payBasis: z.enum(['monthly', 'hourly', 'piece_rate']),
+  monthlySalaryBasis: z.string(),
+  capPolicyPercent: z.string(),
+  capMode: z.enum(HR_SALARY_ADVANCE_CAP_MODES),
+  statutoryMaxAmount: z.string(),
+  earnedDays: z.string(),
+  standardWorkingDays: z.string(),
+  earnedSalaryEstimate: z.string(),
+  activeUnOffsetBalance: z.string(),
+  requestedAmount: z.string(),
+  projectedTotalExposure: z.string(),
+  remainingCapHeadroom: z.string(),
+  exceedsStatutoryCap: z.boolean(),
+  exceedsEarnedWage: z.boolean(),
+  blockedByCap: z.boolean(),
+  payrollRunLocked: z.boolean(),
+  lockedInstallmentMonths: z.array(zHrMonth),
+  estimatedGross: z.string(),
+  estimatedNetBeforeAdvance: z.string(),
+  estimatedNetAfterFirstInstallment: z.string(),
+  firstInstallmentAmount: z.string(),
+  netBelowZero: z.boolean(),
+  installmentSchedule: z.array(zHrSelfAdvancePreviewScheduleRow),
+});
+export type HrSelfAdvancePreviewResult = z.infer<typeof zHrSelfAdvancePreviewResult>;
+
+export const zHrAdvanceSettingsGet = z.strictObject({});
+export type HrAdvanceSettingsGet = z.input<typeof zHrAdvanceSettingsGet>;
+
+export const zHrAdvanceSettings = z.object({
+  capPercent: z.string(),
+  capMode: z.enum(HR_SALARY_ADVANCE_CAP_MODES),
+});
+export type HrAdvanceSettings = z.infer<typeof zHrAdvanceSettings>;
+
+export const zHrAdvanceSettingsSet = z.strictObject({
+  capPercent: zHrWage.refine(
+    (v) => /^\d{1,3}(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0 && Number(v) <= 100,
+    'capPercent must be between 0.01 and 100',
+  ),
+  capMode: z.enum(HR_SALARY_ADVANCE_CAP_MODES),
+});
+export type HrAdvanceSettingsSet = z.input<typeof zHrAdvanceSettingsSet>;
+
+export const zHrSelfAdvanceSummaryAsk = z.strictObject({
+  month: zHrMonth,
+  amount: zHrStage6bMoney.default('0'),
+  installmentMonths: z.number().int().min(1).max(12).default(1),
+  advanceReasonKind: z.enum(HR_SALARY_ADVANCE_REASON_KINDS).default('general'),
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type HrSelfAdvanceSummaryAsk = z.input<typeof zHrSelfAdvanceSummaryAsk>;
+
+export const zHrSelfAdvanceSummaryResult = z.object({
+  status: z.enum(HR_SALARY_ADVANCE_AI_STATES),
+  tainted: z.literal(true),
+  summary: z.string().nullable(),
+  deterministicSummary: z.string(),
+  highlights: z.array(z.string()),
+});
+export type HrSelfAdvanceSummaryResult = z.infer<typeof zHrSelfAdvanceSummaryResult>;
 
 export const zHrAdvanceRef = z.strictObject({
   requestId: zId,
@@ -82,6 +198,12 @@ export const zHrAdvanceRequestView = z.object({
   canApproveFinal: z.boolean(),
   canCancel: z.boolean(),
   payrollRunLocked: z.boolean().optional(),
+  installmentMonths: z.number().int().min(1).max(12).optional(),
+  advanceReasonKind: z.enum(HR_SALARY_ADVANCE_REASON_KINDS).optional(),
+  capPolicyPercent: z.string().nullable().optional(),
+  capWarning: z.boolean().optional(),
+  capOverrideNote: z.string().nullable().optional(),
+  installments: z.array(zHrAdvanceInstallmentView).optional(),
 });
 export type HrAdvanceRequestView = z.infer<typeof zHrAdvanceRequestView>;
 

@@ -653,6 +653,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   },
   'hr.overtime_request': { from: 'ludy_hr.overtime_request', omit: [] },
   'hr.probation_review': { from: 'ludy_hr.probation_review', omit: [] },
+  'hr.salary_advance_installment': { from: 'ludy_hr.salary_advance_installment', omit: [] },
   'hr.salary_advance_request': { from: 'ludy_hr.salary_advance_request', omit: [] },
   'hr.payroll_adjustment_item': { from: 'ludy_hr.payroll_adjustment_item', omit: [] },
   'hr.business_trip_request': { from: 'ludy_hr.business_trip_request', omit: [] },
