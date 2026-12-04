@@ -21,7 +21,7 @@ Companion pages: [the owner's checklist (Vietnamese)](../guides/owner-integratio
 - **Cloud values by reference only.** This public page names the setting (for example `MARKETPLACE_LAZADA_APP_SECRET`) and says "the Cloud secret entry for it". The real values, hosts, project refs and internal addresses live in the private Ludy Cloud layer and are never copied here or into an issue.
 - **One platform at a time**, in the owner's order (decided 2026-11-20 and 2026-11-21 on [#2523](https://github.com/DOS/Ludy/issues/2523)): Lazada, then TikTok Shop, then Shopee. A platform's later step does not start until its earlier step's check is written on the issue.
 - **Never on the pilot host for a test.** Phase A tests run on the owner-approved test machine (renting it is new spend the owner approves in the coordinator's chat first).
-- **Names exactly as the code reads them.** The settings are in [`.env.example`](https://github.com/DOS/Ludy/blob/main/.env.example) and [`docker-compose.yml`](https://github.com/DOS/Ludy/blob/main/docker-compose.yml); `pnpm pilot:check` reads them (names and set or unset only, never a value) and gives the exact addresses to register.
+- **Names exactly as the code reads them.** The settings are in [`.env.example`](../../.env.example) and [`docker-compose.yml`](../../docker-compose.yml); `pnpm pilot:check` reads them (names and set or unset only, never a value) and gives the exact addresses to register.
 
 ## The two phases
 
