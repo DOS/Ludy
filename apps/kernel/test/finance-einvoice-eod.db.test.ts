@@ -195,6 +195,12 @@ suite('cash-register e-invoice EOD transmission tracking (#6467)', () => {
     }
   }
 
+  const refusedUser = (o: Org, sqlText: string, params: unknown[], expectedMsg: string) =>
+    inUserSql(o, (c) => expect(c.query(sqlText, params)).rejects.toMatchObject({ code: '42501', message: expect.stringContaining(expectedMsg) }));
+
+  const refusedSystem = (o: Org, sqlText: string, params: unknown[], expectedMsg: string) =>
+    inSystemSql(o, (c) => expect(c.query(sqlText, params)).rejects.toMatchObject({ code: '42501', message: expect.stringContaining(expectedMsg) }));
+
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -351,69 +357,71 @@ suite('cash-register e-invoice EOD transmission tracking (#6467)', () => {
     });
 
     // 1. Non-system user cannot insert or update eod_transmission_state / eod_transmitted_at on draft or issued rows.
-    await inUserSql(o, async (c) => {
-      await expect(
-        c.query(
-          "INSERT INTO ludy_finance.einvoice_draft (org_id, legal_entity_id, invoice_date, buyer_kind, subtotal, vat_amount, total, eod_transmission_state) VALUES ($1, $2, '2026-11-03', 'consumer', 10000, 800, 10800, 'pending_eod')",
-          [o.orgId, o.entityId],
-        ),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_NOT_DRAFT') });
-
-      await expect(
-        c.query("UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'pending_eod' WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_FIELD_LOCKED') });
-
-      await expect(
-        c.query("UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted', eod_transmitted_at = pg_catalog.now() WHERE org_id = $1 AND id = $2", [
-          o.orgId,
-          cashId,
-        ]),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_NOT_DRAFT') });
-    });
+    await refusedUser(
+      o,
+      "INSERT INTO ludy_finance.einvoice_draft (org_id, legal_entity_id, invoice_date, buyer_kind, subtotal, vat_amount, total, eod_transmission_state) VALUES ($1, $2, '2026-11-03', 'consumer', 10000, 800, 10800, 'pending_eod')",
+      [o.orgId, o.entityId],
+      'EINVOICE_NOT_DRAFT',
+    );
+    await refusedUser(
+      o,
+      "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'pending_eod' WHERE org_id = $1 AND id = $2",
+      [o.orgId, draft.id],
+      'EINVOICE_FIELD_LOCKED',
+    );
+    await refusedUser(
+      o,
+      "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted', eod_transmitted_at = pg_catalog.now() WHERE org_id = $1 AND id = $2",
+      [o.orgId, cashId],
+      'EINVOICE_NOT_DRAFT',
+    );
 
     // 2. System actor cannot set EOD on insert, draft, non-cash-register issued invoice, or together with other columns.
-    await inSystemSql(o, async (c) => {
-      await expect(
-        c.query(
-          "INSERT INTO ludy_finance.einvoice_draft (org_id, legal_entity_id, invoice_date, buyer_kind, subtotal, vat_amount, total, eod_transmission_state) VALUES ($1, $2, '2026-11-03', 'consumer', 10000, 800, 10800, 'pending_eod')",
-          [o.orgId, o.entityId],
-        ),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_STATE') });
-
-      await expect(
-        c.query("UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'pending_eod' WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_STATE') });
-
-      // Non-cash-register (C) issued invoice cannot transition EOD state.
-      await expect(
-        c.query("UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'pending_eod' WHERE org_id = $1 AND id = $2", [o.orgId, codedId]),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_STATE') });
-
-      // System EOD update CANNOT alter issued_number, issued_at, total, signed_file_id, etc. in the same UPDATE.
-      await expect(
-        c.query(
-          "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted', eod_transmitted_at = pg_catalog.now(), issued_number = '9999999' WHERE org_id = $1 AND id = $2",
-          [o.orgId, cashId],
-        ),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_STATE') });
-      await expect(
-        c.query(
-          "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted', eod_transmitted_at = pg_catalog.now(), total = 999999 WHERE org_id = $1 AND id = $2",
-          [o.orgId, cashId],
-        ),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_STATE') });
-      await expect(
-        c.query(
-          "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted', eod_transmitted_at = pg_catalog.now(), issued_at = pg_catalog.now() WHERE org_id = $1 AND id = $2",
-          [o.orgId, cashId],
-        ),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_STATE') });
-
-      // Cannot mark transmitted without eod_transmitted_at.
-      await expect(
-        c.query("UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted' WHERE org_id = $1 AND id = $2", [o.orgId, cashId]),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_STATE') });
-    });
+    await refusedSystem(
+      o,
+      "INSERT INTO ludy_finance.einvoice_draft (org_id, legal_entity_id, invoice_date, buyer_kind, subtotal, vat_amount, total, eod_transmission_state) VALUES ($1, $2, '2026-11-03', 'consumer', 10000, 800, 10800, 'pending_eod')",
+      [o.orgId, o.entityId],
+      'EINVOICE_STATE',
+    );
+    await refusedSystem(
+      o,
+      "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'pending_eod' WHERE org_id = $1 AND id = $2",
+      [o.orgId, draft.id],
+      'EINVOICE_STATE',
+    );
+    // Non-cash-register (C) issued invoice cannot transition EOD state.
+    await refusedSystem(
+      o,
+      "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'pending_eod' WHERE org_id = $1 AND id = $2",
+      [o.orgId, codedId],
+      'EINVOICE_STATE',
+    );
+    // System EOD update CANNOT alter issued_number, issued_at, total, signed_file_id, etc. in the same UPDATE.
+    await refusedSystem(
+      o,
+      "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted', eod_transmitted_at = pg_catalog.now(), issued_number = '9999999' WHERE org_id = $1 AND id = $2",
+      [o.orgId, cashId],
+      'EINVOICE_STATE',
+    );
+    await refusedSystem(
+      o,
+      "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted', eod_transmitted_at = pg_catalog.now(), total = 999999 WHERE org_id = $1 AND id = $2",
+      [o.orgId, cashId],
+      'EINVOICE_STATE',
+    );
+    await refusedSystem(
+      o,
+      "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted', eod_transmitted_at = pg_catalog.now(), issued_at = pg_catalog.now() WHERE org_id = $1 AND id = $2",
+      [o.orgId, cashId],
+      'EINVOICE_STATE',
+    );
+    // Cannot mark transmitted without eod_transmitted_at.
+    await refusedSystem(
+      o,
+      "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'transmitted' WHERE org_id = $1 AND id = $2",
+      [o.orgId, cashId],
+      'EINVOICE_STATE',
+    );
 
     // 3. Valid system transition -> transmitted is terminal (cannot revert to pending_eod or failed).
     const beforeCash = await draftRow(o, cashId);
@@ -427,14 +435,12 @@ suite('cash-register e-invoice EOD transmission tracking (#6467)', () => {
     expect(afterCash.issued_number).toBe(beforeCash.issued_number);
     expect(afterCash.signed_file_id).toBe(beforeCash.signed_file_id);
 
-    await inSystemSql(o, async (c) => {
-      await expect(
-        c.query("UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'failed', eod_transmitted_at = NULL WHERE org_id = $1 AND id = $2", [
-          o.orgId,
-          cashId,
-        ]),
-      ).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('EINVOICE_STATE') });
-    });
+    await refusedSystem(
+      o,
+      "UPDATE ludy_finance.einvoice_draft SET eod_transmission_state = 'failed', eod_transmitted_at = NULL WHERE org_id = $1 AND id = $2",
+      [o.orgId, cashId],
+      'EINVOICE_STATE',
+    );
 
     // 4. Org tenancy isolation: another org cannot read or update org A's EOD draft.
     await expect(query(other, 'finance.einvoice_draft.get', { draftId: cashId })).rejects.toMatchObject({ code: 'EINVOICE_DRAFT_NOT_FOUND' });
