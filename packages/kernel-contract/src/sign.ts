@@ -294,26 +294,146 @@ export interface SignPublicCommentResult {
   comment: SignPublicCommentItem;
 }
 
+export const SIGN_BRAND_DISPLAY_NAME_MAX = 100;
+export const SIGN_BRAND_FOOTER_TEXT_MAX = 300;
+export const SIGN_BRAND_GREETING_MAX = 500;
+export const SIGN_BRAND_LOGO_MAX_BYTES = 64 * 1024;
+export const SIGN_BRAND_LOGO_MAX_SIDE = 256;
+export const SIGN_BRAND_LOGO_INPUT_MAX = 'data:image/jpeg;base64,'.length + Math.ceil(SIGN_BRAND_LOGO_MAX_BYTES / 3) * 4 + 1024;
+export const SIGN_BRAND_LOGO_DATA_URL_PATTERN =
+  /^data:image\/(?:png|jpeg|webp);base64,((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$/;
+export const SIGN_BRAND_ACCENT_INPUT_MAX = 16;
+export const SIGN_BRAND_ACCENT_HEX_PATTERN = /^#[0-9a-f]{6}$/;
+export const SIGN_BRAND_MIN_CONTRAST_ON_WHITE = 4.5;
+export const SIGN_BRAND_DEFAULT_ACCENT = '#0f766e';
+
+export type SignBrandAccentPresetKey =
+  | 'teal'
+  | 'navy'
+  | 'indigo'
+  | 'emerald'
+  | 'crimson'
+  | 'plum'
+  | 'amber'
+  | 'slate';
+
+export interface SignBrandAccentPreset {
+  key: SignBrandAccentPresetKey;
+  hex: string;
+}
+
+/** Curated WCAG AA (>= 4.5:1 vs white) accent swatches for eSign org branding. */
+export const SIGN_BRAND_ACCENT_PRESETS: readonly SignBrandAccentPreset[] = [
+  { key: 'teal', hex: '#0f766e' },
+  { key: 'navy', hex: '#1e3a8a' },
+  { key: 'indigo', hex: '#3730a3' },
+  { key: 'emerald', hex: '#047857' },
+  { key: 'crimson', hex: '#be123c' },
+  { key: 'plum', hex: '#6d28d9' },
+  { key: 'amber', hex: '#b45309' },
+  { key: 'slate', hex: '#334155' },
+] as const;
+
+export function isValidSignBrandHex(value: unknown): value is string {
+  return typeof value === 'string' && SIGN_BRAND_ACCENT_HEX_PATTERN.test(value);
+}
+
+export function normalizeSignBrandHex(raw: string): string | null {
+  const normalized = raw.trim().toLowerCase();
+  return SIGN_BRAND_ACCENT_HEX_PATTERN.test(normalized) ? normalized : null;
+}
+
+function signBrandRelativeLuminance(hex: string): number {
+  const channel = (offset: number): number => {
+    const c = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+}
+
+/** WCAG 2.x contrast ratio of a #rrggbb hex color against white (#ffffff). Returns 0 for invalid hex. */
+export function signBrandContrastRatioOnWhite(hex: string): number {
+  const normalized = normalizeSignBrandHex(hex);
+  if (!normalized) return 0;
+  return 1.05 / (signBrandRelativeLuminance(normalized) + 0.05);
+}
+
+export function isAccessibleSignBrandAccent(hex: string): boolean {
+  const normalized = normalizeSignBrandHex(hex);
+  if (!normalized) return false;
+  return signBrandContrastRatioOnWhite(normalized) >= SIGN_BRAND_MIN_CONTRAST_ON_WHITE;
+}
+
+export function isValidSignBrandLogoDataUrl(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= SIGN_BRAND_LOGO_INPUT_MAX &&
+    SIGN_BRAND_LOGO_DATA_URL_PATTERN.test(value)
+  );
+}
+
+export const zSignPublicBranding = z.strictObject({
+  displayName: z.string().nullable(),
+  logoDataUrl: z.string().nullable(),
+  accentColor: z.string().regex(SIGN_BRAND_ACCENT_HEX_PATTERN).nullable(),
+  footerText: z.string().nullable(),
+  hideLudyBadge: z.boolean(),
+});
+export type SignPublicBranding = z.infer<typeof zSignPublicBranding>;
+
+export function sanitizeSignPublicBranding(raw: unknown): SignPublicBranding | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const displayName =
+    typeof obj.displayName === 'string' && obj.displayName.trim()
+      ? obj.displayName.trim().slice(0, SIGN_BRAND_DISPLAY_NAME_MAX)
+      : null;
+  const logoDataUrl = isValidSignBrandLogoDataUrl(obj.logoDataUrl) ? obj.logoDataUrl : null;
+  const accentColor =
+    typeof obj.accentColor === 'string' && isAccessibleSignBrandAccent(obj.accentColor)
+      ? obj.accentColor.trim().toLowerCase()
+      : null;
+  const footerText =
+    typeof obj.footerText === 'string' && obj.footerText.trim()
+      ? obj.footerText.trim().slice(0, SIGN_BRAND_FOOTER_TEXT_MAX)
+      : null;
+  const hideLudyBadge = obj.hideLudyBadge === true;
+  if (!displayName && !logoDataUrl && !accentColor && !footerText && !hideLudyBadge) {
+    return null;
+  }
+  return {
+    displayName,
+    logoDataUrl,
+    accentColor,
+    footerText,
+    hideLudyBadge,
+  };
+}
+
 export type SignPublicView =
   | {
       state: 'preparing';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
     }
   | {
       state: 'prepare_failed';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
     }
   | {
       state: 'otp_required';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
       maskedEmail: string | null;
       inPerson?: boolean;
     }
   | {
       state: 'already_completed';
+      branding?: SignPublicBranding | null;
       title: string;
       status: 'sent' | 'in_progress' | 'completed';
       signerRole: 'signer' | 'approver';
@@ -322,6 +442,7 @@ export type SignPublicView =
   | {
       state: 'ready';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
       message: string | null;
       signerName: string;
@@ -437,6 +558,7 @@ export type SignDirectView =
   | {
       state: 'otp_required';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
       description: string | null;
       roleLabel: string;
@@ -446,6 +568,7 @@ export type SignDirectView =
   | {
       state: 'ready';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
       description: string | null;
       message: string | null;
@@ -547,6 +670,7 @@ export interface SignPublicHubItem {
 export interface SignPublicHubListResult {
   orgSlug: string;
   orgName: string;
+  branding?: SignPublicBranding | null;
   items: SignPublicHubItem[];
 }
 
@@ -4100,3 +4224,79 @@ export const zSignEnvelopeCreateRevisionResult = z.strictObject({
   parentVoided: z.boolean(),
 });
 export type SignEnvelopeCreateRevisionResult = z.infer<typeof zSignEnvelopeCreateRevisionResult>;
+
+// Custom org branding settings & Vy invite copy draft (Slice 10a, #6410).
+export const zSignBrandingSettings = z.strictObject({
+  displayName: z.string().nullable(),
+  logoDataUrl: z.string().nullable(),
+  accentColor: z.string().regex(SIGN_BRAND_ACCENT_HEX_PATTERN).nullable(),
+  footerText: z.string().nullable(),
+  defaultEmailGreeting: z.string().nullable(),
+  hideLudyBadge: z.boolean(),
+  version: z.number().int(),
+  updatedAt: z.string(),
+});
+export type SignBrandingSettings = z.infer<typeof zSignBrandingSettings>;
+
+export const zSignBrandingGetResult = z.strictObject({
+  configured: z.boolean(),
+  branding: zSignBrandingSettings.nullable(),
+});
+export type SignBrandingGetResult = z.infer<typeof zSignBrandingGetResult>;
+
+export const zSignBrandingSaveInput = z.strictObject({
+  displayName: z.string().max(SIGN_BRAND_DISPLAY_NAME_MAX * 2).nullable().optional(),
+  logoDataUrl: z.string().max(SIGN_BRAND_LOGO_INPUT_MAX).nullable().optional(),
+  accentColor: z.string().max(SIGN_BRAND_ACCENT_INPUT_MAX).nullable().optional(),
+  footerText: z.string().max(SIGN_BRAND_FOOTER_TEXT_MAX * 2).nullable().optional(),
+  defaultEmailGreeting: z.string().max(SIGN_BRAND_GREETING_MAX * 2).nullable().optional(),
+  hideLudyBadge: z.boolean().default(false),
+  idempotencyKey: zId.optional(),
+});
+export type SignBrandingSaveInput = z.infer<typeof zSignBrandingSaveInput>;
+
+export const zSignBrandingSaveResult = z.strictObject({
+  configured: z.literal(true),
+  branding: zSignBrandingSettings,
+});
+export type SignBrandingSaveResult = z.infer<typeof zSignBrandingSaveResult>;
+
+export const zSignBrandingResetInput = z.strictObject({
+  idempotencyKey: zId.optional(),
+});
+export type SignBrandingResetInput = z.infer<typeof zSignBrandingResetInput>;
+
+export const zSignBrandingResetResult = z.strictObject({
+  reset: z.literal(true),
+  removed: z.boolean(),
+});
+export type SignBrandingResetResult = z.infer<typeof zSignBrandingResetResult>;
+
+export const SIGN_INVITE_DRAFT_TONES = ['formal', 'friendly', 'concise'] as const;
+export type SignInviteDraftTone = (typeof SIGN_INVITE_DRAFT_TONES)[number];
+export const zSignInviteDraftTone = z.enum(SIGN_INVITE_DRAFT_TONES);
+
+export const zSignInviteDraftInput = z
+  .strictObject({
+    envelopeId: zId.optional(),
+    docTitle: z.string().trim().min(1).max(300).refine(hasNoNul, 'NUL characters are not permitted').optional(),
+    recipientRoleLabel: z.string().trim().min(1).max(120).refine(hasNoNul, 'NUL characters are not permitted').optional(),
+    recipientName: z.string().trim().min(1).max(200).refine(hasNoNul, 'NUL characters are not permitted').optional(),
+    tone: zSignInviteDraftTone.default('formal'),
+    language: z.enum(['vi', 'en']).default('vi'),
+    isReminder: z.boolean().default(false),
+  })
+  .refine((v) => Boolean(v.envelopeId || v.docTitle), {
+    message: 'Either envelopeId or docTitle is required',
+  });
+export type SignInviteDraftInput = z.infer<typeof zSignInviteDraftInput>;
+
+export const zSignInviteDraftResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  tainted: z.literal(true),
+  subject: z.string(),
+  message: z.string(),
+  tone: zSignInviteDraftTone,
+  language: z.enum(['vi', 'en']),
+});
+export type SignInviteDraftResult = z.infer<typeof zSignInviteDraftResult>;

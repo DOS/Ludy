@@ -346,4 +346,87 @@ describe('sign completed mail template attachments', () => {
     });
     expect(skipped).toBeNull();
   });
+
+  it('renders custom branding (fromName, 4px accent bar, CTA color, escaped XSS, defaultEmailGreeting, footerText, hideLudyBadge) across invite and completed emails (#6410)', async () => {
+    const signerId = '0198f3a2-7b1c-7d2e-8f3a-123456789cce';
+    const rawToken = 'B'.repeat(43);
+    const branding = {
+      displayName: 'Cong ty <script>alert(1)</script> Minh Anh',
+      accentColor: '#0f766e',
+      footerText: 'Lien he <img src=x onerror=alert(1)> phong phap che',
+      defaultEmailGreeting: 'Chao quy khach, vui long xem ky truoc 17h.',
+      hideLudyBadge: true,
+    };
+
+    const inviteRendered = await signMailTemplates[SIGN_INVITE_MAIL_TEMPLATE]!.render({
+      messageId: '0198f3a2-7b1c-7d2e-8f3a-123456789ccf',
+      subject: 'Moi ky: Hop dong dich vu 2026',
+      payload: {
+        lang: 'vi',
+        orgName: 'Cong ty ABC',
+        envelopeId: ENV_ID,
+        signerId,
+        docTitle: 'Hop dong dich vu 2026',
+        roleLabel: 'Giam doc',
+        expiresAt: null,
+      },
+      publicUrl: 'https://app.example.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: (async () => ({
+        token: rawToken,
+        signerName: 'Nguyen Van A',
+        signerRole: 'signer',
+        message: null,
+        branding,
+      })) as MailTemplateInput['execute'],
+    });
+
+    expect(inviteRendered).not.toBeNull();
+    expect(inviteRendered?.fromName).toBe('Cong ty <script>alert(1)</script> Minh Anh');
+    expect(inviteRendered?.html).toContain('border-top:4px solid #0f766e');
+    expect(inviteRendered?.html).toContain('background:#0f766e');
+    expect(inviteRendered?.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(inviteRendered?.html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(inviteRendered?.html).not.toContain('<script>');
+    expect(inviteRendered?.html).not.toContain('<img src=x');
+    expect(inviteRendered?.text).toContain('Chao quy khach, vui long xem ky truoc 17h.');
+    expect(inviteRendered?.text).toContain('Lien he <img src=x onerror=alert(1)> phong phap che');
+    expect(inviteRendered?.text).toContain('Lien ket chi dung mot lan');
+    expect(inviteRendered?.html).toContain('chi dung mot lan');
+    expect(inviteRendered?.text).not.toContain('Ludy');
+    expect(inviteRendered?.html).not.toContain('Ludy');
+
+    // Envelope-specific message takes precedence over defaultEmailGreeting, and invalid accent falls back to #0f172a.
+    const customMsgRendered = await signMailTemplates[SIGN_INVITE_MAIL_TEMPLATE]!.render({
+      messageId: '0198f3a2-7b1c-7d2e-8f3a-123456789cd0',
+      subject: 'Moi ky: Hop dong dich vu 2026',
+      payload: {
+        lang: 'vi',
+        orgName: 'Cong ty ABC',
+        envelopeId: ENV_ID,
+        signerId,
+        docTitle: 'Hop dong dich vu 2026',
+        roleLabel: 'Giam doc',
+        expiresAt: null,
+      },
+      publicUrl: 'https://app.example.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: (async () => ({
+        token: rawToken,
+        signerName: 'Nguyen Van A',
+        signerRole: 'signer',
+        message: 'Loi nhan rieng cua phong bi',
+        branding: {
+          ...branding,
+          accentColor: 'javascript:alert(1)',
+        },
+      })) as MailTemplateInput['execute'],
+    });
+    expect(customMsgRendered?.text).toContain('Loi nhan rieng cua phong bi');
+    expect(customMsgRendered?.text).not.toContain('Chao quy khach, vui long xem ky truoc 17h.');
+    expect(customMsgRendered?.html).toContain('border-top:4px solid #0f172a');
+    expect(customMsgRendered?.html).toContain('background:#0f172a');
+  });
 });

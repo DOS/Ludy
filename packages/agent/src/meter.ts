@@ -238,6 +238,8 @@ export const AI_FEATURES = {
   'hr.one_on_one_summary': 'hr',
   // Ly's anonymous pulse eNPS theme summary (#5425 Stage 8D): strictly gated on closed surveys with >= 5 responses, reads aggregate counts and anonymized comments only; zero respondent IDs.
   'hr.pulse_summary': 'hr',
+  // Ly's pseudonymized training & certificate compliance gap summary (#6408 Stage 10D S10-4): reads anonymized category counts and E1..En expiry flags only; zero PII or cert numbers.
+  'hr.certificate_compliance_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
@@ -274,6 +276,8 @@ export const AI_FEATURES = {
   'sign.bulk_list_check': 'sign',
   // Vy (the general manager) preparing a pre-send internal approval readiness brief (#6346, Slice 9a): zero tools, <= 24,000 chars of PDF text fenced in <<< >>>, deterministic checks authoritative, verbatim quote + amount/date/currency grounding required.
   'sign.approval_brief': 'sign',
+  // Vy (the general manager) drafting localized (vi/en) invite or reminder copy across formal/friendly/concise tones (#6410, Slice 10a): zero tools, <<< >>> fenced title/role/recipient, output guards, and 100% deterministic template fallback when AI is off.
+  'sign.invite_draft': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

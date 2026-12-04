@@ -116,6 +116,11 @@ import {
   type HrStage8dPorts,
 } from './hr-stage8d-ai.ts';
 import {
+  hrCertificatesAi,
+  summarizeEmployeeCertificates,
+  type HrCertificatesPorts,
+} from './hr-certificates-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -152,6 +157,7 @@ import type {
 import type {
   HrAddendumCheckSource,
   HrCandidateCvMeta,
+  HrCertificateComplianceSource,
   HrContractRenewalCheckSource,
   HrExecutiveDigestSource,
   HrInviteDraftContext,
@@ -190,6 +196,7 @@ import {
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
+  draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
   prefillSignTemplateVariables,
@@ -922,6 +929,14 @@ export function createRpcHandler(
     suggestionBudget(),
     suggestionBudget(),
   );
+  const certificatesAi = hrCertificatesAi(
+    conversationReader?.hrCertificateComplianceSummary
+      ? {
+          hrCertificateComplianceSummary: conversationReader.hrCertificateComplianceSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1299,6 +1314,11 @@ export function createRpcHandler(
     recordOneOnOneAudit: (input) => runtime.execute('hr.one_on_one.draft_audit', input, { actor, orgId }),
     readPulseSource: (input) => runtime.query<HrPulseThemeAiSource>('hr.pulse.survey.ai_source', input, { actor, orgId }),
     recordPulseAudit: (input) => runtime.execute('hr.pulse.survey.theme_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
+    readSource: (input) => runtime.query<HrCertificateComplianceSource>('hr.certificates.compliance_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.certificates.compliance_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -1897,6 +1917,9 @@ export function createRpcHandler(
         assets: {
           list: os.hr.self.assets.list.handler(hrQuery('hr.self.assets.list')),
         },
+        certificates: {
+          list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
+        },
         shifts: {
           list: os.hr.self.shifts.list.handler(hrQuery('hr.self.shifts.list')),
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
@@ -2077,6 +2100,27 @@ export function createRpcHandler(
         list: os.hr.assets.list.handler(hrQuery('hr.assets.list')),
         assign: os.hr.assets.assign.handler(hrCommand('hr.assets.assign')),
         updateStatus: os.hr.assets.updateStatus.handler(hrCommand('hr.assets.update_status')),
+      },
+      certificates: {
+        list: os.hr.certificates.list.handler(hrQuery('hr.certificates.list')),
+        create: os.hr.certificates.create.handler(hrCommand('hr.certificates.create')),
+        update: os.hr.certificates.update.handler(hrCommand('hr.certificates.update')),
+        renew: os.hr.certificates.renew.handler(hrCommand('hr.certificates.renew')),
+        revoke: os.hr.certificates.revoke.handler(hrCommand('hr.certificates.revoke')),
+        complianceSummary: os.hr.certificates.complianceSummary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeCertificates(
+              certificatesAi,
+              hrCertificatesPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       okr: {
         tree: os.hr.okr.tree.handler(hrQuery('hr.okr.tree')),
@@ -7863,6 +7907,19 @@ export function createRpcHandler(
             }),
           ),
         ),
+        draft_invite: os.sign.ai.draft_invite.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            draftSignInviteMessage({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       acceptance: {
         draft_summary: os.sign.acceptance.draft_summary.handler(({ context, input }) =>
@@ -8353,6 +8410,13 @@ export function createRpcHandler(
           }),
         ),
         clear: os.sign.depositProfile.clear.handler(signNoIdempotencyCommand('sign.deposit_profile.clear')),
+      },
+      branding: {
+        get: os.sign.branding.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.branding.get', {}, { actor, orgId })),
+        ),
+        save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
+        reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
       },
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),

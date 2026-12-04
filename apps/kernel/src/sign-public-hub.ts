@@ -27,6 +27,7 @@ import {
 } from '@ludy/mod-sign';
 import { clientBucket } from './auth-email-limit.ts';
 import {
+  parsePublicBranding,
   signIpHash,
   type SignBilling,
   type SignPdfLookup,
@@ -53,6 +54,7 @@ type SqlHubResolveRow =
       templateId: string;
       state: 'otp_required';
       orgName: string;
+      branding?: unknown;
       title: string;
       description: string | null;
       roleLabel: string;
@@ -65,6 +67,7 @@ type SqlHubResolveRow =
       templateId: string;
       state: 'ready';
       orgName: string;
+      branding?: unknown;
       title: string;
       description: string | null;
       message: string | null;
@@ -146,6 +149,7 @@ export async function runSignPublicHubList(
         orgId: string;
         orgSlug: string;
         orgName: string;
+        branding?: unknown;
         items: SignPublicHubItem[];
       } | null;
     }>`
@@ -161,11 +165,13 @@ export async function runSignPublicHubList(
     return { status: 'not_found' };
   }
 
+  const branding = parsePublicBranding(row.branding);
   return {
     status: 'ok',
     hub: {
       orgSlug: row.orgSlug,
       orgName: row.orgName,
+      ...(branding !== undefined ? { branding } : {}),
       items: row.items.map((item) => ({
         templateId: item.templateId,
         title: item.title,
@@ -249,10 +255,13 @@ export async function resolvePublicHubPdf(
 }
 
 function toPublicDirectView(resolved: SqlHubResolveRow): SignDirectView {
+  const branding = parsePublicBranding(resolved.branding);
+  const brandingProp = branding !== undefined ? { branding } : {};
   if (resolved.state === 'otp_required') {
     return {
       state: 'otp_required',
       orgName: resolved.orgName,
+      ...brandingProp,
       title: resolved.title,
       description: resolved.description,
       roleLabel: resolved.roleLabel,
@@ -263,6 +272,7 @@ function toPublicDirectView(resolved: SqlHubResolveRow): SignDirectView {
   return {
     state: 'ready',
     orgName: resolved.orgName,
+    ...brandingProp,
     title: resolved.title,
     description: resolved.description,
     message: resolved.message,

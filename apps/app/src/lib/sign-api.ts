@@ -22,6 +22,7 @@ import {
   SIGN_MAX_PAGES,
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
+  sanitizeSignPublicBranding,
   type contract,
   type SignApiKeyRecord,
   type SignApiKeyScope,
@@ -107,6 +108,7 @@ import {
   type SignPublicCommentItem,
   type SignPublicCommentResult,
   type SignPostSealDraftResult,
+  type SignPublicBranding,
   type SignPublicDepositNoticeResult,
   type SignPublicDepositSummary,
   type SignPublicDocument,
@@ -546,10 +548,13 @@ export interface PublicSignField {
   attachment?: PublicSignFieldAttachment | null | undefined;
 }
 
+export type { SignPublicBranding };
+
 export type PublicSignViewState =
   | {
       state: 'ready';
       orgName: string;
+      branding?: SignPublicBranding | null | undefined;
       title: string;
       message: string | null;
       signerName: string;
@@ -573,6 +578,7 @@ export type PublicSignViewState =
     }
   | {
       state: 'delegated';
+      branding?: SignPublicBranding | null | undefined;
       title: string;
       delegateName: string;
       maskedDelegateEmail: string | null;
@@ -580,17 +586,20 @@ export type PublicSignViewState =
   | {
       state: 'otp_required';
       orgName: string;
+      branding?: SignPublicBranding | null | undefined;
       title: string;
       maskedEmail: string | null;
       inPerson?: boolean;
     }
   | {
       state: 'waiting_turn';
+      branding?: SignPublicBranding | null | undefined;
       title: string;
       order: number;
     }
   | {
       state: 'already_completed';
+      branding?: SignPublicBranding | null | undefined;
       title: string;
       status: string;
       signerRole?: SignSignerRole;
@@ -600,10 +609,12 @@ export type PublicSignViewState =
   | {
       state: 'preparing' | 'prepare_failed';
       orgName: string;
+      branding?: SignPublicBranding | null | undefined;
       title: string;
     }
   | {
       state: 'declined' | 'expired' | 'voided';
+      branding?: SignPublicBranding | null | undefined;
       title: string;
       status: string;
       signerRole?: SignSignerRole;
@@ -2265,9 +2276,11 @@ export const publicSignApi = {
           })
         : undefined;
       const sharedSummary = normalizePublicSharedSummary(raw.sharedSummary);
+      const branding = raw.branding !== undefined ? sanitizeSignPublicBranding(raw.branding) : undefined;
       return {
         state: 'ready',
         orgName: typeof raw.orgName === 'string' ? raw.orgName : '',
+        ...(branding !== undefined ? { branding } : {}),
         title: String(raw.title ?? ''),
         message: typeof raw.message === 'string' ? raw.message : null,
         signerName: typeof raw.signerName === 'string' ? raw.signerName : String(legacySigner?.name ?? ''),
@@ -2297,14 +2310,22 @@ export const publicSignApi = {
       };
     }
     if (raw.state === 'already_completed') {
+      const branding = raw.branding !== undefined ? sanitizeSignPublicBranding(raw.branding) : undefined;
       return {
         state: 'already_completed',
+        ...(branding !== undefined ? { branding } : {}),
         title: String(raw.title ?? ''),
         status: String(raw.status ?? 'completed'),
         ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),
         ...(raw.inPerson === true ? { inPerson: true } : {}),
         deposit: normalizePublicDepositSummary(raw.deposit),
       };
+    }
+    if (raw.branding !== undefined) {
+      return {
+        ...(raw as Record<string, unknown>),
+        branding: sanitizeSignPublicBranding(raw.branding),
+      } as unknown as PublicSignViewState;
     }
     return raw as unknown as PublicSignViewState;
   },
@@ -2465,6 +2486,7 @@ export type PublicDirectSignViewState =
   | {
       state: 'otp_required';
       orgName: string;
+      branding?: SignPublicBranding | null | undefined;
       title: string;
       description: string | null;
       roleLabel: string;
@@ -2474,6 +2496,7 @@ export type PublicDirectSignViewState =
   | {
       state: 'ready';
       orgName: string;
+      branding?: SignPublicBranding | null | undefined;
       title: string;
       description: string | null;
       message: string | null;
@@ -2581,6 +2604,7 @@ export interface PublicHubTemplateItem {
 export interface PublicHubListResponse {
   orgSlug: string;
   orgName: string;
+  branding?: SignPublicBranding | null | undefined;
   items: PublicHubTemplateItem[];
 }
 
@@ -2589,10 +2613,12 @@ function publicHubPathOf(orgSlug: string): string {
 }
 
 function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSignViewState {
+  const branding = raw.branding !== undefined ? sanitizeSignPublicBranding(raw.branding) : undefined;
   if (raw.state === 'otp_required') {
     return {
       state: 'otp_required',
       orgName: typeof raw.orgName === 'string' ? raw.orgName : '',
+      ...(branding !== undefined ? { branding } : {}),
       title: String(raw.title ?? ''),
       description: typeof raw.description === 'string' ? raw.description : null,
       roleLabel: typeof raw.roleLabel === 'string' ? raw.roleLabel : '',
@@ -2603,6 +2629,7 @@ function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSi
   return {
     state: 'ready',
     orgName: typeof raw.orgName === 'string' ? raw.orgName : '',
+    ...(branding !== undefined ? { branding } : {}),
     title: String(raw.title ?? ''),
     description: typeof raw.description === 'string' ? raw.description : null,
     message: typeof raw.message === 'string' ? raw.message : null,
@@ -2642,7 +2669,10 @@ export const publicHubSignApi = {
       const data = (await response.json().catch(() => ({}))) as { code?: string; message?: string };
       throw new PublicSignError(response.status, data.code ?? 'NOT_FOUND', data.message);
     }
-    return (await response.json()) as PublicHubListResponse;
+    const raw = (await response.json()) as PublicHubListResponse;
+    return raw.branding !== undefined
+      ? { ...raw, branding: sanitizeSignPublicBranding(raw.branding) }
+      : raw;
   },
 
   view: async (orgSlug: string, templateId: string, otpSessionToken?: string | null): Promise<PublicDirectSignViewState> => {

@@ -153,16 +153,13 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 10 HR (#2539, #6406, #6408, Step 0): payslip email delivery log, multi-run salary advance installment schedule, and employee training/certificate expiry log (org_id, le_scope, apply_tenant_rls).
-  'ludy_hr.employee_certificate',
+  // Stage 10 HR (#2539, #6406, Step 0): payslip email delivery log and multi-run salary advance installment schedule (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.payslip_email_delivery',
   'ludy_hr.salary_advance_installment',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6410 (eSign Slice 10a, step 0): per-org custom branding settings for signing pages and invite emails. Lands before its table.
-  'ludy_sign.brand_settings',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
