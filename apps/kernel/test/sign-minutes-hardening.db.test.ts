@@ -2011,4 +2011,171 @@ suite('eSign meeting_minutes hardening & offboarding export follow-ups (#4641)',
     expect(present.has(failKey)).toBe(false);
     expect((await adminPool!.query('SELECT storage_key FROM ludy_sign.blob_doomed')).rows).toEqual([]);
   });
+
+  it('keeps shared source_file_id readable via coexisting completed minutes envelope after delete/erase and for legacy non-null erased rows (#6196)', async () => {
+    const appDb = createDb(appPool!);
+    const outsiderId = await upsertIdentity(appDb, {
+      issuer: 'mtg-hard',
+      subject: `outsider-6196-${randomUUID()}`,
+      email: `outsider-6196-${randomUUID()}@mtg-hard.test`,
+      name: 'Outsider 6196',
+    });
+    await adminPool!.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'member')`,
+      [orgId, outsiderId],
+    );
+
+    const canReadAs = async (userId: string, fileId: string): Promise<boolean> => {
+      const client = await appPool!.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+          orgId,
+          makeContextToken(userId),
+        ]);
+        const res = await client.query<{ ok: boolean }>('SELECT ludy_sign.can_read_sign_file($1::uuid) AS ok', [fileId]);
+        await client.query('ROLLBACK');
+        return res.rows[0]?.ok ?? false;
+      } finally {
+        client.release();
+      }
+    };
+
+    const restoreLegacyErasedSource = async (envelopeId: string, fileId: string): Promise<void> => {
+      const meta = (
+        await adminPool!.query<{ storage_key: string; generation: string }>(
+          'SELECT storage_key, generation FROM ludy_kernel.file WHERE org_id = $1::uuid AND id = $2::uuid',
+          [orgId, fileId],
+        )
+      ).rows[0]!;
+      await adminPool!.query(
+        `UPDATE ludy_sign.envelope
+            SET source_file_id = $3::uuid,
+                source_storage_key = $4::text,
+                source_generation = $5::text
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, envelopeId, fileId, meta.storage_key, meta.generation],
+      );
+    };
+
+    // a1. meetings.meeting.delete on org-visible meeting: shared source_file_id stays readable for recorder and owner; unshared erased file is false for all.
+    const mtgDelOrg = await createSharedMeeting({ visibility: 'org', tag: '6196-del-org' });
+    const sharedDelOrgSrc = await ingestSignFile(asUser(recorderId), `6196-del-org-shared-${randomUUID()}`);
+    const delOrgOnlySrc = await ingestSignFile(asUser(recorderId), `6196-del-org-only-${randomUUID()}`);
+    await createCompletedMinutesEnvelope(mtgDelOrg, '6196-del-org-comp', { sourceFileId: sharedDelOrgSrc.fileId });
+    const unsDelOrgShared = await createUnsignedMinutesEnvelope(mtgDelOrg, '6196-del-org-uns-shared', {
+      send: true,
+      sourceFileId: sharedDelOrgSrc.fileId,
+    });
+    await createUnsignedMinutesEnvelope(mtgDelOrg, '6196-del-org-uns-only', {
+      send: true,
+      sourceFileId: delOrgOnlySrc.fileId,
+    });
+    await runtime.execute('meetings.meeting.delete', { meetingId: mtgDelOrg }, { actor: asUser(recorderId), orgId });
+
+    expect(await canReadAs(recorderId, sharedDelOrgSrc.fileId)).toBe(true);
+    expect(await canReadAs(ownerId, sharedDelOrgSrc.fileId)).toBe(true);
+    expect(await canReadAs(outsiderId, sharedDelOrgSrc.fileId)).toBe(true);
+    expect(await canReadAs(recorderId, delOrgOnlySrc.fileId)).toBe(false);
+    expect(await canReadAs(ownerId, delOrgOnlySrc.fileId)).toBe(false);
+    expect(await canReadAs(outsiderId, delOrgOnlySrc.fileId)).toBe(false);
+
+    // a2. meetings.meeting.owner_delete on attendees-only meeting: shared source_file_id readable for recorder and attendee, false for outsider and non-attendee owner.
+    const mtgDelAtt = await createSharedMeeting({ visibility: 'attendees', tag: '6196-del-att' });
+    const sharedAttSrc = await ingestSignFile(asUser(recorderId), `6196-del-att-shared-${randomUUID()}`);
+    const delAttOnlySrc = await ingestSignFile(asUser(recorderId), `6196-del-att-only-${randomUUID()}`);
+    await createCompletedMinutesEnvelope(mtgDelAtt, '6196-del-att-comp', { sourceFileId: sharedAttSrc.fileId });
+    const unsDelAttShared = await createUnsignedMinutesEnvelope(mtgDelAtt, '6196-del-att-uns-shared', {
+      send: true,
+      sourceFileId: sharedAttSrc.fileId,
+    });
+    await createUnsignedMinutesEnvelope(mtgDelAtt, '6196-del-att-uns-only', {
+      send: true,
+      sourceFileId: delAttOnlySrc.fileId,
+    });
+    await runtime.execute('meetings.meeting.owner_delete', { meetingId: mtgDelAtt }, { actor: asMfa(ownerId), orgId });
+
+    expect(await canReadAs(recorderId, sharedAttSrc.fileId)).toBe(true);
+    expect(await canReadAs(attendeeId, sharedAttSrc.fileId)).toBe(true);
+    expect(await canReadAs(outsiderId, sharedAttSrc.fileId)).toBe(false);
+    expect(await canReadAs(ownerId, sharedAttSrc.fileId)).toBe(false);
+    expect(await canReadAs(recorderId, delAttOnlySrc.fileId)).toBe(false);
+    expect(await canReadAs(ownerId, delAttOnlySrc.fileId)).toBe(false);
+    expect(await canReadAs(outsiderId, delAttOnlySrc.fileId)).toBe(false);
+
+    // a3. kernel.personal_data.erase on org-visible meeting: shared source_file_id stays readable for recorder and owner; unshared erased file is false for all.
+    const eraseVal = `shared.6196.${randomUUID()}@erase.test`;
+    const mtgErase = await createSharedMeeting({ visibility: 'org', tag: '6196-erase-org' });
+    await adminPool!.query(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 5, 'Minh', $4, 'published')`,
+      [orgId, randomUUID(), mtgErase, `Noi dung hop ${eraseVal}`],
+    );
+    const sharedEraseSrc = await ingestSignFile(asUser(recorderId), `6196-erase-shared-${randomUUID()}`);
+    const eraseOnlySrc = await ingestSignFile(asUser(recorderId), `6196-erase-only-${randomUUID()}`);
+    await createCompletedMinutesEnvelope(mtgErase, '6196-erase-comp', { sourceFileId: sharedEraseSrc.fileId });
+    const unsEraseShared = await createUnsignedMinutesEnvelope(mtgErase, '6196-erase-uns-shared', {
+      send: true,
+      sourceFileId: sharedEraseSrc.fileId,
+    });
+    await createUnsignedMinutesEnvelope(mtgErase, '6196-erase-uns-only', {
+      send: true,
+      sourceFileId: eraseOnlySrc.fileId,
+    });
+    await runtime.execute(
+      'kernel.personal_data.erase',
+      { value: eraseVal },
+      { actor: { ...asMfa(ownerId), sessionId: randomUUID() }, orgId, idempotencyKey: randomUUID() },
+    );
+
+    expect(await canReadAs(recorderId, sharedEraseSrc.fileId)).toBe(true);
+    expect(await canReadAs(ownerId, sharedEraseSrc.fileId)).toBe(true);
+    expect(await canReadAs(outsiderId, sharedEraseSrc.fileId)).toBe(true);
+    expect(await canReadAs(recorderId, eraseOnlySrc.fileId)).toBe(false);
+    expect(await canReadAs(ownerId, eraseOnlySrc.fileId)).toBe(false);
+    expect(await canReadAs(outsiderId, eraseOnlySrc.fileId)).toBe(false);
+
+    // b. Defense-in-depth: legacy erased unsigned minutes rows retaining non-null (source_file_id, source_storage_key, source_generation)
+    // still allow reading shared source_file_id via the coexisting completed envelope, while Block 1 still refuses an unshared legacy erased file.
+    await restoreLegacyErasedSource(unsDelOrgShared.envelopeId, sharedDelOrgSrc.fileId);
+    await restoreLegacyErasedSource(unsDelAttShared.envelopeId, sharedAttSrc.fileId);
+    await restoreLegacyErasedSource(unsEraseShared.envelopeId, sharedEraseSrc.fileId);
+
+    expect(await canReadAs(recorderId, sharedDelOrgSrc.fileId)).toBe(true);
+    expect(await canReadAs(ownerId, sharedDelOrgSrc.fileId)).toBe(true);
+    expect(await canReadAs(recorderId, sharedAttSrc.fileId)).toBe(true);
+    expect(await canReadAs(attendeeId, sharedAttSrc.fileId)).toBe(true);
+    expect(await canReadAs(outsiderId, sharedAttSrc.fileId)).toBe(false);
+    expect(await canReadAs(ownerId, sharedAttSrc.fileId)).toBe(false);
+    expect(await canReadAs(recorderId, sharedEraseSrc.fileId)).toBe(true);
+    expect(await canReadAs(ownerId, sharedEraseSrc.fileId)).toBe(true);
+
+    const mtgLegacyOnly = await createSharedMeeting({ visibility: 'org', tag: '6196-legacy-only' });
+    const legacyOnlySrc = await ingestSignFile(asUser(recorderId), `6196-legacy-only-${randomUUID()}`);
+    const unsLegacyOnly = await createUnsignedMinutesEnvelope(mtgLegacyOnly, '6196-legacy-only', {
+      send: true,
+      sourceFileId: legacyOnlySrc.fileId,
+    });
+    const holdClient = await adminPool!.connect();
+    try {
+      await holdClient.query('BEGIN');
+      await holdClient.query('SET LOCAL session_replication_role = replica');
+      await holdClient.query(
+        `UPDATE ludy_kernel.file SET held_until = now() + interval '10 years' WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, legacyOnlySrc.fileId],
+      );
+      await holdClient.query('COMMIT');
+    } catch (err) {
+      await holdClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      holdClient.release();
+    }
+    await runtime.execute('meetings.meeting.delete', { meetingId: mtgLegacyOnly }, { actor: asUser(recorderId), orgId });
+    await restoreLegacyErasedSource(unsLegacyOnly.envelopeId, legacyOnlySrc.fileId);
+
+    expect(await canReadAs(recorderId, legacyOnlySrc.fileId)).toBe(false);
+    expect(await canReadAs(ownerId, legacyOnlySrc.fileId)).toBe(false);
+    expect(await canReadAs(outsiderId, legacyOnlySrc.fileId)).toBe(false);
+  });
 });
