@@ -54,7 +54,9 @@ export const meetingImportTranscriptFile = defineCommand({
       if (error instanceof TranscriptFileError) throw new DomainError('TRANSCRIPT_FILE_INVALID', 422, REFUSAL[error.reason], error.line === null ? { reason: error.reason } : { reason: error.reason, line: error.line });
       throw error;
     }
-    const startedAt = input.startedAt === undefined ? ctx.now : new Date(input.startedAt);
+    // When the caller gives no start time (such as the new-meeting form), the call just finished now and began `seconds` ago so its length is kept without ending in the future.
+    const seconds = Math.ceil(Math.max(...parsed.segments.map((s) => s.endSeconds)));
+    const startedAt = input.startedAt === undefined ? new Date(ctx.now.getTime() - seconds * 1000) : new Date(input.startedAt);
     if (startedAt.getTime() > ctx.now.getTime() + 5 * 60 * 1000 || startedAt.getTime() < ctx.now.getTime() - TEN_YEARS_MS) {
       throw new DomainError('TRANSCRIPT_FILE_DATE', 422, 'Ngày của cuộc họp không được ở tương lai hoặc quá 10 năm trước');
     }
@@ -80,7 +82,6 @@ export const meetingImportTranscriptFile = defineCommand({
     // The same lock as every writer of a meeting's media, and the same replacement as a platform transcript: the lines are the recorder's draft, tainted, `source` file (nothing updates it).
     await lockMeetingMedia(ctx, meetingId);
     await replaceDraft(ctx, meetingId, parsed.segments, { tainted: true, source: 'file' });
-    const seconds = Math.ceil(Math.max(...parsed.segments.map((s) => s.endSeconds)));
     await sql`
       UPDATE ludy_meetings.meeting
       SET ended_at = GREATEST(started_at, LEAST(started_at + (${seconds}::int * interval '1 second'), ${ctx.now}::timestamptz)), updated_at = ${ctx.now}::timestamptz

@@ -129,6 +129,12 @@ suite('meetings.import.transcript_file (#6177)', () => {
     ]);
     for (const row of rows) expect(row).toMatchObject({ source: 'file', tainted: true, stage: 'draft', corrected: false });
 
+    // When startedAt is omitted, the meeting keeps the transcript's duration ending at now rather than clamping to zero length.
+    const noStart = await runtime.execute<{ meetingId: string }>('meetings.import.transcript_file', { ...base, title: 'Không có giờ bắt đầu' }, { actor: asUser(recorderId), orgId });
+    const noStartRow = (await adminPool!.query<{ started_at: Date; ended_at: Date | null }>('SELECT started_at, ended_at FROM ludy_meetings.meeting WHERE org_id = $1::uuid AND id = $2::uuid', [orgId, noStart.meetingId])).rows[0]!;
+    expect(noStartRow.ended_at).not.toBeNull();
+    expect(noStartRow.ended_at!.getTime() - noStartRow.started_at.getTime()).toBe(9_000);
+
     // The recorder reads the draft with the source named; the lines carry no audio and the meeting has none.
     const read = await runtime.query<TranscriptRead>('meetings.transcript.get', { meetingId: result.meetingId }, { actor: asUser(recorderId), orgId });
     expect(read.isRecorder).toBe(true);
