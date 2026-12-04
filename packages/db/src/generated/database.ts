@@ -3124,7 +3124,7 @@ export interface HrPayslipEmailDeliveryTable {
   recipient_hint: string | null;
   provider_message_id: string | null;
   error_code: string | null;
-  queued_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  queued_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   failed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   sent_by: string | null;
