@@ -137,7 +137,6 @@ suite('the counterparty account of a bank line (#2484)', () => {
     expect((await rpc('invites/accept', await tokenFor(who), { token: String(invite.body?.acceptPath).split('#')[1] }, null)).status).toBe(200);
   }
 
-
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -228,7 +227,7 @@ suite('the counterparty account of a bank line (#2484)', () => {
     const before = await rules();
     await matchByHand('CC1', '2026-11-07', hoaBinh, '300000', { kind: 'suggested', reason: 'tax_code' });
     const after = await rules();
-    // No rule at all is written (the manual match above taught one `account` rule, which stays the only one), and in particular none for this line's account.
+    // No rule at all is written (the manual match of the test above taught a text rule and an `account` rule; no new one appears, and the tests run in order), and in particular none for this line's account.
     expect(after.length).toBe(before.length);
     expect(after.filter((r) => r.kind === 'account').length).toBe(before.filter((r) => r.kind === 'account').length);
   });
