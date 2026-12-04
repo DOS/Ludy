@@ -145,7 +145,7 @@ import {
 import { z } from 'zod';
 import { zId, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type CommandDef, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { createMailMessage } from './mail.ts';
@@ -541,7 +541,7 @@ export const conversationMerge = defineCommand({
   handler: async (ctx, input): Promise<{ merged: boolean; messages: number; notes: number }> => {
     requireSystem(ctx);
     const done = await mergeConversationInto(ctx, input.sourceConversationId, input.targetConversationId, true);
-    ctx.audit(done ? { source_conversation_id: done.sourceConversationId, target_conversation_id: done.targetConversationId, messages: done.messages, notes: done.notes } : { source_conversation_id: input.sourceConversationId, target_conversation_id: input.targetConversationId, merged: false });
+    ctx.audit(done ? { source_conversation_id: done.sourceConversationId, target_conversation_id: done.targetConversationId, message_count: done.messages, note_count: done.notes } : { source_conversation_id: input.sourceConversationId, target_conversation_id: input.targetConversationId, merged: false });
     return { merged: done !== null, messages: done?.messages ?? 0, notes: done?.notes ?? 0 };
   },
 });
@@ -1192,7 +1192,7 @@ async function ingestEvents(
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
   const merged = mergesOfIngest.get(ctx);
-  ctx.audit({ connection_id: connectionId, ...out, ...(merged ? { merged_conversations: merged.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, messages: m.messages, notes: m.notes })) } : {}) });
+  ctx.audit({ connection_id: connectionId, ...out, ...(merged ? { merged_conversations: merged.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, message_count: m.messages, note_count: m.notes })) } : {}) });
   return reserved.length > 0 ? { ...out, images: reserved } : out;
 }
 
@@ -7034,7 +7034,8 @@ export const conversationDraftDiscard = defineCommand({
 });
 
 
-export function buildConversationCommands(options: ConversationQuotaOptions = {}) {
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and keeps the kernel's command union under the TS2590 limit (#3139 added one more member).
+export function buildConversationCommands(options: ConversationQuotaOptions = {}): CommandDef<any, any>[] {
   const hasCustomBudget = options.youtubeOrgDailyBudget !== undefined;
   return [
     conversationAddressIssue,

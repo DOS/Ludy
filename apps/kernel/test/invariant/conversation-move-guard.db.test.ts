@@ -112,9 +112,9 @@ suite('conversation move guard on PostgreSQL (#3139)', () => {
     ] as const;
   const state = (o: Org) =>
     rows<{ conv: string; seq: number; note_conv: string; parent: string | null }>(
-      `SELECT (SELECT conversation_id::text FROM ludy_kernel.conversation_message WHERE id = $2) AS conv, (SELECT seq FROM ludy_kernel.conversation_message WHERE id = $2) AS seq,
-              (SELECT conversation_id::text FROM ludy_kernel.conversation_note WHERE id = $3) AS note_conv, (SELECT parent_conversation_id::text FROM ludy_kernel.conversation WHERE id = $4) AS parent`,
-      [o.orgId, o.m1, o.note, o.priv],
+      `SELECT (SELECT conversation_id::text FROM ludy_kernel.conversation_message WHERE id = $1) AS conv, (SELECT seq FROM ludy_kernel.conversation_message WHERE id = $1) AS seq,
+              (SELECT conversation_id::text FROM ludy_kernel.conversation_note WHERE id = $2) AS note_conv, (SELECT parent_conversation_id::text FROM ludy_kernel.conversation WHERE id = $3) AS parent`,
+      [o.m1, o.note, o.priv],
     ).then((r) => r[0] as NonNullable<(typeof r)[number]>);
 
   const bypass = (ctx: object | null, text: string, params: unknown[], prelude?: (c: pg.Client) => Promise<unknown>) =>

@@ -13,6 +13,9 @@ const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
 // Codes the SPA never receives, so it keeps the kernel's message for them.
 const NOT_SHOWN: Record<string, string> = {
+  // The conversation merge (#3139) is a system command: the worker folds a thread split by an early reply and no screen sends it.
+  CONVERSATION_MERGE_INCOMPLETE: 'conversation merge',
+  CONVERSATION_MERGE_INVALID: 'conversation merge',
   // The ads draft an AI app saves over MCP (#3861) is a new draft only: the refusal answers a connected app, and no screen sends that command.
   ADS_DRAFT_AI_NEW_ONLY: 'mcp ads draft',
   // The check against the firm's MISA catalogue (#4112): the worker's record of a check, which no screen sends.
