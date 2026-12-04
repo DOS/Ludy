@@ -371,7 +371,7 @@ export const payslipEmailSend = defineCommand({
 
     const existingRows = await ctx.trx
       .selectFrom('ludy_hr.payslip_email_delivery')
-      .select(['id', 'employee_id', 'status', 'mail_message_id', 'provider_message_id', 'failed_at'])
+      .select(['id', 'employee_id', 'status', 'mail_message_id'])
       .where('org_id', '=', ctx.orgId)
       .where('run_id', '=', run.id)
       .forUpdate()
@@ -487,13 +487,13 @@ export const payslipEmailSend = defineCommand({
             .set({
               notice_kind: input.noticeKind,
               status: 'skipped_no_email',
-              mail_message_id: existing.mail_message_id,
+              mail_message_id: null,
               recipient_hint: null,
-              provider_message_id: existing.mail_message_id ? existing.provider_message_id : null,
+              provider_message_id: null,
               error_code: 'MISSING_EMAIL',
               queued_at: null,
               sent_at: null,
-              failed_at: existing.mail_message_id ? existing.failed_at : null,
+              failed_at: null,
               sent_by: callerUserId,
               updated_at: ctx.now,
             })

@@ -505,6 +505,7 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
       [o.orgId, scopedMgr, secondEntity, o.owner],
     );
     const deliveryIdA = listSent.rows.find((r) => r.employeeId === empA)!.id!;
+    const deliveryIdB = listSent.rows.find((r) => r.employeeId === empB)!.id!;
     const sqlClient = await appPool.connect();
     try {
       await sqlClient.query('BEGIN');
@@ -518,11 +519,21 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
 
       await sqlClient.query('BEGIN');
       await enterUser(sqlClient, o.staffA, o.orgId);
+      const otherStaffRows = await sqlClient.query(
+        `SELECT id FROM ludy_hr.payslip_email_delivery WHERE org_id = $1 AND id = $2`,
+        [o.orgId, deliveryIdB],
+      );
+      expect(otherStaffRows.rows).toHaveLength(0);
+      const staffUpdate = await sqlClient.query(
+        `UPDATE ludy_hr.payslip_email_delivery SET status = 'failed' WHERE org_id = $1 AND id = $2`,
+        [o.orgId, deliveryIdA],
+      );
+      expect(staffUpdate.rowCount).toBe(0);
       await expect(
-        sqlClient.query(`UPDATE ludy_hr.payslip_email_delivery SET status = 'failed' WHERE org_id = $1 AND id = $2`, [
-          o.orgId,
-          deliveryIdA,
-        ]),
+        sqlClient.query(
+          `INSERT INTO ludy_hr.payslip_email_delivery (org_id, run_id, employee_id, status) VALUES ($1, $2, $3, 'queued')`,
+          [o.orgId, opened.runId, empA],
+        ),
       ).rejects.toMatchObject({ code: '42501' });
       await sqlClient.query('ROLLBACK');
 
