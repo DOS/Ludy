@@ -1404,7 +1404,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
     .where('org_id', '=', ctx.orgId)
     .where('conversation_id', '=', source.id)
     .returning('id')
-    .executeTakeFirst();
+    .execute();
   // A member who read the whole target now has read as many of the moved messages as they had read of the source.
   await sql`
     UPDATE ludy_kernel.conversation_read t
