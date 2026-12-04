@@ -6,7 +6,7 @@ import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ContactProfileSuggestions as ContactProfileSuggestionsData } from '@ludy/kernel-contract';
+import type { ContactProfileExtractOutput, ContactProfileSuggestions as ContactProfileSuggestionsData } from '@ludy/kernel-contract';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { ApiError } from '../src/lib/errors.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -26,6 +26,8 @@ function makeSuggestions(overrides: Partial<ContactProfileSuggestionsData> = {})
       email: 'kept@anhduong.test',
       phone: null,
       taxCode: null,
+      jobTitle: null,
+      website: null,
       version: 3,
     },
     fields: [
@@ -53,6 +55,9 @@ function makeSuggestions(overrides: Partial<ContactProfileSuggestionsData> = {})
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   suggestions: null as ContactProfileSuggestionsData | null,
+  extractCalls: [] as Array<Record<string, unknown>>,
+  extractResponse: null as ContactProfileExtractOutput | null,
+  extractError: null as unknown,
   updateCalls: [] as Array<Record<string, unknown>>,
   updateError: null as unknown,
 }));
@@ -94,6 +99,17 @@ vi.mock('../src/lib/api.ts', async () => {
                 return {};
               },
             };
+          };
+        }
+        if (prop === 'call') {
+          return async (input?: Record<string, unknown>) => {
+            const route = path.join('.');
+            if (route === 'crm.contacts.profileExtract') {
+              if (input) testState.extractCalls.push(input);
+              if (testState.extractError) throw testState.extractError;
+              return testState.extractResponse;
+            }
+            return {};
           };
         }
         if (prop === 'key') return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
@@ -160,6 +176,9 @@ describe('ContactProfileSuggestions (#6494)', () => {
     (globalThis as Record<string, unknown>).window = { localStorage: storageMock };
     testState.queryClient.clear();
     testState.suggestions = makeSuggestions();
+    testState.extractCalls = [];
+    testState.extractResponse = null;
+    testState.extractError = null;
     testState.updateCalls = [];
     testState.updateError = null;
     testState.queryClient.setQueryData(['crm', 'contacts', 'profileSuggestions', { partyId: PARTY_ID, conversationId: CONV_ID }], testState.suggestions);
@@ -236,9 +255,16 @@ describe('ContactProfileSuggestions (#6494)', () => {
   });
 
   it('never overwrites existing populated fields in buildProfileSuggestionPartyPatch', () => {
-    const current = makeSuggestions().currentParty;
+    const current = makeSuggestions({
+      currentParty: {
+        ...makeSuggestions().currentParty,
+        website: 'https://kept.test',
+      },
+    }).currentParty;
     const patch = buildProfileSuggestionPartyPatch(current, [
       { field: 'email', value: 'overwrite@evil.test', sourceKind: 'email_sender', sourceId: 'c1', excerpt: 'x', tainted: true },
+      { field: 'website', value: 'https://overwrite.test', sourceKind: 'dy_signature', sourceId: 'm1', excerpt: 'x', tainted: true },
+      { field: 'jobTitle', value: 'Trưởng phòng Kinh doanh', sourceKind: 'dy_signature', sourceId: 'm1', excerpt: 'x', tainted: true },
       { field: 'phone', value: '0912345678', sourceKind: 'whatsapp_sender', sourceId: 'c1', excerpt: 'x', tainted: true },
     ]);
     expect(patch).toEqual({
@@ -249,6 +275,8 @@ describe('ContactProfileSuggestions (#6494)', () => {
       email: 'kept@anhduong.test',
       phone: '0912345678',
       taxCode: null,
+      jobTitle: 'Trưởng phòng Kinh doanh',
+      website: 'https://kept.test',
     });
   });
 
@@ -270,6 +298,8 @@ describe('ContactProfileSuggestions (#6494)', () => {
       email: 'kept@anhduong.test',
       phone: '0912345678',
       taxCode: null,
+      jobTitle: null,
+      website: null,
     });
 
     const applyAll = root.querySelector('[data-testid="profile-suggestions-apply-all"]');
@@ -287,7 +317,108 @@ describe('ContactProfileSuggestions (#6494)', () => {
       email: 'kept@anhduong.test',
       phone: '0912345678',
       taxCode: '0123456780',
+      jobTitle: null,
+      website: null,
     });
+  });
+
+  it('triggers Dy signature extraction only on click, applies Dy jobTitle/website, shows companyHint, and keeps Tier-1 usable on AI off/budget/refused', async () => {
+    const personCurrent = {
+      id: PARTY_ID,
+      kind: 'person' as const,
+      name: 'Nguyễn Văn An',
+      address: null,
+      email: 'an@hoamai.test',
+      phone: null,
+      taxCode: null,
+      jobTitle: null,
+      website: null,
+      version: 3,
+    };
+    testState.suggestions = makeSuggestions({
+      currentParty: personCurrent,
+      fields: [
+        {
+          field: 'phone',
+          value: '0912345678',
+          sourceKind: 'whatsapp_sender',
+          sourceId: CONV_ID,
+          excerpt: '84912345678',
+          tainted: true,
+        },
+      ],
+    });
+    testState.queryClient.setQueryData(['crm', 'contacts', 'profileSuggestions', { partyId: PARTY_ID, conversationId: CONV_ID }], testState.suggestions);
+
+    testState.extractResponse = {
+      partyId: PARTY_ID,
+      ai: 'ok',
+      currentParty: personCurrent,
+      fields: [
+        {
+          field: 'jobTitle',
+          value: 'Trưởng phòng Kinh doanh',
+          sourceKind: 'dy_signature',
+          sourceId: 'm1',
+          excerpt: 'Trưởng phòng Kinh doanh - Công ty Hoa Mai',
+          tainted: true,
+        },
+        {
+          field: 'website',
+          value: 'https://hoamai.test',
+          sourceKind: 'dy_signature',
+          sourceId: 'm1',
+          excerpt: 'https://hoamai.test',
+          tainted: true,
+        },
+      ],
+      companyHint: 'Công ty TNHH Hoa Mai',
+      tainted: true,
+    };
+
+    const root = await mountSuggestions('vi');
+    // Never auto-called on mount!
+    expect(testState.extractCalls).toEqual([]);
+
+    const askDy = root.querySelector('[data-testid="profile-suggestions-ask-dy"]');
+    expect(askDy).not.toBeNull();
+    await act(async () => {
+      clickNode(askDy!);
+    });
+    await waitUntil(() => testState.extractCalls.length === 1, 'on-demand Dy extract call');
+    expect(testState.extractCalls[0]).toEqual({ partyId: PARTY_ID, conversationId: CONV_ID });
+
+    await waitUntil(() => root.querySelector('[data-testid="profile-suggestion-jobTitle"]') !== null, 'Dy jobTitle rendered');
+    expect(root.querySelector('[data-testid="profile-suggestion-website"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="profile-suggestions-company-hint"]')?.textContent).toContain('Công ty TNHH Hoa Mai');
+
+    const applyJobTitle = root.querySelector('[data-testid="profile-suggestion-apply-jobTitle"]');
+    expect(applyJobTitle).not.toBeNull();
+    await act(async () => {
+      clickNode(applyJobTitle!);
+    });
+    await waitUntil(() => testState.updateCalls.length === 1, 'apply Dy jobTitle');
+    expect(testState.updateCalls[0]).toMatchObject({
+      partyId: PARTY_ID,
+      jobTitle: 'Trưởng phòng Kinh doanh',
+      email: 'an@hoamai.test',
+    });
+
+    // When Dy returns 'budget' or 'off', Tier-1 phone suggestion stays intact and notice is shown.
+    testState.extractResponse = {
+      partyId: PARTY_ID,
+      ai: 'budget',
+      currentParty: personCurrent,
+      fields: [],
+      companyHint: null,
+      tainted: true,
+    };
+    await act(async () => {
+      clickNode(root.querySelector('[data-testid="profile-suggestions-ask-dy"]')!);
+    });
+    await waitUntil(() => root.querySelector('[data-testid="profile-suggestions-dy-notice"]') !== null, 'budget notice shown');
+    expect(root.querySelector('[data-testid="profile-suggestions-dy-notice"]')?.textContent).toContain('hạn mức AI');
+    expect(root.querySelector('[data-testid="profile-suggestion-phone"]')).not.toBeNull();
   });
 
   it('dismisses a suggestion into localStorage and keeps it hidden across remounts', async () => {

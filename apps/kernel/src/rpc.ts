@@ -17,7 +17,7 @@ import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, nor
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
-import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
+import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -194,6 +194,7 @@ import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
+import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
@@ -1017,6 +1018,11 @@ export function createRpcHandler(
   const meetingBriefCoworker = meetingBriefAi(conversationReader?.meetingBrief ? { meetingBrief: conversationReader.meetingBrief.bind(conversationReader) } : null, suggestionBudget());
   // Dy's pre-meeting research brief (#4992, PM2): PM1 facts plus optional confirmed company homepage fetch, sharing the drafts' rate budget.
   const meetingResearchCoworker = meetingResearchAi(conversationReader?.meetingResearch ? { meetingResearch: conversationReader.meetingResearch.bind(conversationReader) } : null, drafts);
+  // Dy's opt-in contact signature extraction (#6496, Phase 1c of #6362): on-demand signature extraction, sharing the drafts' rate budget.
+  const contactProfileCoworker = contactProfileExtractAi(
+    conversationReader?.extractContactProfile ? { extractContactProfile: conversationReader.extractContactProfile.bind(conversationReader) } : null,
+    drafts,
+  );
 
   // Vy's weekly status of one project (#2597): deterministic counts and task titles/comments in the member's own transaction
   // (never reading notes), then one metered model call outside it; refused when any number outside input appears.
@@ -3295,6 +3301,14 @@ export function createRpcHandler(
           }),
         ),
         profileSuggestions: os.crm.contacts.profileSuggestions.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.contact.profile_suggestions', input, { actor, orgId }))),
+        profileExtract: os.crm.contacts.profileExtract.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            extractContactProfileWithDy(contactProfileCoworker, orgId, actor.userId, input, {
+              readSource: (srcInput) => runtime.query<ContactProfileExtractSourceOutput>('crm.contact.profile_extract_source', srcInput, { actor, orgId }),
+              recordAudit: (auditInput) => runtime.execute('crm.contact.profile_extract.audit', auditInput, { actor, orgId }).then(() => undefined),
+            }),
+          ),
+        ),
       },
       contactImport: {
         stage: os.crm.contactImport.stage.handler(crmCommand('crm.import.stage')),

@@ -1,20 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Deterministic first-party contact profile suggestions (#6494, Phase 1a of #6362):
-// read-only extraction of missing email, phone, and (for organizations) tax code from
-// verified channel identities, confirmed bookings, and inbound conversation messages
-// already visible to the caller under RLS. Writes nothing, audits nothing, works with AI off.
+// Contact profile suggestions (#6494 Phase 1a, #6496 Phase 1c of #6362):
+// - Tier-1 deterministic read-only extraction of missing email, phone, website, and (for organizations)
+//   tax code from verified channel identities, confirmed bookings, and inbound conversation messages
+//   already visible to the caller under RLS. Writes nothing, audits nothing, works with AI off.
+// - Tier-2 source query (`crm.contact.profile_extract_source`) and counts-only audit command
+//   (`crm.contact.profile_extract.audit`) for explicit on-demand Dy signature extraction.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  PROFILE_EXTRACT_BODY_CAP,
+  PROFILE_EXTRACT_MESSAGES_MAX,
   PROFILE_SUGGESTION_EXCERPT_MAX,
+  normalizePartyWebsite,
   phoneKey,
   phoneKeysIn,
+  zContactProfileExtractAuditInput,
+  zContactProfileExtractSourceInput,
+  zContactProfileExtractSourceOutput,
   zContactProfileSuggestInput,
+  type ContactProfileCurrentParty,
+  type ContactProfileExtractSourceOutput,
   type ContactProfileSuggestionItem,
   type ContactProfileSuggestions,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { readableBooking } from './bookings.ts';
 import { emailDomainOf, taxCodesIn } from './company-suggest.ts';
 
@@ -35,6 +45,8 @@ export interface ProfileSuggestParty {
   email: string | null;
   phone: string | null;
   taxCode: string | null;
+  jobTitle?: string | null;
+  website?: string | null;
   version: number;
 }
 
@@ -213,6 +225,84 @@ function taxCodesWithSnippets(text: string): Array<{ value: string; excerpt: str
   return out;
 }
 
+function isUrlBoundaryChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    code <= 0x20 ||
+    code === 0x7f ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === '`' ||
+    ch === '(' ||
+    ch === '[' ||
+    ch === '{'
+  );
+}
+
+function isSchemePrefixChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    ch === '+' ||
+    ch === '-' ||
+    ch === '.'
+  );
+}
+
+const TRAILING_URL_PUNCT = new Set(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', "'"]);
+
+function nextHttpStart(text: string, from: number): number {
+  let cursor = from;
+  while (cursor < text.length) {
+    const low = text.indexOf('h', cursor);
+    const up = text.indexOf('H', cursor);
+    const idx = low < 0 ? up : up < 0 ? low : Math.min(low, up);
+    if (idx < 0) return -1;
+    const prefix8 = text.slice(idx, idx + 8).toLowerCase();
+    if (prefix8 === 'https://' || prefix8.startsWith('http://')) {
+      if (idx === 0 || !isSchemePrefixChar(text[idx - 1]!)) {
+        return idx;
+      }
+    }
+    cursor = idx + 1;
+  }
+  return -1;
+}
+
+function isExcludedWebsiteHost(url: string, excludedDomains: ReadonlySet<string>): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    const bare = host.startsWith('www.') ? host.slice(4) : host;
+    return excludedDomains.has(host) || excludedDomains.has(bare);
+  } catch {
+    return true;
+  }
+}
+
+function websitesWithSnippets(text: string, excludedDomains: ReadonlySet<string>): Array<{ value: string; excerpt: string }> {
+  const out: Array<{ value: string; excerpt: string }> = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const start = nextHttpStart(text, cursor);
+    if (start < 0) break;
+    let end = start;
+    while (end < text.length && !isUrlBoundaryChar(text[end]!)) end += 1;
+    cursor = Math.max(start + 7, end);
+    while (end > start && TRAILING_URL_PUNCT.has(text[end - 1]!)) end -= 1;
+    if (end <= start + 8) continue;
+    const normalized = normalizePartyWebsite(text.slice(start, end));
+    if (!normalized || isExcludedWebsiteHost(normalized, excludedDomains)) continue;
+    if (out.some((item) => item.value === normalized)) continue;
+    out.push({ value: normalized, excerpt: snippetAround(text, start, end - start) });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
 function prioritizeByConversation<T extends { conversationId: string }>(items: readonly T[], preferredConversationId?: string): T[] {
   if (!preferredConversationId) return [...items];
   const preferred: T[] = [];
@@ -226,9 +316,22 @@ function prioritizeByConversation<T extends { conversationId: string }>(items: r
 
 export function extractDeterministicProfileCandidates(input: ExtractProfileCandidatesInput): ContactProfileSuggestions {
   const { party } = input;
-  const needEmail = isEmpty(party.email);
-  const needPhone = isEmpty(party.phone);
-  const needTaxCode = party.kind === 'organization' && isEmpty(party.taxCode);
+  const currentParty: ContactProfileCurrentParty = {
+    id: party.id,
+    kind: party.kind,
+    name: party.name,
+    address: party.address,
+    email: party.email,
+    phone: party.phone,
+    taxCode: party.taxCode,
+    jobTitle: party.jobTitle ?? null,
+    website: party.website ?? null,
+    version: party.version,
+  };
+  const needEmail = isEmpty(currentParty.email);
+  const needPhone = isEmpty(currentParty.phone);
+  const needTaxCode = currentParty.kind === 'organization' && isEmpty(currentParty.taxCode);
+  const needWebsite = isEmpty(currentParty.website);
 
   const filter = buildEmailFilter(input);
   const identities = prioritizeByConversation(input.channelIdentities ?? [], input.preferredConversationId);
@@ -238,20 +341,37 @@ export function extractDeterministicProfileCandidates(input: ExtractProfileCandi
   let emailCandidate: ContactProfileSuggestionItem | null = null;
   let phoneCandidate: ContactProfileSuggestionItem | null = null;
   let taxCodeCandidate: ContactProfileSuggestionItem | null = null;
+  let websiteCandidate: ContactProfileSuggestionItem | null = null;
 
   // 1. Verified channel identities (highest priority).
   for (const identity of identities) {
-    if (needEmail && !emailCandidate && identity.sourceKind === 'email_sender') {
+    if (identity.sourceKind === 'email_sender') {
       const value = validEmail(identity.value, filter);
       if (value) {
-        emailCandidate = {
-          field: 'email',
-          value,
-          sourceKind: 'email_sender',
-          sourceId: identity.conversationId,
-          excerpt: truncateExcerpt(cleanText(value)),
-          tainted: true,
-        };
+        if (needEmail && !emailCandidate) {
+          emailCandidate = {
+            field: 'email',
+            value,
+            sourceKind: 'email_sender',
+            sourceId: identity.conversationId,
+            excerpt: truncateExcerpt(cleanText(value)),
+            tainted: true,
+          };
+        }
+        if (needWebsite && !websiteCandidate) {
+          const domain = emailDomainOf(value);
+          const site = domain && !filter.domains.has(domain) ? normalizePartyWebsite(`https://${domain}`) : null;
+          if (site) {
+            websiteCandidate = {
+              field: 'website',
+              value: site,
+              sourceKind: 'email_sender',
+              sourceId: identity.conversationId,
+              excerpt: truncateExcerpt(cleanText(value)),
+              tainted: true,
+            };
+          }
+        }
       }
     }
     if (needPhone && !phoneCandidate && identity.sourceKind === 'whatsapp_sender') {
@@ -334,11 +454,31 @@ export function extractDeterministicProfileCandidates(input: ExtractProfileCandi
         };
       }
     }
+    if (needWebsite && !websiteCandidate && booking.note) {
+      const fromNote = websitesWithSnippets(booking.note, filter.domains)[0];
+      if (fromNote) {
+        websiteCandidate = {
+          field: 'website',
+          value: fromNote.value,
+          sourceKind: 'booking',
+          sourceId: booking.id,
+          excerpt: fromNote.excerpt,
+          tainted: true,
+        };
+      }
+    }
   }
 
   // 3. Newest inbound conversation messages (head + signature tail).
   for (const msg of messages) {
-    if ((!needEmail || emailCandidate) && (!needPhone || phoneCandidate) && (!needTaxCode || taxCodeCandidate)) break;
+    if (
+      (!needEmail || emailCandidate) &&
+      (!needPhone || phoneCandidate) &&
+      (!needTaxCode || taxCodeCandidate) &&
+      (!needWebsite || websiteCandidate)
+    ) {
+      break;
+    }
     const chunks = msg.tail ? [msg.head, msg.tail] : [msg.head];
     for (const chunk of chunks) {
       if (!chunk) continue;
@@ -381,23 +521,29 @@ export function extractDeterministicProfileCandidates(input: ExtractProfileCandi
           };
         }
       }
+      if (needWebsite && !websiteCandidate) {
+        const found = websitesWithSnippets(chunk, filter.domains)[0];
+        if (found) {
+          websiteCandidate = {
+            field: 'website',
+            value: found.value,
+            sourceKind: 'conversation_message',
+            sourceId: msg.id,
+            excerpt: found.excerpt,
+            tainted: true,
+          };
+        }
+      }
     }
   }
 
-  const fields = [emailCandidate, phoneCandidate, taxCodeCandidate].filter((item): item is ContactProfileSuggestionItem => item !== null);
+  const fields = [emailCandidate, phoneCandidate, taxCodeCandidate, websiteCandidate].filter(
+    (item): item is ContactProfileSuggestionItem => item !== null,
+  );
   return {
-    partyId: party.id,
+    partyId: currentParty.id,
     ai: 'off',
-    currentParty: {
-      id: party.id,
-      kind: party.kind,
-      name: party.name,
-      address: party.address,
-      email: party.email,
-      phone: party.phone,
-      taxCode: party.taxCode,
-      version: party.version,
-    },
+    currentParty,
     fields,
   };
 }
@@ -415,9 +561,11 @@ export const contactProfileSuggestions = defineQuery({
       email: string | null;
       phone: string | null;
       tax_code: string | null;
+      job_title: string | null;
+      website: string | null;
       version: number;
     }>`
-      SELECT p.id, p.kind, p.name, p.address, p.email, p.phone, p.tax_code, p.version
+      SELECT p.id, p.kind, p.name, p.address, p.email, p.phone, p.tax_code, p.job_title, p.website, p.version
       FROM ludy_kernel.party p
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.id = ${input.partyId}::uuid
@@ -426,7 +574,7 @@ export const contactProfileSuggestions = defineQuery({
     const row = partyRows[0];
     if (!row) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
 
-    const party: ProfileSuggestParty = {
+    const party: ContactProfileCurrentParty = {
       id: row.id,
       kind: row.kind,
       name: row.name,
@@ -434,10 +582,16 @@ export const contactProfileSuggestions = defineQuery({
       email: row.email,
       phone: row.phone,
       taxCode: row.tax_code,
+      jobTitle: row.job_title,
+      website: row.website,
       version: row.version,
     };
 
-    const nothingMissing = !isEmpty(party.email) && !isEmpty(party.phone) && (party.kind !== 'organization' || !isEmpty(party.taxCode));
+    const nothingMissing =
+      !isEmpty(party.email) &&
+      !isEmpty(party.phone) &&
+      !isEmpty(party.website) &&
+      (party.kind !== 'organization' || !isEmpty(party.taxCode));
     if (nothingMissing) {
       return { partyId: party.id, ai: 'off', currentParty: party, fields: [] };
     }
@@ -565,4 +719,192 @@ export const contactProfileSuggestions = defineQuery({
   },
 });
 
-export const profileSuggestQueries = [contactProfileSuggestions];
+export const contactProfileExtractSource = defineQuery({
+  name: 'crm.contact.profile_extract_source',
+  input: zContactProfileExtractSourceInput,
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ContactProfileExtractSourceOutput> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    }
+    const { rows: partyRows } = await sql<{
+      id: string;
+      kind: 'organization' | 'person';
+      name: string;
+      address: string | null;
+      email: string | null;
+      phone: string | null;
+      tax_code: string | null;
+      job_title: string | null;
+      website: string | null;
+      version: number;
+      company_id: string | null;
+    }>`
+      SELECT p.id, p.kind, p.name, p.address, p.email, p.phone, p.tax_code, p.job_title, p.website, p.version, p.company_id
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.id = ${input.partyId}::uuid
+        AND p.duplicate_of IS NULL
+    `.execute(ctx.trx);
+    const row = partyRows[0];
+    if (!row) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
+
+    const currentParty: ContactProfileCurrentParty = {
+      id: row.id,
+      kind: row.kind,
+      name: row.name,
+      address: row.address,
+      email: row.email,
+      phone: row.phone,
+      taxCode: row.tax_code,
+      jobTitle: row.job_title,
+      website: row.website,
+      version: row.version,
+    };
+
+    const missing = {
+      phone: isEmpty(currentParty.phone),
+      jobTitle: isEmpty(currentParty.jobTitle),
+      website: isEmpty(currentParty.website),
+      companyName: currentParty.kind === 'person' && row.company_id === null,
+    };
+
+    const aiGateRes = await sql<{ ai_stopped: boolean; budget_spent: boolean }>`
+      SELECT
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+             WHERE k.org_id = ${ctx.orgId}::uuid
+               AND k.released_at IS NULL
+               AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+          )
+        ) AS ai_stopped,
+        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'crm', NULL::uuid) AS budget_spent
+    `.execute(ctx.trx);
+    const aiGate = aiGateRes.rows[0];
+
+    const settingRes = await sql<{ auto_draft: boolean }>`
+      SELECT auto_draft FROM ludy_kernel.conversation_setting WHERE org_id = ${ctx.orgId}::uuid
+    `.execute(ctx.trx);
+    const wordsAllowed = settingRes.rows[0]?.auto_draft ?? true;
+
+    if (!wordsAllowed) {
+      return zContactProfileExtractSourceOutput.parse({
+        aiStopped: aiGate?.ai_stopped === true,
+        aiBudgetSpent: aiGate?.budget_spent === true,
+        wordsAllowed: false,
+        currentParty,
+        missing,
+        verifiedDomains: [],
+        messages: [],
+      });
+    }
+
+    const { rows: tenantRows } = await sql<{ contact_email: string | null }>`
+      SELECT t.contact_email
+      FROM ludy_kernel.tenant t
+      WHERE t.org_id = ${ctx.orgId}::uuid
+    `.execute(ctx.trx);
+    const ownDomain = emailDomainOf(tenantRows[0]?.contact_email ?? null);
+
+    const orderConversations = input.conversationId
+      ? sql`CASE WHEN c.id = ${input.conversationId}::uuid THEN 0 ELSE 1 END, c.last_inbound_at DESC NULLS LAST, c.last_message_at DESC NULLS LAST, c.id DESC`
+      : sql`c.last_inbound_at DESC NULLS LAST, c.last_message_at DESC NULLS LAST, c.id DESC`;
+
+    const conversationRows = await sql<{
+      id: string;
+      kind: string;
+      sender_unverified: boolean;
+      external_user_id: string | null;
+      erased_at: Date | string | null;
+    }>`
+      SELECT c.id, c.kind, c.sender_unverified, i.external_user_id, i.erased_at
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.party_id = ${currentParty.id}::uuid
+      ORDER BY ${orderConversations}
+      LIMIT 40
+    `.execute(ctx.trx);
+
+    const verifiedConversationId =
+      input.conversationId && conversationRows.rows.some((c) => c.id === input.conversationId) ? input.conversationId : undefined;
+
+    const verifiedDomains: string[] = [];
+    for (const c of conversationRows.rows) {
+      if (c.erased_at !== null || !c.external_user_id) continue;
+      if (c.kind === 'email' && !c.sender_unverified) {
+        const domain = emailDomainOf(c.external_user_id);
+        if (domain && domain !== ownDomain && !verifiedDomains.includes(domain)) {
+          verifiedDomains.push(domain);
+          if (verifiedDomains.length >= 20) break;
+        }
+      }
+    }
+
+    const orderMessages = verifiedConversationId
+      ? sql`CASE WHEN m.conversation_id = ${verifiedConversationId}::uuid THEN 0 ELSE 1 END, m.sent_at DESC, m.id DESC`
+      : sql`m.sent_at DESC, m.id DESC`;
+
+    const messageRows = await sql<{
+      id: string;
+      conversation_id: string;
+      body: string;
+    }>`
+      SELECT m.id,
+             m.conversation_id,
+             pg_catalog.right(COALESCE(m.body, ''), ${PROFILE_EXTRACT_BODY_CAP}) AS body
+      FROM ludy_kernel.conversation_message m
+      JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.party_id = ${currentParty.id}::uuid
+        AND m.direction = 'in'
+        AND m.platform_removed_at IS NULL
+        AND m.hidden_at IS NULL
+        AND COALESCE(m.body, '') <> ''
+      ORDER BY ${orderMessages}
+      LIMIT ${PROFILE_EXTRACT_MESSAGES_MAX}
+    `.execute(ctx.trx);
+
+    return zContactProfileExtractSourceOutput.parse({
+      aiStopped: aiGate?.ai_stopped === true,
+      aiBudgetSpent: aiGate?.budget_spent === true,
+      wordsAllowed: true,
+      currentParty,
+      missing,
+      verifiedDomains,
+      messages: messageRows.rows.map((m) => ({
+        id: m.id,
+        conversationId: m.conversation_id,
+        body: m.body,
+      })),
+    });
+  },
+});
+
+export const contactProfileExtractAudit = defineCommand({
+  name: 'crm.contact.profile_extract.audit',
+  input: zContactProfileExtractAuditInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: WRITERS,
+  writes: [],
+  handler: async (ctx, input): Promise<{ ok: true }> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới ghi nhận lượt đọc chữ ký liên hệ');
+    }
+    ctx.audit({
+      targetPartyId: input.targetPartyId,
+      aiState: input.aiState,
+      messagesCount: input.messagesCount,
+      sourceChars: input.sourceChars,
+      fieldsCount: input.fieldsCount,
+      refusedCode: input.refusedCode,
+    });
+    return { ok: true };
+  },
+});
+
+export const profileSuggestCommands = [contactProfileExtractAudit];
+export const profileSuggestQueries = [contactProfileSuggestions, contactProfileExtractSource];

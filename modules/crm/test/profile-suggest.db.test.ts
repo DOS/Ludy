@@ -14,7 +14,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { ContactProfileSuggestions } from '@ludy/kernel-contract';
+import type {
+  ContactProfileExtractAuditInput,
+  ContactProfileExtractSourceOutput,
+  ContactProfileSuggestions,
+} from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmManifest, crmQueries } from '../src/index.ts';
 
@@ -230,6 +234,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       ['email', 'billing@partner.test', 'email_sender'],
       ['phone', '0987654321', 'conversation_message'],
       ['taxCode', '0123456780', 'conversation_message'],
+      ['website', 'https://partner.test', 'email_sender'],
     ]);
 
     // Viewer role is refused (403).
@@ -339,6 +344,72 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       ['email', 'booking-only@client.test', 'booking'],
       ['phone', '0900000004', 'booking'],
       ['taxCode', '0312345670', 'booking'],
+      ['website', 'https://client.test', 'booking'],
     ]);
+
+    // Check profile_extract_source RLS, auto_draft=false message omission, and counts-only audit command (#6496).
+    const sourceDm = await rt.query<ContactProfileExtractSourceOutput>(
+      'crm.contact.profile_extract_source',
+      { partyId: created.partyId },
+      { actor: asUser(o.dmMember), orgId: o.orgId },
+    );
+    expect(sourceDm.wordsAllowed).toBe(true);
+    expect(sourceDm.messages).toHaveLength(1);
+    expect(sourceDm.missing).toEqual({
+      phone: false,
+      jobTitle: true,
+      website: true,
+      companyName: true,
+    });
+
+    // Ordinary member without direct.read sees no direct messages in profile_extract_source.
+    const sourceMember = await rt.query<ContactProfileExtractSourceOutput>(
+      'crm.contact.profile_extract_source',
+      { partyId: created.partyId },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(sourceMember.messages).toEqual([]);
+
+    // Disabling auto_draft omits message tails cleanly from profile_extract_source.
+    await adminPool.query(
+      'INSERT INTO ludy_kernel.conversation_setting (org_id, auto_draft) VALUES ($1, false) ON CONFLICT (org_id) DO UPDATE SET auto_draft = false',
+      [o.orgId],
+    );
+    const sourceWordsOff = await rt.query<ContactProfileExtractSourceOutput>(
+      'crm.contact.profile_extract_source',
+      { partyId: created.partyId },
+      { actor: asUser(o.dmMember), orgId: o.orgId },
+    );
+    expect(sourceWordsOff.wordsAllowed).toBe(false);
+    expect(sourceWordsOff.messages).toEqual([]);
+
+    // Viewer refused for profile_extract_source and profile_extract.audit.
+    await expect(
+      rt.query('crm.contact.profile_extract_source', { partyId: created.partyId }, { actor: asUser(o.viewer), orgId: o.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const auditPayload: ContactProfileExtractAuditInput = {
+      targetPartyId: created.partyId,
+      aiState: 'ok',
+      messagesCount: 1,
+      sourceChars: 42,
+      fieldsCount: 1,
+      refusedCode: null,
+    };
+    await expect(execute(o, 'crm.contact.profile_extract.audit', auditPayload, o.viewer)).rejects.toMatchObject({ status: 403 });
+    await expect(execute(o, 'crm.contact.profile_extract.audit', auditPayload, o.dmMember)).resolves.toEqual({ ok: true });
+    const extractAuditRows = await adminPool.query<{ detail: Record<string, unknown> }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.contact.profile_extract.audit'",
+      [o.orgId],
+    );
+    expect(extractAuditRows.rows).toHaveLength(1);
+    expect(extractAuditRows.rows[0]?.detail).toMatchObject({
+      targetPartyId: created.partyId,
+      aiState: 'ok',
+      messagesCount: 1,
+      sourceChars: 42,
+      fieldsCount: 1,
+      refusedCode: null,
+    });
   });
 });
