@@ -24970,6 +24970,7 @@ export const en = {
       },
       conversation: {
         assign: 'Assign a conversation to a member',
+        merge: 'Merge a comment thread into its parent thread',
         attachment_get: 'View an image a customer sent in a conversation',
         attachment_record: "Record the result of fetching a customer's image from a platform",
         attachment_request: "Hand out the fetch of a customer's image from a platform",

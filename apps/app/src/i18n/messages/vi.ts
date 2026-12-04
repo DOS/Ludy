@@ -24974,6 +24974,7 @@ export const vi = {
       },
       conversation: {
         assign: 'Giao hội thoại cho một thành viên',
+        merge: 'Gộp một chuỗi bình luận vào chuỗi gốc của nó',
         attachment_get: 'Xem một ảnh khách gửi trong hội thoại',
         attachment_record: 'Ghi kết quả tải ảnh khách gửi từ nền tảng',
         attachment_request: 'Giao việc tải một ảnh khách gửi từ nền tảng',
