@@ -330,10 +330,13 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
     // consent events and the recipient rows, never from the mail tables, so it must come out as 1 (and nothing of the mail or the contact leaves).
     const mail = await sqlAdmin<{ id: string }>(
       `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, message_id_header, status)
-       VALUES ($1, 'transactional', 'email.campaign.test', 'email.campaign', $2, $3, $4, 'sent') RETURNING id`,
+       VALUES ($1, 'transactional', 'email.campaign.test', 'email.campaign', $2, $3, $4, 'queued') RETURNING id`,
       [orgA, 'optout-' + randomUUID() + '@example.test', 'b'.repeat(64), `<optout-${randomUUID()}@test>`],
     );
     const mailId = mail.rows[0]!.id;
+    // The guard lets a mail be inserted only as queued (or sending, suppressed), then walk queued -> sending -> sent.
+    await sqlAdmin(`UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND id = $2`, [orgA, mailId]);
+    await sqlAdmin(`UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider_message_id = $3 WHERE org_id = $1 AND id = $2`, [orgA, mailId, 'p-' + randomUUID()]);
     await sqlAdmin('UPDATE ludy_email.campaign_recipient SET mail_message_id = $1 WHERE org_id = $2 AND campaign_id = $3 AND contact_point_id = $4', [mailId, orgA, ids.campaignA, ids.contactA0]);
     await sqlAdmin(
       `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence) VALUES ($1, $2, $3, 'opt_out', 'api', 'unsubscribe:one_click', $4::jsonb)`,

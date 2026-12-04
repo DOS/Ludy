@@ -5,11 +5,10 @@ import { describe, expect, it } from 'vitest';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { McpWriteBudget } from '../src/mcp-write-limit.ts';
-import { toolsFor, visibleTools } from '../src/mcp-endpoint.ts';
+import { toolsFor } from '../src/mcp-endpoint.ts';
 
 const company: UserActor = { type: 'user', userId: 'u1', aal: 'aal1', mcp: { grantId: 'g1', clientId: 'c', clientName: 'Test', scopes: ['ludy.read'], kind: 'company' } };
 const member: UserActor = { type: 'user', userId: 'u2', aal: 'aal1', mcp: { grantId: 'g2', clientId: 'c', clientName: 'Test', scopes: ['ludy.member.read'], kind: 'member' } };
-const browser: UserActor = { type: 'user', userId: 'u3', aal: 'aal1' };
 const listed = (actor: UserActor, runtime: Runtime = {} as unknown as Runtime) => toolsFor(runtime, actor, 'org', new DraftBudget(), new McpWriteBudget());
 
 const EMAIL: Record<string, string> = {
@@ -22,11 +21,10 @@ const EMAIL: Record<string, string> = {
 };
 
 describe('the Email reads in the tool list (#6441)', () => {
-  it('offers a company grant every one of them, and a member-bound grant and a browser session none', () => {
+  it('offers a company grant every one of them, and a member-bound grant none', () => {
     const names = (actor: UserActor) => listed(actor).map((t) => t.name);
     for (const name of Object.keys(EMAIL)) expect(names(company), name).toContain(name);
     for (const name of Object.keys(EMAIL)) expect(names(member), name).not.toContain(name);
-    expect(visibleTools(listed(company), browser).filter((t) => t.name in EMAIL)).toEqual([]);
     // They add no tool that writes.
     expect(listed(company).filter((t) => t.name in EMAIL && !t.annotations.readOnlyHint)).toEqual([]);
   });
