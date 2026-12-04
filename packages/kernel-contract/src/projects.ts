@@ -2393,4 +2393,65 @@ export const zProjectTaskAttachmentDeleteResult = z.object({
 });
 export type ProjectTaskAttachmentDeleteResult = z.infer<typeof zProjectTaskAttachmentDeleteResult>;
 
+// --- Wave 11 Slice 3 (#6341): Metered Vy Issue Triage & Duplicate Suggestions ---
+
+export const PROJECT_ISSUE_TRIAGE_TASKS_MAX = 30;
+export const PROJECT_ISSUE_TRIAGE_LABELS_MAX = 5;
+export const PROJECT_ISSUE_TRIAGE_DUPLICATES_MAX = 3;
+export const PROJECT_ISSUE_TRIAGE_REASON_MAX = 400;
+export const PROJECT_ISSUE_TRIAGE_DESCRIPTION_MAX = 4000;
+export const PROJECT_ISSUE_TRIAGE_AI_STATES = ['used', 'off', 'paused', 'budget', 'busy', 'refused', 'empty', 'failed'] as const;
+export type ProjectIssueTriageAiState = (typeof PROJECT_ISSUE_TRIAGE_AI_STATES)[number];
+
+export const PROJECT_ISSUE_TRIAGE_SUGGEST_SOURCE_ISSUE = {
+  message: 'Provide either taskId or draft title, never both',
+} as const;
+
+export const zProjectIssueTriageSuggestFields = z.strictObject({
+  projectId: zId,
+  taskId: zId.optional(),
+  title: z.string().trim().min(1).max(PROJECT_TASK_TITLE_MAX).optional(),
+  description: z.string().trim().max(PROJECT_ISSUE_TRIAGE_DESCRIPTION_MAX).nullable().optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+
+export function validProjectIssueTriageSuggestInput(value: {
+  taskId?: string | undefined;
+  title?: string | undefined;
+}): boolean {
+  const hasTaskId = value.taskId !== undefined;
+  const hasTitle = value.title !== undefined;
+  return hasTaskId !== hasTitle;
+}
+
+export const zProjectIssueTriageSuggestInput = zProjectIssueTriageSuggestFields.refine(
+  validProjectIssueTriageSuggestInput,
+  PROJECT_ISSUE_TRIAGE_SUGGEST_SOURCE_ISSUE,
+);
+export type ProjectIssueTriageSuggestInput = z.infer<typeof zProjectIssueTriageSuggestInput>;
+
+export const zProjectIssueTriageDuplicate = z.strictObject({
+  taskId: zId,
+  taskKey: z.string().nullable(),
+  title: z.string(),
+  status: zTaskStatus,
+  tainted: z.boolean(),
+});
+export type ProjectIssueTriageDuplicate = z.infer<typeof zProjectIssueTriageDuplicate>;
+
+export const zProjectIssueTriageProposal = z.strictObject({
+  issueType: zProjectTaskIssueType.nullable(),
+  priority: zProjectTaskPriority.nullable(),
+  labels: z.array(zProjectLabelSummary).max(PROJECT_ISSUE_TRIAGE_LABELS_MAX),
+  possibleDuplicates: z.array(zProjectIssueTriageDuplicate).max(PROJECT_ISSUE_TRIAGE_DUPLICATES_MAX),
+  reason: z.string().nullable(),
+});
+export type ProjectIssueTriageProposal = z.infer<typeof zProjectIssueTriageProposal>;
+
+export const zProjectIssueTriageSuggestResult = z.strictObject({
+  ai: z.enum(PROJECT_ISSUE_TRIAGE_AI_STATES),
+  proposal: zProjectIssueTriageProposal.nullable(),
+});
+export type ProjectIssueTriageSuggestResult = z.infer<typeof zProjectIssueTriageSuggestResult>;
+
 export * from './projects-portal.ts';

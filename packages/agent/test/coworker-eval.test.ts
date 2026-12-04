@@ -361,6 +361,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectIssueTriageSuggest: async () => ({
+      output: {
+        issueType: 'feature',
+        priority: 'high',
+        labelIds: ['label-1'],
+        possibleDuplicateTaskIds: ['task-1'],
+        reason: 'Cong viec nay co cung chu de Xuat bao cao Excel voi WEB-1.',
+      },
+      usage: zeroUsage,
+    }),
     projectGithubPrSummary: async () => ({
       output: {
         summary: 'Cong viec dang gan 1 lien ket GitHub: PR #42 tren kho acme/web dang mo va cho duyet.',
