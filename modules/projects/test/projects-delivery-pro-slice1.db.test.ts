@@ -425,6 +425,7 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
       await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
         projectId: projA,
         title: 'Urgent frontend task',
+        assigneePositionId: null,
         priority: 'urgent',
         labelIds: [lblA1.id],
       })
@@ -433,6 +434,7 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
       await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
         projectId: projA,
         title: 'Medium backend task',
+        assigneePositionId: null,
         priority: 'medium',
         labelIds: [lblA2.id],
       })
@@ -441,6 +443,7 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
       await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
         projectId: projA,
         title: 'Unlabeled none priority task',
+        assigneePositionId: null,
         priority: 'none',
       })
     ).taskId;
@@ -556,12 +559,14 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
       projectId: proj,
       cyclesEnabled: true,
     });
+    await exec(owner.userId, org.orgId, 'projects.column.init_defaults', { projectId: proj });
     const { projectId: otherProj } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Other Bulk Project',
     });
     const { taskId: tOtherProj } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId: otherProj,
       title: 'Other project task',
+      assigneePositionId: null,
     });
 
     for (const tid of [t1, t2, tHidden, tCheckedOut]) {
