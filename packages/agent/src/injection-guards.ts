@@ -32,7 +32,7 @@ export function stripInvisibleFormat(text: string): string {
 
 // Variation selectors (U+FE00 to U+FE0F, U+E0100 to U+E01EF) carry hidden bytes after a visible character ("emoji smuggling", #4099). The same rule as `@ludy/kernel-contract`'s
 // `plainLine` (packages/kernel-contract/src/plain-line.ts): this package takes no dependency on the contract, so the rule is mirrored here. Keep the two in step.
-const SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+export const SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
 const SELECTOR_RUN_RE = /([^\ufe00-\ufe0f\u{e0100}-\u{e01ef}]?)([\ufe00-\ufe0f\u{e0100}-\u{e01ef}]+)/gsu;
 const EMOJI_FORM_RE = /^\p{Extended_Pictographic}$/u;
 // Drops every variation selector but one U+FE0E or U+FE0F straight after a character with an emoji form (that emoji's own presentation).

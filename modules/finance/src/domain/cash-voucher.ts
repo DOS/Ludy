@@ -11,10 +11,13 @@ import {
   levelOneAccount,
   needsParty,
   type CashVoucherProposal,
+  type VoucherFxSettlement,
   type VoucherLine,
+  type VoucherProposalLine,
   type VoucherType,
 } from '@ludy/kernel-contract';
 import { money, sum, toMoney, type JournalLineDraft } from '@ludy/l10n-vn';
+import { FX_GAIN_ACCOUNT } from './foreign-currency.ts';
 
 export const VOUCHER_SOURCE = 'finance.cash_voucher';
 
@@ -33,6 +36,8 @@ export type VoucherProblem =
   | 'LINE_IS_CASH_ACCOUNT'
   // A line settles 131 or 331 and the voucher names no party.
   | 'PARTY_REQUIRED'
+  // A foreign-currency settlement line must post to 131 (inflow) or 331 (outflow).
+  | 'FX_SETTLEMENT_ACCOUNT'
   // The total does not fit the money columns.
   | 'TOTAL_TOO_LARGE';
 
@@ -44,11 +49,20 @@ export function voucherTotal(lines: readonly Pick<VoucherLine, 'amount'>[]): str
 }
 
 // The problems of a voucher, in a fixed order, before any account is looked up.
-export function voucherProblems(voucher: { type: VoucherType; cashAccount: string; partyId: string | null; lines: readonly VoucherLine[] }): VoucherProblem[] {
+export function voucherProblems(voucher: {
+  type: VoucherType;
+  cashAccount: string;
+  partyId: string | null;
+  lines: ReadonlyArray<VoucherLine & { fxSettlement?: unknown }>;
+}): VoucherProblem[] {
   const problems: VoucherProblem[] = [];
   if (levelOneAccount(voucher.cashAccount) !== cashRootOf(voucher.type)) problems.push('CASH_ACCOUNT_TYPE');
   if (voucher.lines.some((l) => l.account === voucher.cashAccount)) problems.push('LINE_IS_CASH_ACCOUNT');
   if (voucher.partyId === null && voucher.lines.some((l) => needsParty(l.account))) problems.push('PARTY_REQUIRED');
+  const expectedFxRoot = isInflow(voucher.type) ? '131' : '331';
+  if (voucher.lines.some((l) => l.fxSettlement !== undefined && levelOneAccount(l.account) !== expectedFxRoot)) {
+    problems.push('FX_SETTLEMENT_ACCOUNT');
+  }
   if (money(voucherTotal(voucher.lines)).greaterThan(MAX_TOTAL)) problems.push('TOTAL_TOO_LARGE');
   return problems;
 }
@@ -58,22 +72,63 @@ function lineMemo(line: VoucherLine, description: string): string {
   return line.memo?.trim() || description;
 }
 
+function fxDiffMemo(fx: VoucherFxSettlement): string {
+  const kind = fx.fxDiffAccount === FX_GAIN_ACCOUNT ? 'Lãi chênh lệch tỷ giá' : 'Lỗ chênh lệch tỷ giá';
+  return `${kind} HĐ ${fx.invoiceSeries}/${fx.invoiceNumber} (${fx.currency} ${fx.foreignAmount}, tỷ giá ${fx.settlementRate} vs ${fx.bookRate})`.slice(0, 300);
+}
+
+export interface VoucherJournalEntryLine extends JournalLineDraft {
+  isFxDiff?: boolean;
+  voucherLineNo?: number;
+}
+
+// The journal of a voucher, keeping track of auto-generated 515/635 FX difference lines so party_id stays null on P&L lines.
+export function buildVoucherJournalEntries(
+  voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description'>,
+): VoucherJournalEntryLine[] {
+  const total = voucherTotal(voucher.lines);
+  const cash = { accountCode: voucher.cashAccount, memo: voucher.description };
+  const inflow = isInflow(voucher.type);
+  const lineEntries = (line: VoucherProposalLine, idx: number): Array<Omit<VoucherJournalEntryLine, 'lineNo'>> => {
+    const voucherLineNo = idx + 1;
+    const fx = line.fxSettlement;
+    if (!fx) {
+      const amount = toMoney(money(line.amount));
+      return [{ accountCode: line.account, debit: inflow ? '0' : amount, credit: inflow ? amount : '0', memo: lineMemo(line, voucher.description), voucherLineNo }];
+    }
+    const out: Array<Omit<VoucherJournalEntryLine, 'lineNo'>> = [
+      {
+        accountCode: line.account,
+        debit: inflow ? '0' : fx.bookVnd,
+        credit: inflow ? fx.bookVnd : '0',
+        memo: lineMemo(line, voucher.description),
+        voucherLineNo,
+      },
+    ];
+    if (fx.fxDiffAccount && money(fx.fxDiffVnd).greaterThan(0)) {
+      const isGain = fx.fxDiffAccount === FX_GAIN_ACCOUNT;
+      out.push({
+        accountCode: fx.fxDiffAccount,
+        debit: isGain ? '0' : fx.fxDiffVnd,
+        credit: isGain ? fx.fxDiffVnd : '0',
+        memo: fxDiffMemo(fx),
+        isFxDiff: true,
+        voucherLineNo,
+      });
+    }
+    return out;
+  };
+  const lines: Array<Omit<VoucherJournalEntryLine, 'lineNo'>> = inflow
+    ? [{ ...cash, debit: total, credit: '0' }, ...voucher.lines.flatMap(lineEntries)]
+    : [...voucher.lines.flatMap(lineEntries), { ...cash, debit: '0', credit: total }];
+  return lines.map((l, i) => ({ lineNo: i + 1, ...l }));
+}
+
 // The journal of a voucher. The cash or bank line carries the total; each voucher line is its own journal line, in the
 // order entered, so a voucher settling two invoices of one vendor shows both. Money in is written debit first (the
 // cash line), money out debit first too (the lines, then the cash line), as accountants write them.
 export function buildVoucherJournal(voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description'>): JournalLineDraft[] {
-  const total = voucherTotal(voucher.lines);
-  const cash = { accountCode: voucher.cashAccount, memo: voucher.description };
-  const lines: Array<Omit<JournalLineDraft, 'lineNo'>> = isInflow(voucher.type)
-    ? [
-        { ...cash, debit: total, credit: '0' },
-        ...voucher.lines.map((l) => ({ accountCode: l.account, debit: '0', credit: toMoney(money(l.amount)), memo: lineMemo(l, voucher.description) })),
-      ]
-    : [
-        ...voucher.lines.map((l) => ({ accountCode: l.account, debit: toMoney(money(l.amount)), credit: '0', memo: lineMemo(l, voucher.description) })),
-        { ...cash, debit: '0', credit: total },
-      ];
-  return lines.map((l, i) => ({ lineNo: i + 1, ...l }));
+  return buildVoucherJournalEntries(voucher).map(({ isFxDiff: _isFxDiff, voucherLineNo: _voucherLineNo, ...line }) => line);
 }
 
 // The journal entry's description: the voucher's code and reason, and the party when there is one.

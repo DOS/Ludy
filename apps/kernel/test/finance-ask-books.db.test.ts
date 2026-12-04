@@ -14,7 +14,7 @@ import { vietnamToday, zAskBooksAnswer } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries, type FinancialStatements, type LedgerReport } from '@ludy/mod-finance';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { askBooks, askBooksAi, type AskBooksQuery } from '../src/finance-ask-books.ts';
+import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from '../src/finance-ask-books.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -244,5 +244,62 @@ suite('ask the books in plain words (#5181)', () => {
     const picked = await askBooks(fakeAi({}), spy, o.orgId, o.owner, { pick: { entry: 'vat_position', period: { kind: 'period', value: MONTH } }, lang: 'vi' });
     expect(picked).toMatchObject({ ai: 'picked', state: 'card' });
     expect(reads).toEqual(['finance.vat.period']);
+  });
+
+  it('keeps calendar year (12) for a household entity inside an org with fiscalYearEndMonth = 3', async () => {
+    const o = await org();
+    await rt.execute(
+      'kernel.tax_profile.save',
+      { obligations: [], pitFilingPeriod: null, fiscalYearEndMonth: 3 },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const householdId = await admin(async (c) => {
+      const id = (await c.query<{ id: string }>(
+        "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Hộ kinh doanh', 'household', $2) RETURNING id",
+        [o.orgId, o.owner],
+      )).rows[0]?.id as string;
+      const jeId = randomUUID();
+      await c.query('BEGIN');
+      await c.query(
+        "INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, '2026-05-15', 'hh revenue', 'finance.journal_voucher', $3, $4)",
+        [o.orgId, jeId, randomUUID(), id],
+      );
+      await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 1, '112', '4000000', '0', $3)", [o.orgId, jeId, id]);
+      await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 2, '511', '0', '4000000', $3)", [o.orgId, jeId, id]);
+      await c.query('COMMIT');
+      return id;
+    });
+
+    const q = queryAs(o, o.owner);
+    expect(await askBooksFiscalYearEndMonth(q, householdId)).toBe(12);
+    expect(await askBooksFiscalYearEndMonth(q, o.entity)).toBe(3);
+    expect(await askBooksFiscalYearEndMonth(q, undefined)).toBe(3);
+
+    const todayOf = () => '2026-05-15';
+    const hhAnswer = await askBooks(
+      fakeAi({ entry: 'profit_loss', period: 'this_year', lead: '' }),
+      q,
+      o.orgId,
+      o.owner,
+      { question: 'Năm nay lãi bao nhiêu?', legalEntityId: householdId, lang: 'vi' },
+      () => 1_000,
+      todayOf,
+      () => askBooksFiscalYearEndMonth(q, householdId),
+    );
+    expect(hhAnswer.card?.period).toEqual({ kind: 'year', value: '2026', from: '2026-01-01', to: '2026-12-31', partial: true });
+    expect(hhAnswer.card?.figures.find((f) => f.key === 'revenue')?.amount).toBe('4000000');
+
+    const coAnswer = await askBooks(
+      fakeAi({ entry: 'profit_loss', period: 'this_year', lead: '' }),
+      q,
+      o.orgId,
+      o.owner,
+      { question: 'Năm nay lãi bao nhiêu?', lang: 'vi' },
+      () => 1_000,
+      todayOf,
+      () => askBooksFiscalYearEndMonth(q, undefined),
+    );
+    expect(coAnswer.card?.period).toEqual({ kind: 'year', value: '2027', from: '2026-04-01', to: '2027-03-31', partial: true });
+    expect(coAnswer.card?.figures.find((f) => f.key === 'revenue')?.amount).toBe('0');
   });
 });

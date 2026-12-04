@@ -1,6 +1,6 @@
 // The legal entity the finance screens work in (#1486): which one, and where the switcher shows.
 import { afterEach, describe, expect, it } from 'vitest';
-import { chooseEntity, exportQuery, isEntityPath, keepEntity, keptEntity, listedEntity, type VisibleEntity } from '../src/lib/legal-entity-choice.ts';
+import { chooseEntity, effectiveFiscalYearEndMonth, exportQuery, isEntityPath, keepEntity, keptEntity, listedEntity, type VisibleEntity } from '../src/lib/legal-entity-choice.ts';
 
 const e = (id: string, isDefault = false): VisibleEntity => ({ id, name: `Pháp nhân ${id}`, isDefault });
 
@@ -61,5 +61,16 @@ describe('legal entity choice', () => {
     expect(keptEntity('acme')).toBe('a');
     expect(keptEntity('beta')).toBe('b');
     expect(keptEntity('other')).toBeNull();
+  });
+
+  it('forces calendar year (12) when the chosen entity is a household business', () => {
+    const entities: VisibleEntity[] = [
+      { id: 'hq', name: 'Trụ sở chính', isDefault: true, kind: 'hq' },
+      { id: 'hh', name: 'Hộ kinh doanh', isDefault: false, kind: 'household' },
+    ];
+    expect(effectiveFiscalYearEndMonth(entities, 'hh', 3)).toBe(12);
+    expect(effectiveFiscalYearEndMonth(entities, 'hq', 3)).toBe(3);
+    expect(effectiveFiscalYearEndMonth(entities, null, 3)).toBe(3);
+    expect(effectiveFiscalYearEndMonth(entities, 'hq', undefined)).toBe(12);
   });
 });

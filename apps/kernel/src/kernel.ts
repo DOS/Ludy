@@ -167,6 +167,7 @@ import { bindPartyTaxLookupAdapter, createGuardedCassoTaxLookupProvider } from '
 import { createPortalSync } from './portal-sync.ts';
 import { createTaxPortalClient, testPortalAllowed } from './tax-portal.ts';
 import { setInboundAuthservId } from './inbound.ts';
+import { assertUnsubscribeKeySeparation, parseUnsubscribeKeyRing, setUnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
 import { startWorker, workerApplicationName } from './worker.ts';
 import { configureOpsAlerts, flushOpsAlerts } from './ops-alert.ts';
 
@@ -251,10 +252,11 @@ export interface KernelAdapters {
             | 'answerVaultQuestion'
             | 'checkPlaybook'
             | 'checkKycAttachment'
+            | 'checkBulkList'
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectWorkloadRebalanceAssist' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'signAcceptanceDraft'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'overviewSentence' | 'monthCloseNote' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'cashForecastSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectWorkloadRebalanceAssist' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'signAcceptanceDraft'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -353,7 +355,11 @@ export function moduleDefinitions(
   setTranscribeBroker(Boolean(config.CREDENTIAL_KEY ?? config.CREDENTIAL_KEY_FILE));
   setSummaryEnabled(summaryEnabled(config));
   // The sending provider's SPF include and the default sender, for the Email module's sender domains (email plan 3.4, #540).
-  configureEmail({ spfInclude: config.MAIL_SPF_INCLUDE, deploymentFrom: config.SMTP_FROM });
+  configureEmail({
+    spfInclude: config.MAIL_SPF_INCLUDE,
+    deploymentFrom: config.SMTP_FROM,
+    complaintsSupported: config.MAIL_PROVIDER === 'resend' || config.MAIL_PROVIDER === 'ses',
+  });
   // The translation languages besides vi and en this deployment offers (#3186): none unless MEETINGS_TRANSLATION_LANGUAGES names them.
   setTranslationTargets(config.MEETINGS_TRANSLATION_LANGUAGES);
   // A platform's video-only recording can be imported only where crove-media can take its audio out (C2a, #3306): MEDIA_URL.
@@ -1076,6 +1082,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     assertSplitRoles(config, role);
     // Browser push (#1238): both roles or neither; a partial or mismatched key set stops the start.
     const vapid = loadVapidKeys(config);
+    // Dedicated HMAC key ring for Email E6 unsubscribe links and mailto: tokens (#543).
+    const unsubscribeKeyRing = parseUnsubscribeKeyRing(config);
+    assertUnsubscribeKeySeparation(config, unsubscribeKeyRing);
+    setUnsubscribeKeyRing(unsubscribeKeyRing);
     // The alert webhook of this process: the worker's security alerts, and the operational ALERT lines of both roles
     // (#1993), once a window per kind.
     const alerts = securityAlerts(config);
@@ -1172,6 +1182,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           partyTaxLookup: (resolved.partyTaxLookup?.provider?.id ?? 'off') !== 'off',
           ...(config.TAX_PORTAL_SYNC === 'true' ? { portalSync: createPortalSync({ runtime, store, broker: resolved.broker, stepMs: config.TAX_PORTAL_STEP_SECONDS * 1000, client: createTaxPortalClient(config.TAX_PORTAL_URL ? { baseUrl: config.TAX_PORTAL_URL } : {}) }) } : {}),
           mailer: resolved.mail,
+          unsubscribeKeyRing,
           // Meta's data deletion callback for the Ads connection (plan section 9): with the Meta ads app configured.
           ...(config.CHANNEL_META_ADS_APP_ID && config.CHANNEL_META_ADS_APP_SECRET
             ? {
@@ -1276,6 +1287,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
       }
 
       if (worker && workerUrl && extractUrl) {
+        if (!api && unsubscribeKeyRing.isLocalDevFallback) {
+          // A split worker without a configured key must not sign URLs with a process-local ephemeral key the API cannot verify.
+          setUnsubscribeKeyRing({ current: null, keys: unsubscribeKeyRing.keys, isLocalDevFallback: true });
+        }
         console.log(`[extract] parsing in crove-extract at ${new URL(extractUrl).host}`);
         // The instance the heartbeat names is in every system audit row this worker writes (#1951), cut to what fits in
         // the connections' application_name, so both name it alike.

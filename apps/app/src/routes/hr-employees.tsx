@@ -64,6 +64,7 @@ import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx'
 import { SeveranceCalculatorPanel } from '../components/hr-severance-panel.tsx';
 import { HrAddendumPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
+import { DependentRequestQueue, childAge18Status } from '../components/hr-dependents-cards.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
@@ -1893,7 +1894,14 @@ export function Detail({
   const activeDepartments = (departments ?? deptQuery.data ?? []).filter((d) => d.archivedAt === null);
   const [shown, setShown] = useState(false);
   const [terms, setTerms] = useState(blankTerms);
-  const [dep, setDep] = useState<{ name: string; relation: HrRelation; registeredOn: string }>({ name: '', relation: 'child', registeredOn: vietnamToday() });
+  const [dep, setDep] = useState<{
+    name: string;
+    relation: HrRelation;
+    registeredOn: string;
+    birthDate: string;
+    identityNumber: string;
+    taxCode: string;
+  }>({ name: '', relation: 'child', registeredOn: vietnamToday(), birthDate: '', identityNumber: '', taxCode: '' });
   const [endedOn, setEndedOn] = useState(vietnamToday());
   const [assetOverrideNote, setAssetOverrideNote] = useState('');
   const [edit, setEdit] = useState<EditEmployeeDraft | null>(null);
@@ -1931,8 +1939,17 @@ export function Detail({
   const contractErrors = previewContractCheck(terms).filter((item) => item.severity === 'error');
   const addDependent = useMutation(
     run(
-      () => client.hr.payroll.dependents.add({ employeeId, displayName: dep.name.trim(), relation: dep.relation, registeredOn: dep.registeredOn }),
-      () => setDep((s) => ({ ...s, name: '' })),
+      () =>
+        client.hr.payroll.dependents.add({
+          employeeId,
+          displayName: dep.name.trim(),
+          relation: dep.relation,
+          registeredOn: dep.registeredOn,
+          ...(dep.birthDate.trim() ? { birthDate: dep.birthDate.trim() } : {}),
+          ...(dep.identityNumber.trim() ? { identityNumber: dep.identityNumber.trim() } : {}),
+          ...(dep.taxCode.trim() ? { taxCode: dep.taxCode.trim() } : {}),
+        }),
+      () => setDep((s) => ({ ...s, name: '', birthDate: '', identityNumber: '', taxCode: '' })),
     ),
   );
   const endDependent = useMutation(run((dependentId: string) => client.hr.payroll.dependents.end({ dependentId, endedOn: vietnamToday() })));
@@ -2250,27 +2267,41 @@ export function Detail({
         <p className="mt-1 text-sm text-subtle-foreground">{t('dependentsEmpty')}</p>
       ) : (
         <DataTable stacked head={[t('name'), t('relation'), t('registeredOn'), '']}>
-          {e.dependents.map((d) => (
-            <TableRow key={d.id} data-testid="hr-dependent-row">
-              <TableCell data-label={t('name')}>{d.displayName}</TableCell>
-              <TableCell data-label={t('relation')}>{t(`relations.${d.relation}`)}</TableCell>
-              <TableCell data-label={t('registeredOn')} className="tabular-nums">
-                {f.date(d.registeredOn)}
-                {d.endedOn && (
-                  <Badge className="ml-2" variant="secondary">
-                    {t('dependentEnded', { date: f.date(d.endedOn) })}
-                  </Badge>
-                )}
-              </TableCell>
-              <TableCell className="text-right">
-                {active && d.endedOn === null && (
-                  <Button variant="ghost" size="sm" loading={endDependent.isPending && endDependent.variables === d.id} onClick={() => endDependent.mutate(d.id)}>
-                    {t('endDependent')}
-                  </Button>
-                )}
-              </TableCell>
-            </TableRow>
-          ))}
+          {e.dependents.map((d) => {
+            const ageStatus = d.relation === 'child' && d.endedOn === null ? childAge18Status(d.birthDate, vietnamToday()) : null;
+            return (
+              <TableRow key={d.id} data-testid="hr-dependent-row">
+                <TableCell data-label={t('name')}>
+                  <div className="space-y-0.5">
+                    <span>{d.displayName}</span>
+                    <div className="flex flex-wrap gap-1 text-xs">
+                      {d.birthDate && <span className="text-subtle-foreground tabular-nums">{f.date(d.birthDate)}</span>}
+                      {d.hasIdentityNumber && <Badge variant="outline">{t('dependentQueue.hasIdBadge')}</Badge>}
+                      {d.hasTaxCode && <Badge variant="outline">{t('dependentQueue.hasTaxBadge')}</Badge>}
+                      {ageStatus === 'turned18' && <Badge variant="destructive">{t('dependentQueue.age18Ended')}</Badge>}
+                      {ageStatus === 'turning18Soon' && <Badge variant="secondary">{t('dependentQueue.age18Soon')}</Badge>}
+                    </div>
+                  </div>
+                </TableCell>
+                <TableCell data-label={t('relation')}>{t(`relations.${d.relation}`)}</TableCell>
+                <TableCell data-label={t('registeredOn')} className="tabular-nums">
+                  {f.date(d.registeredOn)}
+                  {d.endedOn && (
+                    <Badge className="ml-2" variant="secondary">
+                      {t('dependentEnded', { date: f.date(d.endedOn) })}
+                    </Badge>
+                  )}
+                </TableCell>
+                <TableCell className="text-right">
+                  {active && d.endedOn === null && (
+                    <Button variant="ghost" size="sm" loading={endDependent.isPending && endDependent.variables === d.id} onClick={() => endDependent.mutate(d.id)}>
+                      {t('endDependent')}
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
         </DataTable>
       )}
       {active && (
@@ -2293,7 +2324,19 @@ export function Detail({
             <Label htmlFor="hr-dep-from">{t('registeredOn')}</Label>
             <Input id="hr-dep-from" type="date" value={dep.registeredOn} onChange={(ev) => setDep({ ...dep, registeredOn: ev.target.value })} />
           </div>
-          <div className="flex items-end">
+          <div className="space-y-1">
+            <Label htmlFor="hr-dep-dob">{t('dependentQueue.birthDate')}</Label>
+            <Input id="hr-dep-dob" type="date" value={dep.birthDate} onChange={(ev) => setDep({ ...dep, birthDate: ev.target.value })} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="hr-dep-id">{t('dependentQueue.identityNumber')}</Label>
+            <Input id="hr-dep-id" value={dep.identityNumber} maxLength={32} onChange={(ev) => setDep({ ...dep, identityNumber: ev.target.value })} />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="hr-dep-tax">{t('dependentQueue.taxCode')}</Label>
+            <Input id="hr-dep-tax" value={dep.taxCode} maxLength={32} onChange={(ev) => setDep({ ...dep, taxCode: ev.target.value })} />
+          </div>
+          <div className="flex items-end sm:col-span-2">
             <Button loading={addDependent.isPending} disabled={dep.name.trim() === ''} onClick={() => addDependent.mutate()} data-testid="hr-dependent-add">
               {t('addDependent')}
             </Button>
@@ -2594,6 +2637,16 @@ export function LeaveApprovalQueue() {
                     {t('peek.inspect')}
                   </Button>
                 </div>
+                {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
+                  <p className="text-xs text-subtle-foreground tabular-nums">
+                    {[
+                      r.hospitalDischargeOn ? tm('leave.hospitalDischargeMeta', { date: f.date(r.hospitalDischargeOn) }) : null,
+                      r.bhxhCertificateNo ? tm('leave.bhxhCertificateMeta', { code: r.bhxhCertificateNo }) : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
                 {r.reason && <p className="text-xs text-subtle-foreground">{r.reason}</p>}
                 <HrTeammateOverlapAlert overlaps={r.teammateOverlaps} />
                 {(r.l1ApproverName || r.finalActedByName || r.decisionNote) && (
@@ -2691,6 +2744,12 @@ export function LeaveApprovalQueue() {
                   days: activeRow.days,
                 })}`,
               },
+              ...(activeRow.hospitalDischargeOn
+                ? [{ label: tm('leave.hospitalDischargeOn'), value: f.date(activeRow.hospitalDischargeOn) }]
+                : []),
+              ...(activeRow.bhxhCertificateNo
+                ? [{ label: tm('leave.bhxhCertificateNo'), value: activeRow.bhxhCertificateNo }]
+                : []),
               ...(activeRow.reason ? [{ label: t('peek.reason'), value: activeRow.reason, span2: true }] : []),
               ...(activeRow.teammateOverlaps?.length
                 ? [
@@ -3045,6 +3104,7 @@ export function HrEmployeesPage() {
           <HrOneOnOnePanel mode="manager" />
           <HrPulseAdminPanel departments={activeDepartments} />
           <LeaveApprovalQueue />
+          <DependentRequestQueue />
           <HrOnboardingReviewQueue />
           <HrOvertimeReviewQueue />
           <HrStage6bApprovalQueues entities={entities} />

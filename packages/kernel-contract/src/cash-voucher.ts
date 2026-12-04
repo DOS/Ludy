@@ -3,7 +3,19 @@
 // like any posting (R3, four-eyes, fresh MFA), and approving it numbers the voucher and posts its journal entry. The
 // finance module decides every rule; the shapes here are shared with the SPA.
 import { z } from 'zod';
-import { VOUCHER_MAX_LINES, zAccountCode, zBankMatchedBy, zId, zLocalDate, zVoucherLine, zVoucherType, type VoucherType } from './schemas.ts';
+import {
+  VOUCHER_MAX_LINES,
+  zAccountCode,
+  zBankMatchedBy,
+  zExchangeRate,
+  zId,
+  zLocalDate,
+  zMoney,
+  zVoucherFxSettlement,
+  zVoucherLineRequest,
+  zVoucherType,
+  type VoucherType,
+} from './schemas.ts';
 
 // The proposal kind and the command its approval runs.
 export const VOUCHER_KIND = 'finance.cash_voucher';
@@ -22,7 +34,7 @@ export const zCashVoucherRequest = z.object({
   personName: z.string().trim().max(200).optional(),
   // Lý do thu / lý do chi.
   description: z.string().trim().min(1).max(300),
-  lines: z.array(zVoucherLine).min(1).max(VOUCHER_MAX_LINES),
+  lines: z.array(zVoucherLineRequest).min(1).max(VOUCHER_MAX_LINES),
   // The bank statement line a báo Có or báo Nợ settles (#326), when it is made from one: the voucher then has the
   // line's bank account, date, direction and amount.
   bankLineId: zId.optional(),
@@ -91,8 +103,28 @@ export const zCashVoucherView = z.object({
   // The reversal of the voucher's entry, once it is reversed: the voucher no longer counts, its number stays used.
   reversal: z.object({ id: zId, entryDate: zLocalDate }).nullable(),
   proposalId: zId.nullable(),
+  fxSettlements: z.array(zVoucherFxSettlement).optional(),
 });
 export type CashVoucherView = z.infer<typeof zCashVoucherView>;
+
+// An open foreign-currency invoice available to settle with a cash/bank voucher (#963).
+export const zOpenForeignInvoice = z.object({
+  documentId: zId,
+  series: z.string(),
+  number: z.string(),
+  issueDate: zLocalDate,
+  partyId: zId,
+  partyName: z.string(),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  bookRate: zExchangeRate,
+  foreignTotal: zMoney,
+  bookTotal: zMoney,
+  settledForeign: zMoney,
+  settledBookVnd: zMoney,
+  remainingForeign: zMoney,
+  remainingBookVnd: zMoney,
+});
+export type OpenForeignInvoice = z.infer<typeof zOpenForeignInvoice>;
 
 // The most vouchers one page of finance.vouchers.list holds; the next page starts after the last one shown.
 export const VOUCHER_PAGE_SIZE = 100;

@@ -10,8 +10,11 @@ import {
   defaultCounterAccount,
   isCalendarDate,
   isInflow,
+  levelOneAccount,
   type BankLineVoucher,
+  type OpenForeignInvoice,
   type VoucherCursor,
+  type VoucherFxSettlement,
   type VoucherType,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -36,9 +39,13 @@ import { isZeroAmount } from '../lib/decimal.ts';
 import { localToday } from '../lib/reversal.ts';
 import { withSearch } from '../lib/search.ts';
 import {
+  addExactAmounts,
   canEnterVoucher,
   cashAccountChoices,
+  computeFxSettlementPreview,
   findDuplicateVoucher,
+  formatRateInput,
+  maxForeignScaleFor,
   nextVoucherCursor,
   normalizeAmount,
   previewVoucherJournal,
@@ -55,9 +62,20 @@ interface Line {
   account: string;
   amount: string;
   memo: string;
+  fxDocumentId: string;
+  fxForeignAmount: string;
+  fxRateText: string;
 }
 
-const newLine = (account: string): Line => ({ key: crypto.randomUUID(), account, amount: '', memo: '' });
+const newLine = (account: string): Line => ({
+  key: crypto.randomUUID(),
+  account,
+  amount: '',
+  memo: '',
+  fxDocumentId: '',
+  fxForeignAmount: '',
+  fxRateText: '',
+});
 
 // The fields of the voucher form an error sits under; a line by its key, so its error stays with it when one above is removed.
 type FormField = 'date' | 'cashAccount' | 'description' | 'party' | `line:${string}`;
@@ -94,15 +112,104 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
     ...orpc.vouchers.list.queryOptions({ input: { from: date, to: date, legalEntityId: entity.legalEntityId } }),
     enabled: entity.ready && isCalendarDate(date),
   });
+  const [fxSearch, setFxSearch] = useState('');
+  const [selectedFxById, setSelectedFxById] = useState<Record<string, OpenForeignInvoice>>({});
+  const inflow = isInflow(type);
+  const openForeignQuery = useQuery({
+    ...orpc.vouchers.openForeignInvoices.queryOptions({
+      input: {
+        partyId,
+        direction: inflow ? 'sale' : 'purchase',
+        search: fxSearch.trim() || undefined,
+        legalEntityId: entity.legalEntityId,
+      },
+    }),
+    enabled: entity.ready && Boolean(partyId),
+  });
   // Details (the name typed for a person, a note on each line) open on request: a bookkeeper rarely needs them.
   const [details, setDetails] = useState(false);
+
+  const fxInvoiceMap = new Map<string, OpenForeignInvoice>();
+  for (const inv of Object.values(selectedFxById)) {
+    if (!partyId || inv.partyId === partyId) fxInvoiceMap.set(inv.documentId, inv);
+  }
+  for (const inv of fromLine?.foreignInvoices ?? []) {
+    if (!partyId || inv.partyId === partyId) fxInvoiceMap.set(inv.documentId, inv);
+  }
+  for (const inv of openForeignQuery.data ?? []) {
+    fxInvoiceMap.set(inv.documentId, inv);
+  }
+  const availableFxInvoices = [...fxInvoiceMap.values()];
+  const expectedFxRoot = inflow ? '131' : '331';
+
+  const fxErrorText = (code: 'INVALID_FOREIGN_AMOUNT' | 'INVALID_FX_RATE' | 'OVER_SETTLED' | 'AMOUNT_TOO_SMALL' | 'AMOUNT_TOO_LARGE', lineNum: number) => {
+    switch (code) {
+      case 'INVALID_FOREIGN_AMOUNT':
+        return t('errors.fxAmount', { line: lineNum });
+      case 'INVALID_FX_RATE':
+        return t('errors.fxRate', { line: lineNum });
+      case 'OVER_SETTLED':
+        return t('errors.fxOverSettled', { line: lineNum });
+      case 'AMOUNT_TOO_SMALL':
+        return t('errors.fxTooSmall', { line: lineNum });
+      case 'AMOUNT_TOO_LARGE':
+        return t('errors.fxTooLarge', { line: lineNum });
+    }
+  };
+
+  // Tracks in-voucher partial settlement accumulation if multiple lines settle the same foreign invoice (#963).
+  const fxAccForeign = new Map<string, string>();
+  const fxAccBook = new Map<string, string>();
+  const lineComputations = lines.map((l, idx) => {
+    const canFx = levelOneAccount(l.account) === expectedFxRoot;
+    if (!canFx || !l.fxDocumentId) {
+      return { effectiveAmount: l.amount, fxSettlement: undefined as VoucherFxSettlement | undefined, fxError: null as string | null, invoice: null as OpenForeignInvoice | null };
+    }
+    const inv = fxInvoiceMap.get(l.fxDocumentId) ?? null;
+    if (!inv) {
+      return {
+        effectiveAmount: l.amount,
+        fxSettlement: undefined,
+        fxError: openForeignQuery.isPending ? t('errors.fxLoading', { line: idx + 1 }) : t('errors.fxUnavailable', { line: idx + 1 }),
+        invoice: null,
+      };
+    }
+    const prevForeignStr = fxAccForeign.get(inv.documentId) ?? '0';
+    const prevBookStr = fxAccBook.get(inv.documentId) ?? '0';
+    const res = computeFxSettlementPreview({
+      voucherType: type,
+      invoice: inv,
+      foreignAmountText: l.fxForeignAmount,
+      settlementRateText: l.fxRateText,
+      extraSettledForeign: prevForeignStr,
+      extraSettledBookVnd: prevBookStr,
+    });
+    if (!res.ok) {
+      return { effectiveAmount: l.amount, fxSettlement: undefined, fxError: fxErrorText(res.code, idx + 1), invoice: inv };
+    }
+    fxAccForeign.set(inv.documentId, addExactAmounts(prevForeignStr, res.settlement.foreignAmount));
+    fxAccBook.set(inv.documentId, addExactAmounts(prevBookStr, res.settlement.bookVnd));
+    return { effectiveAmount: res.settlement.paidVnd, fxSettlement: res.settlement, fxError: null, invoice: inv };
+  });
 
   const chart = accounts.data ?? [];
   // A voucher from a statement line keeps the line's bank account, even one no longer in use.
   const cashChoices = prefill ? chart.filter((a) => a.code === cashAccount) : cashAccountChoices(chart, type);
   // The first cash or bank account in use until the user picks one.
   const cash = prefill ? cashAccount : cashChoices.some((a) => a.code === cashAccount) ? cashAccount : (cashChoices[0]?.code ?? '');
-  const form: VoucherForm = { type, date, cashAccount: cash, partyId, description, lines: lines.map((l) => ({ account: l.account, amount: l.amount })) };
+  const form: VoucherForm = {
+    type,
+    date,
+    cashAccount: cash,
+    partyId,
+    description,
+    lines: lines.map((l, idx) => ({
+      account: l.account,
+      amount: lineComputations[idx]?.effectiveAmount ?? l.amount,
+      fxSettlement: lineComputations[idx]?.fxSettlement,
+      fxError: lineComputations[idx]?.fxError,
+    })),
+  };
   const total = voucherTotal(form.lines);
   const totalProblem = prefill && total !== prefill.amount ? t('form.lineTotal', { amount: f.money(prefill.amount) }) : null;
   const problem = voucherFormError(form, root) ?? totalProblem;
@@ -118,7 +225,6 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
   const journal = previewVoucherJournal(form);
   const duplicate = findDuplicateVoucher(dayVouchers.data?.items ?? [], { type, date, total, partyId, personName });
   const accountName = (code: string) => chart.find((a) => a.code === code)?.name ?? '';
-  const inflow = isInflow(type);
   const refusedProblem = voucherProblem(request.error);
 
   // A line's error can depend on the cash account and a party's on the lines: changing one hides the others' errors
@@ -128,8 +234,19 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
     fields.edit('cashAccount');
     fields.edit('party');
     editLines();
+    const crossingDirection = isInflow(next) !== isInflow(type);
+    if (crossingDirection) {
+      setFxSearch('');
+      setSelectedFxById({});
+    }
     // The usual counter account follows the type while the user has not changed it.
-    setLines((current) => current.map((l) => (l.account === defaultCounterAccount(type) ? { ...l, account: defaultCounterAccount(next) } : l)));
+    setLines((current) =>
+      current.map((l) => ({
+        ...l,
+        account: l.account === defaultCounterAccount(type) ? defaultCounterAccount(next) : l.account,
+        ...(crossingDirection ? { fxDocumentId: '', fxForeignAmount: '', fxRateText: '' } : {}),
+      })),
+    );
     setType(next);
   };
   const setLine = (key: string, patch: Partial<Line>) => setLines((current) => current.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -201,7 +318,16 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
             partyId: partyId || null,
             ...(personName.trim() ? { personName: personName.trim() } : {}),
             description: description.trim(),
-            lines: lines.map((l) => ({ account: l.account, amount: normalizeAmount(l.amount), ...(l.memo.trim() ? { memo: l.memo.trim() } : {}) })),
+            lines: lines.map((l, idx) => {
+              const comp = lineComputations[idx];
+              const fx = comp?.fxSettlement;
+              return {
+                account: l.account,
+                amount: normalizeAmount(comp?.effectiveAmount ?? l.amount),
+                ...(l.memo.trim() ? { memo: l.memo.trim() } : {}),
+                ...(fx ? { fxSettlement: { documentId: fx.documentId, foreignAmount: fx.foreignAmount, exchangeRate: fx.settlementRate } } : {}),
+              };
+            }),
             ...(fromLine ? { bankLineId: fromLine.line.id } : {}),
             legalEntityId: entity.legalEntityId,
           },
@@ -230,8 +356,13 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
               className="mt-1 w-full"
               value={partyId}
               onChange={(e) => {
-                setPartyId(e.target.value);
+                const nextPartyId = e.target.value;
+                setPartyId(nextPartyId);
+                setFxSearch('');
+                setSelectedFxById({});
+                setLines((current) => current.map((l) => ({ ...l, fxDocumentId: '', fxForeignAmount: '', fxRateText: '' })));
                 fields.edit('party');
+                editLines();
               }}
             >
               <NativeSelectOption value="">{t('form.noParty')}</NativeSelectOption>
@@ -366,7 +497,12 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
                     className="w-full"
                     value={l.account}
                     onChange={(e) => {
-                      setLine(l.key, { account: e.target.value });
+                      const nextAcc = e.target.value;
+                      const clearFx = levelOneAccount(nextAcc) !== expectedFxRoot;
+                      setLine(l.key, {
+                        account: nextAcc,
+                        ...(clearFx ? { fxDocumentId: '', fxForeignAmount: '', fxRateText: '' } : {}),
+                      });
                       fields.edit(lineField);
                       fields.edit('party');
                     }}
@@ -381,7 +517,8 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
                     {...linked}
                     aria-label={t('form.lineAmountFor', { line: String(i + 1) })}
                     placeholder={t('form.lineAmount')}
-                    value={l.amount}
+                    readOnly={Boolean(l.fxDocumentId && levelOneAccount(l.account) === expectedFxRoot)}
+                    value={lineComputations[i]?.effectiveAmount ?? l.amount}
                     onChange={(amount) => {
                       setLine(l.key, { amount });
                       fields.edit(lineField);
@@ -413,6 +550,109 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
                     ✕
                   </Button>
                 </div>
+                {levelOneAccount(l.account) === expectedFxRoot && (availableFxInvoices.length > 0 || l.fxDocumentId || fxSearch.trim() !== '') && (
+                  <div className="ml-2 space-y-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
+                    {((openForeignQuery.data?.length ?? 0) >= 20 || fxSearch.trim() !== '') && (
+                      <Input
+                        aria-label={t('form.fxSearch')}
+                        placeholder={t('form.fxSearch')}
+                        className="h-8 w-full text-xs"
+                        value={fxSearch}
+                        onChange={(e) => setFxSearch(e.target.value)}
+                      />
+                    )}
+                    <div className="grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+                      <label className="block">
+                        <span className="text-subtle-foreground">{t('form.fxInvoice')}</span>
+                        <NativeSelect
+                          aria-label={t('form.fxInvoiceFor', { line: String(i + 1) })}
+                          className="mt-1 w-full"
+                          value={l.fxDocumentId}
+                          onChange={(e) => {
+                            const docId = e.target.value;
+                            if (!docId) {
+                              setLine(l.key, { fxDocumentId: '', fxForeignAmount: '', fxRateText: '' });
+                              fields.edit(lineField);
+                              return;
+                            }
+                            const inv = fxInvoiceMap.get(docId);
+                            if (inv) {
+                              setSelectedFxById((prev) => ({ ...prev, [inv.documentId]: inv }));
+                              if (!partyId) {
+                                const partyList = parties.data;
+                                const nextPartyId = !partyList || partyList.some((p) => p.id === inv.partyId) ? inv.partyId : (fromLine?.suggested?.party.id ?? '');
+                                if (nextPartyId) setPartyId(nextPartyId);
+                              }
+                            }
+                            setLine(l.key, {
+                              fxDocumentId: docId,
+                              fxForeignAmount: inv ? inv.remainingForeign : '',
+                              fxRateText: inv ? formatRateInput(inv.bookRate) : '',
+                            });
+                            fields.edit(lineField);
+                          }}
+                        >
+                          <NativeSelectOption value="">{t('form.fxNone')}</NativeSelectOption>
+                          {availableFxInvoices.map((inv) => (
+                            <NativeSelectOption key={inv.documentId} value={inv.documentId}>
+                              {`${inv.series ? `${inv.series}/` : ''}${inv.number} · ${inv.currency} ${f.decimal(inv.remainingForeign, maxForeignScaleFor(inv))} (${f.date(inv.issueDate)})`}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      </label>
+                      {l.fxDocumentId && (
+                        <>
+                          <label className="block">
+                            <span className="text-subtle-foreground">
+                              {t('form.fxForeignAmount', { currency: lineComputations[i]?.invoice?.currency ?? 'FX' })}
+                            </span>
+                            <Input
+                              aria-label={t('form.fxForeignAmountFor', { line: String(i + 1) })}
+                              className="mt-1 w-full text-right tabular-nums"
+                              value={l.fxForeignAmount}
+                              onChange={(e) => {
+                                setLine(l.key, { fxForeignAmount: e.target.value });
+                                fields.edit(lineField);
+                              }}
+                              onBlur={() => fields.blur(lineField, form.lines[i]?.amount ?? '')}
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="text-subtle-foreground">{t('form.fxRate')}</span>
+                            <Input
+                              aria-label={t('form.fxRateFor', { line: String(i + 1) })}
+                              className="mt-1 w-full text-right tabular-nums"
+                              value={l.fxRateText}
+                              onChange={(e) => {
+                                setLine(l.key, { fxRateText: e.target.value });
+                                fields.edit(lineField);
+                              }}
+                              onBlur={() => fields.blur(lineField, form.lines[i]?.amount ?? '')}
+                            />
+                          </label>
+                        </>
+                      )}
+                    </div>
+                    {lineComputations[i]?.fxSettlement && (
+                      <p className="text-muted-foreground tabular-nums">
+                        {t('form.fxSummary', {
+                          bookRate: lineComputations[i]!.fxSettlement!.bookRate,
+                          bookVnd: f.money(lineComputations[i]!.fxSettlement!.bookVnd),
+                          paidVnd: f.money(lineComputations[i]!.fxSettlement!.paidVnd),
+                        })}{' '}
+                        {lineComputations[i]!.fxSettlement!.fxDiffAccount && !isZeroAmount(lineComputations[i]!.fxSettlement!.fxDiffVnd) ? (
+                          <span className="font-medium text-foreground">
+                            {lineComputations[i]!.fxSettlement!.fxDiffAccount === '515'
+                              ? t('form.fxGain', { amount: f.money(lineComputations[i]!.fxSettlement!.fxDiffVnd) })
+                              : t('form.fxLoss', { amount: f.money(lineComputations[i]!.fxSettlement!.fxDiffVnd) })}
+                          </span>
+                        ) : (
+                          <span>{t('form.fxNoDiff')}</span>
+                        )}
+                      </p>
+                    )}
+                  </div>
+                )}
                 <FieldError id={idOf(lineField)}>{fields.of(lineField)}</FieldError>
               </Fragment>
             );
@@ -627,7 +867,19 @@ export function VouchersPage() {
                 </TableCell>
                 <TableCell data-label={t('columns.description')} className="text-foreground">{v.description}</TableCell>
                 <TableCell data-label={t('columns.account')} className="font-mono text-muted-foreground">{v.cashAccount}</TableCell>
-                <TableCell data-label={t('columns.amount')} className="text-right text-foreground tabular-nums">{f.money(v.amount)}</TableCell>
+                <TableCell data-label={t('columns.amount')} className="text-right text-foreground tabular-nums">
+                  {f.money(v.amount)}
+                  {v.fxSettlements && v.fxSettlements.length > 0 && (
+                    <div className="text-xs text-subtle-foreground">
+                      {v.fxSettlements.map((fx, idx) => (
+                        <p key={`${idx}-${fx.documentId}`}>
+                          {f.money(fx.foreignAmount, fx.currency)} · {fx.settlementRate}
+                          {fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd) ? ` (${fx.fxDiffAccount}: ${f.money(fx.fxDiffVnd)})` : ''}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </TableCell>
                 <TableCell data-label={t('columns.status')}>
                   {v.reversal ? (
                     <Badge variant="warning">{t('reversed', { date: f.date(v.reversal.entryDate) })}</Badge>
