@@ -100,7 +100,7 @@ export type ZoomNotice =
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 // The stream addresses of a started stream, as Zoom sends them: one string (comma separated) or a list of strings, in the payload or under its object. Kept as given (no trimming of the inside, no parsing): the host check of the grant decides. At most 16 strings are kept, so that a long list still reads as "too many" there, not as a shorter one that passes; anything that is not a string, and any entry longer than 2048 characters (no address of Zoom's is that long), is dropped.
-const RTMS_SERVER_URLS_KEPT = 16;
+export const RTMS_SERVER_URLS_KEPT = 16;
 const RTMS_SERVER_URL_MAX_CHARS = 2048;
 function rtmsServerUrls(payload: Record<string, unknown>, inner: Record<string, unknown>): string[] {
   const raw = payload.server_urls ?? inner.server_urls;
