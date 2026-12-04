@@ -12,6 +12,7 @@ import { sql } from 'kysely';
 import { platformUserHash } from '@ludy/ad-platform';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import { signedRequestHash, verifySignedRequest, type AdsDeletionOutcome } from './ads-deletion.ts';
+import { isMetaPreviousSignatureAllowed, type MetaPreviousUntilInput } from './meta-previous-signatures.ts';
 
 // What the conversations side remembers of a signed request to refuse its replay (#5508): a domain-separated HMAC-SHA256,
 // keyed with the app secret that verified the request, of its payload part (the text the signature covers byte for byte).
@@ -37,15 +38,21 @@ export interface MetaDeletionApps {
   // The Threads app's secret (and previous secret, #2776, #3138): a person who granted Threads is hashed with it, and the Threads app's deletion request is signed with it.
   threads?: string | undefined;
   threadsPrevious?: string | undefined;
-  // Whether signed_request signatures created with *_PREVIOUS secrets are accepted during the rotation overlap window (#5969).
-  // Defaults to true when unset; set false (globally or per app) to require current-secret signatures while still queuing linked
-  // deletion requests under platformUserHash(previous, userId) for pre-rotation connections.
+  // Whether signed_request signatures created with *_PREVIOUS secrets are accepted during the rotation overlap window (#5969, #6020).
+  // Defaults to true when unset; set false or an expiry window (globally or per app; expired or malformed fails closed) to require current-secret
+  // signatures while still queuing linked deletion requests under platformUserHash(previous, userId) for pre-rotation connections.
   verifyPreviousSignatures?: boolean | undefined;
+  verifyPreviousUntil?: MetaPreviousUntilInput;
   adsVerifyPrevious?: boolean | undefined;
+  adsVerifyPreviousUntil?: MetaPreviousUntilInput;
   adsWriteVerifyPrevious?: boolean | undefined;
+  adsWriteVerifyPreviousUntil?: MetaPreviousUntilInput;
   conversationsVerifyPrevious?: boolean | undefined;
+  conversationsVerifyPreviousUntil?: MetaPreviousUntilInput;
   instagramVerifyPrevious?: boolean | undefined;
+  instagramVerifyPreviousUntil?: MetaPreviousUntilInput;
   threadsVerifyPrevious?: boolean | undefined;
+  threadsVerifyPreviousUntil?: MetaPreviousUntilInput;
 }
 
 // A person's request, verified against every configured app (current and previous secrets) and queued on each side the app serves. With none configured nothing is
@@ -59,16 +66,28 @@ export async function acceptMetaDeletion(runtime: Runtime, apps: MetaDeletionApp
   // are queued in fixed (current, previous) order so concurrent requests during rotation acquire advisory locks in identical order.
   // Tracking which secret verified `signed` lets the SQL check replay on that verified secret first under the locks so a replayed
   // pre-rotation request never opens a brand-new deletion request under the rotated current secret (#2776).
-  const appEntries: Array<{ side: 'ads' | 'conversations'; current: string | undefined; previous: string | undefined; verifyPrevious: boolean | undefined }> = [
-    { side: 'ads', current: apps.ads, previous: apps.adsPrevious, verifyPrevious: apps.adsVerifyPrevious },
-    { side: 'ads', current: apps.adsWrite, previous: apps.adsWritePrevious, verifyPrevious: apps.adsWriteVerifyPrevious },
-    { side: 'conversations', current: apps.conversations, previous: apps.conversationsPrevious, verifyPrevious: apps.conversationsVerifyPrevious },
-    { side: 'conversations', current: apps.instagram, previous: apps.instagramPrevious, verifyPrevious: apps.instagramVerifyPrevious },
-    { side: 'conversations', current: apps.threads, previous: apps.threadsPrevious, verifyPrevious: apps.threadsVerifyPrevious },
+  const appEntries: Array<{
+    side: 'ads' | 'conversations';
+    current: string | undefined;
+    previous: string | undefined;
+    verifyPrevious: boolean | undefined;
+    verifyPreviousUntil: MetaPreviousUntilInput;
+  }> = [
+    { side: 'ads', current: apps.ads, previous: apps.adsPrevious, verifyPrevious: apps.adsVerifyPrevious, verifyPreviousUntil: apps.adsVerifyPreviousUntil },
+    { side: 'ads', current: apps.adsWrite, previous: apps.adsWritePrevious, verifyPrevious: apps.adsWriteVerifyPrevious, verifyPreviousUntil: apps.adsWriteVerifyPreviousUntil },
+    { side: 'conversations', current: apps.conversations, previous: apps.conversationsPrevious, verifyPrevious: apps.conversationsVerifyPrevious, verifyPreviousUntil: apps.conversationsVerifyPreviousUntil },
+    { side: 'conversations', current: apps.instagram, previous: apps.instagramPrevious, verifyPrevious: apps.instagramVerifyPrevious, verifyPreviousUntil: apps.instagramVerifyPreviousUntil },
+    { side: 'conversations', current: apps.threads, previous: apps.threadsPrevious, verifyPrevious: apps.threadsVerifyPrevious, verifyPreviousUntil: apps.threadsVerifyPreviousUntil },
   ];
-  for (const { side, current, previous, verifyPrevious } of appEntries) {
+  for (const { side, current, previous, verifyPrevious, verifyPreviousUntil } of appEntries) {
     const currentId = current ? verifySignedRequest(signed, current, now) : null;
-    const allowPreviousSig = apps.verifyPreviousSignatures !== false && verifyPrevious !== false;
+    const allowPreviousSig = isMetaPreviousSignatureAllowed({
+      verifyPrevious,
+      verifyPreviousUntil,
+      fallback: apps.verifyPreviousSignatures,
+      fallbackUntil: apps.verifyPreviousUntil,
+      now,
+    });
     const previousId = currentId === null && allowPreviousSig && previous ? verifySignedRequest(signed, previous, now) : null;
     const userId = currentId ?? previousId;
     if (userId === null) continue;

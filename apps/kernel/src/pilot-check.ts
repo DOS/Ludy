@@ -17,6 +17,13 @@ import { parseExportKey } from './export-seal.ts';
 import { isPositivePrice } from './price.ts';
 import { loadProberConfig } from './prober.ts';
 import { parseAllowedEmails } from './auth-access.ts';
+import {
+  META_PREVIOUS_APP_SPECS,
+  isMetaPreviousSignatureAllowed,
+  parseMetaPreviousUntilMs,
+  resolveMetaPreviousPolicies,
+  type MetaPreviousEnvInput,
+} from './meta-previous-signatures.ts';
 
 export const PILOT_EXIT = { ok: 0, failed: 1, error: 2 } as const;
 
@@ -236,7 +243,7 @@ function splitProblem(env: Env, appUrl: string | undefined, publicUrl: string | 
 }
 
 /** Checks the deployment's settings (the .env docker compose reads, or the environment of a non-compose deploy). */
-export function checkEnv(env: Env): CheckResult[] {
+export function checkEnv(env: Env, now: number = Date.now()): CheckResult[] {
   const results: CheckResult[] = [];
   const add = (item: string, problems: (string | null)[], ok: string) => {
     const found = problems.filter((p): p is string => p !== null);
@@ -690,43 +697,147 @@ export function checkEnv(env: Env): CheckResult[] {
           },
         ]
       : []),
-    // A rotation of one or more Meta app secrets under way: the previous secret is still accepted for webhook/deletion signatures (unless cut over) and pre-rotation data deletion matching (#2307, #2776, #5969).
+    // A rotation of one or more Meta app secrets under way: the previous secret is still accepted for webhook/deletion signatures (unless cut over or expired) and pre-rotation data deletion matching (#2307, #2776, #5969, #6020).
     ...(() => {
-      const metaPrevSigRaw = value(env, 'CHANNEL_META_PREVIOUS_SIGNATURES');
-      const metaPrevSigValid = metaPrevSigRaw === undefined || metaPrevSigRaw === 'true' || metaPrevSigRaw === 'false';
-      const metaPrevCutover = metaPrevSigRaw === 'false';
-      const metaPrev = [
-        'CHANNEL_META_APP_SECRET_PREVIOUS',
-        'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS',
-        'CHANNEL_THREADS_APP_SECRET_PREVIOUS',
-        'CHANNEL_META_ADS_APP_SECRET_PREVIOUS',
-        'CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS',
-      ].filter((name) => value(env, name) !== undefined);
       const items: Array<{ item: string; status: 'fail' | 'manual'; message: string }> = [];
-      if (!metaPrevSigValid) {
+      const sanitized: Record<string, string | undefined> = {
+        CHANNEL_META_APP_ID: value(env, 'CHANNEL_META_APP_ID'),
+        CHANNEL_META_APP_SECRET: value(env, 'CHANNEL_META_APP_SECRET'),
+        CHANNEL_INSTAGRAM_APP_ID: value(env, 'CHANNEL_INSTAGRAM_APP_ID'),
+        CHANNEL_INSTAGRAM_APP_SECRET: value(env, 'CHANNEL_INSTAGRAM_APP_SECRET'),
+        CHANNEL_THREADS_APP_ID: value(env, 'CHANNEL_THREADS_APP_ID'),
+        CHANNEL_META_ADS_APP_ID: value(env, 'CHANNEL_META_ADS_APP_ID'),
+        CHANNEL_META_ADS_WRITE_APP_ID: value(env, 'CHANNEL_META_ADS_WRITE_APP_ID'),
+      };
+      const validateBooleanSetting = (name: string, item: string) => {
+        const raw = value(env, name);
+        if (raw === undefined || raw === 'true' || raw === 'false') {
+          sanitized[name] = raw;
+          return;
+        }
         items.push({
-          item: 'Meta app secret rotation',
+          item,
           status: 'fail',
-          message: 'CHANNEL_META_PREVIOUS_SIGNATURES has an invalid value (expected true, false, or unset): loadConfig refuses to start',
+          message: `${name} has an invalid value (expected true, false, or unset): loadConfig refuses to start`,
         });
-      }
-      if (metaPrev.length > 0) {
+      };
+      const validateUntilSetting = (name: string, item: string) => {
+        const raw = value(env, name);
+        if (raw === undefined || parseMetaPreviousUntilMs(raw) !== null) {
+          sanitized[name] = raw;
+          return;
+        }
         items.push({
-          item: 'Meta app secret rotation',
-          status: 'manual',
-          message: metaPrevCutover
-            ? `${metaPrev.join(', ')} ${metaPrev.length === 1 ? 'is' : 'are'} set for pre-rotation data deletion hashes only (CHANNEL_META_PREVIOUS_SIGNATURES=false stopped previous-secret webhook and deletion signature verification): keep until every pre-rotation connection is reconnected or erased, then remove and restart; never put a leaked secret there (docs/runbooks/secret-rotation.md, section 5)`
-            : `${metaPrev.join(', ')} ${metaPrev.length === 1 ? 'is' : 'are'} set, so pre-rotation data deletion hashes (and webhook/deletion signatures for Pages/Instagram/Threads/Ads) are still matched: set CHANNEL_META_PREVIOUS_SIGNATURES=false once the signature cutover window closes, then remove *_PREVIOUS and restart once every pre-rotation connection is reconnected or erased; never put a leaked secret there (docs/runbooks/secret-rotation.md, section 5)`,
+          item,
+          status: 'fail',
+          message: `${name} has an invalid value (expected ISO 8601 date and time with timezone offset, or unset): loadConfig refuses to start`,
         });
+      };
+
+      validateBooleanSetting('CHANNEL_META_PREVIOUS_SIGNATURES', 'Meta app secret rotation');
+      validateUntilSetting('CHANNEL_META_PREVIOUS_SIGNATURES_UNTIL', 'Meta app secret rotation');
+      for (const spec of META_PREVIOUS_APP_SPECS) {
+        const item = spec.key === 'whatsapp' ? 'WhatsApp app secret rotation' : 'Meta app secret rotation';
+        validateBooleanSetting(`${spec.envPrefix}_PREVIOUS_SIGNATURES`, item);
+        validateUntilSetting(`${spec.envPrefix}_PREVIOUS_SIGNATURES_UNTIL`, item);
       }
-      // A rotation of the WhatsApp app secret left half done: the previous secret is still accepted for webhook signatures unless cut over (#3131, #5969).
+
+      const policies = resolveMetaPreviousPolicies(sanitized as MetaPreviousEnvInput);
+      const cutoverDescribe = (policy: (typeof policies)['pages'], envPrefix: string): { allowed: boolean; reason: string; windowNote: string } => {
+        const allowed = isMetaPreviousSignatureAllowed({
+          verifyPrevious: policy.verifyPrevious,
+          verifyPreviousUntil: policy.verifyPreviousUntil,
+          fallback: policy.fallback,
+          fallbackUntil: policy.fallbackUntil,
+          now,
+        });
+        if (policy.verifyPrevious === false) {
+          return { allowed, reason: `${envPrefix}_PREVIOUS_SIGNATURES=false`, windowNote: 'cut over' };
+        }
+        if (policy.verifyPreviousUntil !== undefined) {
+          return {
+            allowed,
+            reason: allowed ? `${envPrefix}_PREVIOUS_SIGNATURES_UNTIL=${policy.verifyPreviousUntil}` : `${envPrefix}_PREVIOUS_SIGNATURES_UNTIL expired (${policy.verifyPreviousUntil})`,
+            windowNote: `until ${policy.verifyPreviousUntil}`,
+          };
+        }
+        if (policy.verifyPrevious === true) {
+          return { allowed, reason: `${envPrefix}_PREVIOUS_SIGNATURES=true`, windowNote: 'manual cutover pending' };
+        }
+        if (!policy.fallback) {
+          return { allowed, reason: 'CHANNEL_META_PREVIOUS_SIGNATURES=false', windowNote: 'cut over' };
+        }
+        if (policy.fallbackUntil !== undefined) {
+          return {
+            allowed,
+            reason: allowed ? `CHANNEL_META_PREVIOUS_SIGNATURES_UNTIL=${policy.fallbackUntil}` : `CHANNEL_META_PREVIOUS_SIGNATURES_UNTIL expired (${policy.fallbackUntil})`,
+            windowNote: `until ${policy.fallbackUntil}`,
+          };
+        }
+        return { allowed, reason: 'no cutover set', windowNote: 'manual cutover pending' };
+      };
+
+      const igOnlyFallback = !sanitized['CHANNEL_META_APP_SECRET'] && Boolean(sanitized['CHANNEL_INSTAGRAM_APP_SECRET']);
+      const metaAppPrev = META_PREVIOUS_APP_SPECS.filter((spec) => spec.key !== 'whatsapp')
+        .map((spec) => ({
+          ...spec,
+          secretVar: `${spec.envPrefix}_SECRET_PREVIOUS`,
+        }))
+        .filter((spec) => value(env, spec.secretVar) !== undefined)
+        .map((spec) => {
+          const policyKey = spec.key === 'pages' && igOnlyFallback ? 'instagram' : spec.key;
+          return {
+            ...spec,
+            ...cutoverDescribe(policies[policyKey], spec.envPrefix),
+          };
+        });
+
+      if (metaAppPrev.length > 0) {
+        const cutOverPrev = metaAppPrev.filter((p) => !p.allowed);
+        const openPrev = metaAppPrev.filter((p) => p.allowed);
+        if (openPrev.length === 0) {
+          const names = cutOverPrev.map((p) => p.secretVar);
+          const reasons = [...new Set(cutOverPrev.map((p) => p.reason))].join(', ');
+          items.push({
+            item: 'Meta app secret rotation',
+            status: 'manual',
+            message: `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} set for pre-rotation data deletion hashes only (${reasons} stopped previous-secret webhook and deletion signature verification): keep until every pre-rotation connection is reconnected or erased, then remove and restart; never put a leaked secret there (docs/runbooks/secret-rotation.md, section 5)`,
+          });
+        } else if (cutOverPrev.length === 0) {
+          const names = openPrev.map((p) => p.secretVar);
+          const perAppFlags = openPrev.map((p) => `${p.envPrefix}_PREVIOUS_SIGNATURES=false`).join(', ');
+          const activeUntil = openPrev.filter((p) => p.windowNote.startsWith('until '));
+          const windowSummary =
+            activeUntil.length > 0 ? ` (${activeUntil.map((p) => `${p.label}: ${p.windowNote}`).join('; ')})` : '';
+          items.push({
+            item: 'Meta app secret rotation',
+            status: 'manual',
+            message: `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} set, so pre-rotation data deletion hashes (and webhook/deletion signatures for Pages/Instagram/Threads/Ads) are still matched${windowSummary}: set ${perAppFlags} (or CHANNEL_META_PREVIOUS_SIGNATURES=false / *_PREVIOUS_SIGNATURES_UNTIL) once the signature cutover window closes, then remove *_PREVIOUS and restart once every pre-rotation connection is reconnected or erased; never put a leaked secret there (docs/runbooks/secret-rotation.md, section 5)`,
+          });
+        } else {
+          const cutNames = cutOverPrev.map((p) => p.secretVar);
+          const openNames = openPrev.map((p) => p.secretVar);
+          const cutReasons = [...new Set(cutOverPrev.map((p) => p.reason))].join(', ');
+          const perAppFlags = openPrev.map((p) => `${p.envPrefix}_PREVIOUS_SIGNATURES=false`).join(', ');
+          const openWindows = openPrev.map((p) => `${p.label}: ${p.windowNote}`).join('; ');
+          items.push({
+            item: 'Meta app secret rotation',
+            status: 'manual',
+            message: `${cutNames.join(', ')} ${cutNames.length === 1 ? 'is' : 'are'} set for pre-rotation data deletion hashes only (${cutReasons}); ${openNames.join(', ')} still ${openNames.length === 1 ? 'accepts' : 'accept'} webhook/deletion signatures (${openWindows}): set ${perAppFlags} (or *_PREVIOUS_SIGNATURES_UNTIL) once the signature cutover window closes, then remove *_PREVIOUS and restart once every pre-rotation connection is reconnected or erased; never put a leaked secret there (docs/runbooks/secret-rotation.md, section 5)`,
+          });
+        }
+      }
+      // A rotation of the WhatsApp app secret left half done: the previous secret is still accepted for webhook signatures unless cut over or expired (#3131, #5969, #6020).
       if (value(env, 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS')) {
+        const waStatus = cutoverDescribe(policies.whatsapp, 'CHANNEL_WHATSAPP_APP');
         items.push({
           item: 'WhatsApp app secret rotation',
           status: 'manual',
-          message: metaPrevCutover
-            ? 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is set while CHANNEL_META_PREVIOUS_SIGNATURES=false (previous-secret WhatsApp signatures are already rejected): remove CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS and restart; never put a leaked secret there (docs/runbooks/whatsapp-conversations-live-check.md)'
-            : 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is set, so WhatsApp notices signed with the old secret are still accepted: remove it and restart once the rotation is done; never put a leaked secret there (docs/runbooks/whatsapp-conversations-live-check.md)',
+          message: !waStatus.allowed
+            ? `CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is set while ${waStatus.reason} (previous-secret WhatsApp signatures are already rejected): remove CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS and restart; never put a leaked secret there (docs/runbooks/whatsapp-conversations-live-check.md)`
+            : waStatus.windowNote.startsWith('until ')
+              ? `CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is set, so WhatsApp notices signed with the old secret are still accepted ${waStatus.windowNote}: remove it and restart once the rotation is done; never put a leaked secret there (docs/runbooks/whatsapp-conversations-live-check.md)`
+              : 'CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is set, so WhatsApp notices signed with the old secret are still accepted: set CHANNEL_WHATSAPP_APP_PREVIOUS_SIGNATURES=false (or CHANNEL_WHATSAPP_APP_PREVIOUS_SIGNATURES_UNTIL) or remove it and restart once the rotation is done; never put a leaked secret there (docs/runbooks/whatsapp-conversations-live-check.md)',
         });
       }
       return items;
