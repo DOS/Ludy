@@ -307,4 +307,31 @@ describe('the sink and the grant', () => {
     expect(sink.calls).toBe(0);
     expect(server.sockets.every((socket) => socket.closed)).toBe(true);
   });
+
+  it('stops draining queued chunks locally without extra sink attempts or retry waits once the grant expires', async () => {
+    const retrying = await start({ expiresAtMs: 1_800_000_000_000 + 2_500 });
+    retrying.sink.answers.push('stored');
+    retrying.sink.default = 'retry';
+    await feed(retrying.server, 0, 20);
+    endStream(retrying.server);
+    await settle();
+    expect(retrying.sink.calls).toBe(2);
+    await retrying.clock.advance(1_000);
+    expect(retrying.sink.calls).toBe(3);
+    // The next retry backoff is 2_000 ms (to +3_000), but the grant expires at +2_500 so the sleep aborts at once without a 4th send.
+    await retrying.clock.advance(1_500);
+    expect(await retrying.promise).toMatchObject({ reason: 'GRANT_EXPIRED', piecesStored: 1 });
+    expect(retrying.sink.calls).toBe(3);
+    expect(retrying.clock.pending()).toBe(0);
+
+    const queued = await start({ expiresAtMs: 1_800_000_000_000 + 1_000 });
+    queued.sink.defer = true;
+    await feed(queued.server, 0, 20);
+    endStream(queued.server);
+    await queued.clock.advance(1_000);
+    queued.sink.release('stored');
+    expect(await queued.promise).toMatchObject({ reason: 'GRANT_EXPIRED', piecesStored: 1 });
+    expect(queued.sink.calls).toBe(1);
+    expect(queued.clock.pending()).toBe(0);
+  });
 });
