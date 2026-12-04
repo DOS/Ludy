@@ -201,6 +201,9 @@ export const updateParty = defineCommand({
         }
         throw error;
       });
+    if (next.email !== null && next.email !== before.email) {
+      await syncPartyEmailContactPoint(ctx, before.id, next.email);
+    }
     const publicFields = { name: 'name', tax_code: 'taxCode', address: 'address' } as const;
     const previous: Record<string, unknown> = {};
     const values: Record<string, unknown> = {};
@@ -264,6 +267,10 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
       }
       throw error;
     });
+  // Keep contact_point synchronized for member-created parties without changing external MCP party_create write sets.
+  if (trust === 'user' && email !== null) {
+    await syncPartyEmailContactPoint(ctx, created.id, email);
+  }
   // The names of the fields that were given, never their values (the markers below stand for the classified ones).
   const given = ['name'];
   if (taxCode !== null) given.push('taxCode');
@@ -280,6 +287,36 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
   });
   await ctx.activity('kernel.party', created.id, 'party.created', 'Thêm liên hệ');
   return { partyId: created.id, version: created.version };
+}
+
+async function syncPartyEmailContactPoint(ctx: CommandContext, partyId: string, rawEmail: string): Promise<void> {
+  const valueNorm = rawEmail.trim().toLowerCase();
+  if (!valueNorm) return;
+  const existing = await ctx.trx
+    .selectFrom('ludy_kernel.contact_point')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('party_id', '=', partyId)
+    .where('kind', '=', 'email')
+    .where('value_norm', '=', valueNorm)
+    .where('erased_at', 'is', null)
+    .limit(1)
+    .executeTakeFirst();
+  if (existing) return;
+  await ctx.trx
+    .insertInto('ludy_kernel.contact_point')
+    .values({
+      id: randomUUID(),
+      org_id: ctx.orgId,
+      party_id: partyId,
+      kind: 'email',
+      value_norm: valueNorm,
+      source_trust: 'user',
+      created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .execute();
 }
 
 // Marking a duplicate (#887; plan §6, "Deduplication is the R1 command 'mark duplicate'"). The duplicate points at the

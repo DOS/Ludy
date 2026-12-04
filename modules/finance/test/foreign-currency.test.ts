@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { checkRate, convertInvoice, fitted, foreignNote, toDong } from '../src/domain/foreign-currency.ts';
+import {
+  checkRate,
+  computeFxSettlement,
+  convertInvoice,
+  fitted,
+  foreignNote,
+  FX_GAIN_ACCOUNT,
+  FX_LOSS_ACCOUNT,
+  FxSettlementError,
+  toDong,
+} from '../src/domain/foreign-currency.ts';
 
 interface Line {
   amount: string;
@@ -59,5 +69,121 @@ describe('foreign-currency invoices booked in VND (#918)', () => {
   it('refuses a rate that is not positive or has too many decimals', () => {
     for (const rate of ['0', '-1', '1.12345678901', 'abc']) expect(() => checkRate(rate), rate).toThrow();
     expect(checkRate('0.0000000001').toFixed()).toBe('0.0000000001');
+  });
+});
+
+describe('computeFxSettlement (#963)', () => {
+  const docId = '0192f0c0-0000-7000-8000-000000000099';
+  const invoice = (patch: Partial<Parameters<typeof computeFxSettlement>[0]['invoice']> = {}) => ({
+    documentId: docId,
+    series: 'C26TAA',
+    number: '0000100',
+    currency: 'USD',
+    bookRate: '25000',
+    foreignTotal: '100',
+    bookTotal: '2500000',
+    settledForeign: '0',
+    settledBookVnd: '0',
+    ...patch,
+  });
+
+  it('books FX loss on 635 when paying a vendor at a higher rate and FX gain on 515 when paying lower', () => {
+    const loss = computeFxSettlement({ voucherType: 'bank_debit', invoice: invoice(), foreignAmount: '100', settlementRate: '25500' });
+    expect(loss).toEqual({
+      documentId: docId,
+      invoiceSeries: 'C26TAA',
+      invoiceNumber: '0000100',
+      currency: 'USD',
+      foreignAmount: '100',
+      bookRate: '25000',
+      settlementRate: '25500',
+      bookVnd: '2500000',
+      paidVnd: '2550000',
+      fxDiffAccount: FX_LOSS_ACCOUNT,
+      fxDiffVnd: '50000',
+    });
+
+    const gain = computeFxSettlement({ voucherType: 'cash_payment', invoice: invoice(), foreignAmount: '100', settlementRate: '24800' });
+    expect(gain).toMatchObject({
+      bookVnd: '2500000',
+      paidVnd: '2480000',
+      fxDiffAccount: FX_GAIN_ACCOUNT,
+      fxDiffVnd: '20000',
+    });
+
+    const exact = computeFxSettlement({ voucherType: 'bank_debit', invoice: invoice(), foreignAmount: '100', settlementRate: '25000' });
+    expect(exact).toMatchObject({ bookVnd: '2500000', paidVnd: '2500000', fxDiffAccount: null, fxDiffVnd: '0' });
+  });
+
+  it('books FX gain on 515 when collecting a customer at a higher rate and FX loss on 635 when collecting lower', () => {
+    const gain = computeFxSettlement({ voucherType: 'bank_credit', invoice: invoice(), foreignAmount: '100', settlementRate: '25400' });
+    expect(gain).toMatchObject({ bookVnd: '2500000', paidVnd: '2540000', fxDiffAccount: FX_GAIN_ACCOUNT, fxDiffVnd: '40000' });
+
+    const loss = computeFxSettlement({ voucherType: 'cash_receipt', invoice: invoice(), foreignAmount: '100', settlementRate: '24900' });
+    expect(loss).toMatchObject({ bookVnd: '2500000', paidVnd: '2490000', fxDiffAccount: FX_LOSS_ACCOUNT, fxDiffVnd: '10000' });
+  });
+
+  it('clears the exact remaining book VND on the final partial installment so no rounding residue stays on 131/331', () => {
+    // 0.03 USD at 25,450 booked = round(763.5) = 764 VND.
+    const base = invoice({ foreignTotal: '0.03', bookRate: '25450', bookTotal: '764' });
+    // First installment 0.01 USD at book rate rounds to 255 VND; second 0.01 USD rounds to 255 VND; final 0.01 USD clears 764 - 510 = 254 VND.
+    const first = computeFxSettlement({ voucherType: 'bank_debit', invoice: base, foreignAmount: '0.01', settlementRate: '25500' });
+    expect(first).toMatchObject({ bookVnd: '255', paidVnd: '255', fxDiffAccount: null, fxDiffVnd: '0' });
+
+    const second = computeFxSettlement({
+      voucherType: 'bank_debit',
+      invoice: { ...base, settledForeign: '0.01', settledBookVnd: '255' },
+      foreignAmount: '0.01',
+      settlementRate: '25500',
+    });
+    expect(second).toMatchObject({ bookVnd: '255', paidVnd: '255', fxDiffAccount: null, fxDiffVnd: '0' });
+
+    const final = computeFxSettlement({
+      voucherType: 'bank_debit',
+      invoice: { ...base, settledForeign: '0.02', settledBookVnd: '510' },
+      foreignAmount: '0.01',
+      settlementRate: '25500',
+    });
+    expect(final).toMatchObject({ bookVnd: '254', paidVnd: '255', fxDiffAccount: FX_LOSS_ACCOUNT, fxDiffVnd: '1' });
+
+    // Even if raw converted VND meets/exceeds remaining book VND before final settlement, at least 1 VND is reserved for remaining foreign balance.
+    const reserved = computeFxSettlement({
+      voucherType: 'bank_debit',
+      invoice: { ...invoice(), foreignTotal: '10', bookRate: '25000', bookTotal: '100', settledForeign: '8', settledBookVnd: '90' },
+      foreignAmount: '1',
+      settlementRate: '25000',
+    });
+    expect(reserved).toMatchObject({ bookVnd: '9' });
+    expect(() =>
+      computeFxSettlement({
+        voucherType: 'bank_debit',
+        invoice: { ...invoice(), foreignTotal: '10', bookRate: '25000', bookTotal: '100', settledForeign: '8', settledBookVnd: '99' },
+        foreignAmount: '1',
+        settlementRate: '25000',
+      }),
+    ).toThrowError(FxSettlementError);
+  });
+
+  it('refuses over-settlement, invalid currency/amount/rate and sub-1-dong amounts cleanly', () => {
+    expect(() =>
+      computeFxSettlement({ voucherType: 'bank_debit', invoice: invoice({ settledForeign: '80', settledBookVnd: '2000000' }), foreignAmount: '25', settlementRate: '25000' }),
+    ).toThrowError(FxSettlementError);
+    try {
+      computeFxSettlement({ voucherType: 'bank_debit', invoice: invoice({ settledForeign: '80', settledBookVnd: '2000000' }), foreignAmount: '25', settlementRate: '25000' });
+    } catch (e) {
+      expect((e as FxSettlementError).code).toBe('OVER_SETTLED');
+    }
+    expect(() =>
+      computeFxSettlement({ voucherType: 'bank_debit', invoice: invoice({ currency: 'VND' }), foreignAmount: '10', settlementRate: '1' }),
+    ).toThrowError(FxSettlementError);
+    expect(() =>
+      computeFxSettlement({ voucherType: 'bank_debit', invoice: invoice(), foreignAmount: '1.234', settlementRate: '25000' }),
+    ).toThrowError(FxSettlementError);
+    expect(() =>
+      computeFxSettlement({ voucherType: 'bank_debit', invoice: invoice(), foreignAmount: '10', settlementRate: '0' }),
+    ).toThrowError(FxSettlementError);
+    expect(() =>
+      computeFxSettlement({ voucherType: 'bank_debit', invoice: invoice({ foreignTotal: '0.02', bookRate: '24.98', bookTotal: '1' }), foreignAmount: '0.01', settlementRate: '20' }),
+    ).toThrowError(FxSettlementError);
   });
 });

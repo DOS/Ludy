@@ -30,6 +30,9 @@ export interface SaleInvoice {
   currency: string;
   // The invoice total in its own currency when foreign (#918, #2491), a decimal string; null when in the book currency.
   foreignTotal?: string | null;
+  // Direct FX settlement amounts applied specifically to this invoice before FIFO allocation (#963).
+  settledBookVnd?: string | undefined;
+  settledForeign?: string | undefined;
 }
 
 export interface OpenInvoice extends SaleInvoice {
@@ -86,7 +89,7 @@ function newestFirst(a: SaleInvoice, b: SaleInvoice): number {
 
 function allocateForeign(
   invoice: SaleInvoice,
-  total: InstanceType<typeof Decimal>,
+  remainingBook: InstanceType<typeof Decimal>,
   due: InstanceType<typeof Decimal>,
 ): { foreignTotal: string | null; foreignAmountDue: string | null } {
   if (invoice.foreignTotal === null || invoice.foreignTotal === undefined) {
@@ -95,8 +98,11 @@ function allocateForeign(
   const foreign = money(invoice.foreignTotal);
   if (foreign.lessThanOrEqualTo(0)) return { foreignTotal: null, foreignAmountDue: null };
   const foreignTotal = canonical(foreign);
-  // Only an unpaid invoice has an exact foreign balance; partial receipts post to 131 in book currency only, so never estimate or assume foreign minor units.
-  if (due.equals(total)) return { foreignTotal, foreignAmountDue: foreignTotal };
+  const settledForeign = invoice.settledForeign ? money(invoice.settledForeign) : money(0);
+  const remainingForeign = foreign.minus(settledForeign);
+  if (remainingForeign.lessThanOrEqualTo(0)) return { foreignTotal, foreignAmountDue: null };
+  // Exact remaining foreign amount owed when all remaining book VND of this invoice is still unpaid; partial VND receipts leave foreign due null.
+  if (due.equals(remainingBook)) return { foreignTotal, foreignAmountDue: canonical(remainingForeign) };
   return { foreignTotal, foreignAmountDue: null };
 }
 
@@ -108,11 +114,13 @@ export function allocateReceivable(invoices: readonly SaleInvoice[], balance: st
   for (const invoice of [...invoices].sort(newestFirst)) {
     if (left.lessThanOrEqualTo(0)) break;
     const total = new Decimal(invoice.total);
-    if (total.lessThanOrEqualTo(0)) continue;
-    const due = Decimal.min(total, left);
+    const settledBook = invoice.settledBookVnd ? new Decimal(invoice.settledBookVnd) : new Decimal(0);
+    const remainingBook = total.minus(settledBook);
+    if (remainingBook.lessThanOrEqualTo(0)) continue;
+    const due = Decimal.min(remainingBook, left);
     left = left.minus(due);
     const dueDate = addDays(invoice.date, termsDays);
-    const { foreignTotal, foreignAmountDue } = allocateForeign(invoice, total, due);
+    const { foreignTotal, foreignAmountDue } = allocateForeign(invoice, remainingBook, due);
     open.push({ ...invoice, amountDue: due.toFixed(), foreignTotal, foreignAmountDue, dueDate, daysOverdue: daysBetween(dueDate, today) });
   }
   return { open: open.reverse(), other: left.toFixed() };

@@ -4,8 +4,9 @@
 // platform's own order report and ingested with finance.marketplace_connection.ingest_page (which runs kernel.file.ingest: source `upload`, the connection's entity, content type text/csv, and links the file to the connection), the SAME intake as a file a member drops in the Inbox.
 // The normal extraction event then fires and readMarketplaceFile stages the file, so the parsing sandbox, the checks, the Inbox card and the 90-day retention apply unchanged.
 //
-// The poll NEVER confirms: a member confirms in the Inbox, and a profile that is not confirmed against a real seller's file writes no order and no stock by itself. It never calls a write
-// endpoint of a platform: the port has none. The same page of orders gives the same bytes, so the intake's content hash recognises a repeat and stages nothing twice; the cursor moves only
+// The poll itself never confirms: a member confirms in the Inbox, and a profile without a prior human-confirmed import writes no order and no stock by itself.
+// When the linked connection is active with `auto_confirm = true` and the org already has a prior human-confirmed import for that platform (#2802), readMarketplaceFile auto-confirms the staged order report through finance.marketplace.confirm.
+// It never calls a write endpoint of a platform: the port has none. The same page of orders gives the same bytes, so the intake's content hash recognises a repeat and stages nothing twice; the cursor moves only
 // after the ingest succeeded. A failure records a state (unreachable, credentials, rate_limited, too_large), never the provider's own text. Nothing here logs or stores a credential or a
 // provider's message: ids, counts and states.
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';

@@ -68,11 +68,16 @@ const LINES: PeriodLine[] = [
 ];
 
 describe('ledgerPeriod', () => {
-  it('reads a month, a quarter and a year', () => {
+  it('reads a month, a quarter and a year, including non-calendar fiscal years', () => {
     expect(ledgerPeriod('2026-09')).toEqual({ period: '2026-09', kind: 'month', from: '2026-09-01', to: '2026-09-30' });
     expect(ledgerPeriod('2028-02')).toMatchObject({ to: '2028-02-29' });
     expect(ledgerPeriod('2026-Q4')).toEqual({ period: '2026-Q4', kind: 'quarter', from: '2026-10-01', to: '2026-12-31' });
     expect(ledgerPeriod('2026')).toEqual({ period: '2026', kind: 'year', from: '2026-01-01', to: '2026-12-31' });
+    expect(ledgerPeriod('2026', 3)).toEqual({ period: '2026', kind: 'year', from: '2025-04-01', to: '2026-03-31' });
+    expect(ledgerPeriod('2026', 6)).toEqual({ period: '2026', kind: 'year', from: '2025-07-01', to: '2026-06-30' });
+    expect(ledgerPeriod('2024', 2)).toEqual({ period: '2024', kind: 'year', from: '2023-03-01', to: '2024-02-29' });
+    // Months and quarters stay calendar-aligned even when fiscal year ends in March.
+    expect(ledgerPeriod('2026-09', 3)).toEqual({ period: '2026-09', kind: 'month', from: '2026-09-01', to: '2026-09-30' });
   });
 
   it('refuses anything else', () => {

@@ -7,10 +7,13 @@
 // Vietnamese in every locale.
 import ExcelJS from 'exceljs';
 import { setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
+import type { B09AccountLine, B09NotesReport, B09PartyLine } from './domain/b09-notes.ts';
 import { b01For } from './domain/tt99-reports.ts';
 import type { ColumnAmounts, FinancialStatements, StatementLine, UnmappedRow } from './statements.ts';
 
 export const DRAFT_NOTICE = 'BẢN NHÁP: mã chỉ tiêu và cách lấy số liệu từ tài khoản chưa được kế toán kiểm tra; không dùng để nộp.';
+export const B03_DRAFT_NOTICE = 'BẢN NHÁP B03-DNN (phương pháp trực tiếp): cách phân loại dòng tiền từ tài khoản đối ứng chờ kế toán xác nhận tại #61; không dùng để nộp.';
+export const B09_DRAFT_NOTICE = 'BẢN NHÁP B09-DNN (Thuyết minh BCTC): tổng hợp số liệu từ sổ cái, bố cục và các mục thuyết minh chữ chờ kế toán xác nhận tại #61; dùng để đối chiếu và nhập HTKK.';
 // B02 read under the TT99 chart (#5187): the line codes and the account map were checked against the official text (#5269) but not confirmed by the accountant (#61).
 export const TT99_NOTICE = 'Kết quả hoạt động kinh doanh (B02) đọc theo hệ thống tài khoản Thông tư 99, mã chỉ tiêu đã đối chiếu với văn bản chính thức, kế toán chưa xác nhận.';
 // The fixed label of a TT99 B01 (#5204): every placement of an account on a line is Ludy's own, until the accountant confirms it (#61). It sits under the draft notice at the top of the sheet.
@@ -136,8 +139,167 @@ export async function buildStatementsWorkbook(statements: FinancialStatements, o
     ],
   );
   if (tt99) setText(b02.addRow([]).getCell('label'), TT99_NOTICE);
-  for (const sheet of [b01, b02]) {
-    if (statements.mixedCharts === true) setText(sheet.addRow([]).getCell('label'), MIXED_CHARTS_NOTICE);
+  const extraSheets: ExcelJS.Worksheet[] = [];
+  if (statements.b03) {
+    const b03Last = statements.b03.lastYear;
+    const b03 = statementSheet(
+      workbook,
+      'B03-DNN',
+      `Báo cáo lưu chuyển tiền tệ - phương pháp trực tiếp (B03-DNN), kỳ ${statements.period.period} (${statements.b03.from} đến ${statements.b03.to})`,
+      'Kỳ này',
+      statements.b03.lines,
+      [],
+      b03Last
+        ? [{ header: `${statements.period.kind === 'year' ? 'Năm trước' : 'Cùng kỳ năm trước'} (${b03Last.period})`, amounts: b03Last.amounts, unmapped: 0 }]
+        : [],
+      [B03_DRAFT_NOTICE],
+    );
+    extraSheets.push(b03);
+  }
+  if (statements.b09) {
+    extraSheets.push(buildB09Sheet(workbook, statements.b09, statements.period.period, statements.period.from, statements.period.to));
+  }
+  for (const sheet of [b01, b02, ...extraSheets]) {
+    if (statements.mixedCharts === true) setText(sheet.addRow([]).getCell(1), MIXED_CHARTS_NOTICE);
   }
   return new Uint8Array(await workbook.xlsx.writeBuffer());
+}
+
+function addMovementSection(
+  sheet: ExcelJS.Worksheet,
+  headingText: string,
+  rows: readonly B09AccountLine[],
+  total: { opening: string; increase: string; decrease: string; closing: string },
+): void {
+  sheet.addRow([]);
+  const title = sheet.addRow([]);
+  setText(title.getCell('col1'), headingText);
+  title.font = { bold: true };
+  const head = sheet.addRow([]);
+  setText(head.getCell('col1'), 'Số hiệu TK');
+  setText(head.getCell('col2'), 'Chỉ tiêu');
+  setText(head.getCell('col3'), 'Số đầu kỳ');
+  setText(head.getCell('col4'), 'Tăng trong kỳ');
+  setText(head.getCell('col5'), 'Giảm trong kỳ');
+  setText(head.getCell('col6'), 'Số cuối kỳ');
+  head.font = { bold: true };
+  for (const r of rows) {
+    const row = sheet.addRow([]);
+    setText(row.getCell('col1'), r.accountCode);
+    setText(row.getCell('col2'), r.label);
+    setMoney(row.getCell('col3'), r.opening);
+    setMoney(row.getCell('col4'), r.increase);
+    setMoney(row.getCell('col5'), r.decrease);
+    setMoney(row.getCell('col6'), r.closing);
+  }
+  const foot = sheet.addRow([]);
+  setText(foot.getCell('col2'), 'Cộng');
+  setMoney(foot.getCell('col3'), total.opening);
+  setMoney(foot.getCell('col4'), total.increase);
+  setMoney(foot.getCell('col5'), total.decrease);
+  setMoney(foot.getCell('col6'), total.closing);
+  foot.font = { bold: true };
+}
+
+function addPartySection(
+  sheet: ExcelJS.Worksheet,
+  headingText: string,
+  partyLabel: string,
+  rows: readonly B09PartyLine[],
+  total: { openingDebit: string; openingCredit: string; debit: string; credit: string; closingDebit: string; closingCredit: string },
+): void {
+  sheet.addRow([]);
+  const title = sheet.addRow([]);
+  setText(title.getCell('col1'), headingText);
+  title.font = { bold: true };
+  const head = sheet.addRow([]);
+  setText(head.getCell('col1'), 'MST');
+  setText(head.getCell('col2'), partyLabel);
+  setText(head.getCell('col3'), 'Dư Nợ đầu kỳ');
+  setText(head.getCell('col4'), 'Dư Có đầu kỳ');
+  setText(head.getCell('col5'), 'Phát sinh Nợ');
+  setText(head.getCell('col6'), 'Phát sinh Có');
+  setText(head.getCell('col7'), 'Dư Nợ cuối kỳ');
+  setText(head.getCell('col8'), 'Dư Có cuối kỳ');
+  head.font = { bold: true };
+  for (const r of rows) {
+    const row = sheet.addRow([]);
+    setText(row.getCell('col1'), r.partyTaxCode ?? '');
+    setText(row.getCell('col2'), r.partyName ?? 'Chưa gắn đối tượng');
+    setMoney(row.getCell('col3'), r.openingDebit);
+    setMoney(row.getCell('col4'), r.openingCredit);
+    setMoney(row.getCell('col5'), r.debit);
+    setMoney(row.getCell('col6'), r.credit);
+    setMoney(row.getCell('col7'), r.closingDebit);
+    setMoney(row.getCell('col8'), r.closingCredit);
+  }
+  const foot = sheet.addRow([]);
+  setText(foot.getCell('col2'), 'Tổng cộng');
+  setMoney(foot.getCell('col3'), total.openingDebit);
+  setMoney(foot.getCell('col4'), total.openingCredit);
+  setMoney(foot.getCell('col5'), total.debit);
+  setMoney(foot.getCell('col6'), total.credit);
+  setMoney(foot.getCell('col7'), total.closingDebit);
+  setMoney(foot.getCell('col8'), total.closingCredit);
+  foot.font = { bold: true };
+}
+
+function buildB09Sheet(workbook: ExcelJS.Workbook, b09: B09NotesReport, period: string, from: string, to: string): ExcelJS.Worksheet {
+  const sheet = workbook.addWorksheet('B09-DNN');
+  sheet.columns = [
+    { key: 'col1', width: 16 },
+    { key: 'col2', width: 44 },
+    { key: 'col3', width: 20 },
+    { key: 'col4', width: 20 },
+    { key: 'col5', width: 20 },
+    { key: 'col6', width: 20 },
+    { key: 'col7', width: 20 },
+    { key: 'col8', width: 20 },
+  ];
+  const r1 = sheet.addRow([]);
+  setText(r1.getCell('col1'), DRAFT_NOTICE);
+  r1.font = { bold: true, color: { argb: 'FFB45309' } };
+  const r2 = sheet.addRow([]);
+  setText(r2.getCell('col1'), B09_DRAFT_NOTICE);
+  r2.font = { bold: true, color: { argb: 'FFB45309' } };
+  const r3 = sheet.addRow([]);
+  setText(r3.getCell('col1'), `Thuyết minh báo cáo tài chính (B09-DNN), kỳ ${period} (${from} đến ${to})`);
+  r3.font = { bold: true };
+  sheet.views = [{ state: 'frozen', ySplit: 3 }];
+
+  addMovementSection(sheet, '1. Tiền (TK 111, 112)', b09.cash.rows, b09.cash.total);
+  addPartySection(sheet, '2. Phải thu của khách hàng (TK 131 theo đối tượng)', 'Khách hàng', b09.receivables.rows, b09.receivables.total);
+  addMovementSection(sheet, '3. Hàng tồn kho (TK 151 - 157)', b09.inventories.rows, b09.inventories.total);
+
+  sheet.addRow([]);
+  const faTitle = sheet.addRow([]);
+  setText(faTitle.getCell('col1'), '4. Tài sản cố định hữu hình và vô hình (TK 211, 214)');
+  faTitle.font = { bold: true };
+  const faHead = sheet.addRow([]);
+  setText(faHead.getCell('col1'), 'Số hiệu TK');
+  setText(faHead.getCell('col2'), 'Chỉ tiêu');
+  setText(faHead.getCell('col3'), 'Số đầu kỳ');
+  setText(faHead.getCell('col4'), 'Tăng trong kỳ');
+  setText(faHead.getCell('col5'), 'Giảm trong kỳ');
+  setText(faHead.getCell('col6'), 'Số cuối kỳ');
+  faHead.font = { bold: true };
+  for (const item of [b09.fixedAssets.cost, b09.fixedAssets.accumulatedDepreciation]) {
+    const row = sheet.addRow([]);
+    setText(row.getCell('col1'), item.accountCode);
+    setText(row.getCell('col2'), item.label);
+    setMoney(row.getCell('col3'), item.opening);
+    setMoney(row.getCell('col4'), item.increase);
+    setMoney(row.getCell('col5'), item.decrease);
+    setMoney(row.getCell('col6'), item.closing);
+  }
+  const nbvRow = sheet.addRow([]);
+  setText(nbvRow.getCell('col2'), 'Giá trị còn lại của TSCĐ (211 - 214)');
+  setMoney(nbvRow.getCell('col3'), b09.fixedAssets.netBookValue.opening);
+  setMoney(nbvRow.getCell('col6'), b09.fixedAssets.netBookValue.closing);
+  nbvRow.font = { bold: true };
+
+  addPartySection(sheet, '5. Phải trả người bán (TK 331 theo đối tượng)', 'Nhà cung cấp', b09.payables.rows, b09.payables.total);
+  addMovementSection(sheet, '6. Vốn chủ sở hữu (TK 411, 421)', b09.equity.rows, b09.equity.total);
+
+  return sheet;
 }

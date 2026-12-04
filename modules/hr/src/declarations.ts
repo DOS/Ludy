@@ -8,7 +8,7 @@
 //
 // The layout is described, not drawn: a document is sheets of typed columns and rows (text, money, count), so the xlsx file and the print view are two renderings of the same data and
 // cannot disagree. Text is always text: a renderer must write every `text` cell as a string cell, never a formula (see the kernel's export route).
-import { money, parseTaxCode, type DecimalValue as Decimal } from '@ludy/l10n-vn';
+import { Decimal, money, parseTaxCode, type DecimalValue } from '@ludy/l10n-vn';
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Names, layout versions and the draft banner
@@ -18,7 +18,7 @@ import { money, parseTaxCode, type DecimalValue as Decimal } from '@ludy/l10n-vn
 export const DECLARATION_NOTICE = 'Bảng kê để khai báo';
 export const DECLARATION_NOT_SENT = 'Ludy không nộp và không ký tờ khai: bạn tự khai và ký trên kênh chính thức của cơ quan bảo hiểm xã hội hoặc cơ quan thuế.';
 
-export const DECLARATION_KINDS = ['d02lt', 'kk', 'qtt', 'certificate'] as const;
+export const DECLARATION_KINDS = ['d02lt', 'kk', 'qtt', 'certificate', '01bhsb', '20dkthtct'] as const;
 export type DeclarationKind = (typeof DECLARATION_KINDS)[number];
 
 /** The layout version of each document: bump the suffix when a column is added, moved or renamed, so a file says which layout it has. */
@@ -27,13 +27,22 @@ export const DECLARATION_LAYOUTS: Readonly<Record<DeclarationKind, { form: strin
   kk: { form: '05/KK-TNCN và bảng kê (Thông tư 89/2026/TT-BTC)', version: 'ludy-hr-05kk/1' },
   qtt: { form: '05/QTT-TNCN và bảng kê (Thông tư 89/2026/TT-BTC)', version: 'ludy-hr-05qtt/1' },
   certificate: { form: '03/TNCN chứng từ khấu trừ thuế (Thông tư 91/2026/TT-BTC)', version: 'ludy-hr-03tncn/1' },
+  '01bhsb': { form: '01B-HSB danh sách đề nghị hưởng chế độ BHXH (Quyết định 166/QĐ-BHXH)', version: 'ludy-hr-01bhsb/1' },
+  '20dkthtct': { form: '20-ĐK-TH-TCT bảng tổng hợp đăng ký người phụ thuộc (Thông tư 86/2024/TT-BTC)', version: 'ludy-hr-20dkthtct/1' },
 };
 
 /**
- * The plan rows a declaration rests on, still unconfirmed until the accountant flips them (#2535): 9 (the D02-LT), 14 (the quarterly and annual PIT
- * forms and their filing), 15 (the withholding certificate). The banner names them so a person never files a draft by mistake.
+ * The plan rows a declaration rests on, still unconfirmed until the accountant flips them (#2535): 9 (the D02-LT & 01B-HSB), 14 (the quarterly/annual PIT
+ * forms and 20-DK-TH-TCT dependent filing), 15 (the withholding certificate). The banner names them so a person never files a draft by mistake.
  */
-export const UNCONFIRMED_PLAN_ROWS: Readonly<Record<DeclarationKind, readonly number[]>> = { d02lt: [9], kk: [14], qtt: [14], certificate: [15] };
+export const UNCONFIRMED_PLAN_ROWS: Readonly<Record<DeclarationKind, readonly number[]>> = {
+  d02lt: [9],
+  kk: [14],
+  qtt: [14],
+  certificate: [15],
+  '01bhsb': [9],
+  '20dkthtct': [14],
+};
 export const PLAN_ROWS_CONFIRMED: ReadonlySet<number> = new Set<number>();
 
 const draftBanner = (kind: DeclarationKind): string | null => {
@@ -156,8 +165,8 @@ export interface DeclarationLine {
 }
 
 const text = (value: string | null | undefined): string => value ?? '';
-const fixed = (value: Decimal): string => value.toDecimalPlaces(2).toFixed(2);
-const zero = (): Decimal => money(0);
+const fixed = (value: DecimalValue): string => value.toDecimalPlaces(2).toFixed(2);
+const zero = (): DecimalValue => money(0);
 const byName = <T extends { name: string; employeeId: string }>(a: T, b: T): number => a.name.localeCompare(b.name, 'vi') || a.employeeId.localeCompare(b.employeeId);
 const monthOf = (day: string): string => day.slice(0, 7);
 
@@ -237,15 +246,15 @@ function assessableNote(lines: readonly DeclarationLine[]): string | null {
   return n === 0 ? null : `${n} dòng điều chỉnh không có chi tiết thu nhập tính thuế: cột Thu nhập tính thuế chưa gồm phần điều chỉnh của chúng (thuế đã khấu trừ thì đã gồm).`;
 }
 
-const exemptOf = (b: DeclarationBreakdown | null): Decimal =>
+const exemptOf = (b: DeclarationBreakdown | null): DecimalValue =>
   b === null
     ? zero()
     : money(b.tax.exemptMealCash)
         .plus(b.tax.exemptOtherAllowances ?? 0)
         .plus(b.tax.exemptOvertime)
         .plus(b.tax.exemptNightWork);
-const deductionsOf = (b: DeclarationBreakdown | null): Decimal => (b === null ? zero() : money(b.tax.personalDeduction).plus(b.tax.dependentDeduction).plus(b.tax.pensionDeduction));
-const fundWage = (b: DeclarationBreakdown | null, fund: InsuranceFundKey): Decimal => money(b?.insurance.funds.find((f) => f.fund === fund)?.wage);
+const deductionsOf = (b: DeclarationBreakdown | null): DecimalValue => (b === null ? zero() : money(b.tax.personalDeduction).plus(b.tax.dependentDeduction).plus(b.tax.pensionDeduction));
+const fundWage = (b: DeclarationBreakdown | null, fund: InsuranceFundKey): DecimalValue => money(b?.insurance.funds.find((f) => f.fund === fund)?.wage);
 
 function header(employer: DeclarationEmployer, rows: { label: string; value: string }[]): { label: string; value: string }[] {
   return [{ label: 'Đơn vị', value: employer.name }, { label: 'Mã số thuế', value: text(employer.taxCode) }, { label: 'Địa chỉ', value: text(employer.address) }, ...rows];
@@ -292,7 +301,7 @@ export interface D02LtInput {
   approvedMonths?: readonly string[];
 }
 
-const insuredWage = (line: DeclarationLine | undefined): Decimal | null => {
+const insuredWage = (line: DeclarationLine | undefined): DecimalValue | null => {
   if (!line?.breakdown || line.breakdown.insurance.suspended !== null) return null;
   const wage = INSURANCE_FUND_KEYS.reduce((acc, fund) => acc.plus(fundWage(line.breakdown, fund)), zero());
   return wage.isZero() ? null : wage;
@@ -444,13 +453,13 @@ export const quarterMonths = (quarter: string): string[] => {
 interface PersonTotals {
   person: DeclarationPerson;
   months: Set<string>;
-  gross: Decimal;
-  exempt: Decimal;
-  insurance: Decimal;
-  deductions: Decimal;
-  assessable: Decimal;
-  taxable: Decimal;
-  pit: Decimal;
+  gross: DecimalValue;
+  exempt: DecimalValue;
+  insurance: DecimalValue;
+  deductions: DecimalValue;
+  assessable: DecimalValue;
+  taxable: DecimalValue;
+  pit: DecimalValue;
 }
 const newTotals = (person: DeclarationPerson): PersonTotals => ({ person, months: new Set(), gross: zero(), exempt: zero(), insurance: zero(), deductions: zero(), assessable: zero(), taxable: zero(), pit: zero() });
 function add(t: PersonTotals, line: DeclarationLine): void {
@@ -495,7 +504,7 @@ function scheduleRow(t: PersonTotals, seq: number, note: string): Record<string,
 }
 
 function scheduleTotals(list: PersonTotals[]): Record<string, string> {
-  const total = (pick: (t: PersonTotals) => Decimal) => fixed(list.reduce((acc, t) => acc.plus(pick(t)), zero()));
+  const total = (pick: (t: PersonTotals) => DecimalValue) => fixed(list.reduce((acc, t) => acc.plus(pick(t)), zero()));
   return { name: 'Cộng', gross: total((t) => t.gross), exempt: total((t) => t.exempt), insurance: total((t) => t.insurance), deductions: total((t) => t.deductions), assessable: total((t) => t.assessable), pit: total((t) => t.pit) };
 }
 
@@ -826,7 +835,7 @@ export function buildCertificatesListing(input: CertificateInput): { document: D
         progressiveLines.push(line);
       }
     }
-    const flatGroups: { month: string; group: DeclarationLine[]; net: Decimal }[] = [];
+    const flatGroups: { month: string; group: DeclarationLine[]; net: DecimalValue }[] = [];
     for (const month of [...flatByMonth.keys()].sort()) {
       const group = flatByMonth.get(month) as DeclarationLine[];
       const net = group.reduce((acc, l) => acc.plus(l.pit), zero());
@@ -899,4 +908,265 @@ export function buildCertificatesListing(input: CertificateInput): { document: D
   if (refunds.length > 0) notes.push(`Có điều chỉnh hoàn thuế cần đối chiếu với chứng từ đã cấp: ${refunds.join('; ')}.`);
   const document = documentOf('certificate', `${DECLARATION_NOTICE} dữ liệu chứng từ 03/TNCN năm ${input.year}`, header(input.employer, [{ label: 'Năm', value: String(input.year) }]), [certificates, skipped], notes);
   return { document, certified, authorizers: new Set(authorized.map((p) => p.employeeId)) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// 01B-HSB: BHXH sickness & maternity benefit claim list for a month
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+export type Bhxh01BhsbClaimKind = 'sickness_bhxh' | 'maternity_bhxh';
+
+export interface Bhxh01BhsbClaim {
+  employeeId: string;
+  name: string;
+  erased: boolean;
+  birthDate: string | null;
+  identityNumber: string | null;
+  insuranceNumber: string | null;
+  claimKind: Bhxh01BhsbClaimKind;
+  startOn: string | null;
+  endOn: string | null;
+  days: string;
+  hospitalDischargeOn: string | null;
+  bhxhCertificateNo: string | null;
+  insuredWage: string | null;
+  source: 'request' | 'ledger';
+}
+
+export interface Bhxh01BhsbInput {
+  month: string;
+  employer: DeclarationEmployer;
+  claims: readonly Bhxh01BhsbClaim[];
+  priorApprovedMonth: string | null;
+}
+
+const BHXH_BENEFIT_LABELS: Record<Bhxh01BhsbClaimKind, string> = {
+  sickness_bhxh: 'Ốm đau (hưởng BHXH)',
+  maternity_bhxh: 'Thai sản (hưởng BHXH)',
+};
+
+/**
+ * Estimates draft reference BHXH benefit using decimal.js (never JS float arithmetic):
+ * - Sickness: 75% * (insuredWage / 24) * days (Law on SI Art. 28)
+ * - Maternity: 100% * (insuredWage / 30) * days (Law on SI Art. 39 daily proration reference)
+ */
+export function estimateBhxhBenefitReference(claimKind: Bhxh01BhsbClaimKind, insuredWage: string | null, days: string): string {
+  if (insuredWage === null) return '0';
+  const wage = money(insuredWage);
+  if (wage.lte(0)) return '0';
+  const d = money(days);
+  if (d.lte(0)) return '0';
+  const raw =
+    claimKind === 'sickness_bhxh'
+      ? wage.div(24).mul(money('0.75')).mul(d)
+      : wage.div(30).mul(d);
+  return raw.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed();
+}
+
+export function build01Bhsb(input: Bhxh01BhsbInput): DeclarationDocument {
+  const sorted = [...input.claims].sort(
+    (a, b) =>
+      byName({ name: a.name, employeeId: a.employeeId }, { name: b.name, employeeId: b.employeeId }) ||
+      (a.startOn ?? '').localeCompare(b.startOn ?? '') ||
+      a.claimKind.localeCompare(b.claimKind),
+  );
+  let totalBenefit = zero();
+  let missingInsurance = 0;
+  let missingDischargeDate = 0;
+  let missingWage = 0;
+  const rows: Record<string, string>[] = sorted.map((c, index) => {
+    const benefit = estimateBhxhBenefitReference(c.claimKind, c.insuredWage, c.days);
+    totalBenefit = totalBenefit.plus(money(benefit));
+    const issues: string[] = [];
+    if (!c.erased && !c.insuranceNumber) {
+      missingInsurance += 1;
+      issues.push('Thiếu mã số BHXH');
+    }
+    if (!c.erased && !c.hospitalDischargeOn) {
+      missingDischargeDate += 1;
+      issues.push('Thiếu ngày giấy ra viện / chứng từ');
+    }
+    if (c.insuredWage === null) {
+      missingWage += 1;
+      issues.push('Chưa có tiền lương đóng BHXH làm căn cứ');
+    }
+    if (c.source === 'ledger') {
+      issues.push('Nhập từ bảng công/nghỉ phép (chưa có ngày chi tiết từ đơn)');
+    }
+    return {
+      seq: String(index + 1),
+      name: c.name,
+      birthDate: text(c.birthDate),
+      identityNumber: text(c.identityNumber),
+      insuranceNumber: text(c.insuranceNumber),
+      benefitKind: BHXH_BENEFIT_LABELS[c.claimKind],
+      startOn: text(c.startOn),
+      endOn: text(c.endOn),
+      days: money(c.days).toDecimalPlaces(2).toFixed(),
+      hospitalDischargeOn: text(c.hospitalDischargeOn),
+      certificateNo: text(c.bhxhCertificateNo),
+      insuredWage: c.insuredWage !== null ? fixed(money(c.insuredWage)) : '',
+      estimatedBenefit: fixed(money(benefit)),
+      note: issues.join('; '),
+    };
+  });
+
+  const sheet: DeclarationSheet = {
+    name: '01B-HSB',
+    title: `Danh sách đề nghị giải quyết hưởng chế độ ốm đau, thai sản tháng ${input.month}`,
+    columns: [
+      { key: 'seq', header: 'STT', kind: 'count' },
+      { key: 'name', header: 'Họ và tên', kind: 'text' },
+      { key: 'birthDate', header: 'Ngày sinh', kind: 'text' },
+      { key: 'identityNumber', header: 'Số định danh cá nhân', kind: 'text' },
+      { key: 'insuranceNumber', header: 'Mã số BHXH', kind: 'text' },
+      { key: 'benefitKind', header: 'Chế độ đề nghị', kind: 'text' },
+      { key: 'startOn', header: 'Từ ngày', kind: 'text' },
+      { key: 'endOn', header: 'Đến ngày', kind: 'text' },
+      { key: 'days', header: 'Số ngày nghỉ trong kỳ', kind: 'text' },
+      { key: 'hospitalDischargeOn', header: 'Ngày giấy ra viện / chứng từ', kind: 'text' },
+      { key: 'certificateNo', header: 'Số chứng từ BHXH', kind: 'text' },
+      { key: 'insuredWage', header: 'Tiền lương đóng BHXH căn cứ', kind: 'money' },
+      { key: 'estimatedBenefit', header: 'Mức hưởng dự kiến tham khảo', kind: 'money' },
+      { key: 'note', header: 'Ghi chú kiểm tra', kind: 'text' },
+    ],
+    rows,
+    ...(rows.length > 0 ? { totals: { name: 'Tổng cộng (tham khảo)', estimatedBenefit: fixed(totalBenefit) } } : {}),
+  };
+
+  const notes = [
+    'Đây là bảng kê nháp theo mẫu 01B-HSB để đơn vị đối chiếu chứng từ (giấy ra viện, giấy chứng nhận nghỉ việc hưởng BHXH, giấy khai sinh) và tự nộp trên Cổng Dịch vụ công BHXH.',
+    'Mức hưởng dự kiến chỉ mang tính tham khảo (ốm đau 75%/24 ngày, thai sản 100%/30 ngày); cơ quan BHXH quyết định mức hưởng chính thức theo quá trình đóng.',
+  ];
+  if (input.priorApprovedMonth) {
+    notes.push(`Tiền lương đóng BHXH căn cứ lấy từ bảng lương đã duyệt gần nhất (${input.priorApprovedMonth}) hoặc mức lương hợp đồng hiện hành.`);
+  } else {
+    notes.push('Chưa có bảng lương đã duyệt tháng liền kề trước đó: mức lương đóng BHXH tham chiếu từ hợp đồng hiện hành nếu có.');
+  }
+  if (missingInsurance > 0) notes.push(`${missingInsurance} trường hợp chưa có mã số BHXH: cần bổ sung trước khi nộp hồ sơ.`);
+  if (missingDischargeDate > 0) notes.push(`${missingDischargeDate} trường hợp chưa có ngày giấy ra viện / chứng từ y tế.`);
+  if (missingWage > 0) notes.push(`${missingWage} trường hợp chưa xác định được mức lương đóng BHXH làm căn cứ.`);
+
+  return documentOf(
+    '01bhsb',
+    `${DECLARATION_NOTICE} 01B-HSB tháng ${input.month}`,
+    header(input.employer, [{ label: 'Tháng', value: input.month }]),
+    [sheet],
+    notes,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// 20-ĐK-TH-TCT: PIT dependent batch registration worksheet
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+export interface Dependent20DkRow {
+  employeeId: string;
+  employeeName: string;
+  employeeTaxCode: string | null;
+  employeeIdentityNumber: string | null;
+  dependentId: string;
+  dependentName: string;
+  relationship: 'child' | 'spouse' | 'parent' | 'other';
+  birthDate: string | null;
+  identityNumber: string | null;
+  taxCode: string | null;
+  registeredOn: string;
+  endedOn: string | null;
+  erased: boolean;
+}
+
+export interface Dependent20DkInput {
+  period: string;
+  employer: DeclarationEmployer;
+  dependents: readonly Dependent20DkRow[];
+  pendingRequestCount?: number;
+}
+
+const DEPENDENT_RELATION_LABELS: Record<Dependent20DkRow['relationship'], string> = {
+  child: 'Con',
+  spouse: 'Vợ/chồng',
+  parent: 'Cha/mẹ',
+  other: 'Khác',
+};
+
+export function build20Dkthtct(input: Dependent20DkInput): DeclarationDocument {
+  const sorted = [...input.dependents].sort(
+    (a, b) =>
+      byName({ name: a.employeeName, employeeId: a.employeeId }, { name: b.employeeName, employeeId: b.employeeId }) ||
+      a.registeredOn.localeCompare(b.registeredOn) ||
+      a.dependentName.localeCompare(b.dependentName, 'vi') ||
+      a.dependentId.localeCompare(b.dependentId),
+  );
+  let missingDepTax = 0;
+  let missingDepBirth = 0;
+  let missingEmpTax = 0;
+  const rows: Record<string, string>[] = sorted.map((d, index) => {
+    const issues: string[] = [];
+    if (!d.erased && !d.taxCode) {
+      missingDepTax += 1;
+      issues.push(d.identityNumber ? 'Chưa có MST NPT riêng (có CCCD để đối chiếu)' : 'Thiếu MST và số định danh NPT');
+    }
+    if (!d.erased && !d.birthDate) {
+      missingDepBirth += 1;
+      issues.push('Thiếu ngày sinh NPT');
+    }
+    if (!d.erased && !d.employeeTaxCode) {
+      missingEmpTax += 1;
+      issues.push('Thiếu MST người nộp thuế');
+    }
+    return {
+      seq: String(index + 1),
+      employeeName: d.employeeName,
+      employeeTaxCode: text(d.employeeTaxCode),
+      employeeIdentityNumber: text(d.employeeIdentityNumber),
+      dependentName: d.dependentName,
+      birthDate: text(d.birthDate),
+      identityNumber: text(d.identityNumber),
+      taxCode: text(d.taxCode),
+      relationship: DEPENDENT_RELATION_LABELS[d.relationship],
+      registeredOn: d.registeredOn,
+      endedOn: text(d.endedOn),
+      note: issues.join('; '),
+    };
+  });
+
+  const sheet: DeclarationSheet = {
+    name: '20-DK-TH-TCT',
+    title: `Bảng tổng hợp đăng ký người phụ thuộc giảm trừ gia cảnh kỳ ${input.period}`,
+    columns: [
+      { key: 'seq', header: 'STT', kind: 'count' },
+      { key: 'employeeName', header: 'Họ và tên người nộp thuế', kind: 'text' },
+      { key: 'employeeTaxCode', header: 'MST người nộp thuế', kind: 'text' },
+      { key: 'employeeIdentityNumber', header: 'Số định danh người nộp thuế', kind: 'text' },
+      { key: 'dependentName', header: 'Họ và tên người phụ thuộc', kind: 'text' },
+      { key: 'birthDate', header: 'Ngày sinh NPT', kind: 'text' },
+      { key: 'identityNumber', header: 'Số định danh / CCCD NPT', kind: 'text' },
+      { key: 'taxCode', header: 'Mã số thuế NPT', kind: 'text' },
+      { key: 'relationship', header: 'Quan hệ với NNT', kind: 'text' },
+      { key: 'registeredOn', header: 'Giảm trừ từ', kind: 'text' },
+      { key: 'endedOn', header: 'Kết thúc giảm trừ', kind: 'text' },
+      { key: 'note', header: 'Ghi chú kiểm tra', kind: 'text' },
+    ],
+    rows,
+  };
+
+  const notes = [
+    'Đây là bảng kê nháp theo mẫu 20-ĐK-TH-TCT để đơn vị rà soát và tự nộp trên Cổng Thuế điện tử (thuedientu.gdt.gov.vn) hoặc HTKK.',
+    'Ludy không lưu trữ ảnh CCCD/giấy khai sinh gốc của người phụ thuộc; chỉ người dùng đã được xác thực mới mở được mã số thuế và số định danh khi xuất bảng kê.',
+  ];
+  if (missingDepTax > 0) notes.push(`${missingDepTax} người phụ thuộc chưa có mã số thuế riêng trong hồ sơ.`);
+  if (missingDepBirth > 0) notes.push(`${missingDepBirth} người phụ thuộc chưa có ngày sinh (cần bổ sung để theo dõi hạn 18 tuổi).`);
+  if (missingEmpTax > 0) notes.push(`${missingEmpTax} người nộp thuế chưa có mã số thuế trong hồ sơ.`);
+  if ((input.pendingRequestCount ?? 0) > 0) {
+    notes.push(`Còn ${input.pendingRequestCount} yêu cầu đăng ký người phụ thuộc do nhân viên gửi đang chờ duyệt trên /hr/employees (chưa đưa vào bảng kê này).`);
+  }
+
+  return documentOf(
+    '20dkthtct',
+    `${DECLARATION_NOTICE} 20-ĐK-TH-TCT kỳ ${input.period}`,
+    header(input.employer, [{ label: 'Kỳ', value: input.period }]),
+    [sheet],
+    notes,
+  );
 }

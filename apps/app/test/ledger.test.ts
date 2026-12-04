@@ -1,7 +1,7 @@
 // The ledger reports screen's period picker and balance display (issue #321).
 import { describe, expect, it } from 'vitest';
 import { LEDGER_PERIOD_PATTERN } from '@ludy/kernel-contract';
-import { b02Comparison, balanceSide, columnAmount, defaultLedgerPeriod, ledgerPeriodKey, switchLedgerKind } from '../src/lib/ledger.ts';
+import { b02Comparison, balanceSide, columnAmount, defaultLedgerPeriod, ledgerChoiceOf, ledgerPeriodKey, ledgerYearOptions, switchLedgerKind } from '../src/lib/ledger.ts';
 
 describe('ledger period picker', () => {
   it('builds the period the server expects', () => {
@@ -25,6 +25,18 @@ describe('ledger period picker', () => {
     expect(switchLedgerKind({ kind: 'year', year: 2025, index: 1 }, 'quarter')).toEqual({ kind: 'quarter', year: 2025, index: 1 });
     const same = { kind: 'year' as const, year: 2026, index: 1 };
     expect(switchLedgerKind(same, 'year')).toBe(same);
+  });
+
+  it('offers the current fiscal year when fiscalYearEndMonth is not December', () => {
+    const may2026 = new Date(2026, 4, 15);
+    expect(ledgerYearOptions(may2026, 12)[0]).toBe(2026);
+    expect(ledgerYearOptions(may2026, 3)[0]).toBe(2027);
+    expect(ledgerChoiceOf('2027', may2026, 3)).toEqual({ kind: 'year', year: 2027, index: 1 });
+    // Switching between calendar month/quarter and fiscal year preserves the active fiscal period (#1404).
+    expect(switchLedgerKind({ kind: 'month', year: 2026, index: 5 }, 'year', 3, may2026)).toEqual({ kind: 'year', year: 2027, index: 1 });
+    expect(switchLedgerKind({ kind: 'quarter', year: 2026, index: 2 }, 'year', 3, may2026)).toEqual({ kind: 'year', year: 2027, index: 1 });
+    expect(switchLedgerKind({ kind: 'year', year: 2027, index: 1 }, 'month', 3, may2026)).toEqual({ kind: 'month', year: 2026, index: 4 });
+    expect(switchLedgerKind({ kind: 'year', year: 2027, index: 1 }, 'quarter', 3, may2026)).toEqual({ kind: 'quarter', year: 2026, index: 2 });
   });
 });
 

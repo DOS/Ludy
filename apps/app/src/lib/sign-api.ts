@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Typed eSign API client aligned with #3323 core commands/queries, #3324 public ceremony routes, and #3351 Vy AI (#3325).
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { createORPCClient } from '@orpc/client';
 import { RPCLink } from '@orpc/client/fetch';
 import type { ContractRouterClient } from '@orpc/contract';
 import {
+  SIGN_BULK_CHECK_ROWS_MAX,
+  SIGN_BULK_MAX_RECIPIENTS,
+  SIGN_BULK_MAX_RETRY_ATTEMPTS,
+  SIGN_BULK_MFA_THRESHOLD,
+  SIGN_BULK_RECIPIENT_STATUSES,
   SIGN_COMMENT_BODY_MAX,
   SIGN_COMMENT_QUOTE_MAX,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
@@ -20,6 +26,20 @@ import {
   type SignAiSuggestLogicResult,
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
+  type SignBulkCancelResult,
+  type SignBulkCheckListInput,
+  type SignBulkCheckListResult,
+  type SignBulkCreateInput,
+  type SignBulkCreateResult,
+  type SignBulkGetResult,
+  type SignBulkListInput,
+  type SignBulkListResult,
+  type SignBulkMintLinkResult,
+  type SignBulkRecipientStatus,
+  type SignBulkRetryFailedResult,
+  type SignBulkSourceKind,
+  type SignBulkStatus,
+  type SignBulkSummary,
   type SignCommentDraftReplyResult,
   type SignCommentReplyResult,
   type SignCommentResolveResult,
@@ -85,7 +105,7 @@ import {
   type SignWebhookListResult,
   type SignWebhookRecord,
 } from '@ludy/kernel-contract';
-import { apiFetch, client, clientForOrg, fetchFile, getCurrentOrg, orglessClient, uploadFiles } from './api.ts';
+import { apiFetch, client, clientForOrg, fetchFile, getCurrentOrg, orpc, orglessClient, uploadFiles } from './api.ts';
 import { apiUrl, serverOrigin } from './api-base.ts';
 import * as authMod from './auth.ts';
 import {
@@ -115,6 +135,11 @@ import type {
 } from './sign-fields.ts';
 
 export {
+  SIGN_BULK_CHECK_ROWS_MAX,
+  SIGN_BULK_MAX_RECIPIENTS,
+  SIGN_BULK_MAX_RETRY_ATTEMPTS,
+  SIGN_BULK_MFA_THRESHOLD,
+  SIGN_BULK_RECIPIENT_STATUSES,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
@@ -128,7 +153,22 @@ export const SIGN_PACKET_MAX_BYTES = 25 * 1024 * 1024;
 export type {
   SignAiSuggestLogicResult,
   SignAuditReadinessAiResult,
+  SignBulkCancelResult,
+  SignBulkCheckListInput,
+  SignBulkCheckListResult,
+  SignBulkCreateInput,
+  SignBulkCreateResult,
+  SignBulkGetResult,
+  SignBulkListInput,
+  SignBulkListResult,
+  SignBulkMintLinkResult,
+  SignBulkRecipientStatus,
+  SignBulkRetryFailedResult,
+  SignBulkSourceKind,
+  SignBulkStatus,
+  SignBulkSummary,
   SignContractDraftVariables,
+  SignDeliveryMode,
   SignDependencyFieldValue,
   SignDepositProfileContract,
   SignDepositProfileUpsertInput,
@@ -231,6 +271,7 @@ export interface SignEnvelopeSummary {
 
 export interface SignSignerRecord {
   id: string;
+  userId?: string | null | undefined;
   routingOrder: number;
   signerRole: SignSignerRole;
   roleLabel: string | null;
@@ -517,6 +558,11 @@ export type PublicSignViewState =
       signerRole?: SignSignerRole;
       inPerson?: boolean;
       deposit?: SignPublicDepositSummary | null;
+    }
+  | {
+      state: 'preparing' | 'prepare_failed';
+      orgName: string;
+      title: string;
     }
   | {
       state: 'declined' | 'expired' | 'voided';
@@ -985,6 +1031,8 @@ export const signApi = {
   }) => client.sign.signer.correct_recipient(input),
   startInPersonSigning: (envelopeId: string, signerId: string, expiresInMinutes?: number) =>
     client.sign.signer.start_in_person({ envelopeId, signerId, ...(expiresInMinutes ? { expiresInMinutes } : {}) }),
+  startSelfSign: (envelopeId: string, signerId: string) =>
+    client.sign.signer.start_self_sign({ envelopeId, signerId }),
   setFields: (
     envelopeId: string,
     fields: Array<{
@@ -1125,8 +1173,16 @@ export const signApi = {
       routingOrder: number;
       deliveryMode: SignDeliveryMode;
       requireEmailOtp: boolean;
+      fixedUserId?: string | null;
     }>,
-  ) => client.sign.template.roles_set({ templateId, roles, idempotencyKey: crypto.randomUUID() }),
+    routingMode?: SignRoutingMode,
+  ) =>
+    client.sign.template.roles_set({
+      templateId,
+      roles,
+      ...(routingMode !== undefined ? { routingMode } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
   setTemplateFields: (
     templateId: string,
     fields: Array<{
@@ -1395,7 +1451,159 @@ export const signApi = {
     client.sign.dossier.readiness(input),
   analyzeDossierReadiness: (input: SignAuditReadinessAiInput = {}) =>
     client.sign.dossier.ai_readiness(input),
+  listBulkBatches: (input: Partial<SignBulkListInput> = {}): Promise<SignBulkListResult> =>
+    client.sign.bulk.list({ limit: 50, ...input }),
+  getBulkBatch: (bulkSendId: string): Promise<SignBulkGetResult> =>
+    client.sign.bulk.get({ bulkSendId }),
+  createBulkBatch: (input: SignBulkCreateInput): Promise<SignBulkCreateResult> =>
+    client.sign.bulk.create({
+      ...input,
+      idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+    }),
+  cancelBulkBatch: (bulkSendId: string): Promise<SignBulkCancelResult> =>
+    client.sign.bulk.cancel({ bulkSendId, idempotencyKey: crypto.randomUUID() }),
+  retryFailedBulkBatch: (input: { bulkSendId: string; recipientIds?: string[] }): Promise<SignBulkRetryFailedResult> =>
+    client.sign.bulk.retry_failed({ ...input, idempotencyKey: crypto.randomUUID() }),
+  mintBulkRecipientLink: (input: {
+    bulkSendId: string;
+    recipientId: string;
+    expiresInHours?: number;
+  }): Promise<SignBulkMintLinkResult> =>
+    client.sign.bulk.mint_link({ expiresInHours: 168, ...input }),
+  checkBulkList: (input: SignBulkCheckListInput): Promise<SignBulkCheckListResult> =>
+    client.sign.bulk.check_list(input),
 };
+
+export const signBulkKeys = {
+  all: ['sign', 'bulk'] as const,
+  lists: () => ['sign', 'bulk', 'list'] as const,
+  list: (input: Partial<SignBulkListInput> = {}) => ['sign', 'bulk', 'list', input] as const,
+  details: () => ['sign', 'bulk', 'detail'] as const,
+  detail: (bulkSendId: string) => ['sign', 'bulk', 'detail', bulkSendId] as const,
+};
+
+export function isSignBulkActiveStatus(status: SignBulkStatus | null | undefined): boolean {
+  return status === 'queued' || status === 'processing';
+}
+
+export function shouldPollSignBulkBatch(batch: Pick<SignBulkSummary, 'status' | 'finishedAt'> | null | undefined): boolean {
+  if (!batch) return false;
+  return isSignBulkActiveStatus(batch.status) || (batch.status === 'cancelled' && !batch.finishedAt);
+}
+
+export function useSignBulkBatches(input: Partial<SignBulkListInput> = {}, options: { enabled?: boolean } = {}) {
+  const hasOrpc = Boolean(
+    (orpc as { sign?: { bulk?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).sign?.bulk?.list?.queryOptions,
+  );
+  const queryInput: Partial<SignBulkListInput> = { limit: 50, ...input };
+  return useQuery({
+    ...(hasOrpc
+      ? orpc.sign.bulk.list.queryOptions({ input: queryInput })
+      : {
+          queryKey: signBulkKeys.list(queryInput),
+          queryFn: () => signApi.listBulkBatches(queryInput),
+        }),
+    enabled: options.enabled ?? true,
+    refetchInterval: (query) => {
+      const data = query.state.data as SignBulkListResult | undefined;
+      return data?.items.some((b) => shouldPollSignBulkBatch(b)) ? 2500 : false;
+    },
+  });
+}
+
+export function useSignBulkBatch(bulkSendId: string, options: { enabled?: boolean } = {}) {
+  const hasOrpc = Boolean(
+    (orpc as { sign?: { bulk?: { get?: { queryOptions?: (args: unknown) => unknown } } } }).sign?.bulk?.get?.queryOptions,
+  );
+  return useQuery({
+    ...(hasOrpc
+      ? orpc.sign.bulk.get.queryOptions({ input: { bulkSendId } })
+      : {
+          queryKey: signBulkKeys.detail(bulkSendId),
+          queryFn: () => signApi.getBulkBatch(bulkSendId),
+        }),
+    enabled: Boolean(bulkSendId) && (options.enabled ?? true),
+    refetchInterval: (query) => {
+      const data = query.state.data as SignBulkGetResult | undefined;
+      return shouldPollSignBulkBatch(data?.batch) ? 2000 : false;
+    },
+  });
+}
+
+type OrpcSignBulkKeys = {
+  sign?: {
+    bulk?: {
+      key?: () => readonly unknown[];
+      list?: { key?: () => readonly unknown[] };
+      get?: { key?: (args: { input: { bulkSendId: string } }) => readonly unknown[] };
+    };
+  };
+};
+
+async function invalidateSignBulkQueries(qc: QueryClient, bulkSendId?: string): Promise<void> {
+  const bulkOrpc = (orpc as unknown as OrpcSignBulkKeys).sign?.bulk;
+  const tasks: Array<Promise<void>> = [
+    qc.invalidateQueries({ queryKey: signBulkKeys.all }),
+    qc.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+  ];
+  if (bulkSendId) {
+    tasks.push(qc.invalidateQueries({ queryKey: signBulkKeys.detail(bulkSendId) }));
+  }
+  if (bulkOrpc?.key) {
+    tasks.push(qc.invalidateQueries({ queryKey: bulkOrpc.key() }));
+  } else {
+    if (bulkOrpc?.list?.key) {
+      tasks.push(qc.invalidateQueries({ queryKey: bulkOrpc.list.key() }));
+    }
+    if (bulkSendId && bulkOrpc?.get?.key) {
+      tasks.push(qc.invalidateQueries({ queryKey: bulkOrpc.get.key({ input: { bulkSendId } }) }));
+    }
+  }
+  await Promise.all(tasks);
+}
+
+export function useCreateSignBulkMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SignBulkCreateInput) => signApi.createBulkBatch(input),
+    onSuccess: async (res) => {
+      await invalidateSignBulkQueries(qc, res.bulkSendId);
+    },
+  });
+}
+
+export function useCancelSignBulkMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (bulkSendId: string) => signApi.cancelBulkBatch(bulkSendId),
+    onSuccess: async (_res, bulkSendId) => {
+      await invalidateSignBulkQueries(qc, bulkSendId);
+    },
+  });
+}
+
+export function useRetryFailedSignBulkMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { bulkSendId: string; recipientIds?: string[] }) => signApi.retryFailedBulkBatch(input),
+    onSuccess: async (_res, vars) => {
+      await invalidateSignBulkQueries(qc, vars.bulkSendId);
+    },
+  });
+}
+
+export function useMintSignBulkLinkMutation() {
+  return useMutation({
+    mutationFn: (input: { bulkSendId: string; recipientId: string; expiresInHours?: number }) =>
+      signApi.mintBulkRecipientLink(input),
+  });
+}
+
+export function useCheckSignBulkListMutation() {
+  return useMutation({
+    mutationFn: (input: SignBulkCheckListInput) => signApi.checkBulkList(input),
+  });
+}
 
 export type {
   SignApiKeyRecord,
@@ -1594,6 +1802,7 @@ export interface SignTemplateRoleRecord {
   routingOrder: number;
   deliveryMode: SignDeliveryMode;
   requireEmailOtp: boolean;
+  fixedUserId?: string | null | undefined;
 }
 
 export interface SignTemplateFieldRecord {
@@ -2090,6 +2299,9 @@ export type PublicDirectSignViewState =
       pageCount: number;
       pageDimensions?: Array<{ pageNumber: number; widthPt: number; heightPt: number }>;
       fieldCount: number;
+      mergeVariables?: string[];
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
     };
 
@@ -2123,38 +2335,7 @@ export const publicDirectSignApi = {
       token,
       ...(otpSessionToken ? { otpSessionToken } : {}),
     });
-    if (raw.state === 'otp_required') {
-      return {
-        state: 'otp_required',
-        orgName: typeof raw.orgName === 'string' ? raw.orgName : '',
-        title: String(raw.title ?? ''),
-        description: typeof raw.description === 'string' ? raw.description : null,
-        roleLabel: typeof raw.roleLabel === 'string' ? raw.roleLabel : '',
-        signerRole: raw.signerRole === 'approver' ? 'approver' : 'signer',
-        requireEmailOtp: true,
-      };
-    }
-    return {
-      state: 'ready',
-      orgName: typeof raw.orgName === 'string' ? raw.orgName : '',
-      title: String(raw.title ?? ''),
-      description: typeof raw.description === 'string' ? raw.description : null,
-      message: typeof raw.message === 'string' ? raw.message : null,
-      roleLabel: typeof raw.roleLabel === 'string' ? raw.roleLabel : '',
-      signerRole: raw.signerRole === 'approver' ? 'approver' : 'signer',
-      emailRequired: Boolean(raw.emailRequired),
-      requireEmailOtp: Boolean(raw.requireEmailOtp),
-      otpVerified: Boolean(raw.otpVerified),
-      verifiedEmail: typeof raw.verifiedEmail === 'string' ? raw.verifiedEmail : null,
-      pageCount: Number(raw.pageCount ?? 1),
-      ...(Array.isArray(raw.pageDimensions)
-        ? { pageDimensions: raw.pageDimensions as Array<{ pageNumber: number; widthPt: number; heightPt: number }> }
-        : {}),
-      fieldCount: Number(raw.fieldCount ?? 0),
-      ...(normalizePublicSharedSummary(raw.sharedSummary)
-        ? { sharedSummary: normalizePublicSharedSummary(raw.sharedSummary) }
-        : {}),
-    };
+    return normalizePublicDirectView(raw);
   },
 
   pdf: async (token: string, otpSessionToken?: string | null): Promise<Uint8Array> => {
@@ -2182,12 +2363,19 @@ export const publicDirectSignApi = {
     throw new PublicSignError(response.status, data.code ?? 'SIGN_LINK_INVALID', data.message);
   },
 
-  start: (input: { token: string; name: string; email?: string | null; otpSessionToken?: string | null }) =>
+  start: (input: {
+    token: string;
+    name: string;
+    email?: string | null;
+    otpSessionToken?: string | null;
+    mergeValues?: Record<string, string>;
+  }) =>
     postPublicJson<PublicDirectStartResult>('/api/sign/direct/start', {
       token: input.token,
       name: input.name,
       ...(input.email ? { email: input.email } : {}),
       ...(input.otpSessionToken ? { otpSessionToken: input.otpSessionToken } : {}),
+      ...(input.mergeValues ? { mergeValues: input.mergeValues } : {}),
     }),
 };
 
@@ -2199,6 +2387,8 @@ export interface PublicHubTemplateItem {
   signerRole: 'signer' | 'approver';
   requireEmailOtp: boolean;
   pageCount: number;
+  hasMergeVariables?: boolean;
+  hasCountersigner?: boolean;
 }
 
 export interface PublicHubListResponse {
@@ -2240,6 +2430,16 @@ function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSi
       ? { pageDimensions: raw.pageDimensions as Array<{ pageNumber: number; widthPt: number; heightPt: number }> }
       : {}),
     fieldCount: Number(raw.fieldCount ?? 0),
+    ...(Array.isArray(raw.mergeVariables)
+      ? { mergeVariables: raw.mergeVariables.filter((v): v is string => typeof v === 'string') }
+      : {}),
+    ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
+    ...(raw.countersignerRoleLabel !== undefined
+      ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }
+      : {}),
+    ...(normalizePublicSharedSummary(raw.sharedSummary)
+      ? { sharedSummary: normalizePublicSharedSummary(raw.sharedSummary) }
+      : {}),
   };
 }
 
@@ -2302,13 +2502,21 @@ export const publicHubSignApi = {
     throw new PublicSignError(response.status, data.code ?? 'SIGN_LINK_INVALID', data.message);
   },
 
-  start: (input: { orgSlug: string; templateId: string; name: string; email?: string | null; otpSessionToken?: string | null }) =>
+  start: (input: {
+    orgSlug: string;
+    templateId: string;
+    name: string;
+    email?: string | null;
+    otpSessionToken?: string | null;
+    mergeValues?: Record<string, string>;
+  }) =>
     postPublicJson<PublicDirectStartResult>(publicHubPathOf(input.orgSlug), {
       action: 'start',
       templateId: input.templateId,
       name: input.name,
       ...(input.email ? { email: input.email } : {}),
       ...(input.otpSessionToken ? { otpSessionToken: input.otpSessionToken } : {}),
+      ...(input.mergeValues ? { mergeValues: input.mergeValues } : {}),
     }),
 };
 

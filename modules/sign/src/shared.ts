@@ -652,6 +652,7 @@ export async function sendDraftEnvelope(
       id: string;
       title: string;
       source_kind?: string | undefined;
+      created_by?: string | null | undefined;
       routing_mode: string;
       inspect_status: string;
       page_count: number | null;
@@ -666,6 +667,7 @@ export async function sendDraftEnvelope(
       role_label: string;
       email: string | null;
       delivery_mode: string;
+      user_id?: string | null;
       created_at: Date | string;
     }>;
     fields: ReadonlyArray<{
@@ -679,6 +681,10 @@ export async function sendDraftEnvelope(
       formula_json?: unknown;
     }>;
     userId: string;
+    actorType?: 'user' | 'system';
+    actorId?: string | null;
+    skipLinkTokenMint?: boolean;
+    extraEventPayload?: Record<string, unknown>;
   },
 ): Promise<{
   envelopeId: string;
@@ -740,6 +746,36 @@ export async function sendDraftEnvelope(
   const activeRoleSigners = signers.filter((s) => s.signer_role !== 'cc');
   if (activeRoleSigners.length === 0) {
     throw new DomainError('SIGN_NO_SIGNERS', 409, 'Envelope requires at least one signer or approver before sending');
+  }
+
+  if (row.source_kind === 'hr_contract' || row.source_kind === 'meeting_minutes') {
+    const linkCreatorId = row.created_by ?? userId;
+    const linkAssignedOthers = Array.from(
+      new Set(
+        activeRoleSigners
+          .filter((s) => s.user_id && s.delivery_mode !== 'email' && s.user_id !== linkCreatorId)
+          .map((s) => s.user_id!),
+      ),
+    );
+    if (linkAssignedOthers.length > 0) {
+      const roleRows = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['user_id', 'role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', 'in', linkAssignedOthers)
+        .execute();
+      const roleByUid = new Map(roleRows.map((m) => [m.user_id, m.role]));
+      for (const uid of linkAssignedOthers) {
+        const mRole = roleByUid.get(uid);
+        if (mRole !== 'owner' && mRole !== 'admin') {
+          throw new DomainError(
+            'SIGN_INVALID_SIGNER',
+            422,
+            'Link-delivery countersigning on confidential envelopes requires an owner, admin, or the envelope creator',
+          );
+        }
+      }
+    }
   }
 
   const sigCountBySigner = new Map<string, number>();
@@ -874,6 +910,12 @@ export async function sendDraftEnvelope(
       });
       continue;
     }
+    if (signer.user_id && signer.user_id !== userId) {
+      continue;
+    }
+    if (input.skipLinkTokenMint) {
+      continue;
+    }
     const rawToken = generateRawSigningToken();
     const tokenHash = hashSigningToken(rawToken);
     const { rows: minted } = await sql<{ id: string }>`
@@ -894,15 +936,22 @@ export async function sendDraftEnvelope(
     });
   }
 
+  const eventActorType = input.actorType ?? (ctx.actor.type === 'system' ? 'system' : 'user');
+  const eventActorId =
+    input.actorId !== undefined ? input.actorId : eventActorType === 'system' ? null : userId;
   await appendSigningEvent(ctx.trx, {
     orgId: ctx.orgId,
     envelopeId: row.id,
     eventType: 'envelope_sent',
-    actorType: 'user',
-    actorId: userId,
+    actorType: eventActorType,
+    actorId: eventActorId,
     actorLabel: actorLabelOfCtx(ctx),
     documentSha256: row.source_sha256,
-    payloadJson: { routingMode: row.routing_mode, activeSignerIds: dueIds },
+    payloadJson: {
+      routingMode: row.routing_mode,
+      activeSignerIds: dueIds,
+      ...input.extraEventPayload,
+    },
     occurredAt: ctx.now,
   });
   await enqueueSignWebhookEvent(ctx, {
@@ -929,4 +978,90 @@ export async function sendDraftEnvelope(
     version: nextVersion,
     links,
   };
+}
+
+export function rethrowSignInvalidSigner(err: unknown): never {
+  if (
+    err &&
+    typeof err === 'object' &&
+    'code' in err &&
+    (err as { code?: unknown }).code === '22023' &&
+    String((err as { message?: unknown }).message ?? '').includes('SIGN_INVALID_SIGNER')
+  ) {
+    throw new DomainError(
+      'SIGN_INVALID_SIGNER',
+      422,
+      'Assigned internal countersigner must be an active non-disabled writer in this organization',
+    );
+  }
+  throw err;
+}
+
+export async function isDirectLinkEnvelopeInTrx(
+  trx: CommandContext['trx'] | QueryContext['trx'],
+  orgId: string,
+  envelopeId: string,
+  directLinkId: string | null | undefined,
+): Promise<boolean> {
+  if (directLinkId != null) return true;
+  // Fall back to the immutable genesis event in case sign.org.cleanup pruned a revoked template_direct_link.
+  const originEvent = await trx
+    .selectFrom('ludy_sign.signing_event')
+    .select(['actor_label'])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .where('seq', '=', 1)
+    .executeTakeFirst();
+  return originEvent?.actor_label === 'system:sign-direct-link';
+}
+
+export async function expireEnvelopeInTrx(
+  ctx: CommandContext,
+  input: {
+    envelopeId: string;
+    nextVersion: number;
+    sourceSha256: string;
+    actorLabel: string;
+    eventPayload?: Record<string, unknown>;
+  },
+): Promise<void> {
+  await ctx.trx
+    .updateTable('ludy_sign.envelope')
+    .set({
+      status: 'expired',
+      expired_at: ctx.now,
+      version: input.nextVersion,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.envelopeId)
+    .execute();
+
+  await ctx.trx
+    .updateTable('ludy_sign.signer')
+    .set({ status: 'expired', updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('envelope_id', '=', input.envelopeId)
+    .where('status', 'in', ['waiting', 'pending', 'viewed'])
+    .execute();
+
+  await sql`SELECT ludy_sign.revoke_envelope_tokens(${input.envelopeId}::uuid)`.execute(ctx.trx);
+
+  await appendSigningEvent(ctx.trx, {
+    orgId: ctx.orgId,
+    envelopeId: input.envelopeId,
+    eventType: 'envelope_expired',
+    actorType: 'system',
+    actorLabel: input.actorLabel,
+    documentSha256: input.sourceSha256,
+    payloadJson: input.eventPayload ?? {},
+    occurredAt: ctx.now,
+  });
+
+  await enqueueSignWebhookEvent(ctx, {
+    envelopeId: input.envelopeId,
+    eventType: 'sign.envelope.expired',
+    status: 'expired',
+    occurredAt: ctx.now,
+  });
 }

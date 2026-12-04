@@ -794,4 +794,279 @@ suite('cash and bank vouchers (#327)', () => {
     const only2027 = await runtime.query<CashVoucher[]>('finance.vouchers.cash', { from: '2027-01-01', to: '2027-01-31', type: 'bank_credit' }, asViewer);
     expect(only2027.flatMap(cashRows).map((r) => r.voucherNo)).toEqual(rows.slice(1).map((r) => r.voucherNo));
   });
+
+  it('books 515 gain and 635 loss when settling foreign-currency invoices, closes rounding residue, enforces triggers and frees balance on reversal (#963)', async () => {
+    const usdXml = (num: string, rate = '25000', date = '2026-09-15') =>
+      new TextEncoder().encode(
+        FIXTURE.toString('utf8')
+          .replace('<SHDon>1234</SHDon>', `<SHDon>${num}</SHDon>`)
+          .replace('<NLap>2026-09-15</NLap>', `<NLap>${date}</NLap>`)
+          .replace('<DVTTe>VND</DVTTe>', '<DVTTe>USD</DVTTe>')
+          .replace('<TGia>1</TGia>', `<TGia>${rate}</TGia>`)
+          .replace('<DGia>1000000</DGia><ThTien>1000000</ThTien>', '<DGia>100</DGia><ThTien>100</ThTien>')
+          .replace('<DGia>500000</DGia><ThTien>1000000</ThTien>', '<DGia>50</DGia><ThTien>100</ThTien>')
+          .replace('<ThTien>200000</ThTien>', '<ThTien>20</ThTien>')
+          .replaceAll('<ThTien>1800000</ThTien>', '<ThTien>180</ThTien>')
+          .replace('<TThue>180000</TThue>', '<TThue>18</TThue>')
+          .replace('<TgTCThue>1800000</TgTCThue>', '<TgTCThue>180</TgTCThue>')
+          .replace('<TgTThue>180000</TgTThue>', '<TgTThue>18</TgTThue>')
+          .replace('<TgTTTBSo>1980000</TgTTTBSo>', '<TgTTTBSo>198</TgTTTBSo>'),
+      );
+
+    // Book USD 198 purchase at 25,000 -> 4,950,000 VND on 331.
+    const bytes = usdXml('9631');
+    const sha256 = sha256Hex(bytes);
+    const storageKey = fileKey(org.orgId, sha256);
+    const generation = await store.put(storageKey, bytes);
+    const { fileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { filename: 'usd-9631.xml', contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+    const prop = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-10-13' }, org.orgId, fileId);
+    const invApproved = await approve(adminUser, String(prop.proposalId));
+    expect(invApproved.status, JSON.stringify(invApproved.body)).toBe(200);
+    const fxDocId = String(invApproved.body.documentId);
+    const fxInvEntryId = String(invApproved.body.journalEntryId);
+
+    const open1 = await rpc('vouchers/openForeignInvoices', await tokenFor(viewer), { partyId: vendor.id, direction: 'purchase' });
+    expect(open1.status).toBe(200);
+    expect(open1.body).toEqual([
+      expect.objectContaining({
+        documentId: fxDocId,
+        number: '9631',
+        currency: 'USD',
+        bookRate: '25000',
+        foreignTotal: '198',
+        bookTotal: '4950000',
+        remainingForeign: '198',
+        remainingBookVnd: '4950000',
+      }),
+    ]);
+
+    // Stale concurrency check: ask two proposals for USD 100 each (rate 25,500 -> paid 2,550,000, book 2,500,000, loss 635 = 50,000), approve first.
+    const part1Req = await ask(member, {
+      type: 'bank_debit',
+      date: '2026-10-14',
+      cashAccount: '1121',
+      partyId: vendor.id,
+      description: 'Tra dot 1 HD 9631 USD',
+      lines: [{ account: '331', amount: '2550000', fxSettlement: { documentId: fxDocId, foreignAmount: '100', exchangeRate: '25500' } }],
+    });
+    expect(part1Req.status, JSON.stringify(part1Req.body)).toBe(200);
+
+    // Asking for > remaining foreign balance up front is refused.
+    const overReq = await ask(member, {
+      type: 'bank_debit',
+      date: '2026-10-14',
+      cashAccount: '1121',
+      partyId: vendor.id,
+      description: 'Over settle',
+      lines: [{ account: '331', amount: '5000000', fxSettlement: { documentId: fxDocId, foreignAmount: '200', exchangeRate: '25000' } }],
+    });
+    expect(overReq.status).toBe(409);
+    expect(overReq.body.code).toBe('FX_INVOICE_OVERSETTLED');
+
+    const part1Stale = await ask(member, {
+      type: 'bank_debit',
+      date: '2026-10-15',
+      cashAccount: '1121',
+      partyId: vendor.id,
+      description: 'Duplicate full request before dot 1 approval',
+      lines: [{ account: '331', amount: '4950000', fxSettlement: { documentId: fxDocId, foreignAmount: '198', exchangeRate: '25000' } }],
+    });
+    expect(part1Stale.status).toBe(200);
+
+    const part1Done = await approve(adminUser, String(part1Req.body.proposalId));
+    expect(part1Done.status, JSON.stringify(part1Done.body)).toBe(200);
+
+    // Approving stale full proposal now fails with FX_INVOICE_OVERSETTLED.
+    const staleApprove = await approve(adminUser, String(part1Stale.body.proposalId));
+    expect(staleApprove.status).toBe(409);
+    expect(staleApprove.body.code).toBe('FX_INVOICE_OVERSETTLED');
+
+    const part1Lines = await admin(
+      async (c) =>
+        (
+          await c.query<{ account_code: string; debit: string; credit: string; party_id: string | null }>(
+            'SELECT account_code, debit::text, credit::text, party_id FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY line_no',
+            [org.orgId, part1Done.body.journalEntryId],
+          )
+        ).rows,
+    );
+    expect(part1Lines).toEqual([
+      { account_code: '331', debit: '2500000.0000', credit: '0.0000', party_id: vendor.id },
+      { account_code: '635', debit: '50000.0000', credit: '0.0000', party_id: null },
+      { account_code: '1121', debit: '0.0000', credit: '2550000.0000', party_id: null },
+    ]);
+
+    // While settled, reversing the original purchase document is refused with FX_SETTLEMENT_EXISTS.
+    const revDocAttempt = await rpc('inbox/request', await tokenFor(member), {
+      command: 'finance.journal.reverse',
+      input: { entryId: fxInvEntryId, entryDate: '2026-10-16', reason: 'Thu dao hoa don da tra' },
+      idempotencyKey: randomUUID(),
+    });
+    expect(revDocAttempt.status).toBe(409);
+    expect(revDocAttempt.body.code).toBe('FX_SETTLEMENT_EXISTS');
+
+    // Final settlement of remaining USD 98 at LOWER rate 24,500 -> paid 2,401,000, book 2,450,000, gain 515 = 49,000.
+    const part2Req = await ask(member, {
+      type: 'bank_debit',
+      date: '2026-10-16',
+      cashAccount: '1121',
+      partyId: vendor.id,
+      description: 'Tra dot cuoi HD 9631 USD',
+      lines: [{ account: '331', amount: '2401000', fxSettlement: { documentId: fxDocId, foreignAmount: '98', exchangeRate: '24500' } }],
+    });
+    expect(part2Req.status, JSON.stringify(part2Req.body)).toBe(200);
+    const part2Done = await approve(adminUser, String(part2Req.body.proposalId));
+    expect(part2Done.status, JSON.stringify(part2Done.body)).toBe(200);
+
+    const part2Lines = await admin(
+      async (c) =>
+        (
+          await c.query<{ account_code: string; debit: string; credit: string; party_id: string | null }>(
+            'SELECT account_code, debit::text, credit::text, party_id FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $2 ORDER BY line_no',
+            [org.orgId, part2Done.body.journalEntryId],
+          )
+        ).rows,
+    );
+    expect(part2Lines).toEqual([
+      { account_code: '331', debit: '2450000.0000', credit: '0.0000', party_id: vendor.id },
+      { account_code: '515', debit: '0.0000', credit: '49000.0000', party_id: null },
+      { account_code: '1121', debit: '0.0000', credit: '2401000.0000', party_id: null },
+    ]);
+
+    // Fully settled: no longer in openForeignInvoices; vouchers/list includes fxSettlements.
+    expect((await rpc('vouchers/openForeignInvoices', await tokenFor(viewer), { partyId: vendor.id, direction: 'purchase' })).body).toEqual([]);
+    const listRes = await rpc('vouchers/list', await tokenFor(viewer), { from: '2026-10-14', to: '2026-10-16' });
+    expect(listRes.status).toBe(200);
+    const part2Voucher = (listRes.body.items as any[]).find((v) => v.id === part2Done.body.voucherId);
+    expect(part2Voucher?.fxSettlements).toEqual([
+      expect.objectContaining({
+        documentId: fxDocId,
+        currency: 'USD',
+        foreignAmount: '98',
+        bookRate: '25000',
+        settlementRate: '24500',
+        bookVnd: '2450000',
+        paidVnd: '2401000',
+        fxDiffAccount: '515',
+        fxDiffVnd: '49000',
+      }),
+    ]);
+
+    // Export via MISA SME cashRows on part 2 (bank_debit with 515 FX gain): bank line gets paid 2,401,000 and gain offsets 331 -> 515 (49,000).
+    const exportedDebits = await runtime.query<CashVoucher[]>(
+      'finance.vouchers.cash',
+      { from: '2026-10-16', to: '2026-10-16', type: 'bank_debit' },
+      { actor: asUser(viewer.userId), orgId: org.orgId },
+    );
+    const part2MisaRows = exportedDebits.filter((v) => v.sourceId === part2Done.body.voucherId).flatMap(cashRows);
+    expect(part2MisaRows).toHaveLength(2);
+    expect(part2MisaRows[0]!.line).toMatchObject({ account: '331', amount: '2401000' });
+    expect(part2MisaRows[1]!.line).toMatchObject({ account: '515', amount: '49000', debitAccount: '331', creditAccount: '515' });
+
+    // Fully settled: supplierPayment/payable excludes fxDocId so it cannot be double-paid.
+    const payableAfterFull = await rpc('supplierPayment/payable', await tokenFor(owner), {});
+    expect(payableAfterFull.status).toBe(200);
+    expect((payableAfterFull.body.items as Array<{ purchaseDocumentId: string }>).some((i) => i.purchaseDocumentId === fxDocId)).toBe(false);
+
+    // DB trigger check: an otherwise valid purchase_document_void fails specifically due to the active FX settlement.
+    const revEntryId = randomUUID();
+    await expect(
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, source_revision, reverses_entry_id)
+             VALUES ($1, $2, '2026-10-17', 'Probe reversal', 'reversal', $3, 1, $3)`,
+            [org.orgId, revEntryId, fxInvEntryId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, memo)
+             SELECT org_id, $2, line_no, account_code, credit, debit, party_id, memo
+               FROM ludy_finance.journal_line WHERE org_id = $1 AND entry_id = $3`,
+            [org.orgId, revEntryId, fxInvEntryId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason, voided_by)
+             VALUES ($1, $2, $3, 'Probe void', $4)`,
+            [org.orgId, fxDocId, revEntryId, owner.userId],
+          );
+        } finally {
+          await c.query('ROLLBACK');
+        }
+      }),
+    ).rejects.toThrow(/while an unreversed FX settlement voucher references it/);
+
+    // Reverse installment 2 and confirm USD 98 / 2,450,000 VND re-opens on openForeignInvoices and supplierPayment/payable.
+    const revPart2 = await rpc('inbox/request', await tokenFor(member), {
+      command: 'finance.journal.reverse',
+      input: { entryId: part2Done.body.journalEntryId, entryDate: '2026-10-17', reason: 'Dao thanh toan dot 2' },
+      idempotencyKey: randomUUID(),
+    });
+    expect(revPart2.status).toBe(200);
+    expect((await approve(adminUser, String(revPart2.body.proposalId))).status).toBe(200);
+
+    const reopened = await rpc('vouchers/openForeignInvoices', await tokenFor(viewer), { partyId: vendor.id, direction: 'purchase' });
+    expect(reopened.status).toBe(200);
+    expect(reopened.body).toEqual([
+      expect.objectContaining({
+        documentId: fxDocId,
+        settledForeign: '100',
+        settledBookVnd: '2500000',
+        remainingForeign: '98',
+        remainingBookVnd: '2450000',
+      }),
+    ]);
+
+    // Installment 1 is still active on fxDocId, so supplierPayment/payable keeps it excluded until fully un-settled.
+    const payableAfterReopen = await rpc('supplierPayment/payable', await tokenFor(owner), {});
+    expect(payableAfterReopen.status).toBe(200);
+    expect((payableAfterReopen.body.items as Array<{ purchaseDocumentId: string }>).some((i) => i.purchaseDocumentId === fxDocId)).toBe(false);
+
+    // Backdating a new settlement to 2026-10-16 (before the 2026-10-17 reversal of installment 2) is rejected to prevent an overlapping window.
+    const backdatedAfterReversal = await ask(member, {
+      type: 'bank_debit',
+      date: '2026-10-16',
+      cashAccount: '1121',
+      partyId: vendor.id,
+      description: 'Backdated re-settlement before reversal date',
+      lines: [{ account: '331', amount: '2499000', fxSettlement: { documentId: fxDocId, foreignAmount: '98', exchangeRate: '25500' } }],
+    });
+    expect(backdatedAfterReversal.status).toBe(409);
+    expect(backdatedAfterReversal.body.code).toBe('FX_INVOICE_OVERSETTLED');
+
+    // Live-revising (source_revision > 1) an FX settlement cash_voucher is refused by the DB trigger.
+    await expect(
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, source_revision)
+             VALUES ($1, $2, '2026-10-18', 'Probe live revision', 'finance.cash_voucher', $3, 2)`,
+            [org.orgId, randomUUID(), String(part1Done.body.voucherId)],
+          );
+        } finally {
+          await c.query('ROLLBACK');
+        }
+      }),
+    ).rejects.toThrow(/cannot be live-revised/);
+
+    // Coexisting non-FX 635 expense line on the same voucher as FX loss passes the deferred entry trigger cleanly.
+    const coexisting = await ask(member, {
+      type: 'bank_debit',
+      date: '2026-10-18',
+      cashAccount: '1121',
+      partyId: vendor.id,
+      description: 'Tra not 98 USD kem phi tai chinh khac tren 635',
+      lines: [
+        { account: '331', amount: '2499000', fxSettlement: { documentId: fxDocId, foreignAmount: '98', exchangeRate: '25500' } },
+        { account: '635', amount: '15000', memo: 'Chi phi tai chinh khac' },
+      ],
+    });
+    expect(coexisting.status, JSON.stringify(coexisting.body)).toBe(200);
+    expect((await approve(adminUser, String(coexisting.body.proposalId))).status).toBe(200);
+  });
 });
