@@ -103,6 +103,64 @@ vi.mock('../src/lib/api.ts', async () => {
 
 vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ modules: authState.modules }) }));
 vi.mock('../src/lib/toast.ts', () => ({ toast: vi.fn() }));
+vi.mock('../src/i18n/provider.tsx', () => ({
+  useFormat: () => ({
+    date: (v: string) => v.slice(0, 10),
+    dateTime: (v: string) => v,
+    time: (v: string) => v.slice(11, 16),
+    weekdayShort: () => 'Mon',
+    number: (v: number | bigint | string) => String(v),
+    money: (v: string) => `${v} VND`,
+    aiAmount: (v: string) => v,
+  }),
+  useLocaleSetting: () => ({ locale: 'vi', setLocale: () => undefined }),
+}));
+vi.mock('../src/components/form-panel.tsx', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../src/components/form-panel.tsx')>();
+  const { createElement, Fragment } = await import('react');
+  return {
+    ...original,
+    FormPanel: (p: {
+      open?: boolean;
+      formId?: string;
+      outside?: ReactNode;
+      footer: ReactNode | ((requestClose: () => void) => ReactNode);
+      children: ReactNode;
+    }) => {
+      if (p.open === false) return null;
+      const renderedFooter = typeof p.footer === 'function' ? p.footer(() => undefined) : p.footer;
+      return createElement(
+        Fragment,
+        null,
+        createElement('form', { id: p.formId ?? 'panel-form' }, p.children),
+        p.outside,
+        renderedFooter,
+      );
+    },
+  };
+});
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({ children, ...rest }: { children?: ReactNode | undefined } & Record<string, unknown>) =>
+      createElement(
+        tag,
+        typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : null,
+        children,
+      );
+  return {
+    Dialog: ({ children, open }: { children?: ReactNode | undefined; open?: boolean | undefined }) =>
+      open === false ? null : createElement('div', null, children),
+    DialogClose: wrap('button'),
+    DialogContent: wrap('div'),
+    DialogDescription: wrap('p'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
+    DialogTrigger: wrap('div'),
+  };
+});
 vi.mock('@tanstack/react-router', async () => {
   const { createElement } = await import('react');
   return {
@@ -240,6 +298,7 @@ describe('Projects Software Core Slice 3 UI (#6341)', () => {
           cycles={[]}
           labels={LABELS}
           milestones={[]}
+          open={true}
           onOpenChange={() => undefined}
         />,
         'vi',
@@ -386,6 +445,7 @@ describe('Projects Software Core Slice 3 UI (#6341)', () => {
             cycles={[]}
             labels={LABELS}
             milestones={[]}
+            open={true}
             onOpenChange={() => undefined}
           />,
         ),

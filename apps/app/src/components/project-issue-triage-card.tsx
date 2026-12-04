@@ -179,12 +179,16 @@ export function ProjectIssueTriageCard({
 
   async function handleApply() {
     if (!proposal || nothingSelected || applying) return;
-    await onApply({
-      ...(selectionIssueType !== undefined ? { issueType: selectionIssueType } : {}),
-      ...(selectionPriority !== undefined ? { priority: selectionPriority } : {}),
-      labelIds: selectionLabelIds,
-    });
-    setAppliedState(true);
+    try {
+      await onApply({
+        ...(selectionIssueType !== undefined ? { issueType: selectionIssueType } : {}),
+        ...(selectionPriority !== undefined ? { priority: selectionPriority } : {}),
+        labelIds: selectionLabelIds,
+      });
+      setAppliedState(true);
+    } catch {
+      // Caller mutation displays its own error state; avoid unhandled promise rejection.
+    }
   }
 
   return (

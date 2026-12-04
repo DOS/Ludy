@@ -346,8 +346,8 @@ describe('projects.issue_triage_suggest (#6341, ADR-0064)', () => {
     const payloads: Array<Record<string, unknown>> = [];
     const meter: AiMeter = {
       admit: async () => {},
-      record: async (entry) => {
-        recorded.push({ feature: entry.feature, tokensIn: entry.tokensIn, tokensOut: entry.tokensOut });
+      record: async (entry, usage) => {
+        recorded.push({ feature: entry.feature, tokensIn: usage.inputTokens, tokensOut: usage.outputTokens });
       },
     };
 

@@ -47,6 +47,7 @@ export const projectIssueTriageSuggestSource = defineQuery({
     validProjectIssueTriageSuggestInput,
     PROJECT_ISSUE_TRIAGE_SUGGEST_SOURCE_ISSUE,
   ),
+  access: WRITERS,
   async handler(ctx, input): Promise<ProjectIssueTriageSuggestSource> {
     userOf(ctx.actor);
     if (!WRITERS.includes(ctx.role)) {
