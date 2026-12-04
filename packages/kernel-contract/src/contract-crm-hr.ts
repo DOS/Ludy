@@ -433,14 +433,33 @@ import {
   zHrAddendumVoid,
   zHrAddendumWriteResult,
   zHrAssetAssign,
+  zHrAssetClearanceSummaryAsk,
+  zHrAssetClearanceSummaryResult,
+  zHrAssetLedgerAsk,
+  zHrAssetLedgerResult,
   zHrAssetList,
   zHrAssetUpdateStatus,
   zHrAssetView,
   zHrAssetWriteResult,
+  zHrSelfAssetAcknowledge,
+  zHrSelfAssetAcknowledgeResult,
   zHrSelfAssetView,
   zHrTimelineAsk,
   zHrTimelineResult,
 } from './hr-addendum-assets.ts';
+import {
+  zHrCertificateComplianceSummaryAsk,
+  zHrCertificateComplianceSummaryResult,
+  zHrCertificateCreate,
+  zHrCertificateList,
+  zHrCertificateListResult,
+  zHrCertificateRenew,
+  zHrCertificateRevoke,
+  zHrCertificateUpdate,
+  zHrCertificateWriteResult,
+  zHrSelfCertificateListAsk,
+  zHrSelfCertificateListResult,
+} from './hr-certificates.ts';
 import {
   zHrOkrDraftCheckinAsk,
   zHrOkrDraftCheckinResult,
@@ -838,6 +857,10 @@ export const hrContract = {
     policyQa: oc.input(zHrSelfPolicyQaAsk).output(zHrSelfPolicyQaResult),
     assets: {
       list: oc.input(z.strictObject({})).output(z.array(zHrSelfAssetView)),
+      acknowledge: oc.input(zHrSelfAssetAcknowledge).output(zHrSelfAssetAcknowledgeResult),
+    },
+    certificates: {
+      list: oc.input(zHrSelfCertificateListAsk).output(zHrSelfCertificateListResult),
     },
     shifts: {
       list: oc.input(zHrSelfShiftsList).output(zHrSelfShiftsResult),
@@ -968,8 +991,20 @@ export const hrContract = {
   },
   assets: {
     list: oc.input(zHrAssetList).output(z.array(zHrAssetView)),
+    ledger: oc.input(zHrAssetLedgerAsk).output(zHrAssetLedgerResult),
     assign: oc.input(zHrAssetAssign).output(zHrAssetWriteResult),
     updateStatus: oc.input(zHrAssetUpdateStatus).output(zHrAssetWriteResult),
+    clearanceSummary: oc.input(zHrAssetClearanceSummaryAsk).output(zHrAssetClearanceSummaryResult),
+  },
+  certificates: {
+    list: oc.input(zHrCertificateList).output(zHrCertificateListResult),
+    create: oc.input(zHrCertificateCreate).output(zHrCertificateWriteResult),
+    update: oc.input(zHrCertificateUpdate).output(zHrCertificateWriteResult),
+    renew: oc.input(zHrCertificateRenew).output(zHrCertificateWriteResult),
+    revoke: oc.input(zHrCertificateRevoke).output(zHrCertificateWriteResult),
+    complianceSummary: oc
+      .input(zHrCertificateComplianceSummaryAsk)
+      .output(zHrCertificateComplianceSummaryResult),
   },
   okr: {
     tree: oc.input(zHrOkrTreeAsk).output(zHrOkrTreeResult),

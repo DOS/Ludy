@@ -361,6 +361,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectIssueTriageSuggest: async () => ({
+      output: {
+        issueType: 'feature',
+        priority: 'high',
+        labelIds: ['label-1'],
+        possibleDuplicateTaskIds: ['task-1'],
+        reason: 'Cong viec nay co cung chu de Xuat bao cao Excel voi WEB-1.',
+      },
+      usage: zeroUsage,
+    }),
     projectGithubPrSummary: async () => ({
       output: {
         summary: 'Cong viec dang gan 1 lien ket GitHub: PR #42 tren kho acme/web dang mo va cho duyet.',
@@ -628,6 +638,23 @@ function createStubRuntime() {
       output: {
         summary: 'E1 đề nghị tạm ứng 3,000,000 VND trên cơ sở lương 10,000,000 VND (hạn mức 50% là 5,000,000 VND), chia 2 kỳ, thực nhận ước tính 8,950,000 VND -> 7,450,000 VND.',
         highlights: ['Hạn mức thỏa thuận: 5,000,000 VND (50%).', 'Chia 2 kỳ, kỳ đầu khấu trừ 1,500,000 VND.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrAssetClearanceSummary: async () => ({
+      output: {
+        summary: 'P1 còn 1 tài sản chưa thu hồi quá hạn (TS-MBP-10 MacBook Pro 14), nhân sự cần xác nhận trước khi chốt nghỉ việc.',
+      },
+      usage: zeroUsage,
+    }),
+    hrCertificateComplianceSummary: async () => ({
+      output: {
+        summary:
+          'Đang theo dõi 10 chứng chỉ còn hiệu lực của 12 nhân sự, trong đó có 1 chứng chỉ đã quá hạn, 2 sắp hết hạn trong 30 ngày và 3 trong 60 ngày.',
+        checklist: [
+          'Ưu tiên gia hạn chứng chỉ An toàn lao động nhóm 3 của E1 đã hết hạn ngày 2026-12-01.',
+          'Lên lịch huấn luyện bổ sung cho 2 chứng chỉ sắp hết hạn trong 30 ngày.',
+        ],
       },
       usage: zeroUsage,
     }),
@@ -910,6 +937,14 @@ function createStubRuntime() {
               recommendation: 'Bo sung hoac lien ket bien ban nghiem thu truoc khi xuat ho so kiem toan.',
             },
           ],
+        },
+        usage: zeroUsage,
+      }),
+      inviteDraft: async () => ({
+        output: {
+          subject: 'Moi ky tai lieu: Hop dong cung cap dich vu phan mem',
+          message:
+            'Kinh gui Tran Van Nam, Cong ty TNHH Minh Anh moi ban xem xet va ky tai lieu voi vai tro Giam doc Ben B.',
         },
         usage: zeroUsage,
       }),

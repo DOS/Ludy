@@ -194,6 +194,8 @@ export const AI_FEATURES = {
   'projects.roadmap_signal_match': 'projects',
   // Vy's triage proposal for one triage inbox item (#4493, ADR-0058): proposes priority, seat, cycle, or duplicate from allowlisted candidate IDs only; human accepts/merges/declines.
   'projects.triage_assist': 'projects',
+  // Vy's issue triage & duplicate suggestion proposal on one project issue (#6341, ADR-0064): proposes issueType, priority, allowlisted labels/duplicates, and reason; zero tools, human applies explicitly.
+  'projects.issue_triage_suggest': 'projects',
   // Vy's transient GitHub PR/issue status summary on one project task (#5159, ADR-0060 D6): zero tools, <<< >>> fenced external data, checked by summaryNumbersOutside/draftLinksOutside/injection guards; never stored.
   'projects.github_pr_summary': 'projects',
   // Vy's read-only GitHub issue match ranking on one project task (#5159, ADR-0060 D6): zero tools, allowlisted candidateId checks (UNKNOWN_ID fails closed); human clicks Confirm Link via taskLinkAdd.
@@ -240,6 +242,10 @@ export const AI_FEATURES = {
   'hr.pulse_summary': 'hr',
   // Ly's pseudonymized salary advance cap & net-pay impact summary (#6406 Stage 10B): reads alias E1 and deterministic cap/schedule figures only; zero PII or real names, human approves before payroll offset.
   'hr.salary_advance_summary': 'hr',
+  // Ly's pseudonymized unreturned-asset clearance summary (#6407 Stage 10C): reads alias P1, asset counts/codes/due dates only; human HR confirms return or waiver.
+  'hr.asset_clearance_summary': 'hr',
+  // Ly's pseudonymized training & certificate compliance gap summary (#6408 Stage 10D S10-4): reads anonymized category counts and E1..En expiry flags only; zero PII or cert numbers.
+  'hr.certificate_compliance_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
@@ -276,6 +282,8 @@ export const AI_FEATURES = {
   'sign.bulk_list_check': 'sign',
   // Vy (the general manager) preparing a pre-send internal approval readiness brief (#6346, Slice 9a): zero tools, <= 24,000 chars of PDF text fenced in <<< >>>, deterministic checks authoritative, verbatim quote + amount/date/currency grounding required.
   'sign.approval_brief': 'sign',
+  // Vy (the general manager) drafting localized (vi/en) invite or reminder copy across formal/friendly/concise tones (#6410, Slice 10a): zero tools, <<< >>> fenced title/role/recipient, output guards, and 100% deterministic template fallback when AI is off.
+  'sign.invite_draft': 'sign',
   // Member-scoped Vy summarizing one readable note (notes N8, #1677, ADR-0049): stores a private member_vy_result until the author explicitly accepts it.
   'notes.summary': 'notes',
   // Member-scoped Vy suggesting personal to-dos from one readable note (notes N8, #1677, ADR-0049): stores private suggestions until the reader explicitly confirms them.

@@ -68,6 +68,7 @@ export const zBriefSupplier = z.strictObject({
   partyId: zId,
   payableCount: z.number().int().min(0),
   payableTotals: z.array(zBriefSupplierPayableTotal).max(BRIEF_PAYABLE_CURRENCIES_MAX),
+  omittedCurrencyCount: z.number().int().min(0).default(0),
   oldestPayableDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
   recentBills: z.array(zBriefSupplierBill).max(BRIEF_BILLS_MAX),
 });
@@ -206,8 +207,10 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
     const who = facts.customer ? ` for ${oneLine(facts.customer.name, 100)}` : '';
     if (facts.supplier.payableCount > 0 && facts.supplier.payableTotals.length > 0) {
       const totals = facts.supplier.payableTotals.map((t) => `${groupedAmount(t.amount)} ${oneLine(t.currency, 10)}`).join(', ');
+      const omitted = facts.supplier.omittedCurrencyCount;
       const parts = [
         totals,
+        ...(omitted > 0 ? [`+${omitted} other ${omitted === 1 ? 'currency' : 'currencies'}`] : []),
         `${facts.supplier.payableCount} unpaid ${facts.supplier.payableCount === 1 ? 'bill' : 'bills'}`,
         ...(facts.supplier.oldestPayableDate !== null ? [`since ${facts.supplier.oldestPayableDate}`] : []),
       ];

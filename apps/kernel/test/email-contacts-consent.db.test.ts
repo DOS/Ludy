@@ -1584,6 +1584,22 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       const renderedVer = /name="formVersion" value="([0-9a-f]{32})"/.exec(getFormHtml)?.[1];
       expect(renderedVer).toBe(expectedVer);
 
+      // Updating consentText without bumping consentTextVersion (omitted or unchanged) is rejected (422).
+      await expect(
+        api.execute(
+          'email.signup_form.update',
+          { id: formRow.id, consentText: 'Nội dung đồng ý mới chưa tăng phiên bản' },
+          { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+      await expect(
+        api.execute(
+          'email.signup_form.update',
+          { id: formRow.id, consentText: 'Nội dung đồng ý mới giữ nguyên v1', consentTextVersion: formRow.consentTextVersion },
+          { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
       // Admin updates consentText + consentTextVersion while user holds old page open.
       await api.execute(
         'email.signup_form.update',
@@ -1683,6 +1699,24 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       const orgRenamedVer = /name="formVersion" value="([0-9a-f]{32})"/.exec(await orgRenamedPost.text())?.[1];
       expect(orgRenamedVer).toMatch(/^[0-9a-f]{32}$/);
       expect(orgRenamedVer).not.toBe(descChangedVer);
+
+      // Toggling doubleOptIn also changes formVersion and invalidates orgRenamedVer.
+      await api.execute(
+        'email.signup_form.update',
+        { id: formRow.id, doubleOptIn: false },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      const doiToggledPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: `email=doi-toggled%40example.com&name=DoiToggled&formVersion=${orgRenamedVer}`,
+      });
+      expect(doiToggledPost.status).toBe(409);
+      await api.execute(
+        'email.signup_form.update',
+        { id: formRow.id, doubleOptIn: true },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
 
       // Submitting with current formVersion succeeds and binds v2.
       const freshPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
@@ -2502,5 +2536,73 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     } finally {
       rmSync(webDistDir, { recursive: true, force: true });
     }
+  });
+
+  it('counts a suppressed subscribed contact in skippedSuppressed and erases an email probe under all 32 suppression bucket locks (#6399)', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `Review6399 ${randomUUID().slice(0, 6)}`, preferenceText: 'Review follow-up checks', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Item 3: an already subscribed contact whose address is suppressed is reported, not silently skipped.
+    const subscribedEmail = 'sub-suppressed-6399@example.com';
+    await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: subscribedEmail, name: 'Sub Suppressed', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    await admin(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash($2), 'marketing', 'manual')`,
+      [a.orgId, subscribedEmail],
+    );
+    const suppressedRes = await api.execute<EmailImportCommitResult>(
+      'email.import.commit',
+      {
+        topicId: topic.id,
+        consentMode: 'import_attested',
+        attestation: { source: 'front_desk', basis: 'in_person', consentedAt: new Date(Date.now() - 86_400_000).toISOString(), legalConfirmed: true },
+        rows: [{ email: subscribedEmail }],
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(suppressedRes).toMatchObject({ createdContacts: 0, updatedContacts: 0, subscribedCount: 0, skippedSuppressed: 1 });
+
+    // Item 1: an email erasure takes every suppression bucket lock up front, in ascending order, so a pass-2 re-query
+    // never needs a lock below one already held. A bucket the probe address does not use must still be waited on.
+    const probeEmail = 'lock-order-6399@example.com';
+    await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: probeEmail, name: 'Lock Order', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const [hashRow] = await admin<{ h: string }>('SELECT ludy_kernel.mail_address_hash($1) AS h', [probeEmail]);
+    const otherBucket = ((Number.parseInt(hashRow!.h.slice(0, 2), 16) & 31) + 1) % 32;
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let holderOpen = true;
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || $1::text || ':b' || $2::text, 0))`, [
+        a.orgId,
+        otherBucket,
+      ]);
+      const erasing = api.execute<PersonalDataErasure>('kernel.personal_data.erase', { value: probeEmail }, { actor: asMfa(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() });
+      const settled = await Promise.race([erasing.then(() => 'done'), new Promise<string>((resolve) => setTimeout(() => resolve('waiting'), 1500))]);
+      expect(settled).toBe('waiting');
+      await holder.query('COMMIT');
+      holderOpen = false;
+      await erasing;
+    } finally {
+      if (holderOpen) await holder.query('ROLLBACK');
+      await holder.end();
+    }
+    const probeHash = hashRow!.h;
+    const supRows = await admin<{ reason: string }>(
+      "SELECT reason FROM ludy_kernel.mail_suppression WHERE org_id = $1 AND to_hash = $2 AND scope = 'marketing' AND lifted_at IS NULL",
+      [a.orgId, probeHash],
+    );
+    expect(supRows.map((r) => r.reason)).toEqual(['erasure']);
   });
 });

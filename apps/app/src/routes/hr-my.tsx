@@ -38,6 +38,7 @@ import {
   type HrSelfSalaryAdvancePrefill,
 } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
+import { HrSelfCertificatesCard } from '../components/hr-certificates-panels.tsx';
 import { HrSelfDependentsCard } from '../components/hr-dependents-cards.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
 import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
@@ -1052,6 +1053,7 @@ export function HrSelfServicePage() {
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
       {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} prefill={advancePrefill} />}
       {profile && linked && <HrSelfAssetsCard />}
+      {profile && linked && <HrSelfCertificatesCard />}
       {profile && (linked || managesTeam) && <HrOkrPanel mode="self" />}
       {profile && (linked || managesTeam) && <HrOneOnOnePanel mode="self" />}
       {profile && linked && <HrSelfPulseCard />}

@@ -977,12 +977,24 @@ export const emailSignupFormUpdate = defineCommand({
   handler: async (ctx, input): Promise<EmailSignupForm> => {
     const existing = await ctx.trx
       .selectFrom('ludy_email.signup_form')
-      .select('id')
+      .select(['id', 'consent_text', 'consent_text_version'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw new DomainError('SIGNUP_FORM_NOT_FOUND', 404, 'Không tìm thấy biểu mẫu đăng ký');
+
+    if (input.consentText !== undefined) {
+      const nextConsentText = input.consentText.trim();
+      const nextConsentTextVersion = (input.consentTextVersion ?? existing.consent_text_version).trim();
+      if (nextConsentText !== existing.consent_text.trim() && nextConsentTextVersion === existing.consent_text_version.trim()) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          'Khi thay đổi nội dung đồng ý, cần cập nhật consentTextVersion sang phiên bản mới',
+        );
+      }
+    }
 
     if (input.topicId !== undefined) {
       const topic = await ctx.trx
@@ -1585,13 +1597,15 @@ export const emailImportCommit = defineCommand({
           if (!aliveExistingCpIds.has(item.existingCpId)) {
             throw new DomainError('CONTACT_POINT_NOT_FOUND', 404, 'Không tìm thấy điểm liên hệ hoặc đã bị xóa theo PDPL');
           }
-          if (!item.contactOnly && existingSubStatusByCp.get(item.existingCpId) === 'subscribed') {
-            continue;
-          }
         }
         const itemHash = allHashMap.get(item.emailNorm);
+        // A live suppression is counted before the idempotent "already subscribed" skip, so a subscribed contact whose address is
+        // suppressed shows up in skippedSuppressed instead of vanishing from the summary (#6399).
         if (itemHash && liveSuppressedHashes.has(itemHash)) {
           skippedSuppressed += 1;
+          continue;
+        }
+        if (item.existingCpId && !item.contactOnly && existingSubStatusByCp.get(item.existingCpId) === 'subscribed') {
           continue;
         }
         if (!item.contactOnly && input.consentMode === 'import_attested' && att) {

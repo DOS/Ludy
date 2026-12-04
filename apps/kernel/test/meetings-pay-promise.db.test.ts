@@ -502,4 +502,94 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
       setSummaryEnabled(false);
     }
   });
+
+  it('guards against concurrent pausedUntil shortening, reads pauses concurrently across batches/duplicates, and filters reminder/conflicting lines (#6275)', async () => {
+    const today = zonedDate(VN, Date.now());
+    const promiseDay = addDays(today, 10);
+    const longerPause = addDays(today, 25);
+    const shorterPause = addDays(today, 5);
+
+    const p1 = await createParty('Công ty Đồng Thời');
+    const p2Kept = await createParty('Công ty Trùng Lặp');
+    const p2Dup = await createParty('Công ty Trùng Lặp (cũ)', p2Kept);
+    const p3 = await createParty('Công ty Chưa Dừng');
+    const p4 = await createParty('Công ty Bốn');
+    const p5 = await createParty('Công ty Năm');
+    const p6 = await createParty('Công ty Sáu');
+
+    for (const [idx, pid] of [p1, p2Kept, p3, p4, p5, p6].entries()) {
+      await overdueSale(pid, `HD-30${idx + 1}`, '1500000');
+    }
+
+    // Set p1 to a longer pause with custom termsDays = 40, and set p2Dup's pause before merge.
+    await runtime.execute(
+      'finance.customer_collection.set',
+      { partyId: p1, termsDays: 40, pausedUntil: longerPause },
+      { actor: asUser('rec'), orgId },
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_finance.customer_collection (org_id, party_id, paused_until) VALUES ($1, $2, $3)`,
+      [orgId, p2Dup, promiseDay],
+    );
+
+    // keepLongerPausedUntil: true preserves longerPause instead of shortening to promiseDay, and audits changed: false.
+    const keptLonger = await runtime.execute<{ partyId: string; termsDays: number | null; pausedUntil: string | null }>(
+      'finance.customer_collection.set',
+      { partyId: p1, pausedUntil: promiseDay, keepLongerPausedUntil: true },
+      { actor: asUser('rec'), orgId },
+    );
+    expect(keptLonger).toMatchObject({ partyId: p1, termsDays: 40, pausedUntil: longerPause });
+
+    // Extending further when keepLongerPausedUntil: true still updates pausedUntil.
+    const extendedPause = addDays(today, 30);
+    const extended = await runtime.execute<{ partyId: string; termsDays: number | null; pausedUntil: string | null }>(
+      'finance.customer_collection.set',
+      { partyId: p1, pausedUntil: extendedPause, keepLongerPausedUntil: true },
+      { actor: asUser('rec'), orgId },
+    );
+    expect(extended).toMatchObject({ partyId: p1, termsDays: 40, pausedUntil: extendedPause });
+
+    // Callers without keepLongerPausedUntil (e.g. Payment reminders screen) can still shorten intentionally.
+    const shortened = await runtime.execute<{ partyId: string; termsDays: number | null; pausedUntil: string | null }>(
+      'finance.customer_collection.set',
+      { partyId: p1, pausedUntil: shorterPause },
+      { actor: asUser('rec'), orgId },
+    );
+    expect(shortened).toMatchObject({ partyId: p1, termsDays: 40, pausedUntil: shorterPause });
+
+    // End-to-end meetings.pay_promise.check runs bounded concurrent customer_collection.get reads (6 > concurrency 5) and rejects internal reminders / explicit-relative conflicts.
+    const m = await seedMeeting('rec', []);
+    for (const pid of [p1, p2Dup, p3, p4, p5, p6]) await linkParty(m, pid);
+    await addActionItem(m, `Nhắc khách thanh toán vào ${addDays(today, 15)}`, { stage: 'published', status: 'accepted' });
+    await addResult(m, { stage: 'published', decisions: [`Khách hẹn thanh toán vào ${promiseDay}`] });
+
+    const checked = await queryCheck('rec', m);
+    expect(checked).toEqual({
+      meetingId: m,
+      parties: [
+        { partyId: p1, name: 'Công ty Đồng Thời', pausedUntil: shorterPause },
+        { partyId: p2Kept, name: 'Công ty Trùng Lặp', pausedUntil: promiseDay },
+        { partyId: p3, name: 'Công ty Chưa Dừng', pausedUntil: null },
+        { partyId: p4, name: 'Công ty Bốn', pausedUntil: null },
+        { partyId: p5, name: 'Công ty Năm', pausedUntil: null },
+        { partyId: p6, name: 'Công ty Sáu', pausedUntil: null },
+      ],
+      proposal: {
+        promisedOn: promiseDay,
+        citedLine: `Khách hẹn thanh toán vào ${promiseDay}`,
+        sourceKind: 'decision',
+        sourceIndex: 0,
+        itemId: null,
+      },
+    });
+
+    const mConflict = await seedMeeting('rec', []);
+    await linkParty(mConflict, p1);
+    const wrongWeekdays = ['thứ Hai', 'thứ Ba', 'thứ Tư', 'thứ Năm', 'thứ Sáu', 'thứ Bảy', 'Chủ nhật'];
+    const actualDow = new Date(`${promiseDay}T12:00:00Z`).getUTCDay();
+    const mismatchWeekday = wrongWeekdays[actualDow]!; // Sunday=0 -> 'thứ Hai' (Mon), Monday=1 -> 'thứ Ba' (Tue), etc.
+    await addResult(mConflict, { stage: 'published', decisions: [`Khách hẹn thanh toán ${mismatchWeekday} ${promiseDay}`] });
+    const conflictChecked = await queryCheck('rec', mConflict);
+    expect(conflictChecked.proposal).toBeNull();
+  });
 });

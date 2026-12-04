@@ -4,14 +4,15 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  HrAddendumCheckResult,
-  HrAddendumView,
-  HrAssetView,
-  HrEmployee,
-  HrSelfAssetView,
-  HrTimelineResult,
-  SignEnvelopeBySourceItem,
+import {
+  HR_ASSET_AI_STATES,
+  type HrAddendumCheckResult,
+  type HrAddendumView,
+  type HrAssetView,
+  type HrEmployee,
+  type HrSelfAssetView,
+  type HrTimelineResult,
+  type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -74,6 +75,12 @@ vi.mock('../src/lib/api.ts', async () => {
         assets: {
           assign: vi.fn(),
           updateStatus: vi.fn(),
+          clearanceSummary: vi.fn(),
+        },
+        self: {
+          assets: {
+            acknowledge: vi.fn(),
+          },
         },
         payroll: {
           employees: { add: vi.fn(), edit: vi.fn(), end: vi.fn(), finalization: vi.fn(), erase: vi.fn() },
@@ -92,6 +99,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const {
   HrAddendumPanel,
+  HrAssetsLedgerPanel,
   HrAssetsPanel,
   HrCareerTimelinePanel,
   HrSelfAssetsCard,
@@ -410,6 +418,14 @@ describe('HR Stage 6C UI components (#4528)', () => {
         assetCode: 'TS-001',
         assetName: 'MacBook Pro 14 M4',
         serialNumber: 'C02XYZ999',
+        conditionOnIssue: 'Mới 100%, nguyên hộp',
+        conditionOnReturn: null,
+        warrantyExpiresOn: '2028-01-16',
+        returnDueOn: '2026-06-30',
+        acknowledgedByEmployeeAt: null,
+        acknowledgedNote: null,
+        onboardingSubmissionId: null,
+        overdue: false,
         handedOverOn: '2026-01-16',
         returnedOn: null,
         status: 'assigned',
@@ -426,6 +442,14 @@ describe('HR Stage 6C UI components (#4528)', () => {
         assetCode: 'TS-001',
         assetName: 'MacBook Pro 14 M4',
         serialNumber: 'C02XYZ999',
+        conditionOnIssue: 'Mới 100%, nguyên hộp',
+        conditionOnReturn: null,
+        warrantyExpiresOn: '2028-01-16',
+        returnDueOn: '2026-06-30',
+        acknowledgedByEmployeeAt: null,
+        acknowledgedNote: null,
+        onboardingSubmissionId: null,
+        overdue: false,
         handedOverOn: '2026-01-16',
         returnedOn: null,
         status: 'assigned',
@@ -434,6 +458,23 @@ describe('HR Stage 6C UI components (#4528)', () => {
 
     cache.current.setQueryData(['hr', 'timeline', 'get', { employeeId: EMP_ID }], timeline);
     cache.current.setQueryData(['hr', 'assets', 'list', { employeeId: EMP_ID }], assets);
+    cache.current.setQueryData(['hr', 'onboarding', 'list', { employeeId: EMP_ID, limit: 20 }], []);
+    cache.current.setQueryData(
+      ['hr', 'assets', 'ledger', { status: 'assigned', limit: 200 }],
+      {
+        asOfDate: '2026-06-01',
+        counts: { assigned: 1, overdue: 0, unacknowledged: 1, returned: 0, lostWaived: 0 },
+        rows: [
+          {
+            ...assets[0]!,
+            employeeName: 'Nguyễn Thị Minh Ánh',
+            employeeStatus: 'active',
+            departmentName: 'Kỹ thuật',
+            onboardingSubmissionStatus: null,
+          },
+        ],
+      },
+    );
     cache.current.setQueryData(['hr', 'self', 'assets', 'list', {}], selfAssets);
     cache.current.setQueryData(['hr', 'payroll', 'employees', 'get', { employeeId: EMP_ID }], SAMPLE_EMPLOYEE);
     cache.current.setQueryData(['hr', 'departments', 'list', { includeArchived: false }], []);
@@ -452,12 +493,49 @@ describe('HR Stage 6C UI components (#4528)', () => {
     expect(assetsHtml).toContain('MacBook Pro 14 M4');
     expect(assetsHtml).toContain('data-testid="hr-asset-return-btn"');
     expect(assetsHtml).toContain('data-testid="hr-asset-waive-btn"');
+    expect(assetsHtml).toContain('data-testid="hr-assets-ly-summary-btn"');
     expect(assetsHtml).toContain('max-md:min-h-11');
+
+    // Render every HR_ASSET_AI_STATES status in both locales to ensure no MISSING_MESSAGE crash
+    for (const status of HR_ASSET_AI_STATES) {
+      for (const locale of ['vi', 'en'] as const) {
+        const htmlWithAi = wrap(
+          <HrAssetsPanel
+            employeeId={EMP_ID}
+            active={true}
+            initialClearanceSummary={{
+              status,
+              tainted: true,
+              summary: `Clearance summary for ${status}`,
+              deterministicSummary: `Deterministic summary for ${status}`,
+              unreturnedCount: status === 'no_data' ? 0 : 1,
+              overdueCount: 0,
+              unacknowledgedCount: 0,
+            }}
+          />,
+          locale,
+        );
+        expect(htmlWithAi).toContain('data-testid="hr-assets-ly-summary-box"');
+        expect(htmlWithAi).toContain(`Clearance summary for ${status}`);
+        if (status === 'used') {
+          expect(htmlWithAi).toContain(locale === 'vi' ? 'Ly tóm tắt' : 'Ly drafted summary');
+        }
+      }
+    }
+
+    const ledgerHtml = wrap(<HrAssetsLedgerPanel />, 'vi');
+    expect(ledgerHtml).toContain('data-testid="hr-assets-ledger-panel"');
+    expect(ledgerHtml).toContain('Nguyễn Thị Minh Ánh');
+    expect(ledgerHtml).toContain('TS-001');
+    expect(ledgerHtml).toContain('aria-pressed="false"');
+    expect(ledgerHtml).toContain('max-md:min-h-11');
 
     const selfAssetsHtml = wrap(<HrSelfAssetsCard />, 'vi');
     expect(selfAssetsHtml).toContain('data-testid="hr-my-assets"');
     expect(selfAssetsHtml).toContain('<th scope="col"');
     expect(selfAssetsHtml).toContain('MacBook Pro 14 M4');
+    expect(selfAssetsHtml).toContain('data-testid="hr-my-asset-ack-btn"');
+    expect(selfAssetsHtml).toContain('max-md:min-h-11');
     expect(selfAssetsHtml).not.toContain('Giao kèm sạc USB-C');
 
     const detailHtml = wrap(<Detail employeeId={EMP_ID} owner={true} departments={[]} onClose={() => {}} />, 'vi');
@@ -486,6 +564,7 @@ describe('HR Stage 6C UI components (#4528)', () => {
     checkParity(viMessages.hrEmployees.addendum, en.hrEmployees.addendum, 'hrEmployees.addendum');
     checkParity(viMessages.hrEmployees.timeline, en.hrEmployees.timeline, 'hrEmployees.timeline');
     checkParity(viMessages.hrEmployees.assets, en.hrEmployees.assets, 'hrEmployees.assets');
+    checkParity(viMessages.hrEmployees.assetsLedger, en.hrEmployees.assetsLedger, 'hrEmployees.assetsLedger');
     checkParity(viMessages.hrMy.assets, en.hrMy.assets, 'hrMy.assets');
 
     // Type-level smoke check on check result shape

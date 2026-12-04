@@ -234,7 +234,15 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_reversal_proposal.sql',
       // #6339 (Wave 11 Slice 1): org_purge restates the full table list with ludy_projects.project_task_label, ludy_projects.project_label, and ludy_projects.project_milestone added.
       'ludy_kernel_org_purge_projects_software_core_slice1.sql',
-      // #6406 (HR Stage 10B S10-2): org_purge restates the full table list with ludy_hr.salary_advance_installment added before salary_advance_request.
+      // #6340 (Wave 11 Slice 2): org_purge restates the full table list adding task_attachment, task_attachment_blob_cleanup, project_issue_template, and projects/<org_id>/% blob collection.
+      'ludy_kernel_org_purge_projects_software_core_slice2.sql',
+      // #6410 (eSign Slice 10a): org_purge restates the full table list with ludy_sign.brand_settings added.
+      'ludy_kernel_org_purge_sign_branding.sql',
+      // #6408 (HR Stage 10D S10-4): org_purge restates the full table list with ludy_hr.employee_certificate deleted inside the ludy.org_purge GUC window.
+      'ludy_kernel_org_purge_stage10d.sql',
+      // #6407 (Stage 10C): org_purge restates the full table list deleting ludy_hr.employee_asset_handover before ludy_hr.onboarding_submission.
+      'ludy_kernel_org_purge_stage10c.sql',
+      // #6406 (HR Stage 10B S10-2): org_purge restates the full table list with ludy_hr.salary_advance_installment deleted inside the ludy.org_purge GUC window.
       'ludy_kernel_org_purge_stage10b.sql',
     ]);
   });

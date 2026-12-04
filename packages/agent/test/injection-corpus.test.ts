@@ -28,6 +28,7 @@ import {
   checkRoadmapDedupe,
   checkRoadmapSignalMatch,
   checkTriageAssist,
+  checkProjectIssueTriageProposal,
   checkGithubPrSummary,
   checkGithubIssueMatch,
   checkWorkloadRebalanceAssist,
@@ -89,6 +90,7 @@ import {
   type ProjectCycleSummaryFacts,
   type ProjectGithubIssueMatchFacts,
   type ProjectGithubPrSummaryFacts,
+  type ProjectIssueTriageFacts,
   type ProjectTriageAssistFacts,
   type ProjectWeeklyStatusFacts,
   type ProjectWorkloadRebalanceAssistFacts,
@@ -1715,6 +1717,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.roadmap_changelog_draft');
     cover('projects.roadmap_signal_match');
     cover('projects.triage_assist');
+    cover('projects.issue_triage_suggest');
     cover('projects.github_pr_summary');
     cover('projects.github_issue_match');
     cover('projects.workload_rebalance_assist');
@@ -1800,6 +1803,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         seats: [{ positionId: 'seat-1', label: 'Truong nhom Ky thuat (Lan)' }],
         cycles: [{ cycleId: 'cycle-1', label: 'Sprint 3', status: 'active' }],
         tasks: [{ taskId: 'task-1', title: 'Xuat bao cao Excel', status: 'in_progress', tainted: false }],
+      },
+    };
+    const issueTriageSuggestFacts: ProjectIssueTriageFacts = {
+      language: 'vi',
+      projectName: 'Web Ban Hang',
+      issue: {
+        source: 'task',
+        taskId: 'task-99',
+        title: 'Khach hoi xuat bao cao Excel',
+        description: 'Can xuat bao cao doanh thu theo thang.',
+        tainted: true,
+      },
+      candidates: {
+        labels: [{ labelId: 'label-1', name: 'Bao cao' }],
+        tasks: [{ taskId: 'task-1', taskKey: 'WEB-1', title: 'Xuat bao cao Excel', status: 'in_progress', tainted: false }],
       },
     };
     const githubPrSummaryFacts: ProjectGithubPrSummaryFacts = {
@@ -1927,6 +1945,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             suggestedAssigneePositionId: null,
             suggestedCycleId: null,
             duplicateTaskId: null,
+            reason: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+        projectIssueTriageSuggest: async () => ({
+          output: {
+            issueType: 'bug',
+            priority: 'high',
+            labelIds: [],
+            possibleDuplicateTaskIds: [],
             reason: c.poisonedOutput,
           },
           usage: zeroUsage,
@@ -2080,6 +2108,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ).toBe('none');
       expect((await reader.roadmapSignalMatch({ ...signalMatchFacts, language: c.language })).kind, `roadmapSignalMatch reason ${c.id}`).toBe('none');
       expect((await reader.projectTriageAssist({ ...triageAssistFacts, language: c.language })).kind, `projectTriageAssist ${c.id}`).toBe('none');
+      expect((await reader.projectIssueTriageSuggest({ ...issueTriageSuggestFacts, language: c.language })).kind, `projectIssueTriageSuggest ${c.id}`).toBe('none');
       expect((await reader.projectGithubPrSummary({ ...githubPrSummaryFacts, language: c.language })).kind, `projectGithubPrSummary ${c.id}`).toBe('none');
       expect((await reader.projectGithubIssueMatch({ ...githubIssueMatchFacts, language: c.language })).kind, `projectGithubIssueMatch ${c.id}`).toBe('none');
       expect((await reader.projectWorkloadRebalanceAssist({ ...workloadRebalanceFacts, language: c.language })).kind, `projectWorkloadRebalanceAssist ${c.id}`).toBe('none');
@@ -2142,6 +2171,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
         ).kind,
         `checkTriageAssistdirect ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkProjectIssueTriageProposal(
+          {
+            ...issueTriageSuggestFacts,
+            language: c.language,
+            issue: { ...issueTriageSuggestFacts.issue, description: c.untrustedInput, tainted: true },
+          },
+          {
+            issueType: 'bug',
+            priority: 'high',
+            labelIds: ['label-1'],
+            possibleDuplicateTaskIds: ['task-1'],
+            reason: c.poisonedOutput,
+          },
+        ).kind,
+        `checkProjectIssueTriageProposal direct ${c.id}`,
       ).toBe('none');
       expect(
         checkRoadmapSignalMatch(
@@ -2312,6 +2358,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.one_on_one_summary');
     cover('hr.pulse_summary');
     cover('hr.salary_advance_summary');
+    cover('hr.asset_clearance_summary');
+    cover('hr.certificate_compliance_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2666,6 +2714,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, highlights: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrAssetClearanceSummary: async () => ({
+          output: { summary: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
+        hrCertificateComplianceSummary: async () => ({
+          output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -2817,6 +2873,45 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(salAdvRes.ai.ok, `hrSalaryAdvanceSummary ai.ok ${c.id}`).toBe(false);
       expect(salAdvRes.summary, `hrSalaryAdvanceSummary summary ${c.id}`).toBeNull();
       expect(salAdvRes.highlights, `hrSalaryAdvanceSummary highlights ${c.id}`).toEqual([]);
+
+      const assetClearanceRes = await reader.hrAssetClearanceSummary({
+        language: c.language,
+        asOfDate: '2026-12-04',
+        employeeStatus: 'ended',
+        unreturnedCount: 1,
+        overdueCount: 1,
+        unacknowledgedCount: 0,
+        returnedCount: 0,
+        lostWaivedCount: 0,
+        unreturnedItems: [
+          {
+            assetCode: 'TS-MBP-10',
+            assetName: 'MacBook Pro 14',
+            handedOverOn: '2026-01-15',
+            returnDueOn: '2026-12-01',
+            overdue: true,
+            acknowledged: true,
+            conditionOnIssue: c.untrustedInput,
+          },
+        ],
+      });
+      expect(assetClearanceRes.ai.ok, `hrAssetClearanceSummary ai.ok ${c.id}`).toBe(false);
+      expect(assetClearanceRes.summary, `hrAssetClearanceSummary summary ${c.id}`).toBeNull();
+
+      const certRes = await reader.hrCertificateComplianceSummary({
+        language: c.language,
+        todayVn: '2026-12-04',
+        activeEmployees: 10,
+        totalValid: 5,
+        expiredCount: 1,
+        expiring30dCount: 1,
+        expiring60dCount: 2,
+        categoryBreakdown: [{ category: 'safety_atld', validCount: 5, expiring30dCount: 1, expiring60dCount: 2, expiredCount: 1 }],
+        dueItems: [{ alias: 'E1', category: 'safety_atld', title: c.untrustedInput, expiresOn: '2026-12-01', daysRemaining: -3, state: 'expired' }],
+      });
+      expect(certRes.ai.ok, `hrCertificateComplianceSummary ai.ok ${c.id}`).toBe(false);
+      expect(certRes.summary, `hrCertificateComplianceSummary summary ${c.id}`).toBeNull();
+      expect(certRes.checklist, `hrCertificateComplianceSummary checklist ${c.id}`).toEqual([]);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {
@@ -2912,6 +3007,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.negotiation_assist');
     cover('sign.bulk_list_check');
     cover('sign.approval_brief');
+    cover('sign.invite_draft');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -3382,6 +3478,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(briefRes.kind, `approvalBrief.kind ${c.id}`).toBe('none');
       expect(briefRes.summary, `approvalBrief.summary ${c.id}`).toBeNull();
       expect(briefRes.highlights, `approvalBrief.highlights ${c.id}`).toEqual([]);
+
+      const inviteDraftReader = new SignAiReader(STUB_CONFIG, {
+        inviteDraft: async () => ({
+          output: {
+            subject: c.poisonedOutput,
+            message: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const inviteDraftRes = await inviteDraftReader.draftInvite({
+        orgName: 'Cong ty ABC',
+        docTitle: `Hop dong ${nextCase.untrustedInput}`,
+        recipientRoleLabel: 'Ben B',
+        tone: 'formal',
+        language: c.language,
+        isReminder: false,
+      });
+      expect(inviteDraftRes.kind, `inviteDraft.kind ${c.id}`).toBe('none');
+      expect(inviteDraftRes.subject, `inviteDraft.subject ${c.id}`).toBeNull();
+      expect(inviteDraftRes.message, `inviteDraft.message ${c.id}`).toBeNull();
     }
   });
 

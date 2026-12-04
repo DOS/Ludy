@@ -26,6 +26,7 @@ import {
   sanitizeSignUserAgent,
 } from '@ludy/mod-sign';
 import {
+  parsePublicBranding,
   signIpHash,
   type SignBilling,
   type SignPdfLookup,
@@ -59,6 +60,7 @@ type SqlDirectResolveRow =
       templateId: string;
       state: 'otp_required';
       orgName: string;
+      branding?: unknown;
       title: string;
       description: string | null;
       roleLabel: string;
@@ -71,6 +73,7 @@ type SqlDirectResolveRow =
       templateId: string;
       state: 'ready';
       orgName: string;
+      branding?: unknown;
       title: string;
       description: string | null;
       message: string | null;
@@ -201,6 +204,8 @@ export async function runSignDirectView(
   const claimHash = parsed.data.otpSessionToken ? hashSigningToken(parsed.data.otpSessionToken) : null;
   const resolved = await resolvePublicDirectLink(runtime, billing, tokenHash, claimHash);
   if (!resolved) return { status: 'not_found' };
+  const branding = parsePublicBranding(resolved.branding);
+  const brandingProp = branding !== undefined ? { branding } : {};
 
   if (resolved.state === 'otp_required') {
     return {
@@ -208,6 +213,7 @@ export async function runSignDirectView(
       view: {
         state: 'otp_required',
         orgName: resolved.orgName,
+        ...brandingProp,
         title: resolved.title,
         description: resolved.description,
         roleLabel: resolved.roleLabel,
@@ -222,6 +228,7 @@ export async function runSignDirectView(
     view: {
       state: 'ready',
       orgName: resolved.orgName,
+      ...brandingProp,
       title: resolved.title,
       description: resolved.description,
       message: resolved.message,
