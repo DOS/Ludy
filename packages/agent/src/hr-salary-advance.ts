@@ -221,10 +221,7 @@ function collectAllowedFacts(input: HrSalaryAdvanceSummaryInput): string[] {
   const p = input.preview;
   const rawAmounts = [
     p.monthlySalaryBasis,
-    p.capPolicyPercent,
     p.statutoryMaxAmount,
-    p.earnedDays,
-    p.standardWorkingDays,
     p.earnedSalaryEstimate,
     p.activeUnOffsetBalance,
     p.requestedAmount,
@@ -236,11 +233,25 @@ function collectAllowedFacts(input: HrSalaryAdvanceSummaryInput): string[] {
     p.firstInstallmentAmount,
     ...p.installmentSchedule.map((s) => s.amount),
   ];
-  const formattedAmounts = rawAmounts.map((v) => formatGroupedMoney(v));
+  const dayAndPercentAmounts = [
+    p.capPolicyPercent,
+    p.earnedDays,
+    p.standardWorkingDays,
+  ];
+  const allNumeric = [...rawAmounts, ...dayAndPercentAmounts];
+  const formattedNumeric = allNumeric.map((v) => formatGroupedMoney(v));
+  const formattedMoney = rawAmounts.map((v) => formatGroupedMoney(v));
+  const formattedCapPercent = formatGroupedMoney(p.capPolicyPercent);
   return [
     JSON.stringify(input),
-    ...rawAmounts,
-    ...formattedAmounts,
+    ...allNumeric,
+    ...formattedNumeric,
+    ...rawAmounts.map((v) => `${v}vnd`),
+    ...formattedMoney.map((v) => `${v}vnd`),
+    ...rawAmounts.map((v) => `${v} VND`),
+    ...formattedMoney.map((v) => `${v} VND`),
+    `${p.capPolicyPercent}%`,
+    `${formattedCapPercent}%`,
     p.month,
     formatMonthHuman(p.month),
     ...p.installmentSchedule.flatMap((s) => [s.month, formatMonthHuman(s.month), String(s.installmentNo)]),
