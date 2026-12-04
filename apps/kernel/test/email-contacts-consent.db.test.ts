@@ -1611,7 +1611,8 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       expect(staleJsonPost.status).toBe(409);
       expect(await staleJsonPost.json()).toMatchObject({ code: 'SIGNUP_FORM_VERSION_CHANGED' });
 
-      // Omitting formVersion on POST /-/f/:form fails closed with 409 for both HTML and JSON.
+      // Omitting formVersion on HTML POST /-/f/:form fails closed with 409, while documented JSON API callers
+      // that omit formVersion succeed (and JSON callers sending empty/non-string/stale formVersion fail with 409).
       const omittedHtmlPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -1623,8 +1624,14 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ email: 'omitted-json@example.com' }),
       });
-      expect(omittedJsonPost.status).toBe(409);
-      expect(await omittedJsonPost.json()).toMatchObject({ code: 'SIGNUP_FORM_VERSION_CHANGED' });
+      expect(omittedJsonPost.status).toBe(202);
+      const emptyJsonPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'empty-json@example.com', formVersion: '' }),
+      });
+      expect(emptyJsonPost.status).toBe(409);
+      expect(await emptyJsonPost.json()).toMatchObject({ code: 'SIGNUP_FORM_VERSION_CHANGED' });
 
       // Swapping to a new topic with identical name & preferenceText changes topicId and invalidates updatedVer.
       await api.execute('email.topic.update', { id: topic.id, archived: true }, { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() });
