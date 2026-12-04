@@ -608,7 +608,12 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
     const o = await setupOrg();
     const oForeign = await setupOrg();
 
-    const pdfDoc1 = await ingestPdfBytes(o.member, o.orgId, buildValidMultiPagePdf([['Static Cover']]), 'cover.pdf');
+    const pdfDoc1 = await ingestPdfBytes(
+      o.member,
+      o.orgId,
+      buildValidMultiPagePdf([['Static Cover'], ['Static Cover Page 2']]),
+      'cover.pdf',
+    );
     const docx2 = await uploadAndConvertDocx(
       o.member,
       o.orgId,
@@ -680,9 +685,9 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
       {
         templateId: tpl.templateId,
         fields: [
-          { roleKey: 'r1', docIndex: 1, fieldType: 'date', pageNumber: 1, xNorm: 0.1, yNorm: 0.2, wNorm: 0.2, hNorm: 0.05, required: true },
-          { roleKey: 'r1', docIndex: 2, fieldType: 'signature', pageNumber: 1, xNorm: 0.5, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true },
           { roleKey: 'r1', docIndex: 3, fieldType: 'initials', pageNumber: 1, xNorm: 0.7, yNorm: 0.85, wNorm: 0.15, hNorm: 0.06, required: true },
+          { roleKey: 'r1', docIndex: 1, fieldType: 'date', pageNumber: 2, xNorm: 0.1, yNorm: 0.2, wNorm: 0.2, hNorm: 0.05, required: true },
+          { roleKey: 'r1', docIndex: 2, fieldType: 'signature', pageNumber: 1, xNorm: 0.5, yNorm: 0.7, wNorm: 0.25, hNorm: 0.08, required: true },
         ],
       },
       { actor: asUser(o.member), orgId: o.orgId },
@@ -705,9 +710,11 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
     expect(inst.status).toBe('draft');
 
     // Doc 1 inherited passed inspection immediately while docs 2 & 3 queued docx_merge.
+    // sign.envelope.get orders fields deterministically by doc_index ASC, page_number ASC, created_at ASC, id ASC
+    // even when all fields are inserted in the same millisecond and doc 1 is on page 2 while docs 2-3 are on page 1.
     const envDetailBeforeMerge = await rt.query<{
       documents: Array<{ id: string; docIndex: number; inspectStatus: string }>;
-      fields: Array<{ documentId: string | null; fieldType: string }>;
+      fields: Array<{ documentId: string | null; fieldType: string; pageNumber: number }>;
     }>('sign.envelope.get', { envelopeId: inst.envelopeId }, { actor: asUser(o.member), orgId: o.orgId });
     expect(envDetailBeforeMerge.documents.map((d) => [d.docIndex, d.inspectStatus])).toEqual([
       [1, 'passed'],
@@ -715,10 +722,10 @@ suite('eSign Slice 7a-2: multi-document template bundles and atomic instantiatio
       [3, 'pending'],
     ]);
     const docIdByIdx = new Map(envDetailBeforeMerge.documents.map((d) => [d.docIndex, d.id]));
-    expect(envDetailBeforeMerge.fields.map((f) => [f.documentId, f.fieldType])).toEqual([
-      [docIdByIdx.get(1), 'date'],
-      [docIdByIdx.get(2), 'signature'],
-      [docIdByIdx.get(3), 'initials'],
+    expect(envDetailBeforeMerge.fields.map((f) => [f.documentId, f.fieldType, f.pageNumber])).toEqual([
+      [docIdByIdx.get(1), 'date', 2],
+      [docIdByIdx.get(2), 'signature', 1],
+      [docIdByIdx.get(3), 'initials', 1],
     ]);
 
     const mergeOutbox = await withAdmin((c) =>
