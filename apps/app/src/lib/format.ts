@@ -68,6 +68,31 @@ export function formatNumber(value: number | bigint | string, locale: Locale): s
   return numberFormat(locale).format(value as number | bigint | `${number}`);
 }
 
+// A file size in the locale's number format ("512 B", "2,0 KB" in Vietnamese, "2.0 KB" in English, "1,5 MB"): bytes under 1 KB, KB with one decimal under 10 KB and none above, MB with
+// one decimal. A size of 1 MB or more stays in MB. Not money, so a plain number is enough (#6253).
+const sizeFormats = new Map<string, Intl.NumberFormat>();
+function sizeFormat(locale: Locale, digits: number): Intl.NumberFormat {
+  const key = `${locale}|${digits}`;
+  let format = sizeFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(FORMAT_LOCALE[locale], { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    sizeFormats.set(key, format);
+  }
+  return format;
+}
+export function formatFileSize(bytes: number, locale: Locale): string {
+  if (bytes < 1024) return `${bytes} B`;
+  // Below 1023.5 KB, so the rounded KB never reads "1024 KB".
+  if (bytes < 1023.5 * 1024) return `${sizeFormat(locale, bytes < 10 * 1024 ? 1 : 0).format(bytes / 1024)} KB`;
+  return `${sizeFormat(locale, 1).format(bytes / (1024 * 1024))} MB`;
+}
+
+// The megabytes of a packet total or a document, without the unit (the catalog line puts "MB" after it): two decimals under 10, one from 10 up.
+export function formatMegabytes(bytes: number, locale: Locale): string {
+  const mb = bytes / (1024 * 1024);
+  return sizeFormat(locale, mb >= 10 ? 1 : 2).format(mb);
+}
+
 // A calendar date ("2026-10-16", or the date part of a timestamp) as written in the locale. Computed in UTC so the
 // day never shifts with the browser's time zone.
 export function formatDate(value: string | null | undefined, locale: Locale): string {
