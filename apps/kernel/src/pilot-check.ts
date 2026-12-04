@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { ORG_HEADER } from '@ludy/kernel-contract';
 import { S3BlobStore, contextTokenKeyBytes, parseVaultKey, type S3Sender } from '@ludy/kernel-runtime';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
-import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS } from './config.ts';
+import { AVAILABLE_MODULES, SAMPLE_DB_PASSWORDS, isLocalUrl } from './config.ts';
 import { parseAllowedOrigins } from './cors.ts';
 import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { parseExportKey } from './export-seal.ts';
@@ -233,6 +233,133 @@ function splitProblem(env: Env, appUrl: string | undefined, publicUrl: string | 
   if (!allowed.includes(appOrigin)) return `APP_URL is ${appOrigin}, another origin than PUBLIC_URL, but CORS_ALLOWED_ORIGINS does not list it: the browser refuses every call the app makes`;
   const others = allowed.filter((origin) => origin !== appOrigin);
   return others.length > 0 ? `CORS_ALLOWED_ORIGINS also lists ${others.join(', ')}: only the web app's origin needs to call the API; remove the others` : null;
+}
+
+// The integrations a deployment switches on with the owner's registrations (issue #2522, #5491, #5492), read from the settings only: no secret is read into
+// a message and no platform is called. The owner registers Ludy's own marketplace apps in the platforms' consoles and the coordinator sets the keys; this
+// part gives the coordinator the exact addresses to register (a wrong one blocks the seller at the last step) and catches what the server leaves silently
+// off: a push listed for an adapter that is not offered or has no app, an app set for an adapter that is not named, a test-only flag on a public deployment. A listed push for `lazada` is
+// never flagged when Lazada is not named or has no app: the unset default lists it and a deployment without Lazada is valid.
+// The environment variables of each adapter's partner app (kernel.ts: lazadaPartnerApp, tiktokPartnerApp, shopeePartnerApp); pilot-check.test.ts keeps them in step with .env.example.
+export const MARKETPLACE_PARTNER_APP_ENV = {
+  lazada: ['MARKETPLACE_LAZADA_APP_KEY', 'MARKETPLACE_LAZADA_APP_SECRET'],
+  tiktok_shop: ['MARKETPLACE_TIKTOK_APP_KEY', 'MARKETPLACE_TIKTOK_APP_SECRET', 'MARKETPLACE_TIKTOK_SERVICE_ID'],
+  shopee: ['MARKETPLACE_SHOPEE_PARTNER_ID', 'MARKETPLACE_SHOPEE_PARTNER_KEY'],
+} as const satisfies Record<string, readonly string[]>;
+
+const MARKETPLACE_ADAPTERS = Object.keys(MARKETPLACE_PARTNER_APP_ENV) as ReadonlyArray<keyof typeof MARKETPLACE_PARTNER_APP_ENV>;
+
+// The bank feeds whose adapter is switched on by a flag, with the flag that points it at the provider's test host (config.ts).
+const BANK_FEED_FLAGS = [
+  { name: 'SePay', on: 'BANK_FEED_SEPAY', test: 'BANK_FEED_SEPAY_SANDBOX' },
+  { name: 'Tingee', on: 'BANK_FEED_TINGEE', test: 'BANK_FEED_TINGEE_UAT' },
+] as const;
+
+const baseUrlOf = (raw: string | undefined): string | null => (raw !== undefined && URL.canParse(raw) ? raw.replace(/\/+$/, '') : null);
+
+export function checkIntegrations(env: Env): CheckResult[] {
+  const results: CheckResult[] = [];
+  // Public in the server's own sense (config.ts: PUBLIC_URL is not a localhost address; unset is the compose default http://localhost:8080), so a test-host flag fails here exactly where the server refuses it.
+  const publicDeployment = !isLocalUrl(value(env, 'PUBLIC_URL') ?? 'http://localhost:8080');
+  const named = new Set(list(env['MARKETPLACE_PROVIDERS'], /,/));
+  // MARKETPLACE_APP_PUSH: unset means `lazada` only, an empty value means none (docker-compose.yml passes ${MARKETPLACE_APP_PUSH-lazada}).
+  const pushRaw = env['MARKETPLACE_APP_PUSH'];
+  const pushListed = list(pushRaw === undefined ? 'lazada' : pushRaw, /,/);
+  const publicBase = baseUrlOf(value(env, 'PUBLIC_URL'));
+  const appBase = baseUrlOf(value(env, 'APP_URL')) ?? publicBase;
+  let pushActive = false;
+
+  for (const adapter of MARKETPLACE_ADAPTERS) {
+    const names: readonly string[] = MARKETPLACE_PARTNER_APP_ENV[adapter];
+    const set = names.filter((name) => value(env, name) !== undefined);
+    const complete = set.length === names.length;
+    const item = `Marketplace partner app (${adapter})`;
+    if (set.length > 0 && !complete) {
+      results.push({ item, status: 'fail', message: `only ${set.join(', ')} of ${names.join(', ')} is set: set all of them or none (the server refuses to start). Cần làm: đặt đủ cả bộ khóa của ứng dụng ${adapter} hoặc xóa hết các biến đó.` });
+      continue;
+    }
+    if (complete && !named.has(adapter)) {
+      results.push({ item, status: 'manual', message: `the app is set (${names.join(', ')}) but ${adapter} is not named in MARKETPLACE_PROVIDERS: it is unused and no seller sees ${adapter} until it is named (name it when the owner's registration and the live check are done)` });
+      continue;
+    }
+    if (!named.has(adapter)) continue;
+    if (!complete) {
+      results.push({
+        item,
+        status: 'manual',
+        message: `${adapter} is offered with no partner app (${names.join(', ')} unset): each seller registers their own app on the platform and types its keys (the self-hosted model). For Ludy Cloud set the app once the owner's registration is done (docs/guides/owner-integration-steps.vi.md, step 2)`,
+      });
+      continue;
+    }
+    const pushOn = pushListed.includes(adapter);
+    pushActive ||= pushOn;
+    if (appBase === null) {
+      results.push({ item, status: 'fail', message: 'PUBLIC_URL is unset or not a URL: the addresses to register on the platform cannot be built. Cần làm: đặt PUBLIC_URL là địa chỉ https công khai của Ludy.' });
+      continue;
+    }
+    const redirect = adapter === 'shopee' ? `the domain ${new URL(appBase).host} as Shopee's "Redirect URL Domain" (the return address is ${appBase}/marketplace/oauth/shopee/callback)` : `${appBase}/marketplace/oauth/${adapter}/callback`;
+    const push = !pushOn
+      ? `push is off (${adapter} is not listed in MARKETPLACE_APP_PUSH): orders are read every 15 minutes; add it only after the callback is registered and the live check (#2522) has passed`
+      : publicBase === null
+        ? 'push: PUBLIC_URL is unset or not a URL'
+        : `register ${publicBase}/api/marketplace/${adapter}/webhook as the app's push callback (one address per app)`;
+    results.push({ item, status: 'manual', message: `the app is set: register ${redirect}${adapter === 'shopee' ? '' : ' as the redirect address on the platform'}; ${push}. A different address blocks the seller at the last step (docs/guides/marketplace-partner-registration.vi.md)` });
+  }
+
+  // A push listed for an adapter that is not offered or has no app is silently off; an id this build does not know is refused at start. `lazada` is the unset default, so it
+  // is not flagged when it is not named or has no app (a deployment without Lazada is valid); a part of an app is already a failure above.
+  if (pushRaw !== undefined) {
+    for (const id of pushListed) {
+      if (!(MARKETPLACE_ADAPTERS as readonly string[]).includes(id)) {
+        results.push({ item: 'Marketplace push', status: 'fail', message: `MARKETPLACE_APP_PUSH lists ${id}, which is not one of ${MARKETPLACE_ADAPTERS.join(', ')} (the server refuses to start). Cần làm: bỏ id ${id} khỏi MARKETPLACE_APP_PUSH.` });
+        continue;
+      }
+      const adapter = id as (typeof MARKETPLACE_ADAPTERS)[number];
+      const names: readonly string[] = MARKETPLACE_PARTNER_APP_ENV[adapter];
+      const anySet = names.some((name) => value(env, name) !== undefined);
+      const complete = names.every((name) => value(env, name) !== undefined);
+      if (adapter === 'lazada' || (anySet && !complete)) continue;
+      if (!named.has(adapter) || !complete) {
+        results.push({
+          item: 'Marketplace push',
+          status: 'fail',
+          message: `MARKETPLACE_APP_PUSH lists ${adapter} but ${!named.has(adapter) ? `${adapter} is not named in MARKETPLACE_PROVIDERS` : `its app (${names.join(', ')}) is not set`}: its push is off and orders are read every 15 minutes. Cần làm: ${!named.has(adapter) ? `thêm ${adapter} vào MARKETPLACE_PROVIDERS và đặt bộ khóa ứng dụng` : `đặt bộ khóa ứng dụng ${adapter}`}, hoặc bỏ ${adapter} khỏi MARKETPLACE_APP_PUSH.`,
+        });
+      }
+    }
+  }
+  if (pushActive) {
+    results.push({
+      item: 'Marketplace push',
+      status: 'manual',
+      message: 'an app-level push is on: confirm TRUSTED_PROXY_HOPS counts the real proxy chain and the API is reachable only through the proxy (otherwise every platform address shares one per-address limit, and one address sending junk silences every seller\'s genuine pushes until it stops; the 15-minute read still brings the orders), and that the platform\'s own callback is registered (issue #5550, docs/runbooks/pilot-readiness.md)',
+    });
+  }
+
+  // Bank feeds: an adapter seals each org's token, and a test-host flag is for the UAT run only.
+  const credentialKey = value(env, 'CREDENTIAL_KEY') !== undefined || value(env, 'CREDENTIAL_KEY_FILE') !== undefined;
+  const composeDeploy = value(env, 'COMPOSE_FILE') !== undefined || value(env, 'COMPOSE_PROFILES') !== undefined;
+  for (const feed of BANK_FEED_FLAGS) {
+    const on = env[feed.on] === 'true';
+    const test = env[feed.test] === 'true';
+    const item = `Bank feed (${feed.name})`;
+    if (test && !on) results.push({ item, status: 'fail', message: `${feed.test}=true is set without ${feed.on}=true (the server refuses to start). Cần làm: bật cả ${feed.on}=true hoặc bỏ ${feed.test}.` });
+    // Under docker compose the ludy service always has CREDENTIAL_KEY_FILE (docker-compose.yml), so the server's rule cannot fire there; only a deployment with no compose settings can lack the key.
+    if (on && !credentialKey && !composeDeploy) results.push({ item, status: 'fail', message: `${feed.on}=true seals each org's ${feed.name} token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE). Cần làm: đặt CREDENTIAL_KEY hoặc CREDENTIAL_KEY_FILE.` });
+    if (on && test && publicDeployment) {
+      results.push({ item, status: 'fail', message: `${feed.test}=true reads ${feed.name}'s test environment, for the UAT run on a test machine only (the server refuses to start on a public address). Cần làm: bỏ ${feed.test}; chạy thử chỉ trên máy thử, không trên bản công khai.` });
+    } else if (on && test) {
+      results.push({ item, status: 'manual', message: `${feed.test}=true reads ${feed.name}'s test environment: take it off when the UAT run ends; the test token goes in only through the secret procedure, never into chat, an issue or the repository` });
+    }
+    if (on && !test && feed.name === 'SePay' && publicDeployment) {
+      results.push({
+        item,
+        status: 'manual',
+        message: 'SePay is on for a public deployment: confirm the sandbox check passed (docs/runbooks/sepay-uat-check.md) and SePay\'s written answer on a seller handing its token to third-party software is on issue #5492 before offering it to a real company',
+      });
+    }
+  }
+  return results;
 }
 
 /** Checks the deployment's settings (the .env docker compose reads, or the environment of a non-compose deploy). */
@@ -813,6 +940,7 @@ export function checkEnv(env: Env): CheckResult[] {
           },
         ]
       : []),
+    ...checkIntegrations(env),
     { item: 'Owner sign-off', status: 'manual', message: 'the owner records the sign-off in issue #308' },
   );
   return results;
