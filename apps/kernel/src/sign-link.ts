@@ -233,7 +233,9 @@ async function isEntitled(billing: SignBilling, orgId: string): Promise<boolean>
   return entitledTo(entitlements, 'sign');
 }
 
-const RASTER_DATA_URL_PREFIX = /^data:image\/(?:png|webp|jpeg);base64,/i;
+const RASTER_DATA_URL_MAX_LEN = 87407;
+const RASTER_DATA_URL_PATTERN =
+  /^data:image\/(?:png|webp|jpeg);base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 export function parsePublicBranding(raw: unknown): SignPublicBranding | null | undefined {
   if (raw === undefined) return undefined;
@@ -241,7 +243,10 @@ export function parsePublicBranding(raw: unknown): SignPublicBranding | null | u
   const parsed = zSignPublicBranding.safeParse(raw);
   if (!parsed.success) return null;
   const { logoDataUrl } = parsed.data;
-  if (logoDataUrl !== null && !RASTER_DATA_URL_PREFIX.test(logoDataUrl)) {
+  if (
+    logoDataUrl !== null &&
+    (logoDataUrl.length > RASTER_DATA_URL_MAX_LEN || !RASTER_DATA_URL_PATTERN.test(logoDataUrl))
+  ) {
     return { ...parsed.data, logoDataUrl: null };
   }
   return parsed.data;

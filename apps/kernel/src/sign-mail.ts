@@ -80,7 +80,7 @@ const signInviteTemplate = (isReminder: boolean): MailTemplate => ({
         subject = `Nhac duyet: ${subject.slice('Nhac ky: '.length)}`.slice(0, 300);
       }
     }
-    const fromName = cleanFromName(data.branding?.displayName ?? parsed.orgName);
+    const fromName = cleanFromName(data.branding?.displayName || parsed.orgName);
     return { subject, ...(fromName ? { fromName } : {}), ...rendered };
   },
 });
@@ -104,7 +104,7 @@ const signOtpTemplate: MailTemplate = {
       code: data.code,
       signerName: data.signerName,
     });
-    const fromName = cleanFromName(data.branding?.displayName ?? parsed.orgName);
+    const fromName = cleanFromName(data.branding?.displayName || parsed.orgName);
     return { subject: input.subject, ...(fromName ? { fromName } : {}), ...rendered };
   },
 };
@@ -197,7 +197,7 @@ const signCompletedTemplate: MailTemplate = {
       html = injected !== rendered.html ? injected : `${rendered.html}${noticeHtml}`;
     }
 
-    const fromName = cleanFromName(verified.branding?.displayName ?? parsed.orgName);
+    const fromName = cleanFromName(verified.branding?.displayName || parsed.orgName);
     return {
       subject: input.subject,
       ...(fromName ? { fromName } : {}),
@@ -227,7 +227,7 @@ const signDirectOtpTemplate: MailTemplate = {
       branding: data.branding ?? null,
       code: data.code,
     });
-    const fromName = cleanFromName(data.branding?.displayName ?? parsed.orgName);
+    const fromName = cleanFromName(data.branding?.displayName || parsed.orgName);
     return { subject: input.subject, ...(fromName ? { fromName } : {}), ...rendered };
   },
 };
@@ -260,7 +260,7 @@ const signDelegatedTemplate: MailTemplate = {
       delegateEmail: data.delegateEmail,
       reason: data.reason,
     });
-    const senderName = cleanFromName(data.branding?.displayName ?? parsed.orgName);
+    const senderName = cleanFromName(data.branding?.displayName || parsed.orgName);
     return { subject: input.subject, ...(senderName ? { fromName: senderName } : {}), ...rendered };
   },
 };

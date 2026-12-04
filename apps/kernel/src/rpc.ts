@@ -8369,7 +8369,9 @@ export function createRpcHandler(
         clear: os.sign.depositProfile.clear.handler(signNoIdempotencyCommand('sign.deposit_profile.clear')),
       },
       branding: {
-        get: os.sign.branding.get.handler(signQuery('sign.branding.get')),
+        get: os.sign.branding.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.branding.get', {}, { actor, orgId })),
+        ),
         save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
         reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
       },

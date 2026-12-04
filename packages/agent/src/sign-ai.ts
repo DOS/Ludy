@@ -8135,7 +8135,8 @@ export function checkSignInviteDraftOutput(
   const trustedRaw = [request.orgName, request.docTitle, request.recipientRoleLabel, request.recipientName ?? ''].join(' ');
   const isUnsafeText = createSignOutputTextChecker([trustedRaw]);
   const emptyAddresses = new Set<string>();
-  const containsAssistantTerm = (text: string): boolean => /(?:^|\W)trợ\s*lý(?:\W|$)/iu.test(text);
+  const containsAssistantTerm = (text: string): boolean =>
+    /(?:^|\W)trợ\s*lý(?:\W|$)|\bassistant\b/iu.test(text);
 
   if (
     hasPromptMarkupLeak(raw.subject) ||

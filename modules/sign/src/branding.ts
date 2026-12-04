@@ -273,7 +273,7 @@ export const signBrandingSave = defineCommand({
       accentColor = normalizeSignBrandAccent(input.accentColor);
     }
 
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_sign.brand_settings:${ctx.orgId}`}))`.execute(
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_sign.brand_settings:${ctx.orgId}`}, 0))`.execute(
       ctx.trx,
     );
 
@@ -363,7 +363,7 @@ export const signBrandingReset = defineCommand({
   writes: [SIGN_BRAND_SETTINGS_DELETE_WRITE],
   handler: async (ctx): Promise<SignBrandingResetResult> => {
     requireUserActor(ctx);
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_sign.brand_settings:${ctx.orgId}`}))`.execute(
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_sign.brand_settings:${ctx.orgId}`}, 0))`.execute(
       ctx.trx,
     );
     const deleted = await ctx.trx
