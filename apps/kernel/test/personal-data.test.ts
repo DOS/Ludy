@@ -55,6 +55,14 @@ describe('personal-data registry: bank rules and extraction results (#2484)', ()
     expect(entries['ludy_finance.bank_party_rule.key_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
   });
 
+  it('registers the proposal payload as a record found by counts only, and says what is counted (#6389)', () => {
+    expect(entries['ludy_kernel.proposal.payload']).toMatchObject({ kind: 'other', handling: 'keep_record' });
+    expect(entries['ludy_kernel.proposal.payload']?.reason).toContain('#61');
+    expect(entries['ludy_kernel.extraction.result']?.reason).toContain('#61');
+    // The registry loop never lists them as rows: kind 'other' matches no probe, and the counts come from the invoice-read scan alone.
+    expect(entries['ludy_kernel.extraction.result']?.kind).toBe('other');
+  });
+
   it('keeps extraction.result as a record, with a reason for bank statement versions that names #2195, 90 days and the follow-up for other kinds', () => {
     const entry = entries['ludy_kernel.extraction.result'];
     expect(entry).toMatchObject({ kind: 'other', handling: 'keep_record' });

@@ -10,9 +10,11 @@
 // The grant is a one-time credential: the command takes no idempotency key (a replay would store it), and neither the audit row, the events nor any log holds it.
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
-import { BOT_GRANT_TTL_SECONDS, captureCallOf, zBotStart, zBotStarted, type BotStarted, type CaptureRunning } from '@ludy/kernel-contract';
+import { BOT_GRANT_TTL_SECONDS, captureCallOf, zBotStart, zBotStarted, zMeetingLiveChunk, type BotStarted, type CaptureRunning, type MeetingLiveChunkRecorded } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { openCapture } from './capture.ts';
+import { recordLivePiece } from './live.ts';
+import { lockMeetingMedia } from './media-record.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, lockMeeting, userOf } from './transcript.ts';
 
@@ -59,13 +61,23 @@ export const meetingBotStart = defineCommand({
     if (meeting.ended_at !== null) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
     const call = captureCallOf(input.joinUrl);
     if (call === null || call.platform !== 'zoom') throw new DomainError('BOT_PLATFORM_UNSUPPORTED', 422, 'The bot joins Zoom calls only');
-    // One lock per meeting, shared with the recording's own commands: a start and a piece or a stop of the same meeting never run side by side.
+    // Lock order matches meetings.bot.chunk, meetingRecordingStopped, and recordSealedMedia: live media advisory lock first, then meeting row, then capture/session.
+    await lockMeetingMedia(ctx, input.meetingId);
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const { rows: lockedMeeting } = await sql<{ ended: boolean }>`
+      SELECT (ended_at IS NOT NULL) AS ended FROM ludy_meetings.meeting WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.meetingId}::uuid`.execute(ctx.trx);
+    if (lockedMeeting[0]?.ended === true) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
     // A meeting has one capture row for its whole life (capture_session_meeting_uq): when it has one, the meeting is either being recorded by something (the call is held) or its recording is over.
     const { rows: existing } = await sql<{ kind: CaptureRunning['kind']; since: Date | string; live: boolean }>`
       SELECT kind, started_at AS since, (ended_at IS NULL AND last_seen_at >= pg_catalog.now() - interval '90 seconds') AS live
         FROM ludy_meetings.capture_session WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid`.execute(ctx.trx);
-    const held = existing[0];
+    let held = existing[0];
+    if (held && !held.live && held.kind === 'bot') {
+      // The restart rule (#6081): a bot capture that went silent, or was stopped, before ANY piece of this meeting was stored was never a recording, so the recorder may start a bot again. The definer removes that
+      // capture and ends its sessions; a capture with a stored piece stays as it is (LIVE_CLOSED below).
+      const { rows: restarted } = await sql<{ done: boolean }>`SELECT ludy_meetings.bot_capture_restart(${input.meetingId}::uuid) AS done`.execute(ctx.trx);
+      if (restarted[0]?.done === true) held = undefined;
+    }
     if (held) {
       if (!held.live) throw new DomainError('LIVE_CLOSED', 409, 'The recording of this meeting has ended');
       // The recorder is the attendee of their own meeting, so they are told who holds it and since when (the details of ADR-0055 section 3.5).
@@ -86,4 +98,36 @@ export const meetingBotStart = defineCommand({
   },
 });
 
-export const botCommands = [meetingBotStart];
+// A piece of audio from the bot of one meeting (L4b-3, #6081, ADR-0052). The actor is the recorder's own user actor carrying the `bot` facet the HTTP edge made from the session token: the runtime has already refused it
+// every other command and query, and a meeting that is not its own. Here the session is read again, in the transaction of the piece and under the row lock of the session (bot_session_use): claimed, its token
+// unexpired, the capture open, the recorder still a member. A refusal of any of that is one 401 for every reason. The same sealing and rows as meetings.live.chunk follow (a key per piece `live:<seq>`,
+// a live_chunk row, the caps, a duplicate by seq answered once, the window), and the capture's heartbeat is renewed in the same transaction, so a bot that streams keeps its capture. Until the bot has told the
+// participants in the call (notice_confirmed_at, #6083) a piece is refused with BOT_NOTICE_PENDING and nothing is stored. The audit row names the session (the runtime adds actorVia 'bot'), never audio or a key.
+export const meetingBotChunk = defineCommand({
+  name: 'meetings.bot.chunk',
+  input: zMeetingLiveChunk,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  bot: { meetingField: 'meetingId' },
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx: CommandContext, input): Promise<MeetingLiveChunkRecorded> => {
+    const actor = ctx.actor;
+    // The runtime refused anything else before the input was read; this is the second lock of the same door.
+    if (actor.type !== 'user' || !actor.bot || actor.bot.meetingId !== input.meetingId) throw new DomainError('FORBIDDEN', 403, 'Phiên bot không được thực hiện việc này', { rule: 'bot_facet' });
+    const bot = actor.bot;
+    if (!botEnabled) throw new DomainError('BOT_OFF', 422, 'The meeting bot is not turned on here');
+    // The lock order of every command that touches a meeting's media (the live advisory lock first, as media.record, live.assemble and import take it), then the meeting row as meetings.bot.start does, then the session
+    // row: no two of them wait on each other in a circle. recordLivePiece takes the advisory lock again, which the same transaction holds already.
+    await lockMeetingMedia(ctx, input.meetingId);
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const { rows } = await sql<{ notice_confirmed: boolean }>`
+      SELECT notice_confirmed FROM ludy_meetings.bot_session_use(${bot.sessionId}::uuid, ${input.meetingId}::uuid)`.execute(ctx.trx);
+    const used = rows[0];
+    if (!used) throw new DomainError('UNAUTHENTICATED', 401, 'Phiên bot không còn hiệu lực');
+    if (!used.notice_confirmed) throw new DomainError('BOT_NOTICE_PENDING', 409, 'The bot has not told the participants it is recording yet');
+    return recordLivePiece(ctx, input, actor.userId, {});
+  },
+});
+
+export const botCommands = [meetingBotStart, meetingBotChunk];

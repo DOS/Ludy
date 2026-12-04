@@ -1241,3 +1241,93 @@ describe('pilot-check integrations (#2522)', () => {
     expect(of({ ...READY, CREDENTIAL_KEY, BANK_FEED_TINGEE: 'true' }, 'Bank feed (Tingee)')).toEqual([]);
   });
 });
+
+// MISA AMIS and MISA ASP on the preflight (#3854, #4103): the callback address to give MISA, a switch without its ClientID, and no ClientID in any message.
+describe('pilot-check MISA (#3854)', () => {
+  // A ClientID is a secret: every value ends in TAIL, so a test can tell that not even its last characters reach a message.
+  const TAIL = 'Zq9X';
+  const AMIS_ID = `${fake('amis-client', 24)}${TAIL}`;
+  const ASP_ID = `${fake('asp-client', 24)}${TAIL}`;
+  const misa = (env: Env) => checkEnv(env).filter((r) => r.item.startsWith('MISA '));
+  const of = (env: Env, item: string) => misa(env).filter((r) => r.item === item);
+  const text = (env: Env, item: string) => of(env, item).map((r) => r.message).join('\n');
+
+  it('adds nothing to a deployment with no MISA setting, and breaks no other check', () => {
+    expect(misa(READY)).toEqual([]);
+    expect(failing({ ...READY, MISA_AMIS_CLIENT_ID: AMIS_ID, MISA_ASP_CLIENT_ID: ASP_ID, MISA_AMIS_PUSH: 'on', MISA_ASP_PUSH: 'off' })).toEqual([]);
+  });
+
+  it('gives the one callback address for both products from PUBLIC_URL, with the rule never to log its body', () => {
+    const both = { ...READY, MISA_AMIS_CLIENT_ID: AMIS_ID, MISA_ASP_CLIENT_ID: ASP_ID };
+    const callback = of(both, 'MISA callback');
+    expect(callback).toEqual([expect.objectContaining({ status: 'manual' })]);
+    expect(callback[0]?.message).toContain('https://crove.example.com/api/webhooks/misa-amis');
+    expect(callback[0]?.message).toContain('never log or capture the body');
+    expect(callback[0]?.message).toContain('misa-amis-sandbox-check.md');
+    // One ClientID alone brings the callback too; none brings none.
+    expect(of({ ...READY, MISA_ASP_CLIENT_ID: ASP_ID }, 'MISA callback')).toHaveLength(1);
+    // A split deployment tells MISA the API origin (PUBLIC_URL), not the web app's.
+    const split = { ...both, PUBLIC_URL: 'https://api.example.com', APP_URL: 'https://app.example.com', CORS_ALLOWED_ORIGINS: 'https://app.example.com' };
+    expect(text(split, 'MISA callback')).toContain('https://api.example.com/api/webhooks/misa-amis');
+    expect(text(split, 'MISA callback')).not.toContain('https://app.example.com');
+  });
+
+  it('says the push is off while its switch is not on, and asks for the sandbox check before it is on, product by product', () => {
+    const env = { ...READY, MISA_AMIS_CLIENT_ID: AMIS_ID, MISA_ASP_CLIENT_ID: ASP_ID, MISA_AMIS_PUSH: 'on' };
+    expect(text(env, 'MISA AMIS')).toContain('MISA_AMIS_PUSH=on');
+    expect(text(env, 'MISA AMIS')).toContain('docs/runbooks/misa-amis-sandbox-check.md');
+    expect(text(env, 'MISA AMIS')).toContain('#3854');
+    // ASP has its own switch: with only AMIS on, ASP says its push is off, and names its own runbook and issue.
+    expect(text(env, 'MISA ASP')).toContain('MISA_ASP_PUSH is not on');
+    expect(text(env, 'MISA ASP')).toContain('docs/runbooks/misa-asp-sandbox-check.md');
+    expect(text(env, 'MISA ASP')).toContain('#4103');
+    expect(text({ ...env, MISA_ASP_PUSH: 'on' }, 'MISA ASP')).toContain('MISA_ASP_PUSH=on');
+    expect(text({ ...env, MISA_AMIS_PUSH: 'off' }, 'MISA AMIS')).toContain('MISA_AMIS_PUSH is not on');
+  });
+
+  it('fails a switch on without its ClientID (silently off), a switch that is neither on nor off, a ClientID of the wrong shape, and a missing PUBLIC_URL', () => {
+    expect(of({ ...READY, MISA_AMIS_PUSH: 'on' }, 'MISA AMIS').map((r) => r.status)).toEqual(['fail']);
+    expect(text({ ...READY, MISA_AMIS_PUSH: 'on' }, 'MISA AMIS')).toContain('MISA_AMIS_PUSH=on but MISA_AMIS_CLIENT_ID is not set: the push is silently off');
+    expect(text({ ...READY, MISA_ASP_PUSH: 'on' }, 'MISA ASP')).toContain('MISA_ASP_PUSH=on but MISA_ASP_CLIENT_ID is not set');
+    // off, or an empty switch, without a ClientID is nothing to flag.
+    expect(misa({ ...READY, MISA_AMIS_PUSH: 'off', MISA_ASP_PUSH: '' })).toEqual([]);
+    expect(text({ ...READY, MISA_AMIS_CLIENT_ID: AMIS_ID, MISA_AMIS_PUSH: 'yes' }, 'MISA AMIS')).toContain('MISA_AMIS_PUSH has a value other than on or off');
+    const badId = 'short';
+    const shape = of({ ...READY, MISA_ASP_CLIENT_ID: badId }, 'MISA ASP');
+    expect(shape.map((r) => r.status)).toEqual(['fail']);
+    expect(shape[0]?.message).toContain('MISA_ASP_CLIENT_ID is not in the shape of a ClientID');
+    expect(shape[0]?.message).not.toContain(badId);
+    expect(of({ ...READY, PUBLIC_URL: 'not a url', MISA_AMIS_CLIENT_ID: AMIS_ID }, 'MISA callback').map((r) => r.status)).toEqual(['fail']);
+  });
+
+  it('says what to do in Vietnamese on every failure', () => {
+    const envs: Env[] = [
+      { ...READY, MISA_AMIS_PUSH: 'on' },
+      { ...READY, MISA_ASP_PUSH: 'on' },
+      { ...READY, MISA_AMIS_CLIENT_ID: AMIS_ID, MISA_AMIS_PUSH: 'maybe' },
+      { ...READY, MISA_ASP_CLIENT_ID: 'x' },
+      { ...READY, PUBLIC_URL: 'not a url', MISA_ASP_CLIENT_ID: ASP_ID },
+    ];
+    const fails = envs.flatMap((env) => misa(env).filter((r) => r.status === 'fail'));
+    expect(fails).toHaveLength(5);
+    for (const r of fails) expect(r.message, r.message).toMatch(/ Cần làm: .+\.$/);
+  });
+
+  it('never prints a ClientID, nor the end of one', () => {
+    const env = { ...READY, MISA_AMIS_CLIENT_ID: AMIS_ID, MISA_ASP_CLIENT_ID: ASP_ID, MISA_AMIS_PUSH: 'on', MISA_ASP_PUSH: 'on' };
+    const out = JSON.stringify(misa(env));
+    for (const id of [AMIS_ID, ASP_ID]) expect(out).not.toContain(id);
+    expect(out).not.toContain(TAIL);
+    expect(out).not.toContain('amis-client');
+    expect(out).not.toContain('asp-client');
+  });
+
+  it('keeps the variable names in step with .env.example and docker-compose.yml', () => {
+    const compose = readFileSync(fileURLToPath(new URL('../../../docker-compose.yml', import.meta.url)), 'utf8');
+    const example = readFileSync(fileURLToPath(new URL('../../../.env.example', import.meta.url)), 'utf8');
+    for (const name of ['MISA_AMIS_CLIENT_ID', 'MISA_AMIS_PUSH', 'MISA_ASP_CLIENT_ID', 'MISA_ASP_PUSH']) {
+      expect(compose, name).toContain(`${name}: \${${name}:-}`);
+      expect(example, name).toMatch(new RegExp(`^${name}=$`, 'm'));
+    }
+  });
+});
