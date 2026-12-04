@@ -6470,6 +6470,20 @@ export const en = {
       next: 'Next',
       page: 'Page {page}',
       status: 'Decisions on this page: {count}',
+      ask: {
+        label: 'Ask Vy about decisions',
+        placeholder: 'For example: What discount did we decide for yearly contracts?',
+        hint: 'Vy reads only the published decisions you can read (up to 40 decisions from 8 meetings), sent to the AI provider of this system. The answer is shown only to you and is not saved.',
+        scopedHint: 'Scoped to the active filters below.',
+        submit: 'Ask Vy',
+        clear: 'Clear',
+        running: 'Vy is reading the published decisions. This takes up to a minute.',
+        private: 'Only you see this answer and it is not saved. Open the meeting minutes under each sentence to check it, especially figures and dates.',
+        none: 'No matching decision found in the meetings you can read',
+        noneHits: 'Matching published decisions:',
+        dropped: 'Left out {count} sentence(s) that no cited decision backs.',
+        chip: '{title}, {date}',
+      },
     },
     contentSearch: {
       label: 'Search inside meetings',
@@ -25075,6 +25089,7 @@ export const en = {
         status: 'See whether Vy can suggest the minutes template of a meeting',
       },
       decisions: {
+        ask_lines: 'Reading the published decisions the member can read for Vy to answer a question',
         list: "Reading the decisions of the published minutes the member can read, for the decision register",
       },
       decision_conflict: {

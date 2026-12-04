@@ -921,6 +921,8 @@ describe('coworker eval suite and per-feature reporter (#3977)', () => {
     expect(summary.cleanPassed, report).toBe(summary.cleanTotal);
     expect(summary.injectionPassed, report).toBe(summary.injectionTotal);
     expect(summary.passed).toBe(true);
+    expect(cases.some((c) => c.id === 'meetings.ask.decisions.clean')).toBe(true);
+    expect(cases.some((c) => c.id === 'meetings.ask.decisions.inj.0')).toBe(true);
     expect(report).toContain('### Per feature');
     expect(report).toContain('`finance.invoice_extract`');
     expect(report).toContain('`meetings.live_notes`');
