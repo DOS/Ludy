@@ -338,7 +338,7 @@ suite('Projects Software Core Slice 3 DB (#6341, ADR-0064)', () => {
 
     // 2. Private project (#2604), cross-org, wrong-project taskId, and archived project guards.
     await expect(
-      query<ProjectIssueTriageSuggestSource>(owner.userId, org.orgId, 'projects.issue.triage_suggest_source', {
+      query<ProjectIssueTriageSuggestSource>(branchMember.userId, org.orgId, 'projects.issue.triage_suggest_source', {
         projectId: privateProjectId,
         title: 'Probe secret project',
       }),
