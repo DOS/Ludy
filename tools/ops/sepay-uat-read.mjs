@@ -109,13 +109,13 @@ export async function runChecks({ token, fetchImpl = fetch, now = () => new Date
       lines.push('a wrong token was NOT refused');
       held = false;
     } catch (error) {
-      const refused = kindOf(error) === 'credentials';
-      lines.push(refused ? 'a wrong token is refused as 401' : `a wrong token was answered another way (${kindOf(error)}), not as 401`);
-      if (!refused) held = false;
+      const probeRefused = kindOf(error) === 'credentials';
+      lines.push(probeRefused ? 'a wrong token is refused as 401' : `a wrong token was answered another way (${kindOf(error)}), not as 401`);
+      if (!probeRefused) held = false;
     }
     lines.push('by hand: a token with no active account');
     results.push({ id: 0, title: 'Connection, wrong token', held, words: lines.join('; ') });
-    // A token that does not work reads nothing more.
+    // A token that does not work (check 0 itself failed) reads nothing more. A wrong-token probe answered in another way is only a fact about SePay: it is recorded above and the reads go on.
     if (refused) return results;
   }
 
