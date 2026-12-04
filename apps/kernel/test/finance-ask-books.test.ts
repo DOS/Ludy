@@ -28,7 +28,7 @@ import {
   type AskBooksEntry,
 } from '@ludy/kernel-contract';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { ASK_BOOKS_FAILED_KEEP_MS, ASK_BOOKS_KEEP_MS, askBooks, askBooksAi, runAskBooksEntry, type AskBooksAi, type AskBooksQuery } from '../src/finance-ask-books.ts';
+import { ASK_BOOKS_FAILED_KEEP_MS, ASK_BOOKS_KEEP_MS, askBooks, askBooksAi, askBooksFiscalYearEndMonth, runAskBooksEntry, type AskBooksAi, type AskBooksQuery } from '../src/finance-ask-books.ts';
 import { ASK_BOOKS_EVAL_CASES, EVAL_TODAY } from './finance-ask-books-eval-cases.ts';
 
 const STUB_CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:1/v1', apiKey: null, model: 'stub-eval-model', maxRetries: 0 };
@@ -565,7 +565,18 @@ describe('askBooks: a report picked on the card', () => {
     expect(answer.card?.period.value).toBe('2026-10');
     const picked = await pickAsk({ pick: { entry: 'vat_position', period: { kind: 'period', value: '2026-Q3' } } }, calls);
     expect(picked.card?.period.value).toBe('2026-Q3');
-    expect(calls.map((c) => c.name)).toEqual(['finance.statements.period', 'finance.vat.period']);
+    const fy = await askBooks(
+      askBooksAi(null, new DraftBudget()),
+      fakeQuery(calls),
+      ORG,
+      OWNER,
+      { pick: { entry: 'profit_loss', period: { kind: 'relative', token: 'last_year' } } },
+      () => 1_000,
+      today,
+      3,
+    );
+    expect(fy.card?.period).toEqual({ kind: 'year', value: '2026', from: '2025-04-01', to: '2026-03-31', partial: false });
+    expect(calls.map((c) => c.name)).toEqual(['finance.statements.period', 'finance.vat.period', 'finance.statements.period']);
   });
 
   it('shows the list of periods again for a period the read does not take or that has not begun', async () => {
@@ -594,6 +605,9 @@ describe('the periods, resolved by code', () => {
     expect(resolveRelativePeriod('last_quarter', '2026-02-10').value).toBe('2025-Q4');
     expect(resolveRelativePeriod('this_year', '2026-11-27')).toEqual({ kind: 'year', value: '2026', from: '2026-01-01', to: '2026-12-31', partial: true });
     expect(resolveRelativePeriod('last_year', '2026-11-27')).toEqual({ kind: 'year', value: '2025', from: '2025-01-01', to: '2025-12-31', partial: false });
+    // With a March fiscal year end, November 2026 is in fiscal year 2027 (2026-04-01..2027-03-31).
+    expect(resolveRelativePeriod('this_year', '2026-11-27', 3)).toEqual({ kind: 'year', value: '2027', from: '2026-04-01', to: '2027-03-31', partial: true });
+    expect(resolveRelativePeriod('last_year', '2026-11-27', 3)).toEqual({ kind: 'year', value: '2026', from: '2025-04-01', to: '2026-03-31', partial: false });
     // A leap year's February has its 29th.
     expect(resolveRelativePeriod('last_month', '2028-03-10').to).toBe('2028-02-29');
   });
@@ -603,6 +617,7 @@ describe('the periods, resolved by code', () => {
     expect(resolvePickedPeriod('2026-11', '2026-11-27')?.partial).toBe(true);
     expect(resolvePickedPeriod('2026-Q4', '2026-11-27')?.kind).toBe('quarter');
     expect(resolvePickedPeriod('2025', '2026-11-27')?.kind).toBe('year');
+    expect(resolvePickedPeriod('2027', '2026-11-27', 3)).toEqual({ kind: 'year', value: '2027', from: '2026-04-01', to: '2027-03-31', partial: true });
     expect(resolvePickedPeriod('2026-12', '2026-11-27')).toBeNull();
     expect(resolvePickedPeriod('2027', '2026-11-27')).toBeNull();
     expect(resolvePickedPeriod('2026-13', '2026-11-27')).toBeNull();
@@ -620,7 +635,55 @@ describe('the periods, resolved by code', () => {
     const profit = askBooksPickOptions('profit_loss', '2026-11-27');
     expect(new Set(profit.map((o) => o.kind))).toEqual(new Set(['month', 'quarter', 'year']));
     expect(profit.filter((o) => o.kind === 'year').map((o) => o.value)).toEqual(['2026', '2025', '2024']);
+    expect(askBooksPickOptions('profit_loss', '2026-11-27', 3).filter((o) => o.kind === 'year').map((o) => o.value)).toEqual(['2027', '2026', '2025']);
     // Every option is itself a period that has begun.
     for (const o of profit) expect(resolvePickedPeriod(o.value, '2026-11-27')).not.toBeNull();
+  });
+});
+
+describe('askBooksFiscalYearEndMonth', () => {
+  it('forces calendar year (12) for household legal entities and uses tax_profile otherwise', async () => {
+    const queryOf = (entities: Array<{ id: string; kind: string; isDefault: boolean }>, fiscalYearEndMonth: number): AskBooksQuery =>
+      async <T>(name: string): Promise<T> => {
+        if (name === 'finance.legal_entities.list') return entities as T;
+        if (name === 'kernel.tax_profile.get') return { fiscalYearEndMonth } as T;
+        throw new Error(`unexpected query: ${name}`);
+      };
+
+    const mixed = queryOf([
+      { id: 'ent-hq', kind: 'hq', isDefault: true },
+      { id: 'ent-hh', kind: 'household', isDefault: false },
+    ], 3);
+    expect(await askBooksFiscalYearEndMonth(mixed, 'ent-hh')).toBe(12);
+    expect(await askBooksFiscalYearEndMonth(mixed, 'ent-hq')).toBe(3);
+    expect(await askBooksFiscalYearEndMonth(mixed, undefined)).toBe(3);
+
+    const soleHousehold = queryOf([{ id: 'ent-hh-only', kind: 'household', isDefault: false }], 3);
+    expect(await askBooksFiscalYearEndMonth(soleHousehold, undefined)).toBe(12);
+  });
+
+  it('aligns card period bounds only when the backend response matches the requested period code', async () => {
+    const matching = fakeQuery([], {
+      ...READS,
+      'finance.party_ranking': { ...(READS['finance.party_ranking'] as Record<string, unknown>), period: '2026', from: '2026-01-01', to: '2026-12-31' },
+    });
+    const aligned = await runAskBooksEntry(
+      matching,
+      'customers_top_sales',
+      { kind: 'year', value: '2026', from: '2025-04-01', to: '2026-03-31', partial: false },
+      undefined,
+      '2026-05-15',
+    );
+    expect(aligned.period).toEqual({ kind: 'year', value: '2026', from: '2026-01-01', to: '2026-12-31', partial: true });
+
+    const mismatched = fakeQuery([], READS);
+    const preserved = await runAskBooksEntry(
+      mismatched,
+      'customers_top_sales',
+      { kind: 'quarter', value: '2026-Q4', from: '2026-10-01', to: '2026-12-31', partial: true },
+      undefined,
+      '2026-11-27',
+    );
+    expect(preserved.period).toEqual({ kind: 'quarter', value: '2026-Q4', from: '2026-10-01', to: '2026-12-31', partial: true });
   });
 });

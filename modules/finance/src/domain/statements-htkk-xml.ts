@@ -7,16 +7,19 @@
 // order. docs/integrations/htkk-bctc-xml.md lists every source and which facts are confirmed. The form constants are
 // data (HTKK_BCTC), so a new HTKK release is a change to the data.
 //
-// Ludy fills the figures from its ledger: B01 at the year's end and at the previous year's end, B02 for the year and
-// the previous year (the builders of tt133-reports.ts, whose mapping an accountant still has to confirm, #154), and the
-// F01 rows of HTKK's fixed account list from the year's trial balance. What Ludy does not hold stays empty for the
-// accountant: the note references (Thuyết minh), the audit opinion, the signers. The cash flow statement (B03-DNN) is
-// optional in the schema and not written; the notes (B09-DNN) are not part of this file.
+// The builders of tt133-reports.ts and b03-cash-flow.ts, whose mapping an accountant still has to confirm (#154, #61),
+// provide the figures. What Ludy does not hold stays empty for the accountant: the note references (Thuyết minh),
+// the audit opinion, the signers. The cash flow statement (B03-DNN, PL_LCTTTT) is optional in the schema and emitted
+// only when requested (`cashFlowMethod: 'direct'`); the notes (B09-DNN) are not part of this XML file.
+import { fiscalYearBounds } from '@ludy/kernel-contract';
 import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import { el, serializeXml, type XmlElement } from './xml.ts';
 import { HTKK_AMOUNT_LIMIT, HtkkAmountError } from './vat-01gtgt-xml.ts';
+import { B03_DIRECT_CODES, B03_DIRECT_LINES } from './b03-cash-flow.ts';
 import { B01_LINES, B02_LINES, type ReportLine, type ReportLineDef } from './tt133-reports.ts';
 import type { TrialBalance, TrialBalanceAmounts } from './ledger-reports.ts';
+
+export { B03_DIRECT_CODES };
 
 export const HTKK_BCTC = {
   namespace: 'http://kekhaithue.gdt.gov.vn/TKhaiThue',
@@ -52,15 +55,20 @@ const F01_SET: ReadonlySet<string> = new Set(F01_ACCOUNTS);
 const F01_TOP = F01_ACCOUNTS.filter((code) => code.length === 3);
 
 export interface StatementsYear {
-  // B01's lines at the year's end, and B02's for the year (FinancialStatements of statements.ts).
+  // B01's lines at the year's end, B02's for the year, and optional B03-DNN direct cash flows (FinancialStatements).
   b01: ReadonlyArray<ReportLine>;
   b02: ReadonlyArray<ReportLine>;
+  b03?: ReadonlyArray<ReportLine>;
 }
 
 export interface BctcInput {
   year: number;
+  // The last month of the org's fiscal year (1..12, default 12: calendar year).
+  fiscalYearEndMonth?: number;
+  // Optional DRAFT B03-DNN appendix (Direct method PL_LCTTTT); omitted by default to keep B01a/B02/F01 sets intact.
+  cashFlowMethod?: 'direct';
   current: StatementsYear;
-  // The previous year: its B01 is the "start of year" column, its B02 the "previous year" one.
+  // The previous year: its B01 is the "start of year" column, its B02/B03 the "previous year" ones.
   previous: StatementsYear;
   // The year's trial balance (ledger-reports.ts), rows per chart account, parents included.
   trialBalance: TrialBalance;
@@ -142,6 +150,12 @@ export function buildStatementsXml(input: BctcInput, taxpayer: BctcTaxpayer, opt
   // tenNNT and dchiNNT are xs:token: no line breaks or runs of spaces.
   const token = (text: string) => text.replace(/\s+/g, ' ').trim();
   const year = String(input.year);
+  const fyEndMonth = input.fiscalYearEndMonth ?? 12;
+  if (!Number.isInteger(fyEndMonth) || fyEndMonth < 1 || fyEndMonth > 12 || fyEndMonth % 3 !== 0) {
+    throw new Error(`HTKK BCTC fiscal year must end on a quarter boundary (3, 6, 9, or 12), got ${fyEndMonth}`);
+  }
+  const bounds = fiscalYearBounds(input.year, fyEndMonth);
+  const ddmmyyyy = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 
   const b01End = statementValues(input.current.b01, B01_LINES);
   const b01Start = statementValues(input.previous.b01, B01_LINES);
@@ -162,13 +176,13 @@ export function buildStatementsXml(input: BctcInput, taxpayer: BctcTaxpayer, opt
         // C: the first set for the year (B would be a supplementary one).
         el('loaiTKhai', 'C'),
         el('soLan', '0'),
-        // A calendar fiscal year: kieuKy Y and kyKKhai YYYY, as TKhaiThue.xsd documents a year (unconfirmed for this
-        // form, see the doc).
+        // Fiscal year: kieuKy Y and kyKKhai YYYY with the fiscal year's actual first and last day, as TKhaiThue.xsd
+        // documents a year (unconfirmed for this form, see the doc).
         el('KyKKhaiThue', [
           el('kieuKy', 'Y'),
           el('kyKKhai', year),
-          el('kyKKhaiTuNgay', `01/01/${year}`),
-          el('kyKKhaiDenNgay', `31/12/${year}`),
+          el('kyKKhaiTuNgay', ddmmyyyy(bounds.from)),
+          el('kyKKhaiDenNgay', ddmmyyyy(bounds.to)),
           ...empty('kyKKhaiTuThang', 'kyKKhaiDenThang'),
         ]),
         ...empty('maCQTNoiNop', 'tenCQTNoiNop'),
@@ -201,14 +215,28 @@ export function buildStatementsXml(input: BctcInput, taxpayer: BctcTaxpayer, opt
   ]);
 
   const side = (s: Side): XmlElement[] => [...F01_ACCOUNTS.map((code) => el(`ct${code}`, f01[s].get(code) ?? '0')), el('tongCong', f01[s].get('tongCong') ?? '0')];
-  const appendices = el('PLuc', [
+  const plucChildren: XmlElement[] = [
     el('PL_KQHDSXKD', [el('ThuyetMinh', cells(B02_CODES, null)), el('NamNay', cells(B02_CODES, b02Year)), el('NamTruoc', cells(B02_CODES, b02Previous))]),
+  ];
+  if (input.cashFlowMethod === 'direct') {
+    const b03Year = statementValues(input.current.b03 ?? [], B03_DIRECT_LINES);
+    const b03Previous = statementValues(input.previous.b03 ?? [], B03_DIRECT_LINES);
+    plucChildren.push(
+      el('PL_LCTTTT', [
+        el('ThuyetMinh', cells(B03_DIRECT_CODES, null)),
+        el('NamNay', cells(B03_DIRECT_CODES, b03Year)),
+        el('NamTruoc', cells(B03_DIRECT_CODES, b03Previous)),
+      ]),
+    );
+  }
+  plucChildren.push(
     el('PL_CDTK', [
       el('SoDuDauKy', [el('No', side('openingDebit')), el('Co', side('openingCredit'))]),
       el('SoPhatSinhTrongKy', [el('No', side('debit')), el('Co', side('credit'))]),
       el('SoDuCuoiKy', [el('No', side('closingDebit')), el('Co', side('closingCredit'))]),
     ]),
-  ]);
+  );
+  const appendices = el('PLuc', plucChildren);
 
   return serializeXml(
     el('HSoThueDTu', [el('HSoKhaiThue', [general, main, appendices], [['id', 'ID_1']])], [

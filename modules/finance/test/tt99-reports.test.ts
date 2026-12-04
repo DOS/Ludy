@@ -165,4 +165,14 @@ describe('the regime a statement is read under', () => {
     expect(statementsBooksOf(rows, '2026-12-31', [year(2026), year(2025)])).toEqual({ regime: 'tt133', mixedCharts: false });
     expect(statementsBooksOf(rows, '2027-12-31', [year(2027), year(2026)])).toEqual({ regime: 'tt99', mixedCharts: true });
   });
+
+  it('flags a TT133 switchback year compared with its preceding TT99 year or spanning across a TT99 interval (#5310)', () => {
+    const rows = [
+      { regime: 'tt99', chartVersion: '2026.1', effectiveFrom: '2026-01-01' },
+      { regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2027-01-01' },
+    ];
+    expect(statementsBooksOf(rows, '2027-12-31', [year(2027)])).toEqual({ regime: 'tt133', mixedCharts: false });
+    expect(statementsBooksOf(rows, '2027-12-31', [year(2027), year(2026)])).toEqual({ regime: 'tt133', mixedCharts: true });
+    expect(statementsBooksOf(rows, '2027-12-31', [{ from: '2025-01-01', to: '2027-12-31' }])).toEqual({ regime: 'tt133', mixedCharts: true });
+  });
 });

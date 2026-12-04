@@ -1,6 +1,6 @@
 # Runbook: fiscal year archive packages
 
-Accounting Law 88/2015, Art. 41 keeps accounting records and the documents behind them for at least 10 years after the fiscal year (plan §7.9 "Legal retention"). Once every month of a year is locked, an owner asks Ludy for the year's package; the worker builds it once and keeps it (issue #922). The fiscal year is the calendar year.
+Accounting Law 88/2015, Art. 41 keeps accounting records and the documents behind them for at least 10 years after the fiscal year (plan §7.9 "Legal retention"). Once every month of a fiscal year is locked, an owner asks Ludy for the year's package; the worker builds it once and keeps it (issue #922). The fiscal year follows `tax_profile.fiscal_year_end_month` (default 12: the calendar year).
 
 ## What a package holds
 

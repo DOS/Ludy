@@ -20,7 +20,7 @@ import { statedFiguresProblem } from './overview.ts';
 import { PayrollPromptLeakError, restoreAliases } from './payroll-coworker.ts';
 import { hasAddress } from './reminder.ts';
 
-export type LaborComplianceKind = 'labor_register' | '01pli';
+export type LaborComplianceKind = 'labor_register' | '01pli' | '01bhsb' | '20dkthtct';
 export type LaborComplianceAiReason = 'ok' | 'off' | 'budget' | 'unavailable' | 'refused';
 
 export const LABOR_CHECK_SUMMARY_MAX = 400;
@@ -51,6 +51,12 @@ export interface LaborComplianceEmployeeInput {
   probation?: LaborComplianceProbationInput | null;
   /** Stored insurance participation override from the latest approved pay line (null defaults to `contractKind !== 'none'`). */
   insured?: boolean;
+  /** True when at least one approved sickness/maternity BHXH claim in the month lacks `hospital_discharge_on`. */
+  missingHospitalDischargeDate?: boolean;
+  /** Number of active dependents in the period missing a sealed tax code (`20dkthtct`). */
+  dependentsMissingTaxCode?: number;
+  /** Number of active dependents in the period missing a birth date (`20dkthtct`). */
+  dependentsMissingBirthDate?: number;
 }
 
 export interface LaborComplianceInput {
@@ -59,6 +65,7 @@ export interface LaborComplianceInput {
   asOf: string;
   language: 'vi' | 'en';
   employees: readonly LaborComplianceEmployeeInput[];
+  pendingDependentRequests?: number;
 }
 
 export interface LaborComplianceFinding {
@@ -74,6 +81,10 @@ export interface LaborComplianceCounts {
   employeesMissingBirthDateOrAddress: number;
   unwrittenNoneContracts: number;
   contractAlerts: number;
+  missingHospitalDischargeDates?: number;
+  dependentsMissingTaxCode?: number;
+  dependentsMissingBirthDate?: number;
+  pendingDependentRequests?: number;
 }
 
 export interface LaborComplianceResult {
@@ -95,6 +106,9 @@ interface EmployeeComplianceFacts {
   missingBirthDate: boolean;
   missingAddress: boolean;
   unwrittenNoneContract: boolean;
+  missingHospitalDischargeDate: boolean;
+  missingDependentTaxCode: boolean;
+  missingDependentBirthDate: boolean;
   alertCodes: string[];
 }
 
@@ -150,18 +164,26 @@ export function computeLaborCompliance(input: LaborComplianceInput): {
   let anyMissingAddress = false;
   let unwrittenNoneContracts = 0;
   let contractAlerts = 0;
+  let missingHospitalDischargeDates = 0;
+  let dependentsMissingTaxCode = 0;
+  let dependentsMissingBirthDate = 0;
+  const pendingDependentRequests = input.kind === '20dkthtct' ? Math.max(0, input.pendingDependentRequests ?? 0) : 0;
+  const isLaborReport = input.kind === 'labor_register' || input.kind === '01pli';
   const findings: LaborComplianceFinding[] = [];
   const flaggedEmployees: EmployeeComplianceFacts[] = [];
 
   for (const emp of input.employees) {
     if (emp.erased) continue;
     const empFindings: LaborComplianceFinding[] = [];
-    const insured = emp.insured ?? (emp.contractKind !== 'none');
+    const insured = input.kind === '01bhsb' ? true : input.kind === '20dkthtct' ? false : (emp.insured ?? emp.contractKind !== 'none');
     const missingIdentity = !emp.hasIdentityNumber;
     const missingInsuranceNumber = insured && !emp.hasInsuranceNumber;
-    const missingBirthDate = !emp.hasBirthDate;
-    const missingAddress = !emp.hasAddress;
-    const unwrittenNoneContract = emp.contractKind === 'none';
+    const missingBirthDate = input.kind === '20dkthtct' ? false : !emp.hasBirthDate;
+    const missingAddress = isLaborReport ? !emp.hasAddress : false;
+    const unwrittenNoneContract = isLaborReport ? emp.contractKind === 'none' : false;
+    const missingHospitalDischargeDate = input.kind === '01bhsb' && emp.missingHospitalDischargeDate === true;
+    const depMissingTaxCount = input.kind === '20dkthtct' ? Math.max(0, emp.dependentsMissingTaxCode ?? 0) : 0;
+    const depMissingBirthCount = input.kind === '20dkthtct' ? Math.max(0, emp.dependentsMissingBirthDate ?? 0) : 0;
 
     if (missingIdentity) {
       employeesMissingIdentity += 1;
@@ -186,6 +208,18 @@ export function computeLaborCompliance(input: LaborComplianceInput): {
       unwrittenNoneContracts += 1;
       empFindings.push({ employeeId: emp.employeeId, code: 'UNWRITTEN_NONE_CONTRACT', fieldOrRule: 'Labor Code 2019 Art. 14' });
     }
+    if (missingHospitalDischargeDate) {
+      missingHospitalDischargeDates += 1;
+      empFindings.push({ employeeId: emp.employeeId, code: 'MISSING_HOSPITAL_DISCHARGE_DATE', fieldOrRule: 'hospitalDischargeOn' });
+    }
+    if (depMissingTaxCount > 0) {
+      dependentsMissingTaxCode += depMissingTaxCount;
+      empFindings.push({ employeeId: emp.employeeId, code: 'MISSING_DEPENDENT_TAX_CODE', fieldOrRule: 'dependentTaxCode' });
+    }
+    if (depMissingBirthCount > 0) {
+      dependentsMissingBirthDate += depMissingBirthCount;
+      empFindings.push({ employeeId: emp.employeeId, code: 'MISSING_DEPENDENT_BIRTH_DATE', fieldOrRule: 'dependentBirthDate' });
+    }
 
     const alertCodes: string[] = [];
     const activeAtCutoff = emp.endedOn === null || emp.endedOn > input.asOf;
@@ -209,7 +243,7 @@ export function computeLaborCompliance(input: LaborComplianceInput): {
       }
     };
     let evaluatedMainAlerts = false;
-    if (!unwrittenNoneContract && activeAtCutoff) {
+    if (isLaborReport && !unwrittenNoneContract && activeAtCutoff) {
       if (emp.contractKind === 'fixed_term' && !hasContractTerm) {
         contractAlerts += 1;
         alertCodes.push('MISSING_CONTRACT_TERM');
@@ -241,7 +275,7 @@ export function computeLaborCompliance(input: LaborComplianceInput): {
         );
       }
     }
-    if (!evaluatedMainAlerts && activeAtCutoff && probation !== null) {
+    if (isLaborReport && !evaluatedMainAlerts && activeAtCutoff && probation !== null) {
       recordAlerts(
         evaluateContractAlerts(
           { contractKind: unwrittenNoneContract ? 'under_one_month' : 'indefinite', startDate: probation.startDate, probation },
@@ -261,6 +295,9 @@ export function computeLaborCompliance(input: LaborComplianceInput): {
         missingBirthDate,
         missingAddress,
         unwrittenNoneContract,
+        missingHospitalDischargeDate,
+        missingDependentTaxCode: depMissingTaxCount > 0,
+        missingDependentBirthDate: depMissingBirthCount > 0,
         alertCodes,
       });
     }
@@ -268,15 +305,18 @@ export function computeLaborCompliance(input: LaborComplianceInput): {
 
   const allAlertCodes = flaggedEmployees.flatMap((e) => e.alertCodes);
   findings.sort((a, b) => a.employeeId.localeCompare(b.employeeId) || a.code.localeCompare(b.code));
+  const counts: LaborComplianceCounts = {
+    checked: input.employees.length,
+    employeesMissingIdentity,
+    employeesMissingInsuranceNumber,
+    employeesMissingBirthDateOrAddress,
+    unwrittenNoneContracts,
+    contractAlerts,
+    ...(input.kind === '01bhsb' ? { missingHospitalDischargeDates } : {}),
+    ...(input.kind === '20dkthtct' ? { dependentsMissingTaxCode, dependentsMissingBirthDate, pendingDependentRequests } : {}),
+  };
   return {
-    counts: {
-      checked: input.employees.length,
-      employeesMissingIdentity,
-      employeesMissingInsuranceNumber,
-      employeesMissingBirthDateOrAddress,
-      unwrittenNoneContracts,
-      contractAlerts,
-    },
+    counts,
     findings,
     flaggedEmployees,
     summaryAllowedFlags: {
@@ -285,6 +325,10 @@ export function computeLaborCompliance(input: LaborComplianceInput): {
       missingBirthDate: anyMissingBirthDate,
       missingAddress: anyMissingAddress,
       unwrittenNoneContract: unwrittenNoneContracts > 0,
+      missingHospitalDischargeDate: missingHospitalDischargeDates > 0,
+      missingDependentTaxCode: dependentsMissingTaxCode > 0,
+      missingDependentBirthDate: dependentsMissingBirthDate > 0,
+      pendingDependentRequests: pendingDependentRequests > 0,
       ...alertCategoryFlags(allAlertCodes),
     },
   };
@@ -293,7 +337,8 @@ export function computeLaborCompliance(input: LaborComplianceInput): {
 /** Deterministic fallback notes when AI is off, over budget, unavailable, or its text is refused. */
 export function deterministicLaborNotes(counts: LaborComplianceCounts, language: 'vi' | 'en'): string[] {
   const vi = language === 'vi';
-  if (counts.checked === 0) {
+  const pendingDepReqs = counts.pendingDependentRequests ?? 0;
+  if (counts.checked === 0 && pendingDepReqs === 0) {
     return [vi ? 'Chưa có hồ sơ nhân viên nào trong kỳ đã chọn.' : 'No employees fall within the selected period.'];
   }
   const notes: string[] = [];
@@ -316,6 +361,34 @@ export function deterministicLaborNotes(counts: LaborComplianceCounts, language:
       vi
         ? `${counts.employeesMissingBirthDateOrAddress} hồ sơ thiếu ngày sinh hoặc địa chỉ liên hệ.`
         : `${counts.employeesMissingBirthDateOrAddress} employee record(s) are missing a birth date or address.`,
+    );
+  }
+  if ((counts.missingHospitalDischargeDates ?? 0) > 0) {
+    notes.push(
+      vi
+        ? `${counts.missingHospitalDischargeDates} hồ sơ hưởng BHXH chưa có ngày giấy ra viện hoặc chứng từ y tế.`
+        : `${counts.missingHospitalDischargeDates} BHXH claim(s) are missing a hospital discharge or medical certificate date.`,
+    );
+  }
+  if ((counts.dependentsMissingTaxCode ?? 0) > 0) {
+    notes.push(
+      vi
+        ? `${counts.dependentsMissingTaxCode} người phụ thuộc chưa có mã số thuế riêng trong hồ sơ.`
+        : `${counts.dependentsMissingTaxCode} dependent(s) are missing a tax code on file.`,
+    );
+  }
+  if ((counts.dependentsMissingBirthDate ?? 0) > 0) {
+    notes.push(
+      vi
+        ? `${counts.dependentsMissingBirthDate} người phụ thuộc chưa có ngày sinh (cần để theo dõi hạn 18 tuổi).`
+        : `${counts.dependentsMissingBirthDate} dependent(s) are missing a birth date (needed for age-18 monitoring).`,
+    );
+  }
+  if (pendingDepReqs > 0) {
+    notes.push(
+      vi
+        ? `Còn ${pendingDepReqs} yêu cầu đăng ký người phụ thuộc tự gửi đang chờ duyệt trên /hr/employees.`
+        : `${pendingDepReqs} self-service dependent registration request(s) are still pending HR approval.`,
     );
   }
   if (counts.unwrittenNoneContracts > 0) {
@@ -348,6 +421,10 @@ interface LaborCategoryFlags {
   missingBirthDate: boolean;
   missingAddress: boolean;
   unwrittenNoneContract: boolean;
+  missingHospitalDischargeDate: boolean;
+  missingDependentTaxCode: boolean;
+  missingDependentBirthDate: boolean;
+  pendingDependentRequests: boolean;
   missingContractTerm: boolean;
   missingContractStartDate: boolean;
   contractExpired: boolean;
@@ -424,10 +501,48 @@ const CATEGORY_CLAIM_PATTERNS: readonly { flag: keyof LaborCategoryFlags; patter
     ),
   },
   {
-    flag: 'missingBirthDate',
-    pattern: boundedPattern('ngày(?:\\s+tháng(?:\\s+năm)?)?\\s+sinh|năm\\s+sinh|date\\s+of\\s+birth|birth\\s*date|birth\\s*day|dob'),
+    flag: 'missingDependentBirthDate',
+    pattern: boundedPattern(
+      'ngày(?:\\s+tháng(?:\\s+năm)?)?\\s+sinh\\s*(?:của\\s*)?(?:người\\s+phụ\\s+thuộc|npt)|dependent(?:\'s)?\\s+(?:birth\\s*date|dob|date\\s+of\\s+birth)',
+    ),
     stripPattern: boundedPattern(
-      '(?:(?:thông\\s+tin|hồ\\s+sơ)\\s+)?(?:ngày(?:\\s+tháng(?:\\s+năm)?)?\\s+sinh|năm\\s+sinh|date\\s+of\\s+birth|birth\\s*date|birth\\s*day|dob)',
+      '(?:(?:thông\\s+tin|hồ\\s+sơ)\\s+)?ngày(?:\\s+tháng(?:\\s+năm)?)?\\s+sinh\\s*(?:của\\s*)?(?:người\\s+phụ\\s+thuộc|npt)|dependent(?:\'s)?\\s+(?:birth\\s*date|dob|date\\s+of\\s+birth)',
+    ),
+  },
+  {
+    flag: 'missingDependentTaxCode',
+    pattern: boundedPattern(
+      '(?:mã\\s*(?:số\\s*)?thuế|mst)\\s*(?:của\\s*)?(?:người\\s+phụ\\s+thuộc|npt)|dependent(?:\'s)?\\s+tax\\s*(?:code|id|number)',
+    ),
+    stripPattern: boundedPattern(
+      '(?:(?:thông\\s+tin|hồ\\s+sơ)\\s+)?(?:mã\\s*(?:số\\s*)?thuế|mst)\\s*(?:của\\s*)?(?:người\\s+phụ\\s+thuộc|npt)|dependent(?:\'s)?\\s+tax\\s*(?:code|id|number)',
+    ),
+  },
+  {
+    flag: 'pendingDependentRequests',
+    pattern: boundedPattern(
+      '(?:yêu\\s+cầu|đề\\s+nghị)\\s+(?:đăng\\s+ký\\s+)?(?:người\\s+phụ\\s+thuộc|npt)(?:\\s+(?:đang\\s+)?chờ\\s+duyệt)?|pending\\s+dependent\\s+requests?',
+    ),
+    stripPattern: boundedPattern(
+      '(?:yêu\\s+cầu|đề\\s+nghị)\\s+(?:đăng\\s+ký\\s+)?(?:người\\s+phụ\\s+thuộc|npt)(?:\\s+(?:đang\\s+)?chờ\\s+duyệt)?|(?:self[- ]service\\s+)?pending\\s+dependent\\s+requests?',
+    ),
+  },
+  {
+    flag: 'missingHospitalDischargeDate',
+    pattern: boundedPattern(
+      'ngày\\s+(?:giấy\\s+)?ra\\s+viện|giấy\\s+ra\\s+viện|chứng\\s+từ\\s+y\\s+tế|hospital\\s+discharge(?:\\s+date)?|discharge\\s+date|medical\\s+certificate',
+    ),
+    stripPattern: boundedPattern(
+      '(?:(?:thông\\s+tin|hồ\\s+sơ)\\s+)?(?:ngày\\s+(?:giấy\\s+)?ra\\s+viện|giấy\\s+ra\\s+viện|chứng\\s+từ\\s+y\\s+tế)|(?:hospital\\s+)?discharge\\s+date|medical\\s+certificate(?:\\s+date)?',
+    ),
+  },
+  {
+    flag: 'missingBirthDate',
+    pattern: boundedPattern(
+      '(?:ngày(?:\\s+tháng(?:\\s+năm)?)?\\s+sinh|năm\\s+sinh)(?!\\s*(?:của\\s+)?(?:người\\s+phụ\\s+thuộc|npt))|(?<!dependent(?:\'s)?\\s+)(?:date\\s+of\\s+birth|birth\\s*date|birth\\s*day|dob)',
+    ),
+    stripPattern: boundedPattern(
+      '(?:(?:thông\\s+tin|hồ\\s+sơ)\\s+)?(?:ngày(?:\\s+tháng(?:\\s+năm)?)?\\s+sinh|năm\\s+sinh)(?!\\s*(?:của\\s+)?(?:người\\s+phụ\\s+thuộc|npt))|(?<!dependent(?:\'s)?\\s+)(?:date\\s+of\\s+birth|birth\\s*date|birth\\s*day|dob)',
     ),
   },
   {
@@ -536,7 +651,7 @@ const CLEAN_SUMMARY_CONNECTORS_RE = boundedPattern(
 );
 
 const SUMMARY_ONLY_FRAMING_RE = boundedPattern(
-  'hồ\\s+sơ|dữ\\s+liệu|trường\\s+hợp|nhân\\s+sự|đối\\s+chiếu|sẵn\\s+sàng|dossier|records?|profiles?|data|files?|employee(?:s)?|personnel|staff|cases?|ready',
+  'hồ\\s+sơ(?:\\s+hưởng\\s+bhxh)?|dữ\\s+liệu|trường\\s+hợp|nhân\\s+sự|người\\s+phụ\\s+thuộc|npt|đối\\s+chiếu|sẵn\\s+sàng|chờ\\s+duyệt|dossier|records?|profiles?|data|files?|employee(?:s)?|dependents?|claims?|personnel|staff|cases?|ready|pending',
 );
 
 const COMMON_FRAMING_PHRASES_RE = boundedPattern(
@@ -643,6 +758,27 @@ const ACTIVE_FLAG_CONTRADICTION_PATTERNS: readonly { flag: keyof LaborCategoryFl
     flag: 'missingContractStartDate',
     pattern: buildFieldContradictionPattern('ngày\\s+bắt\\s+đầu(?:\\s+(?:hợp\\s+đồng|hđlđ))?', '(?:contract\\s+)?start\\s+date'),
   },
+  {
+    flag: 'missingHospitalDischargeDate',
+    pattern: buildFieldContradictionPattern(
+      'ngày\\s+(?:giấy\\s+)?ra\\s+viện|giấy\\s+ra\\s+viện|chứng\\s+từ\\s+y\\s+tế',
+      '(?:hospital\\s+)?discharge\\s+date|medical\\s+certificate',
+    ),
+  },
+  {
+    flag: 'missingDependentTaxCode',
+    pattern: buildFieldContradictionPattern(
+      '(?:mã\\s*(?:số\\s*)?thuế|mst)\\s*(?:của\\s*)?(?:người\\s+phụ\\s+thuộc|npt)',
+      'dependent(?:\'s)?\\s+tax\\s*(?:code|id|number)',
+    ),
+  },
+  {
+    flag: 'missingDependentBirthDate',
+    pattern: buildFieldContradictionPattern(
+      'ngày\\s+sinh\\s*(?:của\\s*)?(?:người\\s+phụ\\s+thuộc|npt)',
+      'dependent(?:\'s)?\\s+(?:birth\\s*date|dob|date\\s+of\\s+birth)',
+    ),
+  },
 ];
 
 function hasUnverifiedClaim(bareText: string, allowed: LaborCategoryFlags, isSummary: boolean): boolean {
@@ -738,7 +874,22 @@ function hasUnverifiedQuantityWords(text: string): boolean {
 
 function deterministicSummaryLead(kind: LaborComplianceKind, counts: LaborComplianceCounts, language: 'vi' | 'en'): string {
   const vi = language === 'vi';
-  const label = kind === 'labor_register' ? (vi ? 'Sổ quản lý lao động' : 'Labor register') : vi ? 'Báo cáo 01/PLI' : '01/PLI report';
+  const label =
+    kind === 'labor_register'
+      ? vi
+        ? 'Sổ quản lý lao động'
+        : 'Labor register'
+      : kind === '01pli'
+        ? vi
+          ? 'Báo cáo 01/PLI'
+          : '01/PLI report'
+        : kind === '01bhsb'
+          ? vi
+            ? 'Danh sách 01B-HSB'
+            : '01B-HSB claim list'
+          : vi
+            ? 'Bảng tổng hợp 20-DK-TH-TCT'
+            : '20-DK-TH-TCT registration list';
   const parts: string[] = [];
   if (counts.employeesMissingIdentity > 0) {
     parts.push(vi ? `${counts.employeesMissingIdentity} thiếu CCCD/CMND` : `${counts.employeesMissingIdentity} missing ID`);
@@ -749,6 +900,18 @@ function deterministicSummaryLead(kind: LaborComplianceKind, counts: LaborCompli
   if (counts.employeesMissingBirthDateOrAddress > 0) {
     parts.push(vi ? `${counts.employeesMissingBirthDateOrAddress} thiếu ngày sinh hoặc địa chỉ` : `${counts.employeesMissingBirthDateOrAddress} missing birth date or address`);
   }
+  if ((counts.missingHospitalDischargeDates ?? 0) > 0) {
+    parts.push(vi ? `${counts.missingHospitalDischargeDates} thiếu ngày giấy ra viện` : `${counts.missingHospitalDischargeDates} missing discharge date`);
+  }
+  if ((counts.dependentsMissingTaxCode ?? 0) > 0) {
+    parts.push(vi ? `${counts.dependentsMissingTaxCode} NPT thiếu MST` : `${counts.dependentsMissingTaxCode} dependent(s) missing tax code`);
+  }
+  if ((counts.dependentsMissingBirthDate ?? 0) > 0) {
+    parts.push(vi ? `${counts.dependentsMissingBirthDate} NPT thiếu ngày sinh` : `${counts.dependentsMissingBirthDate} dependent(s) missing birth date`);
+  }
+  if ((counts.pendingDependentRequests ?? 0) > 0) {
+    parts.push(vi ? `${counts.pendingDependentRequests} yêu cầu NPT chờ duyệt` : `${counts.pendingDependentRequests} pending dependent request(s)`);
+  }
   if (counts.unwrittenNoneContracts > 0) {
     parts.push(vi ? `${counts.unwrittenNoneContracts} chưa có hợp đồng văn bản` : `${counts.unwrittenNoneContracts} without written contract`);
   }
@@ -757,8 +920,8 @@ function deterministicSummaryLead(kind: LaborComplianceKind, counts: LaborCompli
   }
   if (parts.length === 0) {
     return vi
-      ? `${label}: đã kiểm tra ${counts.checked} hồ sơ, chưa phát hiện thiếu thông tin hay cảnh báo hợp đồng.`
-      : `${label}: checked ${counts.checked} record(s); no missing fields or contract alerts found.`;
+      ? `${label}: đã kiểm tra ${counts.checked} hồ sơ, chưa phát hiện thiếu thông tin hay cảnh báo.`
+      : `${label}: checked ${counts.checked} record(s); no missing fields or alerts found.`;
   }
   return vi ? `${label}: đã kiểm tra ${counts.checked} hồ sơ (${parts.join(', ')}).` : `${label}: checked ${counts.checked} record(s) (${parts.join(', ')}).`;
 }
@@ -788,6 +951,9 @@ function pseudonymizeFlaggedEmployees(
       if (item.missingBirthDate) tags.push('missingBirthDate');
       if (item.missingAddress) tags.push('missingAddress');
       if (item.unwrittenNoneContract) tags.push('unwrittenNoneContract');
+      if (item.missingHospitalDischargeDate) tags.push('missingHospitalDischargeDate');
+      if (item.missingDependentTaxCode) tags.push('missingDependentTaxCode');
+      if (item.missingDependentBirthDate) tags.push('missingDependentBirthDate');
       for (const code of item.alertCodes) tags.push(`contractAlert:${code}`);
       noteItems.push({
         id,
@@ -798,6 +964,10 @@ function pseudonymizeFlaggedEmployees(
           missingBirthDate: item.missingBirthDate,
           missingAddress: item.missingAddress,
           unwrittenNoneContract: item.unwrittenNoneContract,
+          missingHospitalDischargeDate: item.missingHospitalDischargeDate,
+          missingDependentTaxCode: item.missingDependentTaxCode,
+          missingDependentBirthDate: item.missingDependentBirthDate,
+          pendingDependentRequests: false,
           ...alertCategoryFlags(item.alertCodes),
         },
         line: `- ${id} | ${alias} (contract=${item.contractKind}): ${tags.join(', ')}`,
@@ -808,8 +978,15 @@ function pseudonymizeFlaggedEmployees(
 }
 
 function buildLaborFactsText(kind: LaborComplianceKind, counts: LaborComplianceCounts, noteItems: readonly LaborPromptNoteItem[]): string {
-  const label = kind === 'labor_register' ? 'Labor management register readiness check' : 'Semiannual labor usage report readiness check';
-  return [
+  const label =
+    kind === 'labor_register'
+      ? 'Labor management register readiness check'
+      : kind === '01pli'
+        ? 'Semiannual labor usage report readiness check'
+        : kind === '01bhsb'
+          ? 'BHXH sickness/maternity claim list readiness check'
+          : 'PIT dependent batch registration readiness check';
+  const lines = [
     `${label}:`,
     `- checked: ${counts.checked}`,
     `- missingIdentity: ${counts.employeesMissingIdentity}`,
@@ -817,8 +994,19 @@ function buildLaborFactsText(kind: LaborComplianceKind, counts: LaborComplianceC
     `- missingBirthDateOrAddress: ${counts.employeesMissingBirthDateOrAddress}`,
     `- unwrittenNoneContracts: ${counts.unwrittenNoneContracts}`,
     `- contractAlerts: ${counts.contractAlerts}`,
+  ];
+  if (kind === '01bhsb') {
+    lines.push(`- missingHospitalDischargeDates: ${counts.missingHospitalDischargeDates ?? 0}`);
+  }
+  if (kind === '20dkthtct') {
+    lines.push(`- dependentsMissingTaxCode: ${counts.dependentsMissingTaxCode ?? 0}`);
+    lines.push(`- dependentsMissingBirthDate: ${counts.dependentsMissingBirthDate ?? 0}`);
+    lines.push(`- pendingDependentRequests: ${counts.pendingDependentRequests ?? 0}`);
+  }
+  lines.push(
     ...(noteItems.length > 0 ? ['Items to note (answer each id with ONLY its own alias and issues):', ...noteItems.map((n) => n.line)] : ['Items to note: none']),
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 export function laborCheckInstructions(language: 'vi' | 'en'): string {
@@ -925,7 +1113,7 @@ export async function reviewLaborCompliance(
   if (!options.generate) {
     return { findings, counts, summary: null, notes: fallbackNotes, ai: { ok: false, reason: 'off' } };
   }
-  if (counts.checked === 0) {
+  if (counts.checked === 0 && (counts.pendingDependentRequests ?? 0) === 0) {
     return { findings, counts, summary: null, notes: fallbackNotes, ai: { ok: true, reason: 'ok' } };
   }
 
@@ -943,6 +1131,10 @@ export async function reviewLaborCompliance(
           employeesMissingBirthDateOrAddress: 0,
           unwrittenNoneContracts: 0,
           contractAlerts: 0,
+          ...(input.kind === '01bhsb' ? { missingHospitalDischargeDates: 0 } : {}),
+          ...(input.kind === '20dkthtct'
+            ? { dependentsMissingTaxCode: 0, dependentsMissingBirthDate: 0, pendingDependentRequests: 0 }
+            : {}),
         },
         [],
       ) + '\n\nSummarize pre-export compliance readiness.';

@@ -51,6 +51,7 @@ import {
   type CaSignSession,
   type CaSigningAdapter,
 } from '@ludy/sign';
+import { sweepSignPendingBulkWork } from './sign-bulk-worker.ts';
 
 export const SIGN_ACTOR = { type: 'system' as const, component: 'sign.worker' };
 export const SIGN_EXPIRE_SWEEP_CRON = '*/5 * * * *';
@@ -794,6 +795,7 @@ export async function sweepSignCleanup(deps: SignSweepDeps): Promise<{
   tokens: number;
   drafts: number;
   draftEvents: number;
+  bulkCleared: number;
 }> {
   const log = deps.log ?? console;
   const nowMs = (deps.now ?? new Date()).getTime();
@@ -802,7 +804,7 @@ export async function sweepSignCleanup(deps: SignSweepDeps): Promise<{
   const { rows: orgs } = await sql<{ org_id: string }>`
     SELECT org_id FROM ludy_sign.cleanup_due_orgs_secrets(${otpCutoff}::timestamptz, ${tokenCutoff}::timestamptz, ${SWEEP_ORG_BATCH}) ORDER BY org_id ASC
   `.execute(deps.workerDb);
-  const totals = { orgs: 0, otps: 0, tokens: 0, drafts: 0, draftEvents: 0 };
+  const totals = { orgs: 0, otps: 0, tokens: 0, drafts: 0, draftEvents: 0, bulkCleared: 0 };
   for (const row of orgs) {
     try {
       const res = await deps.runtime.execute<{ otps: number; tokens: number; drafts: number; draftEvents: number }>(
@@ -818,6 +820,27 @@ export async function sweepSignCleanup(deps: SignSweepDeps): Promise<{
     } catch (error) {
       log.error(`[sign-cleanup] org ${row.org_id.slice(0, 8)} failed`, sweepErrorLabel(error));
     }
+  }
+  try {
+    const { rows: bulkDueOrgs } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_sign.cleanup_due_orgs_bulk_sends(${tokenCutoff}::timestamptz, ${SWEEP_ORG_BATCH})
+      ORDER BY org_id ASC
+    `.execute(deps.workerDb);
+    for (const row of bulkDueOrgs) {
+      try {
+        const res = await deps.runtime.execute<{ cleared: number }>(
+          'sign.bulk.cleanup_stale',
+          { cutoffIso: tokenCutoff.toISOString() },
+          { actor: SIGN_ACTOR, orgId: row.org_id },
+        );
+        totals.bulkCleared += res.cleared;
+      } catch (error) {
+        log.error(`[sign-cleanup] bulk_send org ${row.org_id.slice(0, 8)} failed`, sweepErrorLabel(error));
+      }
+    }
+  } catch (error) {
+    log.error('[sign-cleanup] bulk_send due org lookup failed', sweepErrorLabel(error));
   }
   return totals;
 }
@@ -1401,6 +1424,7 @@ export interface SignPendingWorkDeps {
   enqueueSeal: (orgId: string, envelopeId: string) => Promise<void>;
   enqueueTemplateInspect?: (orgId: string, templateId: string) => Promise<void>;
   enqueueCaReconcile?: (orgId: string, requestId: string) => Promise<void>;
+  enqueueBulkDispatch?: (orgId: string, bulkSendId: string) => Promise<void>;
   orgId?: string;
   olderThan?: Date;
   batchSize?: number;
@@ -1570,7 +1594,7 @@ export async function sweepSignPendingKycWork(
 
 export async function sweepSignPendingWork(
   deps: SignPendingWorkDeps,
-): Promise<{ inspect: number; seal: number; caReconcile: number }> {
+): Promise<{ inspect: number; seal: number; caReconcile: number; bulk: number }> {
   const log = deps.log ?? console;
   const olderThan = deps.olderThan ?? new Date(Date.now() - 60_000);
   const batchSize = Math.min(Math.max(Math.trunc(deps.batchSize ?? SWEEP_ORG_BATCH), 1), 500);
@@ -1579,6 +1603,7 @@ export async function sweepSignPendingWork(
   let inspect = 0;
   let seal = 0;
   let caReconcile = 0;
+  let bulk = 0;
   let after: RecoveryCursor | null = null;
   for (let page = 0; page < maxPages; page += 1) {
     const rows = await fetchSignRecoveryPage(deps.workerDb, olderThan, batchSize, deps.orgId ?? null, after);
@@ -1636,5 +1661,17 @@ export async function sweepSignPendingWork(
       caAfter = { dueAt: last.due_at_cursor, orgId: last.org_id, requestId: last.request_id };
     }
   }
-  return { inspect, seal, caReconcile };
+  if (deps.enqueueBulkDispatch) {
+    bulk = await sweepSignPendingBulkWork({
+      workerDb: deps.workerDb,
+      appOn: isEnabled,
+      enqueueBulkDispatch: deps.enqueueBulkDispatch,
+      ...(deps.orgId !== undefined ? { orgId: deps.orgId } : {}),
+      olderThan,
+      batchSize,
+      maxPages,
+      log,
+    });
+  }
+  return { inspect, seal, caReconcile, bulk };
 }

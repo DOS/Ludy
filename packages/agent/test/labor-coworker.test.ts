@@ -1436,4 +1436,110 @@ describe('pre-export labor compliance coworker (#3372)', () => {
     });
     expect(refusedActualShortLeak.ai).toEqual({ ok: false, reason: 'refused' });
   });
+
+  it('supports deterministic and pseudonymized Ly pre-check for 01bhsb and 20dkthtct', async () => {
+    const hsbInput: LaborComplianceInput = {
+      kind: '01bhsb',
+      period: '2027-04',
+      asOf: '2027-04-30',
+      language: 'vi',
+      employees: [
+        {
+          employeeId: '00000000-0000-4000-8000-000000000101',
+          erased: false,
+          endedOn: null,
+          hasIdentityNumber: true,
+          hasInsuranceNumber: false,
+          hasBirthDate: true,
+          hasAddress: false,
+          contractKind: 'indefinite',
+          contractStartDate: '2025-01-01',
+          contractTermMonths: null,
+          insured: true,
+          missingHospitalDischargeDate: true,
+        },
+      ],
+    };
+    const offHsb = await reviewLaborCompliance(hsbInput, { aiDisabledReason: 'off' });
+    expect(offHsb.ai).toEqual({ ok: false, reason: 'off' });
+    expect(offHsb.counts).toEqual({
+      checked: 1,
+      employeesMissingIdentity: 0,
+      employeesMissingInsuranceNumber: 1,
+      employeesMissingBirthDateOrAddress: 0,
+      unwrittenNoneContracts: 0,
+      contractAlerts: 0,
+      missingHospitalDischargeDates: 1,
+    });
+    expect(offHsb.findings.map((f) => f.code)).toEqual(['MISSING_HOSPITAL_DISCHARGE_DATE', 'MISSING_INSURANCE_NUMBER']);
+
+    let hsbPrompt = '';
+    const onHsb = await reviewLaborCompliance(hsbInput, {
+      random: () => 0,
+      forbidden: ['Nguyễn Văn A'],
+      displayNames: new Map([['00000000-0000-4000-8000-000000000101', 'Nguyễn Văn A']]),
+      generate: async ({ prompt }) => {
+        hsbPrompt = prompt;
+        return {
+          output: {
+            summary: 'Cần bổ sung mã số BHXH và ngày giấy ra viện trước khi xuất.',
+            notes: [{ id: 'N1', sentence: 'E1 thiếu mã số BHXH và thiếu ngày giấy ra viện.' }],
+          },
+        };
+      },
+    });
+    expect(hsbPrompt).not.toContain('Nguyễn Văn A');
+    expect(onHsb.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(onHsb.notes).toEqual(['Nguyễn Văn A thiếu mã số BHXH và thiếu ngày giấy ra viện.']);
+
+    const dkInput: LaborComplianceInput = {
+      kind: '20dkthtct',
+      period: '2027',
+      asOf: '2027-12-31',
+      language: 'vi',
+      pendingDependentRequests: 2,
+      employees: [
+        {
+          employeeId: '00000000-0000-4000-8000-000000000102',
+          erased: false,
+          endedOn: null,
+          hasIdentityNumber: true,
+          hasInsuranceNumber: true,
+          hasBirthDate: true,
+          hasAddress: true,
+          contractKind: 'indefinite',
+          contractStartDate: '2025-01-01',
+          contractTermMonths: null,
+          dependentsMissingTaxCode: 1,
+          dependentsMissingBirthDate: 1,
+        },
+      ],
+    };
+    const offDk = await reviewLaborCompliance(dkInput, { aiDisabledReason: 'off' });
+    expect(offDk.counts).toEqual({
+      checked: 1,
+      employeesMissingIdentity: 0,
+      employeesMissingInsuranceNumber: 0,
+      employeesMissingBirthDateOrAddress: 0,
+      unwrittenNoneContracts: 0,
+      contractAlerts: 0,
+      dependentsMissingTaxCode: 1,
+      dependentsMissingBirthDate: 1,
+      pendingDependentRequests: 2,
+    });
+    expect(offDk.notes.some((n) => n.includes('2 yêu cầu đăng ký người phụ thuộc'))).toBe(true);
+    const onDk = await reviewLaborCompliance(dkInput, {
+      random: () => 0,
+      forbidden: ['Trần Thị B', 'Bé Nam'],
+      displayNames: new Map([['00000000-0000-4000-8000-000000000102', 'Trần Thị B']]),
+      generate: async () => ({
+        output: {
+          summary: 'Cần bổ sung mã số thuế người phụ thuộc, ngày sinh người phụ thuộc và xử lý yêu cầu đăng ký người phụ thuộc chờ duyệt.',
+          notes: [{ id: 'N1', sentence: 'E1 thiếu mã số thuế người phụ thuộc và thiếu ngày sinh người phụ thuộc.' }],
+        },
+      }),
+    });
+    expect(onDk.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(onDk.notes).toEqual(['Trần Thị B thiếu mã số thuế người phụ thuộc và thiếu ngày sinh người phụ thuộc.']);
+  });
 });

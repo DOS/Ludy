@@ -37,6 +37,8 @@ import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet }
 import {
   zMarketplaceAuthorizeReturn,
   zMarketplaceAuthorizeStarted,
+  zMarketplaceAutoConfirmResult,
+  zMarketplaceAutoConfirmSet,
   zMarketplaceConnect,
   zMarketplaceConnection,
   zMarketplaceConnectionTestAnswer,
@@ -286,9 +288,9 @@ import {
   zFinanceQuarterSummaryInput,
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
-import { zCashVoucherPage, zVoucherCursor } from './cash-voucher.ts';
+import { zCashVoucherPage, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd } from './fixed-asset.ts';
-import { zStatementsHtkkCheck, zStatementsHtkkYear } from './statements-htkk.ts';
+import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
 import {
   zEInvoiceDraftFromOrder,
@@ -388,6 +390,10 @@ export const financeContractParts = {
         z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), type: zVoucherType.optional(), before: zVoucherCursor.optional(), legalEntityId: zId.optional() }),
       )
       .output(zCashVoucherPage),
+    // Open foreign-currency invoices for a party & direction (#963), available for settlement with FX gain/loss.
+    openForeignInvoices: oc
+      .input(z.object({ partyId: zId, direction: z.enum(['purchase', 'sale']), search: z.string().trim().max(50).optional(), legalEntityId: zId.optional() }))
+      .output(z.array(zOpenForeignInvoice)),
     // What MISA's import will refuse or cut in one of the seven MISA SME voucher exports (#3848), found by code over the rows the file is built from, before the download. A read; the export is unchanged and never blocked.
     misaCheck: oc.input(zMisaCheckAsk).output(zMisaCheck),
     // The finance coworker's one line above that list (#3848 slice B): the check run again on the server and one metered sentence about its counts when there is a model. A read; it changes no voucher.
@@ -657,6 +663,10 @@ export const financeContractParts = {
       // MARKETPLACE_PUSH_UNSUPPORTED (422) for an adapter that takes no push or a deployment that does not run it, CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
       pushHookSet: oc.input(zMarketplacePushHookSet).output(zMarketplacePushHookCreated),
       pushHook: oc.input(zMarketplacePushHookSet).output(zMarketplacePushHookStatus),
+      // Lets owners and admins opt an active connection in to auto-confirming polled order reports (#2802).
+      // System confirmation still requires >= 1 prior human-confirmed import for that platform; otherwise polled files stay staged in the Inbox.
+      // MARKETPLACE_CONNECTION_NOT_FOUND (404), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
+      setAutoConfirm: oc.input(zMarketplaceAutoConfirmSet).output(zMarketplaceAutoConfirmResult),
     },
     // The VAT method and rate of an entity's marketplace sales (#4303 S3a): dated entries, by effective date and, within a date, in the order entered (the last of a date is in force); every role reads, owners and admins add rows from a date
     // (R1, audited; append-only, a wrong row is corrected by a later entry for any date outside a locked period). The suggested schedule on the settings field applies only when a person picks the method and confirms it.
@@ -977,6 +987,8 @@ export const financeContractParts = {
     // Issue #920: what the HTKK XML of a year's statements (GET /api/export/statements-htkk.xml?year=<year>) would get
     // wrong or leave out, for the screen to say before the download.
     statementsHtkkCheck: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional() })).output(zStatementsHtkkCheck),
+    // Issue #967: HTKK XML export with optional B03-DNN (PL_LCTTTT) cash flow appendix (records finance.statements.export).
+    statementsHtkkExport: oc.input(z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional(), cashFlowMethod: zCashFlowMethod.optional() })).output(zStatementsHtkkExport),
   },
   // Period lock (#329): every member reads it; owners and admins lock the next month once it has ended; only owners
   // unlock the last locked month (R3: fresh MFA), with a reason. A retry with the same idempotencyKey returns the first

@@ -573,7 +573,7 @@ suite('eSign Slice 2a reusable templates, roles & direct signing links on Postgr
         { templateId: tpl.templateId, enabled: true },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toThrow(/exactly one active non-CC/);
+    ).rejects.toThrow(/one unfixed external role/);
 
     // 2 active non-CC roles -> refused (A1).
     await runtime.execute(
@@ -593,7 +593,7 @@ suite('eSign Slice 2a reusable templates, roles & direct signing links on Postgr
         { templateId: tpl.templateId, enabled: true },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toThrow(/exactly one active non-CC/);
+    ).rejects.toThrow(/one unfixed external role/);
 
     // 1 active non-CC role + 1 CC role -> allowed (CC does not violate A1!).
     await runtime.execute(

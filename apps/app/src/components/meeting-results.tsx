@@ -16,6 +16,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { MeetingDealUpdate } from './meeting-deal-update.tsx';
+import { MeetingNextMeeting } from './meeting-next.tsx';
 import { MeetingFollowup } from './meeting-followup.tsx';
 import { MeetingFollowupReplies } from './meeting-followup-replies.tsx';
 import { MeetingMinutesSignHandoff, type MeetingSignMemberInfo } from './meeting-minutes-sign-handoff.tsx';
@@ -23,6 +24,7 @@ import { useMinutesEsign } from './minutes-esign.tsx';
 import { MeetingDecisionConflict } from './meeting-decision-conflict.tsx';
 import { DraftRedactionDialog, RedactionNudge, useRedactCandidatesQuery } from './meeting-redaction.tsx';
 import { MeetingZalo } from './meeting-zalo.tsx';
+import { MeetingPayPromise } from './meeting-pay-promise.tsx';
 import { MeetingReminder } from './meeting-reminder.tsx';
 import { MeetingChatPost } from './meeting-chat.tsx';
 import { MinutesLinkPanel } from './minutes-link.tsx';
@@ -798,12 +800,16 @@ export function MeetingResults({
         {isRecorder && <MeetingFollowupReplies meetingId={meetingId} />}
         {/* #4766: with a linked open deal and published minutes, the recorder updates the deal (next step and a note), by hand or from Vy's proposal; nothing is written before Save. */}
         {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MeetingDealUpdate meetingId={meetingId} />}
+        {/* #6186: a day a published item gave for a meeting becomes one block on the recorder's own calendar on their click; the card is absent when no item gives one. */}
+        {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MeetingNextMeeting meetingId={meetingId} />}
         {/* B5 (#3169): only a published result can be offered to a customer, and only the lines the recorder ticks; the draft is never read here. */}
         {isRecorder && title !== '' && (published || items.some((i) => i.stage === 'published')) && (
           <MeetingZalo meetingId={meetingId} title={title} summary={published?.summary ?? null} decisions={published?.decisions ?? []} items={items.filter((i) => i.stage === 'published')} />
         )}
         {/* "Soạn nhắc việc" (#6055): the overdue open published items, for everyone who reads them; the read answers the readers of the meeting and the panel shows only when a customer thread can be answered. */}
         {(published !== null || items.some((i) => i.stage === 'published')) && <MeetingReminder meetingId={meetingId} />}
+        {/* #6098 step 1: promise-to-pay pause proposal from published minutes, recorder only, explicit click. */}
+        {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MeetingPayPromise meetingId={meetingId} />}
         {isRecorder && (published || items.some((i) => i.stage === 'published')) && <MeetingChatPost meetingId={meetingId} />}
         {/* "Chia sẻ biên bản" (#4822): a read-only link to the published minutes for people outside the org, only for the recorder and only when minutes (meeting_result) are published (published action items alone cannot be shared; server requires stage='published' on meeting_result). */}
         {isRecorder && published !== null && <MinutesLinkPanel key={`link-${meetingId}`} meetingId={meetingId} slug={slug} />}

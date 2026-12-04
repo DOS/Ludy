@@ -4,6 +4,8 @@
 // or a count, and no date reaches the coworker (the card shows each due date, from here).
 import {
   YEAR_END_ITEMS,
+  fiscalYearBounds,
+  fiscalYearMonths,
   onOrAfterWorkingDay,
   taxDues,
   type TaxObligation,
@@ -14,11 +16,11 @@ import {
 import { money } from '@ludy/l10n-vn';
 import { monthAmount, type ScheduledAsset } from './depreciation.ts';
 
-export const yearStart = (year: number): string => `${year}-01-01`;
-export const yearLast = (year: number): string => `${year}-12-31`;
+export const yearStart = (year: number, fiscalYearEndMonth = 12): string => fiscalYearBounds(year, fiscalYearEndMonth).from;
+export const yearLast = (year: number, fiscalYearEndMonth = 12): string => fiscalYearBounds(year, fiscalYearEndMonth).to;
 
-/** True when the year has ended on `today` (the database's day, in Vietnam). */
-export const yearOver = (year: number, today: string): boolean => today > yearLast(year);
+/** True when the fiscal year has ended on `today` (the database's day, in Vietnam). */
+export const yearOver = (year: number, today: string, fiscalYearEndMonth = 12): boolean => today > yearLast(year, fiscalYearEndMonth);
 
 // The company returns of the year and the tax calendar obligation each one is marked done under (the Overview's due list marks it).
 export const RETURN_OBLIGATION = { statements: 'financial_statements', cit: 'cit_finalization', pit: 'pit_finalization' } as const satisfies Partial<Record<YearEndKey, TaxObligation>>;
@@ -26,7 +28,7 @@ export const RETURN_OBLIGATION = { statements: 'financial_statements', cit: 'cit
 // The due date and the last day of the period of a return of the year, from TAX_RULES (Decree 252/2026/NĐ-CP Art. 10(5), Law 88/2015/QH13 Art. 29(3) and the circulars it names there), after the day-off rule
 // (Art. 3(7)). A fiscal year is named by the calendar year it ends in, so `year` names the fiscal year that ends in it. null when the rules have no such period.
 export function returnDue(obligation: TaxObligation, year: number, fiscalYearEndMonth: number): { due: string; periodEnd: string } | null {
-  const dues = taxDues({ obligations: [obligation], vatFilingPeriod: null, pitFilingPeriod: null, fiscalYearEndMonth }, yearStart(year - 1), yearLast(year + 2));
+  const dues = taxDues({ obligations: [obligation], vatFilingPeriod: null, pitFilingPeriod: null, fiscalYearEndMonth }, yearStart(year - 1, fiscalYearEndMonth), yearLast(year + 2, fiscalYearEndMonth));
   const found = dues.find((d) => d.obligation === obligation && d.period === String(year));
   return found ? { due: found.dueDate, periodEnd: found.periodEnd } : null;
 }
@@ -34,13 +36,21 @@ export function returnDue(obligation: TaxObligation, year: number, fiscalYearEnd
 // The 01/CNKD of the fourth quarter is due on the last day of January after the year (Decree 68/2026/NĐ-CP Art. 8(3)(a), the quarter's first month after it), after the day-off rule.
 export const householdFourthQuarterDue = (year: number): string => onOrAfterWorkingDay(`${year + 1}-01-31`);
 
-// The asset months of the year, through the last month that has ended on `today`, that the schedule says to post (a month amount above zero, as the depreciation voucher itself reads it) and that
+// The asset months of the fiscal year, through the last month that has ended on `today`, that the schedule says to post (a month amount above zero, as the depreciation voucher itself reads it) and that
 // have no depreciation line. `posted` holds "<asset id>|<YYYY-MM-01>" for every line of the year. A month that has not ended is not asked for yet.
-export function openAssetMonths(assets: ReadonlyArray<ScheduledAsset & { id: string }>, posted: ReadonlySet<string>, year: number, today: string): number {
+export function openAssetMonths(
+  assets: ReadonlyArray<ScheduledAsset & { id: string }>,
+  posted: ReadonlySet<string>,
+  year: number,
+  today: string,
+  fiscalYearEndMonth = 12,
+): number {
   let open = 0;
-  for (let m = 1; m <= 12; m += 1) {
-    const month = `${year}-${String(m).padStart(2, '0')}-01`;
-    const next = m === 12 ? `${year + 1}-01-01` : `${year}-${String(m + 1).padStart(2, '0')}-01`;
+  for (const ym of fiscalYearMonths(year, fiscalYearEndMonth)) {
+    const y = Number(ym.slice(0, 4));
+    const m = Number(ym.slice(5, 7));
+    const month = `${ym}-01`;
+    const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
     if (next > today) break;
     for (const asset of assets) {
       if (money(monthAmount(asset, month)).isZero() || posted.has(`${asset.id}|${month}`)) continue;
@@ -78,7 +88,8 @@ const na = (key: YearEndKey) => item(key, 'na', false, 0);
 const one = (key: YearEndKey, done: boolean, waiting: boolean, due: string | null = null): YearEndItem => (done ? item(key, 'done', false, 0, due) : item(key, 'open', waiting, 1, due));
 
 export function buildYearEnd(legalEntityId: string, year: number, today: string, reads: YearEndReads): YearEnd {
-  const over = yearOver(year, today);
+  const fyEndMonth = reads.tax.fiscalYearEndMonth;
+  const over = yearOver(year, today, fyEndMonth);
   const rows: Record<YearEndKey, YearEndItem> = {
     balances: reads.balances > 0 ? item('balances', 'open', false, reads.balances) : item('balances', 'done', false, 0),
     depreciation:
@@ -86,13 +97,13 @@ export function buildYearEnd(legalEntityId: string, year: number, today: string,
         ? na('depreciation')
         : reads.assetMonthsOpen > 0
           ? item('depreciation', 'open', false, reads.assetMonthsOpen)
-          : // Every month that has ended is posted; December is still to come while the year runs.
+          : // Every month that has ended is posted; the last month is still to come while the year runs.
             over
             ? item('depreciation', 'done', false, 0)
             : item('depreciation', 'open', true, 0),
     stock_count: reads.stockKept ? one('stock_count', reads.stockCounted, !over) : na('stock_count'),
     closing_entry: reads.household ? na('closing_entry') : one('closing_entry', reads.closed, !over),
-    months_locked: one('months_locked', reads.lockedThrough !== null && reads.lockedThrough >= yearLast(year), !over),
+    months_locked: one('months_locked', reads.lockedThrough !== null && reads.lockedThrough >= yearLast(year, fyEndMonth), !over),
     statements: na('statements'),
     cit: na('cit'),
     pit: na('pit'),

@@ -2,6 +2,7 @@
 // ("2026"). Months and quarters work as on the VAT screen (lib/vat.ts); the server checks the period again
 // (zLedgerPeriod). The default is the month before the one containing today, the month the accountant checks.
 import { z } from 'zod';
+import { fiscalYearBounds, fiscalYearOfDate, vietnamToday } from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
 import { defaultPeriod, periodChoiceOf, periodKey, switchKind, yearOptions } from './vat.ts';
 
@@ -22,21 +23,61 @@ export function defaultLedgerPeriod(today: Date = new Date()): LedgerPeriodChoic
   return defaultPeriod('month', today);
 }
 
-// The same time seen as another kind: a month becomes its quarter, a quarter its first month, and a year its first
-// month or quarter.
-export function switchLedgerKind(choice: LedgerPeriodChoice, kind: LedgerPeriodKind): LedgerPeriodChoice {
+// The same time seen as another kind: a month becomes its quarter, a quarter its first month, switching to a year
+// selects the fiscal year containing the period's first month, and switching from a year picks its starting month
+// (or ending month when the start precedes the calendar picker's range).
+export function switchLedgerKind(
+  choice: LedgerPeriodChoice,
+  kind: LedgerPeriodKind,
+  fiscalYearEndMonth = 12,
+  today?: Date,
+): LedgerPeriodChoice {
   if (kind === choice.kind) return choice;
-  if (kind === 'year') return { kind, year: choice.year, index: 1 };
-  if (choice.kind === 'year') return { kind, year: choice.year, index: 1 };
+  if (kind === 'year') {
+    const startMonth = choice.kind === 'month' ? choice.index : (choice.index - 1) * 3 + 1;
+    const fy = fiscalYearOfDate(`${choice.year}-${String(startMonth).padStart(2, '0')}-01`, fiscalYearEndMonth);
+    if (!today) return { kind, year: fy, index: 1 };
+    const allowed = ledgerYearOptions(today, fiscalYearEndMonth);
+    const min = allowed[allowed.length - 1] ?? fy;
+    const max = allowed[0] ?? fy;
+    return { kind, year: Math.min(Math.max(fy, min), max), index: 1 };
+  }
+  if (choice.kind === 'year') {
+    const bounds = fiscalYearBounds(choice.year, fiscalYearEndMonth);
+    let anchor = bounds.from;
+    let anchorYear = Number(anchor.slice(0, 4));
+    if (today) {
+      const allowed = yearOptions(today);
+      const min = allowed[allowed.length - 1] ?? anchorYear;
+      const max = allowed[0] ?? anchorYear;
+      if (anchorYear < min || anchorYear > max) {
+        anchor = bounds.to;
+        anchorYear = Math.min(Math.max(Number(anchor.slice(0, 4)), min), max);
+      }
+    }
+    const anchorMonth = Number(anchor.slice(5, 7));
+    return kind === 'month' ? { kind, year: anchorYear, index: anchorMonth } : { kind, year: anchorYear, index: Math.ceil(anchorMonth / 3) };
+  }
   return switchKind({ kind: choice.kind, year: choice.year, index: choice.index }, kind);
+}
+
+// Fiscal years offered on the ledger screen: the current fiscal year (which may be calYear + 1 when the fiscal year
+// ends before December) and the five before it.
+export function ledgerYearOptions(today: Date = new Date(), fiscalYearEndMonth = 12): number[] {
+  const currentFy = fiscalYearOfDate(vietnamToday(today), fiscalYearEndMonth);
+  return Array.from({ length: 6 }, (_, i) => currentFy - i);
 }
 
 // A period key as the address carries it, read back into a choice (#1513): a year, a quarter or a month the pickers
 // offer, else null.
-export function ledgerChoiceOf(key: string, today: Date = new Date()): LedgerPeriodChoice | null {
+export function ledgerChoiceOf(key: string, today: Date = new Date(), fiscalYearEndMonth?: number): LedgerPeriodChoice | null {
   if (!/^\d{4}$/.test(key)) return periodChoiceOf(key, today);
   const year = Number(key);
-  return yearOptions(today).includes(year) ? { kind: 'year', year, index: 1 } : null;
+  const allowed =
+    fiscalYearEndMonth !== undefined
+      ? ledgerYearOptions(today, fiscalYearEndMonth)
+      : [today.getFullYear() + 1, ...yearOptions(today)];
+  return allowed.includes(year) ? { kind: 'year', year, index: 1 } : null;
 }
 
 export const LEDGER_TABS = ['trialBalance', 'generalLedger', 'parties', 'statements', 'closing'] as const;
