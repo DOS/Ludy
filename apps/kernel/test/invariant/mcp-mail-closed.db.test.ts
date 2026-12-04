@@ -91,6 +91,18 @@ const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
   },
 };
 
+// Step 0 pre-registrations (docs/security/invariant-suite.md): tables expected in upcoming migrations so
+// `Invariant suite (from base)` stays green while Step 2 lands, then promote into TENANT_READABLE_MAIL_RATCHET.
+// Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
+const PENDING_TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry & { readonly expires: string }> = {
+  'ludy_hr.payslip_email_delivery': {
+    mcp: 'mcp_sealed_closed',
+    memberVy: 'member_vy_sealed_closed',
+    expires: '2026-12-31',
+    reason: 'Stage 10A Step 0b pre-registration for #2539 before Step 2 adds ludy_hr.payslip_email_delivery: closed to all mcp_* kinds by mcp_sealed_closed and to member_vy by member_vy_sealed_closed, with agent_write_guard and revoked DELETE.',
+  },
+};
+
 // Definer-only mail/inbound machinery tables where ludy_tenant and PUBLIC must hold zero table privileges.
 const INTERNAL_MAIL_RATCHET: Record<string, string> = {
   'ludy_kernel.auth_email_send': 'Global Auth email SHA-256 rate-limit bucket; RLS enabled with no policies, definer-only.',
@@ -623,10 +635,24 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
     const tenantReadable = discovered.rows.filter((r) => r.canSelect).map((r) => r.t).sort();
     const internalOnly = discovered.rows.filter((r) => !r.canSelect).map((r) => r.t).sort();
 
+    const today = new Date().toISOString().slice(0, 10);
+    for (const [table, entry] of Object.entries(PENDING_TENANT_READABLE_MAIL_RATCHET)) {
+      expect(table in TENANT_READABLE_MAIL_RATCHET, `PENDING_TENANT_READABLE_MAIL_RATCHET duplicates TENANT_READABLE_MAIL_RATCHET: ${table}`).toBe(false);
+      expect(entry.reason, `PENDING_TENANT_READABLE_MAIL_RATCHET ${table} reason must cite a GitHub issue (#NNN)`).toMatch(/#\d+/);
+      expect(entry.expires, `PENDING_TENANT_READABLE_MAIL_RATCHET ${table} expires must be YYYY-MM-DD`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(entry.expires >= today, `PENDING_TENANT_READABLE_MAIL_RATCHET ${table} expired on ${entry.expires}; promote to TENANT_READABLE_MAIL_RATCHET or remove`).toBe(true);
+    }
+
+    const pendingPresent = Object.entries(PENDING_TENANT_READABLE_MAIL_RATCHET).filter(([table]) => tenantReadable.includes(table));
+    const effectiveRatchet: Record<string, TenantMailRatchetEntry> = {
+      ...TENANT_READABLE_MAIL_RATCHET,
+      ...Object.fromEntries(pendingPresent),
+    };
+
     expect(
       tenantReadable,
       'a tenant-readable mail-like table in any schema: close it with mcp_sealed_closed or a per-user policy, or write its explicit decision in TENANT_READABLE_MAIL_RATCHET',
-    ).toEqual(Object.keys(TENANT_READABLE_MAIL_RATCHET).sort());
+    ).toEqual(Object.keys(effectiveRatchet).sort());
 
     expect(
       internalOnly,
@@ -656,7 +682,7 @@ suite('the mail tables are closed to the sealed contexts of an MCP grant (#3956)
       'every org mail table must enforce member_vy_sealed_closed',
     ).toEqual([...MEMBER_VY_CLOSED_MAIL_TABLES].sort());
 
-    for (const [table, decision] of Object.entries(TENANT_READABLE_MAIL_RATCHET)) {
+    for (const [table, decision] of Object.entries(effectiveRatchet)) {
       const guardCount = await sqlAdmin<{ n: number }>(
         `SELECT count(*)::int AS n FROM pg_trigger t WHERE t.tgrelid = $1::regclass AND t.tgname = 'agent_write_guard' AND NOT t.tgisinternal`,
         [table],

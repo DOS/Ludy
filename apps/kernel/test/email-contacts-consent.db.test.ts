@@ -1584,6 +1584,22 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       const renderedVer = /name="formVersion" value="([0-9a-f]{32})"/.exec(getFormHtml)?.[1];
       expect(renderedVer).toBe(expectedVer);
 
+      // Updating consentText without bumping consentTextVersion (omitted or unchanged) is rejected (422).
+      await expect(
+        api.execute(
+          'email.signup_form.update',
+          { id: formRow.id, consentText: 'Nội dung đồng ý mới chưa tăng phiên bản' },
+          { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+      await expect(
+        api.execute(
+          'email.signup_form.update',
+          { id: formRow.id, consentText: 'Nội dung đồng ý mới giữ nguyên v1', consentTextVersion: formRow.consentTextVersion },
+          { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
       // Admin updates consentText + consentTextVersion while user holds old page open.
       await api.execute(
         'email.signup_form.update',
@@ -1683,6 +1699,24 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       const orgRenamedVer = /name="formVersion" value="([0-9a-f]{32})"/.exec(await orgRenamedPost.text())?.[1];
       expect(orgRenamedVer).toMatch(/^[0-9a-f]{32}$/);
       expect(orgRenamedVer).not.toBe(descChangedVer);
+
+      // Toggling doubleOptIn also changes formVersion and invalidates orgRenamedVer.
+      await api.execute(
+        'email.signup_form.update',
+        { id: formRow.id, doubleOptIn: false },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      const doiToggledPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: `email=doi-toggled%40example.com&name=DoiToggled&formVersion=${orgRenamedVer}`,
+      });
+      expect(doiToggledPost.status).toBe(409);
+      await api.execute(
+        'email.signup_form.update',
+        { id: formRow.id, doubleOptIn: true },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
 
       // Submitting with current formVersion succeeds and binds v2.
       const freshPost = await app.request(`http://api.ludy-test.example/-/f/${doiSlug}`, {
