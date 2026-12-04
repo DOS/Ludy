@@ -1569,7 +1569,7 @@ suite('finding a person in the org (#923)', () => {
         await file(org.orgId, ids.postedFile, `hoa-don-${TAX}.pdf`, '2036-11-20T00:00:00.000Z');
         await c.query(
           `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, source_file_id, legal_entity_id) VALUES ($1, $2, 'finance.purchase_document.record', 'finance.purchase_document.record', 'executed', 'HĐ 90', $3::jsonb, $4, $5)`,
-          [org.orgId, ids.postedProposal, JSON.stringify({ seller: party(SELLER, { taxCode: TAX, email: MAIL }), buyer: party('Người mua', {}) }), ids.postedFile, entity],
+          [org.orgId, ids.postedProposal, JSON.stringify({ invoice: {}, seller: party(SELLER, { taxCode: TAX, email: MAIL }), buyer: party('Người mua', {}) }), ids.postedFile, entity],
         );
         const doc = await c.query<{ id: string }>(
           `INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, source_file_id, proposal_id) VALUES ($1, $4, 'C26TAB', '90', '2026-09-05', 100, 10, 110, $2, $3) RETURNING id`,
@@ -1584,11 +1584,17 @@ suite('finding a person in the org (#923)', () => {
         await file(org.orgId, ids.plainFile, `scan-${TAX}.pdf`, null);
         await c.query(
           `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, source_file_id, legal_entity_id, eligible_approvers, authors) VALUES ($1, $2, 'finance.purchase_document.record', 'finance.purchase_document.record', 'pending', 'HĐ 91', $3::jsonb, $4, $5, ARRAY[]::uuid[], '[]'::jsonb)`,
-          [org.orgId, ids.pendingProposal, JSON.stringify({ seller: party('Người bán', {}), buyer: party(SELLER, { taxCode: TAX }) }), ids.plainFile, entity],
+          [org.orgId, ids.pendingProposal, JSON.stringify({ invoice: {}, seller: party('Người bán', {}), buyer: party(SELLER, { taxCode: TAX }) }), ids.plainFile, entity],
         );
         await c.query(
           `INSERT INTO ludy_kernel.extraction (org_id, file_id, method, status, version, result, completed_at) VALUES ($1, $2, 'pdf_text_ai', 'done', 1, $3::jsonb, now())`,
           [org.orgId, ids.plainFile, JSON.stringify(inv(party('Người bán', { bankAccount: ACCOUNT }), party(SELLER, { taxCode: TAX })))],
+        );
+        // Not invoices: a held file with no invoice behind it and a proposal with no invoice in its payload, both naming the value: never counted.
+        await file(org.orgId, randomUUID(), `sao-ke-${TAX}.xlsx`, '2036-11-20T00:00:00.000Z');
+        await c.query(
+          `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, legal_entity_id, eligible_approvers, authors) VALUES ($1, $2, 'other.thing', 'other.thing', 'pending', 'Khác', $3::jsonb, $4, ARRAY[]::uuid[], '[]'::jsonb)`,
+          [org.orgId, randomUUID(), JSON.stringify({ seller: party('Không phải hóa đơn', { taxCode: TAX }) }), entity],
         );
         // The same value in ANOTHER org's unposted read, proposal and file name: never found here.
         await file(other.orgId, ids.otherFile, `scan-${TAX}.pdf`, null);

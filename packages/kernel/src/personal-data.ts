@@ -1846,7 +1846,7 @@ async function invoiceReadCounts(trx: QueryContext['trx'], orgId: string, probe:
         FROM (
           SELECT EXISTS (SELECT 1 FROM ${POSTED_DOCUMENT} WHERE d.org_id = p.org_id AND d.proposal_id = p.id) AS posted
             FROM ludy_kernel.proposal p
-           WHERE p.org_id = ${orgId}::uuid AND ${invoicePartyMatch(probe, sql.ref('p.payload'))}
+           WHERE p.org_id = ${orgId}::uuid AND (p.payload -> 'invoice') IS NOT NULL AND ${invoicePartyMatch(probe, sql.ref('p.payload'))}
         ) q`);
     // A file name is found by the probe as free text (an email or the digits among other words) and counted like the rest.
     const filename = await run(sql<{ legal: string; record: string }>`
@@ -1858,6 +1858,9 @@ async function invoiceReadCounts(trx: QueryContext['trx'], orgId: string, probe:
                                AND EXISTS (SELECT 1 FROM ${POSTED_DOCUMENT} WHERE d.org_id = x.org_id AND d.proposal_id = x.original_of_proposal_id))) AS posted
             FROM ludy_kernel.file f
            WHERE f.org_id = ${orgId}::uuid AND ${freeTextMatch(probe, sql.ref('f.filename'))}
+             -- Only the files of invoices: one an invoice read was made from, or one a purchase document names. Any other file (a bank statement, a recording) is not an invoice copy.
+             AND (EXISTS (SELECT 1 FROM ludy_kernel.extraction x WHERE x.org_id = f.org_id AND x.file_id = f.id AND x.method IN ('einvoice_xml', 'pdf_text_ai', 'image_ai'))
+                  OR EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = f.org_id AND d.source_file_id = f.id))
         ) q`);
     return { 'ludy_kernel.extraction.result': extraction, 'ludy_kernel.proposal.payload': proposal, 'ludy_kernel.file.filename': filename };
   });
