@@ -25604,6 +25604,12 @@ export const vi = {
         update: 'Cập nhật thông tin chu kỳ',
       },
       cycle_summary_source: 'Đọc số liệu chu kỳ và tên công việc của một dự án',
+      issue_template: {
+        create: 'Tạo mẫu công việc trong dự án',
+        delete: 'Xóa mẫu công việc trong dự án',
+        list: 'Xem danh sách mẫu công việc của dự án',
+        update: 'Cập nhật mẫu công việc trong dự án',
+      },
       label: {
         create: 'Tạo nhãn cho dự án',
         delete: 'Xóa nhãn của dự án',
@@ -25701,7 +25707,15 @@ export const vi = {
       },
       task: {
         add: 'Gắn việc có sẵn vào dự án',
+        attachment: {
+          create: 'Tải lên tệp đính kèm cho công việc dự án',
+          delete: 'Xóa tệp đính kèm khỏi công việc dự án',
+          download_meta: 'Tải xuống tệp đính kèm của công việc dự án',
+          list: 'Xem danh sách tệp đính kèm của công việc dự án',
+        },
         create: 'Tạo việc mới trong dự án',
+        create_sub_issue: 'Tạo việc con dưới một công việc dự án',
+        list_sub_issues: 'Xem danh sách việc con và việc cha của công việc dự án',
         move_column: 'Chuyển công việc dự án sang cột tùy chỉnh',
         recurrence: {
           clear: 'Tắt lịch lặp công việc dự án',
@@ -25714,6 +25728,7 @@ export const vi = {
         set_cycle: 'Gán công việc vào chu kỳ hoặc danh sách chờ',
         set_estimate: 'Đặt thời gian ước tính cho công việc dự án',
         set_metadata: 'Cập nhật mức ưu tiên, loại việc, cột mốc và nhãn cho công việc dự án',
+        set_parent: 'Gắn hoặc gỡ việc cha của một công việc dự án',
         set_points: 'Đặt điểm khối lượng cho công việc dự án',
       },
       task_projects: 'Xem dự án của các công việc',

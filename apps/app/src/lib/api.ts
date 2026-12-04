@@ -3,9 +3,10 @@ import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
 import { mediaUploadQuery, needsAudioExtraction } from './meeting-upload.ts';
-import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_SOCIAL_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, PROJECT_TASK_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type ProjectTaskAttachment, type TodoistImportResult, type UploadPurpose } from '@ludy/kernel-contract';
+import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_SOCIAL_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type UploadPurpose } from '@ludy/kernel-contract';
 import { activeLocale, translator } from '../i18n/runtime.ts';
 import { apiUrl, serverOrigin } from './api-base.ts';
+import { postAttachmentFile } from './attachments.ts';
 import { isAllowedEmailPreviewOriginUrl } from './email-preview-url.ts';
 import { accessToken, afterMfaRefusal, auth, getConfig, secondFactorStillOwed } from './auth.ts';
 import {
@@ -20,24 +21,13 @@ import {
   isUnauthenticated,
   retryWhileBusy,
 } from './errors.ts';
+import { apiFetch, getCurrentOrg, orgHeaders, setCurrentOrg } from './http-fetch.ts';
 import { isNetworkFailure } from './network-error.ts';
 import { createSessionErrorHandler, rememberOrgLeft, requestHeaders, takeOrgLeft } from './org-access.ts';
 
-let currentOrg: string | null = null;
+export { apiFetch, getCurrentOrg, setCurrentOrg };
 
-export function setCurrentOrg(slug: string | null): void {
-  currentOrg = slug;
-}
-
-export function getCurrentOrg(): string | null {
-  return currentOrg;
-}
-
-async function headers(orgSlug: string | null = currentOrg): Promise<Record<string, string>> {
-  return requestHeaders(await accessToken(), orgSlug);
-}
-
-export const client: LudyClient = createLudyClient({ origin: serverOrigin(), headers: () => headers() });
+export const client: LudyClient = createLudyClient({ origin: serverOrigin(), headers: () => orgHeaders() });
 export const orpc = createTanstackQueryUtils(client);
 
 // The same API without the org header, whatever page this is: the user's own sign-out revoke (issue #247).
@@ -116,20 +106,6 @@ export function takeOrgLeftNotice() {
   return takeOrgLeft(sessionStore());
 }
 
-export async function apiFetch(
-  path: string,
-  init: RequestInit & { orgSlug?: string | null } = {},
-): Promise<Response> {
-  const { orgSlug, ...rest } = init;
-  const resolvedOrg = orgSlug === undefined ? currentOrg : orgSlug;
-  const response = await fetch(apiUrl(path), {
-    ...rest,
-    headers: { ...(await headers(resolvedOrg)), ...(rest.headers as Record<string, string> | undefined) },
-  });
-  if (!response.ok) throw await apiErrorFromResponse(response);
-  return response;
-}
-
 // A one-time ticket for the invalidation stream of `slug` (issue #69): EventSource cannot send the Authorization
 // header, so the stream opens with this ticket, valid for seconds and bound to this session and org.
 export async function fetchStreamTicket(slug: string): Promise<string> {
@@ -188,29 +164,6 @@ export async function fetchConversationImage(attachmentId: string): Promise<Blob
   return (await apiFetch(`/api/conversations/attachments/${attachmentId}`)).blob();
 }
 
-async function postAttachmentFile<T>(
-  url: string,
-  file: File,
-  maxBytes: number,
-  orgSlug: string | null | undefined,
-  onEmpty: () => ClientError,
-  onTooLarge: () => ClientError,
-): Promise<T> {
-  if (file.size === 0) throw onEmpty();
-  if (file.size > maxBytes) throw onTooLarge();
-  const form = new FormData();
-  form.append('file', file, file.name || 'dinh-kem');
-  const response = await retryWhileBusy(() =>
-    apiFetch(url, {
-      method: 'POST',
-      body: form,
-      ...(orgSlug === undefined ? {} : { orgSlug }),
-    }),
-  );
-  const data = (await response.json()) as { attachment: T };
-  return data.attachment;
-}
-
 export async function uploadNoteAttachment(
   noteId: string,
   file: File,
@@ -234,39 +187,6 @@ export async function fetchNoteAttachmentBlob(
   orgSlug?: string | null,
 ): Promise<Blob> {
   const response = await apiFetch(`/api/notes/attachments/${encodeURIComponent(attachmentId)}`, orgSlug === undefined ? {} : { orgSlug });
-  return response.blob();
-}
-
-export async function uploadProjectTaskAttachment(
-  projectId: string,
-  projectTaskId: string,
-  file: File,
-  orgSlug?: string | null,
-): Promise<ProjectTaskAttachment> {
-  return postAttachmentFile<ProjectTaskAttachment>(
-    `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(projectTaskId)}/attachments`,
-    file,
-    PROJECT_TASK_ATTACHMENT_MAX_BYTES,
-    orgSlug,
-    () =>
-      new ClientError('projects.softwareMeta.attachments.emptyFile', (t) =>
-        t('projects.softwareMeta.attachments.emptyFile'),
-      ),
-    () =>
-      new ClientError('projects.softwareMeta.attachments.fileTooLarge', (t) =>
-        t('projects.softwareMeta.attachments.fileTooLarge', { name: file.name || 'dinh-kem' }),
-      ),
-  );
-}
-
-export async function fetchProjectTaskAttachmentBlob(
-  attachmentId: string,
-  orgSlug?: string | null,
-): Promise<Blob> {
-  const response = await apiFetch(
-    `/api/projects/attachments/${encodeURIComponent(attachmentId)}`,
-    orgSlug === undefined ? {} : { orgSlug },
-  );
   return response.blob();
 }
 
@@ -499,7 +419,7 @@ export async function uploadAgreement(file: File): Promise<string> {
   form.append('purpose', 'agreement');
   form.append('file', file);
   // The organization that starts the correction, kept for every try: a switch of organization while the upload waits on a busy retry must never store the agreement in another one.
-  const org = currentOrg;
+  const org = getCurrentOrg();
   const response = await retryWhileBusy(() => apiFetch('/api/files', { method: 'POST', body: form, orgSlug: org }));
   const { files } = (await response.json()) as { files: Uploaded[] };
   const first = files[0];
@@ -588,7 +508,7 @@ export async function extractRecruitingCv(
   if (options.lang) form.append('lang', options.lang);
   if (options.useAi === false) form.append('useAi', 'false');
 
-  const orgOpt = { orgSlug: options.orgSlug === undefined ? currentOrg : options.orgSlug };
+  const orgOpt = { orgSlug: options.orgSlug === undefined ? getCurrentOrg() : options.orgSlug };
   const initialRes = await retryWhileBusy(() =>
     apiFetch('/api/hr/recruiting/cv-extract', {
       method: 'POST',

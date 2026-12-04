@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Shared browser attachment helpers (clipboard file extraction + blob download).
+// Shared browser attachment helpers (clipboard extraction, blob download, and project task attachment transfers).
+import { PROJECT_TASK_ATTACHMENT_MAX_BYTES, type ProjectTaskAttachment } from '@ludy/kernel-contract';
+import { ClientError, retryWhileBusy } from './errors.ts';
+import { apiFetch } from './http-fetch.ts';
+
 const EXT_BY_MIME: Readonly<Record<string, string>> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -49,4 +53,60 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   anchor.download = filename;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export async function postAttachmentFile<T>(
+  url: string,
+  file: File,
+  maxBytes: number,
+  orgSlug: string | null | undefined,
+  onEmpty: () => ClientError,
+  onTooLarge: () => ClientError,
+): Promise<T> {
+  if (file.size === 0) throw onEmpty();
+  if (file.size > maxBytes) throw onTooLarge();
+  const form = new FormData();
+  form.append('file', file, file.name || 'dinh-kem');
+  const response = await retryWhileBusy(() =>
+    apiFetch(url, {
+      method: 'POST',
+      body: form,
+      ...(orgSlug === undefined ? {} : { orgSlug }),
+    }),
+  );
+  const data = (await response.json()) as { attachment: T };
+  return data.attachment;
+}
+
+export async function uploadProjectTaskAttachment(
+  projectId: string,
+  projectTaskId: string,
+  file: File,
+  orgSlug?: string | null,
+): Promise<ProjectTaskAttachment> {
+  return postAttachmentFile<ProjectTaskAttachment>(
+    `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(projectTaskId)}/attachments`,
+    file,
+    PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+    orgSlug,
+    () =>
+      new ClientError('projects.softwareMeta.attachments.emptyFile', (t) =>
+        t('projects.softwareMeta.attachments.emptyFile'),
+      ),
+    () =>
+      new ClientError('projects.softwareMeta.attachments.fileTooLarge', (t) =>
+        t('projects.softwareMeta.attachments.fileTooLarge', { name: file.name || 'dinh-kem' }),
+      ),
+  );
+}
+
+export async function fetchProjectTaskAttachmentBlob(
+  attachmentId: string,
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const response = await apiFetch(
+    `/api/projects/attachments/${encodeURIComponent(attachmentId)}`,
+    orgSlug === undefined ? {} : { orgSlug },
+  );
+  return response.blob();
 }

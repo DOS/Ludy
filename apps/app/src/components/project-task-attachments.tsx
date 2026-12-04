@@ -12,7 +12,12 @@ import { Button } from '@ludy/ui/components/button';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import type { Locale } from '../i18n/locale.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { extractClipboardFiles, triggerBlobDownload } from '../lib/attachments.ts';
+import {
+  extractClipboardFiles,
+  fetchProjectTaskAttachmentBlob,
+  triggerBlobDownload,
+  uploadProjectTaskAttachment,
+} from '../lib/attachments.ts';
 import { ClientError } from '../lib/errors.ts';
 import { formatFileSize } from '../lib/format.ts';
 import { toast } from '../lib/toast.ts';
@@ -308,7 +313,6 @@ export function ProjectTaskAttachmentsSection({
           return;
         }
       }
-      const { uploadProjectTaskAttachment } = await import('../lib/api.ts');
       for (const file of files) {
         setUploadingName(file.name || 'dinh-kem');
         try {
@@ -334,7 +338,6 @@ export function ProjectTaskAttachmentsSection({
       setActionError(null);
       setDownloadingId(att.id);
       try {
-        const { fetchProjectTaskAttachmentBlob } = await import('../lib/api.ts');
         const blob = await fetchProjectTaskAttachmentBlob(att.id, slug);
         triggerBlobDownload(blob, att.filename);
       } catch (err) {

@@ -406,7 +406,7 @@ export function ProjectIssueTemplatesDialog({
 
             {canManage && (
               <form onSubmit={handleCreate} className="space-y-3 border-t border-border pt-4" data-testid="create-issue-template-form">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {t('softwareMeta.issueTemplateCreateHeading')}
                 </h3>
                 {atLimit ? (
@@ -742,7 +742,7 @@ export function CreateProjectTaskWithTemplateDialog({
             </div>
             <div className="space-y-1">
               <Label htmlFor={dueId}>{t('modals.taskDueLabel')}</Label>
-              <DateInput id={dueId} value={dueOn} onChange={(e) => setDueOn(e.target.value)} className="min-h-11 md:min-h-9" />
+              <DateInput id={dueId} value={dueOn} onChange={setDueOn} className="min-h-11 md:min-h-9" />
             </div>
           </div>
 

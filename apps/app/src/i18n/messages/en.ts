@@ -25600,6 +25600,12 @@ export const en = {
         update: 'Update a project cycle',
       },
       cycle_summary_source: 'Read cycle metrics and task titles for one project',
+      issue_template: {
+        create: 'Create a project issue template',
+        delete: 'Delete a project issue template',
+        list: 'List issue templates of a project',
+        update: 'Update a project issue template',
+      },
       label: {
         create: 'Create a project label',
         delete: 'Delete a project label',
@@ -25697,7 +25703,15 @@ export const en = {
       },
       task: {
         add: 'Add an existing task to a project',
+        attachment: {
+          create: 'Upload a file attachment to a project task',
+          delete: 'Delete a file attachment from a project task',
+          download_meta: 'Download a file attachment from a project task',
+          list: 'List file attachments on a project task',
+        },
         create: 'Create a task in a project',
+        create_sub_issue: 'Create a sub-issue under a project task',
+        list_sub_issues: 'List sub-issues and parent reference of a project task',
         move_column: 'Move a project task to a custom column',
         recurrence: {
           clear: 'Clear recurrence on a project task',
@@ -25710,6 +25724,7 @@ export const en = {
         set_cycle: 'Assign a project task to a cycle or backlog',
         set_estimate: 'Set estimated effort in minutes for a project task',
         set_metadata: 'Update priority, issue type, milestone, and labels on a project task',
+        set_parent: 'Set or detach the parent of a project task',
         set_points: 'Set story points on a project task',
       },
       task_projects: 'List projects for tasks',

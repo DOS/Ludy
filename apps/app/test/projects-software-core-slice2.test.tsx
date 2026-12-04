@@ -49,8 +49,6 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     queryClient: queryClientState.current,
     errorMessage: String,
-    uploadProjectTaskAttachment: vi.fn(),
-    fetchProjectTaskAttachmentBlob: vi.fn(),
   };
 });
 
@@ -89,6 +87,29 @@ vi.mock('../src/components/form-panel.tsx', async (importOriginal) => {
         renderedFooter,
       );
     },
+  };
+});
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({ children, ...rest }: { children?: ReactNode | undefined } & Record<string, unknown>) =>
+      createElement(
+        tag,
+        typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : null,
+        children,
+      );
+  return {
+    Dialog: ({ children, open }: { children?: ReactNode | undefined; open?: boolean | undefined }) =>
+      open === false ? null : createElement('div', null, children),
+    DialogClose: wrap('button'),
+    DialogContent: wrap('div'),
+    DialogDescription: wrap('p'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
+    DialogTrigger: wrap('div'),
   };
 });
 
