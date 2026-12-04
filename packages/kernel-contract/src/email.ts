@@ -119,7 +119,7 @@ export const zEmailSenderDomainAdd = z.strictObject({
   credential: z.strictObject({ keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), envelope: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/).max(90_000) }),
 });
 
-// What the worker's check read, recorded by the system.
+// What the worker's check read, recorded by the system. Optional *Checked flags distinguish a confirmed negative read from a resolver timeout.
 export const zEmailSenderDomainRecordCheck = z.strictObject({
   id: zId,
   txtOk: z.boolean(),
@@ -127,6 +127,10 @@ export const zEmailSenderDomainRecordCheck = z.strictObject({
   dkimOk: z.boolean(),
   dmarcPresent: z.boolean(),
   unavailable: z.boolean(),
+  txtChecked: z.boolean().optional(),
+  spfChecked: z.boolean().optional(),
+  dkimChecked: z.boolean().optional(),
+  dmarcChecked: z.boolean().optional(),
 });
 
 export const zEmailDnsRecord = z.strictObject({
