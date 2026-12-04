@@ -2,13 +2,13 @@
 // Ad flights on the Social calendar (ads W5, issue #6491): the pure parts. `ads.flights` lists the campaigns a person or the AI coworker is building, the requests
 // waiting for approval and the launches going or running; the calendar draws each on every day it covers, beside the date notes. Nothing here changes anything: a flight
 // links to the Campaigns screen, where it is edited, approved and launched. Money is a decimal string, never a number.
-import type { AdsFlightState, AdsFlightView } from '@ludy/kernel-contract';
+import { ADS_FLIGHTS_RANGE_DAYS, type AdsFlightState, type AdsFlightView } from '@ludy/kernel-contract';
 import { dayId, type View } from './social-calendar.ts';
 
 export type Flight = AdsFlightView;
 
 // The most days a request for flights covers (the contract's limit): a month view with its edge weeks is 42 days, a week 7.
-export const FLIGHTS_RANGE_DAYS = 62;
+export const FLIGHTS_RANGE_DAYS = ADS_FLIGHTS_RANGE_DAYS;
 
 // The flights on each day a view shows: a flight covers every day from its first to its last, both included. A day with none has no entry.
 export function flightsByDay(flights: readonly Flight[], days: readonly Date[]): Map<string, Flight[]> {

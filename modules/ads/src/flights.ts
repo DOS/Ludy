@@ -42,6 +42,7 @@ export async function flightsIn(ctx: Db, from: string, to: string): Promise<AdsF
     .where('d.status', '=', 'draft')
     .where('d.start_on', 'is not', null)
     .where('d.end_on', 'is not', null)
+    .where(sql<boolean>`d.end_on >= d.start_on`)
     .where(sql<boolean>`d.start_on <= ${to}::date AND d.end_on >= ${from}::date`)
     .orderBy('d.start_on')
     .orderBy('d.id')
