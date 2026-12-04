@@ -760,6 +760,22 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
       await runAsUserSql(
         orgA.userId,
         orgA.orgId,
+        `UPDATE ludy_email.marketing_setting
+            SET guard_paused_at = NULL,
+                guard_pause_reason = NULL,
+                guard_resumed_at = now(),
+                guard_resumed_by = $2,
+                guard_resume_reason = 'Tamper rates',
+                guard_complaint_rate = 0,
+                guard_bounce_rate = 0
+          WHERE org_id = $1`,
+        [orgA.orgId, orgA.userId],
+      ),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/permission denied/) });
+    expect(
+      await runAsUserSql(
+        orgA.userId,
+        orgA.orgId,
         `SELECT ludy_email.marketing_guard_pause(now(), 'complaint_rate', 0.01::numeric, 0.0::numeric)`,
       ),
     ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/permission denied/) });
