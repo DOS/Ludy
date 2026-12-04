@@ -98,6 +98,14 @@ Narrowed by the OPC/SME gate: an event type's location can be a **Google Meet cr
 - **CRM off.** The column and the commands belong to the crm module: with it off nothing of a deal link is registered, and the kernel calendar (hours, events, free time) is untouched (`module-enablement.db.test.ts`).
 - **Not in this slice:** a way to link, from the screen, a booking none of the rules matched (the suggestion is the only link on the screen, and "Đặt lịch" makes the link of a new booking, not of an existing one; a deal picker is for later, though `crm.booking.link_deal` already takes any deal of the org), linking through a company's people, a booking made by a member on the guest's behalf.
 
+### Free times for the coworker as built (#6490): Dy reads when a meeting can be held
+
+- **What.** The MCP read `ludy_booking_slots` (`crm.mcp.booking_slots`, company grant, owner or admin; epic #3857, [ADR-0051](../adr/0051-vys-brain-is-a-dos-claw-agent-ludy-is-the-gate.md)) answers, for the org's active event types (at most 10), the lead host's zone and at most 3 free slots spread over different days within 14 days; optional `windows` (days and times of day in the type's zone) pick the slots inside them, else the next free ones (`inWindows` says which). No migration.
+- **Same slots as the page.** It calls the slot function the public page and the screen's `crm.booking.suggest_slots` use (hours, dates off, holidays, busy time, buffers, notice, horizon, daily limit, team rule), so a time it names passes the booking command's own re-check when a person approves a move.
+- **What never leaves.** No host or co-host, fixed video link or other location value, description, booking, guest, party or busy event. The title is typed text: one plain line, `tainted: true`.
+- **What the AI part is.** Dy reads the free times and writes its proposal (`ludy_booking_move`, an R2 twin a person approves in Ludy) or a reply that offers times; the read changes nothing and makes no model call, so the core works with AI off and the AI budget meter is not involved.
+- **Not in this slice:** a read of a member's own calendar, booking on a guest's behalf, and a slot read for a member-bound grant.
+
 ## 5. Exit criteria (v1)
 
 - No double booking: 200 concurrent bookings of one slot give exactly 1 success.
