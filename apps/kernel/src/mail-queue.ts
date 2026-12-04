@@ -53,6 +53,8 @@ export interface MailTemplateInput {
   subject: string | null;
   payload: Readonly<Record<string, unknown>>;
   publicUrl: string;
+  // API origin serving kernel-hosted public routes (e.g. /-/f/confirm/:token) when APP_URL is separate from PUBLIC_URL (#6326).
+  apiPublicUrl?: string;
   // The org's inbound address when this deployment receives mail (#669), else null. A template whose replies should
   // reach the org's Inbox returns it as replyTo.
   inboundAddress: string | null;
@@ -95,7 +97,7 @@ export interface MailQueueDeps {
   templates: MailTemplates;
   broker?: CredentialBroker;
   publicUrl: string;
-  // API origin serving /-/u/:token when APP_URL is separate from PUBLIC_URL (#543).
+  // API origin serving /-/u/:token and /-/f/confirm/:token when APP_URL is separate from PUBLIC_URL (#543, #6326).
   apiPublicUrl?: string;
   // INBOUND_DOMAIN when mail reaches this deployment (INBOUND_SECRET set): the Return-Path of each mail, and the domain
   // of the org's inbound address a template may name as the Reply-To.
@@ -220,12 +222,12 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     mail.stream === 'marketing' && typeof mail.payload.topicId === 'string' && UUID_RE.test(mail.payload.topicId)
       ? mail.payload.topicId
       : null;
-  const unsubBaseUrl = deps.apiPublicUrl || deps.publicUrl;
+  const apiBaseUrl = deps.apiPublicUrl || deps.publicUrl;
   const mintUnsubscribeTargets = (contactPointId: string, topicId: string) => {
     if (!keyRing?.current) return { url: null, list: undefined };
     const urlTok = signUnsubscribeToken({ orgId: job.orgId, contactPointId, topicId, mailId: job.messageId }, keyRing);
     if (!urlTok) return { url: null, list: undefined };
-    const url = unsubscribeUrl(urlTok, unsubBaseUrl);
+    const url = unsubscribeUrl(urlTok, apiBaseUrl);
     const mailtoTok = deps.bounceDomain ? signUnsubscribeMailtoToken(job.messageId, keyRing) : null;
     const mailto = mailtoTok && deps.bounceDomain ? unsubscribeMailtoAddress(mailtoTok, deps.bounceDomain) : null;
     return { url, list: mailto ? [url, mailto] : [url] };
@@ -244,6 +246,7 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
       subject: mail.subject,
       payload: mail.payload,
       publicUrl: deps.publicUrl,
+      apiPublicUrl: apiBaseUrl,
       brand: deps.brand ?? DEFAULT_BRAND_NAME,
       inboundAddress: deps.bounceDomain ? `${mail.inboundToken}@${deps.bounceDomain.toLowerCase()}` : null,
       conversationAddress: deps.bounceDomain && mail.conversationToken ? `${mail.conversationToken}@${deps.bounceDomain.toLowerCase()}` : null,
