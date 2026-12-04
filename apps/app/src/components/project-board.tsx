@@ -169,12 +169,20 @@ function QuickAddTask({
       setIssueType(nextTpl.issueType);
       setPriority(nextTpl.defaultPriority);
       setLabelIds([...nextTpl.defaultLabelIds]);
-      setDescription(nextTpl.bodyTemplate ?? '');
+      if (nextTpl.bodyTemplate !== null) {
+        setDescription((cur) =>
+          cur.trim() === '' || cur === (prevTpl?.bodyTemplate ?? '') ? (nextTpl.bodyTemplate ?? '') : cur,
+        );
+      } else if (description === (prevTpl?.bodyTemplate ?? '')) {
+        setDescription('');
+      }
     } else {
       setIssueType('task');
       setPriority('none');
       setLabelIds([]);
-      setDescription('');
+      if (description === (prevTpl?.bodyTemplate ?? '')) {
+        setDescription('');
+      }
     }
   };
 
@@ -197,8 +205,8 @@ function QuickAddTask({
         assigneePositionId: assignee || null,
         ...(due ? { due } : {}),
         ...(nextChecklist.length > 0 ? { checklist: nextChecklist } : {}),
-        ...(priority !== 'none' ? { priority } : {}),
-        ...(issueType !== 'task' ? { issueType } : {}),
+        priority,
+        issueType,
         ...(milestoneId ? { milestoneId } : {}),
         ...(labelIds.length > 0 ? { labelIds } : {}),
         ...(templateId ? { templateId } : {}),
