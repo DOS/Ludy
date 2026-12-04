@@ -3,7 +3,7 @@
 // in localStorage so a dismissed suggestion does not reappear in this browser. Guarded against
 // SSR, private browsing, or blocked storage (following conversation-dismissed.ts).
 const KEY = 'ludy:dismissed-profile-suggestions';
-export const DISMISSED_PROFILE_SUGGESTIONS_MAX = 200;
+const DISMISSED_PROFILE_SUGGESTIONS_MAX = 200;
 
 export function profileSuggestionDismissKey(partyId: string, field: string, value: string): string {
   return `${partyId}:${field}:${value}`;
@@ -22,10 +22,6 @@ function read(): string[] {
 
 export function dismissedProfileSuggestions(): string[] {
   return read();
-}
-
-export function isProfileSuggestionDismissed(partyId: string, field: string, value: string): boolean {
-  return read().includes(profileSuggestionDismissKey(partyId, field, value));
 }
 
 export function dismissProfileSuggestion(partyId: string, field: string, value: string): string[] {
