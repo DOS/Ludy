@@ -6443,6 +6443,34 @@ export const en = {
       metaVisibility: 'Scope: {visibility}',
     },
     searchLabel: 'Search meetings',
+    decisions: {
+      title: 'Decision register',
+      hint: 'The decisions of the published minutes you can read, newest meeting first. Nothing is copied: a meeting you cannot read, or one that was deleted or erased, is not here.',
+      search: {
+        label: 'Search the decisions',
+        placeholder: 'Words of a decision, with or without marks',
+        submit: 'Search',
+      },
+      series: 'Series',
+      anySeries: 'Any series',
+      deal: 'Linked deal',
+      anyDeal: 'Any deal',
+      project: 'Linked project',
+      anyProject: 'Any project',
+      from: 'Held from',
+      to: 'Held to',
+      dateOrder: 'The first day is after the last day: change one of them.',
+      clear: 'Clear the filters',
+      none: 'No decisions yet',
+      noneHint: 'A decision appears here when the minutes of a meeting that lists it are published.',
+      noneFiltered: 'No decision matches these filters',
+      openMinutes: 'Open the minutes of {title}',
+      inSeries: 'Series: {title}',
+      previous: 'Previous',
+      next: 'Next',
+      page: 'Page {page}',
+      status: 'Decisions on this page: {count}',
+    },
     contentSearch: {
       label: 'Search inside meetings',
       placeholder: 'Type a few spoken words, for example: discount',
@@ -6920,6 +6948,7 @@ export const en = {
       recorded: 'Recorded meetings',
       today: 'Today',
       upcoming: 'Upcoming',
+      decisions: 'Decisions',
     },
     tools: {
       digest: 'This week',
@@ -24906,6 +24935,9 @@ export const en = {
       template_suggest: {
         start: 'Ask Vy which minutes template fits a meeting',
         status: 'See whether Vy can suggest the minutes template of a meeting',
+      },
+      decisions: {
+        list: "Reading the decisions of the published minutes the member can read, for the decision register",
       },
       decision_conflict: {
         facts: 'Reading the draft\'s decisions and the published decisions of the earlier meetings of the series for Vy to compare',

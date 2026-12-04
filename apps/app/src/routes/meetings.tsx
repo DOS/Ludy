@@ -32,6 +32,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { FormPanel } from '../components/form-panel.tsx';
 import { DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
+import { MeetingDecisions } from '../components/meeting-decisions.tsx';
 import { MeetingSearch } from '../components/meeting-search.tsx';
 import { MeetingAsk } from '../components/meeting-ask.tsx';
 import { MeetingDigest } from '../components/meeting-digest.tsx';
@@ -71,7 +72,7 @@ const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'des
   error: 'destructive',
 };
 
-type MeetingsTab = 'recorded' | 'today' | 'upcoming';
+type MeetingsTab = 'recorded' | 'today' | 'upcoming' | 'decisions';
 type UtilityTool = 'digest' | 'ask' | 'search' | 'load' | 'trackers';
 
 // The org's three retention periods (ADR-0047 point 7, plan section 9). Everyone who reads meetings sees them; an owner or admin changes them. A change
@@ -644,6 +645,9 @@ export function MeetingsPage() {
               </Badge>
             )}
           </TabsTrigger>
+          <TabsTrigger value="decisions" data-testid="meetings-tab-decisions">
+            <span>{t('tabs.decisions')}</span>
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="recorded" className="space-y-4 pt-2">
@@ -1061,6 +1065,10 @@ export function MeetingsPage() {
 
         <TabsContent value="upcoming" className="pt-2">
           <UpcomingAgenda slug={slug} showUnconfiguredHint />
+        </TabsContent>
+
+        <TabsContent value="decisions" className="pt-2">
+          <MeetingDecisions slug={slug} />
         </TabsContent>
       </Tabs>
 
