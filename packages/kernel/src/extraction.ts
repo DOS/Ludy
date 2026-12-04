@@ -31,6 +31,8 @@ export const MAX_EXTRACTION_VERSIONS = 20;
 // Asked of the finance module (finance.extraction.lookup) through ctx.query, as VOIDED_PROPOSALS_QUERY is, so the kernel
 // does not read the finance schema (#204); a deployment without finance has no purchase proposals to duplicate.
 export const DUPLICATE_LOOKUP_QUERY = 'finance.extraction.lookup';
+// Asked of the finance module through ctx.query before a system actor may mark a staged marketplace_orders read imported (#2802).
+export const MARKETPLACE_AUTO_CONFIRM_ELIGIBLE_QUERY = 'finance.marketplace_connection.auto_confirm_eligible';
 
 // The duplicate check made again where it can be trusted (#2137). Documents are read at the same time, so the lookup a
 // reader made before recording can miss a copy another reader records a moment later: two copies of one invoice in a
@@ -599,6 +601,7 @@ export const recordExtraction = defineCommand({
             file_id: input.fileId,
             ...(entity ? { legal_entity_id: entity } : {}),
             ...outcome,
+            recorded_by_system: ctx.actor.type === 'system',
             original_of_proposal_id: attachedTo.id,
             original_differs: differs,
           })
@@ -628,7 +631,7 @@ export const recordExtraction = defineCommand({
       }
       run = await ctx.trx
         .insertInto('ludy_kernel.extraction')
-        .values({ org_id: ctx.orgId, file_id: input.fileId, ...(entity ? { legal_entity_id: entity } : {}), ...outcome })
+        .values({ org_id: ctx.orgId, file_id: input.fileId, ...(entity ? { legal_entity_id: entity } : {}), ...outcome, recorded_by_system: ctx.actor.type === 'system' })
         .returning(['id', 'version', 'requested_by'])
         .executeTakeFirstOrThrow();
       // The proposal the original takes the place of is revised below, as a pending proposal is by a re-reading.
@@ -661,7 +664,7 @@ export const recordExtraction = defineCommand({
           .execute();
         const moved = await ctx.trx
           .insertInto('ludy_kernel.extraction')
-          .values({ org_id: ctx.orgId, file_id: input.fileId, legal_entity_id: original.legalEntityId, ...outcome })
+          .values({ org_id: ctx.orgId, file_id: input.fileId, legal_entity_id: original.legalEntityId, ...outcome, recorded_by_system: ctx.actor.type === 'system' })
           .returning(['id', 'version'])
           .executeTakeFirstOrThrow();
         ctx.audit({ version: moved.version, status: input.status, applied: true, moved_from_version: pending.version });
@@ -681,7 +684,7 @@ export const recordExtraction = defineCommand({
       if (applies && current?.status === 'pending' && (await readFromAnotherFile(ctx, current, input.fileId))) applies = false;
       await ctx.trx
         .updateTable('ludy_kernel.extraction')
-        .set(outcome)
+        .set({ ...outcome, recorded_by_system: ctx.actor.type === 'system' })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', pending.id)
         .execute();
@@ -776,11 +779,26 @@ export const recordExtraction = defineCommand({
 // A staged bank statement (#2142) is decided: imported (the finance module stored its lines in this same transaction) or
 // rejected (skipped, nothing stored). A finished run never changes (extraction_guard), so the decision is a NEW run of the
 // file, with the staged summary in its new state and no rows: it is the file's newest run, the one the Inbox shows and the
-// one a second decision finds, so a statement is decided once; its audit row names the member who decided (a run inserted
-// already finished has no requester). The staged run keeps its rows, like any run keeps its result, until the system
-// command finance.bank.statement_rows_purge deletes it 90 days after the decision (#2195). Run by
-// finance.bank.statement_confirm and .statement_reject, as the member who decided; the finance module takes a lock on
-// the file first, so two members cannot both decide it.
+// one a second decision finds, so a statement is decided once; its audit row names the member who decided (or the system
+// auto-confirm component for an eligible marketplace_orders import, #2802). The staged run keeps its rows, like any run
+// keeps its result, until the system command finance.bank.statement_rows_purge deletes it 90 days after the decision (#2195).
+// Run by finance.bank.statement_confirm/.statement_reject and finance.marketplace.confirm/.reject; the finance module takes
+// a lock on the file first, so two actors cannot both decide it.
+function stagedOrderAuditMeta(
+  ctx: CommandContext,
+  kind: 'bank_statement' | 'marketplace_orders' | 'marketplace_income',
+  rawPayload: unknown,
+): { platform: string | undefined; profileVersion: string | undefined } {
+  void ctx;
+  if (kind !== 'marketplace_orders') return { platform: undefined, profileVersion: undefined };
+  const doc = rawPayload as { summary?: { platform?: unknown; profileVersion?: unknown } } | null | undefined;
+  const meta = doc?.summary;
+  return {
+    platform: typeof meta?.platform === 'string' ? meta.platform : undefined,
+    profileVersion: typeof meta?.profileVersion === 'string' ? meta.profileVersion : undefined,
+  };
+}
+
 export const statementState = defineCommand({
   name: 'kernel.extraction.statement_state',
   input: z.object({
@@ -797,11 +815,16 @@ export const statementState = defineCommand({
   access: REEXTRACT_ROLES,
   target: (input) => ({ type: 'kernel.file', id: input.fileId }),
   handler: async (ctx, input) => {
-    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới quyết định được sao kê');
+    if (ctx.actor.type !== 'user') {
+      // A system actor may only confirm an eligible marketplace_orders import inside finance.marketplace.confirm (#2802), never directly or to reject.
+      if (ctx.actor.type !== 'system' || ctx.parentCommand !== 'finance.marketplace.confirm' || input.state !== 'imported') {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới quyết định được sao kê');
+      }
+    }
     await lockFile(ctx, input.fileId, true);
     const run = await ctx.trx
       .selectFrom('ludy_kernel.extraction')
-      .select(['id', 'status', 'result', 'legal_entity_id'])
+      .select(['id', 'version', 'status', 'result', 'legal_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('file_id', '=', input.fileId)
       .orderBy('version', 'desc')
@@ -809,10 +832,23 @@ export const statementState = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     const result = run?.result as { kind?: unknown; summary?: { state?: unknown } & Record<string, unknown> } | null | undefined;
+    // Bank statements and income reports unconditionally reject non-user actors, regardless of staged state.
+    if (ctx.actor.type === 'system' && result?.kind !== undefined && STAGED_KINDS.includes(result.kind) && result.kind !== 'marketplace_orders') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới quyết định được sao kê');
+    }
     if (!run || run.status !== 'done' || !STAGED_KINDS.includes(result?.kind) || result?.summary?.state !== 'staged') {
       throw new DomainError('STATEMENT_NOT_STAGED', 409, 'Tệp này đã được xử lý hoặc đã được đọc lại; hãy tải lại danh sách');
     }
     const kind = result.kind as 'bank_statement' | 'marketplace_orders' | 'marketplace_income';
+    if (ctx.actor.type === 'system') {
+      if (kind !== 'marketplace_orders') {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới quyết định được sao kê');
+      }
+      const eligible = await ctx.query<{ eligible: boolean }>(MARKETPLACE_AUTO_CONFIRM_ELIGIBLE_QUERY, { fileId: input.fileId });
+      if (eligible.status !== 'ok' || !eligible.value.eligible) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới quyết định được sao kê');
+      }
+    }
     const summary = {
       ...result.summary,
       state: input.state,
@@ -821,7 +857,7 @@ export const statementState = defineCommand({
       ...(input.feed !== undefined ? { feed: input.feed } : {}),
       ...(input.importId !== undefined ? { importId: input.importId } : {}),
     };
-    await ctx.trx
+    const inserted = await ctx.trx
       .insertInto('ludy_kernel.extraction')
       .values({
         org_id: ctx.orgId,
@@ -832,15 +868,39 @@ export const statementState = defineCommand({
         result: JSON.stringify({ kind, summary }),
         checks: '[]',
         completed_at: ctx.now,
+        recorded_by_system: ctx.actor.type === 'system',
       })
-      .execute();
+      .returning(['id'])
+      .executeTakeFirstOrThrow();
+    const state = input.state;
+    const extractionId = inserted.id;
+    const stagedExtractionId = run.id;
+    const stagedVersion = run.version;
+    const orderMeta = stagedOrderAuditMeta(ctx, kind, result);
+    const orderPlatform = orderMeta.platform;
+    const orderProfileVersion = orderMeta.profileVersion;
+    const newLinesCount = input.newLines;
+    const feed = input.feed ?? null;
+    const feedFrom = feed !== null && feed.leftOut > 0 ? feed.from : undefined;
+    const feedSkipped = feed !== null && feed.leftOut > 0 ? feed.leftOut : undefined;
+    const auditSystemAutoConfirm = ctx.actor.type === 'system' ? true : undefined;
+    const systemComponent = ctx.actor.type === 'system' ? ctx.actor.component : undefined;
     ctx.audit({
-      state: input.state,
-      ...(input.newLines !== undefined ? { new_lines: input.newLines } : {}),
-      ...(input.feed && input.feed.leftOut > 0 ? { feed_from: input.feed.from, feed_skipped: input.feed.leftOut } : {}),
+      state,
+      extractionId,
+      stagedExtractionId,
+      stagedVersion,
+      platform: orderPlatform,
+      profileVersion: orderProfileVersion,
+      new_lines: newLinesCount,
+      feed_from: feedFrom,
+      feed_skipped: feedSkipped,
+      system_auto_confirm: auditSystemAutoConfirm,
+      component: systemComponent,
     });
     const orders = kind === 'marketplace_orders';
     const income = kind === 'marketplace_income';
+    const systemAutoConfirm = ctx.actor.type === 'system' && orders && input.state === 'imported';
     await ctx.activity(
       'kernel.file',
       input.fileId,
@@ -849,7 +909,7 @@ export const statementState = defineCommand({
         ? income
           ? `Đã nhập báo cáo thu nhập: ${input.newLines ?? 0} dòng`
           : orders
-            ? `Đã nhập báo cáo đơn hàng: ${input.newLines ?? 0} dòng mới, ${input.duplicateLines ?? 0} dòng đã có`
+            ? `${systemAutoConfirm ? 'Tự động nhập' : 'Đã nhập'} báo cáo đơn hàng: ${input.newLines ?? 0} dòng mới, ${input.duplicateLines ?? 0} dòng đã có`
             : `Đã nhập sao kê: ${input.newLines ?? 0} dòng mới, ${input.duplicateLines ?? 0} dòng đã có${input.feed && input.feed.leftOut > 0 ? `, ${input.feed.leftOut} dòng bỏ qua (nguồn tự động từ ${input.feed.from})` : ''}`
         : income
           ? 'Đã bỏ qua báo cáo thu nhập; không có gì được nhập'

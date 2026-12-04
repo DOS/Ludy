@@ -45,7 +45,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   const minutesKey = proposalKey ?? (status.minutesKey as string);
   const [fromVy, setFromVy] = useState(false);
   const [reviewed, setReviewed] = useState(false);
-  // A meeting for its attendees only: the saved task and its comment are read by every member, so the recorder says so first (the server refuses a save without it, #6109).
+  // A meeting for its attendees only: the saved task and its description are read by every member, so the recorder says so first (the server refuses a save without it, #6109).
   const [audienceOk, setAudienceOk] = useState(false);
   const [state, setState] = useState<DealUpdateAnswer['ai'] | null>(null);
   const [done, setDone] = useState<DealUpdateConfirmed | null>(null);

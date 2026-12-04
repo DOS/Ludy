@@ -263,10 +263,15 @@ export async function runMeetingsBriefDailyForMember(
       // Re-check run liveness, vy.use, kill switches, and budget immediately before calling the writer.
       await vy.query('kernel.member_vy.run.check', {});
 
+      const writerFacts = numbered.flatMap((line) =>
+        line.kind === 'decision' || line.kind === 'item' || line.kind === 'deal'
+          ? [{ kind: line.kind, text: line.text }]
+          : [],
+      );
       const written = await withAiScope(scope, () =>
         deps.writer.writeDailyBrief(
           { orgId: row.org_id, memberUserId: row.user_id },
-          numbered.map((line) => ({ kind: line.kind, text: line.text })),
+          writerFacts,
         ),
       );
 

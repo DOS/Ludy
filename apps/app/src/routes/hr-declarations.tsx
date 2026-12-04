@@ -55,6 +55,10 @@ const FINDING_CODE_KEYS = [
   'UNWRITTEN_NONE_CONTRACT',
   'MISSING_CONTRACT_TERM',
   'MISSING_CONTRACT_START_DATE',
+  'MISSING_HOSPITAL_DISCHARGE_DATE',
+  'MISSING_DEPENDENT_TAX_CODE',
+  'MISSING_DEPENDENT_BIRTH_DATE',
+  'MISSING_EMPLOYEE_TAX_CODE',
   'contract_expired',
   'contract_expiring_soon',
   'must_convert_to_indefinite',
@@ -74,6 +78,10 @@ const FINDING_FIELD_KEYS = [
   'address',
   'contractTermMonths',
   'contractStartDate',
+  'hospitalDischargeOn',
+  'dependentTaxCode',
+  'dependentBirthDate',
+  'employeeTaxCode',
 ] as const;
 type FindingFieldKey = (typeof FINDING_FIELD_KEYS)[number];
 const FINDING_FIELD_SET: ReadonlySet<string> = new Set(FINDING_FIELD_KEYS);
@@ -128,12 +136,13 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
   const today = vietnamToday();
   const [kind, setKind] = useState<HrDeclarationKind>('kk');
   const [month, setMonth] = useState(today.slice(0, 7));
+  const [depMonth, setDepMonth] = useState('');
   const [asOf, setAsOf] = useState(today);
   const [year, setYear] = useState(today.slice(0, 4));
   const [quarter, setQuarter] = useState('1');
   const [reportHalf, setReportHalf] = useState<'H1' | 'H2' | 'annual'>('H1');
   const period =
-    kind === 'd02lt'
+    kind === 'd02lt' || kind === '01bhsb'
       ? month
       : kind === 'kk'
         ? `${year}-Q${quarter}`
@@ -143,9 +152,13 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
             ? reportHalf === 'annual'
               ? year
               : `${year}-${reportHalf}`
-            : year;
+            : kind === '20dkthtct'
+              ? depMonth
+                ? `${year}-${depMonth}`
+                : year
+              : year;
   const valid = hrDeclarationPeriodOk(kind, period);
-  const isLaborExport = kind === 'labor_register' || kind === '01pli';
+  const isLaborExport = kind === 'labor_register' || kind === '01pli' || kind === '01bhsb' || kind === '20dkthtct';
   // The document shown: read on a click (a sensitive read leaves an audit row), scoped to the active org, kind, and period so a loaded list never lingers across org switches or stale reads.
   const [doc, setDoc] = useState<{ orgSlug: string; period: string; kind: HrDeclarationKind; document: HrDeclarationDocument } | null>(null);
   const [checkState, setCheckState] = useState<{ orgSlug: string; period: string; kind: HrLaborCheckKind; result: HrLaborCheckResult } | null>(null);
@@ -256,7 +269,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
               ))}
             </NativeSelect>
           </div>
-          {kind === 'd02lt' && (
+          {(kind === 'd02lt' || kind === '01bhsb') && (
             <div className="space-y-1">
               <Label htmlFor="hr-decl-month">{t('month')}</Label>
               <Input id="hr-decl-month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
@@ -292,7 +305,20 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
               </NativeSelect>
             </div>
           )}
-          {kind !== 'd02lt' && kind !== 'labor_register' && (
+          {kind === '20dkthtct' && (
+            <div className="space-y-1">
+              <Label htmlFor="hr-decl-dep-month">{t('depMonthLabel')}</Label>
+              <NativeSelect id="hr-decl-dep-month" value={depMonth} onChange={(e) => setDepMonth(e.target.value)} data-testid="hr-decl-dep-month">
+                <NativeSelectOption value="">{t('depMonthAllYear')}</NativeSelectOption>
+                {Array.from({ length: 12 }, (_, idx) => String(idx + 1).padStart(2, '0')).map((m) => (
+                  <NativeSelectOption key={m} value={m}>
+                    {m}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+          {kind !== 'd02lt' && kind !== '01bhsb' && kind !== 'labor_register' && (
             <div className="space-y-1">
               <Label htmlFor="hr-decl-year">{t('year')}</Label>
               <Input id="hr-decl-year" inputMode="numeric" maxLength={4} className="w-24" value={year} onChange={(e) => setYear(e.target.value)} />
@@ -364,9 +390,35 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
               <dt className="text-subtle-foreground">{t('lyCounts.contractAlerts')}</dt>
               <dd className="font-medium tabular-nums">{shownCheck.counts.contractAlerts}</dd>
             </div>
+            {shownCheck.counts.missingHospitalDischargeDates !== undefined && (
+              <div>
+                <dt className="text-subtle-foreground">{t('lyCounts.missingHospitalDischargeDates')}</dt>
+                <dd className="font-medium tabular-nums">{shownCheck.counts.missingHospitalDischargeDates}</dd>
+              </div>
+            )}
+            {shownCheck.counts.dependentsMissingTaxCode !== undefined && (
+              <div>
+                <dt className="text-subtle-foreground">{t('lyCounts.dependentsMissingTaxCode')}</dt>
+                <dd className="font-medium tabular-nums">{shownCheck.counts.dependentsMissingTaxCode}</dd>
+              </div>
+            )}
+            {shownCheck.counts.dependentsMissingBirthDate !== undefined && (
+              <div>
+                <dt className="text-subtle-foreground">{t('lyCounts.dependentsMissingBirthDate')}</dt>
+                <dd className="font-medium tabular-nums">{shownCheck.counts.dependentsMissingBirthDate}</dd>
+              </div>
+            )}
+            {shownCheck.counts.pendingDependentRequests !== undefined && (
+              <div>
+                <dt className="text-subtle-foreground">{t('lyCounts.pendingDependentRequests')}</dt>
+                <dd className="font-medium tabular-nums">{shownCheck.counts.pendingDependentRequests}</dd>
+              </div>
+            )}
           </dl>
           {shownCheck.summary && <p className="mb-2 text-sm text-foreground">{shownCheck.summary}</p>}
-          {shownCheck.counts.checked > 0 && <p className="mb-2 text-xs text-muted-foreground">{t(`lyAiStatus.${shownCheck.ai.reason}`)}</p>}
+          {(shownCheck.counts.checked > 0 || (shownCheck.counts.pendingDependentRequests ?? 0) > 0) && (
+            <p className="mb-2 text-xs text-muted-foreground">{t(`lyAiStatus.${shownCheck.ai.reason}`)}</p>
+          )}
           {shownCheck.notes.length > 0 && (
             <div className="mb-2">
               <p className="mb-1 text-xs font-medium text-foreground">{t('lyNotes')}</p>

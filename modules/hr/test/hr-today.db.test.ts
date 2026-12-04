@@ -15,6 +15,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   todayCoworkerKey,
+  vietnamToday,
   zTodayItems,
   type HrLeaveRequestActionResult,
   type HrSelfLeaveSubmitResult,
@@ -524,6 +525,13 @@ suite('HR Home Today alerts (#4444)', () => {
     await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptArchived, managerUserId: o.mgrLinked });
     await o.exec(o.owner, 'hr.department.set_manager', { departmentId: deptBranch, managerUserId: o.mgrLinked });
 
+    // Keep effectiveFrom >= 68 days from both wall-clock Vietnam today (used by kernel.today -> hr.today {})
+    // and the fixed '2026-11-22' queries so team-anniversaries never enters the 7-day celebration window,
+    // while contractEndOn stays expired before '2026-11-22' for ownerHome's >= 2 HR items assertion.
+    const vnMonth = Number(vietnamToday(new Date()).slice(5, 7));
+    const [empEffectiveFrom, empContractEndOn] =
+      vnMonth <= 5 ? ['2025-09-15', '2026-09-14'] : ['2025-03-15', '2026-03-14'];
+
     // Create & link employees. Note mgrUnlinked deliberately has NO payroll_employee row.
     const addLinked = async (userId: string | null, displayName: string, departmentId: string, legalEntityId?: string) => {
       const emp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
@@ -531,11 +539,11 @@ suite('HR Home Today alerts (#4444)', () => {
         ...(legalEntityId ? { legalEntityId } : {}),
         departmentId,
         employment: {
-          effectiveFrom: '2025-12-11',
+          effectiveFrom: empEffectiveFrom,
           contractType: 'fixed_term',
           contractForm: 'written',
           termMonths: 12,
-          contractEndOn: '2026-12-10',
+          contractEndOn: empContractEndOn,
           fixedTermSequence: 1,
           region: 'I',
           baseWage: '33000000',

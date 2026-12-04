@@ -7,6 +7,13 @@ import { decisionRegisterQueries } from './decisions.ts';
 import { meetingSearch } from './search.ts';
 import { labelsOfMeetings } from './labels.ts';
 import { transcriptCorrect, transcriptDraftStore, transcriptGet } from './transcript.ts';
+import {
+  transcriptReplaceWord,
+  transcriptWordLookalikesStart,
+  transcriptWordLookalikesStatus,
+  transcriptWordMatches,
+  transcriptWordMatchesBatch,
+} from './transcript-replace.ts';
 import { createRedactCommands, redactQueries } from './redact.ts';
 import { transcribeCommandList } from './transcribe.ts';
 import { transcribeRunCommands, transcribeRunQueries } from './transcribe-run.ts';
@@ -58,6 +65,7 @@ import { adherenceCommands, adherenceQueries } from './adherence.ts';
 import { agendaCommands, agendaQueries } from './agenda.ts';
 import { chatCommands, chatQueries } from './chat.ts';
 import { linkCommands, linkQueries } from './links.ts';
+import { payPromiseCommands, payPromiseQueries } from './pay-promise.ts';
 import { reminderQueries } from './reminder.ts';
 import { hookCommands, hookQueries } from './hook.ts';
 import { liveNotesCommands } from './live-notes.ts';
@@ -74,8 +82,9 @@ import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
 import { meetingsHrAttachCommands, meetingsHrAttachQueries } from './hr-attach.ts';
 import { dropFollowupPayloads } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
+import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
-import { followupReplyQueries } from './followup-replies.ts';
+import { followupReplyCommands, followupReplyQueries } from './followup-replies.ts';
 import {
   dayText,
   meetingMediaDiscard,
@@ -1233,6 +1242,8 @@ export const meetingsCommands = [
   meetingMediaDiscard,
   transcriptDraftStore,
   transcriptCorrect,
+  transcriptReplaceWord,
+  transcriptWordLookalikesStart,
   ...createRedactCommands(dropDraftTranslationsForMember),
   ...transcribeRunCommands,
   ...transcribeCommandList,
@@ -1250,6 +1261,7 @@ export const meetingsCommands = [
   ...templateSuggestCommands,
   ...openPointsCommands,
   ...decisionConflictCommands,
+  ...payPromiseCommands,
   ...procedureCommands,
   ...catchUpCommands,
   ...notesMinutesCommands,
@@ -1278,7 +1290,9 @@ export const meetingsCommands = [
   ...chatCommands,
   ...linkCommands,
   ...followupCommands,
+  ...followupReplyCommands,
   ...dealUpdateCommands,
+  ...nextMeetingCommands,
   ...liveCommands,
   ...captureCommands,
   ...liveAssembleCommands,
@@ -1305,6 +1319,9 @@ export const meetingsQueries = [
   ...meetingsHrAttachQueries,
   meetingMediaOrphanKeys,
   transcriptGet,
+  transcriptWordMatches,
+  transcriptWordMatchesBatch,
+  transcriptWordLookalikesStatus,
   ...redactQueries,
   meetingSearch,
   ...decisionRegisterQueries,
@@ -1350,10 +1367,12 @@ export const meetingsQueries = [
   ...captureQueries,
   ...chatQueries,
   ...linkQueries,
+  ...payPromiseQueries,
   ...reminderQueries,
   ...followupQueries,
   ...followupReplyQueries,
   ...dealUpdateQueries,
+  ...nextMeetingQueries,
   ...liveRunQueries,
   ...liveAssembleQueries,
   ...hookQueries,

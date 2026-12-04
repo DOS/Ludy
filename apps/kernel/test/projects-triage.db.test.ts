@@ -537,6 +537,34 @@ suite('Projects Triage Inbox Slice 2 (#4493)', () => {
       expect(rmRow.linked_task_id).toBeNull();
     });
 
+    // 2b. A roadmap item that a meeting supports: the accepted task carries `via: meetings.meeting` from the start (#6173); one a deal supports does not.
+    const viaOf = async (signalType: string, title: string): Promise<Record<string, string>> => {
+      const rmItem = await runtime.execute<{ item: { id: string } }>(
+        'projects.roadmap.item.create',
+        { boardId: publicRoadmapBoardId, publicTitle: title, publicSummary: 'Có tín hiệu' },
+        { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+      );
+      await admin(async (c) => {
+        await c.query(
+          `INSERT INTO ludy_projects.roadmap_signal (org_id, board_id, roadmap_item_id, source_type, source_id, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [orgId, publicRoadmapBoardId, rmItem.item.id, signalType, randomUUID(), ownerUserId],
+        );
+      });
+      const tri = await runtime.execute<{ item: ProjectTriageItem }>(
+        'projects.triage.create',
+        { projectId: orgProjectId, sourceType: 'roadmap.item', sourceId: rmItem.item.id, title },
+        { actor: asMember(), orgId, idempotencyKey: randomUUID() },
+      );
+      const acc = await runtime.execute<ProjectTriageAcceptResult>(
+        'projects.triage.accept',
+        { itemId: tri.item.id, assigneePositionId: memberPosId },
+        { actor: asMember(), orgId, idempotencyKey: randomUUID() },
+      );
+      return await admin(async (c) => (await c.query<{ source_ref: Record<string, string> }>(`SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`, [orgId, acc.taskId])).rows[0]!.source_ref);
+    };
+    expect(await viaOf('meetings.meeting', 'Ý tưởng từ cuộc họp')).toMatchObject({ type: 'projects.roadmap_item', via: 'meetings.meeting' });
+    expect(await viaOf('crm.deal', 'Ý tưởng từ giao dịch')).not.toHaveProperty('via');
+
     // 3. Merge into existing project task; reject task from another project; reject terminal reopen.
     const toMerge = await runtime.execute<{ item: ProjectTriageItem }>(
       'projects.triage.create',

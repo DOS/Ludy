@@ -673,6 +673,8 @@ export function SignCeremonyPage() {
   const [qrOpen, setQrOpen] = useState(false);
   const [qrPollTimedOut, setQrPollTimedOut] = useState(false);
   const [qrHandoffEndedTitle, setQrHandoffEndedTitle] = useState<string | null>(null);
+  const [preparingTimedOut, setPreparingTimedOut] = useState(false);
+  const [preparingRetryCount, setPreparingRetryCount] = useState(0);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentSubmitting, setCommentSubmitting] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
@@ -723,6 +725,8 @@ export function SignCeremonyPage() {
     setWorkspaceOrgSlug(null);
     setSavedSignatures([]);
     setSavedStamps([]);
+    setPreparingTimedOut(false);
+    setPreparingRetryCount(0);
   }, []);
 
   useEffect(() => {
@@ -858,6 +862,45 @@ export function SignCeremonyPage() {
     if (!token) return;
     void loadView(token);
   }, [token, tokenEpoch, loadView]);
+
+  useEffect(() => {
+    if (!token || viewState?.state !== 'preparing') {
+      setPreparingTimedOut(false);
+      return;
+    }
+    let cancelled = false;
+    let attempts = 0;
+    const maxAttempts = 24;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const pollOnce = async () => {
+      if (cancelled) return;
+      attempts += 1;
+      try {
+        const next = await publicSignApi.view(token);
+        if (cancelled) return;
+        if (next.state !== 'preparing') {
+          void loadView(token);
+          return;
+        }
+      } catch (err) {
+        if (cancelled) return;
+        if (!(err instanceof PublicSignError && err.status === 429)) {
+          void loadView(token);
+          return;
+        }
+      }
+      if (attempts >= maxAttempts) {
+        if (!cancelled) setPreparingTimedOut(true);
+        return;
+      }
+      timerId = setTimeout(() => void pollOnce(), 2500);
+    };
+    timerId = setTimeout(() => void pollOnce(), 2500);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }, [token, viewState?.state, preparingRetryCount, loadView]);
 
   const profileSyncRef = useRef<ReturnType<typeof bindCeremonyWorkspaceProfileSync> | null>(null);
   const readyOrgName = viewState?.state === 'ready' ? viewState.orgName : null;
@@ -1407,6 +1450,36 @@ export function SignCeremonyPage() {
           </Card>
         ) : loadingView ? (
           <ListSkeleton rows={4} />
+        ) : viewState?.state === 'preparing' ? (
+          <Card data-testid="sign-ceremony-preparing">
+            <CardHeader>
+              <CardTitle>{t('preparingTitle')}</CardTitle>
+              <CardDescription>{preparingTimedOut ? t('preparingTimeoutHint') : t('preparingHint')}</CardDescription>
+            </CardHeader>
+            {preparingTimedOut && token ? (
+              <CardContent className="pt-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => {
+                    setPreparingTimedOut(false);
+                    setPreparingRetryCount((n) => n + 1);
+                    void loadView(token);
+                  }}
+                >
+                  {t('preparingRetryButton')}
+                </Button>
+              </CardContent>
+            ) : null}
+          </Card>
+        ) : viewState?.state === 'prepare_failed' ? (
+          <Card data-testid="sign-ceremony-prepare-failed">
+            <CardHeader>
+              <CardTitle>{t('prepareFailedTitle')}</CardTitle>
+              <CardDescription>{t('prepareFailedHint')}</CardDescription>
+            </CardHeader>
+          </Card>
         ) : viewState?.state === 'waiting_turn' ? (
           <Card data-testid="sign-ceremony-waiting">
             <CardHeader>

@@ -16,7 +16,7 @@ import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, t
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeDomain } from '@ludy/mod-email';
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -84,7 +84,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -173,6 +173,7 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
+import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
@@ -182,6 +183,7 @@ import {
   analyzeSignAuditReadiness,
   analyzeSignPacketConsistency,
   askSignVault,
+  checkSignBulkList,
   compareSignPdfVersions,
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
@@ -197,13 +199,13 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type SuggestSource } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource } from '@ludy/mod-finance';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
-import { askBooks, askBooksAi } from './finance-ask-books.ts';
+import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
@@ -949,6 +951,10 @@ export function createRpcHandler(
     conversationReader?.projectCycleSummary ? { projectCycleSummary: conversationReader.projectCycleSummary.bind(conversationReader) } : null,
     suggestionBudget(),
   );
+  const projectPortalCoworker = projectPortalAi(
+    conversationReader?.portalStatusDraft ? { portalStatusDraft: conversationReader.portalStatusDraft.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
   const projectRoadmapCoworker = projectRoadmapAi(
     conversationReader
       ? {
@@ -1571,6 +1577,35 @@ export function createRpcHandler(
           if (mail?.status === 'sending') {
             let delivery: Delivery | 'error' = 'off';
             let sent: DeliveryResult | undefined;
+            let inviteTemplate: { locale: EmailTemplateLocale; subject: string; preheader: string; blocks: EmailBlock[] } | undefined;
+            if (runtime.installed('email')) {
+              type ResolvedInvite = { source: 'override' | 'builtin'; locale: EmailTemplateLocale; subject: string; preheader: string; blocks: EmailBlock[] };
+              let moduleOff = false;
+              const resolveFor = (locale: EmailTemplateLocale) =>
+                runtime
+                  .query<ResolvedInvite>('email.template.resolve', { slot: 'kernel.member.invite', locale }, { actor, orgId: org.orgId })
+                  .catch((error: unknown) => {
+                    if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+                      moduleOff = true;
+                    } else {
+                      console.error(`[mail] invite template resolution fell back to default: ${error instanceof Error ? error.name : 'unknown error'}`);
+                    }
+                    return null;
+                  });
+              let resolved = await resolveFor('vi');
+              if (!moduleOff && resolved?.source !== 'override') {
+                const resolvedEn = await resolveFor('en');
+                if (resolvedEn?.source === 'override') resolved = resolvedEn;
+              }
+              if (resolved?.source === 'override') {
+                inviteTemplate = {
+                  locale: resolved.locale,
+                  subject: resolved.subject,
+                  preheader: resolved.preheader,
+                  blocks: resolved.blocks,
+                };
+              }
+            }
             try {
               sent = await sendInviteMail?.({
                   to: created.email,
@@ -1582,6 +1617,7 @@ export function createRpcHandler(
                   acceptPath: created.acceptPath,
                   messageId: mail.messageIdHeader,
                   bounceToken: mail.bounceToken,
+                  ...(inviteTemplate ? { template: inviteTemplate } : {}),
                 });
               delivery = sent?.status ?? 'off';
             } catch (error) {
@@ -1729,6 +1765,14 @@ export function createRpcHandler(
           checkIn: os.hr.self.attendance.checkIn.handler(hrCommand('hr.self.attendance.check_in')),
           checkOut: os.hr.self.attendance.checkOut.handler(hrCommand('hr.self.attendance.check_out')),
           list: os.hr.self.attendance.list.handler(hrQuery('hr.self.attendance.list')),
+          corrections: {
+            list: os.hr.self.attendance.corrections.list.handler(hrQuery('hr.self.attendance.corrections.list')),
+            submit: os.hr.self.attendance.corrections.submit.handler(hrCommand('hr.self.attendance.corrections.submit')),
+            cancel: os.hr.self.attendance.corrections.cancel.handler(hrCommand('hr.self.attendance.corrections.cancel')),
+          },
+        },
+        compOff: {
+          balance: os.hr.self.compOff.balance.handler(hrQuery('hr.self.comp_off.balance')),
         },
         onboarding: {
           get: os.hr.self.onboarding.get.handler(hrQuery('hr.self.onboarding.get')),
@@ -1747,6 +1791,11 @@ export function createRpcHandler(
               }),
             );
           }),
+        },
+        dependents: {
+          get: os.hr.self.dependents.get.handler(hrQuery('hr.self.dependents.get')),
+          submit: os.hr.self.dependents.submit.handler(hrCommand('hr.self.dependents.submit')),
+          cancel: os.hr.self.dependents.cancel.handler(hrCommand('hr.self.dependents.cancel')),
         },
         overtime: {
           list: os.hr.self.overtime.list.handler(hrQuery('hr.self.overtime.list')),
@@ -1876,6 +1925,16 @@ export function createRpcHandler(
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
         adjust: os.hr.attendance.adjust.handler(hrCommand('hr.attendance.adjust')),
         decideException: os.hr.attendance.decideException.handler(hrCommand('hr.attendance.exception.decide')),
+        corrections: {
+          list: os.hr.attendance.corrections.list.handler(hrQuery('hr.attendance.corrections.list')),
+          approveL1: os.hr.attendance.corrections.approveL1.handler(hrCommand('hr.attendance.corrections.approve_l1')),
+          approveFinal: os.hr.attendance.corrections.approveFinal.handler(hrCommand('hr.attendance.corrections.approve_final')),
+          reject: os.hr.attendance.corrections.reject.handler(hrCommand('hr.attendance.corrections.reject')),
+        },
+        compOff: {
+          list: os.hr.attendance.compOff.list.handler(hrQuery('hr.comp_off.list')),
+          adjust: os.hr.attendance.compOff.adjust.handler(hrCommand('hr.comp_off.adjust')),
+        },
         qr: {
           rotate: os.hr.attendance.qr.rotate.handler(hrCommand('hr.attendance.qr.rotate')),
         },
@@ -1902,6 +1961,7 @@ export function createRpcHandler(
         approveL1: os.hr.overtimeRequests.approveL1.handler(hrCommand('hr.overtime.approve_l1')),
         approveFinal: os.hr.overtimeRequests.approveFinal.handler(hrCommand('hr.overtime.approve_final')),
         reject: os.hr.overtimeRequests.reject.handler(hrCommand('hr.overtime.reject')),
+        creditCompOff: os.hr.overtimeRequests.creditCompOff.handler(hrCommand('hr.overtime.credit_comp_off')),
         settings: {
           get: os.hr.overtimeRequests.settings.get.handler(hrQuery('hr.overtime.settings.get')),
           set: os.hr.overtimeRequests.settings.set.handler(hrCommand('hr.overtime.settings.set')),
@@ -2025,6 +2085,11 @@ export function createRpcHandler(
         approveL1: os.hr.leaveRequests.approveL1.handler(hrCommand('hr.leave_request.approve_l1')),
         approveFinal: os.hr.leaveRequests.approveFinal.handler(hrCommand('hr.leave_request.approve_final')),
         reject: os.hr.leaveRequests.reject.handler(hrCommand('hr.leave_request.reject')),
+      },
+      dependentRequests: {
+        list: os.hr.dependentRequests.list.handler(hrQuery('hr.dependent_request.list')),
+        approve: os.hr.dependentRequests.approve.handler(hrCommand('hr.dependent_request.approve')),
+        reject: os.hr.dependentRequests.reject.handler(hrCommand('hr.dependent_request.reject')),
       },
       payroll: {
         employees: {
@@ -2420,6 +2485,10 @@ export function createRpcHandler(
       create: os.meetings.create.handler(meetingsOptionalKeyCommand('meetings.meeting.create')),
       importStart: os.meetings.importStart.handler(meetingsCommand('meetings.import.start')),
       importDiscardEmpty: os.meetings.importDiscardEmpty.handler(meetingsCommand('meetings.import.discard_empty')),
+      next: {
+        status: os.meetings.next.status.handler(meetingsQuery('meetings.next.status')),
+        confirm: os.meetings.next.confirm.handler(meetingsCommand('meetings.next.confirm')),
+      },
       setTemplate: os.meetings.setTemplate.handler(meetingsCommand('meetings.minutes.set_template')),
       rename: os.meetings.rename.handler(meetingsCommand('meetings.meeting.rename')),
       setPlace: os.meetings.setPlace.handler(meetingsCommand('meetings.meeting.set_place')),
@@ -2439,6 +2508,12 @@ export function createRpcHandler(
         draft: os.meetings.followup.draft.handler(meetingsQuery('meetings.followup.draft')),
         // Which recipients answered the sent follow-up (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
         replies: os.meetings.followup.replies.handler(meetingsQuery('meetings.followup.replies')),
+        replyStatus: os.meetings.followup.replyStatus.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => followupReplyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
+        ),
+        replyCheck: os.meetings.followup.replyCheck.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingFollowupReply({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
+        ),
         // The wording is asked of the model outside any transaction, from the language and sender the draft read in the recorder's own one (recorder only).
         wording: os.meetings.followup.wording.handler(({ context, input }) =>
           inMeetings(context, async (orgId, actor) => {
@@ -2507,6 +2582,13 @@ export function createRpcHandler(
       reminder: {
         overdueItems: os.meetings.reminder.overdueItems.handler(meetingsQuery('meetings.reminder.overdue_items')),
       },
+      payPromise: {
+        check: os.meetings.payPromise.check.handler(meetingsQuery('meetings.pay_promise.check')),
+        status: os.meetings.payPromise.status.handler(meetingsQuery('meetings.pay_promise.status')),
+        vy: os.meetings.payPromise.vy.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingPayPromise({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
+        ),
+      },
       template: {
         list: os.meetings.template.list.handler(meetingsQuery('meetings.template.list')),
         create: os.meetings.template.create.handler(meetingsCommand('meetings.template.create')),
@@ -2557,6 +2639,14 @@ export function createRpcHandler(
         download: os.meetings.transcript.download.handler(meetingsQuery('meetings.transcript.download')),
         draftStore: os.meetings.transcript.draftStore.handler(meetingsCommand('meetings.transcript.draft_store')),
         correct: os.meetings.transcript.correct.handler(meetingsCommand('meetings.transcript.correct')),
+        wordMatches: os.meetings.transcript.wordMatches.handler(meetingsQuery('meetings.transcript.word_matches')),
+        replaceWord: os.meetings.transcript.replaceWord.handler(meetingsOptionalKeyCommand('meetings.transcript.replace_word')),
+        wordLookalikesStatus: os.meetings.transcript.wordLookalikesStatus.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => wordLookalikesStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), price: aiPrice }, orgId, actor, input.meetingId)),
+        ),
+        wordLookalikes: os.meetings.transcript.wordLookalikes.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingWordLookalikes({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input)),
+        ),
         start: os.meetings.transcript.start.handler(meetingsCommand('meetings.transcript.start')),
         cancel: os.meetings.transcript.cancel.handler(meetingsCommand('meetings.transcript.cancel')),
         status: os.meetings.transcript.status.handler(meetingsQuery('meetings.transcript.status')),
@@ -4715,6 +4805,9 @@ export function createRpcHandler(
       list: os.vouchers.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.list', input, { actor, orgId })),
       ),
+      openForeignInvoices: os.vouchers.openForeignInvoices.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.open_foreign_invoices', input, { actor, orgId })),
+      ),
       // What would be sent to MISA AMIS Kế toán (#3901): a read over the same vouchers as the MISA SME export, in the caller's own context. It sends nothing and calls no one.
       misaAmisPreview: os.vouchers.misaAmisPreview.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => misaAmisPreview((name, query) => runtime.query(name, query, { actor, orgId }), input)),
@@ -4874,7 +4967,19 @@ export function createRpcHandler(
     // "Ask the books in plain words" (#5181): the coworker only chooses a report and a kind of period; the report is then read as the asking member, in their own transaction, so the read's own role list, scope and refusal apply unchanged.
     financeAskBooks: {
       ask: os.financeAskBooks.ask.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => askBooks(financeAskBooksAi, <T>(name: string, ask: Record<string, unknown>) => runtime.query<T>(name, ask, { actor, orgId }), orgId, actor.userId, input)),
+        inFinance(context, (orgId, actor) => {
+          const askQuery: AskBooksQuery = <T>(name: string, ask: Record<string, unknown>) => runtime.query<T>(name, ask, { actor, orgId });
+          return askBooks(
+            financeAskBooksAi,
+            askQuery,
+            orgId,
+            actor.userId,
+            input,
+            undefined,
+            undefined,
+            () => askBooksFiscalYearEndMonth(askQuery, input.legalEntityId),
+          );
+        }),
       ),
     },
     financeExpenseVariance: {
@@ -5322,6 +5427,12 @@ export function createRpcHandler(
           }),
         ),
         pushHook: os.marketplace.connections.pushHook.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.marketplace_connection.push_hook', input, { actor, orgId }))),
+        setAutoConfirm: os.marketplace.connections.setAutoConfirm.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đổi được cài đặt tự động xác nhận');
+            return runtime.execute<{ id: string; autoConfirm: boolean }>('finance.marketplace_connection.set_auto_confirm', input, { actor, orgId });
+          }),
+        ),
         pollNow: os.marketplace.connections.pollNow.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới lấy đơn từ sàn được');
@@ -5734,6 +5845,23 @@ export function createRpcHandler(
       statementsHtkkCheck: os.ledger.statementsHtkkCheck.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.statements.htkk_check', input, { actor, orgId })),
       ),
+      statementsHtkkExport: os.ledger.statementsHtkkExport.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const filing = await runtime.query<StatementsFiling>('finance.statements.htkk', input, { actor, orgId });
+          const xml = buildStatementsHtkkXml(filing);
+          await runtime.execute(
+            'finance.statements.export',
+            {
+              period: String(filing.input.year),
+              ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+              format: filing.input.cashFlowMethod ? 'htkk_bctc_xml_b03' : 'htkk_bctc_xml',
+              ...(filing.warnings.length > 0 ? { warnings: filing.warnings } : {}),
+            },
+            { actor, orgId },
+          );
+          return { xml, year: filing.input.year, warnings: filing.warnings, uncovered: filing.uncovered };
+        }),
+      ),
     },
     yearArchive: {
       list: os.yearArchive.list.handler(({ context }) =>
@@ -6056,6 +6184,191 @@ export function createRpcHandler(
         }),
       ),
       from: os.email.from.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.sender.from', input, { actor, orgId }))),
+      topics: os.email.topics.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.topic.list', {}, { actor, orgId }))),
+      createTopic: os.email.createTopic.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.topic.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateTopic: os.email.updateTopic.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.topic.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      contacts: os.email.contacts.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.contact.list', input, { actor, orgId }))),
+      createContact: os.email.createContact.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.contact.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      consentHistory: os.email.consentHistory.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.consent.history', input, { actor, orgId })),
+      ),
+      changeSubscription: os.email.changeSubscription.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.subscription.change', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      revokeUnsubscribeToken: os.email.revokeUnsubscribeToken.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.unsubscribe_token.revoke', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      signupForms: os.email.signupForms.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.signup_form.list', {}, { actor, orgId }))),
+      createSignupForm: os.email.createSignupForm.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.signup_form.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateSignupForm: os.email.updateSignupForm.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.signup_form.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      previewImport: os.email.previewImport.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.import.preview', input, { actor, orgId })),
+      ),
+      commitImport: os.email.commitImport.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.import.commit', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      templates: os.email.templates.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.template.list', {}, { actor, orgId }))),
+      template: os.email.template.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.template.get', input, { actor, orgId }))),
+      createTemplate: os.email.createTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateTemplate: os.email.updateTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      publishTemplate: os.email.publishTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.publish', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      archiveTemplate: os.email.archiveTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.archive', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      deleteTemplate: os.email.deleteTemplate.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.template.delete', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      messages: os.email.messages.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.message.list', input, { actor, orgId }))),
+      audiences: os.email.audiences.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.list', input, { actor, orgId }))),
+      audience: os.email.audience.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.get', input, { actor, orgId }))),
+      createAudience: os.email.createAudience.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.audience.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateAudience: os.email.updateAudience.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.audience.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      addAudienceMembers: os.email.addAudienceMembers.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.audience.members.add', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      removeAudienceMembers: os.email.removeAudienceMembers.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.audience.members.remove', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      campaigns: os.email.campaigns.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.list', input, { actor, orgId }))),
+      campaign: os.email.campaign.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.campaign.get', input, { actor, orgId }))),
+      createCampaign: os.email.createCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateCampaign: os.email.updateCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      submitCampaign: os.email.submitCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.submit', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      decideCampaign: os.email.decideCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.decide', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      scheduleCampaign: os.email.scheduleCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.schedule', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      pauseCampaign: os.email.pauseCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.pause', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      resumeCampaign: os.email.resumeCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.resume', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      cancelCampaign: os.email.cancelCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.cancel', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      testSendCampaign: os.email.testSendCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.test_send', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      marketingStatus: os.email.marketingStatus.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.marketing.status', {}, { actor, orgId }))),
+      updateMarketingSetting: os.email.updateMarketingSetting.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.marketing_setting.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      resumeMarketingGuard: os.email.resumeMarketingGuard.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.guard.resume', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
     },
     // Ads (ADR-0040, #2217). The sandbox's secret is made and sealed here, and the account linked at once; the API never
     // opens a credential, and the first sync (the worker's) reads the platform. The commands check the role again.
@@ -7160,6 +7473,28 @@ export function createRpcHandler(
         taskUpdate: os.projects.portal.taskUpdate.handler(projectsCommand('projects.portal.task.update')),
         taskRemove: os.projects.portal.taskRemove.handler(projectsCommand('projects.portal.task.remove')),
         taskReorder: os.projects.portal.taskReorder.handler(projectsCommand('projects.portal.task.reorder')),
+        feedbackList: os.projects.portal.feedbackList.handler(projectsQuery('projects.portal.feedback.list')),
+        feedbackReply: os.projects.portal.feedbackReply.handler(projectsCommand('projects.portal.feedback.reply')),
+        updateSaveDraft: os.projects.portal.updateSaveDraft.handler(projectsCommand('projects.portal.update.save_draft')),
+        updatePublish: os.projects.portal.updatePublish.handler(projectsCommand('projects.portal.update.publish')),
+        updateDelete: os.projects.portal.updateDelete.handler(projectsCommand('projects.portal.update.delete')),
+        updateDraftWithVy: os.projects.portal.updateDraftWithVy.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectPortalStatusDraftSource>(
+              'projects.portal.status_draft_source',
+              { portalLinkId: input.portalLinkId },
+              { actor, orgId },
+            );
+            return preparePortalStatusDraft(
+              projectPortalCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
+              input.periodLabel,
+            );
+          }),
+        ),
       },
     },
     sign: {
@@ -7220,6 +7555,7 @@ export function createRpcHandler(
         create_link: os.sign.signer.create_link.handler(signNoIdempotencyCommand('sign.signer.create_link')),
         correct_recipient: os.sign.signer.correct_recipient.handler(signNoIdempotencyCommand('sign.signer.correct_recipient')),
         start_in_person: os.sign.signer.start_in_person.handler(signNoIdempotencyCommand('sign.signer.start_in_person')),
+        start_self_sign: os.sign.signer.start_self_sign.handler(signNoIdempotencyCommand('sign.signer.start_self_sign')),
       },
       field: {
         set: os.sign.field.set.handler(signCommand('sign.field.set')),
@@ -7785,6 +8121,27 @@ export function createRpcHandler(
         draft_reply: os.sign.comment.draft_reply.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             draftSignCommentReply({
+              ai: signCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
+      },
+      bulk: {
+        create: os.sign.bulk.create.handler(signCommand('sign.bulk.create')),
+        cancel: os.sign.bulk.cancel.handler(signCommand('sign.bulk.cancel')),
+        retry_failed: os.sign.bulk.retry_failed.handler(signCommand('sign.bulk.retry_failed')),
+        mint_link: os.sign.bulk.mint_link.handler(signNoIdempotencyCommand('sign.bulk.mint_link')),
+        list: os.sign.bulk.list.handler(signQuery('sign.bulk.list')),
+        get: os.sign.bulk.get.handler(signQuery('sign.bulk.get')),
+        check_list: os.sign.bulk.check_list.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            checkSignBulkList({
               ai: signCoworker,
               runtime,
               orgId,

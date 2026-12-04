@@ -127,7 +127,7 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
     expect(await rowsOf(entity)).toEqual([]);
   });
 
-  it('refuses a date that is not a 1 January, or is before 2026, and an org whose fiscal year does not end in December', async () => {
+  it('refuses a date that is not the start of a fiscal year or is before 2026-01-01, and supports non-December fiscal years and household entities (#5309)', async () => {
     // An org of its own: an org that keeps Circular 99 books cannot move its fiscal-year month (#5311), and the org of the other tests does by now.
     const shared = orgId;
     const june = await upsertIdentity(db, { issuer: 'test', subject: 'june-owner', email: 'june-owner@books-switch.test', name: null });
@@ -139,13 +139,61 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
         expect(await refusal(setRegime(entity, date)), date).toMatchObject({ code: 'BOOKS_DATE_INVALID', status: 422 });
       }
       await admin((a) => a.query(`INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by) VALUES ($1, 6, $2)`, [orgId, who.owner]));
-      try {
-        expect(await refusal(setRegime(entity, '2027-01-01'))).toMatchObject({ code: 'BOOKS_FISCAL_YEAR_UNSUPPORTED', status: 422 });
-        expect((await stateOf(entity))?.blockers).toEqual([{ code: 'FISCAL_YEAR_UNSUPPORTED', fiscalYearEndMonth: 6 }]);
-      } finally {
-        await admin((a) => a.query(`DELETE FROM ludy_kernel.tax_profile WHERE org_id = $1`, [orgId]));
+      expect(await stateOf(entity)).toMatchObject({ nextSwitchDate: '2026-07-01', blockers: [] });
+      for (const date of ['2027-01-01', '2027-07-02', '2025-07-01']) {
+        expect(await refusal(setRegime(entity, date)), date).toMatchObject({ code: 'BOOKS_DATE_INVALID', status: 422 });
       }
+      // Opening entry on 2026-06-30 (day before 2026-07-01) blocks 2026-07-01, reversed or not, and offers 2027-07-01.
+      const opening = await entry(entity, '2026-06-30', 'finance.opening_balance');
+      expect(await refusal(setRegime(entity, '2026-07-01'))).toMatchObject({
+        code: 'BOOKS_OPENING_ENTRY_BLOCKS',
+        status: 409,
+        details: { entryId: opening, entryDate: '2026-06-30', reversed: false, nextEffectiveFrom: '2027-07-01' },
+      });
+      await entry(entity, '2026-06-30', 'kernel.proposal', opening);
+      expect(await stateOf(entity)).toMatchObject({
+        nextSwitchDate: '2027-07-01',
+        blockers: [
+          { code: 'ENTRIES_ON_OR_AFTER', lastEntryDate: '2026-07-01', nextSwitchDate: '2027-07-01' },
+          { code: 'OPENING_ENTRY_BLOCKS', entryId: opening, entryDate: '2026-06-30', reversed: true, nextSwitchDate: '2027-07-01' },
+        ],
+      });
+      expect(await setRegime(entity, '2027-07-01')).toEqual({
+        legalEntityId: entity,
+        regime: 'tt99',
+        chartVersion: '2026.1',
+        effectiveFrom: '2027-07-01',
+      });
+      expect(await rowsOf(entity)).toEqual([{ regime: 'tt99', effective_from: '2027-07-01', created_by: who.owner }]);
+      // Changing legal_entity.kind to household is blocked while non-January-1 books rows exist.
+      expect(
+        await refusal(
+          rt.execute(
+            'kernel.legal_entity.update',
+            { legalEntityId: entity, name: 'Ngày không hợp lệ', kind: 'household', taxCode: null, parentId: null },
+            { actor: asUser(who.owner), orgId, idempotencyKey: randomUUID() },
+          ),
+        ),
+      ).toMatchObject({ code: 'LEGAL_ENTITY_KIND_BOOKS_LOCKED', status: 409 });
+      await cancel(entity, '2027-07-01', asMfa(who.owner));
       expect(await rowsOf(entity)).toEqual([]);
+
+      // Household entities always follow calendar month 12 even when the org's tax_profile ends in month 6.
+      const household = await admin(
+        async (a) =>
+          (await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Hộ kinh doanh', 'household', $2) RETURNING id`, [orgId, who.owner])).rows[0]
+            ?.id as string,
+      );
+      expect(await stateOf(household)).toMatchObject({ nextSwitchDate: '2026-01-01', blockers: [] });
+      expect(await refusal(setRegime(household, '2027-07-01'))).toMatchObject({ code: 'BOOKS_DATE_INVALID', status: 422 });
+      expect(await setRegime(household, '2027-01-01')).toEqual({
+        legalEntityId: household,
+        regime: 'tt99',
+        chartVersion: '2026.1',
+        effectiveFrom: '2027-01-01',
+      });
+      await cancel(household, '2027-01-01', asMfa(who.owner));
+      expect(await rowsOf(household)).toEqual([]);
     } finally {
       orgId = shared;
     }
@@ -417,7 +465,7 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
     expect(await refusal(request('2041-02'))).toMatchObject({ code: 'DEPRECIATION_BOOKS_CHANGED', status: 409 });
   });
 
-  it('keeps the books table closed to every login role: no one writes it but through the two functions', async () => {
+  it('keeps the books table closed to every login role: no one writes it but through the three functions', async () => {
     const entity = await newEntity('Không ghi trực tiếp');
     const write = (sql: string) =>
       new Promise<string>((resolve) => {
@@ -433,5 +481,161 @@ suite('an owner chooses Circular 99 for an entity (#1403 slice B1)', () => {
       });
     expect(await write(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt99', '2026.1', '2027-01-01')`)).toBe('42501');
     expect(await write(`DELETE FROM ludy_finance.legal_entity_books WHERE org_id = $1 AND legal_entity_id = $2`)).toBe('42501');
+  });
+
+  it('switches an entity back from Circular 99 to Circular 133 after one full annual period, enforces guards, and supports cancelling unused switchbacks (#5310)', async () => {
+    const entity = await newEntity('Chuyển TT99 rồi quay lại TT133');
+
+    // Refuses switching back when the entity is still on baseline TT133.
+    expect(await refusal(setRegime(entity, '2027-01-01', asMfa(who.owner), { regime: 'tt133' }))).toMatchObject({
+      code: 'BOOKS_NOT_TT99',
+      status: 409,
+    });
+
+    // Switch to TT99 from 2026-01-01.
+    await setRegime(entity, '2026-01-01');
+    // Cannot switch back on the same start date (minimum 1 full annual period required: Circular 99 Art. 31(3)).
+    expect(await refusal(setRegime(entity, '2026-01-01', asMfa(who.owner), { regime: 'tt133' }))).toMatchObject({
+      code: 'BOOKS_MIN_PERIOD_REQUIRED',
+      status: 409,
+      details: { regime: 'tt99', since: '2026-01-01', earliestSwitchDate: '2027-01-01' },
+    });
+
+    // Entry in 2026 under TT99 does not block switching back in 2027-01-01, and stateOf offers tt133 from 2027-01-01.
+    await entry(entity, '2026-06-15', 'test.sale');
+    expect(await stateOf(entity)).toMatchObject({
+      regime: 'tt99',
+      since: '2026-01-01',
+      scheduled: null,
+      nextSwitchDate: '2027-01-01',
+      nextSwitchRegime: 'tt133',
+      blockers: [],
+    });
+
+    // Opening entry on 2026-12-31 blocks 2027-01-01 switchback; pending proposal >= 2027-01-01 blocks; ordinary entry >= 2027-01-01 blocks.
+    const blockedByOpening = await newEntity('Số dư đầu kỳ chặn quay lại TT133');
+    await setRegime(blockedByOpening, '2026-01-01');
+    const opening = await entry(blockedByOpening, '2026-12-31', 'finance.opening_balance');
+    expect(await refusal(setRegime(blockedByOpening, '2027-01-01', asMfa(who.owner), { regime: 'tt133' }))).toMatchObject({
+      code: 'BOOKS_OPENING_ENTRY_BLOCKS',
+      status: 409,
+      details: { entryId: opening, entryDate: '2026-12-31', nextEffectiveFrom: '2028-01-01' },
+    });
+
+    // Pending proposal on or after 2027-01-01 blocks switchback.
+    const pendingProposal = await admin(
+      async (a) =>
+        (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.proposal (org_id, kind, command, title, payload, legal_entity_id, eligible_approvers, authors)
+             VALUES ($1, 'finance.cash_voucher', 'finance.voucher.record', 'Phiếu chờ', '{"date":"2027-02-01"}'::jsonb, $2, ARRAY[$3::uuid], '[]') RETURNING id`,
+            [orgId, entity, who.owner],
+          )
+        ).rows[0]?.id as string,
+    );
+    expect(await refusal(setRegime(entity, '2027-01-01', asMfa(who.owner), { regime: 'tt133' }))).toMatchObject({
+      code: 'BOOKS_PENDING_PROPOSALS',
+      status: 409,
+      details: { proposalIds: [pendingProposal] },
+    });
+    await admin((a) => a.query(`UPDATE ludy_kernel.proposal SET status = 'rejected', decided_by = $3, decided_at = now() WHERE org_id = $1 AND id = $2`, [orgId, pendingProposal, who.owner]));
+
+    // Switchback succeeds from 2027-01-01 and is idempotent on repeat.
+    expect(await setRegime(entity, '2027-01-01', asMfa(who.owner), { regime: 'tt133' })).toEqual({
+      legalEntityId: entity,
+      regime: 'tt133',
+      chartVersion: '2026.1',
+      effectiveFrom: '2027-01-01',
+    });
+    expect(await setRegime(entity, '2027-01-01', asMfa(who.owner), { regime: 'tt133' })).toEqual({
+      legalEntityId: entity,
+      regime: 'tt133',
+      chartVersion: '2026.1',
+      effectiveFrom: '2027-01-01',
+    });
+    expect(await rowsOf(entity)).toEqual([
+      { regime: 'tt99', effective_from: '2026-01-01', created_by: who.owner },
+      { regime: 'tt133', effective_from: '2027-01-01', created_by: who.owner },
+    ]);
+
+    // Cannot cancel earlier TT99 row while later TT133 switchback row exists.
+    expect(await refusal(cancel(entity, '2026-01-01'))).toMatchObject({ code: 'BOOKS_LATER_ROW', status: 409 });
+
+    // Cancel unused TT133 switchback row, verify audit records tt133, then re-apply it.
+    const cancelRes = await cancel(entity, '2027-01-01');
+    expect(cancelRes).toEqual({ legalEntityId: entity, regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2027-01-01' });
+    const cancelAudit = await admin(
+      async (a) =>
+        (
+          await a.query<{ detail: Record<string, unknown> }>(
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.books.cancel_regime' AND outcome = 'ok' AND detail ->> 'legalEntityId' = $2 ORDER BY occurred_at DESC LIMIT 1`,
+            [orgId, entity],
+          )
+        ).rows[0]?.detail,
+    );
+    expect(cancelAudit).toMatchObject({ legalEntityId: entity, regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2027-01-01' });
+    expect(await rowsOf(entity)).toEqual([{ regime: 'tt99', effective_from: '2026-01-01', created_by: who.owner }]);
+    await setRegime(entity, '2027-01-01', asMfa(who.owner), { regime: 'tt133' });
+
+    // Once an entry is posted in 2027 under TT133, cancel_regime is refused by legal_entity_books_guard (BOOKS_REGIME_IN_USE).
+    await entry(entity, '2027-03-01', 'test.sale');
+    expect(await refusal(cancel(entity, '2027-01-01'))).toMatchObject({ code: 'BOOKS_REGIME_IN_USE', status: 409 });
+
+    // Returning to TT99 from an explicit TT133 switchback row enforces 1-year minimum too (2027-01-01 refused, 2028-01-01 allowed if no 2028 entries).
+    expect(await refusal(setRegime(entity, '2027-01-01', asMfa(who.owner), { regime: 'tt99' }))).toMatchObject({
+      code: 'BOOKS_MIN_PERIOD_REQUIRED',
+      status: 409,
+      details: { regime: 'tt133', since: '2027-01-01', earliestSwitchDate: '2028-01-01' },
+    });
+    await setRegime(entity, '2028-01-01', asMfa(who.owner), { regime: 'tt99' });
+    expect(await rowsOf(entity)).toHaveLength(3);
+
+    // Baseline TT133 row with no preceding TT99 row is rejected by revert_books_regime (even on its exact date) and idempotently skipped for set_books_regime without regime.
+    const baseline = await newEntity('Dòng TT133 ban đầu không phải chuyển lại');
+    await admin((a) =>
+      a.query(`INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from) VALUES ($1, $2, 'tt133', '2026.1', '2026-01-01')`, [orgId, baseline]),
+    );
+    expect(await refusal(setRegime(baseline, '2026-01-01', asMfa(who.owner), { regime: 'tt133' }))).toMatchObject({ code: 'BOOKS_NOT_TT99', status: 409 });
+
+    // Legacy caller omitting `regime` replays cleanly with the same idempotencyKey.
+    const legacyEntity = await newEntity('Khóa chống lặp cũ không có trường regime');
+    const legacyKey = randomUUID();
+    const first = await rt.execute('finance.books.set_regime', { legalEntityId: legacyEntity, effectiveFrom: '2040-01-01', taxAuthorityNotified: true }, { actor: asMfa(who.owner), orgId, idempotencyKey: legacyKey });
+    const replay = await rt.execute('finance.books.set_regime', { legalEntityId: legacyEntity, effectiveFrom: '2040-01-01', taxAuthorityNotified: true }, { actor: asMfa(who.owner), orgId, idempotencyKey: legacyKey });
+    expect(replay).toEqual(first);
+  });
+
+  it('supports non-December fiscal year switchback (June FY) (#5310)', async () => {
+    const shared = orgId;
+    const fyOwner = await upsertIdentity(db, { issuer: 'test', subject: 'june-switchback-owner', email: 'june-switchback@books-switch.test', name: null });
+    ({ orgId } = await createOrg(rt, asUser(fyOwner), 'Công ty NĐ tháng 6 quay lại TT133'));
+    try {
+      await admin((a) => a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')`, [orgId, who.owner]));
+      await admin((a) => a.query(`INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by) VALUES ($1, 6, $2)`, [orgId, who.owner]));
+      const dbToday = (await admin(async (a) => (await a.query<{ d: string }>(`SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS d`)).rows[0]?.d)) as string;
+      const [y, m] = [Number(dbToday.slice(0, 4)), Number(dbToday.slice(5, 7))];
+      const fyStartYear = m >= 7 ? y : y - 1;
+      const tt99From = `${fyStartYear}-07-01`;
+      const switchbackFrom = `${fyStartYear + 1}-07-01`;
+      const invalidJan = `${fyStartYear + 1}-01-01`;
+      const entity = await newEntity('Pháp nhân NĐ tháng 6');
+      await setRegime(entity, tt99From, asMfa(who.owner), { regime: 'tt99' });
+      expect(await refusal(setRegime(entity, invalidJan, asMfa(who.owner), { regime: 'tt133' }))).toMatchObject({ code: 'BOOKS_DATE_INVALID', status: 422 });
+      expect(await setRegime(entity, switchbackFrom, asMfa(who.owner), { regime: 'tt133' })).toEqual({
+        legalEntityId: entity,
+        regime: 'tt133',
+        chartVersion: '2026.1',
+        effectiveFrom: switchbackFrom,
+      });
+      expect(await stateOf(entity)).toMatchObject({
+        regime: 'tt99',
+        since: tt99From,
+        scheduled: { regime: 'tt133', effectiveFrom: switchbackFrom, cancellable: true },
+        nextSwitchDate: null,
+        nextSwitchRegime: null,
+      });
+    } finally {
+      orgId = shared;
+    }
   });
 });

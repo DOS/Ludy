@@ -4,6 +4,7 @@
 // via nodemailer's MailComposer. SES v2 SendEmail has no idempotency key, so sendRetrySafety is 'never'.
 import { createHash, createHmac, createVerify, X509Certificate } from 'node:crypto';
 import MailComposer from 'nodemailer/lib/mail-composer';
+import { buildOutboundHeaders, isSafeSenderAddress } from './headers.ts';
 import { withDisplayName } from './smtp.ts';
 import {
   type MailErrorKind,
@@ -203,9 +204,11 @@ async function buildRawMime(
   mail: OutboundMail,
   options: Pick<SesOptions, 'from' | 'senderName'>,
 ): Promise<{ raw: Buffer; fromEmailAddress: string }> {
-  const bareFrom = extractAddress(options.from);
-  const defaultFrom = options.from.includes('<') ? cleanHeader(options.from) : { name: options.senderName ?? 'Ludy', address: bareFrom };
-  const from = mail.fromName ? withDisplayName(options.from, mail.fromName) : defaultFrom;
+  const effectiveFrom = mail.fromAddress && isSafeSenderAddress(mail.fromAddress) ? mail.fromAddress : options.from;
+  const bareFrom = extractAddress(effectiveFrom);
+  const defaultFrom = effectiveFrom.includes('<') ? cleanHeader(effectiveFrom) : { name: options.senderName ?? 'Ludy', address: bareFrom };
+  const from = mail.fromName ? withDisplayName(effectiveFrom, mail.fromName) : defaultFrom;
+  const outboundHeaders = buildOutboundHeaders(mail);
   const composer = new MailComposer({
     from,
     to: cleanHeader(mail.to),
@@ -216,6 +219,7 @@ async function buildRawMime(
     ...(mail.replyTo ? { replyTo: cleanHeader(mail.replyTo) } : {}),
     ...(mail.inReplyTo ? { inReplyTo: stripControl(mail.inReplyTo) } : {}),
     ...(mail.references?.length ? { references: mail.references.map(stripControl) } : {}),
+    ...(Object.keys(outboundHeaders).length > 0 ? { headers: outboundHeaders } : {}),
     ...(mail.attachments?.length
       ? {
           attachments: mail.attachments.map((a) => ({
