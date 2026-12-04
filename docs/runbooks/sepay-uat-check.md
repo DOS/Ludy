@@ -10,7 +10,7 @@ Nothing here moves money. The adapter reads two endpoints (the bank accounts a t
 |---|---|---|
 | Write to SePay and ask whether a seller may give its API token and webhook to third-party software without an agreement between SePay and Ludy's owner (research, item 1). It gates offering the feed to a real company, not this run. | the owner (a draft is in the [#5492](https://github.com/DOS/Ludy/issues/5492) comments) | SePay's written answer, kept on the issue. |
 | Create a SePay sandbox account and an API token for it | the owner | Nothing in chat or an issue. The token (and the webhook Secret Key, from check 6) go to the coordinator only through the [secret procedure](../contributing.md#production-secret-and-credential-steps). |
-| Start the test machine with the sandbox settings and run the checks below | the coordinator, on a test VM the owner approved | The notes of each check (the table at the end) on [#5492](https://github.com/DOS/Ludy/issues/5492). |
+| Start the test machine with the sandbox settings and run the checks below (checks 0 to 3 and 5 with [the helper](#the-read-only-helper-for-checks-0-to-3-and-5)) | the coordinator, on a test VM the owner approved | The notes of each check (the table at the end) on [#5492](https://github.com/DOS/Ludy/issues/5492). |
 | Bring one real bank statement file of each bank the pilot uses (check 1) | the owner | The file stays with the owner or the accountant; only the comparison result is written down. |
 | Look at what the feed booked and say whether it is right | the accountant ([#61](https://github.com/DOS/Ludy/issues/61)) | A yes or a no per line they checked, in a comment on [#5492](https://github.com/DOS/Ludy/issues/5492). |
 | File an issue for every finding that changes the design | the coordinator | An issue linked from [#5492](https://github.com/DOS/Ludy/issues/5492). |
@@ -22,6 +22,28 @@ Nothing here moves money. The adapter reads two endpoints (the bank accounts a t
 - **No secret is written anywhere:** not the API token, the webhook Secret Key, the hook key or the webhook address (it contains the key), not a full account number, not a payer's name. Write what was seen in words, and a date.
 - **Test data only.** The sandbox holds no real money; the statement file of check 1 is a real one but only the comparison of its reference column is recorded.
 - **Read the facts from the screen, not from the code.** Each check says what Ludy assumes today; the point is to find where SePay's answers differ.
+
+## The read-only helper for checks 0 to 3 and 5
+
+`tools/ops/sepay-uat-read.mjs` runs the part of checks 0, 1, 2, 3 and 5 that only reads, against the SePay **sandbox**, through the adapter that already exists (the two read paths, no other SePay endpoint), and prints each check in plain words and one block to paste on [#5492](https://github.com/DOS/Ludy/issues/5492). The coordinator runs it on the test machine:
+
+```
+SEPAY_UAT_TOKEN=<the sandbox API token> node tools/ops/sepay-uat-read.mjs
+SEPAY_UAT_TOKEN=<...> node tools/ops/sepay-uat-read.mjs --checks 0,2        # only some checks
+SEPAY_UAT_TOKEN=<...> node tools/ops/sepay-uat-read.mjs --limits            # adds check 5
+```
+
+- **The token** comes from the environment variable only (set it through the [secret procedure](../contributing.md#production-secret-and-credential-steps), never in chat or an issue; there is no argument for it). The helper never prints it, not even in part, and writes no file.
+- **Host:** the sandbox only. `SEPAY_UAT_HOST` is not needed; when it is set and is not `userapi-sandbox.sepay.vn` the run is refused.
+- **What it prints:** counts, dates and words. An account number is cut to its last 4 digits; no holder name, no amount and no transaction text. Paste the block it prints into the comment of the run; it follows the table at the end of this page. Read it before pasting.
+- **What it judges, and what stays by hand:**
+  - Check 0: the token is accepted, the number of active accounts, a wrong token is refused as 401. By hand: a token with no active account.
+  - Check 1: facts only (the lines read, how many references look like SePay's own id because `reference_number` was empty, the reference length range). By hand: the comparison with each bank's statement file, by the accountant, which decides the check.
+  - Check 2: the same account ids on two reads. By hand: a rotated token, an account switched off and on.
+  - Check 3: oldest first, no duplicate lines inside a pull, what the next pull re-reads. By hand: the transaction at a window's last second, and the sort the answer itself uses (the adapter sorts the lines itself, so the helper cannot see it).
+  - Check 5 (`--limits`): a short burst of the account-list read from two adapters at once, whether SePay answered 429 and sent `Retry-After`, and that a call after a pause succeeds. It is off unless asked for.
+  - Checks 4, 6 and 7 are not run by the helper.
+- **Tests:** `tools/test/sepay-uat-read.test.ts`, against the fake SePay of the adapter's tests, including that the output holds no token (checked on every path), no full account number, no holder name and no transaction text, and that the source writes no file.
 
 ## Known constraint to settle before checks 6 and 7
 

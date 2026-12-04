@@ -2,6 +2,7 @@
 // Unit tests for browser CSV/TSV/XLSX parsing, VN/EN header heuristics, deterministic validation,
 // formula-safe csvCell export, template eligibility, and wizard SSR accessibility (#6297, Slice 8b).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { zSignBulkCreateInput } from '@ludy/kernel-contract';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -488,5 +489,19 @@ describe('sign-bulk-csv parsing & validation (#6297)', () => {
     );
     expect(html).toContain('aria-current="step"');
     expect(html).toContain('data-testid="sign-bulk-wizard"');
+  });
+
+  it('validates optional positive integer expectedTemplateVersion on zSignBulkCreateInput (#6333)', () => {
+    const base = {
+      templateId: '01900000-0000-7000-8000-000000000010',
+      title: 'Batch title',
+      deliveryMode: 'email' as const,
+      confirmedCount: 1,
+      recipients: [{ name: 'Alice', email: 'alice@example.com' }],
+    };
+    expect(zSignBulkCreateInput.safeParse(base).success).toBe(true);
+    expect(zSignBulkCreateInput.safeParse({ ...base, expectedTemplateVersion: 3 }).success).toBe(true);
+    expect(zSignBulkCreateInput.safeParse({ ...base, expectedTemplateVersion: 0 }).success).toBe(false);
+    expect(zSignBulkCreateInput.safeParse({ ...base, expectedTemplateVersion: 1.5 }).success).toBe(false);
   });
 });

@@ -3,6 +3,7 @@
 // the bot container; no address, id or secret rides in an error. Pure functions, no database.
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { RTMS_SERVER_URLS_KEPT } from '@ludy/channel';
 import {
   MAX_RTMS_SERVER_URLS,
   MAX_STREAM_GRANT_SECONDS,
@@ -11,6 +12,7 @@ import {
   mintStreamGrant,
   rtmsAddressAllowed,
   rtmsHandshakeSignature,
+  selectRtmsWsUrls,
   type StreamGrantInput,
 } from '../src/zoom-rtms-grant.ts';
 
@@ -70,6 +72,16 @@ describe('the stream addresses of a Zoom notice (#6152)', () => {
     for (const value of [undefined, 'wss://zoom.us', [], [5], Array.from({ length: MAX_RTMS_SERVER_URLS + 1 }, () => ZOOM)]) {
       expect(refusal(() => checkRtmsServerUrls(value)).code).toBe('RTMS_URLS_INVALID');
     }
+  });
+
+  it('drops only srt:// transport entries so bad schemes and non-Zoom hosts still fail closed, and rejects lists exceeding MAX_RTMS_SERVER_URLS', () => {
+    expect(MAX_RTMS_SERVER_URLS).toBeLessThan(RTMS_SERVER_URLS_KEPT);
+    expect(selectRtmsWsUrls([ZOOM, 'srt://rtms-sg.zoom.us:9/media', 'SRT://rtms.zoom.us:9/backup'])).toEqual([ZOOM]);
+    const mixed = [ZOOM, 'srt://rtms-sg.zoom.us:9/media', 'ws://rtms-sg.zoom.us/plain', 'http://rtms-sg.zoom.us/web', 'wss://evil.example.com/x'];
+    expect(selectRtmsWsUrls(mixed)).toEqual([ZOOM, 'ws://rtms-sg.zoom.us/plain', 'http://rtms-sg.zoom.us/web', 'wss://evil.example.com/x']);
+    expect(refusal(() => checkRtmsServerUrls(selectRtmsWsUrls(mixed))).code).toBe('RTMS_HOST_REFUSED');
+    expect(refusal(() => checkRtmsServerUrls(selectRtmsWsUrls(['srt://rtms-sg.zoom.us:9/media']))).code).toBe('RTMS_URLS_INVALID');
+    expect(refusal(() => checkRtmsServerUrls(selectRtmsWsUrls(Array.from({ length: RTMS_SERVER_URLS_KEPT }, () => ZOOM)))).code).toBe('RTMS_URLS_INVALID');
   });
 });
 
