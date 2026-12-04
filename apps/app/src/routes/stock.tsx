@@ -7,7 +7,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { STOCK_TRADES, vietnamToday, type StockItem, type StockTradeKey, type StockUnassignedLine } from '@ludy/kernel-contract';
+import { STOCK_REVERSE_REASON_MAX, STOCK_TRADES, vietnamToday, type StockItem, type StockTradeKey, type StockUnassignedLine } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -116,9 +116,10 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
   const t = useTranslations('stock');
   const f = useFormat();
   const moves = useQuery(orpc.stock.moves.list.queryOptions({ input: { itemId: item.id } }));
-  const reverse = useMutation({ mutationFn: (moveId: string) => client.stock.moves.reverse({ moveId }), onSuccess: refresh });
-  // A reversal cannot be taken back, so the button asks once.
+  const reverse = useMutation({ mutationFn: (v: { moveId: string; reason: string }) => client.stock.moves.reverse(v), onSuccess: refresh });
+  // A reversal cannot be taken back, so the button asks once, and asks why: the reason is required and goes to the audit trail (#2618).
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
   // A partial return of a sale's goods (#3712): the quantity is typed once on the row of the sale's stock-out; the cost comes back with the month close.
   // The key is the identity of one return: a retry of the same draft (a response that never came) sends the same key and writes no second move; typing another quantity is another return, so a new key.
   const [returning, setReturning] = useState<{ id: string; quantity: string; key: string } | null>(null);
@@ -193,11 +194,21 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                   m.source !== 'count' &&
                   (confirming === m.id ? (
                     <span className="inline-flex items-center gap-2">
+                      <Input
+                        aria-label={t('reverseReason')}
+                        className="w-48"
+                        placeholder={t('reverseReasonHint')}
+                        maxLength={STOCK_REVERSE_REASON_MAX}
+                        value={reverseReason}
+                        onChange={(e) => setReverseReason(e.target.value)}
+                        data-testid="stock-move-reverse-reason"
+                      />
                       <Button
                         variant="ghost"
                         size="sm"
-                        loading={reverse.isPending && reverse.variables === m.id}
-                        onClick={() => reverse.mutate(m.id, { onSettled: () => setConfirming(null) })}
+                        loading={reverse.isPending && reverse.variables?.moveId === m.id}
+                        disabled={reverseReason.trim() === ''}
+                        onClick={() => reverse.mutate({ moveId: m.id, reason: reverseReason.trim() }, { onSettled: () => setConfirming(null) })}
                         data-testid="stock-move-reverse-confirm"
                       >
                         {t('reverseConfirm')}
@@ -207,7 +218,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                       </Button>
                     </span>
                   ) : (
-                    <Button variant="ghost" size="sm" onClick={() => setConfirming(m.id)} data-testid="stock-move-reverse">
+                    <Button variant="ghost" size="sm" onClick={() => { setReverseReason(''); setConfirming(m.id); }} data-testid="stock-move-reverse">
                       {t('reverse')}
                     </Button>
                   ))

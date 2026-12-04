@@ -6,7 +6,9 @@ import { dnsNames, evaluateReads, normalizeDomain, type DnsTxtReader, type Domai
 
 export async function readDomain(reader: DnsTxtReader, facts: DomainFacts): Promise<DomainEvaluation> {
   // A row's domain was normalized when it was stored; check again so a damaged row can never make the resolver look up another name.
-  if (normalizeDomain(facts.domain) !== facts.domain) return { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: true };
+  if (normalizeDomain(facts.domain) !== facts.domain) {
+    return { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: true, txtChecked: false, spfChecked: false, dkimChecked: false, dmarcChecked: false };
+  }
   const names = dnsNames(facts.domain, facts.dkimSelector);
   const [verify, spf, dkim, dmarc] = await Promise.all([reader.readTxt(names.verify), reader.readTxt(names.spf), reader.readTxt(names.dkim), reader.readTxt(names.dmarc)]);
   const reads: DomainReads = { verify, spf, dkim, dmarc };

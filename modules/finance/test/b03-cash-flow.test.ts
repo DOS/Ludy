@@ -189,3 +189,106 @@ describe('buildB03Direct (TT133 B03-DNN draft)', () => {
     expect(m['70']).toBe('20500000');
   });
 });
+
+// Mixed compound vouchers (#6310): one entry that carries receipts and payments, or several non-cash lines on one side.
+// These pin today's per-entry allocation (owner-side decision: keep the numbers, no change) and the invariant the
+// allocation guarantees: ct50 (= ct20 + ct30 + ct40) plus ct61 adds up to the cash delta of the entries, to the dong.
+describe('buildB03Direct mixed compound vouchers (#6310)', () => {
+  const cashDelta = (entries: ReadonlyArray<CashFlowEntry>): bigint => {
+    let delta = 0n;
+    for (const entry of entries) {
+      for (const line of entry.lines) {
+        if (line.accountCode.startsWith('111') || line.accountCode.startsWith('112')) delta += BigInt(line.debit) - BigInt(line.credit);
+      }
+    }
+    return delta;
+  };
+
+  const receiptAndPaymentInOne: CashFlowEntry = {
+    entryId: 'c-split',
+    reversal: false,
+    lines: [
+      { accountCode: '1121', debit: '10000000', credit: '0' },
+      { accountCode: '334', debit: '3000000', credit: '0' },
+      { accountCode: '131', debit: '0', credit: '6000000' },
+      { accountCode: '3411', debit: '0', credit: '4000000' },
+      { accountCode: '1111', debit: '0', credit: '3000000' },
+    ],
+  };
+
+  // Cash in 10M against 11M of non-cash credit (one 1M settled against the 331 debit): the cash is shared by weight.
+  const partlySettled: CashFlowEntry = {
+    entryId: 'c-partly',
+    reversal: false,
+    lines: [
+      { accountCode: '1121', debit: '10000000', credit: '0' },
+      { accountCode: '331', debit: '1000000', credit: '0' },
+      { accountCode: '131', debit: '0', credit: '5000000' },
+      { accountCode: '3411', debit: '0', credit: '3000000' },
+      { accountCode: '4111', debit: '0', credit: '3000000' },
+    ],
+  };
+
+  // A 111 to 112 move inside a voucher that also collects 10M from a customer: the move cancels, the 10M stays on ct01.
+  const transferInsideMixed: CashFlowEntry = {
+    entryId: 'c-transfer',
+    reversal: false,
+    lines: [
+      { accountCode: '1121', debit: '15000000', credit: '0' },
+      { accountCode: '1111', debit: '0', credit: '5000000' },
+      { accountCode: '131', debit: '0', credit: '10000000' },
+    ],
+  };
+
+  it('keeps gross receipts and payments of one voucher apart on their own lines (each side exact when the weights equal the cash)', () => {
+    const report = buildB03Direct('1000000', [receiptAndPaymentInOne]);
+    const m = byCode(report.lines);
+    expect(m['01']).toBe('6000000');
+    expect(m['33']).toBe('4000000');
+    expect(m['03']).toBe('-3000000');
+    expect(m['20']).toBe('3000000');
+    expect(m['40']).toBe('4000000');
+    expect(m['50']).toBe('7000000');
+    expect(report.closingCash).toBe('8000000');
+  });
+
+  it('shares a cash amount smaller than the non-cash credits by weight and puts the rounding rest on the lightest line, so the sides still add up', () => {
+    const m = byCode(buildB03Direct('0', [partlySettled]).lines);
+    // 10M * 5/11 = 4545454.5.. and 10M * 3/11 = 2727272.7.. round half up; the last line takes what is left.
+    expect(m['01']).toBe('4545455');
+    expect(m['33']).toBe('2727273');
+    expect(m['31']).toBe('2727272');
+    expect(m['02']).toBe('0');
+    expect(BigInt(m['01'] ?? '0') + BigInt(m['33'] ?? '0') + BigInt(m['31'] ?? '0')).toBe(10000000n);
+    expect(m['50']).toBe('10000000');
+  });
+
+  it('cancels a cash transfer inside a collecting voucher', () => {
+    const m = byCode(buildB03Direct('0', [transferInsideMixed]).lines);
+    expect(m['01']).toBe('10000000');
+    expect(m['07']).toBe('0');
+    expect(m['50']).toBe('10000000');
+  });
+
+  it('pins inflow minus outflow to the cash delta over a period of mixed vouchers and a reversal, so ct70 equals the closing cash balance', () => {
+    const reversedReceipt: CashFlowEntry = {
+      entryId: 'c-reversal',
+      reversal: true,
+      lines: [
+        { accountCode: '131', debit: '2000000', credit: '0' },
+        { accountCode: '1121', debit: '0', credit: '2000000' },
+      ],
+    };
+    const entries = [receiptAndPaymentInOne, partlySettled, transferInsideMixed, reversedReceipt];
+    const opening = '5000000';
+    const report = buildB03Direct(opening, entries);
+    const m = byCode(report.lines);
+    const delta = cashDelta(entries);
+    expect(delta).toBe(7000000n + 10000000n + 10000000n - 2000000n);
+    expect(BigInt(m['50'] ?? '0') + BigInt(m['61'] ?? '0')).toBe(delta);
+    expect(BigInt(m['20'] ?? '0') + BigInt(m['30'] ?? '0') + BigInt(m['40'] ?? '0')).toBe(delta);
+    expect(BigInt(report.closingCash)).toBe(BigInt(opening) + delta);
+    // The reversal reduces ct01 and nothing else moves.
+    expect(m['01']).toBe(String(6000000n + 4545455n + 10000000n - 2000000n));
+  });
+});

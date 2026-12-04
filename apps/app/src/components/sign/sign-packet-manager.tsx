@@ -68,6 +68,10 @@ export async function executePacketConsistencyCheck(params: {
     pages: Array<{ page: number; text: string }>;
   }> = [];
   for (const doc of passedDocs) {
+    if (!doc.fileId) {
+      extractedDocs.push({ documentId: doc.id, pages: [] });
+      continue;
+    }
     try {
       const bytes = await downloadBytes(doc.fileId);
       const pages = await extractPages(bytes);

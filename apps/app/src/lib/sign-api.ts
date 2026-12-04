@@ -17,15 +17,32 @@ import {
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DOSSIER_MAX_ENVELOPES,
+  SIGN_MAX_APPROVERS,
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
+  SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
   type contract,
   type SignApiKeyRecord,
   type SignApiKeyScope,
   type SignAiSuggestLogicResult,
+  type SignApprovalBriefHighlight,
+  type SignApprovalBriefInput,
+  type SignApprovalBriefResult,
+  type SignApprovalMode,
+  type SignApprovalStatus,
+  type SignApprovalStepStatus,
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
+  type SignEnvelopeApprovalConfigureInput,
+  type SignEnvelopeApprovalDecideInput,
+  type SignEnvelopeApprovalReopenInput,
+  type SignEnvelopeApprovalRequestInput,
+  type SignEnvelopeApprovalStateResult,
+  type SignEnvelopeApprovalWithdrawInput,
+  type SignTemplateApproverRecord,
+  type SignTemplateApproversSetInput,
+  type SignTemplateApproversSetResult,
   type SignBulkCancelResult,
   type SignBulkCheckListInput,
   type SignBulkCheckListResult,
@@ -145,14 +162,31 @@ export {
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DOSSIER_MAX_ENVELOPES,
+  SIGN_MAX_APPROVERS,
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
+  SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
 };
 export const SIGN_PACKET_MAX_BYTES = 25 * 1024 * 1024;
 export type {
   SignAiSuggestLogicResult,
+  SignApprovalBriefHighlight,
+  SignApprovalBriefInput,
+  SignApprovalBriefResult,
+  SignApprovalMode,
+  SignApprovalStatus,
+  SignApprovalStepStatus,
   SignAuditReadinessAiResult,
+  SignEnvelopeApprovalConfigureInput,
+  SignEnvelopeApprovalDecideInput,
+  SignEnvelopeApprovalReopenInput,
+  SignEnvelopeApprovalRequestInput,
+  SignEnvelopeApprovalStateResult,
+  SignEnvelopeApprovalWithdrawInput,
+  SignTemplateApproverRecord,
+  SignTemplateApproversSetInput,
+  SignTemplateApproversSetResult,
   SignBulkCancelResult,
   SignBulkCheckListInput,
   SignBulkCheckListResult,
@@ -246,7 +280,7 @@ export interface SignEnvelopeSummary {
   sourceId: string | null;
   parentEnvelopeId?: string | null | undefined;
   relationshipKind?: SignRelationshipKind | null | undefined;
-  sourceFileId: string;
+  sourceFileId: string | null;
   inspectStatus: SignInspectStatus;
   sealStatus: SignSealStatus | null;
   certificateCode: string | null;
@@ -262,6 +296,10 @@ export interface SignEnvelopeSummary {
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
+  approvalMode?: SignApprovalMode | undefined;
+  approvalStatus?: SignApprovalStatus | undefined;
+  approvalRound?: number | undefined;
+  waitingForMyApproval?: boolean | undefined;
   signerSummary: {
     total: number;
     signed: number;
@@ -1472,6 +1510,22 @@ export const signApi = {
     client.sign.bulk.mint_link({ expiresInHours: 168, ...input }),
   checkBulkList: (input: SignBulkCheckListInput): Promise<SignBulkCheckListResult> =>
     client.sign.bulk.check_list(input),
+  setTemplateApprovers: (input: SignTemplateApproversSetInput): Promise<SignTemplateApproversSetResult> =>
+    client.sign.template.approvers_set(input),
+  configureEnvelopeApproval: (input: SignEnvelopeApprovalConfigureInput): Promise<SignEnvelopeApprovalStateResult> =>
+    client.sign.envelope.approval.configure(input),
+  requestEnvelopeApproval: (input: SignEnvelopeApprovalRequestInput): Promise<SignEnvelopeApprovalStateResult> =>
+    client.sign.envelope.approval.request(input),
+  decideEnvelopeApproval: (input: SignEnvelopeApprovalDecideInput): Promise<SignEnvelopeApprovalStateResult> =>
+    client.sign.envelope.approval.decide(input),
+  withdrawEnvelopeApproval: (input: SignEnvelopeApprovalWithdrawInput): Promise<SignEnvelopeApprovalStateResult> =>
+    client.sign.envelope.approval.withdraw(input),
+  reopenEnvelopeApproval: (input: SignEnvelopeApprovalReopenInput): Promise<SignEnvelopeApprovalStateResult> =>
+    client.sign.envelope.approval.reopen(input),
+  getEnvelopeApprovalState: (envelopeId: string): Promise<SignEnvelopeApprovalStateResult> =>
+    client.sign.envelope.approval.list({ envelopeId }),
+  getEnvelopeApprovalBrief: (input: SignApprovalBriefInput): Promise<SignApprovalBriefResult> =>
+    client.sign.envelope.approval.brief(input),
 };
 
 export const signBulkKeys = {
@@ -1602,6 +1656,135 @@ export function useMintSignBulkLinkMutation() {
 export function useCheckSignBulkListMutation() {
   return useMutation({
     mutationFn: (input: SignBulkCheckListInput) => signApi.checkBulkList(input),
+  });
+}
+
+type OrpcSignApprovalKeys = {
+  sign?: {
+    envelope?: {
+      approval?: {
+        list?: {
+          queryOptions?: (args: { input: { envelopeId: string } }) => unknown;
+          key?: (args: { input: { envelopeId: string } }) => readonly unknown[];
+        };
+      };
+    };
+  };
+  today?: {
+    list?: {
+      queryKey?: () => readonly unknown[];
+    };
+  };
+};
+
+const signApprovalStateKey = (envelopeId: string) => ['sign', 'envelope-approval', envelopeId] as const;
+
+async function invalidateSignApprovalQueries(qc: QueryClient, envelopeId: string): Promise<void> {
+  const orpcTyped = orpc as unknown as OrpcSignApprovalKeys;
+  const approvalListOrpc = orpcTyped.sign?.envelope?.approval?.list;
+  const tasks: Array<Promise<void>> = [
+    qc.invalidateQueries({ queryKey: signApprovalStateKey(envelopeId) }),
+    qc.invalidateQueries({ queryKey: ['sign', 'envelope', envelopeId] }),
+    qc.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+    qc.invalidateQueries({ queryKey: ['today'] }),
+  ];
+  if (approvalListOrpc?.key) {
+    tasks.push(qc.invalidateQueries({ queryKey: approvalListOrpc.key({ input: { envelopeId } }) }));
+  }
+  const todayKey = orpcTyped.today?.list?.queryKey?.();
+  if (todayKey) {
+    tasks.push(qc.invalidateQueries({ queryKey: todayKey }));
+  }
+  await Promise.all(tasks);
+}
+
+export function useEnvelopeApprovalState(envelopeId: string, options: { enabled?: boolean } = {}) {
+  const approvalListOrpc = (orpc as unknown as OrpcSignApprovalKeys).sign?.envelope?.approval?.list;
+  const hasOrpc = Boolean(approvalListOrpc?.queryOptions);
+  return useQuery({
+    ...(hasOrpc
+      ? (approvalListOrpc!.queryOptions!({ input: { envelopeId } }) as {
+          queryKey: readonly unknown[];
+          queryFn: () => Promise<SignEnvelopeApprovalStateResult>;
+        })
+      : {
+          queryKey: signApprovalStateKey(envelopeId),
+          queryFn: () => signApi.getEnvelopeApprovalState(envelopeId),
+        }),
+    enabled: Boolean(envelopeId) && (options.enabled ?? true),
+    refetchInterval: (query) => {
+      const data = query.state.data as SignEnvelopeApprovalStateResult | undefined;
+      return data?.approvalStatus === 'pending' ? 5000 : false;
+    },
+  });
+}
+
+export function useConfigureEnvelopeApprovalMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SignEnvelopeApprovalConfigureInput) => signApi.configureEnvelopeApproval(input),
+    onSuccess: async (res) => {
+      await invalidateSignApprovalQueries(qc, res.envelopeId);
+    },
+  });
+}
+
+export function useRequestEnvelopeApprovalMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SignEnvelopeApprovalRequestInput) => signApi.requestEnvelopeApproval(input),
+    onSuccess: async (res) => {
+      await invalidateSignApprovalQueries(qc, res.envelopeId);
+    },
+  });
+}
+
+export function useDecideEnvelopeApprovalMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SignEnvelopeApprovalDecideInput) => signApi.decideEnvelopeApproval(input),
+    onSuccess: async (res) => {
+      await invalidateSignApprovalQueries(qc, res.envelopeId);
+    },
+  });
+}
+
+export function useWithdrawEnvelopeApprovalMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SignEnvelopeApprovalWithdrawInput) => signApi.withdrawEnvelopeApproval(input),
+    onSuccess: async (res) => {
+      await invalidateSignApprovalQueries(qc, res.envelopeId);
+    },
+  });
+}
+
+export function useReopenEnvelopeApprovalMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SignEnvelopeApprovalReopenInput) => signApi.reopenEnvelopeApproval(input),
+    onSuccess: async (res) => {
+      await invalidateSignApprovalQueries(qc, res.envelopeId);
+    },
+  });
+}
+
+export function useGenerateEnvelopeApprovalBriefMutation() {
+  return useMutation({
+    mutationFn: (input: SignApprovalBriefInput) => signApi.getEnvelopeApprovalBrief(input),
+  });
+}
+
+export function useSetTemplateApproversMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SignTemplateApproversSetInput) => signApi.setTemplateApprovers(input),
+    onSuccess: async (res) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['sign', 'templates'] }),
+        qc.invalidateQueries({ queryKey: ['sign', 'template', res.templateId] }),
+      ]);
+    },
   });
 }
 
@@ -1888,6 +2071,8 @@ export interface SignTemplateSummary {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  approvalMode?: SignApprovalMode | undefined;
+  approverCount?: number | undefined;
 }
 
 export interface SignTemplateDetail {
@@ -1896,6 +2081,7 @@ export interface SignTemplateDetail {
     title: string;
     description: string | null;
     routingMode: SignRoutingMode;
+    approvalMode?: SignApprovalMode | undefined;
     subject: string | null;
     message: string | null;
     expiresInHours: number | null;
@@ -1921,6 +2107,7 @@ export interface SignTemplateDetail {
   documents?: SignTemplateDocumentSummary[] | undefined;
   roles: SignTemplateRoleRecord[];
   fields: SignTemplateFieldRecord[];
+  approvers?: SignTemplateApproverRecord[] | undefined;
   directLink: SignTemplateDirectLinkDetail | null;
 }
 

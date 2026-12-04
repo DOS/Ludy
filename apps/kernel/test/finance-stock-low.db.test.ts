@@ -183,7 +183,7 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
   it('leaves a reversed sale out of the pace, on the date of the sale it undoes', async () => {
     const { o, items, firstSale } = await stocked();
     expect((await low(o)).map((i) => i.code)).toContain('A1');
-    await execute(o, 'finance.stock_move.reverse', { moveId: firstSale });
+    await execute(o, 'finance.stock_move.reverse', { moveId: firstSale, reason: 'Nhập nhầm' });
     // 30 of the 56 came back: 26 sold in the window is under half a unit a day, and 40 on hand lasts well past the 14 days.
     expect((await low(o)).map((i) => i.itemId)).not.toContain(items.a);
   });
@@ -504,16 +504,16 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
       await line(o, r1 as string, customer, 'sale', 20, '-56');
       await line(o, r1 as string, customer, 'sale', 10, '-56');
       const r1Reversed = await line(o, r1 as string, customer, 'sale', 5, '-30');
-      await execute(o, 'finance.stock_move.reverse', { moveId: r1Reversed.moveId });
+      await execute(o, 'finance.stock_move.reverse', { moveId: r1Reversed.moveId, reason: 'Nhập nhầm' });
       // Reversals of non-sale moves (a purchase document_line with quantity > 0 and a manual stock_move) stay excluded from out_moves.
       const r1PurchaseReversed = await line(o, r1 as string, supplier, 'purchase', 4, '25');
-      await execute(o, 'finance.stock_move.reverse', { moveId: r1PurchaseReversed.moveId });
+      await execute(o, 'finance.stock_move.reverse', { moveId: r1PurchaseReversed.moveId, reason: 'Nhập nhầm' });
       const [r1ManualReversed] = await rows<{ id: string }>(
         "INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 3, 15, 'manual') RETURNING id",
         [o.orgId, r1, today],
       );
       if (!r1ManualReversed) throw new Error('expected manual stock_move row');
-      await execute(o, 'finance.stock_move.reverse', { moveId: r1ManualReversed.id });
+      await execute(o, 'finance.stock_move.reverse', { moveId: r1ManualReversed.id, reason: 'Nhập nhầm' });
 
       // M1: 162 opening - 100 historical ships = 62 entering window; old 70d ship + today return stay out of window; recent 15d ship (-80) + today return (+24) => 56 net sold, 6 on hand, 1/day, 6 days cover.
       await rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 600, 162, 'manual')", [o.orgId, m1, today]);
@@ -529,7 +529,7 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
       await line(o, p1 as string, customer, 'sale', 10, '-56');
       await rows("INSERT INTO ludy_finance.stock_move (org_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3::date - 600, 50, 'manual')", [o.orgId, z1, today]);
       const z1OldSale = await line(o, z1 as string, customer, 'sale', 80, '-40');
-      await execute(o, 'finance.stock_move.reverse', { moveId: z1OldSale.moveId });
+      await execute(o, 'finance.stock_move.reverse', { moveId: z1OldSale.moveId, reason: 'Nhập nhầm' });
 
       await rows('ANALYZE ludy_finance.stock_move');
       await rows('ANALYZE ludy_finance.stock_item');

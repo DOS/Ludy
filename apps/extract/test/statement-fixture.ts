@@ -57,7 +57,7 @@ export function statementXlsx(options: StatementOptions = {}): Uint8Array<ArrayB
 
 const csvCell = (cell: XlsxCell): string => {
   if (cell === null) return '';
-  const text = typeof cell === 'string' ? cell : typeof cell === 'number' ? String(cell) : 'date' in cell ? String(cell.date) : cell.cached;
+  const text = typeof cell === 'string' ? cell : typeof cell === 'number' ? String(cell) : 'date' in cell ? String(cell.date) : 'zeroPadded' in cell ? String(cell.zeroPadded) : cell.cached;
   return /[",;\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 

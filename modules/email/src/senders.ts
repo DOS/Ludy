@@ -188,7 +188,17 @@ export const emailSenderDomainRecordCheck = defineCommand({
       .executeTakeFirst();
     if (!row) throw notFound();
     const previous = row.status as SenderDomainStatus;
-    const evaluation: DomainEvaluation = { txtOk: input.txtOk, spfOk: input.spfOk, dkimOk: input.dkimOk, dmarcPresent: input.dmarcPresent, unavailable: input.unavailable };
+    const evaluation: DomainEvaluation = {
+      txtOk: input.txtOk,
+      spfOk: input.spfOk,
+      dkimOk: input.dkimOk,
+      dmarcPresent: input.dmarcPresent,
+      unavailable: input.unavailable,
+      ...(input.txtChecked !== undefined ? { txtChecked: input.txtChecked } : {}),
+      ...(input.spfChecked !== undefined ? { spfChecked: input.spfChecked } : {}),
+      ...(input.dkimChecked !== undefined ? { dkimChecked: input.dkimChecked } : {}),
+      ...(input.dmarcChecked !== undefined ? { dmarcChecked: input.dmarcChecked } : {}),
+    };
     const held = !evaluation.unavailable && (await sql<{ held: boolean }>`SELECT ludy_email.domain_held_elsewhere(${row.domain}) AS held`.execute(ctx.trx)).rows[0]?.held === true;
     const step = nextStatus(previous, evaluation, held, {
       nowMs: ctx.now.getTime(),
@@ -199,11 +209,16 @@ export const emailSenderDomainRecordCheck = defineCommand({
     const stoppedMarketing = previous !== 'failing' && step.status === 'failing';
     const releasedHold = previous === 'failing' && step.status === 'pending';
     if (evaluation.unavailable) {
-      // The resolver did not answer: keep the last record flags, track the outage window, and move status if bounded limits expire.
+      // The resolver did not answer a deciding lookup: keep last flags for unanswered records (bounded by DNS_UNAVAILABLE_LIMIT_SECONDS),
+      // while recording any records that did answer (such as confirmed DMARC removal during an unrelated TXT timeout).
       await ctx.trx
         .updateTable('ludy_email.sender_domain')
         .set({
           status: step.status,
+          txt_ok: input.txtChecked === true ? evaluation.txtOk : row.txt_ok,
+          spf_ok: input.spfChecked === true ? evaluation.spfOk : row.spf_ok,
+          dkim_ok: input.dkimChecked === true ? evaluation.dkimOk : row.dkim_ok,
+          dmarc_present: input.dmarcChecked === true ? evaluation.dmarcPresent : row.dmarc_present,
           check_error: 'dns_unavailable',
           held_elsewhere: false,
           verified_at: step.status === 'pending' ? null : row.verified_at,
@@ -230,10 +245,10 @@ export const emailSenderDomainRecordCheck = defineCommand({
       .updateTable('ludy_email.sender_domain')
       .set({
         status: step.status,
-        txt_ok: evaluation.txtOk,
-        spf_ok: evaluation.spfOk,
-        dkim_ok: evaluation.dkimOk,
-        dmarc_present: evaluation.dmarcPresent,
+        txt_ok: input.txtChecked === false ? null : evaluation.txtOk,
+        spf_ok: input.spfChecked === false ? null : evaluation.spfOk,
+        dkim_ok: input.dkimChecked === false ? null : evaluation.dkimOk,
+        dmarc_present: input.dmarcChecked === false ? null : evaluation.dmarcPresent,
         check_error: null,
         held_elsewhere: step.heldElsewhere,
         verified_at: step.status === 'pending' ? null : step.status === 'verified' && previous !== 'verified' ? ctx.now : row.verified_at,

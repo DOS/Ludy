@@ -1182,14 +1182,18 @@ export const obligationSource = defineQuery({
       .orderBy('id', 'asc')
       .executeTakeFirst();
 
+    if (!doc1 && (!env.source_file_id || !env.source_storage_key || !env.source_generation)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
+    }
+
     return {
       envelopeId: env.id,
       status: env.status,
       inspectStatus: doc1 ? doc1.inspect_status : env.inspect_status,
       sourceSha256: doc1 ? doc1.source_sha256 : env.source_sha256,
-      sourceFileId: doc1 ? doc1.file_id : env.source_file_id,
-      sourceStorageKey: doc1 ? doc1.storage_key : env.source_storage_key,
-      sourceGeneration: doc1 ? doc1.generation : env.source_generation,
+      sourceFileId: doc1 ? doc1.file_id : env.source_file_id!,
+      sourceStorageKey: doc1 ? doc1.storage_key : env.source_storage_key!,
+      sourceGeneration: doc1 ? doc1.generation : env.source_generation!,
       title: cleanLine(env.title, 300),
       pageCount: doc1 ? doc1.page_count : env.page_count,
       aiStopped: await isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),

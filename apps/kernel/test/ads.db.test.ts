@@ -6259,15 +6259,17 @@ suite('ads on PostgreSQL (#2217)', () => {
     });
 
     it('erases the ad accounts a deletion request names in every org, closes their connections, and leaves other people’s alone', async () => {
-      // One person granted two accounts of this org and one of another org; another person granted one here.
-      const mine1 = await linkedAs(orgId, asOwner(), 'Của người xin xóa 1', '5150');
-      const mine2 = await linkedAs(orgId, asOwner(), 'Của người xin xóa 2', '5150');
-      const theirs = await linkedAs(otherOrgId, outsiderActor(), 'Ở tổ chức khác', '5150');
+      // One person granted two accounts of this org and one of another org; another person granted one here. The person's id is long on purpose: the audit
+      // check below searches the audit JSON for it, and a short id (four digits) is found by chance inside the random UUIDs of that JSON (issue #6381).
+      const person = '5150923847561029';
+      const mine1 = await linkedAs(orgId, asOwner(), 'Của người xin xóa 1', person);
+      const mine2 = await linkedAs(orgId, asOwner(), 'Của người xin xóa 2', person);
+      const theirs = await linkedAs(otherOrgId, outsiderActor(), 'Ở tổ chức khác', person);
       const stays = await linkedAs(orgId, asOwner(), 'Của người khác', '5151');
       for (const made of [mine1, mine2, stays]) await sync(made.connectionId);
       await sync(theirs.connectionId, sandbox, otherOrgId);
       expect((await daysOf(mine1.adAccountId)).length).toBeGreaterThan(300);
-      const accepted = await acceptAdsDeletion(api, SECRET_META, form(signed('5150')));
+      const accepted = await acceptAdsDeletion(api, SECRET_META, form(signed(person)));
       expect(accepted.status).toBe(200);
       const code = (accepted as { code: string }).code;
       expect(await runAdsDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
@@ -6290,7 +6292,8 @@ suite('ads on PostgreSQL (#2217)', () => {
       const audit = await row<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.account.erase' AND outcome = 'ok'`, [orgId]);
       // (The platform's erase of an account in the write connection's own test is one more audit row of the same command.)
       expect(audit.length - eraseAuditsBefore).toBe(2);
-      expect(JSON.stringify(audit)).not.toMatch(/5150|granted_by/);
+      expect(JSON.stringify(audit)).not.toContain(person);
+      expect(JSON.stringify(audit)).not.toContain('granted_by');
       // Run again: nothing is waiting, nothing changes.
       expect(await runAdsDeletions({ runtime: worker, workerDb })).toBe(0);
     });
