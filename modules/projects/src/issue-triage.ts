@@ -5,9 +5,9 @@
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import {
   formatProjectTaskKey,
-  PROJECT_ISSUE_TRIAGE_LABELS_MAX,
   PROJECT_ISSUE_TRIAGE_SUGGEST_SOURCE_ISSUE,
   PROJECT_ISSUE_TRIAGE_TASKS_MAX,
+  PROJECT_LABELS_MAX,
   PROJECT_TASK_TITLE_MAX,
   validProjectIssueTriageSuggestInput,
   zProjectIssueTriageSuggestFields,
@@ -125,7 +125,7 @@ export const projectIssueTriageSuggestSource = defineQuery({
       .where('project_id', '=', project.id)
       .orderBy('name', 'asc')
       .orderBy('id', 'asc')
-      .limit(PROJECT_ISSUE_TRIAGE_LABELS_MAX)
+      .limit(PROJECT_LABELS_MAX)
       .execute();
 
     const aiMeta = await loadProjectsAiMeta(ctx.trx, ctx.orgId);

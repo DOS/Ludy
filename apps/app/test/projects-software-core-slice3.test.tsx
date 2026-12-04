@@ -16,7 +16,6 @@ import type {
 } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
 const { PROJECT_ID, TASK_ID, DUP_TASK_ID, LABEL_BUG_ID, LABEL_EXPORT_ID } = vi.hoisted(() => ({
@@ -74,7 +73,9 @@ vi.mock('../src/lib/api.ts', async () => {
                   priority: variables.priority ?? 'none',
                   issueType: variables.issueType ?? 'task',
                   milestoneId: null,
-                  labels: [],
+                  labels: Array.isArray(variables.labelIds)
+                    ? (variables.labelIds as string[]).map((id) => ({ id, name: id, colorToken: 'neutral' }))
+                    : [],
                 };
               }
               return undefined;
@@ -210,7 +211,6 @@ const SAMPLE_TASK: ProjectTaskCard = {
   tainted: false,
   due: null,
   startOn: null,
-  sortKey: 'a0',
   assigneePositionId: null,
   assigneeLabel: null,
   assigneeMemberName: null,
@@ -242,10 +242,9 @@ const SAMPLE_TASK: ProjectTaskCard = {
 };
 
 function wrap(node: ReactNode, locale: 'vi' | 'en' = 'vi') {
-  const messages = locale === 'vi' ? viMessages : enMessages;
   return (
     <QueryClientProvider client={queryClientState.current}>
-      <IntlProvider locale={locale} messages={messages} formats={catalog[locale].formats} timeZone="Asia/Ho_Chi_Minh">
+      <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
         {node}
       </IntlProvider>
     </QueryClientProvider>
@@ -282,8 +281,8 @@ describe('Projects Software Core Slice 3 UI (#6341)', () => {
     };
   });
 
-  afterEach(() => {
-    domHarness.cleanupDom();
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
   });
 
   it('renders localized explicit trigger button in EditProjectTaskDialog without auto-calling AI', () => {
