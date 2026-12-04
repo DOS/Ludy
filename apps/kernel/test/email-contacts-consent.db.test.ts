@@ -1183,6 +1183,79 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       ),
     ).resolves.toMatchObject({ sealedToken: expect.any(String) });
 
+    // True legacy pre-upgrade queued CSV mails (source_id = topic.id, no consentEventId):
+    // ambiguous when 2+ unconfirmed double_opt_in events exist -> BOTH rejected cleanly.
+    const legacyAmbiguousMailId = randomUUID();
+    await admin(
+      `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
+       VALUES ($1, $2, 'transactional', 'email.import.commit', $3, 'email.signup_confirm', 'rapid-legacy-doi@example.com',
+               ludy_kernel.mail_address_hash('rapid-legacy-doi@example.com'), 'Legacy', $4::jsonb, $5, 'sending', now(), now())`,
+      [
+        a.orgId,
+        legacyAmbiguousMailId,
+        topic.id,
+        JSON.stringify({
+          contactPointId: rapidCp.id,
+          topicId: topic.id,
+          orgName: 'Legacy',
+          topicName: topic.name,
+          preferenceText: topic.preferenceText,
+          source: 'import:system',
+          consentTextVersion: 'v1',
+        }),
+        `<${legacyAmbiguousMailId}@ludy.test>`,
+      ],
+    );
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: rapidCp.id, topicId: topic.id, messageId: legacyAmbiguousMailId, wrapKey: 'd'.repeat(64) },
+        { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+
+    // Single unambiguous legacy CSV mail (source_id = topic.id, 1 unconfirmed double_opt_in event) succeeds.
+    await api.execute<EmailImportCommitResult>(
+      'email.import.commit',
+      {
+        topicId: topic.id,
+        consentMode: 'double_opt_in',
+        rows: [{ email: 'single-legacy-doi@example.com', name: 'Single Legacy' }],
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const singleLegacyCp = (
+      await api.query<EmailContactList>('email.contact.list', { query: 'single-legacy-doi@example.com' }, { actor: asUser(a.userId), orgId: a.orgId })
+    ).contacts[0]!;
+    const singleLegacyMailId = randomUUID();
+    await admin(
+      `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
+       VALUES ($1, $2, 'transactional', 'email.import.commit', $3, 'email.signup_confirm', 'single-legacy-doi@example.com',
+               ludy_kernel.mail_address_hash('single-legacy-doi@example.com'), 'Legacy Single', $4::jsonb, $5, 'sending', now(), now())`,
+      [
+        a.orgId,
+        singleLegacyMailId,
+        topic.id,
+        JSON.stringify({
+          contactPointId: singleLegacyCp.id,
+          topicId: topic.id,
+          orgName: 'Legacy',
+          topicName: topic.name,
+          preferenceText: topic.preferenceText,
+          source: 'import:system',
+          consentTextVersion: 'v1',
+        }),
+        `<${singleLegacyMailId}@ludy.test>`,
+      ],
+    );
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: singleLegacyCp.id, topicId: topic.id, messageId: singleLegacyMailId, wrapKey: 'd'.repeat(64) },
+        { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).resolves.toMatchObject({ sealedToken: expect.any(String) });
+
     // 4. Form/consent version binding across GET /-/f/:form and POST /-/f/:form.
     const formRow = (await api.query<{ forms: EmailSignupForm[] }>('email.signup_form.list', {}, { actor: asUser(a.userId), orgId: a.orgId })).forms.find(
       (f) => f.slug === doiSlug,

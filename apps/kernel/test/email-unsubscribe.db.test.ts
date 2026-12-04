@@ -733,6 +733,106 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
       [aliasTokHash],
     );
     expect(confirmAliasAfter[0]?.res).toBeNull();
+
+    // Queued CSV DOI mail on a secondary alias before unsubscribe_all must remain blocked even after
+    // another topic later confirms DOI and lifts the marketing mail_suppression row.
+    const liftedBaseParty = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Lifted Base', email: 'lifted-alias@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const liftedTagParty = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Lifted Tag', email: 'lifted-alias+csv@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const liftedBaseCp = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: liftedBaseParty.partyId, email: 'lifted-alias@example.com', topicIds: [topicA.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const liftedTagCp = await api.execute<EmailContact>(
+      'email.contact.create',
+      { partyId: liftedTagParty.partyId, email: 'lifted-alias+csv@example.com' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.import.commit',
+      {
+        topicId: topicA.id,
+        consentMode: 'double_opt_in',
+        rows: [{ email: 'lifted-alias+csv@example.com', name: 'Lifted Tag' }],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const queuedAliasCsvMail = (
+      await admin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message
+          WHERE org_id = $1 AND source = 'email.import.commit' AND to_address = 'lifted-alias+csv@example.com'
+          ORDER BY created_at DESC LIMIT 1`,
+        [owner.orgId],
+      )
+    )[0]!;
+    const liftedBaseMail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'lifted-alias@example.com', contactPointId: liftedBaseCp.id, topicId: topicA.id, subject: 'Lifted Base' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const liftedBaseUnsubTok = signUnsubscribeToken(
+      { orgId: owner.orgId, contactPointId: liftedBaseCp.id, topicId: topicA.id, mailId: liftedBaseMail.id },
+      ring,
+    )!;
+    expect(
+      (
+        await app.request(`http://api.ludy-test.example/-/u/${liftedBaseUnsubTok}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'action=unsubscribe_all',
+        })
+      ).status,
+    ).toBe(200);
+    // Primary contact confirms DOI on topicB, lifting the marketing suppression row.
+    const liftedSlug = `lifted-doi-${randomUUID().slice(0, 8)}`;
+    await api.execute(
+      'email.signup_form.create',
+      {
+        slug: liftedSlug,
+        title: 'Lifted DOI',
+        topicId: topicB.id,
+        consentText: 'Đồng ý nhận tin',
+        doubleOptIn: true,
+        enabled: true,
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const liftedSent: OutboundMail[] = [];
+    const liftedMailer: MailProvider = {
+      name: 'smtp',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      send: async (mail) => {
+        liftedSent.push(mail);
+        return { status: 'accepted', providerMessageId: `lifted-${liftedSent.length}` };
+      },
+    };
+    await emailSignupFormSubmit(api, {
+      slug: liftedSlug,
+      email: 'lifted-alias@example.com',
+      name: 'Lifted Base',
+      metaSha256: 'a'.repeat(64),
+      mailer: liftedMailer,
+      publicUrl: 'https://ludy.test',
+    });
+    const liftedConfirmTok = /\/-\/f\/confirm\/([A-Za-z0-9_-]+)/.exec(liftedSent[0]!.text)![1]!;
+    expect(await emailSignupConfirmCommit(api, liftedConfirmTok)).toMatchObject({ confirmed: true });
+    // Old queued CSV mail from before unsubscribe_all must still be rejected by opt_in_token_put.
+    await expect(
+      worker.execute(
+        'email.opt_in_token.issue',
+        { contactPointId: liftedTagCp.id, topicId: topicA.id, messageId: queuedAliasCsvMail.id, wrapKey: 'b'.repeat(64) },
+        { actor: { type: 'system', component: 'email' }, orgId: owner.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
   });
 
   it('handles 200-topic preference submissions within UNSUBSCRIBE_PREFS_MAX_BODY (#6327)', async () => {

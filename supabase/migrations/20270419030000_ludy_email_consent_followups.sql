@@ -432,6 +432,7 @@ DECLARE
   v_version text;
   v_event_id uuid;
   v_sub_id uuid;
+  v_origin_event_id uuid;
   v_origin_at timestamptz;
   v_lift_sup_ids uuid[];
   v_now timestamptz := pg_catalog.now();
@@ -486,15 +487,49 @@ BEGIN
   END IF;
 
   IF v_tok.consent_event_id IS NOT NULL THEN
+    v_origin_event_id := v_tok.consent_event_id;
     SELECT ce.created_at
       INTO v_origin_at
       FROM ludy_email.consent_event ce
      WHERE ce.org_id = v_tok.org_id
-       AND ce.id = v_tok.consent_event_id;
-  END IF;
-  IF v_origin_at IS NULL THEN
+       AND ce.id = v_origin_event_id;
+  ELSIF v_tok.source LIKE 'import:%' THEN
+    SELECT CASE
+             WHEN pg_catalog.count(*) = 1 THEN (pg_catalog.array_agg(ce.id))[1]
+             ELSE NULL::uuid
+           END
+      INTO v_origin_event_id
+      FROM ludy_email.consent_event ce
+     WHERE ce.org_id = v_tok.org_id
+       AND ce.contact_point_id = v_tok.contact_point_id
+       AND ce.topic_id = v_tok.topic_id
+       AND ce.action = 'opt_in'
+       AND ce.basis = 'double_opt_in'
+       AND ce.created_at <= v_tok.created_at
+       AND NOT EXISTS (
+         SELECT 1
+           FROM ludy_email.consent_event stop_ce
+          WHERE stop_ce.org_id = v_tok.org_id
+            AND stop_ce.contact_point_id = v_tok.contact_point_id
+            AND stop_ce.topic_id = v_tok.topic_id
+            AND stop_ce.created_at <= v_tok.created_at
+            AND (
+              stop_ce.action IN ('opt_out', 'confirm')
+              OR (stop_ce.action = 'opt_in' AND stop_ce.basis <> 'double_opt_in')
+            )
+            AND (stop_ce.created_at, stop_ce.id) > (ce.created_at, ce.id)
+       );
+    IF v_origin_event_id IS NULL THEN
+      RETURN NULL;
+    END IF;
     SELECT ce.created_at
       INTO v_origin_at
+      FROM ludy_email.consent_event ce
+     WHERE ce.org_id = v_tok.org_id
+       AND ce.id = v_origin_event_id;
+  ELSE
+    SELECT ce.id, ce.created_at
+      INTO v_origin_event_id, v_origin_at
       FROM ludy_email.consent_event ce
      WHERE ce.org_id = v_tok.org_id
        AND ce.contact_point_id = v_tok.contact_point_id
@@ -504,19 +539,19 @@ BEGIN
        AND ce.occurred_at = v_tok.created_at
      ORDER BY (ce.source = v_tok.source) DESC, ce.created_at DESC, ce.id DESC
      LIMIT 1;
-  END IF;
-  IF v_origin_at IS NULL THEN
-    SELECT ce.created_at
-      INTO v_origin_at
-      FROM ludy_email.consent_event ce
-     WHERE ce.org_id = v_tok.org_id
-       AND ce.contact_point_id = v_tok.contact_point_id
-       AND ce.topic_id = v_tok.topic_id
-       AND ce.action = 'opt_in'
-       AND ce.basis = 'double_opt_in'
-       AND ce.created_at <= v_tok.created_at
-     ORDER BY (ce.source = v_tok.source) DESC, ce.created_at DESC, ce.id DESC
-     LIMIT 1;
+    IF v_origin_at IS NULL THEN
+      SELECT ce.id, ce.created_at
+        INTO v_origin_event_id, v_origin_at
+        FROM ludy_email.consent_event ce
+       WHERE ce.org_id = v_tok.org_id
+         AND ce.contact_point_id = v_tok.contact_point_id
+         AND ce.topic_id = v_tok.topic_id
+         AND ce.action = 'opt_in'
+         AND ce.basis = 'double_opt_in'
+         AND ce.created_at <= v_tok.created_at
+       ORDER BY (ce.source = v_tok.source) DESC, ce.created_at DESC, ce.id DESC
+       LIMIT 1;
+    END IF;
   END IF;
   v_origin_at := COALESCE(v_origin_at, v_tok.created_at);
 
@@ -529,7 +564,7 @@ BEGIN
        AND ot2.consumed_at IS NULL
        AND (ot2.created_at, ot2.id) > (v_tok.created_at, v_tok.id)
        AND (v_tok.mail_id IS NULL OR ot2.mail_id IS DISTINCT FROM v_tok.mail_id)
-       AND (v_tok.consent_event_id IS NULL OR ot2.consent_event_id IS DISTINCT FROM v_tok.consent_event_id)
+       AND (v_origin_event_id IS NULL OR ot2.consent_event_id IS DISTINCT FROM v_origin_event_id)
   ) THEN
     RETURN NULL;
   END IF;
@@ -542,12 +577,12 @@ BEGIN
        AND ce.topic_id = v_tok.topic_id
        AND (
          (
-           v_tok.consent_event_id IS NOT NULL
-           AND ce.id IS DISTINCT FROM v_tok.consent_event_id
-           AND (ce.created_at, ce.id) > (v_origin_at, v_tok.consent_event_id)
+           v_origin_event_id IS NOT NULL
+           AND ce.id IS DISTINCT FROM v_origin_event_id
+           AND (ce.created_at, ce.id) > (v_origin_at, v_origin_event_id)
          )
          OR (
-           v_tok.consent_event_id IS NULL
+           v_origin_event_id IS NULL
            AND ce.created_at > v_origin_at
            AND (
              ce.action IN ('opt_out', 'confirm')
@@ -577,11 +612,19 @@ BEGIN
       FROM ludy_kernel.mail_suppression ms
      WHERE ms.org_id = v_tok.org_id
        AND ms.to_hash = v_hash
-       AND ms.lifted_at IS NULL
        AND (
-         ms.scope = 'all'
-         OR ms.reason IN ('erasure', 'hard_bounce', 'provider', 'manual')
-         OR ms.created_at >= v_origin_at
+         (
+           ms.lifted_at IS NULL
+           AND (
+             ms.scope = 'all'
+             OR ms.reason IN ('erasure', 'hard_bounce', 'provider', 'manual')
+             OR ms.created_at >= v_origin_at
+           )
+         )
+         OR (
+           ms.reason IN ('unsubscribe_all', 'complaint', 'hard_bounce', 'erasure')
+           AND ms.created_at >= v_origin_at
+         )
        )
   )
   OR EXISTS (
@@ -764,11 +807,20 @@ BEGIN
           FROM ludy_kernel.mail_suppression ms
          WHERE ms.org_id = v_org
            AND ms.to_hash = v_cp_hash
-           AND ms.lifted_at IS NULL
            AND (
-             ms.scope = 'all'
-             OR ms.reason IN ('erasure', 'hard_bounce', 'provider', 'manual')
-             OR (v_latest_created_at IS NOT NULL AND ms.created_at >= v_latest_created_at)
+             (
+               ms.lifted_at IS NULL
+               AND (
+                 ms.scope = 'all'
+                 OR ms.reason IN ('erasure', 'hard_bounce', 'provider', 'manual')
+                 OR (v_latest_created_at IS NOT NULL AND ms.created_at >= v_latest_created_at)
+               )
+             )
+             OR (
+               v_latest_created_at IS NOT NULL
+               AND ms.reason IN ('unsubscribe_all', 'complaint', 'hard_bounce', 'erasure')
+               AND ms.created_at >= v_latest_created_at
+             )
            )
       )
       OR (
@@ -1005,6 +1057,7 @@ BEGIN
          OR ot.to_hash = v_to_hash
          OR (
            ot.to_hash IS NULL
+           AND ot.expires_at > v_now
            AND EXISTS (
              SELECT 1
                FROM ludy_kernel.contact_point cp2

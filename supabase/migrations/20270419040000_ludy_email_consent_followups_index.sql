@@ -7,3 +7,6 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS opt_in_token_pending_lookup_idx
 CREATE INDEX CONCURRENTLY IF NOT EXISTS opt_in_token_pending_to_hash_idx
   ON ludy_email.opt_in_token (org_id, to_hash)
   WHERE consumed_at IS NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS opt_in_token_pending_null_hash_idx
+  ON ludy_email.opt_in_token (org_id, expires_at)
+  WHERE consumed_at IS NULL AND to_hash IS NULL;

@@ -1719,6 +1719,27 @@ export const emailOptInTokenIssue = defineCommand({
                AND ce.id = m1.source_id
              LIMIT 1
           )`.as('source_consent_event_id'),
+          sql<number>`(
+            SELECT pg_catalog.count(*)::int
+              FROM ludy_email.consent_event ce
+             WHERE ce.org_id = m1.org_id
+               AND ce.contact_point_id = ${input.contactPointId}::uuid
+               AND ce.topic_id = ${input.topicId}::uuid
+               AND ce.action = 'opt_in'
+               AND ce.basis = 'double_opt_in'
+               AND NOT EXISTS (
+                 SELECT 1
+                   FROM ludy_email.consent_event stop_ce
+                  WHERE stop_ce.org_id = ce.org_id
+                    AND stop_ce.contact_point_id = ce.contact_point_id
+                    AND stop_ce.topic_id = ce.topic_id
+                    AND (
+                      stop_ce.action IN ('opt_out', 'confirm')
+                      OR (stop_ce.action = 'opt_in' AND stop_ce.basis <> 'double_opt_in')
+                    )
+                    AND (stop_ce.created_at, stop_ce.id) > (ce.created_at, ce.id)
+               )
+          )`.as('unambiguous_doi_count'),
           sql<boolean>`EXISTS (
             SELECT 1
               FROM ludy_kernel.mail_message m2
@@ -1740,7 +1761,10 @@ export const emailOptInTokenIssue = defineCommand({
       if (!expectedEventId && mailStatus.source_consent_event_id) {
         expectedEventId = mailStatus.source_consent_event_id;
       }
-      if (!expectedEventId && (mailStatus.has_newer || !latestEvent?.source.startsWith('import:'))) {
+      if (
+        !expectedEventId &&
+        (Number(mailStatus.unambiguous_doi_count) !== 1 || mailStatus.has_newer || !latestEvent?.source.startsWith('import:'))
+      ) {
         throw new DomainError('OPT_IN_SUPERSEDED', 409, 'Yêu cầu xác nhận đã hết hiệu lực hoặc bị thay thế');
       }
     }
