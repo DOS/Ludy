@@ -391,26 +391,23 @@ export const mcpEmailCampaignResults = defineQuery({
       .where('id', '=', input.campaignId)
       .executeTakeFirst();
     if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
-    const byStatus = await ctx.trx
+    // One pass over the campaign's recipient rows: the counts by status, and (from the same groups) the skipped ones by reason.
+    const groups = await ctx.trx
       .selectFrom('ludy_email.campaign_recipient')
-      .select(['status', sql<string>`count(*)::text`.as('cnt')])
+      .select(['status', 'skip_reason', sql<string>`count(*)::text`.as('cnt')])
       .where('org_id', '=', ctx.orgId)
       .where('campaign_id', '=', campaign.id)
-      .groupBy('status')
+      .groupBy(['status', 'skip_reason'])
       .execute();
-    const status = new Map(byStatus.map((r) => [r.status as string, Number(r.cnt)]));
+    const status = new Map<string, number>();
+    const skippedByReason: Record<string, number> = {};
+    for (const g of groups) {
+      const count = Number(g.cnt);
+      status.set(g.status as string, (status.get(g.status as string) ?? 0) + count);
+      if (g.skip_reason !== null) skippedByReason[g.skip_reason] = (skippedByReason[g.skip_reason] ?? 0) + count;
+    }
     const n = (key: string): number => status.get(key) ?? 0;
     const total = [...status.values()].reduce((a, b) => a + b, 0);
-    const byReason = await ctx.trx
-      .selectFrom('ludy_email.campaign_recipient')
-      .select(['skip_reason', sql<string>`count(*)::text`.as('cnt')])
-      .where('org_id', '=', ctx.orgId)
-      .where('campaign_id', '=', campaign.id)
-      .where('skip_reason', 'is not', null)
-      .groupBy('skip_reason')
-      .execute();
-    const skippedByReason: Record<string, number> = {};
-    for (const r of byReason) if (r.skip_reason !== null) skippedByReason[r.skip_reason] = Number(r.cnt);
     const { rows: unsub } = await sql<{ cnt: string }>`
       SELECT pg_catalog.count(DISTINCT r.contact_point_id)::text AS cnt
         FROM ludy_email.campaign_recipient r
