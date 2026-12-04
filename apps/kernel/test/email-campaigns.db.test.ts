@@ -94,12 +94,14 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     setup: (client: pg.PoolClient) => Promise<void>,
     statement: string,
     params: unknown[] = [],
+    onSuccess?: (client: pg.PoolClient) => Promise<void>,
   ): Promise<{ ok: true } | { ok: false; code?: string; message: string }> => {
     const client = await targetPool.connect();
     try {
       await client.query('BEGIN');
       await setup(client);
       await client.query(statement, params);
+      if (onSuccess) await onSuccess(client);
       return { ok: true };
     } catch (error) {
       const err = error as { code?: string; message?: string };
@@ -131,7 +133,12 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
       statement,
       params,
     );
-  const runAsWorkerSql = (orgId: string | null, statement: string, params: unknown[] = []) =>
+  const runAsWorkerSql = (
+    orgId: string | null,
+    statement: string,
+    params: unknown[] = [],
+    onSuccess?: (client: pg.PoolClient) => Promise<void>,
+  ) =>
     runInRolledBackTx(
       workerPool,
       async (client) => {
@@ -141,6 +148,7 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
       },
       statement,
       params,
+      onSuccess,
     );
   const admin = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> => {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -788,6 +796,32 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_SETTING_FORBIDDEN/) });
     expect(
       await runAsUserSql(orgA.userId, orgA.orgId, 'UPDATE ludy_email.marketing_setting SET click_tracking_enabled = true WHERE org_id = $1', [orgA.orgId]),
+    ).toEqual({ ok: true });
+    expect(
+      await runAsWorkerSql(
+        orgA.orgId,
+        `SELECT ludy_email.marketing_guard_pause('2027-01-02T03:04:05.000Z'::timestamptz, 'hard_bounce_rate', 0.00123::numeric, 0.06789::numeric)`,
+        [],
+        async (client) => {
+          const { rows } = await client.query<{
+            guard_paused_at: Date | null;
+            guard_pause_reason: string | null;
+            guard_complaint_rate: string | null;
+            guard_bounce_rate: string | null;
+          }>(
+            `SELECT guard_paused_at, guard_pause_reason, guard_complaint_rate, guard_bounce_rate
+               FROM ludy_email.marketing_setting
+              WHERE org_id = $1`,
+            [orgA.orgId],
+          );
+          expect(rows[0]).toMatchObject({
+            guard_paused_at: new Date('2027-01-02T03:04:05.000Z'),
+            guard_pause_reason: 'hard_bounce_rate',
+            guard_complaint_rate: '0.00123',
+            guard_bounce_rate: '0.06789',
+          });
+        },
+      ),
     ).toEqual({ ok: true });
 
     // Org purge cleans up all E7 tables cleanly when org is offboarding with aged export.
