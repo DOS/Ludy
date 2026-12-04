@@ -21,8 +21,12 @@ DECLARE
   v_ctx jsonb := ludy_kernel.ctx_verified();
   v_pid int := pg_catalog.pg_backend_pid();
 BEGIN
-  IF TG_TABLE_NAME = 'conversation' AND NEW.parent_conversation_id IS NULL THEN
-    RETURN NEW;
+  -- Nested on purpose: PL/pgSQL plans a whole condition, so NEW.parent_conversation_id in an AND with the table test would fail on the
+  -- two tables that have no such column (record "new" has no field).
+  IF TG_TABLE_NAME = 'conversation' THEN
+    IF NEW.parent_conversation_id IS NULL THEN
+      RETURN NEW;
+    END IF;
   END IF;
   IF v_ctx IS NULL THEN
     IF nullif(pg_catalog.current_setting('ludy.org_id', true), '') IS NOT NULL
@@ -40,7 +44,7 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
-  IF v_ctx ->> 'actor' IS DISTINCT FROM 'system' OR (v_ctx ->> 'org')::uuid IS DISTINCT FROM OLD.org_id THEN
+  IF v_ctx ->> 'actor' IS DISTINCT FROM 'system' OR (v_ctx ->> 'org')::uuid IS DISTINCT FROM OLD.org_id OR NEW.org_id IS DISTINCT FROM OLD.org_id THEN
     RAISE EXCEPTION 'CONVERSATION_MOVE_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   RETURN NEW;

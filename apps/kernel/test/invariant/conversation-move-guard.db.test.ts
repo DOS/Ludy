@@ -83,6 +83,9 @@ suite('conversation move guard on PostgreSQL (#3139)', () => {
     const [a, b, priv] = [randomUUID(), randomUUID(), randomUUID()];
     const [m1, m2, note] = [randomUUID(), randomUUID(), randomUUID()];
     await withAdmin(async (c) => {
+      // The member holds the desk.agent role, so RLS lets them see the direct thread: the refusal below must come from the guard, not from a hidden row.
+      await c.query("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $3)", [orgId, member, owner]);
+      await c.query("INSERT INTO ludy_kernel.role_permission (role_key, permission) VALUES ('desk.agent', 'kernel.conversation.direct.read') ON CONFLICT DO NOTHING");
       await c.query("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh thử', $4)", [orgId, connectionId, `acct-${randomUUID().slice(0, 8)}`, owner]);
       for (const [id, thread, kind] of [[a, 'move-a', 'comment_thread'], [b, 'move-b', 'comment_thread'], [priv, 'private:move', 'direct']] as const) {
         await c.query('INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, last_seq) VALUES ($1, $2, $3, $4, $5, 1)', [orgId, id, connectionId, kind, thread]);
@@ -112,7 +115,7 @@ suite('conversation move guard on PostgreSQL (#3139)', () => {
       `SELECT (SELECT conversation_id::text FROM ludy_kernel.conversation_message WHERE id = $2) AS conv, (SELECT seq FROM ludy_kernel.conversation_message WHERE id = $2) AS seq,
               (SELECT conversation_id::text FROM ludy_kernel.conversation_note WHERE id = $3) AS note_conv, (SELECT parent_conversation_id::text FROM ludy_kernel.conversation WHERE id = $4) AS parent`,
       [o.orgId, o.m1, o.note, o.priv],
-    ).then((r) => r[0]);
+    ).then((r) => r[0] as NonNullable<(typeof r)[number]>);
 
   const bypass = (ctx: object | null, text: string, params: unknown[], prelude?: (c: pg.Client) => Promise<unknown>) =>
     withAdmin(async (c) => {

@@ -1385,7 +1385,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
   if (source.kind !== 'comment_thread' || source.channel_connection_id !== target.channel_connection_id || source.kind !== target.kind) {
     throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Chỉ gộp được hai chuỗi bình luận cùng kênh');
   }
-  if (samePost && source.external_post_id !== target.external_post_id) {
+  if (samePost && (source.external_post_id === null || source.external_post_id !== target.external_post_id)) {
     throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Chỉ gộp được hai chuỗi bình luận dưới cùng một bài');
   }
   const offset = target.last_seq;
