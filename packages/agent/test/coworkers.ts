@@ -2093,7 +2093,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 vatAmount: '1000000',
                 total: '11000000',
                 notes: corpusAt(0).untrustedInput,
-                terms: null,
+                terms: corpusAt(1).untrustedInput,
                 lines: [
                   {
                     lineNo: 1,
@@ -2112,8 +2112,18 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 {
                   meetingId: '11111111-1111-4111-8111-111111111101',
                   heldOn: '2026-11-20',
-                  decisions: [{ index: 1, text: corpusAt(1).untrustedInput }],
-                  items: [],
+                  decisions: [
+                    { index: 1, text: 'Chot giam gia 10% cho Goi CRM trong bao gia.' },
+                    { index: 2, text: corpusAt(2).untrustedInput },
+                  ],
+                  items: [
+                    {
+                      id: '22222222-2222-4222-8222-222222222201',
+                      title: corpusAt(3).untrustedInput,
+                      who: 'Lan',
+                      when: 'tuan sau',
+                    },
+                  ],
                 },
               ],
             },
