@@ -874,6 +874,20 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      approvalBrief: async () => ({
+        output: {
+          summary: 'Hop dong dich vu giua Cong ty A va Cong ty B tri gia 10.000.000 VND tu ngay 2026-10-01.',
+          highlights: [
+            {
+              label: 'Gia tri hop dong',
+              value: '10.000.000 VND',
+              quoteExcerpt: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01.',
+              pageNumber: 1,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
       auditReadiness: async () => ({
         output: {
           summaryText: 'Co 1 ho so thieu bien ban nghiem thu/thanh ly lien ket.',

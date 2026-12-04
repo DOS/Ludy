@@ -44,6 +44,7 @@ import {
   type SignAiFieldKeyPatch,
   type SignAiLogicSuggestion,
   type SignAiSuggestLogicResult,
+  type SignApprovalBriefResult,
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
   type SignBulkCheckListInput,
@@ -96,6 +97,7 @@ import {
   type SignAiProposedField,
   type SignAiRiskClause,
   type SignAiSource,
+  type SignApprovalBriefSource,
   type SignCommentDraftSource,
   type SignDiffSourceResult,
   type SignFollowupAiSourceResult,
@@ -127,6 +129,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'summarizeAuditReadiness'
       | 'draftNegotiationReply'
       | 'checkBulkList'
+      | 'checkApprovalBrief'
     >
   >;
 
@@ -2748,6 +2751,154 @@ export async function checkSignBulkList(
     }
     console.error('[sign-ai] bulk list check failed', error instanceof Error ? error.name : typeof error);
     return baseResult('failed', fallbackSummary);
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function generateSignApprovalBrief(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'execute' | 'query'>;
+  orgId: string;
+  actor: Actor;
+  envelopeId: string;
+  language?: 'vi' | 'en';
+  meter: 'runtime' | AiMeter;
+  meterOptions?: Parameters<typeof memberMeter>[2];
+}): Promise<SignApprovalBriefResult> {
+  const { ai, runtime, orgId, actor, envelopeId } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+
+  const source = await runtime.query<SignApprovalBriefSource>(
+    'sign.envelope.approval_brief_source',
+    { envelopeId },
+    { actor, orgId },
+  );
+
+  const buildResult = (
+    aiStatus: SignApprovalBriefResult['aiStatus'],
+    aiSummary: string | null,
+    aiHighlights: SignApprovalBriefResult['aiHighlights'],
+    proposedByAi: boolean,
+    warning: string | null,
+    costDisplay: string | null,
+  ): SignApprovalBriefResult => ({
+    envelopeId: source.envelopeId,
+    approvalStatus: source.approvalStatus,
+    approvalMode: source.approvalMode,
+    approvalRound: source.approvalRound,
+    approvalContentHash: source.approvalContentHash,
+    currentContentHash: source.currentContentHash,
+    contentChangedSinceApproval: source.contentChangedSinceApproval,
+    sourceKind: source.sourceKind,
+    title: source.title,
+    documentCount: source.documentCount,
+    signerCount: source.signerCount,
+    fieldCount: source.fieldCount,
+    depositConfigured: source.depositConfigured,
+    depositAmount: source.depositAmount,
+    depositCurrency: source.depositCurrency,
+    deterministicChecks: source.deterministicChecks,
+    aiStatus,
+    aiSummary,
+    aiHighlights,
+    proposedByAi,
+    warning,
+    costDisplay,
+  });
+
+  if (!ai.reader?.checkApprovalBrief || source.aiStopped) {
+    return buildResult('off', null, [], false, null, null);
+  }
+  if (source.pages.length === 0 || source.pages.every((p) => p.text.trim().length === 0)) {
+    return buildResult('no_text', null, [], false, null, null);
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy', null, [], false, null, null);
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignApprovalBriefSource>(
+      'sign.envelope.approval_brief_source',
+      { envelopeId, includePages: false },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runBrief = ai.reader.checkApprovalBrief.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      runBrief({
+        envelopeTitle: source.title,
+        sourceKind: source.sourceKind,
+        approvalMode: source.approvalMode,
+        signerCount: source.signerCount,
+        fieldCount: source.fieldCount,
+        depositConfigured: source.depositConfigured,
+        depositAmount: source.depositAmount,
+        depositCurrency: source.depositCurrency,
+        deterministicChecks: source.deterministicChecks,
+        pages: source.pages,
+        ...(params.language ? { language: params.language } : {}),
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return buildResult('off', null, [], false, null, null);
+    }
+
+    if (aiRes.kind === 'none') {
+      return buildResult(
+        aiRes.code === 'REFUSED' ? 'failed' : aiRes.code === 'NO_TEXT' ? 'no_text' : 'used',
+        null,
+        [],
+        false,
+        aiRes.code === 'REFUSED'
+          ? 'Một số nội dung tóm tắt chưa đủ căn cứ trong tài liệu đã được bỏ qua.'
+          : null,
+        null,
+      );
+    }
+
+    return buildResult(
+      'used',
+      aiRes.summary,
+      aiRes.highlights,
+      Boolean(aiRes.summary || aiRes.highlights.length > 0),
+      aiRes.droppedCount > 0
+        ? 'Một số ý gợi ý chưa khớp trích dẫn nguyên văn đã được lọc bỏ.'
+        : null,
+      null,
+    );
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off', null, [], false, null, null);
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget', null, [], false, null, null);
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] approval brief failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed', null, [], false, null, null);
   } finally {
     ticket.release();
   }
