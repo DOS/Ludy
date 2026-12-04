@@ -159,8 +159,8 @@ suite('team chat alert targets resealed after a key rotation on PostgreSQL (#863
       {
         level: 'warn',
         line:
-          `[credential-reseal] team chat alerts waiting for the Social module are sealed under a key this worker cannot open: ${keyA.id} (1). ` +
-          'Set that key again as CREDENTIAL_KEY_PREVIOUS, or save each team chat again once Social is on (docs/runbooks/credential-key.md)',
+          `[credential-reseal] module credentials waiting for disabled modules are sealed under a key this worker cannot open: ${keyA.id} (1). ` +
+          'Set that key again as CREDENTIAL_KEY_PREVIOUS, or re-save or re-create the affected credentials once their modules are on (docs/runbooks/credential-key.md)',
       },
     ]);
     const inUse = await resealCredentials({ runtime: worker, broker: onlyB, workerDb });

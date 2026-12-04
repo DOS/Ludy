@@ -76,14 +76,16 @@ describe('the capture shapes', () => {
     expect(() => zCaptureHeartbeat.parse({})).toThrow();
     expect(zCaptureHeartbeat.parse({ meetingId: '0195f2b0-0000-7000-8000-000000000001', end: true })).toEqual({ meetingId: '0195f2b0-0000-7000-8000-000000000001', end: true });
     expect(() => zCaptureHeartbeat.parse({ meetingId: '0195f2b0-0000-7000-8000-000000000001', end: 'yes' })).toThrow();
-    expect(zCaptureKind.options).toEqual(['extension', 'app', 'desktop']);
+    // `bot` is the meeting bot's kind (#6080, ADR-0052): only meetings.bot.start opens it, and a client that is held by it is told so.
+    expect(zCaptureKind.options).toEqual(['extension', 'app', 'desktop', 'bot']);
     expect(zCaptureRunning.parse({ kind: 'extension', since: '2027-01-20T07:02:00.000Z' })).toEqual({ kind: 'extension', since: '2027-01-20T07:02:00.000Z' });
     expect(zCaptureRunning.parse({ kind: 'desktop', since: '2027-01-20T07:02:00.000Z' })).toEqual({ kind: 'desktop', since: '2027-01-20T07:02:00.000Z' });
     // The capture that holds it is the caller's own, of another meeting (the recorder rule, #5917): `own` is true or absent, never false.
     expect(zCaptureRunning.parse({ kind: 'extension', since: '2027-01-20T07:02:00.000Z', own: true })).toEqual({ kind: 'extension', since: '2027-01-20T07:02:00.000Z', own: true });
     expect(() => zCaptureRunning.parse({ kind: 'app', since: 'x', own: false })).toThrow();
     expect(() => zCaptureRunning.parse({ kind: 'extension', since: 'x', userId: 'u' })).toThrow();
-    expect(() => zCaptureRunning.parse({ kind: 'bot', since: 'x' })).toThrow();
+    expect(zCaptureRunning.parse({ kind: 'bot', since: '2027-01-20T07:02:00.000Z' })).toEqual({ kind: 'bot', since: '2027-01-20T07:02:00.000Z' });
+    expect(() => zCaptureRunning.parse({ kind: 'phone', since: 'x' })).toThrow();
   });
 
   it('suggests the recorder\'s near events with an id, and at most one to ask about (#5830)', () => {

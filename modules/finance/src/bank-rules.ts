@@ -15,7 +15,7 @@
 // definer alone.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { voucherCode, zId, type BankPartyRule } from '@ludy/kernel-contract';
+import { BANK_PARTY_ACCOUNT_KEY_VERSION, bankAccountRuleKey, voucherCode, zId, type BankPartyRule } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
@@ -29,8 +29,9 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 export const BANK_RULE_LIST_LIMIT = 500;
 // The version of each key derivation (the words: domain/bank-rule-key.ts; the account: its digits), part of what is hashed, so a change
 // to one never orphans the rules of the other.
-export const BANK_KEY_VERSIONS = { text: 1, account: 1 } as const;
-const hashed = (kind: 'text' | 'account', key: string) => `${BANK_KEY_VERSIONS[kind]}:${key}`;
+// The account key is built by kernel-contract, which the personal-data erasure uses too (#2484), so a learned account rule and its erasure never drift apart.
+export const BANK_KEY_VERSIONS = { text: 1, account: BANK_PARTY_ACCOUNT_KEY_VERSION } as const;
+const hashed = (kind: 'text' | 'account', key: string) => (kind === 'account' ? bankAccountRuleKey(key) : `${BANK_KEY_VERSIONS.text}:${key}`);
 
 // The parties whose rule this line hits, in the line's org and legal entity: by the key of its words (kind 'text') and by its
 // counterparty account number (kind 'account', #2402). A rule whose voucher was reversed since (a wrong match undone) teaches no
@@ -51,7 +52,12 @@ export async function learnedParties(
         SELECT 1 FROM ludy_finance.journal_entry j
         JOIN ludy_finance.journal_entry x ON x.org_id = j.org_id AND x.reverses_entry_id = j.id
         WHERE j.org_id = r.org_id AND j.source_id = r.source_voucher_id AND j.source_type = ${VOUCHER_SOURCE} AND j.reverses_entry_id IS NULL)`.execute(ctx.trx);
-  return { text: rows.filter((r) => r.kind === 'text').map((r) => r.party_id), account: rows.filter((r) => r.kind === 'account').map((r) => r.party_id) };
+  const accountHits = rows.filter((r) => r.kind === 'account').map((r) => r.party_id);
+  // The org's own number says nothing about the other side (a bank prints the holder's own account on fees and interest), so an `account` rule never speaks for it, however it was
+  // learned: a rule made before the number was recorded in Settings stops matching (#2484). The `text` rule of the line's words still applies. Asked only when an `account` rule hit,
+  // so a line costs no extra query otherwise, and under the caller's own scope, as learnFromVoucher asks it.
+  const own = accountHits.length > 0 && account !== null && (await mappedAccounts(ctx, account)).length > 0;
+  return { text: rows.filter((r) => r.kind === 'text').map((r) => r.party_id), account: own ? [] : accountHits };
 }
 
 // Writes the rules a user's own choice of party teaches, inside finance.voucher.record: one for the line's words and one for its

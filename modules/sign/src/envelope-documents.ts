@@ -33,6 +33,7 @@ import {
   SIGN_WRITERS,
   actorLabelOfCtx,
   assertDraftEnvelopeStatus,
+  assertEnvelopeDraftUnlocked,
   assertSignSourceFileConfidentiality,
   requireSignSourceFile,
   userIdOf,
@@ -59,6 +60,7 @@ async function lockDraftEnvelope(ctx: CommandContext, envelopeId: string) {
   await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
   assertCanActOnMeetingMinutesEnvelope(ctx, row, userIdOf(ctx));
   assertDraftEnvelopeStatus(row.status);
+  assertEnvelopeDraftUnlocked(row);
   if (row.direct_link_id !== null || row.pending_merge_values_json !== null) {
     throw new DomainError(
       'SIGN_INVALID_SOURCE',
@@ -133,6 +135,9 @@ export const envelopeDocumentAdd = defineCommand({
 
     let nextIndex: number;
     if (existingDocs.length === 0) {
+      if (!row.source_file_id || !row.source_storage_key || !row.source_generation) {
+        throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
+      }
       const baseFile = await ctx.trx
         .selectFrom('ludy_kernel.file')
         .select(['size_bytes'])
@@ -570,6 +575,10 @@ export const packetConsistencySource = defineQuery({
       .where('envelope_id', '=', env.id)
       .execute();
 
+    if (docs.length === 0 && (!env.source_storage_key || !env.source_generation)) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
+    }
+
     const resolvedDocs =
       docs.length > 0
         ? docs.map((d) => ({
@@ -587,8 +596,8 @@ export const packetConsistencySource = defineQuery({
               id: null,
               docIndex: 1,
               title: env.title,
-              storageKey: env.source_storage_key,
-              generation: env.source_generation,
+              storageKey: env.source_storage_key!,
+              generation: env.source_generation!,
               sourceSha256: env.source_sha256,
               inspectStatus: env.inspect_status,
               pageCount: env.page_count,

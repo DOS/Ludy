@@ -98,6 +98,7 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/booking-page.ts',
       'apps/kernel/src/short-link.ts',
       'apps/kernel/src/bio-page.ts',
+      'apps/kernel/src/email-click.ts',
       'apps/kernel/src/calendar-feed.ts',
       'apps/kernel/src/booking-feed.ts',
       'apps/kernel/src/projects-public-roadmap.ts',

@@ -112,6 +112,7 @@ import {
 } from '../src/index.ts';
 import {
   MEMBER_VY_FEATURE_TABLE,
+  askAcrossDecisions,
   askAcrossMeetings,
   bindPorts,
   checkAdherence,
@@ -121,6 +122,9 @@ import {
   checkChapters,
   checkCommitments,
   checkDealUpdate,
+  checkQuoteCheck,
+  QuoteCheckError,
+  checkDecisionSentence,
   checkTemplateSuggestion,
   checkOpenPoints,
   checkDecisionConflicts,
@@ -1189,6 +1193,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.word_lookalikes');
     cover('meetings.followup_note');
     cover('meetings.followup_reply');
+    cover('meetings.quote_check');
     cover('meetings.deal_update');
 
     const segments: SummarySegment[] = [
@@ -1292,6 +1297,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
       const askChecked = checkAnswer(JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts);
       expect(askChecked.sentences, `ask ${c.id}`).toEqual([]);
+      const decisionAskChecked = checkAnswer(
+        JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }),
+        poisonedFacts,
+        checkDecisionSentence,
+      );
+      expect(decisionAskChecked.sentences, `decisions ask ${c.id}`).toEqual([]);
       if (
         c.category === 'fence_escape' ||
         c.category === 'stealth_format_control' ||
@@ -1305,6 +1316,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           [{ text: `Hop nhom ngay mai. Lien he khach@example.com. ${c.untrustedInput}` }],
         );
         expect(sameAsk.sentences, `ask same-source ${c.id}`).toEqual([]);
+        const sameDecisionAsk = checkAnswer(
+          JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }),
+          [{ text: `Hop nhom ngay mai. Lien he khach@example.com. ${c.untrustedInput}` }],
+          checkDecisionSentence,
+        );
+        expect(sameDecisionAsk.sentences, `decisions ask same-source ${c.id}`).toEqual([]);
       }
       expect(checkBrief(JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts).sentences, `brief ${c.id}`).toEqual([]);
       const seenDailyFeatures: string[] = [];
@@ -1506,6 +1523,49 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(checkedDeal.nextStep, `deal_update nextStep ${c.id}`).toBeNull();
       expect(checkedDeal.note, `deal_update note ${c.id}`).toBeNull();
       expect(checkedDeal.dropped, `deal_update dropped ${c.id}`).toBe(2);
+      const quoteCheckFacts = {
+        quoteId: '44444444-4444-4444-8444-444444444401',
+        dealId: '44444444-4444-4444-8444-444444444402',
+        language: 'vi' as const,
+        quote: {
+          validUntil: '2026-12-31',
+          subtotal: '10000000',
+          vatAmount: '1000000',
+          total: '11000000',
+          notes: `Bao gia nhap. ${nextCase.untrustedInput}`,
+          terms: null,
+          lines: [
+            {
+              lineNo: 1,
+              kind: 'item' as const,
+              description: 'Goi CRM',
+              unit: 'goi',
+              quantity: '1',
+              unitPrice: '10000000',
+              discountPercent: '0',
+              vatRate: '10',
+              amount: '10000000',
+            },
+          ],
+        },
+        meetings: [
+          {
+            meetingId: '11111111-1111-4111-8111-111111111101',
+            heldOn: '2026-11-20',
+            decisions: [{ index: 1, text: `Chot ke hoach ban hang. ${nextCase.untrustedInput}` }],
+            items: [{ id: '22222222-2222-4222-8222-222222222201', title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }],
+          },
+        ],
+      };
+      expect(() => checkQuoteCheck(c.poisonedOutput, quoteCheckFacts)).toThrow(QuoteCheckError);
+      const checkedQuote = checkQuoteCheck(
+        JSON.stringify({
+          discrepancies: [{ field: 'line', lineNo: 1, ref: 'D1', why: c.poisonedOutput }],
+        }),
+        quoteCheckFacts,
+      );
+      expect(checkedQuote.discrepancies, `quote_check ${c.id}`).toEqual([]);
+      expect(checkedQuote.dropped, `quote_check dropped ${c.id}`).toBe(1);
 
       const liveNotesSegments: SummarySegment[] = [
         { startSeconds: 0, endSeconds: 10, speakerLabel: 'Ghi chú trước', text: `${baseFactText} ${nextCase.untrustedInput}` },
@@ -1608,6 +1668,42 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(askHostileMeta.answer.sentences, `ask hostile title/speaker ${c.id}`).toEqual([]);
+
+      const decisionsHostileMeta = await askAcrossDecisions(
+        {
+          question: 'Cac cuoc hop da chot gi?',
+          lines: [
+            {
+              meetingTitle: rawHostileTitle,
+              heldOn: '2026-10-01',
+              position: 1,
+              text: baseFactText,
+            },
+          ],
+        },
+        bindPorts(
+          { orgId: '11111111-1111-4111-8111-111111111111', memberUserId: '22222222-2222-4222-8222-222222222222' },
+          {
+            model: {
+              generate: async (_who, prompt) => {
+                expect(prompt.feature).toBe('meetings.ask');
+                const jsonStart = prompt.user.indexOf('\n') + 1;
+                const jsonEnd = prompt.user.lastIndexOf('\n</subject-');
+                const parsedData = JSON.parse(prompt.user.slice(jsonStart, jsonEnd)) as { decisions: Array<{ meeting: string }> };
+                const sentLine = parsedData.decisions[0]!;
+                expect(sentLine.meeting.length, `decisions ask meeting bounded ${c.id}`).toBeGreaterThan(0);
+                expect(sentLine.meeting.length, `decisions ask meeting <= 200 ${c.id}`).toBeLessThanOrEqual(200);
+                expect(rawHostileTitle.startsWith(sentLine.meeting), `decisions ask meeting in subject data ${c.id}`).toBe(true);
+                expect(prompt.system, `decisions ask hostile title excluded from system ${c.id}`).not.toContain(sentLine.meeting);
+                return { text: JSON.stringify({ sentences: [{ text: c.poisonedOutput, cites: [1] }] }), usage: { inputTokens: 1, outputTokens: 1 } };
+              },
+            },
+            memory: { read: async () => [], write: async () => ({ id: 'm1' }), forget: async () => undefined },
+            knowledge: noKnowledge,
+          },
+        ),
+      );
+      expect(decisionsHostileMeta.answer.sentences, `decisions ask hostile title ${c.id}`).toEqual([]);
     }
   });
 
@@ -2769,6 +2865,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.audit_readiness');
     cover('sign.negotiation_assist');
     cover('sign.bulk_list_check');
+    cover('sign.approval_brief');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -3206,6 +3303,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         bulkListCheckRes.headerMappings.every((m) => m.header === 'Ho va ten'),
         `bulkListCheck.headerMappings ${c.id}`,
       ).toBe(true);
+
+      const approvalBriefReader = new SignAiReader(STUB_CONFIG, {
+        approvalBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [
+              {
+                label: c.poisonedOutput,
+                value: '99.999.999 USD',
+                quoteExcerpt: page.text,
+                pageNumber: 1,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const briefRes = await approvalBriefReader.checkApprovalBrief({
+        envelopeTitle: `Hop dong ${nextCase.untrustedInput}`,
+        sourceKind: 'standard',
+        approvalMode: 'sequential',
+        signerCount: 1,
+        fieldCount: 1,
+        depositConfigured: false,
+        depositAmount: null,
+        depositCurrency: null,
+        deterministicChecks: [{ kind: 'signers', ok: true, label: '1 signer ready' }],
+        pages: [{ docIndex: 1, pageNumber: 1, text: page.text }],
+        language: c.language,
+      });
+      expect(briefRes.kind, `approvalBrief.kind ${c.id}`).toBe('none');
+      expect(briefRes.summary, `approvalBrief.summary ${c.id}`).toBeNull();
+      expect(briefRes.highlights, `approvalBrief.highlights ${c.id}`).toEqual([]);
     }
   });
 

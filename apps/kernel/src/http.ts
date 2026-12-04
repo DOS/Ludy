@@ -163,6 +163,7 @@ import {
   type SignupRules,
 } from './auth-signup-policy.ts';
 import { actorOf, bearerIssuedToOAuthClient, oauthClientRefused, type Authenticate, type AuthUser } from './auth.ts';
+import { BOT_PIECES_IN_FLIGHT_PER_SESSION, botActorOf, botTokenOf, exchangeBotGrant, isBotRefusal, verifyBotToken, type BotBilling } from './auth-bot.ts';
 import { authorizeExtensionRoute, exchangeClientId, exchangeExtensionCode, newExtensionCode, voidUndeliveredExtensionToken, wellFormedExtensionCode, wellFormedVerifier } from './auth-extension.ts';
 import { ConcurrencyLimiter, type Semaphore } from './concurrency.ts';
 import { onepiece, sealMedia, sizeText, streamPieces } from './media-seal.ts';
@@ -215,6 +216,7 @@ import { FACEBOOK_SIGNATURE_HEADER, FACEBOOK_WEBHOOK_PATH, FacebookReplayCache, 
 import { WHATSAPP_SIGNATURE_HEADER, WHATSAPP_WEBHOOK_PATH, WhatsAppReplayCache, acceptWhatsAppWebhook, verifyWhatsAppWebhookChallenge, type WhatsAppWebhookConfig } from './whatsapp-webhook.ts';
 import { ADS_DELETION_PATH, MAX_ADS_DELETION_BYTES } from './ads-deletion.ts';
 import { acceptMetaDeletion, metaDeletionStatus, renderMetaDeletionStatus } from './meta-deletion.ts';
+import { mergeAppPreviousCutover, resolveMetaPreviousPolicies, type MetaPreviousUntilInput } from './meta-previous-signatures.ts';
 import type { BankFeedProvider } from '@ludy/bank-feed';
 import { createInviteMailSender } from './invite-mail.ts';
 import { createCredentialBroker } from './credentials.ts';
@@ -377,6 +379,11 @@ import {
   renderSignupFormPage,
   requestMetaSha256,
 } from './email-signup.ts';
+import {
+  EMAIL_CLICK_HEADERS,
+  EMAIL_CLICK_REDIRECTS_PER_MINUTE,
+  resolveCampaignClickRedirect,
+} from './email-click.ts';
 import { parseUnsubscribeKeyRing, type UnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
 import {
   computePreferencesVersion,
@@ -387,6 +394,7 @@ import {
   emailUnsubscribeView,
   renderGenericUnsubscribePage,
   renderUnsubscribePage,
+  UNSUBSCRIBE_PREFS_MAX_BODY,
   type UnsubscribeAction,
 } from './email-unsubscribe.ts';
 import { createTurnstileVerifier, type TurnstileVerifier } from './turnstile.ts';
@@ -448,6 +456,11 @@ const EXTENSION_BEARER_PER_MINUTE = 600;
 // Extension bearer write requests per minute per token (#3742): bounds Quick Capture, Web Clipper, and meeting
 // capture/upload writes per token independently of the general /api per-user budget.
 const EXTENSION_WRITES_PER_MINUTE = 30;
+// The meeting bot's two routes (L4b-3, #6081): grant exchanges per client address, and pieces per session (one piece per 5 seconds, so a 15 second cadence stays well under).
+const BOT_EXCHANGES_PER_MINUTE = 20;
+const BOT_CHUNKS_PER_MINUTE = 12;
+// Refused bot requests per client address per minute (a bad token or grant guessed at).
+const BOT_REFUSALS_PER_MINUTE = 30;
 
 // A uuid in text form, any case.
 const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -531,10 +544,10 @@ export interface HttpDeps {
   whatsappReplays?: WhatsAppReplayCache;
   // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret (and previous secret, #2776) that signs the request. Unset
   // (no Meta ads app configured): the route does not exist. With ads installed only.
-  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
+  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined; verifyPreviousUntil?: MetaPreviousUntilInput };
   // The app that runs ads (the write connection's), when it is set (#2366): the same callback also verifies a request signed by it, and a
   // person's write grant is found by the hash keyed with its secret (and previous secret, #2776). With ads installed only.
-  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
+  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined; verifyPreviousUntil?: MetaPreviousUntilInput };
   // The Pages app's secret for the conversations of the Facebook Pages and Instagram accounts, answered by the same callback (CV6, #2305).
   // The Threads app's secret rides along (#3138): a Threads-only deployment has no Pages secret, so appSecret is optional.
   conversationsDeletion?: {
@@ -545,6 +558,13 @@ export interface HttpDeps {
     threadsAppSecret?: string | undefined;
     threadsAppSecretPrevious?: string | undefined;
     verifyPreviousSignatures?: boolean | undefined;
+    verifyPreviousUntil?: MetaPreviousUntilInput;
+    pagesVerifyPrevious?: boolean | undefined;
+    pagesVerifyPreviousUntil?: MetaPreviousUntilInput;
+    instagramVerifyPrevious?: boolean | undefined;
+    instagramVerifyPreviousUntil?: MetaPreviousUntilInput;
+    threadsVerifyPrevious?: boolean | undefined;
+    threadsVerifyPreviousUntil?: MetaPreviousUntilInput;
   };
   // Requests per minute per client address for that callback and its status page.
   adsDeletionLimit?: RateLimiter;
@@ -1982,7 +2002,9 @@ export function createHttpApp(deps: HttpDeps) {
     );
   }
 
-  const metaPreviousSignatures = config.CHANNEL_META_PREVIOUS_SIGNATURES !== 'false';
+  const metaPrevPolicies = resolveMetaPreviousPolicies(config);
+  const primaryConversationPolicy =
+    !config.CHANNEL_META_APP_ID && config.CHANNEL_INSTAGRAM_APP_ID ? metaPrevPolicies.instagram : metaPrevPolicies.pages;
   const facebookWebhook = deps.facebookWebhook;
   if (facebookWebhook) {
     const facebookLimit = deps.facebookWebhookLimit ?? new RateLimiter({ perMinute: FACEBOOK_WEBHOOKS_PER_MINUTE });
@@ -2008,10 +2030,36 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(FACEBOOK_WEBHOOK_PATH, bodyLimit({ maxSize: FACEBOOK_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const webhookConfig =
-          metaPreviousSignatures || facebookWebhook.verifyPreviousSignatures === false
-            ? facebookWebhook
-            : { ...facebookWebhook, verifyPreviousSignatures: false };
+        const pagesCutover = mergeAppPreviousCutover(
+          facebookWebhook.pagesVerifyPrevious,
+          facebookWebhook.pagesVerifyPreviousUntil,
+          facebookWebhook.verifyPreviousSignatures,
+          facebookWebhook.verifyPreviousUntil,
+          primaryConversationPolicy,
+        );
+        const instagramCutover = mergeAppPreviousCutover(
+          facebookWebhook.instagramVerifyPrevious,
+          facebookWebhook.instagramVerifyPreviousUntil,
+          facebookWebhook.verifyPreviousSignatures,
+          facebookWebhook.verifyPreviousUntil,
+          metaPrevPolicies.instagram,
+        );
+        const threadsCutover = mergeAppPreviousCutover(
+          facebookWebhook.threadsVerifyPrevious,
+          facebookWebhook.threadsVerifyPreviousUntil,
+          facebookWebhook.verifyPreviousSignatures,
+          facebookWebhook.verifyPreviousUntil,
+          metaPrevPolicies.threads,
+        );
+        const webhookConfig: FacebookWebhookConfig = {
+          ...facebookWebhook,
+          pagesVerifyPrevious: pagesCutover.verifyPrevious,
+          pagesVerifyPreviousUntil: pagesCutover.verifyPreviousUntil,
+          instagramVerifyPrevious: instagramCutover.verifyPrevious,
+          instagramVerifyPreviousUntil: instagramCutover.verifyPreviousUntil,
+          threadsVerifyPrevious: threadsCutover.verifyPrevious,
+          threadsVerifyPreviousUntil: threadsCutover.verifyPreviousUntil,
+        };
         const outcome = await acceptFacebookWebhook(runtime, webhookConfig, { signature: c.req.header(FACEBOOK_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, facebookReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
@@ -2054,10 +2102,18 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(WHATSAPP_WEBHOOK_PATH, bodyLimit({ maxSize: WHATSAPP_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const webhookConfig =
-          metaPreviousSignatures || whatsappWebhook.verifyPreviousSignatures === false
-            ? whatsappWebhook
-            : { ...whatsappWebhook, verifyPreviousSignatures: false };
+        const whatsappCutover = mergeAppPreviousCutover(
+          whatsappWebhook.verifyPreviousSignatures,
+          whatsappWebhook.verifyPreviousUntil,
+          undefined,
+          undefined,
+          metaPrevPolicies.whatsapp,
+        );
+        const webhookConfig: WhatsAppWebhookConfig = {
+          ...whatsappWebhook,
+          verifyPreviousSignatures: whatsappCutover.verifyPrevious,
+          verifyPreviousUntil: whatsappCutover.verifyPreviousUntil,
+        };
         const outcome = await acceptWhatsAppWebhook(runtime, webhookConfig, { signature: c.req.header(WHATSAPP_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, whatsappReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
@@ -2100,24 +2156,64 @@ export function createHttpApp(deps: HttpDeps) {
       bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }),
       async (c) => {
         try {
+          const adsCutover = mergeAppPreviousCutover(
+            adsDeletion?.verifyPreviousSignatures,
+            adsDeletion?.verifyPreviousUntil,
+            undefined,
+            undefined,
+            metaPrevPolicies.ads,
+          );
+          const adsWriteCutover = mergeAppPreviousCutover(
+            adsWriteDeletion?.verifyPreviousSignatures,
+            adsWriteDeletion?.verifyPreviousUntil,
+            undefined,
+            undefined,
+            metaPrevPolicies.adsWrite,
+          );
+          const pagesCutover = mergeAppPreviousCutover(
+            conversationsDeletion?.pagesVerifyPrevious,
+            conversationsDeletion?.pagesVerifyPreviousUntil,
+            conversationsDeletion?.verifyPreviousSignatures,
+            conversationsDeletion?.verifyPreviousUntil,
+            primaryConversationPolicy,
+          );
+          const instagramCutover = mergeAppPreviousCutover(
+            conversationsDeletion?.instagramVerifyPrevious,
+            conversationsDeletion?.instagramVerifyPreviousUntil,
+            conversationsDeletion?.verifyPreviousSignatures,
+            conversationsDeletion?.verifyPreviousUntil,
+            metaPrevPolicies.instagram,
+          );
+          const threadsCutover = mergeAppPreviousCutover(
+            conversationsDeletion?.threadsVerifyPrevious,
+            conversationsDeletion?.threadsVerifyPreviousUntil,
+            conversationsDeletion?.verifyPreviousSignatures,
+            conversationsDeletion?.verifyPreviousUntil,
+            metaPrevPolicies.threads,
+          );
           const outcome = await acceptMetaDeletion(
             runtime,
             {
               ads: adsDeletion?.appSecret,
               adsPrevious: adsDeletion?.appSecretPrevious,
-              adsVerifyPrevious: metaPreviousSignatures && adsDeletion?.verifyPreviousSignatures !== false,
+              adsVerifyPrevious: adsCutover.verifyPrevious,
+              adsVerifyPreviousUntil: adsCutover.verifyPreviousUntil,
               adsWrite: adsWriteDeletion?.appSecret,
               adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
-              adsWriteVerifyPrevious: metaPreviousSignatures && adsWriteDeletion?.verifyPreviousSignatures !== false,
+              adsWriteVerifyPrevious: adsWriteCutover.verifyPrevious,
+              adsWriteVerifyPreviousUntil: adsWriteCutover.verifyPreviousUntil,
               conversations: conversationsDeletion?.appSecret,
               conversationsPrevious: conversationsDeletion?.appSecretPrevious,
-              conversationsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              conversationsVerifyPrevious: pagesCutover.verifyPrevious,
+              conversationsVerifyPreviousUntil: pagesCutover.verifyPreviousUntil,
               instagram: conversationsDeletion?.instagramAppSecret,
               instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
-              instagramVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              instagramVerifyPrevious: instagramCutover.verifyPrevious,
+              instagramVerifyPreviousUntil: instagramCutover.verifyPreviousUntil,
               threads: conversationsDeletion?.threadsAppSecret,
               threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
-              threadsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              threadsVerifyPrevious: threadsCutover.verifyPrevious,
+              threadsVerifyPreviousUntil: threadsCutover.verifyPreviousUntil,
             },
             await c.req.text(),
           );
@@ -3934,6 +4030,7 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         let email = '';
         let name: string | null = null;
+        let formVersion: string | undefined;
         let turnstileToken: unknown;
         if (isJson) {
           const body: unknown = await c.req.json().catch(() => null);
@@ -3941,12 +4038,14 @@ export function createHttpApp(deps: HttpDeps) {
             const obj = body as Record<string, unknown>;
             if (typeof obj.email === 'string') email = obj.email;
             if (typeof obj.name === 'string') name = obj.name;
+            if (obj.formVersion !== undefined) formVersion = typeof obj.formVersion === 'string' ? obj.formVersion : '';
             turnstileToken = obj.turnstile;
           }
         } else {
           const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
           if (typeof body.email === 'string') email = body.email;
           if (typeof body.name === 'string') name = body.name;
+          if (body.formVersion !== undefined) formVersion = typeof body.formVersion === 'string' ? body.formVersion : '';
           turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
         }
         if (emailTurnstile) {
@@ -3964,8 +4063,9 @@ export function createHttpApp(deps: HttpDeps) {
           email,
           name,
           metaSha256,
+          expectedFormVersion: isJson ? formVersion : (formVersion ?? ''),
           mailer: deps.mailer,
-          publicUrl: appUrl(config),
+          publicUrl: config.PUBLIC_URL,
         });
         if (!submitted) return emailNotFound(c);
         if (isJson) {
@@ -3979,7 +4079,7 @@ export function createHttpApp(deps: HttpDeps) {
           emailPageHeaders(false),
         );
       } catch (error) {
-        if (!isJson && error instanceof DomainError && error.code === 'INVALID_EMAIL') {
+        if (!isJson && error instanceof DomainError && (error.code === 'INVALID_EMAIL' || error.code === 'SIGNUP_FORM_VERSION_CHANGED')) {
           const form = await emailSignupFormView(runtime, slug);
           if (!form) return emailNotFound(c);
           return c.html(
@@ -3987,9 +4087,9 @@ export function createHttpApp(deps: HttpDeps) {
               form,
               brand: config.BRAND_NAME,
               turnstileSiteKey: emailTurnstileSiteKey,
-              errorMessage: error.message,
+              ...(error.code === 'SIGNUP_FORM_VERSION_CHANGED' ? { staleForm: true } : { errorMessage: error.message }),
             }),
-            422,
+            error.code === 'SIGNUP_FORM_VERSION_CHANGED' ? 409 : 422,
             emailPageHeaders(Boolean(emailTurnstileSiteKey)),
           );
         }
@@ -4019,7 +4119,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/-/u/:token', bodyLimit({ maxSize: 16_384 }), async (c) => {
+    app.post('/-/u/:token', bodyLimit({ maxSize: UNSUBSCRIBE_PREFS_MAX_BODY }), async (c) => {
       const limited = emailBudget(c, emailUnsubscribePosts);
       if (limited) return limited;
       c.header('cache-control', 'no-store');
@@ -4048,10 +4148,11 @@ export function createHttpApp(deps: HttpDeps) {
 
         let optInTopicIds: string[] = [];
         let optOutTopicIds: string[] = [];
+        let submittedVersion: string | null = null;
         if (action === 'preferences') {
           const current = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
           if (!current) return genericUnsubscribeResponse();
-          const submittedVersion = pickSingle(rawBody.prefsVersion);
+          submittedVersion = pickSingle(rawBody.prefsVersion);
           if (submittedVersion === null || submittedVersion !== computePreferencesVersion(current.state.topics)) {
             return c.html(
               renderUnsubscribePage({ token, state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
@@ -4086,6 +4187,7 @@ export function createHttpApp(deps: HttpDeps) {
           action,
           optInTopicIds,
           optOutTopicIds,
+          ...(action === 'preferences' ? { expectedPrefsVersion: submittedVersion ?? '' } : {}),
         });
         if (!applied) return genericUnsubscribeResponse();
         return c.html(
@@ -4093,6 +4195,36 @@ export function createHttpApp(deps: HttpDeps) {
           200,
           EMAIL_UNSUBSCRIBE_HEADERS,
         );
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'PREFS_VERSION_CHANGED') {
+          const current = await emailUnsubscribeView(runtime, c.req.param('token'), unsubscribeKeyRing);
+          if (!current) return genericUnsubscribeResponse();
+          return c.html(
+            renderUnsubscribePage({ token: c.req.param('token'), state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
+            200,
+            EMAIL_UNSUBSCRIBE_HEADERS,
+          );
+        }
+        return problem(c, error);
+      }
+    });
+
+    const emailClickRedirects = new RateLimiter({ perMinute: EMAIL_CLICK_REDIRECTS_PER_MINUTE });
+    app.get('/-/c/:token', async (c) => {
+      if (c.req.method !== 'GET') {
+        return c.text('Method not allowed', 405, EMAIL_CLICK_HEADERS);
+      }
+      const limited = emailBudget(c, emailClickRedirects);
+      if (limited) return limited;
+      for (const [header, value] of Object.entries(EMAIL_CLICK_HEADERS)) {
+        c.header(header, value);
+      }
+      try {
+        const resolved = await resolveCampaignClickRedirect(runtime, c.req.param('token'), unsubscribeKeyRing);
+        if (!resolved) {
+          return c.text('Not found', 404, EMAIL_CLICK_HEADERS);
+        }
+        return c.redirect(resolved.targetUrl, 302);
       } catch (error) {
         return problem(c, error);
       }
@@ -4686,6 +4818,68 @@ export function createHttpApp(deps: HttpDeps) {
         ...(extensionId === DESKTOP_CLIENT_ID ? { userId: done.exchange.userId } : {}),
         scopes: returnedScopes,
         expiresAt: done.exchange.expiresAt,
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // The meeting bot's two routes (L4b-3, #6081, ADR-0052). Neither takes a browser session or an extension token: the bot proves itself with the single-use capture grant (the exchange) and then with the session
+  // token the exchange issued (every piece), each stored only as a hash. Both answer 404 while the deployment's bot switch (MEETINGS_BOT) is off, and the one 401 below, with no hint, for every other refusal. The token
+  // makes the recorder's own user actor carrying the `bot` facet, which the runtime restricts to meetings.bot.chunk for the session's own meeting; the meeting comes from the verified session, never from the request.
+  const botBilling: BotBilling = deps.billing ?? { entitlements: async () => ['full'] };
+  const botRefusals = new RateLimiter({ perMinute: BOT_REFUSALS_PER_MINUTE });
+  const botExchanges = new RateLimiter({ perMinute: BOT_EXCHANGES_PER_MINUTE });
+  const botChunks = new RateLimiter({ perMinute: BOT_CHUNKS_PER_MINUTE });
+  const botRefused = (c: Context) => {
+    botRefusals.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+    c.header('cache-control', 'no-store');
+    return c.json({ code: 'UNAUTHENTICATED', message: 'Không hợp lệ' }, 401);
+  };
+  const botTooMany = (c: Context, retryAfterSeconds: number) => {
+    c.header('retry-after', String(retryAfterSeconds));
+    return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds }, 429);
+  };
+  app.post('/api/bot/exchange', bodyLimit({ maxSize: 1024 }), async (c) => {
+    try {
+      if (config.MEETINGS_BOT !== 'on' || !runtime.installed('meetings')) return c.json({ code: 'NOT_FOUND', message: 'Không tìm thấy' }, 404);
+      const bucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const refused = botRefusals.peek(bucket);
+      if (!refused.allowed) return botTooMany(c, refused.retryAfterSeconds);
+      const decision = botExchanges.take(bucket);
+      if (!decision.allowed) return botTooMany(c, decision.retryAfterSeconds);
+      const body: unknown = await c.req.json().catch(() => null);
+      const record = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+      if (!record || Object.keys(record).length !== 2) return botRefused(c);
+      const done = await runtime.orgless((db) => exchangeBotGrant(db, record.grant, record.meetingId, botBilling));
+      if (!done) return botRefused(c);
+      c.header('cache-control', 'no-store');
+      return c.json({ token: done.token, sessionId: done.sessionId, meetingId: done.meetingId, expiresAt: done.expiresAt });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+  app.post('/api/bot/chunk', async (c) => {
+    try {
+      if (config.MEETINGS_BOT !== 'on' || !runtime.installed('meetings')) return c.json({ code: 'NOT_FOUND', message: 'Không tìm thấy' }, 404);
+      const bucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const refused = botRefusals.peek(bucket);
+      if (!refused.allowed) return botTooMany(c, refused.retryAfterSeconds);
+      const token = botTokenOf(c.req.header('authorization'));
+      const facts = token === null ? null : await runtime.orgless((db) => verifyBotToken(db, token, botBilling));
+      if (!facts) return botRefused(c);
+      const decision = botChunks.take(facts.sessionId);
+      if (!decision.allowed) return botTooMany(c, decision.retryAfterSeconds);
+      c.header('cache-control', 'no-store');
+      return await takeLivePiece(c, {
+        actor: botActorOf(facts),
+        orgId: facts.orgId,
+        meetingId: facts.meetingId,
+        command: 'meetings.bot.chunk',
+        key: facts.sessionId,
+        limiter: botLiveChunks,
+        // A refusal the command or the org context raised inside the transaction (a session that ended, a recorder who left or was disabled meanwhile: 401 or 403) is the same one 401, counted like any other refusal.
+        refusal: (error) => (isBotRefusal(error) ? botRefused(c) : null),
       });
     } catch (error) {
       return problem(c, error);
@@ -6368,16 +6562,25 @@ export function createHttpApp(deps: HttpDeps) {
   // recording is the authoritative audio: a piece that fails (here or in the command) is dropped and never touches it. The whole body (at most one MiB) is read
   // after the gate has said the meeting takes live pieces, so a meeting that did not opt in costs no bytes.
   const liveChunks = new ConcurrencyLimiter({ total: 8, perKey: 2 });
-  app.post('/api/meetings/:id/live-chunk', async (c) => {
+  // The meeting bot sends one piece at a time per session (a second in flight is a retry racing its own first, answered busy).
+  const botLiveChunks = new ConcurrencyLimiter({ total: 8, perKey: BOT_PIECES_IN_FLIGHT_PER_SESSION });
+  // Reads, seals and records one piece for `command` (meetings.live.chunk for the recorder's own extension or app, meetings.bot.chunk for the meeting bot) as `actor`: the same body, size and stall limits and the same sealing for both.
+  // `key` limits the pieces in flight per sender. The caller has already said who may send a piece for this meeting.
+  async function takeLivePiece(
+    c: Context,
+    { actor, orgId, meetingId, command, key, limiter, refusal }: {
+      actor: UserActor;
+      orgId: string;
+      meetingId: string;
+      command: 'meetings.live.chunk' | 'meetings.bot.chunk';
+      key: string;
+      limiter: ConcurrencyLimiter;
+      // The caller's own answer to a refusal the command raised (the bot answers one body for every 401), or null to answer as every route does.
+      refusal?: (error: unknown) => Response | null;
+    },
+  ): Promise<Response> {
     let release: (() => void) | null = null;
     try {
-      if (!runtime.installed('meetings')) throw new DomainError('NOT_FOUND', 404, 'Mô-đun Cuộc họp chưa được bật');
-      const user = c.get('user');
-      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
-      const meetingId = c.req.param('id') ?? '';
-      const meeting = await meetingFacts(user, orgId, meetingId);
-      if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
-      if (!meeting.liveNotes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
       const seqText = c.req.query('seq') ?? '';
       const lengthText = c.req.query('lengthSeconds') ?? '';
       if (!/^\d{1,3}$/.test(seqText) || !/^\d{1,3}$/.test(lengthText)) throw new DomainError('BAD_REQUEST', 400, 'seq and lengthSeconds must be whole numbers');
@@ -6392,7 +6595,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (c.req.header('transfer-encoding') !== undefined || !/^\d+$/.test(declared)) throw new DomainError('BAD_REQUEST', 400, 'Tệp phải được gửi kèm Content-Length hợp lệ');
       if (Number(declared) < 1) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
       if (Number(declared) > LIVE_CHUNK_MAX_BYTES) throw new DomainError('FILE_TOO_LARGE', 413, 'Tệp vượt quá giới hạn tối đa');
-      release = liveChunks.tryAcquire(user.userId);
+      release = limiter.tryAcquire(key);
       if (!release) throw busy(c);
       // Read with a count and a stall timeout, so a body that is longer than it said, or stops arriving, is refused and never held.
       const rawBody = c.req.raw.body;
@@ -6424,7 +6627,7 @@ export function createHttpApp(deps: HttpDeps) {
         let recorded: { duplicate: boolean };
         try {
           recorded = await runtime.execute<{ duplicate: boolean }>(
-            'meetings.live.chunk',
+            command,
             {
               meetingId,
               seq,
@@ -6437,7 +6640,7 @@ export function createHttpApp(deps: HttpDeps) {
               contentType: sealed.contentType,
               lengthSeconds,
             },
-            { actor: actorOf(user), orgId },
+            { actor, orgId },
           );
         } catch (error) {
           // Refused (a closed recording, no opt-in, a limit): the sealed bytes have no row, so drop them.
@@ -6452,9 +6655,23 @@ export function createHttpApp(deps: HttpDeps) {
         wrapSubkey.fill(0);
       }
     } catch (error) {
-      return problem(c, error);
+      return refusal?.(error) ?? problem(c, error);
     } finally {
       release?.();
+    }
+  }
+  app.post('/api/meetings/:id/live-chunk', async (c) => {
+    try {
+      if (!runtime.installed('meetings')) throw new DomainError('NOT_FOUND', 404, 'Mô-đun Cuộc họp chưa được bật');
+      const user = c.get('user');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      const meetingId = c.req.param('id') ?? '';
+      const meeting = await meetingFacts(user, orgId, meetingId);
+      if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
+      if (!meeting.liveNotes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+      return await takeLivePiece(c, { actor: actorOf(user), orgId, meetingId, command: 'meetings.live.chunk', key: user.userId, limiter: liveChunks });
+    } catch (error) {
+      return problem(c, error);
     }
   });
 

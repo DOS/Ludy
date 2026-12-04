@@ -29,7 +29,7 @@ import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 export interface EnvelopeObligationsCardProps {
   slug?: string | undefined;
   envelopeId: string;
-  sourceFileId: string;
+  sourceFileId: string | null;
   pdfBytes: Uint8Array | null;
   onJumpToPage: (pageNumber: number) => void;
   onOpenFollowup?: (() => void) | undefined;

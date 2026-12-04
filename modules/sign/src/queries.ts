@@ -22,6 +22,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { isSignAiStoppedOnTrx } from './ai.ts';
+import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './approval.ts';
 import { signSignalQueries } from './signals.ts';
 import { signApiKeyQueries } from './api-keys.ts';
 import {
@@ -120,6 +121,9 @@ export const envelopeList = defineQuery({
         'decline_acknowledged_at',
         'voided_at',
         'expired_at',
+        'approval_mode',
+        'approval_status',
+        'approval_round',
         'version',
         'created_by',
         'created_at',
@@ -183,6 +187,29 @@ export const envelopeList = defineQuery({
       rows.map((r) => r.id),
     );
 
+    const waitingForMyApprovalSet = new Set<string>();
+    if (actorUserId !== null) {
+      const pendingStepRows = await ctx.trx
+        .selectFrom('ludy_sign.envelope_approval_step')
+        .select(['envelope_id', 'round'])
+        .where('org_id', '=', ctx.orgId)
+        .where(
+          'envelope_id',
+          'in',
+          rows.map((r) => r.id),
+        )
+        .where('approver_user_id', '=', actorUserId)
+        .where('status', '=', 'pending')
+        .where('round', '>', 0)
+        .execute();
+      const roundByEnv = new Map(rows.map((r) => [r.id, r.approval_round]));
+      for (const st of pendingStepRows) {
+        if (roundByEnv.get(st.envelope_id) === st.round) {
+          waitingForMyApprovalSet.add(st.envelope_id);
+        }
+      }
+    }
+
     return {
       items: rows.map((r) => {
         const counts = summaryByEnvelope.get(r.id);
@@ -213,6 +240,10 @@ export const envelopeList = defineQuery({
           createdBy: r.created_by,
           createdAt: new Date(r.created_at).toISOString(),
           updatedAt: new Date(r.updated_at).toISOString(),
+          approvalMode: r.approval_mode,
+          approvalStatus: r.approval_status,
+          approvalRound: r.approval_round,
+          waitingForMyApproval: r.status === 'draft' && r.approval_status === 'pending' && waitingForMyApprovalSet.has(r.id),
           signerSummary: {
             total: counts?.total ?? 0,
             signed: counts?.signed ?? 0,
@@ -578,12 +609,14 @@ export const envelopeGet = defineQuery({
             updatedAt: new Date(d.updated_at).toISOString(),
           }))
         : await (async () => {
-            const baseFile = await ctx.trx
-              .selectFrom('ludy_kernel.file')
-              .select(['size_bytes'])
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', env.source_file_id)
-              .executeTakeFirst();
+            const baseFile = env.source_file_id
+              ? await ctx.trx
+                  .selectFrom('ludy_kernel.file')
+                  .select(['size_bytes'])
+                  .where('org_id', '=', ctx.orgId)
+                  .where('id', '=', env.source_file_id)
+                  .executeTakeFirst()
+              : undefined;
             return [
               {
                 id: null,
@@ -656,6 +689,14 @@ export const envelopeGet = defineQuery({
         createdBy: env.created_by,
         createdAt: new Date(env.created_at).toISOString(),
         updatedAt: new Date(env.updated_at).toISOString(),
+        approvalMode: env.approval_mode,
+        approvalStatus: env.approval_status,
+        approvalRound: env.approval_round,
+        approvalContentHash: env.approval_content_hash,
+        approvalRequestedAt: isoOrNull(env.approval_requested_at),
+        approvalRequestedBy: env.approval_requested_by,
+        approvalDecidedAt: isoOrNull(env.approval_decided_at),
+        approvalSteps: await listEnvelopeApprovalStepsWithNames(ctx.trx, ctx.orgId, env.id),
       },
       signers: signers.map((s) => ({
         id: s.id,
@@ -861,8 +902,11 @@ export const envelopeVerify = defineQuery({
       .execute();
     const byId = new Map(fileRows.map((f) => [f.id, f]));
 
-    const srcFile = byId.get(env.source_file_id);
+    const srcFile = env.source_file_id ? byId.get(env.source_file_id) : undefined;
     const rootSourceConsistent =
+      env.source_file_id !== null &&
+      env.source_storage_key !== null &&
+      env.source_generation !== null &&
       srcFile !== undefined &&
       srcFile.source === 'sign_document' &&
       srcFile.storage_key === env.source_storage_key &&
@@ -1025,6 +1069,7 @@ export const envelopeInspectJobData = defineQuery({
         sourceSha256: doc.source_sha256,
       };
     }
+    if (row.source_storage_key === null || row.source_generation === null) return null;
     const pendingDocs = await ctx.trx
       .selectFrom('ludy_sign.envelope_document')
       .select(['id', 'doc_index', 'inspect_status', 'storage_key', 'generation', 'source_sha256'])
@@ -1079,7 +1124,7 @@ export const envelopeSealJobData = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .executeTakeFirst();
-    if (!env) return null;
+    if (!env || env.source_storage_key === null || env.source_generation === null) return null;
 
     const signers = await ctx.trx
       .selectFrom('ludy_sign.signer')
@@ -1621,4 +1666,5 @@ export const signQueries = [
   ...signDossierQueries,
   ...signCommentQueries,
   ...signBulkQueries,
+  ...signApprovalQueries,
 ];

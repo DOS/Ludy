@@ -144,6 +144,12 @@ export function useNotificationLine(wantsTrackerWords = false) {
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'email.guard_paused':
         return t('text.email_guard_paused');
+      case 'sign.approval_requested':
+        return t('text.sign_approval_requested', { round: n.detail.round ?? '1' });
+      case 'sign.approval_approved':
+        return t('text.sign_approval_approved', { round: n.detail.round ?? '1' });
+      case 'sign.approval_changes_requested':
+        return t('text.sign_approval_changes_requested', { round: n.detail.round ?? '1' });
       case 'kernel.personal_data_notice':
         return [
           Number(n.detail.notes ?? 0) + Number(n.detail.todos ?? 0) > 0
@@ -217,6 +223,12 @@ export function useNotificationTitle() {
         return titles('meetings_weekly');
       case 'meetings.tracker_alert':
         return titles('meetings_tracker_alert');
+      case 'sign.approval_requested':
+        return titles('sign_approval_requested');
+      case 'sign.approval_approved':
+        return titles('sign_approval_approved');
+      case 'sign.approval_changes_requested':
+        return titles('sign_approval_changes_requested');
       default:
         return t('text.other');
     }
@@ -362,6 +374,18 @@ export function NotificationTargetLink({
     case 'aiConnections':
       return (
         <Link to="/o/$slug/ai-connections" params={{ slug }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'signEnvelope':
+      return (
+        <Link to="/o/$slug/sign/envelopes/$id" params={{ slug, id: target.id }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'signEnvelopes':
+      return (
+        <Link to="/o/$slug/sign/envelopes" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
@@ -515,6 +539,13 @@ function useMetadataEntries(item: WorkNotification): MetadataEntry[] {
   }
   if (d.rule) {
     entries.push({ key: 'rule', label: t('detail.fields.rule'), value: d.rule });
+  }
+  if (d.round && !Number.isNaN(Number(d.round))) {
+    entries.push({
+      key: 'round',
+      label: t('detail.fields.round'),
+      value: <span className="tabular-nums">{f.number(Number(d.round))}</span>,
+    });
   }
   return entries;
 }

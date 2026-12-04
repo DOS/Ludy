@@ -349,3 +349,12 @@ export {
   signBulkCommands,
   signBulkQueries,
 } from './bulk-send.ts';
+export {
+  SIGN_NOTIFYING_EVENTS,
+  signNotificationCommands,
+} from './notifications.ts';
+export {
+  signApprovalCommands,
+  signApprovalQueries,
+  type SignApprovalBriefSource,
+} from './approval.ts';

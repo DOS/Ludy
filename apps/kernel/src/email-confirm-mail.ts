@@ -19,6 +19,7 @@ export const emailConfirmMailTemplate: MailTemplate = {
     const issued = await input.execute<{ sealedToken: string }>('email.opt_in_token.issue', {
       contactPointId: parsed.contactPointId,
       topicId: parsed.topicId,
+      ...(input.messageId ? { messageId: input.messageId } : {}),
       wrapKey,
     });
     const rawToken = openEphemeralOptInToken(
@@ -26,7 +27,7 @@ export const emailConfirmMailTemplate: MailTemplate = {
       wrapKey,
       `email.opt_in_token:${parsed.contactPointId}:${parsed.topicId}`,
     );
-    const confirmUrl = new URL(`/-/f/confirm/${encodeURIComponent(rawToken)}`, input.publicUrl).toString();
+    const confirmUrl = new URL(`/-/f/confirm/${encodeURIComponent(rawToken)}`, input.apiPublicUrl || input.publicUrl).toString();
     return renderSignupConfirmMail(parsed, { confirmUrl });
   },
 };

@@ -37,13 +37,18 @@ describe('notificationKinds', () => {
     expect(notificationKinds(['finance'])).not.toContain('meetings.series_open_items');
     // An ad account's paused connection is a kind of the Ads module (#2219).
     expect(notificationKinds(['ads'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.channel_expired']);
+    // Pre-send internal approval notices belong to the Sign module (#6347).
+    expect(notificationKinds(['sign']).slice(-3)).toEqual(['sign.approval_requested', 'sign.approval_approved', 'sign.approval_changes_requested']);
   });
 
   it('has a label for every kind in both languages', () => {
-    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])) {
+    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings', 'sign'])) {
       expect(vi.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
       expect(en.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
     }
+    expect(isKnownKind('sign.approval_requested')).toBe(true);
+    expect(isKnownKind('sign.approval_approved')).toBe(true);
+    expect(isKnownKind('sign.approval_changes_requested')).toBe(true);
     expect(isKnownKind('finance.period_closing')).toBe(true);
     expect(isKnownKind('social.comment')).toBe(false);
     // The Engage reads notice (#4069) and displaced Telegram bot notice (#3150) are shown and cannot be muted.
@@ -87,6 +92,9 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
     expect(notificationTarget({ kind: 'kernel.channel_expired', subjectId: id, detail: { provider: 'meta_ads' } })).toEqual({ to: 'ads' });
     expect(notificationTarget({ kind: 'kernel.telegram_chat_displaced', subjectId: id, detail: {} })).toEqual({ to: 'channels' });
+    expect(notificationTarget({ kind: 'sign.approval_requested', subjectId: id, detail: { round: '1' } })).toEqual({ to: 'signEnvelope', id });
+    expect(notificationTarget({ kind: 'sign.approval_approved', subjectId: id, detail: { round: '2' } })).toEqual({ to: 'signEnvelope', id });
+    expect(notificationTarget({ kind: 'sign.approval_changes_requested', subjectId: null, detail: { round: '1' } })).toEqual({ to: 'signEnvelopes' });
     expect(notificationTarget({ kind: 'later.kind', subjectId: null, detail: {} })).toBeNull();
   });
 });

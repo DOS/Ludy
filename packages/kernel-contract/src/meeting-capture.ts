@@ -11,8 +11,9 @@ import { zId } from './schemas.ts';
 export const CAPTURE_HEARTBEAT_SECONDS = 30;
 export const CAPTURE_LOST_SECONDS = 90;
 
-// Which client is capturing: decided by the server from who is calling (an extension token, a Ludy Desktop token, or the member's session in the app), never sent by a client.
-export const zCaptureKind = z.enum(['extension', 'app', 'desktop']);
+// Which client is capturing: decided by the server from who is calling (an extension token, a Ludy Desktop token, or the member's session in the app), never sent by a client. `bot` is the meeting bot of
+// ADR-0052 (L4b-2, #6080): only meetings.bot.start opens it, and only while the deployment's bot switch is on.
+export const zCaptureKind = z.enum(['extension', 'app', 'desktop', 'bot']);
 export type CaptureKind = z.infer<typeof zCaptureKind>;
 
 // How a capture ended: its media reached the server, the recording was reported stopped, or no heartbeat came for CAPTURE_LOST_SECONDS.
