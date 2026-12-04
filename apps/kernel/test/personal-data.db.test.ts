@@ -625,6 +625,69 @@ suite('finding a person in the org (#923)', () => {
     expect(byCode.kept).toEqual([{ column: 'ludy_kernel.party.tax_code', rows: 1, reason: expect.stringContaining('accounting records') }]);
   });
 
+  it('finds and erases party job_title and website even when the party is kept for accounting records (#6495)', async () => {
+    const { rows } = await admin((c) =>
+      c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, kind, name, tax_code, email, job_title, website)
+         VALUES ($1, 'person', 'Nguyễn Hồ Sơ Sổ', '0319876541', 'hoso.so@example.vn', 'Kế toán trưởng (hoso.so@example.vn)', 'https://example.vn/hoso')
+         RETURNING id`,
+        [org.orgId],
+      ),
+    );
+    const documented = String(rows[0]?.id);
+    // Also a separate party with no email/phone/tax_code whose job_title and website mention the probe directly.
+    const { rows: freeTextRows } = await admin((c) =>
+      c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, kind, name, job_title, website)
+         VALUES ($1, 'person', 'Liên hệ Không Email', 'Liên hệ: hoso.so@example.vn', 'https://example.vn/u/hoso.so@example.vn')
+         RETURNING id`,
+        [org.orgId],
+      ),
+    );
+    const unmatched = String(freeTextRows[0]?.id);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
+         VALUES ($1, $2, 'C26TAA', '91', '2026-09-02', 200, 20, 220)`,
+        [org.orgId, documented],
+      );
+      await c.query('COMMIT');
+    });
+
+    const found = await find('hoso.so@example.vn', org.admin);
+    expect(columns(found)).toEqual([
+      'ludy_kernel.party.email',
+      'ludy_kernel.party.job_title',
+      'ludy_kernel.party.job_title',
+      'ludy_kernel.party.website',
+    ]);
+
+    const erased = await erase('hoso.so@example.vn');
+    expect(Object.fromEntries(erased.erased.map((e) => [e.column, e.rows]))).toEqual({
+      'ludy_kernel.party.email': 1,
+      'ludy_kernel.party.job_title': 2,
+      'ludy_kernel.party.website': 2,
+    });
+    expect(erased.kept).toEqual([]);
+
+    const docRow = (await admin((c) => c.query('SELECT name, tax_code, email, job_title, website FROM ludy_kernel.party WHERE id = $1', [documented]))).rows[0];
+    expect(docRow).toEqual({
+      name: 'Nguyễn Hồ Sơ Sổ',
+      tax_code: '0319876541',
+      email: null,
+      job_title: null,
+      website: null,
+    });
+    const unmatchedRow = (await admin((c) => c.query('SELECT name, job_title, website FROM ludy_kernel.party WHERE id = $1', [unmatched]))).rows[0];
+    expect(unmatchedRow).toEqual({
+      name: 'Liên hệ Không Email',
+      job_title: null,
+      website: null,
+    });
+  });
+
   it('keeps the original files of posted invoices naming the party, and says until when they are held (#1009)', async () => {
     const sha256 = randomUUID().replaceAll('-', '').padEnd(64, '0');
     const until = '2036-10-20T00:00:00.000Z';

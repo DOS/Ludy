@@ -4389,6 +4389,8 @@ export interface KernelPartyTable {
   address: string | null;
   email: string | null;
   phone: string | null;
+  job_title: string | null;
+  website: string | null;
   source_trust: Generated<string>;
   verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   verified_by: string | null;

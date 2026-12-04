@@ -6,10 +6,21 @@
 // The tax code is how an e-invoice finds its party (finance's upsertParty), so it can be added to a party without one
 // but never changed or removed: a party recorded under a wrong tax code is merged with "mark duplicate" (#887).
 import { randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { auditValue, normalizeTaxCode, zId, zPartyCreate, zPartyKind } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import {
+  PARTY_JOB_TITLE_MAX_LENGTH,
+  PARTY_WEBSITE_MAX_LENGTH,
+  auditValue,
+  normalizePartyJobTitle,
+  normalizePartyWebsite,
+  normalizeTaxCode,
+  zId,
+  zPartyCreate,
+  zPartyKind,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, isPublicAddress, type CommandContext } from '@ludy/kernel-runtime';
 import { kernelManifest } from './manifest.ts';
 import { seesEveryEntity } from './file-status.ts';
 import { normalizeAddress } from './org-address.ts';
@@ -39,6 +50,15 @@ function normalizePhone(raw: string | null): string | null | undefined {
   return PHONE_PATTERN.test(value) ? value : undefined;
 }
 
+function normalizeWebsite(raw: string | null): string | null | undefined {
+  const normalized = normalizePartyWebsite(raw);
+  if (normalized == null) return normalized;
+  const hostname = new URL(normalized).hostname;
+  const bare = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+  if (isIP(bare) !== 0 && !isPublicAddress(bare)) return undefined;
+  return normalized;
+}
+
 const zText = (max: number) => z.string().max(max).nullable();
 
 interface PartyFieldsInput {
@@ -47,6 +67,8 @@ interface PartyFieldsInput {
   address?: string | null | undefined;
   email?: string | null | undefined;
   phone?: string | null | undefined;
+  jobTitle?: string | null | undefined;
+  website?: string | null | undefined;
 }
 
 // A party's fields as stored, or the 422 that says which cannot be: the same checks for an edit and for a new party.
@@ -59,17 +81,27 @@ function normalizedFields(input: PartyFieldsInput) {
   if (email === undefined) throw new DomainError('INVALID_EMAIL', 422, 'Email không hợp lệ');
   const phone = normalizePhone(input.phone ?? null);
   if (phone === undefined) throw new DomainError('INVALID_PHONE', 422, 'Số điện thoại không hợp lệ: chữ số, dấu cách, dấu +, -, . và ngoặc, tối đa 30 ký tự');
+  const jobTitle = normalizePartyJobTitle(input.jobTitle ?? null);
+  if (jobTitle === undefined) {
+    throw new DomainError('INVALID_JOB_TITLE', 422, `Chức danh không hợp lệ: một dòng, tối đa ${PARTY_JOB_TITLE_MAX_LENGTH} ký tự`);
+  }
+  const website = normalizeWebsite(input.website ?? null);
+  if (website === undefined) {
+    throw new DomainError('INVALID_WEBSITE', 422, `Website không hợp lệ: địa chỉ http:// hoặc https:// công khai, tối đa ${PARTY_WEBSITE_MAX_LENGTH} ký tự`);
+  }
   const rawTaxCode = input.taxCode?.trim() || null;
   const taxCode = rawTaxCode ? normalizeTaxCode(rawTaxCode) : null;
   if (rawTaxCode && !taxCode) {
     throw new DomainError('INVALID_TAX_CODE', 422, 'Mã số thuế không hợp lệ: 10 chữ số, 10 chữ số kèm 3 chữ số đơn vị phụ thuộc, hoặc 12 chữ số');
   }
-  return { name, address, email, phone, taxCode };
+  return { name, address, email, phone, taxCode, jobTitle, website };
 }
 
 // The same checks without throwing, for the contact import (CRM plan 5, #2229): each row of a file either gives the fields as
 // a party stores them or the fixed code of the first one that cannot be stored, so the preview can say so per row.
-export type PartyFieldsCheck = { ok: true; fields: ReturnType<typeof normalizedFields> } | { ok: false; reason: 'INVALID_NAME' | 'INVALID_ADDRESS' | 'INVALID_EMAIL' | 'INVALID_PHONE' | 'INVALID_TAX_CODE' };
+export type PartyFieldsCheck =
+  | { ok: true; fields: ReturnType<typeof normalizedFields> }
+  | { ok: false; reason: 'INVALID_NAME' | 'INVALID_ADDRESS' | 'INVALID_EMAIL' | 'INVALID_PHONE' | 'INVALID_TAX_CODE' };
 const FIELD_REASONS: Record<string, Extract<PartyFieldsCheck, { ok: false }>['reason']> = {
   INVALID_PARTY_NAME: 'INVALID_NAME',
   INVALID_ADDRESS: 'INVALID_ADDRESS',
@@ -77,7 +109,7 @@ const FIELD_REASONS: Record<string, Extract<PartyFieldsCheck, { ok: false }>['re
   INVALID_PHONE: 'INVALID_PHONE',
   INVALID_TAX_CODE: 'INVALID_TAX_CODE',
 };
-export function checkPartyFields(input: PartyFieldsInput): PartyFieldsCheck {
+export function checkPartyFields(input: Omit<PartyFieldsInput, 'jobTitle' | 'website'>): PartyFieldsCheck {
   try {
     return { ok: true, fields: normalizedFields(input) };
   } catch (error) {
@@ -129,6 +161,8 @@ export const updateParty = defineCommand({
     address: zText(2000),
     email: zText(1000),
     phone: zText(100),
+    jobTitle: zText(500).optional(),
+    website: zText(1000).optional(),
     // The kind, when the editor changes it (#2438): allowed only for a party nothing points at, and a person with a company clears the link first.
     kind: zPartyKind.optional(),
   }),
@@ -136,12 +170,12 @@ export const updateParty = defineCommand({
   sideEffect: 'internal',
   access: ['owner', 'admin', 'member'],
   handler: async (ctx, input) => {
-    const { name, address, email, phone, taxCode } = normalizedFields(input);
+    const { name, address, email, phone, taxCode, jobTitle: parsedJobTitle, website: parsedWebsite } = normalizedFields(input);
 
     // Locked: two edits of one party wait for each other, and the second sees the first one's version.
     const before = await ctx.trx
       .selectFrom('ludy_kernel.party')
-      .select(['id', 'kind', 'name', 'tax_code', 'address', 'email', 'phone', 'version', 'company_id'])
+      .select(['id', 'kind', 'name', 'tax_code', 'address', 'email', 'phone', 'job_title', 'website', 'version', 'company_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.partyId)
       .forUpdate()
@@ -184,7 +218,9 @@ export const updateParty = defineCommand({
         throw new DomainError('PARTY_KIND_LOCKED', 422, 'Đối tác này đã có chứng từ, quy tắc kế toán, cơ hội, lịch hẹn, hội thoại hay người liên hệ gắn vào nên không đổi loại được');
       }
     }
-    const next = { kind, name, tax_code: taxCode, address, email, phone };
+    const jobTitle = input.jobTitle === undefined ? before.job_title : parsedJobTitle;
+    const website = input.website === undefined ? before.website : parsedWebsite;
+    const next = { kind, name, tax_code: taxCode, address, email, phone, job_title: jobTitle, website };
     const changed = (Object.keys(next) as Array<keyof typeof next>).filter((key) => before[key] !== next[key]);
     if (changed.length === 0) return { partyId: before.id, version: before.version };
     const updated = await ctx.trx
@@ -205,6 +241,7 @@ export const updateParty = defineCommand({
       await syncPartyEmailContactPoint(ctx, before.id, next.email);
     }
     const publicFields = { name: 'name', tax_code: 'taxCode', address: 'address' } as const;
+    const auditFieldNames: Partial<Record<keyof typeof next, string>> = { tax_code: 'taxCode', job_title: 'jobTitle' };
     const previous: Record<string, unknown> = {};
     const values: Record<string, unknown> = {};
     for (const key of changed) {
@@ -214,7 +251,7 @@ export const updateParty = defineCommand({
         values[field] = auditValue(PARTY, key, next[key]);
       }
     }
-    ctx.audit({ partyId: before.id, changed: changed.map((key) => (key === 'tax_code' ? 'taxCode' : key)), previous, next: values });
+    ctx.audit({ partyId: before.id, changed: changed.map((key) => auditFieldNames[key] ?? key), previous, next: values });
     await ctx.activity('kernel.party', before.id, 'party.updated', before.name === name ? 'Sửa thông tin' : 'Đổi tên');
     return { partyId: before.id, version: updated.version };
   },
@@ -238,7 +275,7 @@ export const createParty = defineCommand({
 
 // The create itself, for the person's own command ('user': their entry) and for the one an MCP grant runs (kernel.mcp.party_create, 'external': a value nobody at the company vouched for).
 export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof zPartyCreate>, trust: 'user' | 'external'): Promise<{ partyId: string; version: number }> {
-  const { name, address, email, phone, taxCode } = normalizedFields(input);
+  const { name, address, email, phone, taxCode, jobTitle, website } = normalizedFields(input);
   if (taxCode) {
     const other = await ctx.trx
       .selectFrom('ludy_kernel.party')
@@ -258,7 +295,7 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
   const created = { id: randomUUID(), version: 1 };
   await ctx.trx
     .insertInto('ludy_kernel.party')
-    .values({ id: created.id, org_id: ctx.orgId, kind: input.kind, name, tax_code: taxCode, address, email, phone, source_trust: trust, created_at: ctx.now, updated_at: ctx.now })
+    .values({ id: created.id, org_id: ctx.orgId, kind: input.kind, name, tax_code: taxCode, address, email, phone, job_title: jobTitle, website, source_trust: trust, created_at: ctx.now, updated_at: ctx.now })
     .execute()
     .catch((error: unknown) => {
       // Another transaction took the tax code after the check above (the unique index decides).
@@ -277,6 +314,8 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
   if (address !== null) given.push('address');
   if (email !== null) given.push('email');
   if (phone !== null) given.push('phone');
+  if (jobTitle !== null) given.push('jobTitle');
+  if (website !== null) given.push('website');
   ctx.audit({
     partyId: created.id,
     kind: input.kind,

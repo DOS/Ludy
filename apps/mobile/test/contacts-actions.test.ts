@@ -24,6 +24,8 @@ function fakeContact(): ContactRecord {
     address: '123 Lê Lợi, Q1',
     email: 'quan@example.test',
     phone: '0909123456',
+    jobTitle: null,
+    website: null,
     version: 2,
     createdAt: '2026-11-20T08:00:00.000Z',
     company: { id: '00000000-0000-4000-8000-000000000199', name: 'Công ty TNHH Sao Mai' },

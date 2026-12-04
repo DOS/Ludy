@@ -7,6 +7,100 @@ import { zId } from './schemas.ts';
 
 export const zPartyKind = z.enum(['organization', 'person']);
 
+export const PARTY_JOB_TITLE_MAX_LENGTH = 120;
+export const PARTY_WEBSITE_MAX_LENGTH = 254;
+
+export function normalizePartyJobTitle(raw: string | null): string | null | undefined {
+  if (raw === null) return null;
+  const value = raw.replace(/\s+/g, ' ').trim();
+  if (value === '') return null;
+  return value.length > PARTY_JOB_TITLE_MAX_LENGTH || /\p{Cc}/u.test(value) ? undefined : value;
+}
+
+function isPrivateOrReservedHostname(hostname: string): boolean {
+  const host = hostname.replace(/\.+$/, '').toLowerCase();
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (!bare) return true;
+  if (
+    bare === 'localhost' ||
+    bare.endsWith('.localhost') ||
+    bare.endsWith('.local') ||
+    bare.endsWith('.internal') ||
+    bare.endsWith('.arpa')
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare);
+  if (ipv4Match) {
+    const octets = ipv4Match.slice(1, 5).map(Number);
+    if (octets.some((n) => n < 0 || n > 255)) return true;
+    const [a, b] = octets as [number, number, number, number];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 192 && b === 0) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      a >= 224
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (bare.includes(':')) {
+    return (
+      bare === '::' ||
+      bare === '::1' ||
+      bare.startsWith('::ffff:') ||
+      bare.startsWith('fe80:') ||
+      bare.startsWith('fec0:') ||
+      bare.startsWith('fc') ||
+      bare.startsWith('fd') ||
+      bare.startsWith('ff')
+    );
+  }
+  return !bare.includes('.');
+}
+
+export function normalizePartyWebsite(raw: string | null): string | null | undefined {
+  if (raw === null) return null;
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (collapsed === '') return null;
+  if (collapsed.length > PARTY_WEBSITE_MAX_LENGTH || /\s/.test(collapsed) || /\p{Cc}/u.test(raw)) return undefined;
+  if (!/^https?:\/\//i.test(collapsed)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(collapsed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+  if (parsed.username !== '' || parsed.password !== '') return undefined;
+  if (!parsed.hostname || isPrivateOrReservedHostname(parsed.hostname)) return undefined;
+  return collapsed;
+}
+
+export function isSafePartyWebsiteUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed) || /[\s\p{Cc}]/u.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 // A person or a company by hand (kernel.party.create): validated as kernel.party.update validates its fields.
 export const zPartyCreate = z.strictObject({
   kind: zPartyKind,
@@ -15,6 +109,8 @@ export const zPartyCreate = z.strictObject({
   address: z.string().max(2000).nullable().optional(),
   email: z.string().max(1000).nullable().optional(),
   phone: z.string().max(100).nullable().optional(),
+  jobTitle: z.string().max(500).nullable().optional(),
+  website: z.string().max(1000).nullable().optional(),
 });
 export type PartyCreate = z.infer<typeof zPartyCreate>;
 
@@ -40,6 +136,8 @@ export const zContact = z.object({
   address: z.string().nullable(),
   email: z.string().nullable(),
   phone: z.string().nullable(),
+  jobTitle: z.string().nullable(),
+  website: z.string().nullable(),
   // The version an edit sends back (kernel.party.update).
   version: z.number().int(),
   createdAt: z.string(),
