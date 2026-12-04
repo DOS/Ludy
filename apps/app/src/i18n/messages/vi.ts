@@ -21377,6 +21377,7 @@ export const vi = {
       HR_PAYSLIP_NOT_DISPUTED: 'Phiếu lương này hiện không ở trạng thái đang thắc mắc',
       HR_PAYSLIP_RECEIPT_INVALID_STATE: 'Không thể cập nhật phiếu lương ở trạng thái hiện tại',
       HR_PAYSLIP_RECEIPT_NOT_FOUND: 'Không tìm thấy phiếu lương đã phát hành này',
+      HR_ORG_SLUG_REQUIRED: 'Tổ chức chưa có đường dẫn hợp lệ để tạo liên kết phiếu lương',
       HR_POLICY_ACK_NOT_FOUND: 'Không tìm thấy yêu cầu xác nhận nội quy này',
       HR_POLICY_NOTE_NOT_SHARED: 'Chỉ có thể phát hành ghi chú đang chia sẻ cho toàn tổ chức',
       HR_POLICY_TITLE_REQUIRED: 'Vui lòng nhập tên tài liệu hoặc nội quy',

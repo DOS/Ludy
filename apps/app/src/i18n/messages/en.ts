@@ -21373,6 +21373,7 @@ export const en = {
       HR_PAYSLIP_NOT_DISPUTED: 'This payslip is not currently in disputed status',
       HR_PAYSLIP_RECEIPT_INVALID_STATE: 'Cannot update payslip receipt in its current status',
       HR_PAYSLIP_RECEIPT_NOT_FOUND: 'This published payslip receipt was not found',
+      HR_ORG_SLUG_REQUIRED: 'Set an organization URL slug before sending payslip links',
       HR_POLICY_ACK_NOT_FOUND: 'This policy acknowledgement request was not found',
       HR_POLICY_NOTE_NOT_SHARED: 'Only organization-shared notes can be published as company policies',
       HR_POLICY_TITLE_REQUIRED: 'Policy or handbook title is required',
