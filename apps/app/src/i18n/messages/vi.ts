@@ -22293,6 +22293,10 @@ export const vi = {
       PROJECT_TASK_SUB_ISSUES_MAX: 'Mỗi việc cha chỉ có tối đa 100 việc con',
       ISSUE_TEMPLATE_NOT_FOUND: 'Không tìm thấy mẫu công việc này trong dự án',
       PROJECT_ISSUE_TEMPLATES_MAX: 'Mỗi dự án chỉ tạo tối đa 20 mẫu công việc',
+      PROJECT_SAVED_VIEWS_LIMIT: 'Mỗi người chỉ lưu tối đa 30 chế độ xem trong một dự án',
+      SAVED_VIEW_INVALID: 'Bộ lọc hoặc cách sắp xếp của chế độ xem không hợp lệ',
+      BULK_UPDATE_EMPTY: 'Cần chọn ít nhất một thay đổi để cập nhật hàng loạt',
+      BULK_LABEL_CONFLICT: 'Không thể vừa thêm vừa gỡ cùng một nhãn',
       PROJECT_ISSUE_TEMPLATE_DUPLICATE: 'Tên mẫu công việc đã tồn tại trong dự án',
       PROJECT_ATTACHMENT_NOT_FOUND: 'Không tìm thấy tệp đính kèm này',
       PROJECT_TASK_ATTACHMENTS_MAX: 'Mỗi công việc chỉ đính kèm tối đa 20 tệp',
@@ -26191,6 +26195,13 @@ export const vi = {
         roadmap_ideas: 'Cho ứng dụng AI xem danh sách ý tưởng lộ trình công khai',
         triage_summary: 'Cho ứng dụng AI đọc số liệu và tiêu đề hộp phân loại của các dự án không riêng tư',
       },
+      saved_view: {
+        delete: 'Xóa chế độ xem đã lưu của dự án',
+        list: 'Xem danh sách chế độ xem đã lưu của dự án',
+        rename: 'Đổi tên chế độ xem đã lưu của dự án',
+        save: 'Lưu hoặc cập nhật chế độ xem dự án',
+        set_shared: 'Bật hoặc tắt chia sẻ chế độ xem đã lưu của dự án',
+      },
       task: {
         add: 'Gắn việc có sẵn vào dự án',
         attachment: {
@@ -26199,6 +26210,7 @@ export const vi = {
           download_meta: 'Tải xuống tệp đính kèm của công việc dự án',
           list: 'Xem danh sách tệp đính kèm của công việc dự án',
         },
+        bulk_update: 'Cập nhật hàng loạt các công việc trong dự án',
         create: 'Tạo việc mới trong dự án',
         create_sub_issue: 'Tạo việc con dưới một công việc dự án',
         list_sub_issues: 'Xem danh sách việc con và việc cha của công việc dự án',

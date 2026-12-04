@@ -255,7 +255,7 @@ export const projectSavedViewSave = defineCommand({
   ],
   target: (input) =>
     'viewId' in input
-      ? { type: 'projects.saved_view', id: input.viewId }
+      ? { type: 'projects.project_saved_view', id: input.viewId }
       : { type: 'projects.project', id: input.projectId },
   handler: async (ctx, input): Promise<ProjectSavedViewSaveResult> => {
     const me = userOf(ctx.actor);
@@ -364,7 +364,7 @@ export const projectSavedViewRename = defineCommand({
   sideEffect: 'internal',
   access: READERS,
   writes: [tableWrite(TABLES, 'ludy_projects', 'project_saved_view', ['name', 'updated_at'])],
-  target: (input) => ({ type: 'projects.saved_view', id: input.viewId }),
+  target: (input) => ({ type: 'projects.project_saved_view', id: input.viewId }),
   handler: async (ctx, input): Promise<ProjectSavedViewRenameResult> => {
     const me = userOf(ctx.actor);
     const existing = await lockChangeableView(ctx, me, input.viewId, 'sửa');
@@ -395,7 +395,7 @@ export const projectSavedViewSetShared = defineCommand({
   sideEffect: 'internal',
   access: READERS,
   writes: [tableWrite(TABLES, 'ludy_projects', 'project_saved_view', ['shared', 'updated_at'])],
-  target: (input) => ({ type: 'projects.saved_view', id: input.viewId }),
+  target: (input) => ({ type: 'projects.project_saved_view', id: input.viewId }),
   handler: async (ctx, input): Promise<ProjectSavedViewSetSharedResult> => {
     const me = userOf(ctx.actor);
     if (input.shared && ctx.role === 'viewer') {
@@ -425,7 +425,7 @@ export const projectSavedViewDelete = defineCommand({
   sideEffect: 'internal',
   access: READERS,
   writes: [tableWrite(TABLES, 'ludy_projects', 'project_saved_view', ['org_id', 'id', 'project_id', 'user_id'])],
-  target: (input) => ({ type: 'projects.saved_view', id: input.viewId }),
+  target: (input) => ({ type: 'projects.project_saved_view', id: input.viewId }),
   handler: async (ctx, input): Promise<ProjectSavedViewDeleteResult> => {
     const me = userOf(ctx.actor);
     const existing = await lockChangeableView(ctx, me, input.viewId, 'xoá');

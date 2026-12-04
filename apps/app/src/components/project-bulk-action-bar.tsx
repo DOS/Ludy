@@ -181,7 +181,7 @@ export function ProjectBulkActionBar({
       role="region"
       aria-label={t('softwareMeta.bulk.regionLabel')}
       data-testid="project-bulk-action-bar"
-      className="sticky bottom-3 z-20 rounded-xl border border-border bg-card p-3 shadow-lg"
+      className="sticky bottom-3 z-20 rounded-xl border border-border bg-card p-3 shadow-sm"
     >
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-2">

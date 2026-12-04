@@ -22292,6 +22292,10 @@ export const en = {
       PROJECT_ISSUE_TEMPLATE_DUPLICATE: 'An issue template with this name already exists in the project.',
       PROJECT_ATTACHMENT_NOT_FOUND: 'This task attachment was not found.',
       PROJECT_TASK_ATTACHMENTS_MAX: 'Each task can have at most 20 attachments.',
+      PROJECT_SAVED_VIEWS_LIMIT: 'You can save at most 30 views per project.',
+      SAVED_VIEW_INVALID: 'This saved view filter or sort configuration is invalid.',
+      BULK_UPDATE_EMPTY: 'Select at least one change before applying a bulk update.',
+      BULK_LABEL_CONFLICT: 'You cannot add and remove the same label in one bulk update.',
       ROADMAP_ALREADY_LINKED: 'This roadmap item is already linked to an internal task.',
       ROADMAP_ANNOUNCEMENT_ALREADY_PUBLISHED: 'Published changelog announcements cannot be edited or deleted.',
       ROADMAP_ANNOUNCEMENT_ITEM_NOT_SHIPPED: 'Only published items in the Shipped stage can be linked to an announcement.',
@@ -26187,6 +26191,13 @@ export const en = {
         roadmap_ideas: 'Let an AI app list public roadmap ideas',
         triage_summary: 'Let an AI app read non-private project triage counts and titles',
       },
+      saved_view: {
+        delete: 'Delete a saved project view',
+        list: 'List saved views for a project',
+        rename: 'Rename a saved project view',
+        save: 'Save or update a project view',
+        set_shared: 'Share or unshare a saved project view',
+      },
       task: {
         add: 'Add an existing task to a project',
         attachment: {
@@ -26195,6 +26206,7 @@ export const en = {
           download_meta: 'Download a file attachment from a project task',
           list: 'List file attachments on a project task',
         },
+        bulk_update: 'Bulk update tasks in a project',
         create: 'Create a task in a project',
         create_sub_issue: 'Create a sub-issue under a project task',
         list_sub_issues: 'List sub-issues and parent reference of a project task',

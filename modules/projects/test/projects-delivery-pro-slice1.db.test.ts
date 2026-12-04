@@ -174,7 +174,7 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
     const admin = await newPerson('sv-admin');
     const member = await newPerson('sv-member');
     const viewer = await newPerson('sv-viewer');
-    const org = await createOrg(db, { name: 'Saved View Org', slug: `sv-${randomUUID().slice(0, 6)}`, ownerId: owner.userId });
+    const org = await createOrg(rt, asUser(owner.userId), 'Saved View Org');
     await inviteAndAccept(owner.userId, org.orgId, admin.email, admin.userId, 'admin');
     await inviteAndAccept(owner.userId, org.orgId, member.email, member.userId, 'member');
     await inviteAndAccept(owner.userId, org.orgId, viewer.email, viewer.userId, 'viewer');
@@ -461,7 +461,7 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
     const owner = await newPerson('bulk-owner');
     const branchMember = await newPerson('bulk-branch');
     const viewer = await newPerson('bulk-viewer');
-    const org = await createOrg(db, { name: 'Bulk Org', slug: `bulk-${randomUUID().slice(0, 6)}`, ownerId: owner.userId });
+    const org = await createOrg(rt, asUser(owner.userId), 'Bulk Org');
     await inviteAndAccept(owner.userId, org.orgId, branchMember.email, branchMember.userId, 'member');
     await inviteAndAccept(owner.userId, org.orgId, viewer.email, viewer.userId, 'viewer');
 
@@ -723,8 +723,8 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
         cycleId: activeCycle.id,
         assigneePositionId: seatA,
       });
-      expect(card?.labels.some((l) => l.id === createdLabels[10]!)).toBe(true);
-      expect(card?.labels.some((l) => l.id === createdLabels[0]!)).toBe(false);
+      expect(card?.labels?.some((l) => l.id === createdLabels[10]!)).toBe(true);
+      expect(card?.labels?.some((l) => l.id === createdLabels[0]!)).toBe(false);
     }
 
     // One summary audit_event recorded
@@ -752,7 +752,7 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
   it('integrates saved views cleanly with offboarding export, PDPL find+erase, member removal cascade, and org_purge', async () => {
     const owner = await newPerson('life-owner');
     const leaver = await newPerson('life-leaver');
-    const org = await createOrg(db, { name: 'Lifecycle SV Org', slug: `lsv-${randomUUID().slice(0, 6)}`, ownerId: owner.userId });
+    const org = await createOrg(rt, asUser(owner.userId), 'Lifecycle SV Org');
     await inviteAndAccept(owner.userId, org.orgId, leaver.email, leaver.userId, 'member');
 
     const { projectId: proj } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {

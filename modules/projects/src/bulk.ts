@@ -9,15 +9,17 @@ import {
   validProjectTaskBulkUpdateInput,
   zProjectTaskBulkUpdateInput,
   type ProjectTaskBulkUpdateResult,
+  type ProjectTaskCard,
   type ProjectTaskIssueType,
   type ProjectTaskPriority,
-  type TaskStatus,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { loadCycle } from './cycles.ts';
 import { validateProjectLabelIds } from './labels.ts';
 import { validateProjectMilestone } from './milestones.ts';
 import { WRITERS, assertNotArchived, assertTaskNotCheckedOut, loadProject, taskNotFound, userOf, type Trx } from './shared.ts';
+
+type TaskStatus = ProjectTaskCard['status'];
 
 interface LockedBulkTask {
   id: string;
