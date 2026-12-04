@@ -38,6 +38,7 @@ import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { localToday } from '../lib/reversal.ts';
 import { withSearch } from '../lib/search.ts';
+import { useDebounced } from '../lib/use-debounced.ts';
 import {
   addExactAmounts,
   canEnterVoucher,
@@ -56,6 +57,9 @@ import {
   type VoucherForm,
   type VouchersSearch,
 } from '../lib/vouchers.ts';
+
+// How long the foreign invoice search box must stay unchanged before it asks the server (#6332): the box follows every key, the query follows the pause.
+const FX_SEARCH_PAUSE_MS = 250;
 
 interface Line {
   key: string;
@@ -113,6 +117,8 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
     enabled: entity.ready && isCalendarDate(date),
   });
   const [fxSearch, setFxSearch] = useState('');
+  // The query reads the term once typing pauses, so a few keys are one request, not one each; the input and the "is a search active" checks below still read what is typed.
+  const fxSearchTerm = useDebounced(fxSearch.trim(), FX_SEARCH_PAUSE_MS);
   const [selectedFxById, setSelectedFxById] = useState<Record<string, OpenForeignInvoice>>({});
   const inflow = isInflow(type);
   const openForeignQuery = useQuery({
@@ -120,7 +126,7 @@ export function VoucherFormPanel({ slug, onClose, fromLine }: { slug: string; on
       input: {
         partyId,
         direction: inflow ? 'sale' : 'purchase',
-        search: fxSearch.trim() || undefined,
+        search: fxSearchTerm || undefined,
         legalEntityId: entity.legalEntityId,
       },
     }),
