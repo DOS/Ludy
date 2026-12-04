@@ -6392,7 +6392,7 @@ export function createRpcHandler(
           if (role !== 'owner' && role !== 'admin' && role !== 'member') {
             throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không soạn được chiến dịch email');
           }
-          const emailWriter = channels?.emailWriter;
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
           if (!emailWriter) {
             throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
           }
@@ -6471,7 +6471,7 @@ export function createRpcHandler(
           if (role !== 'owner' && role !== 'admin' && role !== 'member') {
             throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không viết lại được chiến dịch email');
           }
-          const emailWriter = channels?.emailWriter;
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
           if (!emailWriter) {
             throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
           }

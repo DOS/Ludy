@@ -228,9 +228,28 @@ describe('Email E4 UI panels (#541)', () => {
     expect(issuesEn).toContain('Promotional block not allowed in transactional template');
 
     client.current.setQueryData(['email', 'marketingStatus'], {
-      setting: { qcLabelEnabled: true, fourEyesEnabled: true, fourEyesAbove: 500, guardPaused: false },
-      verifiedDomains: [],
-      guardMetrics: { sent7d: 0, complained7d: 0, bounced7d: 0, complaintRate: 0, bounceRate: 0 },
+      setting: {
+        qcLabelEnabled: true,
+        fourEyesEnabled: true,
+        fourEyesAbove: 500,
+        warmupDailyCap: 200,
+        maxDailyCap: 5000,
+        guardPausedAt: null,
+        guardPauseReason: null,
+        guardResumedAt: null,
+        guardResumeReason: null,
+      },
+      metrics: {
+        windowDays: 7,
+        sentCount: 0,
+        complaintCount: 0,
+        hardBounceCount: 0,
+        complaintRate: 0,
+        hardBounceRate: 0,
+        sentToday: 0,
+        effectiveDailyCap: 200,
+        complaintsSupported: true,
+      },
     });
     client.current.setQueryData(['email', 'audiences', { includeArchived: false }], { audiences: [] });
     client.current.setQueryData(['email', 'campaigns', {}], { campaigns: [] });

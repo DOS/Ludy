@@ -447,7 +447,7 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     );
     await api.execute(
       'email.audience.members.add',
-      { audienceId: list.id, contactIds: [contact.id] },
+      { audienceId: list.id, contactPointIds: [contact.id] },
       { actor: asUser(owner.userId), orgId: org.orgId },
     );
 
@@ -543,37 +543,41 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
     expect(lintBody.issues.some((i) => i.code === 'ALL_CAPS_SUBJECT')).toBe(true);
     expect(lintBody.issues.some((i) => i.code === 'LINK_SHORTENER')).toBe(true);
 
-    // 5. Agent actor may create/ai_draft/ai_rewrite drafts only (tainted/ai_drafted=true) and is blocked on submit/approve/schedule/send_test/audiences.
-    const agentActor = asAgent();
+    // 5. Non-human callers (MCP/agent) may create drafts only (tainted/ai_drafted=true) and are blocked on submit/approve/schedule/send_test/audiences.
+    const mcpActor = { ...asUser(owner.userId), mcp: true as const };
     const agentDraft = await api.execute<EmailCampaign>(
       'email.campaign.create',
       {
-        name: 'Agent drafted notice',
+        name: 'MCP drafted notice',
         topicId: topic.id,
         audienceId: list.id,
         locale: 'en',
         fromLocalPart: 'news',
-        subject: 'Agent draft subject',
+        subject: 'MCP draft subject',
         preheader: 'Summary',
         blocks: [{ type: 'text', text: 'Hello {{recipient_name}}, review this draft.' }],
       },
-      { actor: agentActor, orgId: org.orgId },
+      { actor: mcpActor, orgId: org.orgId },
     );
     expect(agentDraft.status).toBe('draft');
     expect(agentDraft.aiDrafted).toBe(true);
 
-    for (const [cmd, input] of [
-      ['email.campaign.submit', { id: agentDraft.id }],
-      ['email.campaign.decide', { id: agentDraft.id, decision: 'approved' }],
-      ['email.campaign.schedule', { id: agentDraft.id }],
-      ['email.campaign.pause', { id: agentDraft.id }],
-      ['email.campaign.cancel', { id: agentDraft.id }],
-      ['email.campaign.resume', { id: agentDraft.id }],
-      ['email.campaign.test_send', { id: agentDraft.id, recipientUserIds: [owner.userId] }],
-      ['email.audience.create', { kind: 'list', name: 'Agent list' }],
-      ['email.audience.members.add', { audienceId: list.id, contactIds: [contact.id] }],
-    ] as const) {
-      await expect(api.execute(cmd, input, { actor: agentActor, orgId: org.orgId })).rejects.toThrow();
+    const agentActor = asAgent();
+    for (const nonHumanActor of [mcpActor, agentActor] as const) {
+      const runner = nonHumanActor.type === 'agent' ? worker : api;
+      for (const [cmd, input] of [
+        ['email.campaign.submit', { id: agentDraft.id }],
+        ['email.campaign.decide', { id: agentDraft.id, decision: 'approved' }],
+        ['email.campaign.schedule', { id: agentDraft.id }],
+        ['email.campaign.pause', { id: agentDraft.id }],
+        ['email.campaign.cancel', { id: agentDraft.id }],
+        ['email.campaign.resume', { id: agentDraft.id }],
+        ['email.campaign.test_send', { id: agentDraft.id, memberUserIds: [owner.userId] }],
+        ['email.audience.create', { kind: 'list', name: 'Non-human list' }],
+        ['email.audience.members.add', { audienceId: list.id, contactPointIds: [contact.id] }],
+      ] as const) {
+        await expect(runner.execute(cmd, input, { actor: nonHumanActor, orgId: org.orgId })).rejects.toThrow();
+      }
     }
 
     // 6. AI-off deployment returns 503 on AI RPCs while non-AI submit -> human R2 approve -> schedule works cleanly.
@@ -591,7 +595,7 @@ SUITE('email E9 AI drafting, rewrites, tainted guarantees, and deterministic lin
       { id: campaignId },
       { actor: asUser(owner.userId), orgId: org.orgId },
     );
-    expect(submitted.status).toBe('pending_approval');
+    expect(submitted.status).toBe('in_review');
 
     const approved = await api.execute<EmailCampaign>(
       'email.campaign.decide',

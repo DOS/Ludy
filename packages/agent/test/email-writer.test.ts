@@ -24,26 +24,27 @@ function readBody(req: IncomingMessage): Promise<string> {
 function recordMeter(): {
   meter: AiMeter;
   calls: AiCall[];
-  settled: AiUsage[];
+  recorded: Array<{ call: AiCall; usage: AiUsage; reservationId?: string | undefined }>;
   released: number;
 } {
   const calls: AiCall[] = [];
-  const settled: AiUsage[] = [];
+  const recorded: Array<{ call: AiCall; usage: AiUsage; reservationId?: string | undefined }> = [];
   let released = 0;
+  let seq = 0;
   const meter: AiMeter = {
-    async reserve(call) {
+    async admit(call) {
       calls.push(call);
-      return {
-        async settle(usage) {
-          settled.push(usage);
-        },
-        async release() {
-          released += 1;
-        },
-      };
+      seq += 1;
+      return `res-${seq}`;
+    },
+    async record(call, usage, reservationId) {
+      recorded.push({ call, usage, reservationId });
+    },
+    async release() {
+      released += 1;
     },
   };
-  return { meter, calls, settled, released };
+  return { meter, calls, recorded, released };
 }
 
 function openAiJsonResponse(contentObj: unknown): string {
@@ -205,7 +206,7 @@ describe('EmailWriter (#546, Email E9)', () => {
     const rec = recordMeter();
     const usages: AiUsage[] = [];
 
-    const draftResult = await withAiScope(rec.meter, () =>
+    const draftResult = await withAiScope({ orgId: 'org-test', meter: rec.meter }, () =>
       writer.draft(
         {
           brief: 'Share our SME month-end tax checklist at https://ludy.vn/guides/tax',
@@ -225,7 +226,7 @@ describe('EmailWriter (#546, Email E9)', () => {
     expect(draftResult.draft.subject).toContain('{{recipient_name}}');
     expect(draftResult.draft.blocks).toHaveLength(3);
 
-    const rewriteResult = await withAiScope(rec.meter, () =>
+    const rewriteResult = await withAiScope({ orgId: 'org-test', meter: rec.meter }, () =>
       writer.rewrite(
         {
           subject: draftResult.draft.subject,
@@ -245,9 +246,9 @@ describe('EmailWriter (#546, Email E9)', () => {
     expect(rewriteResult.rewrite.blocks).toHaveLength(2);
 
     expect(rec.calls).toHaveLength(2);
-    expect(rec.calls[0]).toEqual({ feature: 'email.draft', module: 'email' });
-    expect(rec.calls[1]).toEqual({ feature: 'email.rewrite', module: 'email' });
-    expect(rec.settled).toHaveLength(2);
+    expect(rec.calls[0]).toEqual({ feature: 'email.draft', module: 'email', orgId: 'org-test', agentId: null });
+    expect(rec.calls[1]).toEqual({ feature: 'email.rewrite', module: 'email', orgId: 'org-test', agentId: null });
+    expect(rec.recorded).toHaveLength(2);
     expect(usages).toHaveLength(2);
     expect(seenBodies[0]?.['tools']).toBeUndefined();
     expect(seenBodies[1]?.['tools']).toBeUndefined();
@@ -264,12 +265,15 @@ describe('EmailWriter (#546, Email E9)', () => {
     await expect(writer.draft({ brief: 'Launch note', language: 'en' })).rejects.toThrow(AiMeterMissingError);
 
     const exhaustedMeter: AiMeter = {
-      async reserve() {
-        throw new AiBudgetExhaustedError('email');
+      async admit() {
+        throw new AiBudgetExhaustedError('module', null);
       },
+      async record() {},
     };
     await expect(
-      withAiScope(exhaustedMeter, () => writer.draft({ brief: 'Launch note', language: 'en' })),
+      withAiScope({ orgId: 'org-test', meter: exhaustedMeter }, () =>
+        writer.draft({ brief: 'Launch note', language: 'en' }),
+      ),
     ).rejects.toThrow(AiBudgetExhaustedError);
   });
 

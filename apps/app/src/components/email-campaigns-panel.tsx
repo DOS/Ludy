@@ -649,9 +649,10 @@ export function EmailCampaignsPanel({
               className={TOUCH_BUTTON}
               disabled={aiRewriteMutation.isPending}
               onClick={() => {
+                const emptySubject = locale === 'vi' ? 'Bản nháp' : 'Draft';
                 const currentSubject = qcLabelEnabled
-                  ? `[QC] ${stripQcPrefixUi(subject) || 'Bản nháp'}`
-                  : subject.trim() || 'Draft';
+                  ? `[QC] ${stripQcPrefixUi(subject) || emptySubject}`
+                  : subject.trim() || emptySubject;
                 if (aiRewriteAction === 'custom' && !aiInstruction.trim()) {
                   setAiInputError(t('aiInstructionNeeded'));
                   return;
@@ -677,9 +678,9 @@ export function EmailCampaignsPanel({
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-foreground">{t('aiSubjectVariantsTitle')}</p>
               <div className="flex flex-wrap gap-2">
-                {subjectVariants.map((variant) => (
+                {subjectVariants.map((variant, idx) => (
                   <Button
-                    key={variant}
+                    key={`${idx}-${variant}`}
                     type="button"
                     variant="outline"
                     className={TOUCH_BUTTON}
