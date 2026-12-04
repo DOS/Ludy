@@ -15,9 +15,13 @@ import {
   type ProjectCandidateTask,
   type ProjectCycle,
   type ProjectDetail,
+  type ProjectLabel,
+  type ProjectMilestone,
   type ProjectSeat,
   type ProjectStatus,
   type ProjectTaskCard,
+  type ProjectTaskIssueType,
+  type ProjectTaskPriority,
   type ProjectTaskRecurrenceView,
   type ProjectUpdateInput,
   type ProjectVisibility,
@@ -42,8 +46,9 @@ import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { FormDialog } from './form-dialog.tsx';
 import { FormPanel } from './form-panel.tsx';
-import { TaskChecklistEditor, hasBlankChecklistStep, isTaskStaleRevision, normalizeChecklistSteps, taskRevisionPrecondition } from './task-checklist.tsx';
 import { ProjectDependencies } from './project-dependencies.tsx';
+import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
+import { TaskChecklistEditor, hasBlankChecklistStep, isTaskStaleRevision, normalizeChecklistSteps, taskRevisionPrecondition } from './task-checklist.tsx';
 import { ProjectTaskGithubLinks } from './project-task-github-links.tsx';
 import { TaskTimeTrackingPanel } from './project-time-panel.tsx';
 import { TaskRecurrenceControl } from './task-recurrence-control.tsx';
@@ -55,8 +60,11 @@ import { browserTimeZone } from '../lib/my-work.ts';
 import {
   PROJECT_CYCLE_SUMMARY_QUERY_PREFIX,
   PROJECT_STATUSES,
+  PROJECT_TASK_ISSUE_TYPES,
+  PROJECT_TASK_PRIORITIES,
   PROJECT_WEEKLY_STATUS_QUERY_PREFIX,
   projectStatusVariant,
+  stringArraysEqual,
   taskStatusVariant,
 } from '../lib/projects.ts';
 import { taskTitleHidden, taskTitleText } from '../lib/task-title.ts';
@@ -369,6 +377,8 @@ export function EditProjectTaskDialog({
   pointsEnabled = false,
   githubEnabled = false,
   cycles = [],
+  labels = [],
+  milestones = [],
   open,
   onOpenChange,
 }: {
@@ -382,6 +392,8 @@ export function EditProjectTaskDialog({
   pointsEnabled?: boolean;
   githubEnabled?: boolean;
   cycles?: readonly ProjectCycle[];
+  labels?: readonly ProjectLabel[] | undefined;
+  milestones?: readonly ProjectMilestone[] | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -399,6 +411,8 @@ export function EditProjectTaskDialog({
       pointsEnabled={pointsEnabled}
       githubEnabled={githubEnabled}
       cycles={cycles}
+      labels={labels}
+      milestones={milestones}
       onOpenChange={onOpenChange}
     />
   );
@@ -415,6 +429,8 @@ export function EditProjectTaskPanel({
   pointsEnabled,
   githubEnabled,
   cycles,
+  labels = [],
+  milestones = [],
   onOpenChange,
   initialEstimateError = false,
 }: {
@@ -428,6 +444,8 @@ export function EditProjectTaskPanel({
   pointsEnabled: boolean;
   githubEnabled: boolean;
   cycles: readonly ProjectCycle[];
+  labels?: readonly ProjectLabel[] | undefined;
+  milestones?: readonly ProjectMilestone[] | undefined;
   onOpenChange: (open: boolean) => void;
   initialEstimateError?: boolean;
 }) {
@@ -439,6 +457,7 @@ export function EditProjectTaskPanel({
 
   const initialDueOn = taskDueDay(task.due, tz);
   const initialChecklist = (task.checklist ?? []).map((s) => ({ ...s }));
+  const initialLabelIds = (task.labels ?? []).map((l) => l.id);
   const initialBaseline = {
     title: task.title,
     description: task.description ?? '',
@@ -449,6 +468,10 @@ export function EditProjectTaskPanel({
     cycleId: task.cycleId ?? null,
     points: task.storyPoints ?? null,
     estimatedMinutes: task.estimatedMinutes ?? null,
+    priority: (task.priority ?? 'none') as ProjectTaskPriority,
+    issueType: (task.issueType ?? 'task') as ProjectTaskIssueType,
+    milestoneId: task.milestoneId ?? null,
+    labelIds: initialLabelIds,
   };
 
   const [title, setTitle] = useState(initialBaseline.title);
@@ -460,6 +483,10 @@ export function EditProjectTaskPanel({
   const [estimateText, setEstimateText] = useState(
     initialBaseline.estimatedMinutes === null ? '' : String(initialBaseline.estimatedMinutes),
   );
+  const [priority, setPriority] = useState<ProjectTaskPriority>(initialBaseline.priority);
+  const [issueType, setIssueType] = useState<ProjectTaskIssueType>(initialBaseline.issueType);
+  const [milestoneId, setMilestoneId] = useState(initialBaseline.milestoneId ?? '');
+  const [labelIds, setLabelIds] = useState<string[]>(initialBaseline.labelIds);
   const [checklist, setChecklist] = useState<TaskChecklistStep[]>(initialChecklist);
   const [stepDraft, setStepDraft] = useState('');
   const [checklistEpoch, setChecklistEpoch] = useState(0);
@@ -483,12 +510,16 @@ export function EditProjectTaskPanel({
   const setTaskCycle = useMutation(orpc.projects.setTaskCycle.mutationOptions());
   const setTaskPoints = useMutation(orpc.projects.setTaskPoints.mutationOptions());
   const setTaskEstimate = useMutation(orpc.projects.setTaskEstimate.mutationOptions());
+  const setTaskMetadata = useMutation(orpc.projects.task.setMetadata.mutationOptions());
 
   // A tainted title that holds characters nobody can see in the field is written out beside it (#4423); the field is described by it.
   const hiddenInTitle = taskTitleHidden({ title, tainted: task.tainted });
   const titleField = fieldControl(`edit-project-task-${task.id}`, { error: titleError, hint: hiddenInTitle !== null });
   const estimateField = fieldControl(`${formId}-estimate`, { error: estimateError });
   const activeSeats = seats.filter((s) => s.status !== 'archived' || s.id === task.assigneePositionId);
+  const selectableMilestones = milestones.filter((m) => m.status !== 'archived' || m.id === task.milestoneId);
+  const hasMissingCurrentMilestone =
+    Boolean(task.milestoneId) && !selectableMilestones.some((m) => m.id === task.milestoneId);
 
   const pendingStep = stepDraft.trim();
   const effectiveChecklist = normalizeChecklistSteps(
@@ -509,9 +540,19 @@ export function EditProjectTaskPanel({
       pendingStep !== '' ||
       (cyclesEnabled && (cycleId || null) !== baseline.cycleId) ||
       (pointsEnabled && pointsText !== initialPointsText) ||
-      estimateText !== initialEstimateText);
+      estimateText !== initialEstimateText ||
+      priority !== baseline.priority ||
+      issueType !== baseline.issueType ||
+      (milestoneId || null) !== baseline.milestoneId ||
+      !stringArraysEqual(labelIds, baseline.labelIds));
 
-  const busy = isSaving || update.isPending || setTaskCycle.isPending || setTaskPoints.isPending || setTaskEstimate.isPending;
+  const busy =
+    isSaving ||
+    update.isPending ||
+    setTaskCycle.isPending ||
+    setTaskPoints.isPending ||
+    setTaskEstimate.isPending ||
+    setTaskMetadata.isPending;
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -570,8 +611,14 @@ export function EditProjectTaskPanel({
       nextEstimate = parsedEstimate;
     }
     const estimateChanged = nextEstimate !== baseline.estimatedMinutes;
+    const nextMilestoneId = milestoneId || null;
+    const priorityChanged = priority !== baseline.priority;
+    const issueTypeChanged = issueType !== baseline.issueType;
+    const milestoneChanged = nextMilestoneId !== baseline.milestoneId;
+    const labelsChanged = !stringArraysEqual(labelIds, baseline.labelIds);
+    const metadataChanged = priorityChanged || issueTypeChanged || milestoneChanged || labelsChanged;
 
-    if (Object.keys(patch).length === 0 && !cycleChanged && !pointsChanged && !estimateChanged) {
+    if (Object.keys(patch).length === 0 && !cycleChanged && !pointsChanged && !estimateChanged && !metadataChanged) {
       onOpenChange(false);
       return;
     }
@@ -580,6 +627,7 @@ export function EditProjectTaskPanel({
     setTaskCycle.reset();
     setTaskPoints.reset();
     setTaskEstimate.reset();
+    setTaskMetadata.reset();
     setTitleError(false);
     setStepError(false);
     setPointsError(false);
@@ -648,6 +696,29 @@ export function EditProjectTaskPanel({
           anyWriteSucceeded = true;
           if (activeRef.current) {
             setBaseline((prev) => ({ ...prev, estimatedMinutes: nextEstimate }));
+          }
+        }
+        if (metadataChanged) {
+          const savedMeta = await setTaskMetadata.mutateAsync({
+            projectId,
+            taskId: submitTaskId,
+            ...(priorityChanged ? { priority } : {}),
+            ...(issueTypeChanged ? { issueType } : {}),
+            ...(milestoneChanged ? { milestoneId: nextMilestoneId } : {}),
+            ...(labelsChanged ? { labelIds } : {}),
+            idempotencyKey: crypto.randomUUID(),
+          });
+          anyWriteSucceeded = true;
+          if (activeRef.current) {
+            const savedLabelIds = savedMeta?.labels?.map((l) => l.id) ?? labelIds;
+            setLabelIds(savedLabelIds);
+            setBaseline((prev) => ({
+              ...prev,
+              priority: savedMeta?.priority ?? priority,
+              issueType: savedMeta?.issueType ?? issueType,
+              milestoneId: savedMeta?.milestoneId !== undefined ? savedMeta.milestoneId : nextMilestoneId,
+              labelIds: savedLabelIds,
+            }));
           }
         }
         if (activeRef.current) {
@@ -807,6 +878,78 @@ export function EditProjectTaskPanel({
           onChange={(e) => setDescription(e.target.value)}
         />
       </div>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="space-y-1.5">
+          <Label htmlFor={`edit-priority-${task.id}`}>{t('softwareMeta.taskMeta.priority')}</Label>
+          <NativeSelect
+            id={`edit-priority-${task.id}`}
+            className="w-full max-md:[&>select]:min-h-11"
+            disabled={task.checkedOut || !canWrite}
+            value={priority}
+            onChange={(e) => setPriority(e.target.value as ProjectTaskPriority)}
+            data-testid="edit-task-priority-select"
+          >
+            {PROJECT_TASK_PRIORITIES.map((p) => (
+              <NativeSelectOption key={p} value={p}>
+                {t(`softwareMeta.priorities.${p}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`edit-issue-type-${task.id}`}>{t('softwareMeta.taskMeta.issueType')}</Label>
+          <NativeSelect
+            id={`edit-issue-type-${task.id}`}
+            className="w-full max-md:[&>select]:min-h-11"
+            disabled={task.checkedOut || !canWrite}
+            value={issueType}
+            onChange={(e) => setIssueType(e.target.value as ProjectTaskIssueType)}
+            data-testid="edit-task-issue-type-select"
+          >
+            {PROJECT_TASK_ISSUE_TYPES.map((kind) => (
+              <NativeSelectOption key={kind} value={kind}>
+                {t(`softwareMeta.issueTypes.${kind}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor={`edit-milestone-${task.id}`}>{t('softwareMeta.taskMeta.milestone')}</Label>
+          <NativeSelect
+            id={`edit-milestone-${task.id}`}
+            className="w-full max-md:[&>select]:min-h-11"
+            disabled={task.checkedOut || !canWrite}
+            value={milestoneId}
+            onChange={(e) => setMilestoneId(e.target.value)}
+            data-testid="edit-task-milestone-select"
+          >
+            <NativeSelectOption value="">{t('softwareMeta.milestoneOptionNone')}</NativeSelectOption>
+            {hasMissingCurrentMilestone && task.milestoneId && (
+              <NativeSelectOption value={task.milestoneId} disabled>
+                {task.milestoneName ?? task.milestoneId}
+              </NativeSelectOption>
+            )}
+            {selectableMilestones.map((ms) => (
+              <NativeSelectOption
+                key={ms.id}
+                value={ms.id}
+                disabled={ms.status === 'archived' && ms.id !== task.milestoneId}
+              >
+                {ms.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+      </div>
+      <div className="space-y-1.5">
+        <Label>{t('softwareMeta.taskMeta.labels')}</Label>
+        <ProjectTaskLabelsSelector
+          labels={labels}
+          selectedIds={labelIds}
+          onChange={setLabelIds}
+          disabled={task.checkedOut || !canWrite}
+        />
+      </div>
       {(cyclesEnabled || pointsEnabled) && (
         <div className="grid gap-3 sm:grid-cols-2">
           {cyclesEnabled && (
@@ -889,8 +1032,12 @@ export function EditProjectTaskPanel({
           if (stepError && !hasBlankChecklistStep(next)) setStepError(false);
         }}
       />
-      {(update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error) && (
-        <ErrorText>{errorMessage(update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error)}</ErrorText>
+      {(update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error ?? setTaskMetadata.error) && (
+        <ErrorText>
+          {errorMessage(
+            update.error ?? setTaskCycle.error ?? setTaskPoints.error ?? setTaskEstimate.error ?? setTaskMetadata.error,
+          )}
+        </ErrorText>
       )}
       {(task.openBlockerCount ?? 0) > 0 && (
         <Alert data-testid="edit-task-open-blockers-warning">

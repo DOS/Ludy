@@ -198,7 +198,7 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(35);
+    expect(personal.length).toBe(39);
     expect(personal).toEqual(
       expect.arrayContaining([
         'ludy_projects.portal_feedback.author_name',
@@ -217,6 +217,10 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_column.name',
         'ludy_projects.project_cycle.name',
         'ludy_projects.project_cycle.goal',
+        'ludy_projects.project_label.name',
+        'ludy_projects.project_label.description',
+        'ludy_projects.project_milestone.name',
+        'ludy_projects.project_milestone.description',
         'ludy_projects.roadmap_board.title',
         'ludy_projects.roadmap_board.description',
         'ludy_projects.roadmap_item.public_title',

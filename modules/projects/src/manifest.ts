@@ -241,7 +241,15 @@ export const projectsManifest = defineModule({
         'left_at',
         'left_reason',
       ]),
+      project_label: columns(
+        ['org_id', 'id', 'project_id', 'color_token', 'created_at'],
+        { name: 'pii', description: 'pii' },
+      ),
       project_member: columns(['org_id', 'id', 'project_id', 'user_id', 'created_at']),
+      project_milestone: columns(
+        ['org_id', 'id', 'project_id', 'target_on', 'status', 'sort_key', 'created_by', 'created_at', 'updated_at'],
+        { name: 'pii', description: 'pii' },
+      ),
       project_task: columns([
         'org_id',
         'id',
@@ -259,9 +267,13 @@ export const projectsManifest = defineModule({
         'recurrence_next_at',
         'recurrence_source_task_id',
         'task_number',
+        'priority',
+        'issue_type',
+        'milestone_id',
         'added_by',
         'created_at',
       ]),
+      project_task_label: columns(['org_id', 'id', 'project_id', 'project_task_id', 'label_id', 'created_at']),
       project_triage_item: columns(
         [
           'org_id',
