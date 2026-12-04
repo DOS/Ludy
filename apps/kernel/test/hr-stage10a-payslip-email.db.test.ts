@@ -433,7 +433,8 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
       'Lê Văn Chặn',
     ];
     for (const line of sheet.lines) {
-      for (const amt of [line.gross, line.net, line.pit, line.bhxhEmployee]) {
+      if (!line.figures) continue;
+      for (const amt of [line.figures.gross, line.figures.net, line.figures.pit, line.figures.employeeInsurance]) {
         const clean = amt?.replace(/\.00$/, '');
         if (clean && Number(clean) > 0) {
           forbiddenPayrollTokens.push(clean);
@@ -590,6 +591,7 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
               aiState: 'used',
               summary: 'Kỳ lương 2026-11 đã gửi thành công phần lớn nhân sự; còn 1 nhân sự chưa có email.',
               deterministicSummary: 'fallback',
+              usage: null,
             };
           },
         },

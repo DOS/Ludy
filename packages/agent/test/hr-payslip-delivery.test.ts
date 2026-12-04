@@ -13,7 +13,7 @@ import {
 } from '../src/index.ts';
 
 const CONFIG: AiConfig = {
-  baseUrl: 'https://ai.example/v1',
+  baseURL: 'https://ai.example/v1',
   apiKey: 'test-key',
   model: 'test-model',
 };
