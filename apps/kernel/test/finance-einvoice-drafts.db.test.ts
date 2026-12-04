@@ -611,8 +611,8 @@ suite('sales e-invoice drafts (#2500)', () => {
     const onBranch = await execute<Draft>(o, 'finance.einvoice_draft.save', form(branchSeries?.id ?? null, { legalEntityId: branch }));
     const ids = async (entity: string | undefined) => (await query<Array<{ id: string }>>(o, 'finance.einvoice_draft.list', entity ? { legalEntityId: entity } : {})).map((d) => d.id).sort();
     expect(await ids(branch)).toEqual([onBranch.id]);
-    expect(await ids(series?.legalEntityId)).toEqual([saved.id, spaced.id, consumer.id].sort());
-    expect(await ids(undefined)).toEqual([saved.id, spaced.id, consumer.id, onBranch.id].sort());
+    expect(await ids(series?.legalEntityId)).toEqual([saved.id, bare.id, spaced.id, consumer.id].sort());
+    expect(await ids(undefined)).toEqual([saved.id, bare.id, spaced.id, consumer.id, onBranch.id].sort());
   });
 
   it('refuses 8% outside its period by the sale date, and keeps the identity of an individual buyer masked in lists (#3678)', async () => {
