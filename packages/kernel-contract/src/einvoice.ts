@@ -4,6 +4,7 @@
 // is refused by the strict schema.
 import { z } from 'zod';
 import { zId, zLocalDate } from './schemas.ts';
+import { vietnamDate, vietnamToday } from './vietnam-time.ts';
 
 export const BUYER_KINDS = ['business', 'individual', 'consumer'] as const;
 export type BuyerKind = (typeof BUYER_KINDS)[number];
@@ -11,6 +12,37 @@ export type BuyerKind = (typeof BUYER_KINDS)[number];
 export const EINVOICE_SERIES_KINDS = ['standard_coded', 'non_coded', 'cash_register'] as const;
 export type EInvoiceSeriesKind = (typeof EINVOICE_SERIES_KINDS)[number];
 export const zEInvoiceSeriesKind = z.enum(EINVOICE_SERIES_KINDS);
+
+export const EINVOICE_EOD_TRANSMISSION_STATES = ['not_applicable', 'pending_eod', 'transmitted', 'failed'] as const;
+export type EInvoiceEodTransmissionState = (typeof EINVOICE_EOD_TRANSMISSION_STATES)[number];
+export const zEInvoiceEodTransmissionState = z.enum(EINVOICE_EOD_TRANSMISSION_STATES);
+
+export function isEInvoiceEodOverdue(
+  input: {
+    state: string;
+    seriesKind?: EInvoiceSeriesKind | null | undefined;
+    seriesSymbol?: string | null | undefined;
+    eodTransmissionState?: EInvoiceEodTransmissionState | null | undefined;
+    issuedAt?: string | null | undefined;
+    date?: string | null | undefined;
+  },
+  now: Date = new Date(),
+): boolean {
+  if (input.state !== 'issued') return false;
+  const kind = input.seriesKind ?? (input.seriesSymbol ? classifyEInvoiceSeries(input.seriesSymbol) : null);
+  if (kind !== 'cash_register') return false;
+  if (input.eodTransmissionState !== 'pending_eod') return false;
+  let issueDay: string | null = null;
+  if (input.issuedAt) {
+    const instant = new Date(input.issuedAt);
+    if (!Number.isNaN(instant.getTime())) issueDay = vietnamDate(instant);
+  }
+  if (!issueDay && input.date && /^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
+    issueDay = input.date;
+  }
+  if (!issueDay) return false;
+  return issueDay < vietnamToday(now);
+}
 
 // Circular 91 Appendix I series classification: optional leading template digit [0-9], then [CK][0-9]{2}[type][A-Z0-9]{2}.
 // Type letter 'M' at character 4 of the 6-char symbol is cash-register (MTT); else 'K' at character 1 is non-coded; else standard coded.
@@ -284,6 +316,9 @@ export const zEInvoiceDraft = z.object({
   issues: z.array(zDraftIssue),
   // After it was sent (#2502): the number the provider gave, and the code of what stopped it (a rejection that sent it back to a draft, a failure), never a provider's text.
   issuedNumber: z.string().nullable(),
+  issuedAt: z.string().nullable().default(null),
+  eodTransmissionState: zEInvoiceEodTransmissionState.default('not_applicable'),
+  eodTransmittedAt: z.string().nullable().default(null),
   errorCode: z.string().nullable(),
   // Set on an adjusting or a replacing invoice (#2504): the issued draft it corrects, the method, the reason code and the agreement file; null on an ordinary invoice.
   correction: zEInvoiceCorrection.nullable().default(null),
@@ -300,6 +335,9 @@ export const zEInvoiceDraftSummary = z.object({
   total: z.string(),
   issueCount: z.number().int(),
   issuedNumber: z.string().nullable(),
+  issuedAt: z.string().nullable().default(null),
+  eodTransmissionState: zEInvoiceEodTransmissionState.default('not_applicable'),
+  eodTransmittedAt: z.string().nullable().default(null),
   errorCode: z.string().nullable(),
   // The signed XML is stored with the draft (an issued invoice's original).
   evidenceStored: z.boolean(),
