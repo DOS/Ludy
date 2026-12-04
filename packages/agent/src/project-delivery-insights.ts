@@ -217,7 +217,7 @@ export function projectDeliveryInsightsPrompt(facts: ProjectDeliveryInsightsFact
       ? `Stalled open/draft PRs (${fmt(prSample.length)}):\n<<<\n${prSample
           .map(
             (pr) =>
-              `- [external_untrusted tainted=true] PR #${fmt(pr.externalNumber)} (${pr.externalState}, ${fmt(pr.ageDays)}d): "${fenced(oneLine(pr.externalTitle, TITLE_CHARS))}"`,
+              `- [external_untrusted tainted=true] PR #${fmt(pr.externalNumber)} (${fenced(oneLine(pr.repoFullName, TITLE_CHARS))}, ${pr.externalState}, ${fmt(pr.ageDays)}d): "${fenced(oneLine(pr.externalTitle, TITLE_CHARS))}"`,
           )
           .join('\n')}\n>>>`
       : 'Stalled open/draft PRs: none';
@@ -238,9 +238,18 @@ export function projectDeliveryInsightsPrompt(facts: ProjectDeliveryInsightsFact
   ].join('\n\n');
 }
 
-function addNumericTokens(value: number | null, label: string, figures: SummaryFigure[], numericTokens: Set<string>): void {
+function addNumericTokens(
+  value: number | null,
+  label: string,
+  figures: SummaryFigure[],
+  seenFigureValues: Set<number>,
+  numericTokens: Set<string>,
+): void {
   if (value === null || !Number.isFinite(value)) return;
-  figures.push({ label, value });
+  if (!seenFigureValues.has(value)) {
+    seenFigureValues.add(value);
+    figures.push({ label, value });
+  }
   for (const text of [String(value), formatFigure(value, 'vi'), formatFigure(value, 'en')]) {
     numericTokens.add(text);
     numericTokens.add(`${text}%`);
@@ -254,6 +263,7 @@ function buildAllowedDeliveryInput(facts: ProjectDeliveryInsightsFacts): {
   trustedTexts: string[];
 } {
   const figures: SummaryFigure[] = [];
+  const seenFigureValues = new Set<number>();
   const numericTokens = new Set<string>();
   const channels: string[] = [];
   const trustedTexts: string[] = [];
@@ -270,12 +280,12 @@ function buildAllowedDeliveryInput(facts: ProjectDeliveryInsightsFacts): {
   trustedTexts.push(facts.today);
 
   if (facts.selectedCycle) {
-    addNumericTokens(facts.selectedCycle.number, 'Cycle number', figures, numericTokens);
-    addNumericTokens(facts.selectedCycle.totalTasks, 'Cycle total tasks', figures, numericTokens);
-    addNumericTokens(facts.selectedCycle.openTasks, 'Cycle open tasks', figures, numericTokens);
-    addNumericTokens(facts.selectedCycle.doneTasks, 'Cycle done tasks', figures, numericTokens);
-    addNumericTokens(facts.selectedCycle.totalPoints, 'Cycle total points', figures, numericTokens);
-    addNumericTokens(facts.selectedCycle.donePoints, 'Cycle done points', figures, numericTokens);
+    addNumericTokens(facts.selectedCycle.number, 'Cycle number', figures, seenFigureValues, numericTokens);
+    addNumericTokens(facts.selectedCycle.totalTasks, 'Cycle total tasks', figures, seenFigureValues, numericTokens);
+    addNumericTokens(facts.selectedCycle.openTasks, 'Cycle open tasks', figures, seenFigureValues, numericTokens);
+    addNumericTokens(facts.selectedCycle.doneTasks, 'Cycle done tasks', figures, seenFigureValues, numericTokens);
+    addNumericTokens(facts.selectedCycle.totalPoints, 'Cycle total points', figures, seenFigureValues, numericTokens);
+    addNumericTokens(facts.selectedCycle.donePoints, 'Cycle done points', figures, seenFigureValues, numericTokens);
     addTrusted(facts.selectedCycle.name);
     for (const d of [...datePartsForAllowed(facts.selectedCycle.startsOn), ...datePartsForAllowed(facts.selectedCycle.endsOn)]) {
       channels.push(d);
@@ -283,57 +293,57 @@ function buildAllowedDeliveryInput(facts: ProjectDeliveryInsightsFacts): {
     trustedTexts.push(facts.selectedCycle.startsOn, facts.selectedCycle.endsOn);
   }
 
-  addNumericTokens(facts.scopeCreep.committedTasks, 'Committed tasks', figures, numericTokens);
-  addNumericTokens(facts.scopeCreep.committedPoints, 'Committed points', figures, numericTokens);
-  addNumericTokens(facts.scopeCreep.addedMidSprintTasks, 'Added tasks', figures, numericTokens);
-  addNumericTokens(facts.scopeCreep.addedMidSprintPoints, 'Added points', figures, numericTokens);
-  addNumericTokens(facts.scopeCreep.removedTasks, 'Removed tasks', figures, numericTokens);
-  addNumericTokens(facts.scopeCreep.removedPoints, 'Removed points', figures, numericTokens);
-  addNumericTokens(facts.scopeCreep.carriedOverTasks, 'Carried over tasks', figures, numericTokens);
-  addNumericTokens(facts.scopeCreep.carriedOverPoints, 'Carried over points', figures, numericTokens);
+  addNumericTokens(facts.scopeCreep.committedTasks, 'Committed tasks', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.scopeCreep.committedPoints, 'Committed points', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.scopeCreep.addedMidSprintTasks, 'Added tasks', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.scopeCreep.addedMidSprintPoints, 'Added points', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.scopeCreep.removedTasks, 'Removed tasks', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.scopeCreep.removedPoints, 'Removed points', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.scopeCreep.carriedOverTasks, 'Carried over tasks', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.scopeCreep.carriedOverPoints, 'Carried over points', figures, seenFigureValues, numericTokens);
 
-  addNumericTokens(facts.predictability.cycles.length, 'Predictability cycles', figures, numericTokens);
-  addNumericTokens(facts.predictability.averagePredictabilityPct, 'Predictability average pct', figures, numericTokens);
+  addNumericTokens(facts.predictability.cycles.length, 'Predictability cycles', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.predictability.averagePredictabilityPct, 'Predictability average pct', figures, seenFigureValues, numericTokens);
   for (const c of facts.predictability.cycles) {
-    addNumericTokens(c.number, 'Completed cycle number', figures, numericTokens);
-    addNumericTokens(c.committedPoints, 'Completed cycle committed points', figures, numericTokens);
-    addNumericTokens(c.completedPoints, 'Completed cycle done points', figures, numericTokens);
-    addNumericTokens(c.committedTasks, 'Completed cycle committed tasks', figures, numericTokens);
-    addNumericTokens(c.completedTasks, 'Completed cycle done tasks', figures, numericTokens);
-    addNumericTokens(c.ratioPct, 'Completed cycle predictability pct', figures, numericTokens);
+    addNumericTokens(c.number, 'Completed cycle number', figures, seenFigureValues, numericTokens);
+    addNumericTokens(c.committedPoints, 'Completed cycle committed points', figures, seenFigureValues, numericTokens);
+    addNumericTokens(c.completedPoints, 'Completed cycle done points', figures, seenFigureValues, numericTokens);
+    addNumericTokens(c.committedTasks, 'Completed cycle committed tasks', figures, seenFigureValues, numericTokens);
+    addNumericTokens(c.completedTasks, 'Completed cycle done tasks', figures, seenFigureValues, numericTokens);
+    addNumericTokens(c.ratioPct, 'Completed cycle predictability pct', figures, seenFigureValues, numericTokens);
     addTrusted(c.name);
   }
 
-  addNumericTokens(facts.leadTime.completedCount, 'Lead time count', figures, numericTokens);
-  addNumericTokens(facts.leadTime.medianHours, 'Median hours', figures, numericTokens);
-  addNumericTokens(facts.leadTime.p75Hours, 'P75 hours', figures, numericTokens);
+  addNumericTokens(facts.leadTime.completedCount, 'Lead time count', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.leadTime.medianHours, 'Median hours', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.leadTime.p75Hours, 'P75 hours', figures, seenFigureValues, numericTokens);
 
-  addNumericTokens(facts.distribution.overdueCount, 'Overdue count', figures, numericTokens);
-  addNumericTokens(facts.distribution.blockedCount, 'Blocked count', figures, numericTokens);
-  addNumericTokens(facts.distribution.stalledPrCount, 'Stalled PR count', figures, numericTokens);
+  addNumericTokens(facts.distribution.overdueCount, 'Overdue count', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.distribution.blockedCount, 'Blocked count', figures, seenFigureValues, numericTokens);
+  addNumericTokens(facts.distribution.stalledPrCount, 'Stalled PR count', figures, seenFigureValues, numericTokens);
 
   for (const b of facts.distribution.byPriority) {
-    addNumericTokens(b.totalCount, 'Priority total', figures, numericTokens);
-    addNumericTokens(b.openCount, 'Priority open', figures, numericTokens);
-    addNumericTokens(b.doneCount, 'Priority done', figures, numericTokens);
-    addNumericTokens(b.totalPoints, 'Priority points', figures, numericTokens);
+    addNumericTokens(b.totalCount, 'Priority total', figures, seenFigureValues, numericTokens);
+    addNumericTokens(b.openCount, 'Priority open', figures, seenFigureValues, numericTokens);
+    addNumericTokens(b.doneCount, 'Priority done', figures, seenFigureValues, numericTokens);
+    addNumericTokens(b.totalPoints, 'Priority points', figures, seenFigureValues, numericTokens);
   }
   for (const b of facts.distribution.byIssueType) {
-    addNumericTokens(b.totalCount, 'Issue type total', figures, numericTokens);
-    addNumericTokens(b.openCount, 'Issue type open', figures, numericTokens);
-    addNumericTokens(b.doneCount, 'Issue type done', figures, numericTokens);
-    addNumericTokens(b.totalPoints, 'Issue type points', figures, numericTokens);
+    addNumericTokens(b.totalCount, 'Issue type total', figures, seenFigureValues, numericTokens);
+    addNumericTokens(b.openCount, 'Issue type open', figures, seenFigureValues, numericTokens);
+    addNumericTokens(b.doneCount, 'Issue type done', figures, seenFigureValues, numericTokens);
+    addNumericTokens(b.totalPoints, 'Issue type points', figures, seenFigureValues, numericTokens);
   }
   for (const b of facts.distribution.byMilestone) {
-    addNumericTokens(b.totalCount, 'Milestone total', figures, numericTokens);
-    addNumericTokens(b.openCount, 'Milestone open', figures, numericTokens);
-    addNumericTokens(b.doneCount, 'Milestone done', figures, numericTokens);
-    addNumericTokens(b.totalPoints, 'Milestone points', figures, numericTokens);
+    addNumericTokens(b.totalCount, 'Milestone total', figures, seenFigureValues, numericTokens);
+    addNumericTokens(b.openCount, 'Milestone open', figures, seenFigureValues, numericTokens);
+    addNumericTokens(b.doneCount, 'Milestone done', figures, seenFigureValues, numericTokens);
+    addNumericTokens(b.totalPoints, 'Milestone points', figures, seenFigureValues, numericTokens);
   }
 
   for (const task of facts.riskTasks.slice(0, DELIVERY_INSIGHTS_TASKS_MAX)) {
     if (!task.tainted) addTrusted(task.title);
-    if (task.blockedCount > 0) addNumericTokens(task.blockedCount, 'Task blocks count', figures, numericTokens);
+    if (task.blockedCount > 0) addNumericTokens(task.blockedCount, 'Task blocks count', figures, seenFigureValues, numericTokens);
     if (task.dueDay) {
       for (const d of datePartsForAllowed(task.dueDay)) channels.push(d);
       trustedTexts.push(task.dueDay);
@@ -341,8 +351,8 @@ function buildAllowedDeliveryInput(facts: ProjectDeliveryInsightsFacts): {
   }
 
   for (const pr of facts.stalledPrs.slice(0, DELIVERY_INSIGHTS_PRS_MAX)) {
-    addNumericTokens(pr.externalNumber, 'PR number', figures, numericTokens);
-    addNumericTokens(pr.ageDays, 'PR age days', figures, numericTokens);
+    addNumericTokens(pr.externalNumber, 'PR number', figures, seenFigureValues, numericTokens);
+    addNumericTokens(pr.ageDays, 'PR age days', figures, seenFigureValues, numericTokens);
   }
 
   if (numericTokens.size > 0) {

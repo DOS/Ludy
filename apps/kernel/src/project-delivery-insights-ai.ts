@@ -173,7 +173,10 @@ export async function prepareProjectDeliveryInsights(
       suggestedNoteBody: out.suggestedNoteBody,
     });
   } catch (error: unknown) {
-    if (error instanceof AiBudgetExhaustedError) return stateResult('budget');
+    if (error instanceof AiBudgetExhaustedError) {
+      ticket.refund?.();
+      return stateResult('budget');
+    }
     console.error('[project-delivery-insights-ai] insights failed', error instanceof Error ? error.name : typeof error);
     return stateResult('failed');
   } finally {

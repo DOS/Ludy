@@ -16,7 +16,7 @@ import {
 export function csvFormulaSafeCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
   let s = String(value);
-  if (/^(?:[=+\-@\t\r]| +[=+\-@\t\r])/.test(s)) {
+  if (/^\s*[=+\-@\t\r]/.test(s)) {
     s = `'${s}`;
   }
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;

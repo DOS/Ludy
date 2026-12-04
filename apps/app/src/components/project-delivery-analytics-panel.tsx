@@ -14,7 +14,7 @@ import {
   type ProjectStatus,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -119,7 +119,7 @@ export function ProjectDeliveryAnalyticsPanel({
   const saveNoteMutation = useMutation({
     ...orpc.notes.create.mutationOptions({
       onSuccess: (created) => {
-        setSavedNoteId(created.id);
+        setSavedNoteId(created.noteId);
         setSaveNoteOpen(false);
         const notesApi = (orpc as { notes?: { key?: () => unknown[] } } | undefined)?.notes;
         void queryClient.invalidateQueries({
@@ -129,6 +129,13 @@ export function ProjectDeliveryAnalyticsPanel({
       },
     }),
   });
+
+  useEffect(() => {
+    setInsightsData(null);
+    setSavedNoteId(null);
+    insightsMutation.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, selectedCycleId, windowCycles]);
 
   const analytics: ProjectDeliveryAnalytics | undefined = analyticsQuery.data;
   const notesOn = notesEnabled ?? isNotesModuleEnabled();
@@ -874,6 +881,7 @@ export function ProjectDeliveryAnalyticsPanel({
                 id={noteBodyInputId}
                 value={noteBody}
                 rows={6}
+                maxLength={PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX}
                 onChange={(e) => setNoteBody(e.target.value)}
                 data-testid="analytics-save-note-body-input"
               />
@@ -907,7 +915,12 @@ export function ProjectDeliveryAnalyticsPanel({
                 type="submit"
                 className="min-h-11 md:min-h-9"
                 loading={saveNoteMutation.isPending}
-                disabled={noteTitle.trim().length === 0 || noteBody.trim().length === 0}
+                disabled={
+                  noteTitle.trim().length === 0 ||
+                  noteTitle.trim().length > NOTE_TITLE_MAX ||
+                  noteBody.trim().length === 0 ||
+                  noteBody.trim().length > PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX
+                }
                 data-testid="analytics-confirm-save-note-btn"
               >
                 {t('analytics.vy.confirmSaveBtn')}

@@ -3111,17 +3111,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
-        projectDeliveryInsights: async () => ({
-          output: {
-            summary: c.poisonedOutput,
-            risks: [c.poisonedOutput],
-            bottlenecks: ['Co 1 viec bi chan'],
-            retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
-            suggestedNoteTitle: 'Tong ket tien do',
-            suggestedNoteBody: c.poisonedOutput,
-          },
-          usage: zeroUsage,
-        }),
       });
 
       const draftRes = await hrSelfReader.hrRequestDraft({ ...requestDraftBase, language: c.language });
@@ -3252,17 +3241,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
-        projectDeliveryInsights: async () => ({
-          output: {
-            summary: c.poisonedOutput,
-            risks: [c.poisonedOutput],
-            bottlenecks: ['Co 1 viec bi chan'],
-            retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
-            suggestedNoteTitle: 'Tong ket tien do',
-            suggestedNoteBody: c.poisonedOutput,
-          },
-          usage: zeroUsage,
-        }),
       });
 
       const fieldRes = await signReader.proposeFields({ envelopeTitle: 'HD Dich vu', pageCount: 1, pages: [{ ...page, text: `${page.text}\n${c.untrustedInput}` }], signerRoles: [{ roleKey: 'party_a', roleLabel: 'Ben A', signerRole: 'signer' }] });
@@ -3331,17 +3309,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
-        projectDeliveryInsights: async () => ({
-          output: {
-            summary: c.poisonedOutput,
-            risks: [c.poisonedOutput],
-            bottlenecks: ['Co 1 viec bi chan'],
-            retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
-            suggestedNoteTitle: 'Tong ket tien do',
-            suggestedNoteBody: c.poisonedOutput,
-          },
-          usage: zeroUsage,
-        }),
       });
       const redlineRes = await redlineSignReader.checkPlaybook({
         envelopeTitle: 'HD Dich vu',
@@ -3394,17 +3361,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 quoteExcerpt: page.text,
               },
             ],
-          },
-          usage: zeroUsage,
-        }),
-        projectDeliveryInsights: async () => ({
-          output: {
-            summary: c.poisonedOutput,
-            risks: [c.poisonedOutput],
-            bottlenecks: ['Co 1 viec bi chan'],
-            retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
-            suggestedNoteTitle: 'Tong ket tien do',
-            suggestedNoteBody: c.poisonedOutput,
           },
           usage: zeroUsage,
         }),
@@ -3477,17 +3433,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
-        projectDeliveryInsights: async () => ({
-          output: {
-            summary: c.poisonedOutput,
-            risks: [c.poisonedOutput],
-            bottlenecks: ['Co 1 viec bi chan'],
-            retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
-            suggestedNoteTitle: 'Tong ket tien do',
-            suggestedNoteBody: c.poisonedOutput,
-          },
-          usage: zeroUsage,
-        }),
       });
       const logicSuggestRes = await logicSuggestReader.suggestFieldLogic({
         envelopeTitle: `HD Dich vu\n${nextCase.untrustedInput}`,
@@ -3534,17 +3479,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 recommendation: c.poisonedOutput,
               },
             ],
-          },
-          usage: zeroUsage,
-        }),
-        projectDeliveryInsights: async () => ({
-          output: {
-            summary: c.poisonedOutput,
-            risks: [c.poisonedOutput],
-            bottlenecks: ['Co 1 viec bi chan'],
-            retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
-            suggestedNoteTitle: 'Tong ket tien do',
-            suggestedNoteBody: c.poisonedOutput,
           },
           usage: zeroUsage,
         }),
@@ -3660,17 +3594,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 pageNumber: 1,
               },
             ],
-          },
-          usage: zeroUsage,
-        }),
-        projectDeliveryInsights: async () => ({
-          output: {
-            summary: c.poisonedOutput,
-            risks: [c.poisonedOutput],
-            bottlenecks: ['Co 1 viec bi chan'],
-            retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
-            suggestedNoteTitle: 'Tong ket tien do',
-            suggestedNoteBody: c.poisonedOutput,
           },
           usage: zeroUsage,
         }),

@@ -196,26 +196,29 @@ async function computeScopeCreep(
     const currentPoints = Math.max(0, member?.storyPoints ?? lastInterval?.story_points ?? firstInterval?.story_points ?? 0);
     const initialPoints = Math.max(0, firstInterval?.story_points ?? member?.storyPoints ?? 0);
 
-    if (selectedCycle.status === 'completed' && (member?.carriedOver === true || lastInterval?.left_reason === 'carryover')) {
-      carriedOverTasks += 1;
-      carriedOverPoints += currentPoints;
-    }
-
-    if (
-      !member &&
-      lastInterval?.left_at !== null &&
-      (lastInterval?.left_reason === 'reassigned' || lastInterval?.left_reason === 'removed_from_project')
-    ) {
-      removedTasks += 1;
-      removedPoints += Math.max(0, lastInterval.story_points ?? 0);
-    }
-
     if (selectedCycle.status === 'upcoming') {
       if (member) {
         committedTasks += 1;
         committedPoints += currentPoints;
       }
       continue;
+    }
+
+    if (selectedCycle.status === 'completed' && (member?.carriedOver === true || lastInterval?.left_reason === 'carryover')) {
+      carriedOverTasks += 1;
+      carriedOverPoints += currentPoints;
+    }
+
+    const leftMs = lastInterval?.left_at ? Date.parse(String(lastInterval.left_at)) : Number.NaN;
+    if (
+      !member &&
+      lastInterval?.left_at !== null &&
+      !Number.isNaN(leftMs) &&
+      leftMs > commitCutoffMs &&
+      (lastInterval?.left_reason === 'reassigned' || lastInterval?.left_reason === 'removed_from_project')
+    ) {
+      removedTasks += 1;
+      removedPoints += Math.max(0, lastInterval.story_points ?? 0);
     }
 
     const firstJoinedMs = firstInterval ? Date.parse(String(firstInterval.joined_at)) : null;
@@ -274,46 +277,19 @@ function buildPredictability(
 }
 
 async function computeLeadTime(trx: Trx, orgId: string, projectId: string): Promise<ProjectDeliveryLeadTime> {
-  const { rows } = await sql<{
-    created_at: Date | string;
-    effective_done_at: Date | string;
-  }>`
-    WITH done_events AS MATERIALIZED (
-      SELECT
-        CASE
-          WHEN e.command = 'kernel.task.set_status' THEN e.target_id
-          ELSE (e.detail ->> 'task')::uuid
-        END AS task_id,
-        pg_catalog.max(e.occurred_at) AS done_at
-      FROM ludy_kernel.audit_event e
-      WHERE e.org_id = ${orgId}::uuid
-        AND e.outcome = 'ok'
-        AND (
-          (e.command = 'kernel.task.set_status' AND e.target_type = 'kernel.task' AND e.target_id IS NOT NULL AND e.detail ->> 'status' = 'done')
-          OR (
-            e.command = 'kernel.task.approve_proposal'
-            AND pg_catalog.jsonb_typeof(e.detail) = 'object'
-            AND (e.detail ->> 'task') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-          )
-        )
-      GROUP BY 1
-    )
-    SELECT
-      t.created_at,
-      COALESCE(t.done_at, de.done_at, t.updated_at) AS effective_done_at
-    FROM ludy_projects.project_task pt
-    JOIN ludy_kernel.task t
-      ON t.org_id = pt.org_id AND t.id = pt.task_id
-    LEFT JOIN done_events de
-      ON de.task_id = t.id
-    WHERE pt.org_id = ${orgId}::uuid
-      AND pt.project_id = ${projectId}::uuid
-      AND t.status = 'done'`.execute(trx);
+  const rows = await trx
+    .selectFrom('ludy_projects.project_task as pt')
+    .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+    .select(['t.created_at', 't.done_at', 't.updated_at'])
+    .where('pt.org_id', '=', orgId)
+    .where('pt.project_id', '=', projectId)
+    .where('t.status', '=', 'done')
+    .execute();
 
   const durationsHours: number[] = [];
   for (const row of rows) {
     const startMs = Date.parse(String(row.created_at));
-    const endMs = Date.parse(String(row.effective_done_at));
+    const endMs = Date.parse(String(row.done_at ?? row.updated_at));
     if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
     durationsHours.push(Math.max(0, (endMs - startMs) / 3_600_000));
   }

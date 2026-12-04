@@ -197,6 +197,8 @@ describe('Projects Delivery Pro Slice 2 CSV & UI (#6487, ADR-0065)', () => {
     expect(csvFormulaSafeCell('\t=1')).toBe("'\t=1");
     expect(csvFormulaSafeCell('\r=1')).toBe('"\'\r=1"');
     expect(csvFormulaSafeCell('  =HYPERLINK("http://evil")')).toBe('"\'  =HYPERLINK(""http://evil"")"');
+    expect(csvFormulaSafeCell('\n  +cmd')).toBe('"\'\n  +cmd"');
+    expect(csvFormulaSafeCell('\t  @SUM(1)')).toBe("'\t  @SUM(1)");
     expect(csvFormulaSafeCell('normal, "quoted"')).toBe('"normal, ""quoted"""');
 
     const hostileAnalytics = sampleAnalytics({
