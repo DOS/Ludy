@@ -3,7 +3,10 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  EMAIL_AI_REWRITE_ACTIONS,
   EMAIL_TEMPLATE_LOCALES,
+  lintEmailCampaignContent,
+  type EmailAiRewriteAction,
   type EmailBlock,
   type EmailCampaign,
   type EmailPreviewTicketInput,
@@ -16,9 +19,12 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { AiActionButton } from './ai-action-button.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { EmailLintChecklist } from './email-lint-checklist.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
@@ -71,7 +77,16 @@ export function EmailCampaignsPanel({
   const [ctaLabel, setCtaLabel] = useState('Tìm hiểu thêm');
   const [ctaUrl, setCtaUrl] = useState('https://ludy.vn');
   const [extraBlocks, setExtraBlocks] = useState<EmailBlock[]>([]);
+  const [aiDrafted, setAiDrafted] = useState(false);
+  const [aiBrief, setAiBrief] = useState('');
+  const [aiAudienceDesc, setAiAudienceDesc] = useState('');
+  const [aiVoice, setAiVoice] = useState('');
+  const [aiRewriteAction, setAiRewriteAction] = useState<EmailAiRewriteAction>('shorten');
+  const [aiInstruction, setAiInstruction] = useState('');
+  const [subjectVariants, setSubjectVariants] = useState<string[]>([]);
+  const [aiInputError, setAiInputError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const aiAvailability = useAiAvailability('email');
 
   const [decisionReason, setDecisionReason] = useState('');
   const [scheduleAt, setScheduleAt] = useState('');
@@ -214,6 +229,50 @@ export function EmailCampaignsPanel({
     }),
   );
 
+  const applyBlocksToComposer = (blocks: readonly EmailBlock[]) => {
+    const hIdx = blocks.findIndex((b) => b.type === 'heading');
+    const txtIdx = blocks.findIndex((b) => b.type === 'text');
+    const btnIdx = blocks.findIndex((b) => b.type === 'button');
+    const h = hIdx >= 0 ? blocks[hIdx] : undefined;
+    const txt = txtIdx >= 0 ? blocks[txtIdx] : undefined;
+    const btn = btnIdx >= 0 ? blocks[btnIdx] : undefined;
+    setHeadingText(h && h.type === 'heading' ? h.text : '');
+    setBodyText(txt && txt.type === 'text' ? txt.text : '');
+    setCtaLabel(btn && btn.type === 'button' ? btn.label : '');
+    setCtaUrl(btn && btn.type === 'button' ? btn.url : '');
+    setExtraBlocks(blocks.filter((_b, idx) => idx !== hIdx && idx !== txtIdx && idx !== btnIdx));
+  };
+
+  const aiDraftMutation = useMutation(
+    orpc.email.draftCampaignWithAi.mutationOptions({
+      onSuccess: (res) => {
+        setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
+        setPreheader(res.preheader);
+        applyBlocksToComposer(res.blocks);
+        setAiDrafted(true);
+        setSubjectVariants([]);
+        setAiInputError(null);
+        toast(t('aiDraftedToast'));
+      },
+    }),
+  );
+
+  const aiRewriteMutation = useMutation(
+    orpc.email.rewriteCampaignWithAi.mutationOptions({
+      onSuccess: (res) => {
+        setSubject(qcLabelEnabled ? stripQcPrefixUi(res.subject) : res.subject);
+        setPreheader(res.preheader);
+        applyBlocksToComposer(res.blocks);
+        setSubjectVariants(
+          res.subjectVariants.map((variant) => (qcLabelEnabled ? stripQcPrefixUi(variant) : variant)),
+        );
+        setAiDrafted(true);
+        setAiInputError(null);
+        toast(t('aiRewrittenToast'));
+      },
+    }),
+  );
+
   const openPreview = async (target: EmailPreviewTicketInput) => {
     setPreviewLoading(true);
     setPreviewError(null);
@@ -242,6 +301,9 @@ export function EmailCampaignsPanel({
     setCtaLabel('Tìm hiểu thêm');
     setCtaUrl('https://ludy.vn');
     setExtraBlocks([]);
+    setAiDrafted(false);
+    setSubjectVariants([]);
+    setAiInputError(null);
     setFormError(null);
   };
 
@@ -256,17 +318,10 @@ export function EmailCampaignsPanel({
     setReplyTo(c.replyTo ?? '');
     setSubject(qcLabelEnabled ? stripQcPrefixUi(c.subject) : c.subject);
     setPreheader(c.preheader);
-    const hIdx = c.blocks.findIndex((b) => b.type === 'heading');
-    const txtIdx = c.blocks.findIndex((b) => b.type === 'text');
-    const btnIdx = c.blocks.findIndex((b) => b.type === 'button');
-    const h = hIdx >= 0 ? c.blocks[hIdx] : undefined;
-    const txt = txtIdx >= 0 ? c.blocks[txtIdx] : undefined;
-    const btn = btnIdx >= 0 ? c.blocks[btnIdx] : undefined;
-    setHeadingText(h && h.type === 'heading' ? h.text : '');
-    setBodyText(txt && txt.type === 'text' ? txt.text : '');
-    setCtaLabel(btn && btn.type === 'button' ? btn.label : '');
-    setCtaUrl(btn && btn.type === 'button' ? btn.url : '');
-    setExtraBlocks(c.blocks.filter((_b, idx) => idx !== hIdx && idx !== txtIdx && idx !== btnIdx));
+    applyBlocksToComposer(c.blocks);
+    setAiDrafted(c.aiDrafted);
+    setSubjectVariants([]);
+    setAiInputError(null);
     setFormError(null);
   };
 
@@ -307,6 +362,7 @@ export function EmailCampaignsPanel({
       subject: effectiveSubject,
       preheader: preheader.trim(),
       blocks: buildBlocks(),
+      aiDrafted,
       idempotencyKey: crypto.randomUUID(),
     };
     if (editingId) {
@@ -454,7 +510,10 @@ export function EmailCampaignsPanel({
       <Card className="space-y-4 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-lg font-medium text-foreground">{editingId ? t('editTitle') : t('createTitle')}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-medium text-foreground">{editingId ? t('editTitle') : t('createTitle')}</h2>
+              {aiDrafted && <Badge variant="outline">{t('aiDraftBadge')}</Badge>}
+            </div>
             <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
           </div>
           {editingId && (
@@ -469,6 +528,174 @@ export function EmailCampaignsPanel({
             {t('verifiedDomainMissingNotice')}
           </p>
         )}
+
+        {aiDrafted && (
+          <p
+            className="rounded-md border border-proposal bg-proposal/10 px-3 py-2 text-xs text-foreground"
+            role="note"
+            data-testid="email-campaign-ai-tainted-banner"
+          >
+            {t('aiTaintedBanner')}
+          </p>
+        )}
+
+        <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3" data-testid="email-campaign-ai-assistant">
+          <div>
+            <h3 className="text-sm font-medium text-foreground">{t('aiSectionTitle')}</h3>
+            <p className="text-xs text-muted-foreground">{t('aiSectionHint')}</p>
+          </div>
+
+          {aiAvailability.status === 'off' && (
+            <p className="text-xs text-muted-foreground" data-testid="email-campaign-ai-off-notice">
+              {t('aiOffNotice')}
+            </p>
+          )}
+
+          <Field label={t('aiBriefLabel')} id="email-campaign-ai-brief">
+            {(control) => (
+              <Textarea
+                {...control}
+                rows={2}
+                value={aiBrief}
+                placeholder={t('aiBriefPlaceholder')}
+                onChange={(e) => setAiBrief(e.target.value)}
+              />
+            )}
+          </Field>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={t('aiAudienceLabel')} id="email-campaign-ai-audience">
+              {(control) => (
+                <Input
+                  {...control}
+                  className="min-h-11"
+                  value={aiAudienceDesc}
+                  placeholder={t('aiAudiencePlaceholder')}
+                  onChange={(e) => setAiAudienceDesc(e.target.value)}
+                />
+              )}
+            </Field>
+            <Field label={t('aiVoiceLabel')} id="email-campaign-ai-voice">
+              {(control) => (
+                <Input
+                  {...control}
+                  className="min-h-11"
+                  value={aiVoice}
+                  placeholder={t('aiVoicePlaceholder')}
+                  onChange={(e) => setAiVoice(e.target.value)}
+                />
+              )}
+            </Field>
+          </div>
+
+          <div className="flex flex-wrap items-end gap-2">
+            <AiActionButton
+              aiModule="email"
+              type="button"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              disabled={aiDraftMutation.isPending}
+              onClick={() => {
+                if (!aiBrief.trim()) {
+                  setAiInputError(t('aiBriefNeeded'));
+                  return;
+                }
+                setAiInputError(null);
+                aiDraftMutation.mutate({
+                  brief: aiBrief.trim(),
+                  ...(aiAudienceDesc.trim() ? { audienceDescription: aiAudienceDesc.trim() } : {}),
+                  ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
+                  language: locale,
+                  saveDraft: false,
+                });
+              }}
+            >
+              {t('aiDraftButton')}
+            </AiActionButton>
+          </div>
+
+          <div className="grid gap-3 border-t border-border pt-3 sm:grid-cols-[200px_1fr_auto] sm:items-end">
+            <Field label={t('aiRewriteActionLabel')} id="email-campaign-ai-rewrite-action">
+              {(control) => (
+                <NativeSelect
+                  {...control}
+                  className="min-h-11 w-full"
+                  value={aiRewriteAction}
+                  onChange={(e) => setAiRewriteAction(e.target.value as EmailAiRewriteAction)}
+                >
+                  {EMAIL_AI_REWRITE_ACTIONS.map((action) => (
+                    <NativeSelectOption key={action} value={action}>
+                      {t(`aiRewriteActions.${action}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+            <Field label={t('aiInstructionLabel')} id="email-campaign-ai-instruction">
+              {(control) => (
+                <Input
+                  {...control}
+                  className="min-h-11"
+                  value={aiInstruction}
+                  placeholder={t('aiInstructionPlaceholder')}
+                  onChange={(e) => setAiInstruction(e.target.value)}
+                />
+              )}
+            </Field>
+            <AiActionButton
+              aiModule="email"
+              type="button"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              disabled={aiRewriteMutation.isPending}
+              onClick={() => {
+                const currentSubject = qcLabelEnabled
+                  ? `[QC] ${stripQcPrefixUi(subject) || 'Bản nháp'}`
+                  : subject.trim() || 'Draft';
+                if (aiRewriteAction === 'custom' && !aiInstruction.trim()) {
+                  setAiInputError(t('aiInstructionNeeded'));
+                  return;
+                }
+                setAiInputError(null);
+                aiRewriteMutation.mutate({
+                  subject: currentSubject,
+                  preheader: preheader.trim(),
+                  blocks: buildBlocks(),
+                  action: aiRewriteAction,
+                  ...(aiInstruction.trim() ? { instruction: aiInstruction.trim() } : {}),
+                  ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
+                  language: locale,
+                  saveDraft: false,
+                });
+              }}
+            >
+              {t('aiRewriteButton')}
+            </AiActionButton>
+          </div>
+
+          {subjectVariants.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-foreground">{t('aiSubjectVariantsTitle')}</p>
+              <div className="flex flex-wrap gap-2">
+                {subjectVariants.map((variant) => (
+                  <Button
+                    key={variant}
+                    type="button"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    onClick={() => setSubject(variant)}
+                  >
+                    {variant}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {aiInputError && <ErrorText>{aiInputError}</ErrorText>}
+          {aiDraftMutation.error && <ErrorText>{errorMessage(aiDraftMutation.error)}</ErrorText>}
+          {aiRewriteMutation.error && <ErrorText>{errorMessage(aiRewriteMutation.error)}</ErrorText>}
+        </div>
 
         <form className="space-y-4" onSubmit={handleSave} noValidate>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -650,6 +877,16 @@ export function EmailCampaignsPanel({
             </Field>
           </div>
 
+          <EmailLintChecklist
+            issues={lintEmailCampaignContent({
+              subject: qcLabelEnabled ? `[QC] ${stripQcPrefixUi(subject)}`.trim() : subject.trim(),
+              preheader: preheader.trim(),
+              blocks: buildBlocks(),
+              qcLabelEnabled,
+            })}
+            testId="email-campaign-lint-checklist"
+          />
+
           {formError && <ErrorText>{formError}</ErrorText>}
           {createMutation.error && <ErrorText>{errorMessage(createMutation.error)}</ErrorText>}
           {updateMutation.error && <ErrorText>{errorMessage(updateMutation.error)}</ErrorText>}
@@ -747,6 +984,10 @@ export function EmailCampaignsPanel({
             <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground" role="note">
               {t('fourEyesNotice')}
             </p>
+          )}
+
+          {detail.campaign.lintIssues.length > 0 && (
+            <EmailLintChecklist issues={detail.campaign.lintIssues} testId="email-campaign-detail-lint" />
           )}
 
           {detail.campaign.status === 'draft' && (

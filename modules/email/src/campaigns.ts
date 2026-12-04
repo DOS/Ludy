@@ -15,8 +15,11 @@ import {
 import {
   EMAIL_DEFAULT_FOUR_EYES_ABOVE,
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
+  lintEmailContent,
   tableWrite,
   zEmailBlock,
+  zEmailCampaignAiPersistDraftCall,
+  zEmailCampaignAiPersistRewriteCall,
   zEmailCampaignCreateCall,
   zEmailCampaignDecideCall,
   zEmailCampaignGetInput,
@@ -26,6 +29,7 @@ import {
   zEmailCampaignTestSendCall,
   zEmailCampaignUpdateCall,
   zEmailGuardResumeCall,
+  zEmailLintInput,
   zEmailMarketingSettingUpdateCall,
   zId,
   type EmailBlock,
@@ -42,6 +46,7 @@ import {
   type EmailCampaignStatus,
   type EmailCampaignTestSendResult,
   type EmailGuardPauseReason,
+  type EmailLintResult,
   type EmailMarketingGuardMetrics,
   type EmailMarketingSetting,
   type EmailMarketingStatus,
@@ -236,7 +241,10 @@ async function ensureMarketingSettingForWrite(ctx: Pick<CommandContext, 'orgId' 
     .executeTakeFirstOrThrow()) as MarketingSettingRow;
 }
 
-function campaignView(row: CampaignRow & { topic_name: string; audience_name: string }): EmailCampaign {
+function campaignView(
+  row: CampaignRow & { topic_name: string; audience_name: string },
+  qcLabelEnabled?: boolean,
+): EmailCampaign {
   const blocks = parseBlocks(row.blocks);
   return {
     id: row.id,
@@ -267,7 +275,12 @@ function campaignView(row: CampaignRow & { topic_name: string; audience_name: st
     createdBy: row.created_by,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
-    lintIssues: lintEmailCampaign({ subject: row.subject, preheader: row.preheader, blocks }),
+    lintIssues: lintEmailCampaign({
+      subject: row.subject,
+      preheader: row.preheader,
+      blocks,
+      ...(qcLabelEnabled !== undefined ? { qcLabelEnabled } : {}),
+    }),
   };
 }
 
@@ -643,7 +656,7 @@ async function buildCampaignDetail(
   }));
 
   return {
-    campaign: campaignView(row),
+    campaign: campaignView(row, setting.qcLabelEnabled),
     estimatedEligibleCount,
     fourEyesRequired,
     approvals,
@@ -678,6 +691,7 @@ export const emailCampaignList = defineQuery({
   input: zEmailCampaignListInput,
   access: MEMBERS,
   handler: async (ctx, input): Promise<EmailCampaignList> => {
+    const setting = settingView(await readMarketingSettingRow(ctx));
     let q = ctx.trx
       .selectFrom('ludy_email.campaign as c')
       .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 'c.org_id').onRef('tp.id', '=', 'c.topic_id'))
@@ -690,7 +704,7 @@ export const emailCampaignList = defineQuery({
     const rows = (await q.orderBy('c.updated_at', 'desc').orderBy('c.id', 'desc').execute()) as Array<
       CampaignRow & { topic_name: string; audience_name: string }
     >;
-    return { campaigns: rows.map(campaignView) };
+    return { campaigns: rows.map((row) => campaignView(row, setting.qcLabelEnabled)) };
   },
 });
 
@@ -704,6 +718,179 @@ export const emailCampaignGet = defineQuery({
     return buildCampaignDetail(ctx, row);
   },
 });
+
+async function insertCampaignDraftRow(
+  ctx: CommandContext,
+  input: {
+    name: string;
+    topicId: string;
+    audienceId: string;
+    locale: EmailTemplateLocale;
+    fromLocalPart: string;
+    replyTo?: string | null | undefined;
+    subject: string;
+    preheader: string;
+    blocks: readonly EmailBlock[];
+    aiDrafted: boolean;
+  },
+): Promise<EmailCampaign> {
+  const countRow = await ctx.trx
+    .selectFrom('ludy_email.campaign')
+    .select(sql<string>`count(*)::text`.as('cnt'))
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  if (Number(countRow?.cnt ?? '0') >= MAX_CAMPAIGNS_PER_ORG) {
+    throw new DomainError('CAMPAIGN_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_CAMPAIGNS_PER_ORG} chiến dịch email`);
+  }
+
+  await assertTopicAndAudienceExist(ctx, input.topicId, input.audienceId);
+  const setting = settingView(await readMarketingSettingRow(ctx));
+  const subject = normalizeCampaignSubject(input.subject, setting.qcLabelEnabled);
+  if (subject.length > 240) {
+    throw new DomainError('VALIDATION', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
+  }
+  const replyTo = input.replyTo ? input.replyTo.trim().toLowerCase() : null;
+  const issues = lintEmailCampaign({
+    subject,
+    preheader: input.preheader,
+    blocks: input.blocks,
+    qcLabelEnabled: setting.qcLabelEnabled,
+  });
+  const blocking = issues.filter((i) => i.code === 'UNSAFE_URL' || i.code === 'MALFORMED_MERGE_FIELD');
+  if (blocking.length > 0) {
+    throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, blocking[0]!.detail, { issues: blocking });
+  }
+
+  const hash = campaignContentHash({
+    topicId: input.topicId,
+    audienceId: input.audienceId,
+    locale: input.locale,
+    fromLocalPart: input.fromLocalPart,
+    replyTo,
+    subject,
+    preheader: input.preheader,
+    blocks: input.blocks,
+  });
+  const aiDrafted = !isHumanUser(ctx) || input.aiDrafted;
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_email.campaign')
+    .values({
+      org_id: ctx.orgId,
+      name: input.name,
+      topic_id: input.topicId,
+      audience_id: input.audienceId,
+      locale: input.locale,
+      from_local_part: input.fromLocalPart,
+      reply_to: replyTo,
+      subject,
+      preheader: input.preheader,
+      blocks: JSON.stringify(input.blocks),
+      revision: 1,
+      content_hash: hash,
+      ai_drafted: aiDrafted,
+      created_by: actorIdentifier(ctx),
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  const loaded = (await loadCampaignWithNames(ctx, inserted.id))!;
+  ctx.audit({ campaignId: loaded.id, aiDrafted });
+  return campaignView(loaded, setting.qcLabelEnabled);
+}
+
+async function updateCampaignDraftRow(
+  ctx: CommandContext,
+  input: {
+    id: string;
+    name?: string | undefined;
+    topicId?: string | undefined;
+    audienceId?: string | undefined;
+    locale?: EmailTemplateLocale | undefined;
+    fromLocalPart?: string | undefined;
+    replyTo?: string | null | undefined;
+    subject: string;
+    preheader: string;
+    blocks: readonly EmailBlock[];
+    aiDrafted?: boolean | undefined;
+  },
+): Promise<EmailCampaign> {
+  const existing = await loadCampaignWithNames(ctx, input.id, true);
+  if (!existing) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+  if (existing.status === 'sending' || existing.status === 'sent' || existing.status === 'paused' || existing.status === 'cancelled') {
+    throw new DomainError('CAMPAIGN_LOCKED', 409, 'Không thể sửa chiến dịch đang gửi, tạm dừng, đã gửi hoặc đã hủy');
+  }
+
+  const nextName = input.name ?? existing.name;
+  const nextTopicId = input.topicId ?? existing.topic_id;
+  const nextAudienceId = input.audienceId ?? existing.audience_id;
+  const nextLocale = input.locale ?? existing.locale;
+  const nextFromLocalPart = input.fromLocalPart ?? existing.from_local_part;
+  const nextReplyToRaw = input.replyTo !== undefined ? input.replyTo : existing.reply_to;
+  const replyTo = nextReplyToRaw ? nextReplyToRaw.trim().toLowerCase() : null;
+
+  await assertTopicAndAudienceExist(ctx, nextTopicId, nextAudienceId);
+  const setting = settingView(await readMarketingSettingRow(ctx));
+  const subject = normalizeCampaignSubject(input.subject, setting.qcLabelEnabled);
+  if (subject.length > 240) {
+    throw new DomainError('VALIDATION', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
+  }
+  const issues = lintEmailCampaign({
+    subject,
+    preheader: input.preheader,
+    blocks: input.blocks,
+    qcLabelEnabled: setting.qcLabelEnabled,
+  });
+  const blocking = issues.filter((i) => i.code === 'UNSAFE_URL' || i.code === 'MALFORMED_MERGE_FIELD');
+  if (blocking.length > 0) {
+    throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, blocking[0]!.detail, { issues: blocking });
+  }
+
+  const hash = campaignContentHash({
+    topicId: nextTopicId,
+    audienceId: nextAudienceId,
+    locale: nextLocale,
+    fromLocalPart: nextFromLocalPart,
+    replyTo,
+    subject,
+    preheader: input.preheader,
+    blocks: input.blocks,
+  });
+  const editor = actorIdentifier(ctx);
+  const nextRevision =
+    existing.status === 'draft' && existing.content_hash === hash && existing.updated_by === editor
+      ? existing.revision
+      : existing.revision + 1;
+  const aiDrafted = !isHumanUser(ctx) || (input.aiDrafted ?? existing.ai_drafted);
+
+  await ctx.trx
+    .updateTable('ludy_email.campaign')
+    .set({
+      name: nextName,
+      topic_id: nextTopicId,
+      audience_id: nextAudienceId,
+      locale: nextLocale,
+      from_local_part: nextFromLocalPart,
+      reply_to: replyTo,
+      subject,
+      preheader: input.preheader,
+      blocks: JSON.stringify(input.blocks),
+      revision: nextRevision,
+      content_hash: hash,
+      status: 'draft',
+      ai_drafted: aiDrafted,
+      scheduled_at: null,
+      updated_by: editor,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.id)
+    .execute();
+
+  const loaded = (await loadCampaignWithNames(ctx, input.id))!;
+  ctx.audit({ campaignId: loaded.id, revision: loaded.revision, returnedToDraft: existing.status !== 'draft', aiDrafted });
+  return campaignView(loaded, setting.qcLabelEnabled);
+}
 
 export const emailCampaignCreate = defineCommand({
   name: 'email.campaign.create',
@@ -728,65 +915,8 @@ export const emailCampaignCreate = defineCommand({
       'created_by',
     ]),
   ],
-  handler: async (ctx, input): Promise<EmailCampaign> => {
-    const countRow = await ctx.trx
-      .selectFrom('ludy_email.campaign')
-      .select(sql<string>`count(*)::text`.as('cnt'))
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
-    if (Number(countRow?.cnt ?? '0') >= MAX_CAMPAIGNS_PER_ORG) {
-      throw new DomainError('CAMPAIGN_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_CAMPAIGNS_PER_ORG} chiến dịch email`);
-    }
-
-    await assertTopicAndAudienceExist(ctx, input.topicId, input.audienceId);
-    const setting = settingView(await readMarketingSettingRow(ctx));
-    const subject = normalizeCampaignSubject(input.subject, setting.qcLabelEnabled);
-    if (subject.length > 240) {
-      throw new DomainError('VALIDATION', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
-    }
-    const replyTo = input.replyTo ? input.replyTo.trim().toLowerCase() : null;
-    const issues = lintEmailCampaign({ subject, preheader: input.preheader, blocks: input.blocks });
-    if (issues.some((i) => i.code === 'UNSAFE_URL' || i.code === 'MALFORMED_MERGE_FIELD')) {
-      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, issues[0]!.detail);
-    }
-
-    const hash = campaignContentHash({
-      topicId: input.topicId,
-      audienceId: input.audienceId,
-      locale: input.locale,
-      fromLocalPart: input.fromLocalPart,
-      replyTo,
-      subject,
-      preheader: input.preheader,
-      blocks: input.blocks,
-    });
-    const aiDrafted = ctx.actor.type === 'agent' || Boolean(input.aiDrafted);
-
-    const inserted = await ctx.trx
-      .insertInto('ludy_email.campaign')
-      .values({
-        org_id: ctx.orgId,
-        name: input.name,
-        topic_id: input.topicId,
-        audience_id: input.audienceId,
-        locale: input.locale,
-        from_local_part: input.fromLocalPart,
-        reply_to: replyTo,
-        subject,
-        preheader: input.preheader,
-        blocks: JSON.stringify(input.blocks),
-        revision: 1,
-        content_hash: hash,
-        ai_drafted: aiDrafted,
-        created_by: actorIdentifier(ctx),
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-
-    const loaded = (await loadCampaignWithNames(ctx, inserted.id))!;
-    ctx.audit({ campaignId: loaded.id, aiDrafted });
-    return campaignView(loaded);
-  },
+  handler: async (ctx, input): Promise<EmailCampaign> =>
+    insertCampaignDraftRow(ctx, { ...input, aiDrafted: Boolean(input.aiDrafted) }),
 });
 
 export const emailCampaignUpdate = defineCommand({
@@ -815,70 +945,58 @@ export const emailCampaignUpdate = defineCommand({
       'updated_at',
     ]),
   ],
-  handler: async (ctx, input): Promise<EmailCampaign> => {
-    const existing = await loadCampaignWithNames(ctx, input.id, true);
-    if (!existing) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
-    if (existing.status === 'sending' || existing.status === 'sent' || existing.status === 'paused' || existing.status === 'cancelled') {
-      throw new DomainError('CAMPAIGN_LOCKED', 409, 'Không thể sửa chiến dịch đang gửi, tạm dừng, đã gửi hoặc đã hủy');
-    }
+  handler: async (ctx, input): Promise<EmailCampaign> => updateCampaignDraftRow(ctx, input),
+});
 
-    await assertTopicAndAudienceExist(ctx, input.topicId, input.audienceId);
-    const setting = settingView(await readMarketingSettingRow(ctx));
-    const subject = normalizeCampaignSubject(input.subject, setting.qcLabelEnabled);
-    if (subject.length > 240) {
-      throw new DomainError('VALIDATION', 422, 'Tiêu đề email sau khi gắn nhãn [QC] không được vượt quá 240 ký tự');
-    }
-    const replyTo = input.replyTo ? input.replyTo.trim().toLowerCase() : null;
-    const issues = lintEmailCampaign({ subject, preheader: input.preheader, blocks: input.blocks });
-    if (issues.some((i) => i.code === 'UNSAFE_URL' || i.code === 'MALFORMED_MERGE_FIELD')) {
-      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, issues[0]!.detail);
-    }
+export const emailCampaignAiDraft = defineCommand({
+  name: 'email.campaign.ai_draft',
+  input: zEmailCampaignAiPersistDraftCall,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', [
+      'name',
+      'topic_id',
+      'audience_id',
+      'locale',
+      'from_local_part',
+      'reply_to',
+      'subject',
+      'preheader',
+      'blocks',
+      'revision',
+      'content_hash',
+      'ai_drafted',
+      'created_by',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailCampaign> =>
+    insertCampaignDraftRow(ctx, { ...input, aiDrafted: true }),
+});
 
-    const hash = campaignContentHash({
-      topicId: input.topicId,
-      audienceId: input.audienceId,
-      locale: input.locale,
-      fromLocalPart: input.fromLocalPart,
-      replyTo,
-      subject,
-      preheader: input.preheader,
-      blocks: input.blocks,
-    });
-    const editor = actorIdentifier(ctx);
-    const nextRevision =
-      existing.status === 'draft' && existing.content_hash === hash && existing.updated_by === editor
-        ? existing.revision
-        : existing.revision + 1;
-    const aiDrafted = ctx.actor.type === 'agent' || (input.aiDrafted ?? existing.ai_drafted);
-
-    await ctx.trx
-      .updateTable('ludy_email.campaign')
-      .set({
-        name: input.name,
-        topic_id: input.topicId,
-        audience_id: input.audienceId,
-        locale: input.locale,
-        from_local_part: input.fromLocalPart,
-        reply_to: replyTo,
-        subject,
-        preheader: input.preheader,
-        blocks: JSON.stringify(input.blocks),
-        revision: nextRevision,
-        content_hash: hash,
-        status: 'draft',
-        ai_drafted: aiDrafted,
-        scheduled_at: null,
-        updated_by: editor,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.id)
-      .execute();
-
-    const loaded = (await loadCampaignWithNames(ctx, input.id))!;
-    ctx.audit({ campaignId: loaded.id, revision: loaded.revision, returnedToDraft: existing.status !== 'draft' });
-    return campaignView(loaded);
-  },
+export const emailCampaignAiRewrite = defineCommand({
+  name: 'email.campaign.ai_rewrite',
+  input: zEmailCampaignAiPersistRewriteCall,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', [
+      'subject',
+      'preheader',
+      'blocks',
+      'revision',
+      'content_hash',
+      'status',
+      'ai_drafted',
+      'scheduled_at',
+      'updated_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailCampaign> =>
+    updateCampaignDraftRow(ctx, { ...input, aiDrafted: true }),
 });
 
 export const emailCampaignSubmit = defineCommand({
@@ -889,16 +1007,26 @@ export const emailCampaignSubmit = defineCommand({
   access: MEMBERS,
   writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailCampaign> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới gửi duyệt được chiến dịch');
+    }
     const existing = await loadCampaignWithNames(ctx, input.id, true);
     if (!existing) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
     if (existing.status !== 'draft') {
       throw new DomainError('CAMPAIGN_NOT_DRAFT', 409, 'Chỉ gửi duyệt được chiến dịch đang ở trạng thái nháp');
     }
 
+    const setting = settingView(await readMarketingSettingRow(ctx));
     const blocks = parseBlocks(existing.blocks);
-    const issues = lintEmailCampaign({ subject: existing.subject, preheader: existing.preheader, blocks });
-    if (issues.length > 0) {
-      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, issues[0]!.detail);
+    const issues = lintEmailCampaign({
+      subject: existing.subject,
+      preheader: existing.preheader,
+      blocks,
+      qcLabelEnabled: setting.qcLabelEnabled,
+    });
+    const blockingErrors = issues.filter((i) => i.severity === 'error');
+    if (blockingErrors.length > 0) {
+      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, blockingErrors[0]!.detail, { issues: blockingErrors });
     }
 
     await ctx.trx
@@ -913,7 +1041,7 @@ export const emailCampaignSubmit = defineCommand({
 
     const loaded = (await loadCampaignWithNames(ctx, input.id))!;
     ctx.audit({ campaignId: loaded.id, revision: loaded.revision });
-    return campaignView(loaded);
+    return campaignView(loaded, setting.qcLabelEnabled);
   },
 });
 
@@ -1055,6 +1183,16 @@ export const emailCampaignSchedule = defineCommand({
       throw new DomainError('MARKETING_GUARD_PAUSED', 409, 'Luồng tiếp thị của tổ chức đang tạm dừng bởi cơ chế bảo vệ tỷ lệ lỗi');
     }
     const setting = settingView(settingRow);
+    const scheduleIssues = lintEmailCampaign({
+      subject: existing.subject,
+      preheader: existing.preheader,
+      blocks: parseBlocks(existing.blocks),
+      qcLabelEnabled: setting.qcLabelEnabled,
+    });
+    const scheduleBlocking = scheduleIssues.filter((i) => i.severity === 'error');
+    if (scheduleBlocking.length > 0) {
+      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, scheduleBlocking[0]!.detail, { issues: scheduleBlocking });
+    }
     if (setting.fourEyesEnabled) {
       const eligibleCount = await computeEstimatedEligibleCount(ctx, existing.audience_id, existing.topic_id);
       if (eligibleCount > setting.fourEyesAbove && !(await hasIndependentSecondApprover(ctx, existing))) {
@@ -1100,7 +1238,7 @@ export const emailCampaignSchedule = defineCommand({
       scheduledAt: (loaded.scheduled_at ?? sendAt).toISOString(),
       senderDomain: from.domain,
     });
-    return campaignView(loaded);
+    return campaignView(loaded, setting.qcLabelEnabled);
   },
 });
 
@@ -1112,6 +1250,9 @@ export const emailCampaignPause = defineCommand({
   access: MANAGERS,
   writes: [tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'paused_at', 'pause_reason', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailCampaign> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên là con người mới tạm dừng được chiến dịch');
+    }
     const existing = await loadCampaignWithNames(ctx, input.id, true);
     if (!existing) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
     if (existing.status !== 'scheduled' && existing.status !== 'sending') {
@@ -1130,9 +1271,10 @@ export const emailCampaignPause = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
+    const setting = settingView(await readMarketingSettingRow(ctx));
     const loaded = (await loadCampaignWithNames(ctx, existing.id))!;
     ctx.audit({ campaignId: loaded.id, previousStatus: existing.status });
-    return campaignView(loaded);
+    return campaignView(loaded, setting.qcLabelEnabled);
   },
 });
 
@@ -1191,7 +1333,7 @@ export const emailCampaignResume = defineCommand({
 
     const loaded = (await loadCampaignWithNames(ctx, existing.id))!;
     ctx.audit({ campaignId: loaded.id });
-    return campaignView(loaded);
+    return campaignView(loaded, setting.qcLabelEnabled);
   },
 });
 
@@ -1206,6 +1348,9 @@ export const emailCampaignCancel = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'campaign_recipient', ['status', 'skip_reason', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailCampaign> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên là con người mới hủy được chiến dịch');
+    }
     const existing = await loadCampaignWithNames(ctx, input.id, true);
     if (!existing) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
     if (existing.status === 'sent' || existing.status === 'cancelled') {
@@ -1235,9 +1380,10 @@ export const emailCampaignCancel = defineCommand({
       .where('status', '=', 'pending')
       .execute();
 
+    const setting = settingView(await readMarketingSettingRow(ctx));
     const loaded = (await loadCampaignWithNames(ctx, existing.id))!;
     ctx.audit({ campaignId: loaded.id, previousStatus: existing.status });
-    return campaignView(loaded);
+    return campaignView(loaded, setting.qcLabelEnabled);
   },
 });
 
@@ -1266,13 +1412,23 @@ export const emailCampaignTestSend = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<EmailCampaignTestSendResult> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên là con người mới gửi thử được chiến dịch');
+    }
     const campaign = await loadCampaignWithNames(ctx, input.id);
     if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
 
+    const setting = settingView(await readMarketingSettingRow(ctx));
     const blocks = parseBlocks(campaign.blocks);
-    const issues = lintEmailCampaign({ subject: campaign.subject, preheader: campaign.preheader, blocks });
-    if (issues.length > 0) {
-      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, issues[0]!.detail);
+    const issues = lintEmailCampaign({
+      subject: campaign.subject,
+      preheader: campaign.preheader,
+      blocks,
+      qcLabelEnabled: setting.qcLabelEnabled,
+    });
+    const blockingErrors = issues.filter((i) => i.severity === 'error');
+    if (blockingErrors.length > 0) {
+      throw new DomainError('CAMPAIGN_TEMPLATE_INVALID', 422, blockingErrors[0]!.detail, { issues: blockingErrors });
     }
 
     const from = await resolveOrgMarketingFrom(ctx, campaign.from_local_part, campaign.reply_to);
@@ -2385,9 +2541,35 @@ export const emailCampaignRenderContext = defineQuery({
   },
 });
 
+export const emailLintQuery = defineQuery({
+  name: 'email.lint',
+  input: zEmailLintInput,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<EmailLintResult> => {
+    const setting = settingView(await readMarketingSettingRow(ctx));
+    const qcLabelEnabled = input.kind === 'campaign' ? (input.qcLabelEnabled ?? setting.qcLabelEnabled) : false;
+    const issues = lintEmailContent({
+      kind: input.kind,
+      slot: input.kind === 'transactional' ? (input.slot ?? null) : null,
+      subject: input.subject,
+      preheader: input.preheader,
+      blocks: input.blocks,
+      qcLabelEnabled,
+    });
+    return {
+      issues,
+      qcLabelEnabled,
+      hasErrors: issues.some((i) => i.severity === 'error'),
+      hasWarnings: issues.some((i) => i.severity === 'warning'),
+    };
+  },
+});
+
 export const campaignCommands = [
   emailCampaignCreate,
   emailCampaignUpdate,
+  emailCampaignAiDraft,
+  emailCampaignAiRewrite,
   emailCampaignSubmit,
   emailCampaignDecide,
   emailCampaignSchedule,
@@ -2408,4 +2590,5 @@ export const campaignQueries = [
   emailCampaignGet,
   emailMarketingStatus,
   emailCampaignRenderContext,
+  emailLintQuery,
 ];
