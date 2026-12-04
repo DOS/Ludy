@@ -151,6 +151,7 @@ export interface LudyHrSchema {
   'ludy_hr.department': HrDepartmentTable;
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
+  'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
@@ -332,6 +333,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
@@ -343,12 +345,14 @@ export interface LudyProjectsSchema {
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
   'ludy_projects.roadmap_vote': ProjectsRoadmapVoteTable;
+  'ludy_projects.task_attachment': ProjectsTaskAttachmentTable;
   'ludy_projects.task_dependency': ProjectsTaskDependencyTable;
   'ludy_projects.time_entry': ProjectsTimeEntryTable;
 }
 
 export interface LudySignSchema {
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
+  'ludy_sign.brand_settings': SignBrandSettingsTable;
   'ludy_sign.bulk_send': SignBulkSendTable;
   'ludy_sign.bulk_send_recipient': SignBulkSendRecipientTable;
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;
@@ -1144,8 +1148,8 @@ export interface EmailMarketingSettingTable {
   max_daily_cap: ColumnType<number, number | undefined, NotGranted>;
   guard_paused_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   guard_pause_reason: string | null;
-  guard_complaint_rate: string | null;
-  guard_bounce_rate: string | null;
+  guard_complaint_rate: ColumnType<string | null, string | null, NotGranted>;
+  guard_bounce_rate: ColumnType<string | null, string | null, NotGranted>;
   guard_resumed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   guard_resumed_by: string | null;
   guard_resume_reason: string | null;
@@ -2670,6 +2674,30 @@ export interface HrEmployeeAssetHandoverTable {
   status: Generated<string>;
   notes: string | null;
   cleared_by: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.employee_certificate */
+export interface HrEmployeeCertificateTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  category: Generated<string>;
+  title: string;
+  issuer: string | null;
+  certificate_no: string | null;
+  issued_on: string;
+  expires_on: string | null;
+  renewal_reminder_days: Generated<number>;
+  note: string | null;
+  status: Generated<string>;
+  renewed_from_id: ColumnType<string | null, string | null, NotGranted>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+  revoke_reason: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -5419,6 +5447,23 @@ export interface ProjectsProjectCycleTaskHistoryTable {
   left_reason: string | null;
 }
 
+/** ludy_projects.project_issue_template */
+export interface ProjectsProjectIssueTemplateTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  name: string;
+  issue_type: Generated<string>;
+  default_priority: Generated<string>;
+  default_label_ids: Generated<string[]>;
+  title_prefix: string | null;
+  body_template: string | null;
+  sort_key: string;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_label */
 export interface ProjectsProjectLabelTable {
   org_id: string;
@@ -5506,6 +5551,7 @@ export interface ProjectsProjectTaskTable {
   priority: Generated<string>;
   issue_type: Generated<string>;
   milestone_id: string | null;
+  parent_project_task_id: string | null;
 }
 
 /** ludy_projects.project_triage_item */
@@ -5616,6 +5662,22 @@ export interface ProjectsRoadmapVoteTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.task_attachment */
+export interface ProjectsTaskAttachmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  project_task_id: ColumnType<string, string, NotGranted>;
+  task_id: ColumnType<string, string, NotGranted>;
+  uploaded_by: ColumnType<string | null, string | null, NotGranted>;
+  filename: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  size_bytes: ColumnType<number, number, NotGranted>;
+  sha256: ColumnType<string, string, NotGranted>;
+  storage_key: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_projects.task_dependency */
 export interface ProjectsTaskDependencyTable {
   org_id: string;
@@ -5658,6 +5720,22 @@ export interface SignAiAnalysisTable {
   prompt_version: Generated<string>;
   completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.brand_settings */
+export interface SignBrandSettingsTable {
+  org_id: string;
+  id: Generated<string>;
+  display_name: string | null;
+  logo_data_url: string | null;
+  accent_color: string | null;
+  footer_text: string | null;
+  default_email_greeting: string | null;
+  hide_ludy_badge: Generated<boolean>;
+  version: Generated<number>;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_sign.bulk_send_recipient */

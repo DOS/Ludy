@@ -50,16 +50,16 @@ function adminUrlFor(db: string): string {
 // non-Crove role that holds it through PUBLIC); a proxy that can act as Crove roles then fails the T17 check
 // there. Such a grant also blocks a plain DROP ROLE. So: DROP OWNED in every database where the role owns or
 // holds something (it also revokes privileges on shared objects such as databases), then DROP ROLE.
-async function dropRoles(prefix: string): Promise<void> {
+async function dropRoles(prefix: string, exact = false): Promise<void> {
   await withClient(ADMIN as string, async (admin) => {
     const { rows } = await admin.query<{ rolname: string; dbs: string[] }>(
       `SELECT r.rolname, COALESCE(array_agg(DISTINCT d.datname::text) FILTER (WHERE d.datname IS NOT NULL), '{}') AS dbs
        FROM pg_roles r
        LEFT JOIN pg_shdepend s ON s.refclassid = 'pg_authid'::regclass AND s.refobjid = r.oid
        LEFT JOIN pg_database d ON d.oid = s.dbid AND d.datallowconn AND d.datname <> current_database()
-       WHERE starts_with(r.rolname, $1)
+       WHERE CASE WHEN $2::boolean THEN r.rolname = $1 ELSE starts_with(r.rolname, $1) END
        GROUP BY r.rolname`,
-      [prefix],
+      [prefix, exact],
     );
     // A concurrent sweep may drop the same role or database first.
     const gone = (error: unknown) => ['42704', '3D000'].includes((error as { code?: string }).code ?? '');
@@ -76,6 +76,44 @@ async function dropRoles(prefix: string): Promise<void> {
       await admin.query(`DROP ROLE IF EXISTS ${role}`);
     }
   });
+}
+
+// Removes the runner role itself when this run was its last user (#6430). The role and the memberships it grants while it
+// migrates (it makes itself a member of the definer roles and puts the runtime roles into each other, all with INHERIT and SET)
+// are cluster-wide and outlive the run, so another test file that lands on the same cluster later and audits the non-system
+// roles finds a role that inherits EXECUTE from the runtime roles. The role is shared by concurrent runs (beforeAll), so
+// it stays while any database it owns or any session of its own is left; the next run creates it again. DROP ROLE is refused
+// while the role is the grantor of a membership, so those go first.
+// Assumes no other test process on the cluster at the same moment (CI runs one file at a time, each job on its own cluster):
+// a run that starts between the check and the DROP makes this afterAll, or that run's CREATE DATABASE, fail loudly, and a
+// membership the runner granted and a concurrent process relies on (a migrate that skipped a grant because the row existed)
+// is gone until that process's next migrate. Not handled: it would need a re-grant by the superuser first.
+async function dropRunnerRole(): Promise<void> {
+  const idle = await withClient(ADMIN as string, async (admin) => {
+    const { rows: busy } = await admin.query(
+      `SELECT 1 FROM pg_stat_activity WHERE usename = $1
+       UNION ALL SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = $1
+       LIMIT 1`,
+      [RUNNER],
+    );
+    if (busy.length > 0) return false;
+    const { rows: granted } = await admin.query<{ role: string; member: string }>(
+      `SELECT r.rolname AS role, m.rolname AS member
+       FROM pg_auth_members am
+       JOIN pg_roles r ON r.oid = am.roleid
+       JOIN pg_roles m ON m.oid = am.member
+       JOIN pg_roles g ON g.oid = am.grantor
+       WHERE g.rolname = $1`,
+      [RUNNER],
+    );
+    for (const { role, member } of granted) {
+      await admin.query(`REVOKE ${admin.escapeIdentifier(role)} FROM ${admin.escapeIdentifier(member)} GRANTED BY ${admin.escapeIdentifier(RUNNER)}`);
+    }
+    return true;
+  });
+  // The same sweep as the t100_ roles: DROP OWNED in every database the role touches, then DROP ROLE. By exact name: a prefix would
+  // also match a role of an older run that happens to start with the same text.
+  if (idle) await dropRoles(RUNNER, true);
 }
 
 // Drops the databases and roles of earlier runs that are older than STALE_MS and have no session in their
@@ -306,6 +344,7 @@ suite('migrations with a runner that is not a superuser', () => {
       });
     } finally {
       await dropRoles(`${tag}_`);
+      await dropRunnerRole();
     }
   });
 

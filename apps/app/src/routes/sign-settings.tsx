@@ -16,6 +16,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { PlaybookRulesCard } from '../components/sign/playbook-rules-card.tsx';
+import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
 import { SignDepositProfileSettingsCard } from '../components/sign/sign-deposit-profile-card.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
@@ -1498,6 +1499,7 @@ export function SignSettingsPage() {
   });
   const [busyProvider, setBusyProvider] = useState<SignCaProvider | null>(null);
   const slug = (orgQuery.data as { slug?: string } | undefined)?.slug ?? null;
+  const orgName = (orgQuery.data as { name?: string } | undefined)?.name ?? null;
 
   const invalidateCa = async () => {
     await queryClient.invalidateQueries({ queryKey: ['sign', 'ca-settings'] });
@@ -1558,6 +1560,9 @@ export function SignSettingsPage() {
 
   return (
     <div className="space-y-8">
+      {!orgQuery.isPending ? (
+        <SignBrandingCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
+      ) : null}
       {canRenderProfilesSection ? <SignMemberSignaturesAndStampsSection slug={slug} /> : null}
       {canRenderProfilesSection ? <SignDepositProfileSettingsCard slug={slug} /> : null}
       <PlaybookRulesCard slug={slug} role={orgQuery.data?.role} />

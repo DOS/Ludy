@@ -29,6 +29,7 @@ import {
   CredentialVault,
   Runtime,
   generateVaultKey,
+  mintContextToken,
   parseVaultKey,
   sha256Hex,
   type BlobStore,
@@ -88,6 +89,67 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
   const unsubKey = randomBytes(32).toString('base64');
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID(), mfaAt: null });
+  const runInRolledBackTx = async (
+    targetPool: pg.Pool,
+    setup: (client: pg.PoolClient) => Promise<void>,
+    statement: string,
+    params: unknown[] = [],
+    onSuccess?: (client: pg.PoolClient) => Promise<void>,
+  ): Promise<{ ok: true } | { ok: false; code?: string; message: string }> => {
+    const client = await targetPool.connect();
+    try {
+      await client.query('BEGIN');
+      await setup(client);
+      await client.query(statement, params);
+      if (onSuccess) await onSuccess(client);
+      return { ok: true };
+    } catch (error) {
+      const err = error as { code?: string; message?: string };
+      return {
+        ok: false,
+        ...(err.code !== undefined ? { code: err.code } : {}),
+        message: String(err.message ?? error),
+      };
+    } finally {
+      await client.query('ROLLBACK').catch(() => {});
+      client.release();
+    }
+  };
+  const runAsUserSql = (userId: string, orgId: string, statement: string, params: unknown[] = []) =>
+    runInRolledBackTx(
+      pool,
+      async (client) => {
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+          orgId,
+          mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+            userId,
+            orgId,
+            sessionId: null,
+            aal: 'aal1',
+            mfaAt: null,
+          }),
+        ]);
+      },
+      statement,
+      params,
+    );
+  const runAsWorkerSql = (
+    orgId: string | null,
+    statement: string,
+    params: unknown[] = [],
+    onSuccess?: (client: pg.PoolClient) => Promise<void>,
+  ) =>
+    runInRolledBackTx(
+      workerPool,
+      async (client) => {
+        if (orgId) {
+          await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+        }
+      },
+      statement,
+      params,
+      onSuccess,
+    );
   const admin = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> => {
     const client = new pg.Client({ connectionString: adminUrl });
     await client.connect();
@@ -547,6 +609,7 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     const orgA = await seedOrg('E7GuardA');
     const orgB = await seedOrg('E7GuardB');
     const adminA = await addMember(orgA.orgId, 'admin', 'guardadmin');
+    const memberA = await addMember(orgA.orgId, 'member', 'guardmember');
     await verifyDomain(orgA.orgId, orgA.userId, 'guard-a.example.com');
     await verifyDomain(orgB.orgId, orgB.userId, 'guard-b.example.com');
 
@@ -648,15 +711,134 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
       api.execute('email.guard.resume', { reason: 'Admin trying' }, { actor: asUser(adminA.userId), orgId: orgA.orgId }),
     ).rejects.toThrow();
 
-    // Owner resumes with reason -> guard lifted and window restarts cleanly.
+    // Direct SQL tampering with read-only rate columns and guard state is blocked (#6335).
+    for (const actorId of [orgA.userId, adminA.userId]) {
+      expect(
+        await runAsUserSql(actorId, orgA.orgId, 'UPDATE ludy_email.marketing_setting SET guard_complaint_rate = 0 WHERE org_id = $1', [orgA.orgId]),
+      ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/permission denied/) });
+      expect(
+        await runAsUserSql(actorId, orgA.orgId, 'UPDATE ludy_email.marketing_setting SET guard_bounce_rate = 0 WHERE org_id = $1', [orgA.orgId]),
+      ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/permission denied/) });
+      expect(
+        await runAsUserSql(actorId, orgA.orgId, `UPDATE ludy_email.marketing_setting SET guard_pause_reason = 'both' WHERE org_id = $1`, [orgA.orgId]),
+      ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_SETTING_SYSTEM_ONLY/) });
+      expect(
+        await runAsUserSql(actorId, orgA.orgId, 'UPDATE ludy_email.marketing_setting SET guard_pause_reason = NULL WHERE org_id = $1', [orgA.orgId]),
+      ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_SETTING_SYSTEM_ONLY/) });
+      expect(
+        await runAsUserSql(actorId, orgA.orgId, `UPDATE ludy_email.marketing_setting SET guard_resume_reason = 'Forged' WHERE org_id = $1`, [orgA.orgId]),
+      ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_GUARD_RESUME_OWNER_ONLY/) });
+    }
+    expect(
+      await runAsUserSql(
+        orgA.userId,
+        orgA.orgId,
+        `UPDATE ludy_email.marketing_setting
+            SET guard_paused_at = NULL,
+                guard_resumed_at = now(),
+                guard_resumed_by = $2,
+                guard_resume_reason = 'Incomplete clear'
+          WHERE org_id = $1`,
+        [orgA.orgId, orgA.userId],
+      ),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_GUARD_RESUME_OWNER_ONLY/) });
+    expect(
+      await runAsUserSql(
+        orgA.userId,
+        orgA.orgId,
+        `UPDATE ludy_email.marketing_setting
+            SET guard_paused_at = NULL,
+                guard_pause_reason = 'both',
+                guard_resumed_at = now(),
+                guard_resumed_by = $2,
+                guard_resume_reason = 'Tamper reason'
+          WHERE org_id = $1`,
+        [orgA.orgId, orgA.userId],
+      ),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_GUARD_RESUME_OWNER_ONLY/) });
+    expect(
+      await runAsUserSql(
+        orgA.userId,
+        orgA.orgId,
+        `UPDATE ludy_email.marketing_setting
+            SET guard_paused_at = NULL,
+                guard_pause_reason = NULL,
+                guard_resumed_at = now(),
+                guard_resumed_by = $2,
+                guard_resume_reason = 'Tamper rates',
+                guard_complaint_rate = 0,
+                guard_bounce_rate = 0
+          WHERE org_id = $1`,
+        [orgA.orgId, orgA.userId],
+      ),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/permission denied/) });
+    expect(
+      await runAsUserSql(
+        orgA.userId,
+        orgA.orgId,
+        `SELECT ludy_email.marketing_guard_pause(now(), 'complaint_rate', 0.01::numeric, 0.0::numeric)`,
+      ),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/permission denied/) });
+    expect(
+      await runAsWorkerSql(
+        null,
+        `SELECT ludy_email.marketing_guard_pause(now(), 'complaint_rate', 0.01::numeric, 0.0::numeric)`,
+      ),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/NO_CONTEXT/) });
+    expect(
+      await runAsWorkerSql(orgA.orgId, 'UPDATE ludy_email.marketing_setting SET guard_complaint_rate = 0 WHERE org_id = $1', [orgA.orgId]),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/permission denied/) });
+
+    // Owner resumes with reason -> guard lifted, guardPauseReason cleared atomically, and window restarts cleanly.
     const resumed = await api.execute<EmailMarketingStatus>(
       'email.guard.resume',
       { reason: 'Đã làm sạch danh sách và kiểm tra DMARC' },
       { actor: asUser(orgA.userId), orgId: orgA.orgId },
     );
     expect(resumed.setting.guardPausedAt).toBeNull();
+    expect(resumed.setting.guardPauseReason).toBeNull();
     expect(resumed.setting.guardResumeReason).toContain('làm sạch');
     expect(resumed.metrics.sentCount).toBe(0);
+
+    // Post-resume direct tampering with guard columns remains blocked for tenant users.
+    expect(
+      await runAsUserSql(orgA.userId, orgA.orgId, `UPDATE ludy_email.marketing_setting SET guard_pause_reason = 'complaint_rate' WHERE org_id = $1`, [orgA.orgId]),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_SETTING_SYSTEM_ONLY/) });
+    expect(
+      await runAsUserSql(orgA.userId, orgA.orgId, `UPDATE ludy_email.marketing_setting SET guard_resume_reason = 'Edited' WHERE org_id = $1`, [orgA.orgId]),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_GUARD_RESUME_OWNER_ONLY/) });
+    expect(
+      await runAsUserSql(memberA.userId, orgA.orgId, 'UPDATE ludy_email.marketing_setting SET click_tracking_enabled = true WHERE org_id = $1', [orgA.orgId]),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_SETTING_FORBIDDEN/) });
+    expect(
+      await runAsUserSql(orgA.userId, orgA.orgId, 'UPDATE ludy_email.marketing_setting SET click_tracking_enabled = true WHERE org_id = $1', [orgA.orgId]),
+    ).toEqual({ ok: true });
+    expect(
+      await runAsWorkerSql(
+        orgA.orgId,
+        `SELECT ludy_email.marketing_guard_pause('2027-01-02T03:04:05.000Z'::timestamptz, 'hard_bounce_rate', 0.00123::numeric, 0.06789::numeric)`,
+        [],
+        async (client) => {
+          const { rows } = await client.query<{
+            guard_paused_at: Date | null;
+            guard_pause_reason: string | null;
+            guard_complaint_rate: string | null;
+            guard_bounce_rate: string | null;
+          }>(
+            `SELECT guard_paused_at, guard_pause_reason, guard_complaint_rate, guard_bounce_rate
+               FROM ludy_email.marketing_setting
+              WHERE org_id = $1`,
+            [orgA.orgId],
+          );
+          expect(rows[0]).toMatchObject({
+            guard_paused_at: new Date('2027-01-02T03:04:05.000Z'),
+            guard_pause_reason: 'hard_bounce_rate',
+            guard_complaint_rate: '0.00123',
+            guard_bounce_rate: '0.06789',
+          });
+        },
+      ),
+    ).toEqual({ ok: true });
 
     // Org purge cleans up all E7 tables cleanly when org is offboarding with aged export.
     const dayMs = 86_400_000;

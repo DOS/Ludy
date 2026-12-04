@@ -170,6 +170,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/inbound.ts': { modules: ['email'], why: 'worker-side mailto:unsubscribe+<token>@INBOUND_DOMAIN handler calls worker-only ludy_email.unsubscribe_token_resolve_mail only when runtime.installed(\'email\') is true (#543)' },
   'apps/kernel/src/mail-queue.ts': { modules: ['email'], why: 'worker outbound mail queue (#544): opens per-org DKIM keys through worker-only ludy_email.dkim_key_get when sending email campaigns via SMTP with an org sender domain' },
   'apps/kernel/src/notes-worker.ts': { modules: ['notes'], why: 'the notes jobs, worked and scheduled only when notes is installed (worker.ts)' },
+  'apps/kernel/src/projects-attachments-worker.ts': {
+    modules: ['projects'],
+    why: 'claims and sweeps deleted project task attachment keys queued by trigger via worker-only ludy_projects.task_attachment_blob_claim and task_attachment_blob_done definers (#6340, ADR-0064), worked only when projects is installed (worker.ts)',
+  },
   'apps/kernel/src/projects-portal.ts': { modules: ['projects'], why: 'the orgless client portal view, OTP request/verify, and tainted feedback submission routes (ludy_projects.portal_link_view, portal_link_open, portal_otp_request, portal_otp_verify, portal_feedback_submit definers, #5893, #5894, ADR-0062), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-portal-worker.ts': { modules: ['projects'], why: 'the nightly client portal OTP retention sweep (ludy_projects.cleanup_portal_otp_due_orgs, #5894, ADR-0062), worked and scheduled only when projects is installed (worker.ts)' },
   'apps/kernel/src/projects-public-roadmap.ts': { modules: ['projects'], why: 'the orgless public roadmap board view, OTP request/verify, idea submission, vote toggle, and unsubscribe routes (crove_projects.public_roadmap_* definers, #4399), registered only when projects is installed (http.ts)' },

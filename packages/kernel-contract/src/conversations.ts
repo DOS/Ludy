@@ -572,6 +572,7 @@ export const zConversationUncertainPageState = z.strictObject({
         id: z.string().regex(/^[A-Za-z0-9_.-]{10,160}$/),
         videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/),
         since: z.iso.datetime({ offset: true }),
+        pageToken: z.string().min(1).max(200).optional(),
       }),
     )
     .max(20)

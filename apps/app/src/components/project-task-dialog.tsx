@@ -6,6 +6,7 @@ import {
   PROJECT_CYCLE_DURATION_WEEKS_MIN,
   PROJECT_TASK_ESTIMATE_MAX_MINUTES,
   PROJECT_TASK_ESTIMATE_MIN_MINUTES,
+  PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_STORY_POINTS_MAX,
   PROJECT_TASK_STORY_POINTS_MIN,
   TASK_CHECKLIST_STEPS_MAX,
@@ -48,6 +49,8 @@ import { FormDialog } from './form-dialog.tsx';
 import { FormPanel } from './form-panel.tsx';
 import { ProjectDependencies } from './project-dependencies.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
+import { ProjectSubIssuesSection } from './project-sub-issues.tsx';
+import { ProjectTaskAttachmentsSection } from './project-task-attachments.tsx';
 import { TaskChecklistEditor, hasBlankChecklistStep, isTaskStaleRevision, normalizeChecklistSteps, taskRevisionPrecondition } from './task-checklist.tsx';
 import { ProjectTaskGithubLinks } from './project-task-github-links.tsx';
 import { TaskTimeTrackingPanel } from './project-time-panel.tsx';
@@ -68,6 +71,8 @@ import {
   taskStatusVariant,
 } from '../lib/projects.ts';
 import { taskTitleHidden, taskTitleText } from '../lib/task-title.ts';
+import { toast } from '../lib/toast.ts';
+import { ProjectIssueTriageCard, type ProjectIssueTriageApplySelection } from './project-issue-triage-card.tsx';
 
 export const refreshProjectQueries = async () => {
   await Promise.all([
@@ -736,6 +741,39 @@ export function EditProjectTaskPanel({
     void runFollowups().catch(() => undefined);
   };
 
+  const handleApplyAiTriage = async (selection: ProjectIssueTriageApplySelection) => {
+    if (task.checkedOut || !canWrite) return;
+    const nextLabelIds =
+      selection.labelIds.length > 0
+        ? Array.from(new Set([...labelIds, ...selection.labelIds])).slice(0, PROJECT_TASK_LABELS_MAX)
+        : labelIds;
+    const savedMeta = await setTaskMetadata.mutateAsync({
+      projectId,
+      taskId: task.id,
+      ...(selection.priority !== undefined ? { priority: selection.priority } : {}),
+      ...(selection.issueType !== undefined ? { issueType: selection.issueType } : {}),
+      ...(selection.labelIds.length > 0 ? { labelIds: nextLabelIds } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const appliedPriority = savedMeta?.priority ?? selection.priority ?? priority;
+    const appliedIssueType = savedMeta?.issueType ?? selection.issueType ?? issueType;
+    const appliedLabelIds =
+      savedMeta?.labels?.map((l) => l.id) ?? (selection.labelIds.length > 0 ? nextLabelIds : labelIds);
+    if (activeRef.current) {
+      if (selection.priority !== undefined) setPriority(appliedPriority);
+      if (selection.issueType !== undefined) setIssueType(appliedIssueType);
+      if (selection.labelIds.length > 0) setLabelIds(appliedLabelIds);
+      setBaseline((prev) => ({
+        ...prev,
+        ...(selection.priority !== undefined ? { priority: appliedPriority } : {}),
+        ...(selection.issueType !== undefined ? { issueType: appliedIssueType } : {}),
+        ...(selection.labelIds.length > 0 ? { labelIds: appliedLabelIds } : {}),
+      }));
+    }
+    await refreshProjectQueries();
+    toast(t('softwareMeta.aiTriage.appliedToast'), 'success');
+  };
+
   return (
     <FormPanel
       testId="edit-project-task-dialog"
@@ -768,11 +806,27 @@ export function EditProjectTaskPanel({
       )}
       outside={
         <div className="space-y-4 border-t border-border pt-4">
+          <ProjectSubIssuesSection
+            slug={slug}
+            projectId={projectId}
+            taskId={task.id}
+            canWrite={canWrite && !task.checkedOut}
+            projectTasks={projectTasks}
+            onChanged={refreshProjectQueries}
+          />
           <ProjectDependencies
             projectId={projectId}
             taskId={task.id}
             canWrite={canWrite && !task.checkedOut}
             projectTasks={projectTasks}
+            onChanged={refreshProjectQueries}
+          />
+          <ProjectTaskAttachmentsSection
+            slug={slug}
+            projectId={projectId}
+            taskId={task.id}
+            projectTaskId={task.projectTaskId}
+            canWrite={canWrite && !task.checkedOut}
             onChanged={refreshProjectQueries}
           />
           <TaskTimeTrackingPanel
@@ -950,6 +1004,17 @@ export function EditProjectTaskPanel({
           disabled={task.checkedOut || !canWrite}
         />
       </div>
+      {canWrite && (
+        <ProjectIssueTriageCard
+          slug={slug}
+          projectId={projectId}
+          taskId={task.id}
+          canSuggest={!task.checkedOut}
+          applying={setTaskMetadata.isPending}
+          onApply={handleApplyAiTriage}
+          testIdPrefix="edit-task-ai-triage"
+        />
+      )}
       {(cyclesEnabled || pointsEnabled) && (
         <div className="grid gap-3 sm:grid-cols-2">
           {cyclesEnabled && (

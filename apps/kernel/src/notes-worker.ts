@@ -11,6 +11,7 @@ import { BlobNotFoundError, BlobTooLargeError, DomainError, type BlobStore, type
 import { NOTE_ATTACHMENT_EXTRACT_QUEUED_EVENT, trashCutoff, type NoteAttachmentExtractSource } from '@ludy/mod-notes';
 import { jobKey } from './job-keys.ts';
 import { QUEUES } from './jobs-schema.ts';
+import { sweepBlobBatchQueue } from './blob-sweep.ts';
 import { DOCX_CONTENT_TYPE } from './note-attachments.ts';
 import type { JobSender } from './worker.ts';
 
@@ -247,7 +248,6 @@ export async function requestDueNoteAttachmentExtracts(deps: { runtime: Runtime;
 }
 
 const BLOB_SWEEP_MS = 60_000;
-const BLOB_SWEEP_BATCH = 200;
 let lastNoteBlobSweep = 0;
 
 export async function sweepNoteAttachmentBlobs(deps: {
@@ -259,30 +259,17 @@ export async function sweepNoteAttachmentBlobs(deps: {
   const now = (deps.now ?? Date.now)();
   if (!deps.force && now - lastNoteBlobSweep < BLOB_SWEEP_MS) return 0;
   lastNoteBlobSweep = now;
-  let deleted = 0;
-  for (let pass = 0; pass < 10; pass++) {
-    const { rows } = await sql<{ blob_key: string }>`
-      SELECT blob_key FROM ludy_notes.attachment_blob_claim(${BLOB_SWEEP_BATCH}::int)
-    `.execute(deps.workerDb);
-    if (rows.length === 0) break;
-    const done: string[] = [];
-    for (const { blob_key: key } of rows) {
-      try {
-        await deps.store.delete(key);
-        done.push(key);
-      } catch {
-        // Left to its 5-minute lease; keys are never logged.
-      }
-    }
-    if (done.length > 0) {
-      await sql`SELECT ludy_notes.attachment_blob_done(${done}::text[])`.execute(deps.workerDb);
-    }
-    deleted += done.length;
-    if (done.length < rows.length) {
-      console.error(`[notes-attachments] ${rows.length - done.length} blob(s) not deleted; claimed again after the lease`);
-      break;
-    }
-    if (rows.length < BLOB_SWEEP_BATCH) break;
-  }
-  return deleted;
+  return sweepBlobBatchQueue({
+    store: deps.store,
+    label: 'notes-attachments',
+    claim: async (limit) => {
+      const { rows } = await sql<{ blob_key: string }>`
+        SELECT blob_key FROM ludy_notes.attachment_blob_claim(${limit}::int)
+      `.execute(deps.workerDb);
+      return rows.map((r) => r.blob_key);
+    },
+    markDone: async (keys) => {
+      await sql`SELECT ludy_notes.attachment_blob_done(${keys}::text[])`.execute(deps.workerDb);
+    },
+  });
 }
