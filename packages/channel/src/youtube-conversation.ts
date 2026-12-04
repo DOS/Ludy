@@ -224,11 +224,12 @@ export class YouTubeConversations implements ConversationAdapter {
       const tok = validPageToken(v);
       if (UNCERTAIN_TARGET_KEY.test(k) && tok) nextTargets.set(k, tok);
     }
-    const deferredById = new Map<string, { id: string; videoId: string; sinceIso: string; sinceMs: number }>();
+    const deferredById = new Map<string, { id: string; videoId: string; sinceIso: string; sinceMs: number; pageToken?: string }>();
     for (const d of input.uncertainPages?.deferredThreads ?? []) {
       const ms = Date.parse(d.since);
       if (COMMENT_ID.test(d.id) && VIDEO_ID.test(d.videoId) && Number.isFinite(ms) && deferredById.size < MAX_DEFERRED_THREADS) {
-        deferredById.set(d.id, { id: d.id, videoId: d.videoId, sinceIso: new Date(ms).toISOString(), sinceMs: ms });
+        const pageToken = validPageToken(d.pageToken);
+        deferredById.set(d.id, { id: d.id, videoId: d.videoId, sinceIso: new Date(ms).toISOString(), sinceMs: ms, ...(pageToken ? { pageToken } : {}) });
       }
     }
     const nextDeferred = new Map(deferredById);
@@ -261,7 +262,7 @@ export class YouTubeConversations implements ConversationAdapter {
           nextPreferTargets = false;
         }
       }
-      const deferredOut = [...nextDeferred.values()].slice(0, MAX_DEFERRED_THREADS).map(({ id, videoId, sinceIso }) => ({ id, videoId, since: sinceIso }));
+      const deferredOut = [...nextDeferred.values()].slice(0, MAX_DEFERRED_THREADS).map(({ id, videoId, sinceIso, pageToken }) => ({ id, videoId, since: sinceIso, ...(pageToken ? { pageToken } : {}) }));
       const pages: ConversationUncertainPageState = {
         ...(nextHeldPageToken ? { heldPageToken: nextHeldPageToken } : {}),
         ...(nextTargets.size > 0 ? { targets: Object.fromEntries([...nextTargets.entries()].slice(0, MAX_UNCERTAIN_PAGE_TARGETS)) } : {}),
@@ -378,7 +379,7 @@ export class YouTubeConversations implements ConversationAdapter {
     // Any threads deferred beyond refreshCap are saved in deferredThreads so the next poll catches them up even past the 30-min overlap.
     const pollBudget = YOUTUBE_POLL_PAGES_MAX + YOUTUBE_REPLY_REFRESH_MAX;
     const refreshCap = Math.min(YOUTUBE_REPLY_REFRESH_MAX, Math.max(0, pollBudget - units - (hasUnconfirmed() ? 1 : 0)));
-    type RefreshQueueItem = { threadId: string; videoId: string; replySinceMs: number; replySinceIso: string; fromDeferred: boolean; deferredOnly: boolean };
+    type RefreshQueueItem = { threadId: string; videoId: string; replySinceMs: number; replySinceIso: string; fromDeferred: boolean; deferredOnly: boolean; pageToken?: string };
     const refreshQueue: RefreshQueueItem[] = [];
     const seenRefreshQueue = new Set<string>();
     const sinceIso = input.since.toISOString();
@@ -392,6 +393,7 @@ export class YouTubeConversations implements ConversationAdapter {
         replySinceIso: new Date(boundedMs).toISOString(),
         fromDeferred: true,
         deferredOnly: !mainPageThreadIds.has(d.id),
+        ...(d.pageToken ? { pageToken: d.pageToken } : {}),
       });
     }
     for (const thread of incomplete) {
@@ -406,7 +408,7 @@ export class YouTubeConversations implements ConversationAdapter {
       const newOverflow = items.filter((item) => !item.fromDeferred);
       for (const item of [...existingDeferred, ...newOverflow]) {
         if (!nextDeferred.has(item.threadId) && nextDeferred.size < MAX_DEFERRED_THREADS) {
-          nextDeferred.set(item.threadId, { id: item.threadId, videoId: item.videoId, sinceIso: item.replySinceIso, sinceMs: item.replySinceMs });
+          nextDeferred.set(item.threadId, { id: item.threadId, videoId: item.videoId, sinceIso: item.replySinceIso, sinceMs: item.replySinceMs, ...(item.pageToken ? { pageToken: item.pageToken } : {}) });
         }
       }
     };
@@ -416,9 +418,9 @@ export class YouTubeConversations implements ConversationAdapter {
     let refreshRotateBreak = false;
     const refreshCount = Math.min(refreshQueue.length, refreshCap);
     for (let idx = 0; idx < refreshCount; idx++) {
-      const { threadId, videoId, replySinceMs, deferredOnly } = refreshQueue[idx]!;
+      const { threadId, videoId, replySinceMs, replySinceIso, deferredOnly, pageToken: continueFrom } = refreshQueue[idx]!;
       try {
-        const answer = await this.api.call<ListAnswer<CommentResource>>('GET', `${API}/comments?part=snippet&parentId=${encodeURIComponent(threadId)}&maxResults=100&textFormat=plainText`, token);
+        const answer = await this.api.call<ListAnswer<CommentResource>>('GET', `${API}/comments?part=snippet&parentId=${encodeURIComponent(threadId)}&maxResults=100&textFormat=plainText${continueFrom ? `&pageToken=${encodeURIComponent(continueFrom)}` : ''}`, token);
         units += 1;
         if (answer.body === null) {
           complete = false;
@@ -427,10 +429,15 @@ export class YouTubeConversations implements ConversationAdapter {
           continue;
         }
         nextDeferred.delete(threadId);
-        // More replies than one page holds: what follows is not read in this poll (the cap on a poll's units), and the read says so.
+        // More replies than one page holds: what follows is not read in this poll (the cap on a poll's units), and the read says so. The thread stays in
+        // the deferred queue with the page token (#3143), so the next poll continues from the page it stopped at, whatever its own `since` is: replies of
+        // a thread past its first 100 are not lost once the thread falls behind the read cursor, and the gap stays until the last page is read.
         const nextReplyPage = validPageToken(answer.body.nextPageToken);
         if (nextReplyPage) {
           complete = false;
+          if (nextDeferred.size < MAX_DEFERRED_THREADS) {
+            nextDeferred.set(threadId, { id: threadId, videoId, sinceIso: replySinceIso, sinceMs: replySinceMs, pageToken: nextReplyPage });
+          }
           if (!nextTargets.has(`thread:${threadId}`) && nextTargets.size < MAX_UNCERTAIN_PAGE_TARGETS && uncertain.some((u) => u.threadId === threadId && !confirmedUncertainIds.has(u.messageId))) {
             nextTargets.set(`thread:${threadId}`, nextReplyPage);
           }
@@ -460,6 +467,11 @@ export class YouTubeConversations implements ConversationAdapter {
         // Per-thread permanent refusal (404 gone, 403 commentsDisabled, 403 per-thread forbidden): drop this thread instead of blocking later threads.
         if (c.result.kind === 'rejected' && (c.result.error === 'bad_request' || c.result.code === 'YOUTUBE_FORBIDDEN')) {
           nextDeferred.delete(threadId);
+          // A page token the platform no longer accepts (#3143) is not the thread's refusal: the thread is read again from its first page next poll
+          // (what was stored is a duplicate and changes nothing), and if the refusal is the thread's own, that read drops it.
+          if (continueFrom && c.result.error === 'bad_request' && nextDeferred.size < MAX_DEFERRED_THREADS) {
+            nextDeferred.set(threadId, { id: threadId, videoId, sinceIso: replySinceIso, sinceMs: replySinceMs });
+          }
           continue;
         }
         // Connection-wide auth/scope rejection: stop immediately without wasting budget on runHeldPage / fetchTargetPage.

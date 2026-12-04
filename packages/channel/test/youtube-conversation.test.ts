@@ -1228,3 +1228,83 @@ describe('YouTubeConversations.hide (#3808)', () => {
     }
   });
 });
+
+describe('YouTubeConversations.history continues a thread past its first 100 replies (#3143)', () => {
+  const fixedNow = () => new Date('2026-11-14T00:00:00Z');
+  const BIG = 'UgxBIGTHREADDDDDDDDDDDDDDDDDD';
+  const COMMENTS = 'GET /youtube/v3/comments';
+  const replyIds = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `${BIG}.R${String(from + i).padStart(4, '0')}xx`);
+  const repliesOf = (ids: string[]) => ids.map((id) => comment(id, { parentId: BIG, at: '2026-11-13T10:00:00Z' }));
+
+  it('keeps the thread and the reply page token for the next poll, reads the rest then, and clears the gap only when the last page is read', async () => {
+    const poll1Since = new Date('2026-11-12T00:00:00Z');
+    const g1 = google({
+      [LIST]: [{ body: { items: [thread(BIG, comment(BIG, { at: '2026-11-13T09:00:00Z' }), [], 250)] } }],
+      [COMMENTS]: [{ body: { items: repliesOf(replyIds(0, 100)), nextPageToken: 'REPLIES_P2' } }],
+    });
+    const p1 = await new YouTubePublisher(APP, g1.fetchImpl, fixedNow).conversations.history({ externalAccountId: CHANNEL, secret: SECRET, since: poll1Since, maxChats: 25 });
+    expect(p1.kind).toBe('ok');
+    if (p1.kind !== 'ok') return;
+    // The first 100 replies are returned, the pass says it is incomplete, and the thread is remembered with where it stopped.
+    expect(p1.events.filter((e) => e.direction === 'in' && e.messageId !== BIG)).toHaveLength(100);
+    expect(p1.complete).toBe(false);
+    expect(p1.uncertainPages?.deferredThreads).toEqual([{ id: BIG, videoId: VIDEO, since: poll1Since.toISOString(), pageToken: 'REPLIES_P2' }]);
+
+    // The next poll starts after the thread's top-level comment (the cursor moved on), so the list no longer shows it; the continuation still reads page 2,
+    // keeps going when that page has a next one too, and the last page clears the thread.
+    const g2 = google({
+      [LIST]: [{ body: { items: [] } }],
+      [COMMENTS]: [{ body: { items: repliesOf(replyIds(100, 200)), nextPageToken: 'REPLIES_P3' } }],
+    });
+    const p2 = await new YouTubePublisher(APP, g2.fetchImpl, fixedNow).conversations.history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: new Date('2026-11-14T00:00:00Z'),
+      maxChats: 25,
+      uncertainPages: p1.uncertainPages,
+    });
+    expect(p2.kind).toBe('ok');
+    if (p2.kind !== 'ok') return;
+    expect(new URL(g2.calls.find((c) => c.route === COMMENTS)!.url).searchParams.get('pageToken')).toBe('REPLIES_P2');
+    expect(p2.events).toHaveLength(100);
+    // A reply to a thread the core already holds; a reply never opens a thread by itself here.
+    expect(p2.events.every((e) => e.existingOnly === true)).toBe(true);
+    expect(p2.complete).toBe(false);
+    expect(p2.uncertainPages?.deferredThreads).toEqual([{ id: BIG, videoId: VIDEO, since: poll1Since.toISOString(), pageToken: 'REPLIES_P3' }]);
+
+    const g3 = google({ [LIST]: [{ body: { items: [] } }], [COMMENTS]: [{ body: { items: repliesOf(replyIds(200, 250)) } }] });
+    const p3 = await new YouTubePublisher(APP, g3.fetchImpl, fixedNow).conversations.history({
+      externalAccountId: CHANNEL,
+      secret: SECRET,
+      since: new Date('2026-11-14T01:00:00Z'),
+      maxChats: 25,
+      uncertainPages: p2.uncertainPages,
+    });
+    expect(p3.kind).toBe('ok');
+    if (p3.kind !== 'ok') return;
+    expect(new URL(g3.calls.find((c) => c.route === COMMENTS)!.url).searchParams.get('pageToken')).toBe('REPLIES_P3');
+    expect(p3.events).toHaveLength(50);
+    expect(p3.complete).toBe(true);
+    expect(p3.uncertainPages).toEqual({});
+    // 250 replies in all, each once.
+    const all = new Set([...p1.events, ...p2.events, ...p3.events].filter((e) => e.messageId !== BIG).map((e) => e.messageId));
+    expect(all.size).toBe(250);
+  });
+
+  it('keeps the page token across a transient failure, and restarts a thread from its first page when the platform refuses the token', async () => {
+    const since = new Date('2026-11-12T00:00:00Z');
+    const stuck = { id: BIG, videoId: VIDEO, since: since.toISOString(), pageToken: 'REPLIES_P2' };
+    const transient = google({ [LIST]: [{ body: { items: [] } }], [COMMENTS]: [{ status: 503, body: { error: { code: 503, message: 'x', errors: [{ reason: 'backendError' }] } } }] });
+    const t = await new YouTubePublisher(APP, transient.fetchImpl, fixedNow).conversations.history({ externalAccountId: CHANNEL, secret: SECRET, since: new Date('2026-11-14T00:00:00Z'), maxChats: 25, uncertainPages: { deferredThreads: [stuck] } });
+    expect(t.kind).toBe('ok');
+    if (t.kind !== 'ok') return;
+    expect(t.uncertainPages?.deferredThreads).toEqual([stuck]);
+
+    const refused = google({ [LIST]: [{ body: { items: [] } }], [COMMENTS]: [refusal(400, 'invalidPageToken')] });
+    const r = await new YouTubePublisher(APP, refused.fetchImpl, fixedNow).conversations.history({ externalAccountId: CHANNEL, secret: SECRET, since: new Date('2026-11-14T00:00:00Z'), maxChats: 25, uncertainPages: { deferredThreads: [stuck] } });
+    expect(r.kind).toBe('ok');
+    if (r.kind !== 'ok') return;
+    expect(r.complete).toBe(false);
+    expect(r.uncertainPages?.deferredThreads).toEqual([{ id: BIG, videoId: VIDEO, since: since.toISOString() }]);
+  });
+});
