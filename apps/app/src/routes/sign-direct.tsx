@@ -28,6 +28,7 @@ import {
   SIGN_PAGE_PATH,
   subscribeToHash,
 } from '../lib/sign-hash.ts';
+import { publicErrorMessage } from '../lib/public-errors.ts';
 import { toast } from '../lib/toast.ts';
 
 type DirectReadyView = Extract<PublicDirectSignViewState, { state: 'ready' }>;
@@ -63,7 +64,14 @@ export function validateDirectStartForm(input: {
   name: string;
   email: string;
   emailRequired: boolean;
-}): { ok: true; name: string; email: string | null } | { ok: false; errorKey: 'nameRequiredError' | 'emailRequiredError' | 'emailInvalidError' } {
+  mergeVariables?: readonly string[] | undefined;
+  mergeValues?: Readonly<Record<string, string>> | undefined;
+}):
+  | { ok: true; name: string; email: string | null; mergeValues?: Record<string, string> }
+  | {
+      ok: false;
+      errorKey: 'nameRequiredError' | 'emailRequiredError' | 'emailInvalidError' | 'mergeValuesRequiredError';
+    } {
   const cleanName = input.name.trim();
   if (!cleanName || cleanName.length > 200) {
     return { ok: false, errorKey: 'nameRequiredError' };
@@ -73,12 +81,28 @@ export function validateDirectStartForm(input: {
     if (input.emailRequired) {
       return { ok: false, errorKey: 'emailRequiredError' };
     }
-    return { ok: true, name: cleanName, email: null };
-  }
-  if (cleanEmail.length > 254 || !SIMPLE_EMAIL_PATTERN.test(cleanEmail)) {
+  } else if (cleanEmail.length > 254 || !SIMPLE_EMAIL_PATTERN.test(cleanEmail)) {
     return { ok: false, errorKey: 'emailInvalidError' };
   }
-  return { ok: true, name: cleanName, email: cleanEmail };
+  if (input.mergeVariables && input.mergeVariables.length > 0) {
+    const rawMergeValues = input.mergeValues;
+    const normalizedMergeValues = Object.create(null) as Record<string, string>;
+    for (const key of input.mergeVariables) {
+      const rawVal = rawMergeValues && Object.hasOwn(rawMergeValues, key) ? rawMergeValues[key] : '';
+      const val = (typeof rawVal === 'string' ? rawVal : '').trim();
+      if (!val || val.length > 500) {
+        return { ok: false, errorKey: 'mergeValuesRequiredError' };
+      }
+      Object.defineProperty(normalizedMergeValues, key, {
+        value: val,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return { ok: true, name: cleanName, email: cleanEmail || null, mergeValues: normalizedMergeValues };
+  }
+  return { ok: true, name: cleanName, email: cleanEmail || null };
 }
 
 export function handoffDirectSigningToken(
@@ -224,6 +248,7 @@ export interface SignDirectReadyViewProps {
   viewState: DirectReadyView;
   name: string;
   email: string;
+  mergeValues?: Readonly<Record<string, string>> | undefined;
   starting: boolean;
   startError: string | null;
   pdfBytes: Uint8Array | null;
@@ -233,6 +258,7 @@ export interface SignDirectReadyViewProps {
   scale: number;
   onNameChange: (value: string) => void;
   onEmailChange: (value: string) => void;
+  onMergeValueChange?: ((key: string, value: string) => void) | undefined;
   onPageChange: (page: number) => void;
   onScaleChange: (scale: number) => void;
   onStart: (event: React.FormEvent<HTMLFormElement>) => void;
@@ -242,6 +268,7 @@ export function SignDirectReadyView({
   viewState,
   name,
   email,
+  mergeValues,
   starting,
   startError,
   pdfBytes,
@@ -251,6 +278,7 @@ export function SignDirectReadyView({
   scale,
   onNameChange,
   onEmailChange,
+  onMergeValueChange,
   onPageChange,
   onScaleChange,
   onStart,
@@ -258,6 +286,7 @@ export function SignDirectReadyView({
   const t = useTranslations('sign.direct');
   const isApprover = viewState.signerRole === 'approver';
   const emailLocked = Boolean(viewState.otpVerified && viewState.verifiedEmail);
+  const mergeVars = viewState.mergeVariables ?? [];
 
   return (
     <div className="space-y-4" data-testid="sign-direct-ready">
@@ -347,6 +376,44 @@ export function SignDirectReadyView({
               </div>
             </div>
 
+            {viewState.hasCountersigner ? (
+              <div
+                className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+                data-testid="direct-countersigner-banner"
+              >
+                {viewState.countersignerRoleLabel
+                  ? t('countersignHintWithRole', { role: viewState.countersignerRoleLabel })
+                  : t('countersignHintGeneric')}
+              </div>
+            ) : null}
+
+            {mergeVars.length > 0 ? (
+              <div className="space-y-3 rounded-md border border-border bg-muted/30 p-3" data-testid="direct-merge-vars-section">
+                <div className="space-y-0.5">
+                  <p className="text-sm font-medium text-foreground">{t('mergeVarsHeading')}</p>
+                  <p className="text-xs text-muted-foreground">{t('mergeVarsHint')}</p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {mergeVars.map((varKey) => {
+                    const inputId = `direct-merge-var-${varKey}`;
+                    return (
+                      <div key={varKey} className="space-y-1.5">
+                        <Label htmlFor={inputId}>{varKey}</Label>
+                        <Input
+                          id={inputId}
+                          maxLength={500}
+                          value={mergeValues && Object.hasOwn(mergeValues, varKey) ? (mergeValues[varKey] ?? '') : ''}
+                          onChange={(e) => onMergeValueChange?.(varKey, e.target.value)}
+                          className="min-h-11"
+                          data-testid={`direct-merge-var-${varKey}`}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             <Button
               type="submit"
               className="min-h-11 w-full"
@@ -416,6 +483,7 @@ export function SignDirectPage() {
 
   const [recipientName, setRecipientName] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
+  const [mergeValues, setMergeValues] = useState<Record<string, string>>(() => Object.create(null) as Record<string, string>);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
@@ -443,6 +511,7 @@ export function SignDirectPage() {
     setOtpError(null);
     setRecipientName('');
     setRecipientEmail('');
+    setMergeValues(() => Object.create(null) as Record<string, string>);
     setStarting(false);
     setStartError(null);
   }, []);
@@ -560,7 +629,7 @@ export function SignDirectPage() {
         setViewState(null);
         return;
       }
-      setOtpError(error instanceof Error ? error.message : t('invalidHint'));
+      setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
       if (linkSessionRef.current === session) {
         setOtpSending(false);
@@ -608,7 +677,7 @@ export function SignDirectPage() {
         setViewState(null);
         return;
       }
-      setOtpError(error instanceof Error ? error.message : t('otpExpired'));
+      setOtpError(publicErrorMessage(error, t('otpVerifyFailed')));
     } finally {
       if (linkSessionRef.current === session) {
         setOtpVerifying(false);
@@ -628,6 +697,8 @@ export function SignDirectPage() {
       name: recipientName,
       email: effectiveEmail,
       emailRequired: snapshotView.emailRequired,
+      mergeVariables: snapshotView.mergeVariables,
+      mergeValues,
     });
     if (!checked.ok) {
       setStartError(t(checked.errorKey));
@@ -642,6 +713,7 @@ export function SignDirectPage() {
         name: checked.name,
         email: checked.email,
         otpSessionToken,
+        ...(checked.mergeValues ? { mergeValues: checked.mergeValues } : {}),
       });
       if (linkSessionRef.current !== session) return;
       handoffDirectSigningToken(started.signingToken, (opts) => navigate(opts as never));
@@ -670,7 +742,7 @@ export function SignDirectPage() {
         setViewState(null);
         return;
       }
-      setStartError(error instanceof Error ? error.message : t('invalidTitle'));
+      setStartError(publicErrorMessage(error, t('invalidTitle')));
     } finally {
       if (linkSessionRef.current === session) {
         setStarting(false);
@@ -727,6 +799,7 @@ export function SignDirectPage() {
             viewState={viewState}
             name={recipientName}
             email={recipientEmail}
+            mergeValues={mergeValues}
             starting={starting}
             startError={startError}
             pdfBytes={pdfBytes}
@@ -740,6 +813,19 @@ export function SignDirectPage() {
             }}
             onEmailChange={(value) => {
               setRecipientEmail(value);
+              setStartError(null);
+            }}
+            onMergeValueChange={(key, value) => {
+              setMergeValues((prev) => {
+                const next = Object.assign(Object.create(null), prev) as Record<string, string>;
+                Object.defineProperty(next, key, {
+                  value,
+                  enumerable: true,
+                  writable: true,
+                  configurable: true,
+                });
+                return next;
+              });
               setStartError(null);
             }}
             onPageChange={setPageNumber}

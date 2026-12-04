@@ -50,6 +50,7 @@ export const EXPORT_TABLES = {
   'kernel.legal_entity': { from: 'ludy_kernel.legal_entity', omit: [] },
   'kernel.member_invite': { from: 'ludy_kernel.member_invite', omit: ['token_sha256'] },
   'kernel.party': { from: 'ludy_kernel.party', omit: ['search'] },
+  'kernel.contact_point': { from: 'ludy_kernel.contact_point', omit: [] },
   // The file rows of meeting audio and video are left out (ADR-0047 point 7, #2579): no export carries a recording, and the rows name the meeting.
   // Files of attendees-only meeting_minutes eSign envelopes and unattached member sign_document uploads stay out too (#3811).
   'kernel.file': {
@@ -71,7 +72,7 @@ export const EXPORT_TABLES = {
   'kernel.calendar_event': { from: 'ludy_kernel.calendar_event', omit: [] },
   // Connected channel accounts (ADR-0025). Their sealed tokens (ludy_kernel.credential) are secrets and stay out.
   // The keyed hash of the Meta user who granted a connection (Meta's data deletion callback) is the deployment's, not the org's.
-  'kernel.channel_connection': { from: 'ludy_kernel.channel_connection', omit: ['granted_by_hash', 'chat_hook', 'chat_hook_next', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order'] },
+  'kernel.channel_connection': { from: 'ludy_kernel.channel_connection', omit: ['granted_by_hash', 'chat_hook', 'chat_hook_next', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order', 'hide_uncertain_cursor', 'hide_uncertain_pages'] },
   // Which members use which channels (#2303), and the conversation core (CV6, #2305): the customers' comments and messages, the
   // identities they wrote under, the org's internal notes on them and its retention. Read marks are per-member state and stay out.
   'kernel.channel_access': { from: 'ludy_kernel.channel_access', omit: [] },
@@ -221,6 +222,20 @@ export const EXPORT_TABLES = {
   'ads.ad_account': { from: 'ludy_ads.ad_account', omit: ['granted_by_hash', 'write_granted_by_hash'] },
   'ads.ad_spend_day': { from: 'ludy_ads.ad_spend_day', omit: [] },
   'ads.ad_sync_run': { from: 'ludy_ads.ad_sync_run', omit: [] },
+  // Email (#540, #541, #542, #544, #545, email plan 3.4-3.8, 3.12): sender domains, templates/versions, topics, signup forms, subscriptions, consent events, audiences, campaigns, campaign links, recipients, and marketing settings. The DKIM private keys (ludy_email.dkim_key), opt-in token hashes (ludy_email.opt_in_token), and unsubscribe revocations (ludy_email.unsubscribe_revocation) are sealed/definer machinery and stay out; campaign_approval (AUTHOR_ONLY) is in OWNER_RUN_EXPORT_TABLES.
+  'email.sender_domain': { from: 'ludy_email.sender_domain', omit: [] },
+  'email.template': { from: 'ludy_email.template', omit: [] },
+  'email.template_version': { from: 'ludy_email.template_version', omit: [] },
+  'email.topic': { from: 'ludy_email.topic', omit: [] },
+  'email.signup_form': { from: 'ludy_email.signup_form', omit: [] },
+  'email.subscription': { from: 'ludy_email.subscription', omit: [] },
+  'email.consent_event': { from: 'ludy_email.consent_event', omit: [] },
+  'email.audience': { from: 'ludy_email.audience', omit: [] },
+  'email.audience_member': { from: 'ludy_email.audience_member', omit: [] },
+  'email.campaign': { from: 'ludy_email.campaign', omit: [] },
+  'email.campaign_link': { from: 'ludy_email.campaign_link', omit: [] },
+  'email.campaign_recipient': { from: 'ludy_email.campaign_recipient', omit: [] },
+  'email.marketing_setting': { from: 'ludy_email.marketing_setting', omit: [] },
   // Notes (#1671, #3559, #3561, #3562, ADR-0037 §6): the shared notes, attachments, shared notebooks, shared templates and links, which the system context's row
   // policies let the snapshot read, without their folded search words; private items stay out,
   // and private_count / private_notebook_count / private_template_count record how many each author had (counts only).
@@ -320,6 +335,8 @@ export const EXPORT_TABLES = {
   'projects.member_capacity': { from: 'ludy_projects.member_capacity', omit: [] },
   'projects.portal_link': { from: 'ludy_projects.portal_link', omit: ['token_hash'] },
   'projects.portal_task': { from: 'ludy_projects.portal_task', omit: [] },
+  'projects.portal_feedback': { from: 'ludy_projects.portal_feedback', omit: ['submitter_email_hash'] },
+  'projects.portal_update': { from: 'ludy_projects.portal_update', omit: [] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
@@ -347,6 +364,14 @@ export const EXPORT_TABLES = {
   'sign.envelope': {
     from: '(SELECT e.* FROM ludy_sign.envelope e WHERE ludy_sign.is_exportable_envelope_id(e.org_id, e.id))',
     omit: [],
+  },
+  'sign.envelope_approval_step': {
+    from: '(SELECT eas.* FROM ludy_sign.envelope_approval_step eas WHERE ludy_sign.is_exportable_envelope_id(eas.org_id, eas.envelope_id))',
+    omit: [],
+  },
+  'sign.envelope_comment': {
+    from: '(SELECT ec.* FROM ludy_sign.envelope_comment ec WHERE ludy_sign.is_exportable_envelope_id(ec.org_id, ec.envelope_id))',
+    omit: ['ip_hash', 'signer_identity_hash', 'author_email_hash'],
   },
   'sign.envelope_deposit': {
     from: '(SELECT d.* FROM ludy_sign.envelope_deposit d WHERE ludy_sign.is_exportable_envelope_id(d.org_id, d.envelope_id))',
@@ -387,7 +412,10 @@ export const EXPORT_TABLES = {
   'sign.template': { from: 'ludy_sign.template', omit: [] },
   'sign.template_document': { from: 'ludy_sign.template_document', omit: [] },
   'sign.template_role': { from: 'ludy_sign.template_role', omit: [] },
+  'sign.template_approver': { from: 'ludy_sign.template_approver', omit: [] },
   'sign.template_field': { from: 'ludy_sign.template_field', omit: [] },
+  'sign.bulk_send': { from: 'ludy_sign.bulk_send', omit: [] },
+  'sign.bulk_send_recipient': { from: 'ludy_sign.bulk_send_recipient', omit: [] },
   'sign.ca_signing_request': {
     from: '(SELECT r.* FROM ludy_sign.ca_signing_request r WHERE ludy_sign.is_exportable_envelope_id(r.org_id, r.envelope_id))',
     omit: ['idempotency_key'],
@@ -603,7 +631,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.department': { from: 'ludy_hr.department', omit: [] },
   'hr.payroll_employee': { from: 'ludy_hr.payroll_employee', omit: ['national_id_sealed', 'bank_account_sealed', 'tax_code_sealed', 'insurance_number_sealed', 'work_permit_number_sealed'] },
   'hr.payroll_employment': { from: 'ludy_hr.payroll_employment', omit: [] },
-  'hr.payroll_dependent': { from: 'ludy_hr.payroll_dependent', omit: [] },
+  'hr.payroll_dependent': { from: 'ludy_hr.payroll_dependent', omit: ['national_id_sealed', 'tax_code_sealed'] },
+  'hr.dependent_request': { from: 'ludy_hr.dependent_request', omit: ['national_id_sealed', 'tax_code_sealed'] },
   'hr.payroll_run': { from: 'ludy_hr.payroll_run', omit: [] },
   'hr.payroll_line': { from: 'ludy_hr.payroll_line', omit: [] },
   // The layouts of the bank's bulk-salary file (#2532): configuration (names, column keys and headers, a content text), no person's data.
@@ -613,6 +642,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   // Employee leave requests with L1 -> final approval trail (#4300).
   'hr.leave_request': { from: 'ludy_hr.leave_request', omit: [] },
   'hr.attendance_log': { from: 'ludy_hr.attendance_log', omit: [] },
+  'hr.attendance_correction_request': { from: 'ludy_hr.attendance_correction_request', omit: [] },
+  'hr.comp_off_entry': { from: 'ludy_hr.comp_off_entry', omit: [] },
   'hr.onboarding_submission': {
     from: 'ludy_hr.onboarding_submission',
     omit: ['national_id_sealed', 'bank_account_sealed', 'tax_code_sealed', 'insurance_number_sealed'],
@@ -638,15 +669,19 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
   'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
-  // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only.
+  // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only; credential-bearing 1-time interview booking links (#6012) stay out (NOT_EXPORTED).
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },
   'hr.candidate_stage_transition': { from: 'ludy_hr.candidate_stage_transition', omit: [] },
   'hr.interview_scorecard': { from: 'ludy_hr.interview_scorecard', omit: [] },
   'hr.job_offer': { from: 'ludy_hr.job_offer', omit: [] },
+  // Frozen HR copy of published interview or 1:1 meeting minutes attached to a candidate or employee record with its own consent record (#5914, ADR-0063), readable by owners and admins only.
+  'hr.record_minutes': { from: 'ludy_hr.record_minutes', omit: [] },
   // The glossary the org keeps for Vy's spelling (#4043): plain text an owner or admin wrote (no personal data by its rules). Its owner_admin policy shows the system actor nothing, so the snapshot would
   // export an empty table: the owner's own session reads it here.
   'meetings.glossary_term': { from: 'ludy_meetings.glossary_term', omit: [] },
+  // Human-only R2 campaign review decisions (#544): user-context AUTHOR_ONLY RLS blocks the system context, so the owner exports them in their own session.
+  'email.campaign_approval': { from: 'ludy_email.campaign_approval', omit: [] },
 } as const satisfies Record<string, { from: string; omit: readonly string[] }>;
 export type OwnerRunExportTable = keyof typeof OWNER_RUN_EXPORT_TABLES;
 export const OWNER_RUN_EXPORT_TABLE_NAMES = Object.keys(OWNER_RUN_EXPORT_TABLES) as [OwnerRunExportTable, ...OwnerRunExportTable[]];

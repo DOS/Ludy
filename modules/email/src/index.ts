@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { audienceCommands, audienceQueries } from './audiences.ts';
+import { campaignCommands, campaignQueries } from './campaigns.ts';
+import { consentCommands, consentQueries } from './consent.ts';
+import { messageQueries } from './messages.ts';
+import { senderCommands, senderQueries } from './senders.ts';
+import { templateCommands, templateQueries } from './templates.ts';
+
+export * from './audiences.ts';
+export * from './campaigns.ts';
+export * from './check.ts';
+export * from './consent.ts';
+export * from './dkim.ts';
+export * from './dkim-reseal.ts';
+export * from './domain.ts';
+export * from './domain/index.ts';
+export * from './messages.ts';
+export * from './senders.ts';
+export * from './settings.ts';
+export * from './templates.ts';
+
+export const emailCommands = [...senderCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands];
+export const emailQueries = [...senderQueries, ...templateQueries, ...messageQueries, ...consentQueries, ...audienceQueries, ...campaignQueries];
+export { emailManifest } from './manifest.ts';

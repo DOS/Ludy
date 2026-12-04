@@ -17,6 +17,7 @@ import {
   SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   evaluateSignFieldLogic,
+  zSignPublicCommentInput,
   zSignPublicDeclineInput,
   zSignPublicDelegateInput,
   zSignPublicOtpRequestInput,
@@ -33,6 +34,8 @@ import {
   type SignFieldCondition,
   type SignFieldFormula,
   type SignPublicAttachmentUploadResult,
+  type SignPublicCommentItem,
+  type SignPublicCommentResult,
   type SignPublicDeclineResult,
   type SignPublicDelegateResult,
   type SignPublicDepositNoticeResult,
@@ -82,6 +85,8 @@ export const SIGN_TOKEN_DEPOSIT_QR_PER_MINUTE = 20;
 export const SIGN_DEPOSIT_NOTICE_PER_MINUTE = 15;
 export const SIGN_TOKEN_DEPOSIT_NOTICE_PER_MINUTE = 10;
 export const SIGN_DEPOSIT_NOTICE_UPLOADS_MAX = 4;
+export const SIGN_COMMENTS_PER_MINUTE = 15;
+export const SIGN_TOKEN_COMMENTS_PER_MINUTE = 10;
 
 const SIGN_ATTACHMENT_MAX_IMAGE_DIMENSION = 20_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -148,6 +153,10 @@ function throwSqlDomainError(row: SqlErrorPayload): never {
       throw new DomainError('SIGN_DELEGATION_LIMIT_REACHED', status, message);
     case 'SIGN_DELEGATE_SAME_EMAIL':
       throw new DomainError('SIGN_DELEGATE_SAME_EMAIL', status, message);
+    case 'SIGN_COMMENT_LIMIT_REACHED':
+      throw new DomainError('SIGN_COMMENT_LIMIT_REACHED', status, message);
+    case 'SIGN_COUNTERSIGNER_UNAVAILABLE':
+      throw new DomainError('SIGN_COUNTERSIGNER_UNAVAILABLE', status, message);
     default:
       throw new DomainError(row.code ?? 'VALIDATION', status, message);
   }
@@ -242,6 +251,8 @@ export type SignPdfLookup =
   | { status: 'not_found' }
   | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'otp_required' }
+  | { status: 'preparing' }
+  | { status: 'prepare_failed' }
   | { status: 'ok'; source: SignPdfSource };
 
 export async function resolvePublicPdf(
@@ -262,6 +273,8 @@ export async function resolvePublicPdf(
       source: {
         orgId: string;
         otpRequired: boolean;
+        preparing?: boolean;
+        prepareFailed?: boolean;
         storageKey?: string;
         generation?: string;
         sha256?: string;
@@ -274,6 +287,8 @@ export async function resolvePublicPdf(
   if (!row) return { status: 'not_found' };
   if (!(await isEntitled(billing, row.orgId))) return { status: 'not_found' };
   if (row.otpRequired) return { status: 'otp_required' };
+  if (row.preparing) return { status: 'preparing' };
+  if (row.prepareFailed) return { status: 'prepare_failed' };
   if (!row.storageKey || !row.generation || !row.sha256) return { status: 'not_found' };
   return {
     status: 'ok',
@@ -344,8 +359,20 @@ export async function runSignView(
         signerRole: view.signerRole === 'approver' || resolved.signerRole === 'approver' ? 'approver' : 'signer',
         pageDimensions: normalizeSignPageDimensions(view.pageDimensions),
         ...(normalizedDocs ? { documents: normalizedDocs } : {}),
+        ...(typeof view.commentsEnabled === 'boolean' ? { commentsEnabled: view.commentsEnabled } : {}),
+        ...(Array.isArray(view.comments) ? { comments: view.comments } : {}),
         sharedSummary,
         ...(inPerson ? { inPerson: true } : {}),
+      },
+    };
+  }
+  if (view.state === 'preparing' || view.state === 'prepare_failed') {
+    return {
+      status: 'ok',
+      view: {
+        state: view.state,
+        orgName: view.orgName,
+        title: view.title,
       },
     };
   }
@@ -555,6 +582,7 @@ export async function runSignSubmit(
   type SubmitContextRow =
     | { status: 'already_used' }
     | { status: 'otp_required' }
+    | { status: 'not_inspected' }
     | {
         status: 'ready';
         orgId: string;
@@ -758,6 +786,13 @@ export async function runSignSubmit(
     const ctx = await loadSubmitContext();
     if (!ctx) return { status: 'not_found' };
     if (ctx.status === 'already_used') return { status: 'already_used' };
+    if (ctx.status === 'not_inspected') {
+      throw new DomainError(
+        'SIGN_DOCUMENT_NOT_INSPECTED',
+        409,
+        'Document inspection has not passed yet',
+      );
+    }
     if (ctx.status === 'otp_required') {
       throw new DomainError(
         'SIGN_OTP_REQUIRED',
@@ -2162,4 +2197,77 @@ export async function runSignDepositNotice(
   const deposit = parsePublicDepositSummary(recorded.deposit);
   if (!deposit) return { status: 'not_found' };
   return { status: 'ok', result: { deposit } };
+}
+
+export async function runSignComment(
+  runtime: Runtime,
+  billing: SignBilling,
+  body: unknown,
+  meta: SignRequestMeta,
+  limitToken?: SignTokenLimiterFn,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'already_used' }
+  | { status: 'validation_error'; message: string }
+  | { status: 'ok'; result: SignPublicCommentResult }
+> {
+  const rawToken = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).token : undefined;
+  if (!zSignToken.safeParse(rawToken).success) {
+    return { status: 'not_found' };
+  }
+  const tokenHash = tokenHashOf(rawToken as string);
+  const decision = limitToken?.(tokenHash);
+  if (decision && !decision.allowed) {
+    return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
+  }
+
+  const resolved = await resolvePublicToken(runtime, billing, tokenHash, true);
+  if (!resolved) return { status: 'not_found' };
+  if (resolved.inPerson) return { status: 'not_found' };
+  if (resolved.tokenUsed) return { status: 'already_used' };
+
+  const parsed = zSignPublicCommentInput.safeParse(body);
+  if (!parsed.success) {
+    return { status: 'validation_error', message: parsed.error.issues[0]?.message ?? 'Invalid comment payload' };
+  }
+  if (parsed.data.body.includes('\u0000') || parsed.data.quoteExcerpt?.includes('\u0000')) {
+    return { status: 'validation_error', message: 'NUL is not allowed' };
+  }
+  if (!resolved.requireEmailOtp || !resolved.otpVerifiedAt) {
+    throw new DomainError(
+      'SIGN_OTP_REQUIRED',
+      403,
+      'Email OTP verification is required before commenting',
+    );
+  }
+
+  type SqlCommentRow =
+    | { status: 'not_found' }
+    | { status: 'already_used' }
+    | SqlErrorPayload
+    | { status: 'ok'; orgId: string; comment: SignPublicCommentItem };
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlCommentRow }>`
+      SELECT ludy_sign.public_add_comment(
+        ${tokenHash},
+        ${parsed.data.docIndex}::integer,
+        ${parsed.data.pageNumber}::integer,
+        ${parsed.data.quoteExcerpt ?? null},
+        ${parsed.data.body},
+        ${signIpHash(meta.ip)},
+        ${sanitizeSignUserAgent(meta.userAgent)}
+      ) AS result
+    `.execute(db);
+    return rows[0]?.result ?? { status: 'not_found' as const };
+  });
+
+  if (res.status === 'not_found') return { status: 'not_found' };
+  if (res.status === 'already_used') return { status: 'already_used' };
+  if (res.status === 'error') throwSqlDomainError(res);
+  return {
+    status: 'ok',
+    result: { comment: res.comment },
+  };
 }

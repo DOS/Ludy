@@ -378,7 +378,7 @@ export function NoteImportDialog(props: NoteImportDialogProps) {
               data-testid="enex-dry-run-preview"
               className="space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-sm"
             >
-              <h3 className="text-xs font-medium tracking-wide text-subtle-foreground uppercase">{t('previewHeading')}</h3>
+              <h3 className="text-xs font-medium text-subtle-foreground">{t('previewHeading')}</h3>
               <ul className="space-y-1 text-foreground">
                 <li>{t('summaryNotes', { count: enexPreview.notesCount })}</li>
                 {enexPreview.attachmentsCount > 0 && <li>{t('summaryAttachments', { count: enexPreview.attachmentsCount })}</li>}
@@ -408,7 +408,7 @@ export function NoteImportDialog(props: NoteImportDialogProps) {
               data-testid="todoist-dry-run-preview"
               className="space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-sm"
             >
-              <h3 className="text-xs font-medium tracking-wide text-subtle-foreground uppercase">{t('previewHeading')}</h3>
+              <h3 className="text-xs font-medium text-subtle-foreground">{t('previewHeading')}</h3>
               <ul className="space-y-1 text-foreground">
                 <li>{t('summaryTasks', { count: todoistPreview.tasksCount })}</li>
                 {todoistPreview.checklistStepsCount > 0 && <li>{t('summarySteps', { count: todoistPreview.checklistStepsCount })}</li>}

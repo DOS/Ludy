@@ -233,6 +233,20 @@ export class MeetingPlatformConsentError extends MeetingPlatformError {
 
 export const MEETING_PLATFORM_LIST_MAX = 100;
 
+// Variation selectors (U+FE00-U+FE0F and supplement U+E0100-U+E01EF): drop hidden selector runs,
+// keeping only a single U+FE0E or U+FE0F immediately after an emoji character (#4099, #6188).
+const SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const SELECTOR_RUN_RE = /([^\ufe00-\ufe0f\u{e0100}-\u{e01ef}]?)([\ufe00-\ufe0f\u{e0100}-\u{e01ef}]+)/gsu;
+const EMOJI_FORM_RE = /^\p{Extended_Pictographic}$/u;
+export function dropVariationSelectors(value: string): string {
+  if (!SELECTOR_RE.test(value)) return value;
+  return value.replace(SELECTOR_RUN_RE, (_all, base: string, run: string) => {
+    const first = run.codePointAt(0);
+    const keep = base !== '' && EMOJI_FORM_RE.test(base) && (first === 0xfe0e || first === 0xfe0f) ? run.slice(0, 1) : '';
+    return base + keep;
+  });
+}
+
 // Cuts `value` at `max` UTF-16 units (the unit the listed title and name bounds count in, as the contract's `.max()` does) and never leaves half of a
 // surrogate pair: an emoji that straddles the limit is dropped whole, so the result is one unit shorter. A cut that ends in a lone high surrogate
 // is not well formed, the contract refuses the row, and the recording would vanish from the import list (#5877).

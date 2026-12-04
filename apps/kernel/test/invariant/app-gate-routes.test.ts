@@ -107,13 +107,25 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/hr/careers/:orgSlug/:openingId/apply': { app: 'hr', gate: 'sql', why: '#5383 Stage 7F (ludy_hr.public_careers_resolve_opening + public_careers_submit_application gate org_app_on + entitlement -> opaque 404)' },
   // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) moved /view to 'sql'; Slice 2 (#5894) moves /otp/* and /feedback to 'sql'.
   '/api/projects/portal/view': { app: 'projects', gate: 'sql', why: '#5893 (ADR-0062 client portal view gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_link_view -> 404)' },
+  '/api/projects/portal/otp/request': { app: 'projects', gate: 'sql', why: '#5894 (ADR-0062 client portal OTP request gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp_request -> 404)' },
+  '/api/projects/portal/otp/verify': { app: 'projects', gate: 'sql', why: '#5894 (ADR-0062 client portal OTP verify gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp_verify -> 404)' },
+  '/api/projects/portal/feedback': { app: 'projects', gate: 'sql', why: '#5894 (ADR-0062 client portal feedback gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_feedback_submit -> 404)' },
+  // #6012 (HR Stage 9D S9-4, 1-time candidate interview slot picker): public_interview_booking_* definers + edge entitlement gate -> opaque 404.
+  '/api/hr/interview-booking/view': { app: 'hr', gate: 'sql', why: '#6012 Stage 9D S9-4 (ludy_hr.public_interview_booking_resolve + public_interview_booking_view gate org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/interview-booking/book': { app: 'hr', gate: 'sql', why: '#6012 Stage 9D S9-4 (ludy_hr.public_interview_booking_resolve + public_interview_booking_consume gate org_app_on + entitlement -> opaque 404)' },
   '/api/bot/exchange': { app: 'meetings', gate: 'pending', why: '#6081 (L4b-3, ADR-0052 pre-registration of the meeting bot grant exchange; 404 while MEETINGS_BOT is off, the definer spends the single-use grant of a meeting of an active org and the session is gated again by the runtime when meetings.bot.chunk runs)' },
   '/api/bot/chunk': { app: 'meetings', gate: 'pending', why: '#6081 (L4b-3, ADR-0052 pre-registration of the meeting bot audio piece; 404 while MEETINGS_BOT is off, meetings.bot.chunk is a Meetings command so the runtime app gate answers MODULE_OFF for an org whose Meetings is off)' },
-  '/api/projects/portal/otp/request': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal OTP request pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp -> 404)' },
-  '/api/projects/portal/otp/verify': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal OTP verify pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_otp -> 404)' },
-  '/api/projects/portal/feedback': { app: 'projects', gate: 'pending', why: '#5892 / #5894 (ADR-0062 client portal feedback pre-registration; gated in SQL via ludy_projects.public_page_org + runtime.appEntitled + portal_feedback -> 404)' },
-  // #6022 Slice 7c-2 (eSign Wave 2): Slice 7c-2 moves /api/sign/comment from 'pending' to 'sql' (ludy_sign.public_add_comment definer gates org_app_on + entitlement -> opaque 404).
-  '/api/sign/comment': { app: 'sign', gate: 'pending', why: '#6022 Slice 7c-2 (eSign public clause Q&A comment pre-registration; gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> 404)' },
+  // #6022 Slice 7c-2 (eSign Wave 2): /api/sign/comment gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> opaque 404.
+  '/api/sign/comment': { app: 'sign', gate: 'sql', why: '#6022 Slice 7c-2 (eSign public clause Q&A comment; gated in SQL via ludy_sign.public_add_comment + org_app_on + entitlement -> opaque 404)' },
+  // #541 (Email E4): sandboxed HTML preview route; ticket is minted behind authenticate(), and GET re-checks session + runtime email.template.preview_html MODULE_OFF gate.
+  '/api/email/preview': { app: 'email', gate: 'runtime', why: '#541 Email E4 (ticket-authenticated sandboxed template preview; ticket minted behind authenticate() and GET re-checks session + runtime email.template.preview_html MODULE_OFF gate)' },
+  // #542 (Email E5): hosted signup form and double opt-in confirmation gated via publicPageAllowed + ludy_email.public_page_org + signup_form_* -> opaque 404.
+  '/-/f/:form': { app: 'email', gate: 'sql', why: '#542 Email E5 (hosted signup form gated via publicPageAllowed + ludy_email.public_page_org + signup_form_view/submit -> opaque 404)' },
+  '/-/f/confirm/:token': { app: 'email', gate: 'sql', why: '#542 Email E5 (double opt-in confirmation gated via publicPageAllowed + ludy_email.public_page_org + signup_form_confirm -> opaque 404)' },
+  // #543 (Email E6): one-click unsubscribe (RFC 8058) and preference page gated via publicPageAllowed + ludy_email.public_page_org + unsubscribe_* -> generic page, no mutation.
+  '/-/u/:token': { app: 'email', gate: 'sql', why: '#543 Email E6 (one-click unsubscribe and preference page gated via publicPageAllowed + ludy_email.public_page_org + unsubscribe_* -> generic page)' },
+  // #545 (Email E8): campaign click-count and safe-redirect endpoint gated via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404.
+  '/-/c/:token': { app: 'email', gate: 'sql', why: '#545 Email E8 (campaign click count and safe redirect gated via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
@@ -149,10 +161,12 @@ describe('public routes against the per-org app gate (ADR-0053, slice c C2)', ()
     expect(Object.keys(CLASSES).filter((p) => !paths.has(p))).toEqual([]);
   });
 
-  it('gates every route of Social, CRM, Finance, Sign, Projects and HR in SQL or by dropping, and keeps kernel and pending classes honest', () => {
+  it('gates every route of Social, CRM, Finance, Sign, Projects, HR and non-ticket Email in SQL or by dropping, and keeps kernel and pending classes honest', () => {
     const { pending } = publicLists();
     for (const [path, c] of Object.entries(CLASSES)) {
-      if (!pending.includes(path) && ['social', 'crm', 'social+crm', 'finance', 'sign', 'projects', 'hr'].includes(c.app)) expect(['sql', 'dropped'], path).toContain(c.gate);
+      if (!pending.includes(path) && (['social', 'crm', 'social+crm', 'finance', 'sign', 'projects', 'hr'].includes(c.app) || (c.app === 'email' && path !== '/api/email/preview'))) {
+        expect(['sql', 'dropped'], path).toContain(c.gate);
+      }
       // The kernel class belongs to the kernel app and the kernel app to the kernel class: an app's route cannot be filed as kernel.
       expect(c.gate === 'kernel', `${path}: kernel gate and kernel app go together`).toBe(c.app === 'kernel');
       // 'pending' stands only for a route that is still in route-coverage's PENDING list (not in the code yet).

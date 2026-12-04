@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Which recipients of a meeting's sent follow-up mail answered it (Meetings #6102, proposal 4 of the research on #932, step 1, no AI; step 2 #6299 Vy per-item check).
+// In step 1 the recorder sees, per recipient address, whether that recipient has a VERIFIED reply in Hộp thư, the day of the latest one and the Inbox thread to open.
+// In step 2 (#6299) the recorder may click once to have their own Vy inspect those VERIFIED replies (with quoted history stripped and org AI auto_draft enabled) and flag
+// each published action item as confirmed, disputed, or no_word with the customer's exact quoted sentence. Nothing of the reply text or quote is stored.
+import { z } from 'zod';
+import { zMeetingLanguage } from './meetings.ts';
+import { zId } from './schemas.ts';
+
+// The most addresses listed: a send holds at most FOLLOWUP_RECIPIENTS_MAX of them and a meeting may be sent more than once.
+export const FOLLOWUP_REPLIES_MAX = 100;
+
+export const FOLLOWUP_REPLY_ITEMS_MAX = 20;
+export const FOLLOWUP_REPLY_MESSAGES_MAX = 10;
+export const FOLLOWUP_REPLY_MESSAGE_CHARS_MAX = 1500;
+export const FOLLOWUP_REPLY_QUOTE_CHARS_MAX = 240;
+
+const FOLLOWUP_REPLY_STATUSES = ['confirmed', 'disputed', 'no_word'] as const;
+const FOLLOWUP_REPLY_CHECK_STATES = ['checked', 'none', 'failed'] as const;
+const FOLLOWUP_REPLY_STATUS_REASONS = ['off', 'not_recorder', 'auto_draft_off', 'no_inbox_access'] as const;
+
+export const zFollowupReplyRecipient = z.strictObject({
+  address: z.string().min(3).max(320),
+  // The time of the recipient's latest verified reply, or null when there is none.
+  repliedAt: z.string().min(1).nullable(),
+  // The Inbox thread of that reply, or null when there is none.
+  conversationId: zId.nullable(),
+});
+export type FollowupReplyRecipient = z.infer<typeof zFollowupReplyRecipient>;
+
+export const zFollowupReplies = z.strictObject({
+  meetingId: zId,
+  // Every address a follow-up mail of this meeting went to, once each, by address; empty when none was sent.
+  recipients: z.array(zFollowupReplyRecipient).max(FOLLOWUP_REPLIES_MAX),
+  // Whether the recorder may read email threads in Hộp thư (the Inbox's own row security: owner and admin, or the permission to read direct conversations). When false nothing could be looked up, and the
+  // screen says so instead of presenting "no reply" as a fact.
+  inboxAccess: z.boolean(),
+  // The replies that match a mail of this meeting and its recipient but whose sender was not verified: counted, never listed or linked.
+  unverified: z.number().int().min(0),
+});
+export type FollowupReplies = z.infer<typeof zFollowupReplies>;
+
+export const zFollowupReplyStatus = z.strictObject({
+  meetingId: zId,
+  enabled: z.boolean(),
+  reason: z.enum(FOLLOWUP_REPLY_STATUS_REASONS).nullable(),
+});
+export type FollowupReplyStatus = z.infer<typeof zFollowupReplyStatus>;
+
+const zFollowupReplyFactsItem = z.strictObject({
+  id: zId,
+  title: z.string().min(1).max(300),
+  who: z.string().max(120),
+  when: z.string().max(120),
+});
+
+const zFollowupReplyFactsMessage = z.strictObject({
+  id: zId,
+  conversationId: zId,
+  address: z.string().min(3).max(320),
+  receivedAt: z.string().min(1),
+  text: z.string().min(1).max(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX),
+});
+
+export const zFollowupReplyFacts = z.strictObject({
+  meetingId: zId,
+  language: zMeetingLanguage,
+  inboxAccess: z.boolean(),
+  items: z.array(zFollowupReplyFactsItem).max(FOLLOWUP_REPLY_ITEMS_MAX),
+  replies: z.array(zFollowupReplyFactsMessage).max(FOLLOWUP_REPLY_MESSAGES_MAX),
+});
+export type FollowupReplyFacts = z.infer<typeof zFollowupReplyFacts>;
+
+const zFollowupReplyItemResult = z.strictObject({
+  itemId: zId,
+  title: z.string().min(1).max(300),
+  status: z.enum(FOLLOWUP_REPLY_STATUSES),
+  quote: z.string().min(1).max(FOLLOWUP_REPLY_QUOTE_CHARS_MAX).nullable(),
+  address: z.string().min(3).max(320).nullable(),
+  conversationId: zId.nullable(),
+  repliedAt: z.string().min(1).nullable(),
+});
+
+export const zFollowupReplyCheckAnswer = z.strictObject({
+  state: z.enum(FOLLOWUP_REPLY_CHECK_STATES),
+  errorCode: z.string().nullable(),
+  items: z.array(zFollowupReplyItemResult).max(FOLLOWUP_REPLY_ITEMS_MAX),
+  dropped: z.number().int().min(0),
+});
+export type FollowupReplyCheckAnswer = z.infer<typeof zFollowupReplyCheckAnswer>;

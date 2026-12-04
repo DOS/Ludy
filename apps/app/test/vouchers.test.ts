@@ -4,13 +4,17 @@ import { describe, expect, it } from 'vitest';
 import { translatorFor } from '../src/i18n/runtime.ts';
 import type { ChartAccount } from '../src/lib/accounts.ts';
 import {
+  addExactAmounts,
   amountUnits,
   canEnterVoucher,
   cashAccountChoices,
+  computeFxSettlementPreview,
   findDuplicateVoucher,
+  formatRateInput,
   isVoucherAmount,
   nextVoucherCursor,
   normalizeAmount,
+  parseForeignAmount,
   previewVoucherJournal,
   VOUCHER_PROBLEMS,
   voucherFieldError,
@@ -228,5 +232,121 @@ describe('the duplicate voucher hint', () => {
     expect(findDuplicateVoucher(rows, typed({ total: '0' }))).toBeNull();
     expect(findDuplicateVoucher(rows, typed({ date: '' }))).toBeNull();
     expect(findDuplicateVoucher(rows, typed({ date: '2026-02-31' }))).toBeNull();
+  });
+});
+
+describe('foreign-currency voucher preview (#963)', () => {
+  const invoice = {
+    documentId: '018f0000-0000-7000-8000-000000000099',
+    series: 'C26TAA',
+    number: '0000100',
+    issueDate: '2026-10-01',
+    partyId: '018f0000-0000-7000-8000-000000000001',
+    partyName: 'NCC Nuoc Ngoai',
+    currency: 'USD',
+    bookRate: '25000',
+    foreignTotal: '100',
+    bookTotal: '2500000',
+    settledForeign: '0',
+    settledBookVnd: '0',
+    remainingForeign: '100',
+    remainingBookVnd: '2500000',
+  };
+
+  it('parses foreign amounts and computes 515 gain and 635 loss identically to the server', () => {
+    expect(parseForeignAmount('100.50', 2)).toBe('100.5');
+    expect(parseForeignAmount('100.123', 2)).toBeNull();
+    expect(parseForeignAmount('1,000', 2)).toBeNull();
+    expect(parseForeignAmount('1,000', 3)).toBeNull();
+    expect(parseForeignAmount('1.234', 3)).toBe('1.234');
+    expect(addExactAmounts('0.1', '0.2')).toBe('0.3');
+
+    const kwdInvoice = { ...invoice, currency: 'KWD', bookRate: '185.125', foreignTotal: '10', bookTotal: '1851', remainingForeign: '10', remainingBookVnd: '1851' };
+    expect(formatRateInput(kwdInvoice.bookRate)).toBe('185,125');
+    const kwdAtBook = computeFxSettlementPreview({
+      voucherType: 'bank_debit',
+      invoice: kwdInvoice,
+      foreignAmountText: '1.234',
+      settlementRateText: formatRateInput(kwdInvoice.bookRate),
+    });
+    expect(kwdAtBook).toEqual({
+      ok: true,
+      settlement: expect.objectContaining({
+        foreignAmount: '1.234',
+        bookRate: '185.125',
+        settlementRate: '185.125',
+        paidVnd: '228',
+        bookVnd: '228',
+        fxDiffAccount: null,
+        fxDiffVnd: '0',
+      }),
+    });
+    const kwdEdited = computeFxSettlementPreview({
+      voucherType: 'bank_debit',
+      invoice: kwdInvoice,
+      foreignAmountText: '1.234',
+      settlementRateText: '185,126',
+    });
+    expect(kwdEdited).toEqual({
+      ok: true,
+      settlement: expect.objectContaining({
+        settlementRate: '185.126',
+        paidVnd: '228',
+      }),
+    });
+
+    const krwBad = computeFxSettlementPreview({
+      voucherType: 'bank_debit',
+      invoice: { ...invoice, currency: 'KRW', bookRate: '18', foreignTotal: '100', bookTotal: '1800', remainingForeign: '100', remainingBookVnd: '1800' },
+      foreignAmountText: '10.5',
+      settlementRateText: '18',
+    });
+    expect(krwBad).toEqual({ ok: false, code: 'INVALID_FOREIGN_AMOUNT' });
+
+    const loss = computeFxSettlementPreview({
+      voucherType: 'bank_debit',
+      invoice,
+      foreignAmountText: '100',
+      settlementRateText: '25.500',
+    });
+    expect(loss).toEqual({
+      ok: true,
+      settlement: expect.objectContaining({
+        bookVnd: '2500000',
+        paidVnd: '2550000',
+        fxDiffAccount: '635',
+        fxDiffVnd: '50000',
+      }),
+    });
+
+    const gain = computeFxSettlementPreview({
+      voucherType: 'bank_credit',
+      invoice,
+      foreignAmountText: '100',
+      settlementRateText: '25500',
+    });
+    expect(gain).toEqual({
+      ok: true,
+      settlement: expect.objectContaining({
+        bookVnd: '2500000',
+        paidVnd: '2550000',
+        fxDiffAccount: '515',
+        fxDiffVnd: '50000',
+      }),
+    });
+
+    expect(loss.ok).toBe(true);
+    const settled = (loss as Extract<typeof loss, { ok: true }>).settlement;
+    expect(
+      previewVoucherJournal({
+        type: 'bank_debit',
+        cashAccount: '1121',
+        lines: [{ account: '331', amount: settled.paidVnd, fxSettlement: settled }],
+      }),
+    ).toEqual([
+      { accountCode: '331', debit: '2500000', credit: '0' },
+      { accountCode: '635', debit: '50000', credit: '0', memo: expect.stringContaining('Lỗ chênh lệch tỷ giá') },
+      { accountCode: '1121', debit: '0', credit: '2550000' },
+    ]);
   });
 });

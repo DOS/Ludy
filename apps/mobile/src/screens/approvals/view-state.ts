@@ -181,6 +181,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',
   },
+  'sign.approvalWaiting': {
+    vi: 'Một hồ sơ ký kết nháp đang chờ bạn duyệt trước khi gửi',
+    en: 'A draft signing envelope is waiting for your pre-send approval',
+  },
+  'sign.approvalChangesRequested': {
+    vi: 'Một hồ sơ ký kết nháp cần chỉnh sửa theo phản hồi duyệt nội bộ',
+    en: 'A draft signing envelope needs edits after internal review',
+  },
+  'sign.approvalReadyToSend': {
+    vi: 'Một hồ sơ ký kết đã được duyệt nội bộ và sẵn sàng gửi đi',
+    en: 'An approved draft signing envelope is ready to send',
+  },
   'sign.envelopeDeclinedToday': {
     vi: 'Một hồ sơ ký kết vừa bị từ chối hôm nay',
     en: 'A signing envelope was declined today',

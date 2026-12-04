@@ -16,11 +16,13 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { zJournalReversal, type DocumentDirection, type JournalReversal } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assertUsableAccounts } from './accounts.ts';
 import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
-import { postNewEntry } from './ledger.ts';
+import { REVERSAL_SOURCE_TYPE } from './domain/ledger.ts';
+import { activeFxSettlementVoucherId } from './fx-settlement.ts';
+import { postJournalEntry } from './ledger.ts';
 import { marketplaceReversalNotes } from './marketplace-reversal-guard.ts';
 import { chartChangeRefused } from './purchase-regime.ts';
 import { refuseSupplierPaymentReversal } from './supplier-payment-settle.ts';
@@ -46,7 +48,7 @@ const PARTIAL_MIRROR = () =>
   );
 
 // The entry as the caller sees it (RLS), and whether it may be reversed. The database re-checks all of it.
-async function reversibleEntry(ctx: CommandContext, reversal: JournalReversal) {
+async function reversibleEntry(ctx: CommandContext, reversal: JournalReversal, options: { allowExistingReversal?: boolean } = {}) {
   const entry = await ctx.trx
     .selectFrom('ludy_finance.journal_entry')
     .select(['id', 'entry_date', 'description', 'reverses_entry_id', 'source_type', 'source_id', 'legal_entity_id'])
@@ -76,7 +78,7 @@ async function reversibleEntry(ctx: CommandContext, reversal: JournalReversal) {
     .where('org_id', '=', ctx.orgId)
     .where('reverses_entry_id', '=', reversal.entryId)
     .executeTakeFirst();
-  if (reversed) throw ALREADY_REVERSED();
+  if (reversed && !options.allowExistingReversal) throw ALREADY_REVERSED();
   // Both are YYYY-MM-DD, so string order is date order.
   if (reversal.entryDate < entry.entry_date) {
     throw new DomainError('REVERSAL_DATE_BEFORE_ENTRY', 422, 'Ngày bút toán đảo không được trước ngày của bút toán gốc');
@@ -148,6 +150,20 @@ async function refuseOpenReversal(ctx: CommandContext, entryId: string): Promise
   }
 }
 
+// A foreign-currency purchase or sales document cannot be voided while an FX settlement voucher is active on or after the reversal date (#963).
+async function refuseFxSettledDocumentReversal(ctx: QueryContext, entry: { source_type: string; source_id: string }, reversalDate: string): Promise<void> {
+  if (entry.source_type !== PURCHASE_SOURCE) return;
+  const voucherId = await activeFxSettlementVoucherId(ctx, entry.source_id, reversalDate);
+  if (voucherId) {
+    throw new DomainError(
+      'FX_SETTLEMENT_EXISTS',
+      409,
+      'Hóa đơn ngoại tệ này đã được ghi nhận thanh toán chênh lệch tỷ giá; hãy đảo chứng từ thanh toán trước khi đảo hóa đơn',
+      { voucherId },
+    );
+  }
+}
+
 // The direction of the document an entry records (a purchase or a sale, #313), or null for an entry with no document.
 async function documentDirection(ctx: CommandContext, entry: { source_type: string; source_id: string }): Promise<DocumentDirection | null> {
   if (entry.source_type !== PURCHASE_SOURCE) return null;
@@ -182,6 +198,7 @@ export const prepareReversal = defineCommand({
     const notes = await marketplaceReversalNotes(ctx, entry, request.entryDate);
     // The voucher of a settled supplier payment is not reversed while the payment is paid (#3700 S3c).
     await refuseSupplierPaymentReversal(ctx, entry);
+    await refuseFxSettledDocumentReversal(ctx, entry, request.entryDate);
     // The proposal belongs to the entry's legal entity (#1538), which the payload does not name.
     return {
       kind: REVERSAL_KIND,
@@ -203,7 +220,7 @@ export const reverseEntry = defineCommand({
   target: (input) => ({ type: 'finance.journal_entry', id: input.payload.entryId }),
   handler: async (ctx, { payload }) => {
     if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
-    const entry = await reversibleEntry(ctx, payload);
+    const entry = await reversibleEntry(ctx, payload, { allowExistingReversal: true });
     // Checked again at the approval: a payout posted after the request must not be left without its settlement (#3329).
     await marketplaceReversalNotes(ctx, entry, payload.entryDate);
     await refuseSupplierPaymentReversal(ctx, entry);
@@ -223,6 +240,7 @@ export async function postReversal(
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
   // Under the entity's lock and the books of the day of the mirror, for every poster of a reversal (the approval of one and a replacement invoice).
   await refuseRegimeChange(ctx, entry, entryDate);
+  await refuseFxSettledDocumentReversal(ctx, entry, entryDate);
   const lines = await ctx.trx
     .selectFrom('ludy_finance.journal_line')
     .select(['line_no', 'account_code', 'debit', 'credit', 'party_id', 'memo'])
@@ -230,12 +248,13 @@ export async function postReversal(
     .where('entry_id', '=', entry.id)
     .orderBy('line_no')
     .execute();
-  const journalEntryId = await postNewEntry(ctx, {
+  const posted = await postJournalEntry(ctx, {
     entryDate,
     description: `Đảo bút toán ngày ${entry.entry_date}: ${entry.description} (lý do: ${reason})`,
-    // The approval that ordered it; the original is reverses_entry_id.
-    sourceType: 'kernel.proposal',
-    sourceId: ctx.proposalId,
+    // ADR-0021 s5 (#1339): every reversal is revision 1 of ('reversal', originalEntryId).
+    sourceType: REVERSAL_SOURCE_TYPE,
+    sourceId: entry.id,
+    sourceRevision: 1,
     reversesEntryId: entry.id,
     lines: lines.map((l) => ({
       lineNo: l.line_no,
@@ -246,10 +265,8 @@ export async function postReversal(
       memo: l.memo,
     })),
   }).catch((error: { code?: string; constraint?: string; message?: string }) => {
-    // A concurrent reversal of the same entry committed first: its insert held the unique index. Or this approval's
-    // reversal is already posted (ALREADY_POSTED, a replay of it, #1925).
+    // A concurrent or legacy ('kernel.proposal') reversal of the same entry committed first: its insert held the unique index.
     if (error?.code === '23505' && error.constraint === 'journal_entry_reverses_uq') throw ALREADY_REVERSED();
-    if (error?.code === 'ALREADY_POSTED') throw ALREADY_REVERSED();
     // The original is posted, so it balances and has at least 2 lines, and the date and reversal rules were checked
     // above: a mirror the database still refuses (not a mirror, unbalanced, too few lines) was built from fewer lines
     // than the entry has, because the approver cannot see them all.
@@ -258,8 +275,13 @@ export async function postReversal(
     }
     throw error;
   });
+  const journalEntryId = posted.id;
   // A purchase entry: void Ludy's record of its document, naming this reversal (the database checks the link).
   const voidedDocumentId = entry.source_type === PURCHASE_SOURCE ? entry.source_id : null;
+  if (posted.replayed) {
+    ctx.audit({ reversed_entry_id: entry.id, reversal_entry_id: journalEntryId, voided_document_id: voidedDocumentId, replayed: true });
+    return { journalEntryId, reversedEntryId: entry.id, ...(voidedDocumentId ? { voidedDocumentId } : {}) };
+  }
   let stockReversed = 0;
   if (voidedDocumentId) {
     await ctx.trx

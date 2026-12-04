@@ -8,9 +8,20 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import type { QueuedMailBegin } from '@ludy/kernel';
 import { memberBriefingRuntime, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import type { MailAttachment, MailErrorKind, MailProvider, OutboundMail, SendResult } from '@ludy/mail';
+import type { DnsTxtReader, MailAttachment, MailErrorKind, MailProvider, OutboundMail, SendResult } from '@ludy/mail';
+import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { bounceAddress } from './invite-mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
+import {
+  campaignClickUrl,
+  getConfiguredUnsubscribeKeyRing,
+  signCampaignClickToken,
+  signUnsubscribeMailtoToken,
+  signUnsubscribeToken,
+  unsubscribeMailtoAddress,
+  unsubscribeUrl,
+  type UnsubscribeKeyRing,
+} from './email-unsubscribe-tokens.ts';
 import { jobKey } from './job-keys.ts';
 import { opsAlert } from './ops-alert.ts';
 
@@ -40,9 +51,12 @@ export interface MailTemplateInput {
   orgId?: string;
   broker?: CredentialBroker;
   messageId: string;
+  sourceId?: string | null;
   subject: string | null;
   payload: Readonly<Record<string, unknown>>;
   publicUrl: string;
+  // API origin serving kernel-hosted public routes (e.g. /-/f/confirm/:token) when APP_URL is separate from PUBLIC_URL (#6326).
+  apiPublicUrl?: string;
   // The org's inbound address when this deployment receives mail (#669), else null. A template whose replies should
   // reach the org's Inbox returns it as replyTo.
   inboundAddress: string | null;
@@ -50,22 +64,45 @@ export interface MailTemplateInput {
   conversationAddress?: string | null;
   // The product name users see (BRAND_NAME, #1040), for the template's own texts.
   brand: string;
+  // Signed E6 one-click unsubscribe URL (/-/u/<token>) when sending marketing mail for a contact point and topic (#543).
+  unsubscribeUrl?: string | null;
+  // Signed E8 campaign click-count redirect URL (/-/c/<token>) when click tracking is enabled (#545).
+  campaignClickUrl?: ((target: { campaignId: string; linkId: string; urlHash: string }) => string | null) | undefined;
   store?: BlobStore;
   execute<T>(command: string, input: unknown): Promise<T>;
   query?<T>(name: string, input: unknown): Promise<T>;
   queryBriefing?<T>(name: string, input: unknown): Promise<T>;
 }
 export interface MailTemplate {
-  render(input: MailTemplateInput): Promise<{ subject: string; text: string; html: string; replyTo?: string; inReplyTo?: string; references?: readonly string[]; fromName?: string; attachments?: readonly MailAttachment[] } | null>;
+  render(input: MailTemplateInput): Promise<{
+    subject: string;
+    text: string;
+    html: string;
+    replyTo?: string;
+    inReplyTo?: string;
+    references?: readonly string[];
+    fromName?: string;
+    fromAddress?: string;
+    listId?: string;
+    feedbackId?: string;
+    senderDomainId?: string | null;
+    dkimSelector?: string | null;
+    attachments?: readonly MailAttachment[];
+  } | null>;
 }
 export type MailTemplates = Readonly<Record<string, MailTemplate>>;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface MailQueueDeps {
   runtime: Runtime;
   mailer: MailProvider;
+  unsubscribeKeyRing?: UnsubscribeKeyRing;
   templates: MailTemplates;
   broker?: CredentialBroker;
   publicUrl: string;
+  // API origin serving /-/u/:token and /-/f/confirm/:token when APP_URL is separate from PUBLIC_URL (#543, #6326).
+  apiPublicUrl?: string;
   // INBOUND_DOMAIN when mail reaches this deployment (INBOUND_SECRET set): the Return-Path of each mail, and the domain
   // of the org's inbound address a template may name as the Reply-To.
   bounceDomain: string | null;
@@ -75,6 +112,8 @@ export interface MailQueueDeps {
   sendTimeoutMs?: number;
   // The worker's connection, to read the operator's mail switch (#886) before a send.
   workerDb?: Db;
+  // TXT lookups for the sender domain check (email plan 3.4, #540): resolver queries only. Unset: no domain is checked.
+  dns?: DnsTxtReader;
   store?: BlobStore;
 }
 
@@ -101,6 +140,11 @@ export async function sweepMail(boss: Sender, workerDb: Db, runtime: Runtime, ma
       await runtime
         .execute('kernel.mail.queue.record', { messageId: row.message_id, attempt: row.attempts, outcome: 'ambiguous', errorCode: 'WORKER_LOST' }, { actor: ACTOR, orgId: row.org_id })
         .catch((error: unknown) => console.error(`[mail] lost send of ${row.message_id.slice(0, 8)} not recorded: ${mailErrorCode(error)}`));
+      if (runtime.installed('email')) {
+        await runtime
+          .execute('email.campaign.mail_settled', { mailMessageId: row.message_id, outcome: 'ambiguous' }, { actor: ACTOR, orgId: row.org_id })
+          .catch((error: unknown) => console.error(`[mail] campaign ambiguous ${row.message_id.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+      }
       continue;
     }
     const queue = row.stream === 'marketing' ? MAIL_BULK_QUEUE : MAIL_SEND_QUEUE;
@@ -125,7 +169,20 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
   // A job queued before the switch went on leaves its mail queued, untouched; the sweep queues it again once released.
   if (deps.workerDb && (await mailHeld(deps.workerDb))) return { action: 'none', reason: 'held' };
   const begun = await deps.runtime.execute<QueuedMailBegin>('kernel.mail.queue.begin', { messageId: job.messageId, provider: deps.mailer.name, safety: deps.mailer.sendRetrySafety }, ctx);
-  if (begun.action !== 'send') return begun;
+  if (begun.action !== 'send') {
+    if (deps.runtime.installed('email')) {
+      if (begun.action === 'suppressed') {
+        await deps.runtime
+          .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'suppressed' }, ctx)
+          .catch((error: unknown) => console.error(`[mail] campaign suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+      } else if (begun.reason === 'NO_ADDRESS') {
+        await deps.runtime
+          .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'failed' }, ctx)
+          .catch((error: unknown) => console.error(`[mail] campaign no_address ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+      }
+    }
+    return begun;
+  }
   const result = await sendOne(deps, job, begun);
   await deps.runtime.execute(
     'kernel.mail.queue.record',
@@ -143,6 +200,11 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
       .execute('finance.einvoice.notice_mail_settle', { mailId: job.messageId }, ctx)
       .catch((error: unknown) => console.error(`[mail] einvoice notice ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
   }
+  if (begun.source === 'email.campaign' && deps.runtime.installed('email')) {
+    await deps.runtime
+      .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: result.outcome }, ctx)
+      .catch((error: unknown) => console.error(`[mail] campaign ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+  }
   return { action: 'recorded', outcome: result.outcome, code: result.outcome === 'sent' ? null : result.code };
 }
 
@@ -153,18 +215,62 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     mail.templateKey === 'meetings.morning' && mail.source === 'meetings.morning' && typeof mail.sourceId === 'string' && mail.sourceId !== ''
       ? mail.sourceId
       : null;
+  // Email E6 RFC 8058 headers apply to ludy_email marketing messages carrying (contactPointId, topicId);
+  // projects.roadmap_shipped (#4400) uses its own board-subscriber fragment unsubscribe (public_roadmap_unsubscribe).
+  const keyRing = deps.unsubscribeKeyRing ?? getConfiguredUnsubscribeKeyRing();
+  const payloadContactPointId =
+    mail.stream === 'marketing' && typeof mail.payload.contactPointId === 'string' && UUID_RE.test(mail.payload.contactPointId)
+      ? mail.payload.contactPointId
+      : null;
+  const payloadTopicId =
+    mail.stream === 'marketing' && typeof mail.payload.topicId === 'string' && UUID_RE.test(mail.payload.topicId)
+      ? mail.payload.topicId
+      : null;
+  const apiBaseUrl = deps.apiPublicUrl || deps.publicUrl;
+  const mintUnsubscribeTargets = (contactPointId: string, topicId: string) => {
+    if (!keyRing?.current) return { url: null, list: undefined };
+    const urlTok = signUnsubscribeToken({ orgId: job.orgId, contactPointId, topicId, mailId: job.messageId }, keyRing);
+    if (!urlTok) return { url: null, list: undefined };
+    const url = unsubscribeUrl(urlTok, apiBaseUrl);
+    const mailtoTok = deps.bounceDomain ? signUnsubscribeMailtoToken(job.messageId, keyRing) : null;
+    const mailto = mailtoTok && deps.bounceDomain ? unsubscribeMailtoAddress(mailtoTok, deps.bounceDomain) : null;
+    return { url, list: mailto ? [url, mailto] : [url] };
+  };
+  if (mail.stream === 'marketing' && payloadContactPointId && payloadTopicId && !keyRing?.current) {
+    return { outcome: 'failed', code: 'UNSUBSCRIBE_KEY_MISSING' };
+  }
+  const payloadUnsub = payloadContactPointId && payloadTopicId ? mintUnsubscribeTargets(payloadContactPointId, payloadTopicId) : { url: null, list: undefined };
+  const campaignClickUrlFor =
+    mail.stream === 'marketing' && keyRing?.current
+      ? (target: { campaignId: string; linkId: string; urlHash: string }) => {
+          const clickTok = signCampaignClickToken(
+            {
+              orgId: job.orgId,
+              campaignId: target.campaignId,
+              linkId: target.linkId,
+              urlHash: target.urlHash,
+            },
+            keyRing,
+          );
+          return clickTok ? campaignClickUrl(clickTok, apiBaseUrl) : null;
+        }
+      : undefined;
   let content: Awaited<ReturnType<MailTemplate['render']>>;
   try {
     content = await template.render({
       orgId: job.orgId,
       ...(deps.broker ? { broker: deps.broker } : {}),
       messageId: job.messageId,
+      sourceId: mail.sourceId,
       subject: mail.subject,
       payload: mail.payload,
       publicUrl: deps.publicUrl,
+      apiPublicUrl: apiBaseUrl,
       brand: deps.brand ?? DEFAULT_BRAND_NAME,
       inboundAddress: deps.bounceDomain ? `${mail.inboundToken}@${deps.bounceDomain.toLowerCase()}` : null,
       conversationAddress: deps.bounceDomain && mail.conversationToken ? `${mail.conversationToken}@${deps.bounceDomain.toLowerCase()}` : null,
+      unsubscribeUrl: payloadUnsub.url,
+      ...(campaignClickUrlFor ? { campaignClickUrl: campaignClickUrlFor } : {}),
       ...(deps.store ? { store: deps.store } : {}),
       execute: <T>(command: string, input: unknown) => deps.runtime.execute<T>(command, input, { actor: ACTOR, orgId: job.orgId }),
       query: <T>(name: string, input: unknown) => deps.runtime.query<T>(name, input, { actor: ACTOR, orgId: job.orgId }),
@@ -182,35 +288,86 @@ async function sendOne(deps: MailQueueDeps, job: MailJob, mail: Extract<QueuedMa
     content = null;
   }
   if (!content) return { outcome: 'failed', code: 'TEMPLATE_DATA' };
+  const listUnsubscribe = payloadUnsub.list;
   const returnPath = mail.bounceToken ? bounceAddress(mail.bounceToken, deps.bounceDomain) : undefined;
-  const outbound: OutboundMail = { to: mail.to, subject: content.subject, text: content.text, html: content.html, messageId: mail.messageIdHeader, ...(returnPath ? { returnPath } : {}), ...(content.replyTo ? { replyTo: content.replyTo } : {}), ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}), ...(content.references?.length ? { references: content.references } : {}), ...(content.fromName ? { fromName: content.fromName } : {}), ...(content.attachments?.length ? { attachments: content.attachments } : {}) };
-  const isSensitiveBriefingMail = mail.templateKey === 'meetings.morning' && !('count' in mail.payload);
-  if (!deps.mailer.enabled) {
-    // The log provider shows the mail in the logs; nothing leaves the deployment. A reply to a customer or a full morning briefing is not shown: its contents are sensitive.
-    if (mail.templateKey !== 'kernel.conversation_reply' && !isSensitiveBriefingMail) {
-      await Promise.resolve()
-        .then(() => deps.mailer.send(outbound))
-        .catch(() => undefined);
-    }
-    return { outcome: 'failed', code: 'MAIL_OFF' };
-  }
-  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  for (let attempt = 0; ; attempt++) {
-    let result: SendResult;
+  let dkim: OutboundMail['dkim'];
+  if (deps.mailer.name === 'smtp' && content.senderDomainId && content.dkimSelector && deps.workerDb && deps.broker && deps.broker.id !== 'none') {
+    let sealed: { domain: string; key_id: string; envelope: Buffer } | undefined;
     try {
-      result = await withTimeout(deps.mailer, outbound, deps.sendTimeoutMs ?? SEND_TIMEOUT_MS);
+      const { rows } = await sql<{ domain: string; key_id: string; envelope: Buffer }>`
+        SELECT domain, key_id, envelope FROM ludy_email.dkim_key_get(${job.orgId}::uuid, ${content.senderDomainId}::uuid)`.execute(deps.workerDb);
+      sealed = rows[0];
     } catch {
-      // A timeout, or a provider that threw: it may have taken the mail.
-      return { outcome: 'ambiguous', code: 'SEND_TIMEOUT' };
+      return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
     }
-    if (result.status === 'accepted') return { outcome: 'sent', ...(result.providerMessageId ? { providerMessageId: result.providerMessageId } : {}) };
-    if (result.status === 'unknown') return { outcome: 'ambiguous', code: codeOf(result.code) };
-    const delay = RETRY_DELAYS_MS[attempt];
-    if ((result.error === 'transient' || result.error === 'rate_limited') && delay !== undefined) {
-      await sleep(Math.max(delay, Math.min(result.retryAfterMs ?? 0, 30_000)));
-      continue;
+    if (sealed) {
+      const envelopeCopy = Buffer.from(sealed.envelope);
+      let privateKey: string;
+      try {
+        privateKey = deps.broker.open(
+          { keyId: sealed.key_id, envelope: envelopeCopy },
+          { orgId: job.orgId, provider: EMAIL_DKIM_PROVIDER, externalAccountId: sealed.domain },
+        );
+      } catch {
+        return { outcome: 'failed', code: 'DKIM_KEY_OPEN_FAILED' };
+      } finally {
+        envelopeCopy.fill(0);
+      }
+      dkim = { domainName: sealed.domain, keySelector: content.dkimSelector, privateKey };
     }
-    return { outcome: 'failed', code: codeOf(result.code), kind: result.error };
+  }
+  const outbound: OutboundMail = {
+    to: mail.to,
+    subject: content.subject,
+    text: content.text,
+    html: content.html,
+    messageId: mail.messageIdHeader,
+    ...(returnPath ? { returnPath } : {}),
+    ...(content.replyTo ? { replyTo: content.replyTo } : {}),
+    ...(content.inReplyTo ? { inReplyTo: content.inReplyTo } : {}),
+    ...(content.references?.length ? { references: content.references } : {}),
+    ...(content.fromName ? { fromName: content.fromName } : {}),
+    ...(content.fromAddress ? { fromAddress: content.fromAddress } : {}),
+    ...(content.listId ? { listId: content.listId } : {}),
+    ...(content.feedbackId ? { feedbackId: content.feedbackId } : {}),
+    ...(dkim ? { dkim } : {}),
+    ...(content.attachments?.length ? { attachments: content.attachments } : {}),
+    ...(listUnsubscribe ? { listUnsubscribe, listUnsubscribePost: true } : {}),
+  };
+  try {
+    const isSensitiveBriefingMail = mail.templateKey === 'meetings.morning' && !('count' in mail.payload);
+    if (!deps.mailer.enabled) {
+      // The log provider shows the mail in the logs; nothing leaves the deployment. A reply to a customer or a full morning briefing is not shown: its contents are sensitive.
+      if (mail.templateKey !== 'kernel.conversation_reply' && !isSensitiveBriefingMail) {
+        await Promise.resolve()
+          .then(() => deps.mailer.send(outbound))
+          .catch(() => undefined);
+      }
+      return { outcome: 'failed', code: 'MAIL_OFF' };
+    }
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    for (let attempt = 0; ; attempt++) {
+      let result: SendResult;
+      try {
+        result = await withTimeout(deps.mailer, outbound, deps.sendTimeoutMs ?? SEND_TIMEOUT_MS);
+      } catch {
+        // A timeout, or a provider that threw: it may have taken the mail.
+        return { outcome: 'ambiguous', code: 'SEND_TIMEOUT' };
+      }
+      if (result.status === 'accepted') return { outcome: 'sent', ...(result.providerMessageId ? { providerMessageId: result.providerMessageId } : {}) };
+      if (result.status === 'unknown') return { outcome: 'ambiguous', code: codeOf(result.code) };
+      const delay = RETRY_DELAYS_MS[attempt];
+      if ((result.error === 'transient' || result.error === 'rate_limited') && delay !== undefined) {
+        await sleep(Math.max(delay, Math.min(result.retryAfterMs ?? 0, 30_000)));
+        continue;
+      }
+      return { outcome: 'failed', code: codeOf(result.code), kind: result.error };
+    }
+  } finally {
+    if (dkim) {
+      dkim.privateKey = '';
+    }
+    delete outbound.dkim;
   }
 }
 

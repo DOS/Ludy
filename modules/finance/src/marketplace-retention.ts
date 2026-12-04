@@ -18,7 +18,10 @@ function requireSystem(ctx: CommandContext | QueryContext): void {
 }
 
 // `disconnected`: the purge of a gone connection's never-booked files instead of the 90-day retention of decided reports.
+// `objectDeleted`: set by the worker when it deleted the unshared object before calling apply; if purge apply returns applied = false (for instance, a member imported the report in between),
+// the row is marked original_deleted_at so readers return FILE_ORIGINAL_DELETED cleanly while preserving the booked summary.
 const zFile = z.strictObject({ fileId: zId, disconnected: z.boolean().optional() });
+const zApply = z.strictObject({ fileId: zId, disconnected: z.boolean().optional(), objectDeleted: z.boolean().optional() });
 
 // The blob key of one due file, and whether another file row names the same key (then the worker leaves the object). Nothing for a file that is not due.
 export const marketplaceRetentionKey = defineQuery({
@@ -42,20 +45,31 @@ export const marketplaceRetentionKey = defineQuery({
 export const marketplaceRetentionApply = defineCommand({
   name: 'finance.marketplace_retention.apply',
   runsWhenOff: 'removes marketplace report files at the end of their retention while the app is off',
-  input: zFile,
+  input: zApply,
   risk: 'R3',
   sideEffect: 'irreversible',
   access: 'system',
   target: (input) => ({ type: 'kernel.file', id: input.fileId }),
-  handler: async (ctx, input): Promise<{ applied: boolean; versions: number }> => {
+  handler: async (ctx, input): Promise<{ applied: boolean; versions: number; originalDeleted?: boolean }> => {
     requireSystem(ctx);
     const { rows } = input.disconnected
       ? await sql<{ applied: boolean; versions: number }>`
           SELECT applied, versions FROM ludy_finance.marketplace_purge_apply(${ctx.orgId}::uuid, ${input.fileId}::uuid, ${MARKETPLACE_PURGE_GRACE_DAYS}::int, ${MARKETPLACE_PURGE_EXPIRED_DAYS}::int)`.execute(ctx.trx)
       : await sql<{ applied: boolean; versions: number }>`
           SELECT applied, versions FROM ludy_finance.marketplace_retention_apply(${ctx.orgId}::uuid, ${input.fileId}::uuid, ${MARKETPLACE_ORIGINAL_RETENTION_DAYS}::int)`.execute(ctx.trx);
-    const out = { applied: rows[0]?.applied === true, versions: rows[0]?.versions ?? 0 };
-    ctx.audit({ fileId: input.fileId, applied: out.applied, versions: out.versions, ...(input.disconnected ? { disconnected: true } : {}) });
+    const out: { applied: boolean; versions: number; originalDeleted?: boolean } = { applied: rows[0]?.applied === true, versions: rows[0]?.versions ?? 0 };
+    if (!out.applied && input.disconnected && input.objectDeleted) {
+      const marked = await sql<{ marked: boolean }>`
+        SELECT ludy_finance.marketplace_purge_mark_original_deleted(${ctx.orgId}::uuid, ${input.fileId}::uuid) AS marked`.execute(ctx.trx);
+      if (marked.rows[0]?.marked === true) out.originalDeleted = true;
+    }
+    ctx.audit({
+      fileId: input.fileId,
+      applied: out.applied,
+      versions: out.versions,
+      ...(input.disconnected ? { disconnected: true } : {}),
+      ...(out.originalDeleted ? { originalDeleted: true } : {}),
+    });
     return out;
   },
 });

@@ -62,12 +62,12 @@ import {
   type SignObligationRenewalListItem,
 } from '../lib/sign-api.ts';
 import type { SignEnvelopeStatus, SignRoutingMode } from '../lib/sign-fields.ts';
-import type { SignRelationshipKind } from '../lib/sign-api.ts';
+import type { SignFollowupRelationshipKind } from '../lib/sign-api.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { toast } from '../lib/toast.ts';
 import { DataTable, Empty, ErrorText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 
-export type EnvelopeFilterTab = 'all' | 'actionNeeded' | 'waiting' | 'completed' | 'renewals' | 'closed';
+export type EnvelopeFilterTab = 'all' | 'actionNeeded' | 'approvals' | 'waiting' | 'completed' | 'renewals' | 'closed';
 
 const ENVELOPE_BADGE_VARIANT = {
   draft: 'secondary',
@@ -82,6 +82,7 @@ const ENVELOPE_BADGE_VARIANT = {
 const TAB_STATUS_FILTERS: Record<EnvelopeFilterTab, readonly SignEnvelopeStatus[] | null> = {
   all: null,
   actionNeeded: ['draft', 'sent', 'in_progress'],
+  approvals: ['draft'],
   waiting: ['sent', 'in_progress'],
   completed: ['completed'],
   renewals: ['completed'],
@@ -112,7 +113,17 @@ export function filterEnvelopesByTab(items: readonly SignEnvelopeSummary[], tab:
     case 'all':
       return [...items];
     case 'actionNeeded':
-      return items.filter((item) => item.status === 'draft' || item.signerSummary.waitingForMe);
+      return items.filter(
+        (item) =>
+          item.status === 'draft' || item.signerSummary.waitingForMe || Boolean(item.waitingForMyApproval),
+      );
+    case 'approvals':
+      return items.filter(
+        (item) =>
+          item.status === 'draft' &&
+          (Boolean(item.waitingForMyApproval) ||
+            (item.approvalStatus !== undefined && item.approvalStatus !== 'none')),
+      );
     case 'waiting':
       return items.filter((item) => item.status === 'sent' || item.status === 'in_progress');
     case 'completed':
@@ -1292,7 +1303,7 @@ export function SignEnvelopesPage() {
   const [followupTarget, setFollowupTarget] = useState<{
     parentEnvelopeId: string;
     parentTitle: string;
-    defaultRelationshipKind?: SignRelationshipKind | undefined;
+    defaultRelationshipKind?: SignFollowupRelationshipKind | undefined;
     defaultExpiryDate?: string | null | undefined;
     defaultContractValue?: string | null | undefined;
     defaultCurrency?: string | null | undefined;
@@ -2074,6 +2085,9 @@ export function SignEnvelopesPage() {
         <TabsList className="flex max-w-full flex-wrap group-data-horizontal/tabs:h-auto">
           <TabsTrigger value="all">{t('tabs.all')}</TabsTrigger>
           <TabsTrigger value="actionNeeded">{t('tabs.actionNeeded')}</TabsTrigger>
+          <TabsTrigger value="approvals" data-testid="sign-tab-approvals">
+            {t('tabs.approvals')}
+          </TabsTrigger>
           <TabsTrigger value="waiting">{t('tabs.waiting')}</TabsTrigger>
           <TabsTrigger value="completed">{t('tabs.completed')}</TabsTrigger>
           <TabsTrigger value="renewals" data-testid="sign-tab-renewals">
@@ -2282,6 +2296,25 @@ export function SignEnvelopesPage() {
                       <TableCell data-label={t('columns.status')}>
                         <span className="inline-flex flex-wrap items-center gap-1.5">
                           <Badge variant={ENVELOPE_BADGE_VARIANT[item.status]}>{t(`statuses.${item.status}`)}</Badge>
+                          {item.status === 'draft' &&
+                          (item.waitingForMyApproval || (item.approvalStatus && item.approvalStatus !== 'none')) ? (
+                            <Badge
+                              variant={
+                                item.waitingForMyApproval
+                                  ? 'warning'
+                                  : item.approvalStatus === 'approved'
+                                    ? 'success'
+                                    : item.approvalStatus === 'changes_requested'
+                                      ? 'destructive'
+                                      : 'secondary'
+                              }
+                              data-testid={`sign-envelope-approval-badge-${item.id}`}
+                            >
+                              {item.waitingForMyApproval
+                                ? t('approval.listBadges.waitingForMe')
+                                : t(`approval.statuses.${item.approvalStatus ?? 'pending'}`)}
+                            </Badge>
+                          ) : null}
                           <Badge variant="outline">{t(`routing.${item.routingMode}`)}</Badge>
                           {item.status === 'completed' || item.sealStatus ? (
                             <Badge variant="secondary">{t(`sealStatuses.${item.sealStatus ?? 'pending'}`)}</Badge>
@@ -2376,6 +2409,25 @@ export function SignEnvelopesPage() {
           badges={
             <>
               <Badge variant={ENVELOPE_BADGE_VARIANT[activeEnvelope.status]}>{t(`statuses.${activeEnvelope.status}`)}</Badge>
+              {activeEnvelope.status === 'draft' &&
+              (activeEnvelope.waitingForMyApproval ||
+                (activeEnvelope.approvalStatus && activeEnvelope.approvalStatus !== 'none')) ? (
+                <Badge
+                  variant={
+                    activeEnvelope.waitingForMyApproval
+                      ? 'warning'
+                      : activeEnvelope.approvalStatus === 'approved'
+                        ? 'success'
+                        : activeEnvelope.approvalStatus === 'changes_requested'
+                          ? 'destructive'
+                          : 'secondary'
+                  }
+                >
+                  {activeEnvelope.waitingForMyApproval
+                    ? t('approval.listBadges.waitingForMe')
+                    : t(`approval.statuses.${activeEnvelope.approvalStatus ?? 'pending'}`)}
+                </Badge>
+              ) : null}
               {activeEnvelope.signerSummary.total > 0 ? (
                 <Badge variant="secondary">
                   {t('progress', {

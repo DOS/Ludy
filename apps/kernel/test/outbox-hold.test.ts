@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { NEVER_HELD_EVENTS, SELF_RECOVERING_EVENTS, heldAppOf, planHolds } from '../src/outbox-hold.ts';
 import { KERNEL_NOTIFYING_EVENTS } from '@ludy/kernel';
 import { FINANCE_NOTIFYING_EVENTS } from '@ludy/mod-finance';
+import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { CHAT_ALERTING_EVENTS, NOTIFYING_EVENTS } from '@ludy/mod-social';
 import { KEEPING_EVENT_COMMANDS } from '../src/worker.ts';
 
@@ -58,6 +59,11 @@ describe('which events wait', () => {
     expect(heldAppOf('ads.launch.queued')).toBe('ads');
     expect(heldAppOf('hr.recruiting.cv_extract_queued')).toBe('hr');
     expect(heldAppOf('notes.attachment.extract_queued')).toBe('notes');
+    expect(heldAppOf('sign.bulk.queued')).toBe('sign');
+    expect(heldAppOf('sign.bulk.recipient_ready')).toBe('sign');
+    expect(heldAppOf('sign.approval.requested')).toBe('sign');
+    expect(heldAppOf('sign.approval.approved')).toBe('sign');
+    expect(heldAppOf('sign.approval.changes_requested')).toBe('sign');
     expect(heldAppOf('sign.kyc.inspect_queued')).toBe('sign');
     expect(heldAppOf('sign.vault.page_index_queued')).toBe('sign');
     expect(SELF_RECOVERING_EVENTS.has('sign.docx_convert_queued')).toBe(true);
@@ -90,7 +96,7 @@ describe('which events wait', () => {
     const source = readFileSync(new URL('../src/worker.ts', import.meta.url), 'utf8');
     // The event types the relay names in its steps, and the ones it routes through a table: the notifications (the kernel's, Finance's and Social's), the team chat alerts and the
     // agent proposal commands.
-    const routes = [...KERNEL_NOTIFYING_EVENTS, ...FINANCE_NOTIFYING_EVENTS, ...NOTIFYING_EVENTS, ...CHAT_ALERTING_EVENTS, 'kernel.agent.proposal_requested', 'kernel.agent.proposal_approved'];
+    const routes = [...KERNEL_NOTIFYING_EVENTS, ...FINANCE_NOTIFYING_EVENTS, ...SIGN_NOTIFYING_EVENTS, ...NOTIFYING_EVENTS, ...CHAT_ALERTING_EVENTS, 'kernel.agent.proposal_requested', 'kernel.agent.proposal_approved'];
     expect(source).toContain("'kernel.agent.proposal_requested': 'kernel.agent.proposal.create'");
     const types = [...new Set([...[...source.matchAll(/row\.type === '([a-z_.]+)'/g)].map((m) => m[1] as string), ...routes])];
     expect(types.length).toBeGreaterThan(30);

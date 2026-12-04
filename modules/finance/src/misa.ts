@@ -25,7 +25,7 @@ import {
   sum,
   type DecimalValue,
 } from '@ludy/l10n-vn';
-import { isStockAccount, resolveMisaGoodsCodes, type AccountParents, type MisaGoodsCode, type ResolvedMisaGoodsCodes, type VoucherType } from '@ludy/kernel-contract';
+import { isInflow, isStockAccount, resolveMisaGoodsCodes, type AccountParents, type MisaGoodsCode, type ResolvedMisaGoodsCodes, type VoucherType } from '@ludy/kernel-contract';
 import { DomainError } from '@ludy/kernel-runtime';
 import { canonical, roundToCurrency } from './domain/money.ts';
 import { decimalCell, textCell } from './export.ts';
@@ -117,7 +117,15 @@ export interface CashVoucher {
   /** Người nộp or người nhận, as entered. */
   personName: string | null;
   description: string;
-  lines: Array<{ lineNo: number; account: string; amount: string; memo: string | null }>;
+  lines: Array<{
+    lineNo: number;
+    account: string;
+    amount: string;
+    memo: string | null;
+    side?: 'debit' | 'credit';
+    debitAccount?: string;
+    creditAccount?: string;
+  }>;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -336,6 +344,22 @@ export function cashVoucherNo(voucher: Pick<CashVoucher, 'code' | 'numberPeriod'
     throw new DomainError('EXPORT_VOUCHER_NUMBER_TOO_LONG', 422, `Số chứng từ ${voucher.code} quá dài để xuất cho MISA (tối đa ${CASH_VOUCHER_NO_MAX} ký tự)`, { code: voucher.code });
   }
   return number;
+}
+
+/** Debit account of a cash/bank row (direct override when offsetting FX differences, counter-account on payments, or cashAccount on opposite debits). */
+export function cashLineDebitAccount(voucher: Pick<CashVoucher, 'type' | 'cashAccount'>, line: CashVoucher['lines'][number]): string {
+  if (line.debitAccount) return line.debitAccount;
+  if (line.side === 'debit') return line.account;
+  if (line.side === 'credit') return voucher.cashAccount;
+  return isInflow(voucher.type) ? voucher.cashAccount : line.account;
+}
+
+/** Credit account of a cash/bank row (direct override when offsetting FX differences, counter-account on receipts, or cashAccount on opposite credits). */
+export function cashLineCreditAccount(voucher: Pick<CashVoucher, 'type' | 'cashAccount'>, line: CashVoucher['lines'][number]): string {
+  if (line.creditAccount) return line.creditAccount;
+  if (line.side === 'debit') return voucher.cashAccount;
+  if (line.side === 'credit') return line.account;
+  return isInflow(voucher.type) ? line.account : voucher.cashAccount;
 }
 
 /** One row per voucher line: the cash account on one side, the line's account on the other. */
@@ -571,8 +595,8 @@ export const MISA_SME_CASH_RECEIPT: MisaTemplate<CashRow> = {
     { header: 'Nhân viên thu', cell: blank }, // MISA catalog code
     { header: 'Kèm theo', cell: blank },
     { header: 'Diễn giải', maxLength: 255, cell: (r) => text(r.line.memo || r.voucher.description) },
-    { header: 'TK Nợ (*)', cell: (r) => text(r.voucher.cashAccount) },
-    { header: 'TK Có (*)', cell: (r) => text(r.line.account) },
+    { header: 'TK Nợ (*)', cell: (r) => text(cashLineDebitAccount(r.voucher, r.line)) },
+    { header: 'TK Có (*)', cell: (r) => text(cashLineCreditAccount(r.voucher, r.line)) },
     { header: 'Số tiền', cell: (r) => fixed(r.line.amount) },
     { header: 'Đối tượng', cell: blank }, // MISA catalog code
     { header: 'TK ngân hàng', cell: blank },
@@ -601,8 +625,8 @@ export const MISA_SME_CASH_PAYMENT: MisaTemplate<CashRow> = {
     { header: 'Diễn giải lý do chi', maxLength: 255, cell: (r) => text(r.voucher.description) },
     { header: 'Người nhận', maxLength: 255, cell: (r) => text(r.voucher.personName) },
     { header: 'Diễn giải', maxLength: 255, cell: (r) => text(r.line.memo || r.voucher.description) },
-    { header: 'TK Nợ (*)', cell: (r) => text(r.line.account) },
-    { header: 'TK Có (*)', cell: (r) => text(r.voucher.cashAccount) },
+    { header: 'TK Nợ (*)', cell: (r) => text(cashLineDebitAccount(r.voucher, r.line)) },
+    { header: 'TK Có (*)', cell: (r) => text(cashLineCreditAccount(r.voucher, r.line)) },
     { header: 'Số tiền', cell: (r) => fixed(r.line.amount) },
     { header: 'Đối tượng', cell: blank }, // MISA catalog code
     { header: 'TK ngân hàng', cell: blank },
@@ -647,8 +671,8 @@ export const MISA_SME_BANK_CREDIT: MisaTemplate<CashRow> = {
     { header: 'Diễn giải lý do thu ', maxLength: 255, cell: (r) => text(r.voucher.description) },
     { header: 'Nhân viên thu', cell: blank }, // MISA catalog code
     { header: 'Diễn giải', maxLength: 255, cell: (r) => text(r.line.memo || r.voucher.description) },
-    { header: 'TK Nợ (*)', cell: (r) => text(r.voucher.cashAccount) },
-    { header: 'TK Có (*)', cell: (r) => text(r.line.account) },
+    { header: 'TK Nợ (*)', cell: (r) => text(cashLineDebitAccount(r.voucher, r.line)) },
+    { header: 'TK Có (*)', cell: (r) => text(cashLineCreditAccount(r.voucher, r.line)) },
     { header: 'Số tiền', cell: (r) => fixed(r.line.amount) },
     { header: 'Đối tượng', cell: blank }, // MISA catalog code
     { header: 'Khoản mục CP', cell: blank },
@@ -695,8 +719,8 @@ export const MISA_SME_BANK_DEBIT: MisaTemplate<CashRow> = {
     { header: 'Nơi cấp CMND', cell: blank },
     { header: 'Nhân viên', cell: blank }, // MISA catalog code
     { header: 'Diễn giải', maxLength: 255, cell: (r) => text(r.line.memo || r.voucher.description) },
-    { header: 'TK Nợ (*)', cell: (r) => text(r.line.account) },
-    { header: 'TK Có (*)', cell: (r) => text(r.voucher.cashAccount) },
+    { header: 'TK Nợ (*)', cell: (r) => text(cashLineDebitAccount(r.voucher, r.line)) },
+    { header: 'TK Có (*)', cell: (r) => text(cashLineCreditAccount(r.voucher, r.line)) },
     { header: 'Số tiền', cell: (r) => fixed(r.line.amount) },
     { header: 'Mã đối tượng (Chi tiết)', cell: blank },
     { header: 'Khoản mục chi phí', cell: blank },

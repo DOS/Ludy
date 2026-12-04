@@ -16,6 +16,7 @@ import { CardSkeleton, ErrorText } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { effectiveFiscalYearEndMonth } from '../lib/legal-entity-choice.ts';
 import { COUNTED_ITEMS, closeYears, defaultCloseYear, isReady, orderYearEndItems } from '../lib/year-end.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 
@@ -98,7 +99,11 @@ function useNote(input: { year: number; legalEntityId?: string }, ready: boolean
 export function YearEndCard({ slug, today = new Date() }: { slug: string; today?: Date }) {
   const t = useTranslations('financeOverview.yearEnd');
   const entity = useChosenEntity();
-  const [year, setYear] = useState(() => defaultCloseYear(today));
+  const taxProfile = useQuery(orpc.org.taxProfile.queryOptions());
+  const fyEndMonth = effectiveFiscalYearEndMonth(entity.entities, entity.legalEntityId, taxProfile.data?.fiscalYearEndMonth);
+  const [pickedYear, setPickedYear] = useState<number | null>(null);
+  const years = closeYears(today, fyEndMonth);
+  const year = pickedYear !== null && years.includes(pickedYear) ? pickedYear : defaultCloseYear(today, fyEndMonth);
   const input = { year, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
   const live = useStreamLive();
   const checklist = useQuery({ ...orpc.financeYearEnd.get.queryOptions({ input }), enabled: entity.ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
@@ -118,8 +123,8 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
           </div>
           <label className="flex items-center gap-2 text-xs text-subtle-foreground">
             <span className="whitespace-nowrap">{t('year.label')}</span>
-            <NativeSelect className="w-40 [&_select]:min-h-11" value={String(year)} onChange={(e) => setYear(Number(e.target.value))} data-testid="year-end-year">
-              {closeYears(today).map((y) => (
+            <NativeSelect className="w-40 [&_select]:min-h-11" value={String(year)} onChange={(e) => setPickedYear(Number(e.target.value))} data-testid="year-end-year">
+              {years.map((y) => (
                 <NativeSelectOption key={y} value={String(y)}>
                   {t('year.option', { year: String(y) })}
                 </NativeSelectOption>

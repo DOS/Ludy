@@ -210,20 +210,25 @@ export function suggestDebitAccount(
 export const UNCLASSIFIED_ACCOUNT = '000';
 export const UNCLASSIFIED_REASON = 'Chưa phân loại: không khớp quy tắc nào, cần chọn tài khoản';
 
+// Reads the account code of a proposed or legacy line (#430): prefers direction-neutral `account` and falls back to `debitAccount`.
+export function lineAccount(line: { account?: string; debitAccount?: string }): string {
+  return line.account ?? line.debitAccount ?? '';
+}
+
 // Whether a proposed line still waits for its account (#2091): marked by the suggestion, or carrying the placeholder.
-export function isUnclassifiedLine(line: { debitAccount: string; accountRule?: { source: string } | undefined }): boolean {
-  return line.accountRule?.source === 'unclassified' || line.debitAccount === UNCLASSIFIED_ACCOUNT;
+export function isUnclassifiedLine(line: { account?: string; debitAccount?: string; accountRule?: { source: string } | undefined }): boolean {
+  return line.accountRule?.source === 'unclassified' || lineAccount(line) === UNCLASSIFIED_ACCOUNT;
 }
 
 // The line numbers still waiting for an account, in line order.
-export function unclassifiedLineNos(lines: ReadonlyArray<{ lineNo: number; debitAccount: string; accountRule?: { source: string } | undefined }>): number[] {
+export function unclassifiedLineNos(lines: ReadonlyArray<{ lineNo: number; account?: string; debitAccount?: string; accountRule?: { source: string } | undefined }>): number[] {
   return lines.filter(isUnclassifiedLine).map((l) => l.lineNo);
 }
 
 // The deterministic check on the account of every line (#2091), id 'accounts': a warning naming the lines no rule
 // matched, a pass once every line has its account (a reviewer picked the rest), and nothing for a proposal with no
 // lines. The warning does not decide: finance.purchase.record refuses an unclassified line whatever the check says.
-export function classificationCheck(lines: ReadonlyArray<{ lineNo: number; debitAccount: string; accountRule?: { source: string } | undefined }>): InvoiceCheck | null {
+export function classificationCheck(lines: ReadonlyArray<{ lineNo: number; account?: string; debitAccount?: string; accountRule?: { source: string } | undefined }>): InvoiceCheck | null {
   if (lines.length === 0) return null;
   const waiting = unclassifiedLineNos(lines);
   if (waiting.length === 0) {
@@ -250,9 +255,9 @@ export interface ProposedLine {
   unitPrice: Money | null;
   amount: Money;
   vatRate: string | null;
-  debitAccount: string;
+  account: string;
   reason: string;
-  // What chose debitAccount (#1399); absent on proposals made before.
+  // What chose account (#1399); absent on proposals made before.
   accountRule?: AccountRule | undefined;
 }
 
@@ -278,7 +283,7 @@ export function bookableLines(invoice: ParsedInvoice, vendorDefault: string | nu
         unitPrice: l.unitPrice,
         amount: lineContribution(l),
         vatRate: l.vatRate,
-        debitAccount: suggestion.account,
+        account: suggestion.account,
         reason: suggestion.reason,
         accountRule: suggestion.rule,
       };
@@ -289,7 +294,8 @@ export function bookableLines(invoice: ParsedInvoice, vendorDefault: string | nu
 export function buildPurchaseJournal(lines: ProposedLine[], vatTotal: Money, memo: string): JournalLineDraft[] {
   const byAccount = new Map<string, ReturnType<typeof money>>();
   for (const line of lines) {
-    byAccount.set(line.debitAccount, (byAccount.get(line.debitAccount) ?? money(0)).plus(money(line.amount)));
+    const acct = lineAccount(line);
+    byAccount.set(acct, (byAccount.get(acct) ?? money(0)).plus(money(line.amount)));
   }
   const drafts: JournalLineDraft[] = [];
   let lineNo = 1;
@@ -324,8 +330,8 @@ export function vatPercent(rate: string | null): number {
 
 // Input VAT on fixed assets goes to 1332, the rest to 1331. For a mixed invoice the asset share is
 // estimated from each asset line's rate, rounded to whole VND and capped at the invoice VAT.
-export function fixedAssetVat(lines: Array<Pick<ProposedLine, 'debitAccount' | 'amount' | 'vatRate'>>, vat: ReturnType<typeof money>) {
-  const assets = lines.filter((l) => isFixedAssetAccount(l.debitAccount));
+export function fixedAssetVat(lines: Array<{ account?: string; debitAccount?: string; amount: Money; vatRate: string | null }>, vat: ReturnType<typeof money>) {
+  const assets = lines.filter((l) => isFixedAssetAccount(lineAccount(l)));
   if (assets.length === 0 || vat.isZero()) return money(0);
   if (assets.length === lines.length) return vat;
   const estimate = sum(assets.map((l) => money(l.amount).times(vatPercent(l.vatRate)).dividedBy(100))).toDecimalPlaces(0);
@@ -373,7 +379,7 @@ export function bookableSaleLines(invoice: ParsedInvoice, rules: readonly Learne
         unitPrice: l.unitPrice,
         amount: lineContribution(l),
         vatRate: l.vatRate,
-        debitAccount: suggestion.account,
+        account: suggestion.account,
         reason: suggestion.reason,
         accountRule: suggestion.rule,
       };
@@ -385,13 +391,14 @@ export function bookableSaleLines(invoice: ParsedInvoice, rules: readonly Learne
 export const REVENUE_DEDUCTION_TT99 = '521';
 
 // Sale on credit: Cr revenue per account (a net discount becomes a debit), Cr output VAT, Dr receivable (131) for the
-// total. `debitAccount` of a sale line is the account the line is posted to, here a revenue (credit) account.
+// total. `account` of a sale line is the account the line is posted to, here a revenue (credit) account.
 // Under the books regime `tt99` the net reduction of a sales-revenue account (511 or a sub-account: a credit invoice or an adjustment that lowers it) is debited to 521 instead, as one line;
 // any other regime (tt133, or none given) keeps the revenue account. The output VAT stays on 3331 either way.
 export function buildSalesJournal(lines: ProposedLine[], vatTotal: Money, memo: string, regime?: string): JournalLineDraft[] {
   const byAccount = new Map<string, ReturnType<typeof money>>();
   for (const line of lines) {
-    byAccount.set(line.debitAccount, (byAccount.get(line.debitAccount) ?? money(0)).plus(money(line.amount)));
+    const acct = lineAccount(line);
+    byAccount.set(acct, (byAccount.get(acct) ?? money(0)).plus(money(line.amount)));
   }
   let deducted = money(0);
   if (regime === 'tt99') {

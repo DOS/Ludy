@@ -24,6 +24,7 @@ import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { AiActionButton } from './ai-action-button.tsx';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
@@ -654,7 +655,8 @@ export function ProjectRoadmapPanel({ orgSlug }: { orgSlug: string }) {
                     </Button>
                   )}
                   {canWrite && (
-                    <Button
+                    <AiActionButton
+                      aiModule="projects"
                       type="button"
                       variant="outline"
                       className="min-h-11"
@@ -663,7 +665,7 @@ export function ProjectRoadmapPanel({ orgSlug }: { orgSlug: string }) {
                       data-testid="roadmap-admin-vy-dedupe-btn"
                     >
                       {vyDedupe.isPending ? t('vyDedupeBusy') : t('vyDedupeBtn')}
-                    </Button>
+                    </AiActionButton>
                   )}
                   {canWrite && (
                     <Button

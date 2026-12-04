@@ -29,7 +29,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { ENVELOPE_DEPOSIT_FREEZE_WRITE, freezeEnvelopeDepositSnapshot } from './deposit.ts';
-import { appendSigningEvent } from './events.ts';
+import { appendSigningEvent, canonicalJson, sha256Hex } from './events.ts';
 import { signManifest } from './manifest.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
 import { SIGN_INVITE_MAIL_SOURCE, SIGN_INVITE_MAIL_TEMPLATE, queueSignInviteEmail } from './sign-mail.ts';
@@ -41,6 +41,195 @@ export const SIGN_WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const SIGN_READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 export const SIGN_MAX_LINK_HOURS = 30 * 24;
 export const SIGN_MAX_LINK_TTL_MS = SIGN_MAX_LINK_HOURS * 3_600_000;
+
+export function assertEnvelopeDraftUnlocked(row: {
+  status: string;
+  approval_status?: string | null | undefined;
+}): void {
+  if (row.status !== 'draft') {
+    throw new DomainError('SIGN_ENVELOPE_NOT_DRAFT', 409, 'Envelope can no longer be edited once sent');
+  }
+  if (row.approval_status === 'pending' || row.approval_status === 'approved') {
+    throw new DomainError(
+      'ENVELOPE_APPROVAL_LOCKED',
+      409,
+      'Draft envelope is locked while internal approval is pending or approved',
+    );
+  }
+}
+
+export async function computeEnvelopeApprovalContentHash(
+  trx: CommandContext['trx'] | QueryContext['trx'],
+  orgId: string,
+  envelopeId: string,
+): Promise<string> {
+  const env = await trx
+    .selectFrom('ludy_sign.envelope')
+    .select([
+      'title',
+      'subject',
+      'message',
+      'routing_mode',
+      'allow_delegation',
+      'expires_at',
+      'auto_remind_before_expiry',
+      'share_summary_with_signers',
+      'shared_summary_json',
+      'source_file_id',
+      'source_sha256',
+      'parent_envelope_id',
+      'relationship_kind',
+    ])
+    .where('org_id', '=', orgId)
+    .where('id', '=', envelopeId)
+    .executeTakeFirstOrThrow();
+
+  const documents = await trx
+    .selectFrom('ludy_sign.envelope_document')
+    .select(['id', 'doc_index', 'title', 'file_id', 'source_sha256'])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .orderBy('doc_index', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  const signers = await trx
+    .selectFrom('ludy_sign.signer')
+    .select([
+      'id',
+      'role_key',
+      'routing_order',
+      'signer_role',
+      'role_label',
+      'name',
+      'email',
+      'phone',
+      'delivery_mode',
+      'require_email_otp',
+      'user_id',
+    ])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .orderBy('routing_order', 'asc')
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  const fields = await trx
+    .selectFrom('ludy_sign.field')
+    .select([
+      'id',
+      'document_id',
+      'signer_id',
+      'field_key',
+      'field_type',
+      'page_number',
+      'x_norm',
+      'y_norm',
+      'w_norm',
+      'h_norm',
+      'label',
+      'required',
+      'font_size_pt',
+      'options_json',
+      'condition_json',
+      'formula_json',
+    ])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .orderBy('document_id', 'asc')
+    .orderBy('page_number', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  const deposit = await trx
+    .selectFrom('ludy_sign.envelope_deposit')
+    .select([
+      'amount_mode',
+      'amount',
+      'formula_field_key',
+      'deposit_percent',
+      'currency',
+      'memo_token',
+      'due_days',
+      'deposit_profile_id',
+      'note',
+    ])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .executeTakeFirst();
+
+  return sha256Hex(
+    canonicalJson({
+      envelope: {
+        title: env.title,
+        subject: env.subject,
+        message: env.message,
+        routing_mode: env.routing_mode,
+        allow_delegation: Boolean(env.allow_delegation),
+        expires_at: env.expires_at ? new Date(env.expires_at).toISOString() : null,
+        auto_remind_before_expiry: Boolean(env.auto_remind_before_expiry),
+        share_summary_with_signers: Boolean(env.share_summary_with_signers),
+        shared_summary_json: env.shared_summary_json,
+        source_file_id: env.source_file_id,
+        source_sha256: env.source_sha256,
+        parent_envelope_id: env.parent_envelope_id,
+        relationship_kind: env.relationship_kind,
+      },
+      documents: documents.map((d) => ({
+        id: d.id,
+        doc_index: d.doc_index,
+        title: d.title,
+        file_id: d.file_id,
+        source_sha256: d.source_sha256,
+      })),
+      signers: signers.map((s) => ({
+        id: s.id,
+        role_key: s.role_key,
+        routing_order: s.routing_order,
+        signer_role: s.signer_role,
+        role_label: s.role_label,
+        name: s.name,
+        email: s.email,
+        phone: s.phone,
+        delivery_mode: s.delivery_mode,
+        require_email_otp: Boolean(s.require_email_otp),
+        user_id: s.user_id,
+      })),
+      fields: fields.map((f) => ({
+        id: f.id,
+        document_id: f.document_id,
+        signer_id: f.signer_id,
+        field_key: f.field_key,
+        field_type: f.field_type,
+        page_number: f.page_number,
+        x_norm: Number(f.x_norm),
+        y_norm: Number(f.y_norm),
+        w_norm: Number(f.w_norm),
+        h_norm: Number(f.h_norm),
+        label: f.label,
+        required: Boolean(f.required),
+        font_size_pt: f.font_size_pt,
+        options_json: f.options_json,
+        condition_json: f.condition_json,
+        formula_json: f.formula_json,
+      })),
+      deposit: deposit
+        ? {
+            amount_mode: deposit.amount_mode,
+            amount: deposit.amount,
+            formula_field_key: deposit.formula_field_key,
+            deposit_percent: deposit.deposit_percent,
+            currency: deposit.currency,
+            memo_token: deposit.memo_token,
+            due_days: deposit.due_days,
+            deposit_profile_id: deposit.deposit_profile_id,
+            note: deposit.note,
+          }
+        : null,
+    }),
+  );
+}
 
 export function assertValidEnvelopeExpiry(expiresAt: Date | null, now: Date): void {
   if (expiresAt === null) return;
@@ -268,6 +457,63 @@ export interface SignSourceFileRow {
   filename: string;
 }
 
+// The title the envelope guard accepts for a minutes envelope that was erased (its meeting was deleted, or an erasure voided it): ludy_sign.envelope_guard knows only this value for the erased state.
+export const ERASED_MINUTES_TITLE = '[Erased meeting minutes]';
+
+// An envelope is an erased minutes envelope only with that title AND an unsigned end state (voided, expired or declined, never sealed): the title alone is not enough, a member can set it on a draft (#6129).
+export function assertEnvelopeTakesAiRead(
+  env: { source_kind: string | null; title: string | null; status: string; sealed_file_id?: string | null },
+  voidedMessage: string,
+): void {
+  if (isErasedMinutesEnvelope(env)) throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
+  if (env.status === 'voided') throw new DomainError('SIGN_ENVELOPE_NOT_ACTIVE', 409, voidedMessage);
+}
+
+export function isErasedMinutesEnvelope(env: { source_kind: string | null; title: string | null; status: string; sealed_file_id?: string | null }): boolean {
+  return (
+    env.source_kind === 'meeting_minutes' &&
+    env.title === ERASED_MINUTES_TITLE &&
+    (env.status === 'voided' || env.status === 'expired' || env.status === 'declined') &&
+    (env.sealed_file_id ?? null) === null
+  );
+}
+
+// Whether a file belongs only to minutes envelopes that were erased (#6129): the erase cannot remove their files yet, so such a file is refused wherever a file is taken for a new use. A file that a live
+// envelope (or a document of one) or a template (or a document of one) still uses is not refused. Runs as the caller: a member's row security may hide the erased envelope, so for a member the definer ludy_sign.can_read_sign_file decides (it
+// refuses the same files); for the system actor, which sees every row, this check is the one that applies.
+export async function signFileOfErasedMinutesOnly(ctx: CommandContext, fileId: string): Promise<boolean> {
+  const { rows } = await sql<{ blocked: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM ludy_sign.envelope x
+        WHERE x.org_id = ${ctx.orgId}::uuid AND x.source_kind = 'meeting_minutes' AND x.title = ${ERASED_MINUTES_TITLE}
+          AND x.status IN ('voided', 'expired', 'declined') AND x.sealed_file_id IS NULL
+          AND (x.source_file_id = ${fileId}::uuid OR x.sealed_file_id = ${fileId}::uuid OR x.certificate_file_id = ${fileId}::uuid)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_sign.envelope l
+        WHERE l.org_id = ${ctx.orgId}::uuid AND NOT (l.source_kind = 'meeting_minutes' AND l.title = ${ERASED_MINUTES_TITLE} AND l.status IN ('voided', 'expired', 'declined') AND l.sealed_file_id IS NULL)
+          AND (l.source_file_id = ${fileId}::uuid OR l.sealed_file_id = ${fileId}::uuid OR l.certificate_file_id = ${fileId}::uuid)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_sign.envelope_document ld
+        JOIN ludy_sign.envelope le ON le.org_id = ld.org_id AND le.id = ld.envelope_id
+        WHERE ld.org_id = ${ctx.orgId}::uuid AND ld.file_id = ${fileId}::uuid
+          AND NOT (le.source_kind = 'meeting_minutes' AND le.title = ${ERASED_MINUTES_TITLE} AND le.status IN ('voided', 'expired', 'declined') AND le.sealed_file_id IS NULL)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_sign.template tp
+        WHERE tp.org_id = ${ctx.orgId}::uuid AND (tp.source_file_id = ${fileId}::uuid OR tp.source_docx_file_id = ${fileId}::uuid)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_sign.template_document td
+        WHERE td.org_id = ${ctx.orgId}::uuid AND (td.file_id = ${fileId}::uuid OR td.source_docx_file_id = ${fileId}::uuid)
+      )
+    ) AS blocked
+  `.execute(ctx.trx);
+  return rows[0]?.blocked === true;
+}
+
 export async function requireSignSourceFile(ctx: CommandContext, sourceFileId: string): Promise<SignSourceFileRow> {
   const file = await ctx.trx
     .selectFrom('ludy_kernel.file')
@@ -276,6 +522,7 @@ export async function requireSignSourceFile(ctx: CommandContext, sourceFileId: s
     .where('id', '=', sourceFileId)
     .executeTakeFirst();
   if (!file) throw new DomainError('SIGN_FILE_NOT_FOUND', 404, 'Source file not found');
+  if (await signFileOfErasedMinutesOnly(ctx, file.id)) throw new DomainError('SIGN_FILE_NOT_FOUND', 404, 'Source file not found');
   if (
     (file.source === 'sign_document' ||
       file.source === 'sign_sealed' ||
@@ -652,6 +899,7 @@ export async function sendDraftEnvelope(
       id: string;
       title: string;
       source_kind?: string | undefined;
+      created_by?: string | null | undefined;
       routing_mode: string;
       inspect_status: string;
       page_count: number | null;
@@ -666,6 +914,7 @@ export async function sendDraftEnvelope(
       role_label: string;
       email: string | null;
       delivery_mode: string;
+      user_id?: string | null;
       created_at: Date | string;
     }>;
     fields: ReadonlyArray<{
@@ -679,6 +928,10 @@ export async function sendDraftEnvelope(
       formula_json?: unknown;
     }>;
     userId: string;
+    actorType?: 'user' | 'system';
+    actorId?: string | null;
+    skipLinkTokenMint?: boolean;
+    extraEventPayload?: Record<string, unknown>;
   },
 ): Promise<{
   envelopeId: string;
@@ -740,6 +993,36 @@ export async function sendDraftEnvelope(
   const activeRoleSigners = signers.filter((s) => s.signer_role !== 'cc');
   if (activeRoleSigners.length === 0) {
     throw new DomainError('SIGN_NO_SIGNERS', 409, 'Envelope requires at least one signer or approver before sending');
+  }
+
+  if (row.source_kind === 'hr_contract' || row.source_kind === 'meeting_minutes') {
+    const linkCreatorId = row.created_by ?? userId;
+    const linkAssignedOthers = Array.from(
+      new Set(
+        activeRoleSigners
+          .filter((s) => s.user_id && s.delivery_mode !== 'email' && s.user_id !== linkCreatorId)
+          .map((s) => s.user_id!),
+      ),
+    );
+    if (linkAssignedOthers.length > 0) {
+      const roleRows = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['user_id', 'role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', 'in', linkAssignedOthers)
+        .execute();
+      const roleByUid = new Map(roleRows.map((m) => [m.user_id, m.role]));
+      for (const uid of linkAssignedOthers) {
+        const mRole = roleByUid.get(uid);
+        if (mRole !== 'owner' && mRole !== 'admin') {
+          throw new DomainError(
+            'SIGN_INVALID_SIGNER',
+            422,
+            'Link-delivery countersigning on confidential envelopes requires an owner, admin, or the envelope creator',
+          );
+        }
+      }
+    }
   }
 
   const sigCountBySigner = new Map<string, number>();
@@ -816,6 +1099,48 @@ export async function sendDraftEnvelope(
   const dueNow = row.routing_mode === 'parallel' ? sortedActive : sortedActive.filter((s) => s.routing_order === minOrder);
   const dueIds = dueNow.map((s) => s.id);
 
+  const approvalMeta = await ctx.trx
+    .selectFrom('ludy_sign.envelope')
+    .select(['approval_status', 'approval_content_hash'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', row.id)
+    .executeTakeFirstOrThrow();
+
+  if (approvalMeta.approval_status === 'pending' || approvalMeta.approval_status === 'changes_requested') {
+    throw new DomainError(
+      'SIGN_APPROVAL_NOT_APPROVED',
+      409,
+      'Envelope must finish internal approval before sending',
+    );
+  }
+  if (approvalMeta.approval_status === 'none') {
+    const configuredStep = await ctx.trx
+      .selectFrom('ludy_sign.envelope_approval_step')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id)
+      .where('round', '=', 0)
+      .where('status', '=', 'configured')
+      .limit(1)
+      .executeTakeFirst();
+    if (configuredStep) {
+      throw new DomainError(
+        'SIGN_APPROVAL_NOT_APPROVED',
+        409,
+        'Configured pre-send approvers must approve this envelope before sending',
+      );
+    }
+  } else if (approvalMeta.approval_status === 'approved') {
+    const currentHash = await computeEnvelopeApprovalContentHash(ctx.trx, ctx.orgId, row.id);
+    if (!approvalMeta.approval_content_hash || approvalMeta.approval_content_hash !== currentHash) {
+      throw new DomainError(
+        'SIGN_APPROVAL_STALE',
+        409,
+        'Envelope content changed after approval; re-request internal approval before sending',
+      );
+    }
+  }
+
   const nextVersion = row.version + 1;
   await ctx.trx
     .updateTable('ludy_sign.envelope')
@@ -874,6 +1199,12 @@ export async function sendDraftEnvelope(
       });
       continue;
     }
+    if (signer.user_id && signer.user_id !== userId) {
+      continue;
+    }
+    if (input.skipLinkTokenMint) {
+      continue;
+    }
     const rawToken = generateRawSigningToken();
     const tokenHash = hashSigningToken(rawToken);
     const { rows: minted } = await sql<{ id: string }>`
@@ -894,15 +1225,22 @@ export async function sendDraftEnvelope(
     });
   }
 
+  const eventActorType = input.actorType ?? (ctx.actor.type === 'system' ? 'system' : 'user');
+  const eventActorId =
+    input.actorId !== undefined ? input.actorId : eventActorType === 'system' ? null : userId;
   await appendSigningEvent(ctx.trx, {
     orgId: ctx.orgId,
     envelopeId: row.id,
     eventType: 'envelope_sent',
-    actorType: 'user',
-    actorId: userId,
+    actorType: eventActorType,
+    actorId: eventActorId,
     actorLabel: actorLabelOfCtx(ctx),
     documentSha256: row.source_sha256,
-    payloadJson: { routingMode: row.routing_mode, activeSignerIds: dueIds },
+    payloadJson: {
+      routingMode: row.routing_mode,
+      activeSignerIds: dueIds,
+      ...input.extraEventPayload,
+    },
     occurredAt: ctx.now,
   });
   await enqueueSignWebhookEvent(ctx, {
@@ -929,4 +1267,90 @@ export async function sendDraftEnvelope(
     version: nextVersion,
     links,
   };
+}
+
+export function rethrowSignInvalidSigner(err: unknown): never {
+  if (
+    err &&
+    typeof err === 'object' &&
+    'code' in err &&
+    (err as { code?: unknown }).code === '22023' &&
+    String((err as { message?: unknown }).message ?? '').includes('SIGN_INVALID_SIGNER')
+  ) {
+    throw new DomainError(
+      'SIGN_INVALID_SIGNER',
+      422,
+      'Assigned internal countersigner must be an active non-disabled writer in this organization',
+    );
+  }
+  throw err;
+}
+
+export async function isDirectLinkEnvelopeInTrx(
+  trx: CommandContext['trx'] | QueryContext['trx'],
+  orgId: string,
+  envelopeId: string,
+  directLinkId: string | null | undefined,
+): Promise<boolean> {
+  if (directLinkId != null) return true;
+  // Fall back to the immutable genesis event in case sign.org.cleanup pruned a revoked template_direct_link.
+  const originEvent = await trx
+    .selectFrom('ludy_sign.signing_event')
+    .select(['actor_label'])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .where('seq', '=', 1)
+    .executeTakeFirst();
+  return originEvent?.actor_label === 'system:sign-direct-link';
+}
+
+export async function expireEnvelopeInTrx(
+  ctx: CommandContext,
+  input: {
+    envelopeId: string;
+    nextVersion: number;
+    sourceSha256: string;
+    actorLabel: string;
+    eventPayload?: Record<string, unknown>;
+  },
+): Promise<void> {
+  await ctx.trx
+    .updateTable('ludy_sign.envelope')
+    .set({
+      status: 'expired',
+      expired_at: ctx.now,
+      version: input.nextVersion,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.envelopeId)
+    .execute();
+
+  await ctx.trx
+    .updateTable('ludy_sign.signer')
+    .set({ status: 'expired', updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('envelope_id', '=', input.envelopeId)
+    .where('status', 'in', ['waiting', 'pending', 'viewed'])
+    .execute();
+
+  await sql`SELECT ludy_sign.revoke_envelope_tokens(${input.envelopeId}::uuid)`.execute(ctx.trx);
+
+  await appendSigningEvent(ctx.trx, {
+    orgId: ctx.orgId,
+    envelopeId: input.envelopeId,
+    eventType: 'envelope_expired',
+    actorType: 'system',
+    actorLabel: input.actorLabel,
+    documentSha256: input.sourceSha256,
+    payloadJson: input.eventPayload ?? {},
+    occurredAt: ctx.now,
+  });
+
+  await enqueueSignWebhookEvent(ctx, {
+    envelopeId: input.envelopeId,
+    eventType: 'sign.envelope.expired',
+    status: 'expired',
+    occurredAt: ctx.now,
+  });
 }

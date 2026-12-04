@@ -40,7 +40,7 @@ import { projectsCommands, projectsQueries, type ProjectWorkloadRebalanceAssistS
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from '../../src/project-workload-ai.ts';
-import { portalView } from '../../src/projects-portal.ts';
+import { portalFeedbackSubmit, portalView } from '../../src/projects-portal.ts';
 import { aiRunFeature } from './fixtures/ai-run-feature.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -2047,6 +2047,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       {
         projectId: privateProjectId,
         label: 'Private Client Snapshot',
+        allowClientFeedback: true,
         expiresInDays: 7,
         tokenHash: sha256Hex(portalToken),
       },
@@ -2098,6 +2099,83 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       ).rejects.toMatchObject({
         code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PORTAL_LINK_NOT_FOUND',
       });
+      await expect(
+        appRt.query(
+          'projects.portal.feedback.list',
+          { portalLinkId: createdByInvited.link.id },
+          { actor: asUser(outsiderId), orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'PORTAL_LINK_NOT_FOUND' });
+      await expect(
+        appRt.execute(
+          'projects.portal.update.save_draft',
+          { portalLinkId: createdByInvited.link.id, title: 'Leak', bodyMd: 'Should fail' },
+          { actor: asUser(outsiderId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({
+        code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PORTAL_LINK_NOT_FOUND',
+      });
+    }
+
+    // Seed a portal_update and portal_feedback row on the private portal link so SQL RLS isolation checks exercise real rows too.
+    const savedPrivateUpdate = await appRt.execute<{ update: { id: string } }>(
+      'projects.portal.update.save_draft',
+      { portalLinkId: createdByInvited.link.id, title: 'Private Client Update', bodyMd: 'Private update body' },
+      { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+    );
+    const submittedPrivateFeedback = await portalFeedbackSubmit(
+      appRt,
+      {
+        token: portalToken,
+        portalTaskId: addedTask.portalTask.id,
+        verdict: 'comment',
+        authorName: 'Private Client',
+        body: 'Private feedback note',
+      },
+      undefined,
+      Buffer.alloc(32, 1),
+    );
+    expect(submittedPrivateFeedback.status).toBe('ok');
+    const privateFeedbackId =
+      submittedPrivateFeedback.status === 'ok' ? submittedPrivateFeedback.result.feedback.id : '';
+
+    for (const outsiderId of [users.nonMemberMember, users.nonMemberViewer]) {
+      await expect(
+        appRt.execute(
+          'projects.portal.feedback.reply',
+          { feedbackId: privateFeedbackId, replyBody: 'Should fail' },
+          { actor: asUser(outsiderId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({
+        code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PORTAL_FEEDBACK_NOT_FOUND',
+      });
+      await expect(
+        appRt.execute(
+          'projects.portal.update.publish',
+          { updateId: savedPrivateUpdate.update.id },
+          { actor: asUser(outsiderId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({
+        code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PORTAL_UPDATE_NOT_FOUND',
+      });
+      await expect(
+        appRt.execute(
+          'projects.portal.update.delete',
+          { updateId: savedPrivateUpdate.update.id },
+          { actor: asUser(outsiderId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({
+        code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PORTAL_UPDATE_NOT_FOUND',
+      });
+      await expect(
+        appRt.query(
+          'projects.portal.status_draft_source',
+          { portalLinkId: createdByInvited.link.id },
+          { actor: asUser(outsiderId), orgId },
+        ),
+      ).rejects.toMatchObject({
+        code: outsiderId === users.nonMemberViewer ? 'FORBIDDEN' : 'PORTAL_LINK_NOT_FOUND',
+      });
     }
 
     // Direct SQL RLS returns 0 rows for non-members, Vy (MEMBER_VY_READS = false), and org-chart agents.
@@ -2120,6 +2198,14 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         c.query(`SELECT id FROM ludy_projects.portal_task WHERE portal_link_id = $1`, [createdByInvited.link.id]),
       );
       expect(taskRows.rowCount, `${actor.name} portal_task`).toBe(0);
+      const feedbackRows = await inContext(actor, (c) =>
+        c.query(`SELECT id FROM ludy_projects.portal_feedback WHERE portal_link_id = $1`, [createdByInvited.link.id]),
+      );
+      expect(feedbackRows.rowCount, `${actor.name} portal_feedback`).toBe(0);
+      const updateRows = await inContext(actor, (c) =>
+        c.query(`SELECT id FROM ludy_projects.portal_update WHERE portal_link_id = $1`, [createdByInvited.link.id]),
+      );
+      expect(updateRows.rowCount, `${actor.name} portal_update`).toBe(0);
     }
 
     // Remove invitedMember from project_member and verify public portalView fails closed (uniform null).

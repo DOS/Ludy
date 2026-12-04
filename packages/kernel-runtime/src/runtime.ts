@@ -585,6 +585,8 @@ const SEAL_PLACE = /^[a-z][a-z0-9_.:-]{2,120}$/;
 export interface CommandContext extends QueryContext {
   commandId: string;
   proposalId: string | null;
+  // The enclosing command when running via ctx.run / ctx.tryRun, or null at the top level.
+  readonly parentCommand?: string | null;
   now: Date;
   // The build this runtime runs (RuntimeOptions.build), for audit rows that record the code they ran under (plan §4.7:
   // an approval names the git SHA of its policy).
@@ -2950,6 +2952,7 @@ export class Runtime {
       actor: Actor;
       entered: Entered;
       proposalId: string | null;
+      parentCommand?: string;
       cleanRoot?: string;
       writeScope?: WriteScope;
       writeCounters?: readonly { n: number }[];
@@ -3134,6 +3137,7 @@ export class Runtime {
       ...this.queryContext(handlerTrx, base.orgId, base.actor, base.entered),
       commandId,
       proposalId: base.proposalId,
+      parentCommand: base.parentCommand ?? null,
       now: new Date(),
       build: this.build,
       emit: (type, payload) =>
@@ -3399,6 +3403,7 @@ export class Runtime {
       return this.runInTx<R>(trx, nested.def, nested.input, {
         ...base,
         proposalId,
+        parentCommand: def.name,
         // The nested command's own gate, never its caller's.
         permissionEntities,
         ...(sealed.size > 0 ? { sealed } : {}),

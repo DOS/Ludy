@@ -8,9 +8,10 @@ import { KERNEL_NOTIFYING_EVENTS, kernelCommands } from '@ludy/kernel';
 import { deriveRisk, type CommandDef } from '@ludy/kernel-runtime';
 import { adsCommands } from '@ludy/mod-ads';
 import { crmCommands } from '@ludy/mod-crm';
+import { emailCommands } from '@ludy/mod-email';
 import { meetingsCommands } from '@ludy/mod-meetings';
 import { projectsCommands } from '@ludy/mod-projects';
-import { signCommands } from '@ludy/mod-sign';
+import { signCommands, SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { FINANCE_NOTIFYING_EVENTS, financeCommands } from '@ludy/mod-finance';
 import { CHAT_ALERTING_EVENTS, CHAT_ALERT_TEST_EVENT, NOTIFYING_EVENTS, socialCommands } from '@ludy/mod-social';
 import { MAIL_QUEUES, QUEUES, SOCIAL_PUBLISH_QUEUES, TENANT_HOSTED_PROVIDERS, queueEgress, socialPublishQueue, type JobEgress } from '../../src/jobs-schema.ts';
@@ -19,7 +20,7 @@ import { numberReseedCommand } from '../../src/restore-report.ts';
 import { DEPS_REACH, PENDING_DEPS, Sources, depsCoverage, emittersOf, otherSendCoverage, otherSendKey, otherSendKeys, reachOf, sendSites, workSites, type DynamicRuns, type Known, type OtherSendWhy, type SendSite, type WorkSite } from './job-egress.ts';
 
 const known: Known = {
-  imports: { CHAT_ALERTING_EVENTS, CHAT_ALERT_TEST_EVENT, NOTIFYING_EVENTS, KERNEL_NOTIFYING_EVENTS, FINANCE_NOTIFYING_EVENTS },
+  imports: { CHAT_ALERTING_EVENTS, CHAT_ALERT_TEST_EVENT, NOTIFYING_EVENTS, KERNEL_NOTIFYING_EVENTS, FINANCE_NOTIFYING_EVENTS, SIGN_NOTIFYING_EVENTS },
   calls: { socialPublishQueue: SOCIAL_PUBLISH_QUEUES },
 };
 const ALL_QUEUES = [...Object.values(QUEUES), ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES];
@@ -62,8 +63,26 @@ function workProblems(sites: readonly WorkSite[]): string[] {
 }
 
 const RANK = { R0: 0, R1: 1, R2: 2, R3: 3 } as const;
-const all = (): Array<CommandDef<unknown, unknown>> =>
-  [...kernelCommands, orgPurgeCommand({ store: {} as never }), numberReseedCommand(), ...financeCommands, ...socialCommands, ...crmCommands, ...adsCommands, ...meetingsCommands, ...projectsCommands, ...signCommands] as Array<CommandDef<unknown, unknown>>;
+const all = (): Array<CommandDef<unknown, unknown>> => {
+  const list: Array<CommandDef<unknown, unknown>> = [];
+  for (const defs of [
+    kernelCommands,
+    [orgPurgeCommand({ store: {} as never }), numberReseedCommand()],
+    financeCommands,
+    socialCommands,
+    crmCommands,
+    adsCommands,
+    emailCommands,
+    meetingsCommands,
+    projectsCommands,
+    signCommands,
+  ]) {
+    for (const def of defs as ReadonlyArray<CommandDef<unknown, unknown>>) {
+      list.push(def);
+    }
+  }
+  return list;
+};
 
 // Commands below R2 whose handlers emit an event that feeds a queue with egress, themselves or through a nested
 // command they run (ctx.run or ctx.tryRun, followed transitively). None since #1662 and #1698 (coordinator decision):
@@ -109,8 +128,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey(`${QUEUES.extract} handler`, QUEUES.extract)]: { reason: 'the same file again, once its org is back under its daily limit' },
   // The hourly sweep queues the ad accounts that are due, each linked by an owner or admin through ads.account.link.
   [otherSendKey(`${QUEUES.adsSync} handler`, QUEUES.adsSync)]: { command: 'ads.account.link' },
-  // The minute sweep that checks the sender domains that are due (#540, Step 1 of 2); the domains it reads were added by an owner or admin through email.sender_domain.add.
-  [otherSendKey('startWorker', 'email-domain-check')]: { reason: 'it reads TXT records of domains an owner or admin added (email.sender_domain.add) and sends no mail and no tenant request' },
+  // The minute sweep that checks the sender domains that are due (#540); the domains it reads were added by an owner or admin through email.sender_domain.add.
+  [otherSendKey('startWorker', QUEUES.emailDomainCheck)]: { reason: 'it reads TXT records of domains an owner or admin added (email.sender_domain.add) and sends no mail and no tenant request' },
   // The sweep queues the e-invoices whose time to ask has come, each approved by an owner or admin through finance.einvoice.issue (#2502).
   [otherSendKey(`${QUEUES.einvoiceIssue} handler`, QUEUES.einvoiceIssue)]: { command: 'finance.einvoice.issue' },
   // The cron ticks of the sweeps (boss.schedule in startWorker), each keyed by site and queue (#4210):
@@ -188,10 +207,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  // #540 (Email E3, Step 1 of 2): the minute sweep that checks due sender domains via DNS TXT lookups; Step 2 adds QUEUES.emailDomainCheck and boss.schedule in apps/kernel/src/worker.ts.
-  [otherSendKey('startWorker', 'email-domain-check')]: '#540',
-};
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {

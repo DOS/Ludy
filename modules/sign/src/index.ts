@@ -343,3 +343,18 @@ export {
   buildAuditReadinessJson,
   type SignDossierDataResult,
 } from './dossier.ts';
+export type { SignCommentDraftSource } from './comments.ts';
+export {
+  mapClosedBulkErrorCode,
+  signBulkCommands,
+  signBulkQueries,
+} from './bulk-send.ts';
+export {
+  SIGN_NOTIFYING_EVENTS,
+  signNotificationCommands,
+} from './notifications.ts';
+export {
+  signApprovalCommands,
+  signApprovalQueries,
+  type SignApprovalBriefSource,
+} from './approval.ts';

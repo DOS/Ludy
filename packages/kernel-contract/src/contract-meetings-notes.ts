@@ -22,11 +22,24 @@ import {
   zOrgMinutesLinkList,
   zOrgMinutesLinkListInput,
 } from './meeting-minutes-link.ts';
+import {
+  zMeetingsAttachHrInput,
+  zMeetingsAttachHrResult,
+  zMeetingsDetachHrInput,
+  zMeetingsDetachHrResult,
+  zMeetingsHrLinksInput,
+  zMeetingsHrLinksResult,
+} from './hr-minutes-copy.ts';
 import { z } from 'zod';
+import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
+import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMeetingStatusInput } from './meeting-next.ts';
 import { zTranscriptExport, zTranscriptExportInput } from './meeting-transcript-export.ts';
+import { zMeetingTranscriptFileImportCall, zMeetingTranscriptFileImported } from './meeting-transcript-file.ts';
 import { zSalesInsightAnswer, zSalesInsightStatus } from './meeting-sales-insight.ts';
 import { zCatchUpAnswer, zCatchUpStatus } from './meeting-catch-up.ts';
+import { zReminderOverdueItems, zReminderWordsAsk, zReminderWording } from './meeting-reminder.ts';
+import { zPayPromiseCheckOutput, zPayPromiseVyAnswer } from './meeting-pay-promise.ts';
 import { zNotesMinutesAnswer, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesStatus } from './meeting-notes-minutes.ts';
 import {
   zChapters,
@@ -164,6 +177,14 @@ import {
   zTranscript,
   zTranscriptCorrect,
   zTranscriptCorrected,
+  zTranscriptReplaceWordCall,
+  zTranscriptWordLookalikesAnswer,
+  zTranscriptWordLookalikesInput,
+  zTranscriptWordLookalikesStatus,
+  zTranscriptWordLookalikesStatusInput,
+  zTranscriptWordMatches,
+  zTranscriptWordMatchesInput,
+  zTranscriptWordReplaced,
   zTranscriptDraftStore,
   zTranscriptDraftStored,
   zTranscriptRedact,
@@ -256,6 +277,7 @@ import {
   zAskMeetingLinesInput,
   zAskStatus,
 } from './meeting-ask.ts';
+import { zDecisionAskAnswer, zDecisionAskInput, zDecisionRegister, zDecisionRegisterInput } from './meeting-decisions.ts';
 import {
   zBriefAnswer,
   zBriefEmpty,
@@ -268,6 +290,7 @@ import { zMeetingPlaceSet, zMeetingSetPlace } from './meeting-place.ts';
 import { zCommitmentsAnswer } from './meeting-commitments.ts';
 import { zTemplateSuggestion, zTemplateVyAnswer } from './meeting-template-suggest.ts';
 import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
+import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
@@ -307,6 +330,12 @@ import {
 import { zMeetingsTodayFacts } from './meeting-today.ts';
 import { zMorningEmpty, zMorningSet, zMorningState } from './meeting-morning.ts';
 import { zWeeklyEmpty, zWeeklySet, zWeeklyState } from './meeting-weekly.ts';
+import {
+  zMeetingSampleDismissInput,
+  zMeetingSampleDismissResult,
+  zMeetingSampleStatus,
+  zMeetingSampleStatusInput,
+} from './meeting-sample.ts';
 import { zAssigneeAnswer, zAssigneeAsk, zAssigneeStatus } from './meeting-assignee.ts';
 import {
   zAdherenceAgenda,
@@ -344,6 +373,11 @@ import {
   zDealUpdateConfirmed,
   zDealUpdateStatus,
 } from './meeting-deal-update.ts';
+import {
+  zQuoteCheckAnswer,
+  zQuoteCheckInput,
+  zQuoteCheckStatus,
+} from './meeting-quote-check.ts';
 import {
   zFollowupDraft,
   zFollowupDraftAsk,
@@ -461,6 +495,8 @@ export const meetingsContract = {
   create: oc.input(zMeetingCreateCall).output(zMeetingCreated),
   // The click on "Nhập" for a recording a meeting platform finished (C1, #3173): makes the meeting with its consent record and starts the download. The app then claims the staged bytes through the media route.
   importStart: oc.input(zMeetingImportStart).output(zMeetingCreated),
+  // A transcript file the recorder already has (.vtt, .srt, .txt): one command makes the meeting with its consent record and stores the parsed lines, tainted (#6177).
+  importTranscriptFile: oc.input(zMeetingTranscriptFileImportCall).output(zMeetingTranscriptFileImported),
   // The app calls it after a failed import is dismissed and before its platform connection is disconnected: the empty meeting of the failed try goes (#3587).
   importDiscardEmpty: oc.input(zMeetingImportDiscardEmpty).output(zMeetingImportDiscarded),
   // The recorder picks the minutes template of their meeting (A4, #3162).
@@ -502,10 +538,30 @@ export const meetingsContract = {
     // Vy's tainted suggestion for the recorder (L1, #2587): contacts and deals the transcript names. Nothing is linked by it.
     suggest: oc.input(zMeetingRef).output(zMeetingLinkSuggested),
   },
+  // A reminder for an overdue action item (#6055): the published items of a meeting that are still open and past their due day, for the callers who read the meeting. Nothing is stored or sent;
+  // the text is built on the screen by code from one item's title and due day and handed to the customer's reply box in Hộp thư.
+  reminder: {
+    overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems),
+    // The meetings coworker words the greeting and the closing (#6055 step 2): asked outside any transaction from the language and a coarse bucket of lateness, nothing else. Every state but `used` has no
+    // words and the screen keeps its fixed ones; nothing is stored or sent.
+    words: oc.input(zReminderWordsAsk).output(zReminderWording),
+  },
+  // Promise-to-pay pause proposal (#6098): `check` runs the deterministic pass (AI-off compatible),
+  // `status` checks whether Vy is available for relative phrases, and `vy` runs meetings.pay_promise once.
+  payPromise: {
+    check: oc.input(zMeetingRef).output(zPayPromiseCheckOutput),
+    status: oc.input(zSummaryRef).output(zSummaryStatus),
+    vy: oc.input(zSummaryRef).output(zPayPromiseVyAnswer),
+  },
   // The follow-up email after a meeting (L3, #2590, #4292): the recorder drafts it from the published summary (or, for the recorder alone, an unpublished draft), picks either structured
   // minutes or a personal note (optionally drafted by their own member-scoped Vy), edits it and sends it, one mail per address, checked recipients. Nothing is sent without `send`.
   followup: {
     draft: oc.input(zFollowupDraftAsk).output(zFollowupDraft),
+    // Which recipients of the sent follow-up answered it (#6102): the recorder's, a verified reply and its Inbox thread, no text of the reply.
+    replies: oc.input(zMeetingRef).output(zFollowupReplies),
+    // Recorder-only status and Vy check for verified customer replies per action item (#6299, #6102 step 2).
+    replyStatus: oc.input(zMeetingRef).output(zFollowupReplyStatus),
+    replyCheck: oc.input(zMeetingRef).output(zFollowupReplyCheckAnswer),
     wording: oc.input(zFollowupWordingAsk).output(zFollowupWording),
     noteStatus: oc.input(zMeetingRef).output(zFollowupNoteStatus),
     note: oc.input(zFollowupNoteAsk).output(zFollowupNoteAnswer),
@@ -517,6 +573,12 @@ export const meetingsContract = {
     status: oc.input(zMeetingRef).output(zDealUpdateStatus),
     propose: oc.input(zDealUpdateAsk).output(zDealUpdateAnswer),
     confirm: oc.input(zDealUpdateConfirmCall).output(zDealUpdateConfirmed),
+  },
+  // The next meeting proposed from the published minutes (#6186): `status` is code's answer for the recorder (the days an item of the minutes gives for a meeting, the default time and length, the agenda; no model),
+  // `confirm` the recorder's click that adds one block to their own calendar (R1, the existing kernel.calendar.event.add); nothing is written before it.
+  next: {
+    status: oc.input(zNextMeetingStatusInput).output(zNextMeetingStatus),
+    confirm: oc.input(zNextMeetingConfirm).output(zNextMeetingConfirmed),
   },
   // Approved minutes posted to a Slack or Microsoft Teams channel (B4, #3168): an owner or admin pastes a webhook address (sealed, never shown again); the recorder of a meeting with a published result reads the
   // exact message (`preview`), picks a channel and presses "Gửi" (`post`, R2: queues the post, which the worker's job sends through the egress guard; no model).
@@ -576,6 +638,12 @@ export const meetingsContract = {
     list: oc.input(zMinutesLinkList).output(zMinutesLinkItems),
     orgList: oc.input(zOrgMinutesLinkListInput).output(zOrgMinutesLinkList),
   },
+  // ADR-0063 (#5914): attach or detach published interview/1:1 minutes to an HR record (recorder + owner/admin, id-only markers).
+  minutesHr: {
+    list: oc.input(zMeetingsHrLinksInput).output(zMeetingsHrLinksResult),
+    attach: oc.input(zMeetingsAttachHrInput).output(zMeetingsAttachHrResult),
+    detach: oc.input(zMeetingsDetachHrInput).output(zMeetingsDetachHrResult),
+  },
   // A member's own webhook for the minutes they publish (A6, #3164): the card reads `get`, `set` makes or changes it (the secret comes back once, when it is made), `rotateSecret`, `clear` and
   // `test` (a `ping` with no meeting data). The owner's `switch` (off by default) gates all of it; nothing is sent while it is off.
   hook: {
@@ -588,6 +656,11 @@ export const meetingsContract = {
   },
   // Search across the transcript lines the caller reads (L2, #2589): plain folded text search, no model call.
   search: oc.input(zMeetingSearchInput).output(zMeetingSearchResult),
+  // Sổ quyết định (#6257): the decisions of the published minutes the caller reads, as a read with filters (list) and Vy's grounded answer across them (ask, reusing meetings.ask status).
+  decisions: {
+    list: oc.input(zDecisionRegisterInput).output(zDecisionRegister),
+    ask: oc.input(zDecisionAskInput).output(zDecisionAskAnswer),
+  },
   // How each speaker spoke (#4919): pace, filler words and the longest stretch without a pause, counted by code from the lines the caller reads. Counts and words of a fixed list only.
   speakingStyle: { get: oc.input(zSpeakingStyleInput).output(zSpeakingStyle) },
   // Ask across meetings (A3, #3161): the member's own Vy answers a question from the lines the member's own search finds, each sentence with a citation to a transcript line; nothing is stored or sent.
@@ -640,6 +713,12 @@ export const meetingsContract = {
   openPoints: {
     status: oc.input(zSummaryRef).output(zSummaryStatus),
     list: oc.input(zSummaryRef).output(zOpenPointsAnswer),
+  },
+  // A decision of the draft that contradicts an earlier one of the same series (#6097): `status` is the button, `check` the click (or the card's own run before publishing) that has the recorder's own Vy
+  // compare the draft's decisions with the published decisions of the series that the recorder reads. The answer goes to the browser and is stored nowhere; it never blocks the publish.
+  decisionConflict: {
+    status: oc.input(zSummaryRef).output(zSummaryStatus),
+    check: oc.input(zSummaryRef).output(zDecisionConflictAnswer),
   },
   // "Viết thành quy trình" (#5888): `status` is the button (the same answer as the chapters'), `propose` the click that has the recorder's own Vy draft, from the transcript, a title and numbered steps that each
   // cite the line they rest on (the run keeps the checked proposal in its private result and the answer names the run), and `save` the recorder's explicit second click, which names the run only: the server copies
@@ -726,6 +805,11 @@ export const meetingsContract = {
     get: oc.input(zWeeklyEmpty).output(zWeeklyState),
     set: oc.input(zWeeklySet).output(zWeeklyState),
   },
+  // Read-only sample meeting shown on first use (#6178): per-member permanent dismissal state.
+  sample: {
+    status: oc.input(zMeetingSampleStatusInput).output(zMeetingSampleStatus),
+    dismiss: oc.input(zMeetingSampleDismissInput).output(zMeetingSampleDismissResult),
+  },
   // Who an action item belongs to, by Vy, when code found nobody (#3921, step 2): `status` is the button (may Vy be used now), `suggest` the click that has the member's own Vy pick one of the people they may give
   // the work to from the name said in the meeting, or nobody. The model sees names only; the answer is a number the route maps to a person; nothing is stored, and a person still picks the seat and makes the task.
   assignee: {
@@ -762,6 +846,10 @@ export const meetingsContract = {
     download: oc.input(zTranscriptExportInput).output(zTranscriptExport),
     draftStore: oc.input(zTranscriptDraftStore).output(zTranscriptDraftStored),
     correct: oc.input(zTranscriptCorrect).output(zTranscriptCorrected),
+    wordMatches: oc.input(zTranscriptWordMatchesInput).output(zTranscriptWordMatches),
+    replaceWord: oc.input(zTranscriptReplaceWordCall).output(zTranscriptWordReplaced),
+    wordLookalikesStatus: oc.input(zTranscriptWordLookalikesStatusInput).output(zTranscriptWordLookalikesStatus),
+    wordLookalikes: oc.input(zTranscriptWordLookalikesInput).output(zTranscriptWordLookalikesAnswer),
     // The recorder's own Vy transcribes in the background; the recorder starts it, sees its state and copies the finished result into the draft (#2578, M4b).
     start: oc.input(zTranscribeStart).output(zTranscribeStarted),
     // The recorder stops their own run (#3033), so a lost job does not hold their slot until it expires.
@@ -833,5 +921,10 @@ export const meetingsContract = {
   readers: {
     add: oc.input(zMeetingReaderAdd).output(zMeetingReaderResult),
     remove: oc.input(zMeetingReaderRemove).output(zMeetingReaderResult),
+  },
+  // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337, Proposal 3 on #932).
+  quoteCheck: {
+    status: oc.input(zQuoteCheckInput).output(zQuoteCheckStatus),
+    check: oc.input(zQuoteCheckInput).output(zQuoteCheckAnswer),
   },
 };

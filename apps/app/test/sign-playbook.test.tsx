@@ -113,7 +113,8 @@ vi.mock('../src/lib/api.ts', async () => {
     return origInvalidate(...args);
   }) as typeof cache.current.invalidateQueries;
   return {
-    orpc: {},
+    // The AI triggers read the org's AI meter before the click (#6170); no answer here means unknown, which never blocks.
+    orpc: { ai: { meter: { queryOptions: () => ({ queryKey: ['ai', 'meter'], queryFn: () => Promise.reject(new Error('not fetched')) }) } } },
     queryClient: cache.current,
     client: {},
     errorMessage: (e: unknown) => String(e),

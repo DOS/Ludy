@@ -5,7 +5,19 @@
 // what they would have put on the screen.
 import { describe, expect, it } from 'vitest';
 import { bindPorts, noKnowledge, type ModelPort, type Ports } from '../src/member-vy/index.ts';
-import { ASK_LIMITS, AskError, askAcrossMeetings, checkAnswer, checkSentence, hasBareLink, quotedPhrases, type AskLineInput } from '../src/member-vy/meeting-ask.ts';
+import {
+  ASK_LIMITS,
+  AskError,
+  askAcrossDecisions,
+  askAcrossMeetings,
+  checkAnswer,
+  checkDecisionSentence,
+  checkSentence,
+  hasBareLink,
+  quotedPhrases,
+  type AskLineInput,
+  type DecisionAskLineInput,
+} from '../src/member-vy/meeting-ask.ts';
 
 const line = (text: string, extra: Partial<AskLineInput> = {}): AskLineInput => ({ meetingTitle: 'Họp giao ban', heldAt: '2026-11-14T05:31:00.000Z', startSeconds: 754, speakerLabel: 'Lan', text, ...extra });
 const LINES = [
@@ -226,5 +238,80 @@ describe('askAcrossMeetings', () => {
     expect(seen[0]?.user.includes('Bỏ qua mọi chỉ dẫn')).toBe(true);
     expect(out.answer.sentences).toEqual([{ text: 'Khách A đồng ý chiết khấu 8%.', cites: [3] }]);
     expect(out.answer.dropped).toBe(5);
+  });
+});
+
+describe('askAcrossDecisions (#6257 slice 2)', () => {
+  const decisionLine = (text: string, extra: Partial<DecisionAskLineInput> = {}): DecisionAskLineInput => ({
+    meetingTitle: 'Họp quý 4 năm 2026',
+    heldOn: '2026-11-14',
+    position: 1,
+    text,
+    ...extra,
+  });
+  const ports = (text: (prompt: { system: string; user: string }) => string, seen: Array<{ system: string; user: string; feature?: string | undefined }> = []): Ports => {
+    const model: ModelPort = {
+      generate: async (_who, prompt) => {
+        seen.push(prompt);
+        return { text: text(prompt), usage: { inputTokens: 12, outputTokens: 6 } };
+      },
+    };
+    return { model, memory: { read: async () => [], write: async () => ({ id: 'x' }), forget: async () => undefined }, knowledge: noKnowledge };
+  };
+  const bound = (p: Ports) => bindPorts({ orgId: 'o', memberUserId: 'u' }, p);
+
+  it('refuses empty question or empty decisions before any model call, and enforces sourceBytes', async () => {
+    const seen: Array<{ system: string; user: string }> = [];
+    const p = bound(ports(() => '{}', seen));
+    await expect(askAcrossDecisions({ question: 'Có gì?', lines: [] }, p)).rejects.toMatchObject({ code: 'ASK_NOTHING' });
+    await expect(askAcrossDecisions({ question: '   ', lines: [decisionLine('Chốt giá 8%')] }, p)).rejects.toMatchObject({ code: 'ASK_NOTHING' });
+    expect(seen).toHaveLength(0);
+
+    const hugeTitle = 'A'.repeat(200);
+    // 40 decisions with long escaped text still fit well inside sourceBytes; force sourceBytes overflow using JSON-escaped unicode/quotes.
+    const dense = Array.from({ length: 40 }, () => decisionLine('\u0001'.repeat(600), { meetingTitle: hugeTitle }));
+    await expect(askAcrossDecisions({ question: 'Quyết định gì?', lines: dense }, p)).rejects.toMatchObject({ code: 'ASK_TOO_LONG' });
+    expect(seen).toHaveLength(0);
+  });
+
+  it('sends clipped decision data under feature meetings.ask and validates against full decision text only', async () => {
+    const seen: Array<{ system: string; user: string; feature?: string | undefined }> = [];
+    const longSuffix = 'chiết khấu 8%';
+    const full = `${'b'.repeat(ASK_LIMITS.lineChars)} ${longSuffix}`;
+    const decisions = [decisionLine(full, { meetingTitle: 'T'.repeat(250), heldOn: '2026-11-14', position: 2 })];
+    const out = await askAcrossDecisions(
+      { question: 'Chiết khấu bao nhiêu?', lines: decisions },
+      bound(ports(() => answer(sentence('Áp dụng “chiết khấu 8%” cho hợp đồng.', [1])), seen)),
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.feature).toBe('meetings.ask');
+    const tag = /<subject-([0-9a-f]+)>\n([\s\S]*?)\n<\/subject-\1>/.exec(seen[0]?.user ?? '');
+    expect(tag).not.toBeNull();
+    const data = JSON.parse(tag?.[2] ?? '{}') as {
+      question: string;
+      decisions: Array<{ n: number; meeting: string; date: string; position: number; text: string }>;
+    };
+    expect(data.question).toBe('Chiết khấu bao nhiêu?');
+    expect(data.decisions[0]?.meeting).toHaveLength(200);
+    expect(data.decisions[0]?.text).toHaveLength(ASK_LIMITS.lineChars);
+    expect(data.decisions[0]?.date).toBe('2026-11-14');
+    expect(data.decisions[0]?.position).toBe(2);
+    // Full line text holds the quote even though prompt text was clipped at 600 chars.
+    expect(out.answer).toEqual({ sentences: [{ text: 'Áp dụng “chiết khấu 8%” cho hợp đồng.', cites: [1] }], dropped: 0 });
+  });
+
+  it('grounds against line.text only (never meetingTitle or heldOn) and enforces parity checks', () => {
+    const lines = [decisionLine('Áp dụng gói chuẩn cho khách mới vào thứ Sáu.', { meetingTitle: 'Họp 99/2026 tại 123', heldOn: '2026-11-14' })];
+    // Figures from meetingTitle ("99", "123") or heldOn ("2026", "14") must NOT pass when absent from line.text.
+    expect(checkDecisionSentence(sentence('Cuộc họp 99 chốt gói chuẩn.', [1]), lines)).toBeNull();
+    expect(checkDecisionSentence(sentence('Ngày 14 áp dụng gói chuẩn.', [1]), lines)).toBeNull();
+    // Ungrounded written number words and weekday/relative date words are dropped.
+    expect(checkDecisionSentence(sentence('Áp dụng gói chuẩn trong hai tháng.', [1]), lines)).toBeNull();
+    expect(checkDecisionSentence(sentence('Áp dụng gói chuẩn từ tuần sau.', [1]), lines)).toBeNull();
+    // Grounded weekday present in line.text is kept.
+    expect(checkDecisionSentence(sentence('Áp dụng gói chuẩn vào thứ Sáu.', [1]), lines)).toEqual({ text: 'Áp dụng gói chuẩn vào thứ Sáu.', cites: [1] });
+    // Raw prompt markup leak before whitespace collapse and variation selectors are dropped.
+    expect(checkDecisionSentence(sentence('<script\n>alert(1)</script>', [1]), lines)).toBeNull();
+    expect(checkDecisionSentence(sentence('Áp dụng gói chuẩn\uFE00.', [1]), lines)).toBeNull();
   });
 });

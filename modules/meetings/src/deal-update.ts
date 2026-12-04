@@ -112,11 +112,11 @@ async function linkedDeal(ctx: { trx: Trx; orgId: string; query: QueryContext['q
   return { ok: true, deal: { id: deal.value.id, title: deal.value.title, stage, version: deal.value.version, partyId: deal.value.partyId } };
 }
 
-async function recorderOf(ctx: { trx: Trx; orgId: string }, meetingId: string, userId: string): Promise<{ language: 'vi' | 'en' }> {
+async function recorderOf(ctx: { trx: Trx; orgId: string }, meetingId: string, userId: string): Promise<{ language: 'vi' | 'en'; orgVisible: boolean }> {
   const meeting = await openMeeting(ctx.trx, ctx.orgId, meetingId);
   if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy to update the deal');
-  const row = await ctx.trx.selectFrom('ludy_meetings.meeting').select('language').where('org_id', '=', ctx.orgId).where('id', '=', meetingId).executeTakeFirstOrThrow();
-  return { language: row.language === 'en' ? 'en' : 'vi' };
+  const row = await ctx.trx.selectFrom('ludy_meetings.meeting').select(['language', 'visibility']).where('org_id', '=', ctx.orgId).where('id', '=', meetingId).executeTakeFirstOrThrow();
+  return { language: row.language === 'en' ? 'en' : 'vi', orgVisible: row.visibility === 'org' };
 }
 
 // Whether the card shows, and whether Vy may be asked now. A member who did not record the meeting gets 'not_recorder' and nothing about the deal.
@@ -128,7 +128,7 @@ export const dealUpdateStatus = defineQuery({
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const none = (reason: NonNullable<DealUpdateStatus['reason']>): DealUpdateStatus =>
-      zDealUpdateStatus.parse({ meetingId: input.meetingId, available: false, enabled: false, reason, deal: null, minutesKey: null });
+      zDealUpdateStatus.parse({ meetingId: input.meetingId, available: false, enabled: false, reason, deal: null, minutesKey: null, orgVisible: false });
     if (meeting.recorder_user_id !== userId) return none('not_recorder');
     const linked = await linkedDeal(ctx, input.meetingId);
     if (!linked.ok) return none(linked.reason);
@@ -142,6 +142,7 @@ export const dealUpdateStatus = defineQuery({
       reason,
       deal: { id: linked.deal.id, title: linked.deal.title, stage: linked.deal.stage },
       minutesKey: published.key,
+      orgVisible: (await recorderOf(ctx, input.meetingId, userId)).orgVisible,
     });
   },
 });
@@ -216,6 +217,12 @@ export const dealUpdateConfirm = defineCommand({
     // republish cannot land between the key check and the write.
     await recorderOf(ctx, input.meetingId, userId);
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    // A task and its description have no audience of their own: every member reads them. A meeting for its attendees only therefore needs the recorder's own tick that the step and the note will be read by the
+    // whole organization; the card shows it, but this check is the gate (#6109). The audience is read again under the meeting lock, so a visibility changed since cannot slip past.
+    const { orgVisible } = await recorderOf(ctx, input.meetingId, userId);
+    if (!orgVisible && input.orgVisibleAck !== true) {
+      throw new DomainError('DEAL_UPDATE_AUDIENCE_UNCONFIRMED', 409, 'Cuộc họp này chỉ dành cho người dự; bước tiếp theo và ghi chú sẽ hiện cho cả công ty. Hãy xác nhận trước khi lưu');
+    }
     const linked = await linkedDeal(ctx, input.meetingId);
     if (!linked.ok) throw noDeal(linked.reason);
     // The deal named on screen is the one the meeting is linked to now (a link moved since the proposal was shown is refused, never followed).
@@ -248,9 +255,10 @@ export const dealUpdateConfirm = defineCommand({
       nextStep: stepText === null ? null : { text: stepText, dueOn },
       note,
       due,
+      orgVisibleAck: input.orgVisibleAck === true,
     });
-    // Ids, flags and counts only: the texts are the deal's and the task's, never the audit's.
-    ctx.audit({ meetingId: input.meetingId, dealId: applied.dealId, taskId: applied.taskId, noteSaved: applied.noteSaved, remindersClosed: applied.remindersClosed });
+    // Ids, flags and counts only: the texts are the deal's and the task's, never the audit's. audienceAck: the recorder ticked that the whole organization reads a meeting that was for attendees only (#6109).
+    ctx.audit({ meetingId: input.meetingId, dealId: applied.dealId, taskId: applied.taskId, noteSaved: applied.noteSaved, remindersClosed: applied.remindersClosed, audienceAck: !orgVisible });
     return zDealUpdateConfirmed.parse(applied);
   },
 });

@@ -20,7 +20,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton, fieldControl, fieldErrorId, fieldHintId } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, fieldControl, fieldErrorId, fieldHintId, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
@@ -484,12 +484,12 @@ function Row({ customer, checked, onCheck, onOpen, currency }: { customer: Payme
         {customer.email === null && <p className="mt-1 text-xs text-destructive">{t('noEmail')}</p>}
         {customer.other !== '0' && <p className="mt-1 text-xs text-subtle-foreground">{t('other', { amount: f.money(customer.other, currency) })}</p>}
       </TableCell>
-      <TableCell className={NUM}>{customer.invoiceCount}</TableCell>
-      <TableCell className={NUM}>{t('days', { count: customer.daysOverdue })}</TableCell>
-      <TableCell>
+      <TableCell data-label={t('columns.invoices')} className={NUM}>{customer.invoiceCount}</TableCell>
+      <TableCell data-label={t('columns.overdue')} className={NUM}>{t('days', { count: customer.daysOverdue })}</TableCell>
+      <TableCell data-label={t('columns.level')}>
         <Badge variant={customer.level === 3 ? 'destructive' : 'outline'}>{t(LEVEL[customer.level])}</Badge>
       </TableCell>
-      <TableCell className={NUM}>
+      <TableCell data-label={t('columns.owed')} className={NUM}>
         <OwedAmount
           total={customer.total}
           currency={currency}
@@ -498,7 +498,7 @@ function Row({ customer, checked, onCheck, onOpen, currency }: { customer: Payme
           allForeignAmounts={customer.allForeignAmounts}
         />
       </TableCell>
-      <TableCell className="text-sm text-muted-foreground">
+      <TableCell data-label={t('columns.last')} className="text-sm text-muted-foreground">
         {customer.lastReminder ? t('lastReminder', { date: f.date(customer.lastReminder.at), level: t(LEVEL[customer.lastReminder.level]) }) : t('never')}
       </TableCell>
       <TableCell className="text-right">
@@ -888,7 +888,7 @@ export function PaymentRemindersPage() {
       {list.isPending ? (
         <TableSkeleton columns={6} />
       ) : list.error ? (
-        <ErrorText>{errorMessage(list.error)}</ErrorText>
+        <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : customers.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint', { days: String(list.data?.termsDays ?? 30) })} />
       ) : (
@@ -902,7 +902,7 @@ export function PaymentRemindersPage() {
             />
             <span className="text-muted-foreground">{t('selectAll')}</span>
           </div>
-          <DataTable head={['', t('columns.customer'), t('columns.invoices'), t('columns.overdue'), t('columns.level'), t('columns.owed'), t('columns.last'), '']} numeric={[2, 3, 5]}>
+          <DataTable head={['', t('columns.customer'), t('columns.invoices'), t('columns.overdue'), t('columns.level'), t('columns.owed'), t('columns.last'), '']} numeric={[2, 3, 5]} stacked>
             {customers.map((c) => (
               <Row key={c.partyId} customer={c} currency={currency} checked={checked.has(c.partyId)} onCheck={(value) => toggle(c.partyId, value)} onOpen={() => open([c.partyId])} />
             ))}

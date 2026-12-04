@@ -15,6 +15,7 @@ import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credent
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
+import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { sweepFeeds } from './feeds.ts';
 import { SECURITY_SWEEP_MS, sweepSecuritySignals, type SecurityThresholds } from './security-signals.ts';
@@ -26,6 +27,7 @@ import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.t
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
+import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
 import {
   PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_CRON,
@@ -48,6 +50,7 @@ import {
 import type { GithubClient } from '@ludy/github';
 import { processInboundEmail, type InboundJob } from './inbound.ts';
 import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow } from './mail-events.ts';
+import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
@@ -65,7 +68,7 @@ import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetent
 import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
-import { createShredRefSync, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
+import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
 import { CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepCrmImports } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
@@ -104,6 +107,11 @@ import {
   type SignDocxMergeJob,
 } from './sign-docx-worker.ts';
 import {
+  SIGN_BULK_JOB_RETRY_LIMIT,
+  runSignBulkDispatchJob,
+  type SignBulkDispatchJob,
+} from './sign-bulk-worker.ts';
+import {
   SIGN_CLEANUP_CRON,
   SIGN_EXPIRE_SWEEP_CRON,
   SIGN_JOB_RETRY_LIMIT,
@@ -141,7 +149,12 @@ import {
   runSignHookSweep,
   type SignHookJob,
 } from './sign-hook.ts';
-import { PERIOD_BALANCE_VERIFY_CRON, runPeriodBalanceReconciliation } from './period-balance.ts';
+import {
+  PERIOD_BALANCE_VERIFY_CRON,
+  runPeriodBalanceReconciliation,
+  type PeriodBalanceReconciliationOptions,
+  type PeriodBalanceReconciliationResult,
+} from './period-balance.ts';
 import { runYearArchive } from './year-archive.ts';
 import {
   ARCHIVE_VERIFY_CRON,
@@ -170,9 +183,10 @@ import { pruneAdsStateReads } from './ads-state-prune.ts';
 import { runAdsPause, type AdsPauseJob } from './ads-pause.ts';
 import { runAdsRevoke } from './ads-revoke.ts';
 import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from './ads-sync.ts';
+import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
-import { failUndraftable, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationDraft, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleReplies, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
+import { failUndraftable, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationDraft, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
 import { runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
@@ -205,6 +219,7 @@ const REMOVE_WATCH_RETRY_LIMIT = 5;
 export const NOTIFY_COMMANDS: ReadonlyMap<string, { module: string; command: string }> = new Map<string, { module: string; command: string }>([
   ...KERNEL_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'kernel', command: 'kernel.notification.dispatch' }]),
   ...FINANCE_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'finance', command: 'finance.notification.dispatch' }]),
+  ...SIGN_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'sign', command: 'sign.notification.dispatch' }]),
   // The recorder's "minutes draft ready" notice and its mail (#3730).
   [SUMMARY_READY_EVENT, { module: 'meetings', command: 'meetings.summary.ready_notice' }],
   // A tracked word in the minutes of a new meeting, for the members who opted in and read it (#4873).
@@ -445,6 +460,17 @@ export function relayStep(
   };
 }
 
+export async function runWorkerPeriodBalanceReconciliation(
+  workerDb: Db,
+  options: PeriodBalanceReconciliationOptions = {},
+): Promise<PeriodBalanceReconciliationResult> {
+  if (workerDb.isTransaction) return await runPeriodBalanceReconciliation(workerDb, options);
+  return await workerDb
+    .transaction()
+    .setIsolationLevel('repeatable read')
+    .execute((trx) => runPeriodBalanceReconciliation(trx, options));
+}
+
 export async function relayBatch(
   workerDb: Db,
   sender: JobSender,
@@ -657,6 +683,38 @@ async function enqueueSignCaReconcile(boss: JobSender, orgId: string, requestId:
   );
 }
 
+async function enqueueSignBulkBatch(boss: JobSender, orgId: string, bulkSendId: string): Promise<void> {
+  await boss.send(
+    QUEUES.signBulkDispatch,
+    { orgId, kind: 'batch', bulkSendId } satisfies SignBulkDispatchJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signBulkDispatch, `batch-${bulkSendId}`),
+      retryLimit: SIGN_BULK_JOB_RETRY_LIMIT,
+      retryDelay: 15,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignBulkRecipientReady(
+  boss: JobSender,
+  orgId: string,
+  bulkSendId: string,
+  envelopeId: string,
+  outcome: 'passed' | 'failed',
+): Promise<void> {
+  await boss.send(
+    QUEUES.signBulkDispatch,
+    { orgId, kind: 'recipient_ready', bulkSendId, envelopeId, outcome } satisfies SignBulkDispatchJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.signBulkDispatch, `ready-${bulkSendId}-${envelopeId}`),
+      retryLimit: SIGN_BULK_JOB_RETRY_LIMIT,
+      retryDelay: 10,
+      retryBackoff: true,
+    },
+  );
+}
+
 // The daily pull of every bank feed (ADR-0039), early morning in Vietnam; a sync retries a few times, then dead-letters.
 const BANK_FEED_SYNC_CRON = '30 5 * * *';
 // The sweep that queues the e-invoices whose time to ask has come (finance.einvoice_due), every minute; the relay queues a draft the moment it is approved.
@@ -693,6 +751,8 @@ const ADS_PAUSE_SWEEP_CRON = '*/5 * * * *';
 const ADS_ACTIVATE_SWEEP_CRON = '*/10 * * * *';
 const ADS_MANAGE_SWEEP_CRON = '*/10 * * * *';
 const ADS_SYNC_RETRY_LIMIT = 3;
+// The sender domain checks (email plan 3.4, #540): a sweep every minute takes the domains that are due (at add time, on a person's request, daily).
+const EMAIL_DOMAIN_CHECK_CRON = '* * * * *';
 // A booking's event handed to a calendar write-back job: it fails only when the org's connections cannot be listed (a
 // database error), which pg-boss retries a few times, then dead-letters. A failing provider call is left to the 15 minute sweep.
 const CALENDAR_WRITEBACK_RETRY_LIMIT = 3;
@@ -1199,6 +1259,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const notes = deps.runtime.installed('notes');
   const sign = deps.runtime.installed('sign');
   const ads = deps.runtime.installed('ads');
+  const email = deps.runtime.installed('email');
   const hr = deps.runtime.installed('hr');
   const projects = deps.runtime.installed('projects');
   // A cron job of a module left out (#1471): a schedule a run with the module saved stays in pg-boss, which would queue
@@ -1361,7 +1422,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.log(`[inbound] message ${label}: over the org's daily limit, deferred to ${result.deferred}`);
         return;
       }
-      console.log(`[inbound] message ${label}: ${'bounce' in result ? `bounce report, ${result.bounce}` : 'conversation' in result ? `conversation mail, ${result.conversation}${result.reason ? ` (${result.reason})` : ''}` : result.duplicate ? 'duplicate' : `${result.fileIds.length} file(s)`}`);
+      console.log(
+        `[inbound] message ${label}: ${'bounce' in result ? `bounce report, ${result.bounce}` : 'unsubscribe' in result ? `unsubscribe, ${result.unsubscribe}` : 'conversation' in result ? `conversation mail, ${result.conversation}${result.reason ? ` (${result.reason})` : ''}` : result.duplicate ? 'duplicate' : `${result.fileIds.length} file(s)`}`,
+      );
     } catch (error) {
       // A message no org can receive (unknown or closed recipient, invalid content) is dropped, not retried.
       if (!(error instanceof DomainError && error.status !== 409 && error.status < 500)) {
@@ -1390,7 +1453,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // time with a gap. Without a mailer (tests, an embedder) queued mail stays queued.
   const mail = deps.mail;
   if (mail) {
-    const mailDeps: MailQueueDeps = { runtime: deps.runtime, ...mail, store: deps.store, ...(deps.channels?.broker ? { broker: deps.channels.broker } : {}), publicUrl: deps.appUrl ?? deps.publicUrl ?? '', workerDb: deps.workerDb };
+    const mailDeps: MailQueueDeps = {
+      runtime: deps.runtime,
+      ...mail,
+      store: deps.store,
+      ...(deps.channels?.broker ? { broker: deps.channels.broker } : {}),
+      publicUrl: deps.appUrl ?? deps.publicUrl ?? '',
+      apiPublicUrl: deps.publicUrl ?? deps.appUrl ?? '',
+      workerDb: deps.workerDb,
+    };
     const sendMail = async (job: { data: MailJob; retryCount: number } | undefined, gap: number) => {
       if (!job) return;
       const label = job.data.messageId.slice(0, 8);
@@ -1422,6 +1493,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
   const mailTimer = mail ? setInterval(() => void mailSweep(), MAIL_SWEEP_MS) : null;
   void mailSweep();
+
+  let emailCampaignSweeping = false;
+  const emailCampaignSweep = async () => {
+    if (emailCampaignSweeping || !mail || !deps.runtime.installed('email')) return;
+    emailCampaignSweeping = true;
+    try {
+      await sweepEmailCampaigns(deps.workerDb, deps.runtime);
+    } catch (error) {
+      console.error(`[email.campaign] sweep: ${mailErrorCode(error)}`);
+    } finally {
+      emailCampaignSweeping = false;
+    }
+  };
+  const emailCampaignTimer = mail && deps.runtime.installed('email') ? setInterval(() => void emailCampaignSweep(), EMAIL_CAMPAIGN_SWEEP_MS) : null;
+  void emailCampaignSweep();
 
   await boss.work<SignOutJob>(QUEUES.signOut, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
@@ -1493,6 +1579,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         await pruneStaleCalendarAgenda({ workerDb: deps.workerDb }).catch((error: unknown) => {
           opsAlert('[meetings-retention] ALERT the nightly calendar agenda prune failed; the error is in the worker log', error);
         });
+        await pruneStaleBriefDrafts({ workerDb: deps.workerDb }).catch((error: unknown) => {
+          opsAlert('[meetings-retention] ALERT the nightly brief draft prune failed; the error is in the worker log', error);
+        });
       }
       // The original file and the per-order amounts of marketplace reports decided 90 days ago (#2516, ADR-0045 point 8). The database lists only decided reports of the two
       // marketplace kinds; its own failure is alerted and never stops the rest.
@@ -1530,6 +1619,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           })
           .catch((error: unknown) => {
             opsAlert('[projects-roadmap-cleanup] ALERT the nightly roadmap OTP cleanup failed; the error is in the worker log', error);
+          });
+        await sweepPortalOtpCleanup({ runtime: deps.runtime, workerDb: deps.workerDb })
+          .then((res) => {
+            if (res.deleted > 0) console.log(`[projects-portal-cleanup] orgs=${res.orgs} otps=${res.deleted}`);
+          })
+          .catch((error: unknown) => {
+            opsAlert('[projects-portal-cleanup] ALERT the nightly client portal OTP cleanup failed; the error is in the worker log', error);
           });
       }
       if (deps.runtime.installed('ads')) {
@@ -1587,16 +1683,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.archiveVerify, ARCHIVE_VERIFY_CRON, null, { tz: RETENTION_TZ, missed: 'once', retryLimit: 0, expireInSeconds: 14400 });
   }
 
-  // The period balance reconciliation (#1284): nightly, the deltas the posting definer appended compared with the
-  // journal lines. A difference fails the job at once (retryLimit 0); pg-boss keeps the failed job and the prober
-  // alerts on the dead letter (docs/runbooks/incidents.md). A finance job: worked only with the module (#1471).
+  // The period balance reconciliation (#1284, incremental in #1415): nightly, checks entries posted since the last
+  // clean run (and runs a full pass every 7 days or when queued with {"full": true}). A difference fails the job at once
+  // (retryLimit 0); pg-boss keeps the failed job and the prober alerts on the dead letter (docs/runbooks/incidents.md).
+  // A finance job: worked only with the module (#1471).
   if (finance) {
-    await background.add(QUEUES.periodBalanceVerify, () => boss.work(QUEUES.periodBalanceVerify, { batchSize: 1 }, async () => {
+    await background.add(QUEUES.periodBalanceVerify, () => boss.work<{ full?: boolean } | null>(QUEUES.periodBalanceVerify, { batchSize: 1 }, async ([job]) => {
       const started = Date.now();
       const elapsed = () => `${Math.round((Date.now() - started) / 1000)} s`;
+      const forceFull = job?.data?.full === true;
       try {
-        await runPeriodBalanceReconciliation(deps.workerDb);
-        console.log(`[period-balance] deltas match the journal lines (${elapsed()})`);
+        const result = await runWorkerPeriodBalanceReconciliation(deps.workerDb, { forceFull, overlapSeconds: 60 });
+        console.log(`[period-balance] verified (${result.mode}) ${result.checkedEntries} entry/entries in ${result.durationMs} ms (${elapsed()})`);
       } catch (error) {
         console.error(`[period-balance] ALERT after ${elapsed()}: ${error instanceof Error ? error.message : 'reconciliation could not run'}`);
         throw error;
@@ -1894,10 +1992,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           enqueueSeal: (orgId, envelopeId) => enqueueSignSeal(boss, orgId, envelopeId),
           enqueueTemplateInspect: (orgId, templateId) => enqueueSignTemplateInspect(boss, orgId, templateId),
           enqueueCaReconcile: (orgId, requestId) => enqueueSignCaReconcile(boss, orgId, requestId),
+          enqueueBulkDispatch: (orgId, bulkSendId) => enqueueSignBulkBatch(boss, orgId, bulkSendId),
         });
-        if (recovered.inspect > 0 || recovered.seal > 0 || recovered.caReconcile > 0) {
+        if (recovered.inspect > 0 || recovered.seal > 0 || recovered.caReconcile > 0 || recovered.bulk > 0) {
           console.log(
-            `[sign-work-recovery] re-queued inspect=${recovered.inspect} seal=${recovered.seal} ca=${recovered.caReconcile}`,
+            `[sign-work-recovery] re-queued inspect=${recovered.inspect} seal=${recovered.seal} ca=${recovered.caReconcile} bulk=${recovered.bulk}`,
           );
         }
       } catch (error) {
@@ -1929,6 +2028,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
     });
     await boss.schedule(QUEUES.signCleanup, SIGN_CLEANUP_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    await boss.work<SignBulkDispatchJob>(
+      QUEUES.signBulkDispatch,
+      { batchSize: 1, localConcurrency: 2 },
+      async ([job]) => {
+        if (!job) return;
+        const done = await runSignBulkDispatchJob({ runtime: deps.runtime }, job.data);
+        if (done.status !== 'skipped_app_off') {
+          console.log(
+            `[sign-bulk] ${job.data.bulkSendId.slice(0, 8)} (${job.data.kind}): processed=${done.processed} failed=${done.failed}`,
+          );
+        }
+      },
+    );
   } else {
     await dropCron(QUEUES.signExpireSweep);
     await dropCron(QUEUES.signCleanup);
@@ -2512,6 +2624,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.adsSync);
   }
 
+  // Email sender domains (email plan 3.4, #540): the sweep that reads the DNS records of the domains that are due and records what it found. Without the
+  // deployment's DNS reader (deps.mail.dns) nothing is claimed and the domains wait.
+  const emailDns = deps.mail?.dns;
+  if (email && emailDns) {
+    await boss.work(QUEUES.emailDomainCheck, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const done = await runEmailDomainChecks({ runtime: deps.runtime, workerDb: deps.workerDb, dns: emailDns });
+      if (done.checked > 0 || done.failed > 0) console.log(`[email] ${done.checked} domain(s) checked, ${done.failed} failed`);
+    });
+    await boss.schedule(QUEUES.emailDomainCheck, EMAIL_DOMAIN_CHECK_CRON, {}, { tz: RETENTION_TZ, missed: 'once' });
+  } else {
+    await dropCron(QUEUES.emailDomainCheck);
+  }
+
   // The revoke at the platform of a closed ads connection's token (#2296, W2-1): a sweep with no data, every minute, whether or not a platform is
   // configured: with no revoker or no credential key the copies wait (nothing is recorded, so a configuration fix restores the revoke) and the seventh day ends them.
   if (ads) {
@@ -2662,7 +2788,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
 
   if (conversationPublishers && conversationBroker) {
-    await boss.work<ConversationJob | ConversationSyncJob | ConversationAttachmentJob | ConversationChatJob>(QUEUES.conversationsReply, { batchSize: 1 }, async ([job]) => {
+    await boss.work<ConversationJob | ConversationSyncJob | ConversationAttachmentJob | ConversationChatJob>(QUEUES.conversationsReply, { batchSize: 1, includeMetadata: true }, async ([job]) => {
       if (!job) return;
       // Telegram bot chats switched on or off (#3132): the webhook is set or deleted with the bot token only this worker opens; ids only in the job. The
       // webhook's address is the API's own origin (PUBLIC_URL, where webhooks are answered), not the web app's.
@@ -2692,7 +2818,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (deps.nativePush) void nativePushSweep(job.data.orgId);
         return;
       }
-      const outcome = await runConversationJob(sendDeps, job.data);
+      const jobParts = 'singletonKey' in job && typeof job.singletonKey === 'string' ? job.singletonKey.split(':') : null;
+      const hideEventId =
+        job.data.action === 'hide' &&
+        jobParts?.length === 5 &&
+        jobParts[1] === QUEUES.conversationsReply &&
+        jobParts[2] === 'hide' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobParts[4] ?? '')
+          ? jobParts[4]
+          : undefined;
+      const outcome = await runConversationJob(sendDeps, { ...job.data, ...(hideEventId ? { hideEventId } : {}) });
       console.log(`[conversations] ${job.data.action} ${job.data.messageId}: ${outcome}`);
     });
   }
@@ -3260,7 +3395,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (done.resealed + done.failed + done.leftActive + done.leftInactive + done.leftWaiting > 0) {
         console.log(
           `[credential-reseal] resealed ${done.resealed}, failed ${done.failed}; left under an older key: ${done.leftActive} active, ${done.leftInactive} to reconnect` +
-            (done.leftWaiting > 0 ? `, ${done.leftWaiting} team chat alerts waiting for the Social module (keep CREDENTIAL_KEY_PREVIOUS)` : ''),
+            (done.leftWaiting > 0 ? `, ${done.leftWaiting} waiting for disabled modules (keep CREDENTIAL_KEY_PREVIOUS)` : ''),
         );
       }
       // Key ids and counts only (#1888): never a token or an envelope.
@@ -3895,6 +4030,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   docIndex: typeof row.payload.docIndex === 'number' ? row.payload.docIndex : 1,
                 });
               }
+              if (sign && row.type === 'sign.bulk.queued') {
+                await enqueueSignBulkBatch(boss, row.org_id, String(row.payload.bulkSendId));
+              }
+              if (sign && row.type === 'sign.bulk.recipient_ready') {
+                await enqueueSignBulkRecipientReady(
+                  boss,
+                  row.org_id,
+                  String(row.payload.bulkSendId),
+                  String(row.payload.envelopeId),
+                  row.payload.outcome === 'passed' ? 'passed' : 'failed',
+                );
+              }
               let signDocxRecoveryError: unknown;
               let signKycRecoveryError: unknown;
               if (sign && row.type === 'kernel.org.apps_changed' && row.payload.module === 'sign' && row.payload.enabled === true) {
@@ -3907,6 +4054,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   enqueueSeal: (orgId, envelopeId) => enqueueSignSeal(boss, orgId, envelopeId),
                   enqueueTemplateInspect: (orgId, templateId) => enqueueSignTemplateInspect(boss, orgId, templateId),
                   enqueueCaReconcile: (orgId, requestId) => enqueueSignCaReconcile(boss, orgId, requestId),
+                  enqueueBulkDispatch: (orgId, bulkSendId) => enqueueSignBulkBatch(boss, orgId, bulkSendId),
                 }).catch((error: unknown) => console.error('[relay] sign pending work on apps_changed', error));
                 await sweepSignPendingKycWork({
                   workerDb: deps.workerDb,
@@ -4202,7 +4350,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (row.type === 'kernel.conversation.reply_queued' || row.type === 'kernel.conversation.hide_queued') {
                 const messageId = String(row.payload.messageId);
                 const action = row.type === 'kernel.conversation.reply_queued' ? 'reply' : 'hide';
-                const job = { orgId: row.org_id, messageId, connectionId: String(row.payload.connectionId), action } satisfies ConversationJob;
+                const hideAttempt = typeof row.payload.hideAttempt === 'number' && Number.isInteger(row.payload.hideAttempt) && row.payload.hideAttempt >= 1 ? row.payload.hideAttempt : undefined;
+                const job = {
+                  orgId: row.org_id,
+                  messageId,
+                  connectionId: String(row.payload.connectionId),
+                  action,
+                  ...(action === 'hide' && hideAttempt !== undefined ? { hideAttempt } : {}),
+                } satisfies ConversationJob;
                 if (deps.channels?.publishers && deps.channels.broker) {
                   await boss.send(QUEUES.conversationsReply, job, {
                     singletonKey: jobKey(row.org_id, QUEUES.conversationsReply, `${action}:${messageId}:${row.event_id}`),
@@ -4212,7 +4367,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   });
                 } else {
                   // No channel to send through here: the message fails visibly instead of waiting for a job that will never exist.
-                  await failUnsendable(deps.runtime, job);
+                  await failUnsendable(deps.runtime, { ...job, ...(action === 'hide' ? { hideEventId: row.event_id } : {}) });
                 }
               }
               // A visitor's booking (#1318): the worker confirms or refuses it as the system.
@@ -4567,6 +4722,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       // Meta's data deletion requests that name conversations (CV6, #2305), the same callback as the Ads one above.
       await runConversationDeletions({ runtime: deps.runtime, workerDb: deps.workerDb });
       await sweepStaleReplies({ workerDb: deps.workerDb, runtime: deps.runtime });
+      await sweepStaleHides({ workerDb: deps.workerDb, runtime: deps.runtime });
       await reconcileTelegramDisplacements({ workerDb: deps.workerDb, runtime: deps.runtime });
       // What the webhook did not bring (CV5b, #2329): the recent history of an account that is due (the first read of a new or
       // reconnected one, then hourly) and the name of a customer who has none yet, for the providers whose adapters can read them. The
@@ -4706,6 +4862,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (socialTimer) clearInterval(socialTimer);
     if (removeTimer) clearInterval(removeTimer);
     if (mailTimer) clearInterval(mailTimer);
+    if (emailCampaignTimer) clearInterval(emailCampaignTimer);
     if (evergreenTimer) clearInterval(evergreenTimer);
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);

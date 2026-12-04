@@ -21,6 +21,8 @@ export const NOTIFICATION_KINDS = {
   // About 30 minutes before the next meeting of a series: how many of my items from the previous meeting are still open (#3542). It holds a count and the previous meeting, no title.
   // And the recorder's "minutes draft ready" notice (#3730): it holds no text of the draft, and the same switch turns off its email. And the opt-in "meetings today" notice (#3955): a count and a link, no title; the same switch turns off its email.
   meetings: ['meetings.series_open_items', 'meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert'],
+  // Pre-send internal approval workflow notices for eSign (#6346, #6347): zero free-text detail ({ round }).
+  sign: ['sign.approval_requested', 'sign.approval_approved', 'sign.approval_changes_requested'],
 } as const;
 export type KnownNotificationKind = (typeof NOTIFICATION_KINDS)[keyof typeof NOTIFICATION_KINDS][number];
 
@@ -36,7 +38,12 @@ export const kindKey = (kind: KnownNotificationKind) => kind.replace('.', '_') a
 // Kinds shown but never turned off, so not in the settings: a notice an action waits on (#1678: a personal-data erasure
 // deletes the private items it names once their authors were told; #4069: an AI app connected before its Engage reads existed can now read the Hộp thư, bookings and ads, and its owner is
 // told once whatever they muted, because it is about their own consent).
-export const REQUIRED_NOTIFICATION_KINDS = ['kernel.personal_data_notice', 'kernel.mcp_engage_reads', 'kernel.telegram_chat_displaced'] as const;
+export const REQUIRED_NOTIFICATION_KINDS = [
+  'kernel.personal_data_notice',
+  'kernel.mcp_engage_reads',
+  'kernel.telegram_chat_displaced',
+  'email.guard_paused',
+] as const;
 type ShownNotificationKind = KnownNotificationKind | (typeof REQUIRED_NOTIFICATION_KINDS)[number];
 
 export const isKnownKind = (kind: string): kind is ShownNotificationKind =>
@@ -59,8 +66,11 @@ export type NotificationTarget =
   | { to: 'meetings' }
   | { to: 'ads' }
   | { to: 'channels' }
+  | { to: 'email' }
   | { to: 'agents' }
-  | { to: 'aiConnections' };
+  | { to: 'aiConnections' }
+  | { to: 'signEnvelope'; id: string }
+  | { to: 'signEnvelopes' };
 
 // What an item opens: the proposal waiting for approval, the Inbox (where a file that failed to read is listed), the
 // bank account with lines to look at, the tax-portal check, the ledger, where the period is locked, or My work, where
@@ -124,6 +134,12 @@ export function notificationTarget(item: {
     // The Engage reads notice (#4069) opens the AI connections screen, where each connected app is listed and can be disconnected.
     case 'kernel.mcp_engage_reads':
       return { to: 'aiConnections' };
+    case 'email.guard_paused':
+      return { to: 'email' };
+    case 'sign.approval_requested':
+    case 'sign.approval_approved':
+    case 'sign.approval_changes_requested':
+      return item.subjectId ? { to: 'signEnvelope', id: item.subjectId } : { to: 'signEnvelopes' };
     default:
       return null;
   }
@@ -204,7 +220,7 @@ export function parseNotificationsSearch(search: Record<string, unknown>): Notif
 
 const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.original_flagged']);
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
-const ENGAGE_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced']);
+const ENGAGE_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced', 'email.guard_paused']);
 const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads']);
 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */

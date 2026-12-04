@@ -1,4 +1,4 @@
-import { CAREERS_PAGE_PREFIX, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, notFound, redirect, type ErrorComponentProps } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -21,6 +21,7 @@ import {
 } from './lib/extension-connect.ts';
 import { signOut } from './lib/session-actions.ts';
 import { AdsPage } from './routes/ads.tsx';
+import { EmailPage } from './routes/email.tsx';
 import { AdsCampaignsPage } from './routes/ads-campaigns.tsx';
 import { AgentsPage } from './routes/agents.tsx';
 import { AiConnectionsPage } from './routes/ai-connections.tsx';
@@ -49,8 +50,8 @@ import { OnboardingPage } from './routes/onboarding.tsx';
 import { OpeningBalancePage } from './routes/opening-balance.tsx';
 import { OrgLayout } from './routes/org-layout.tsx';
 import { ResetPasswordPage } from './routes/reset-password.tsx';
-import { SettingsAccountingPage, SettingsAppsPage, SettingsBookingsPage, SettingsConnectionsPage, SettingsDataPage, SettingsMembersPage, SettingsNotificationsPage, SettingsOrgPage, SettingsQuotesPage, SettingsSalesPage, SettingsSecurityPage } from './routes/settings/pages.tsx';
-import { legacySettingsTab, SETTINGS_CARD, SETTINGS_TAB_TO } from './routes/settings/tabs.ts';
+import { SettingsAccountingPage, SettingsAppsPage, SettingsConnectionsPage, SettingsDataPage, SettingsMembersPage, SettingsOrgPage, SettingsSalesPage, SettingsSecurityPage } from './routes/settings/pages.tsx';
+import { legacySettingsTab, MOVED_SETTINGS_PAGES, SETTINGS_CARD, SETTINGS_TAB_TO } from './routes/settings/tabs.ts';
 import { SocialPage } from './routes/social.tsx';
 import { SocialImportPage } from './routes/social-import.tsx';
 import { SocialSnippetsPage } from './routes/social-snippets.tsx';
@@ -101,6 +102,7 @@ import { DealsPage } from './routes/deals.tsx';
 import { NotesPage } from './routes/notes.tsx';
 import { MyWorkPage } from './routes/my-work.tsx';
 import { MeetingsPage } from './routes/meetings.tsx';
+import { MeetingSamplePage } from './routes/meeting-sample.tsx';
 import { MeetingDetailPage } from './routes/meeting-detail.tsx';
 import { MeetingRecordPage } from './routes/meeting-record.tsx';
 import { MeetingMinutesPage } from './routes/meeting-minutes.tsx';
@@ -129,6 +131,7 @@ import { Toaster } from './components/toaster.tsx';
 import { VersionBanner } from './components/version-banner.tsx';
 import { FixedAssetsPage } from './routes/fixed-assets.tsx';
 import { SignCeremonyPage } from './routes/sign-ceremony.tsx';
+import { SignBulkBatchDetailPage, SignBulkPage, parseSignBulkSearch } from './routes/sign-bulk.tsx';
 import { SignDirectPage } from './routes/sign-direct.tsx';
 import { SignEnvelopeDetailPage } from './routes/sign-envelope-detail.tsx';
 import { SignEnvelopesPage } from './routes/sign-envelopes.tsx';
@@ -145,6 +148,7 @@ import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boo
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
 import { PublicPortalPage } from './routes/portal.$token.tsx';
 import { PublicCareersPage } from './routes/careers-public.tsx';
+import { InterviewBookingPublicPage } from './routes/interview-booking-public.tsx';
 
 async function requireSession() {
   await enforceSessionGuard({
@@ -378,6 +382,14 @@ const publicCareersRoute = createRoute({
     const { orgSlug } = publicCareersRoute.useParams();
     return <PublicCareersPage orgSlug={orgSlug} />;
   },
+});
+
+// 1-time candidate interview slot-picker page (#6012, Stage 9D): /-/interview#<token>, no account and zero CAPTCHA.
+const publicInterviewBookingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: HR_INTERVIEW_BOOKING_PAGE_PATH,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: InterviewBookingPublicPage,
 });
 
 // Accept links are /-/invite#<token>. The token is moved from the address bar to storage before the sign-in
@@ -730,7 +742,7 @@ const socialPlanPrintRoute = createRoute({
   validateSearch: parsePlanSearch,
   component: SocialPlanPrintPage,
 });
-// Settings is eleven tabs, each its own screen (#3589); the first keeps the address `settings`. ?invite=<email> fills the invite form: onboarding sends a firm here to invite the new client's
+// Settings is eight tabs, each its own screen (#3589, merged from eleven in lean nav F9, #4799); the first keeps the address `settings`. ?invite=<email> fills the invite form: onboarding sends a firm here to invite the new client's
 // contact (issue #324), and the form is on the members tab. An old link to a card of the single page (`settings#quote-settings`, `settings#integrations`...) goes to the tab that holds it, with its #fragment.
 const parseSettingsSearch = (search: Record<string, unknown>): { invite?: string } => (typeof search.invite === 'string' ? { invite: search.invite.slice(0, 320) } : {});
 // `?todayMail=off` on the notifications tab shows the one-click turn-off of the daily brief (#2406).
@@ -747,13 +759,39 @@ const settingsRoute = createRoute({
 });
 const settingsMembersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/members', validateSearch: parseSettingsSearch, component: SettingsMembersPage });
 const settingsAppsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/apps', component: SettingsAppsPage });
-const settingsBookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/bookings', component: SettingsBookingsPage });
 const settingsSalesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/sales', component: SettingsSalesPage });
-const settingsQuotesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/quotes', component: SettingsQuotesPage });
 const settingsAccountingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/accounting', component: SettingsAccountingPage });
 const settingsConnectionsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/connections', component: SettingsConnectionsPage });
-const settingsNotificationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/notifications', validateSearch: parseTodayMailSearch, component: SettingsNotificationsPage });
-const settingsSecurityRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/security', component: SettingsSecurityPage });
+// The pages that were merged into another (lean nav F9, #4799) keep their addresses: an old link, a mail, a bookmark lands on the page that holds the card now, with its #fragment (the card its page held when the link names none) and its search.
+const movedSettingsRedirect = (page: keyof typeof MOVED_SETTINGS_PAGES, params: unknown, search: { todayMail?: 'off' }, hash: string) => {
+  const moved = MOVED_SETTINGS_PAGES[page];
+  return redirect({ to: SETTINGS_TAB_TO[moved.tab], params: { slug: (params as { slug: string }).slug }, search: search as never, hash: hash.replace(/^#/, '') || moved.card, replace: true });
+};
+const settingsBookingsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'settings/bookings',
+  validateSearch: parseTodayMailSearch,
+  beforeLoad: ({ params, search, location }) => {
+    throw movedSettingsRedirect('settings/bookings', params, search, location.hash);
+  },
+});
+const settingsQuotesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'settings/quotes',
+  validateSearch: parseTodayMailSearch,
+  beforeLoad: ({ params, search, location }) => {
+    throw movedSettingsRedirect('settings/quotes', params, search, location.hash);
+  },
+});
+const settingsNotificationsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'settings/notifications',
+  validateSearch: parseTodayMailSearch,
+  beforeLoad: ({ params, search, location }) => {
+    throw movedSettingsRedirect('settings/notifications', params, search, location.hash);
+  },
+});
+const settingsSecurityRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/security', validateSearch: parseTodayMailSearch, component: SettingsSecurityPage });
 const settingsDataRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/data', component: SettingsDataPage });
 // The audit log (#672): owners and admins only, which the page checks and the server enforces.
 // ?targetType=&targetId= (and the other filters) open it filtered: a decided proposal links here (#1445).
@@ -767,7 +805,7 @@ const notificationsRoute = createRoute({
   path: 'notifications',
   validateSearch: parseNotificationsSearch,
   beforeLoad: ({ params, search }) => {
-    if (search.todayMail === 'off') throw redirect({ to: SETTINGS_TAB_TO.notifications, params: { slug: (params as { slug: string }).slug }, search: { todayMail: 'off' as const }, hash: SETTINGS_CARD.todayMail, replace: true });
+    if (search.todayMail === 'off') throw redirect({ to: SETTINGS_TAB_TO.security, params: { slug: (params as { slug: string }).slug }, search: { todayMail: 'off' as const }, hash: SETTINGS_CARD.todayMail, replace: true });
   },
   component: NotificationsPage,
 });
@@ -817,6 +855,11 @@ const meetingRecordRoute = createRoute({ getParentRoute: () => orgRoute, path: '
     ...(typeof search.agendaId === 'string' ? { agendaId: search.agendaId } : {}),
   }),
 });
+const meetingSampleRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'meetings/sample',
+  component: MeetingSamplePage,
+});
 const meetingDetailRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'meetings/$id',
@@ -837,6 +880,7 @@ const meetingMinutesRoute = createRoute({
 });
 // The ad accounts' spend and results, read only, with the ads module (ADR-0040, #2217): ?account= the account shown and
 // ?range= the period. A group of the Social app on the rail.
+const emailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'email', component: EmailPage });
 const adsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads', validateSearch: parseAdsSearch, component: AdsPage });
 // The campaign builder of the ads module (W1c, #2295): ?draft= is the draft open in the builder. An item of the Marketing group, after the figures.
 const adsCampaignsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads/campaigns', validateSearch: parseCampaignsSearch, component: AdsCampaignsPage });
@@ -849,6 +893,17 @@ const projectDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: '
 const signEnvelopesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes', component: SignEnvelopesPage });
 const signEnvelopeDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes/$id', component: SignEnvelopeDetailPage });
 const signTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/templates', component: SignTemplatesPage });
+const signBulkRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'sign/bulk',
+  validateSearch: parseSignBulkSearch,
+  component: SignBulkPage,
+});
+const signBulkDetailRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'sign/bulk/$batchId',
+  component: SignBulkBatchDetailPage,
+});
 const signVerifyRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/verify', component: SignVerifyPage });
 const signSettingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/settings', component: SignSettingsPage });
 
@@ -883,6 +938,7 @@ const routeTree = rootRoute.addChildren([
   publicRoadmapRoute,
   publicPortalRoute,
   publicCareersRoute,
+  publicInterviewBookingRoute,
   shareRoute,
   socialPlanPrintRoute,
   meetingMinutesRoute,
@@ -897,7 +953,7 @@ const routeTree = rootRoute.addChildren([
   calendarOAuthCallbackRoute,
   meetingPlatformOAuthCallbackRoute,
   marketplaceOAuthCallbackRoute,
-  orgRoute.addChildren([orgIndexRoute, overviewRoute, accountingOverviewRoute, inboxRoute, inboxDetailRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, fixedAssetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingDetailRoute, adsRoute, adsCampaignsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, overviewRoute, accountingOverviewRoute, inboxRoute, inboxDetailRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, fixedAssetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, adsRoute, adsCampaignsRoute, emailRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });

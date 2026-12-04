@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { contextTokenKeyBytes } from '@ludy/kernel-runtime';
 import { parseExternalAgentEnv, type ExternalAgentHttpConfig } from '@ludy/agent';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
@@ -21,6 +22,7 @@ import { MAX_OAUTH_PROVIDERS, parseOauthProviders } from './auth-oauth-providers
 import { SIGNUP_POLICIES, parseAllowedDomains } from './auth-signup-policy.ts';
 import { WEBHOOK_ENV } from './alert.ts';
 import { parseAllowedOrigins } from './cors.ts';
+import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { exportSealer } from './export-seal.ts';
 import { STAGING_MAX_AGE_MS } from './retention.ts';
 
@@ -85,6 +87,13 @@ const schema = z.object({
     z
       .url({ protocol: /^https?$/ })
       .refine((v) => URL.canParse(v) && new URL(v).origin === v, 'APP_URL is an origin only (scheme, host, optional port; no path, query, user information or trailing slash)')
+      .optional(),
+  ),
+  // Dedicated user-content origin for untrusted sandboxed HTML previews (e.g. email template previews, #541). Unset: PUBLIC_URL.
+  USER_CONTENT_URL: optional.pipe(
+    z
+      .url({ protocol: /^https?$/ })
+      .refine((v) => URL.canParse(v) && new URL(v).origin === v, 'USER_CONTENT_URL is an origin only (scheme, host, optional port; no path, query, user information or trailing slash)')
       .optional(),
   ),
   // The exact origins whose pages may call this API from a browser (#2261), comma separated: the web app's origin in a
@@ -401,6 +410,13 @@ const schema = z.object({
   CREDENTIAL_KEY: optional,
   CREDENTIAL_KEY_FILE: optional,
   CREDENTIAL_KEY_PREVIOUS: optional,
+  // Dedicated HMAC-SHA256 key ring for signed Email E6 unsubscribe and preference links (/-/u/<token> and
+  // mailto:unsubscribe+<token>@INBOUND_DOMAIN; #543, Email plan 3.8 & 3.11): 32 random bytes as base64 or 64 hex
+  // characters, kept separate from every other deployment key. EMAIL_UNSUBSCRIBE_KEY_PREVIOUS holds comma-separated
+  // previous keys accepted during rotation (at least 12 months of overlap).
+  EMAIL_UNSUBSCRIBE_KEY: optional,
+  EMAIL_UNSUBSCRIBE_KEY_FILE: optional.pipe(z.string().startsWith('/', 'EMAIL_UNSUBSCRIBE_KEY_FILE is an absolute path').optional()),
+  EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: optional,
   // The MCP endpoint and its embedded OAuth 2.1 authorization server (ADR-0051 decision 2, ADR-0032, #2975). Off by default. On: OAUTH_JWKS is the
   // private key set (a JSON Web Key Set with at least one ES256 key that has a `kid`) the access tokens are signed with, OAUTH_COOKIE_KEYS signs the
   // authorization server's short-lived cookies (one or more secrets of 32 characters or more, comma separated, the first signs), and APP_URL, when set,
@@ -654,6 +670,9 @@ const schema = z.object({
   // (docs/runbooks/meetings-zoom.md). Needs the OAuth app above. Unset: no route; the sweep alone lists. The token it replaces is kept while Zoom may still sign with it (a rotation in the app, then here).
   ZOOM_WEBHOOK_SECRET_TOKEN: optional,
   ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS: optional,
+  // The Zoom meeting bot's doorbell (L4b, #6079, ADR-0052): 'on' lets the signed Zoom webhook above take Realtime Media Streams notices; its one meaning is the Zoom RTMS path of the meeting bot. Off by default and off in every deployment until the bot's other slices exist.
+  // It needs the secret token above; with it off the notices are answered and ignored.
+  MEETINGS_BOT_ZOOM_RTMS: z.enum(['on', 'off']).default('off'),
   // Google Meet transcripts (Meetings C2, #3174): a Google OAuth web client of its own for the Meet connection (not the calendar's, so the calendar consent stays narrow), with the sensitive scope
   // meetings.space.readonly on its consent screen, the Google Meet REST API on in its project and the redirect URL APP_URL/meetings/oauth/google_meet/callback (docs/runbooks/meetings-google.md). Off by default:
   // with neither set there is no Google Meet adapter and no Google Meet connection. Both or neither. The value of the calendar's client may be used here if the owner decides so.
@@ -762,9 +781,6 @@ const schema = z.object({
   MEETINGS_DESKTOP_CAPTURE: z.enum(['on', 'off']).default('off'),
   // The meeting bot (ADR-0052 L4b, #6080): off until its slices exist and the owner's open questions are answered. With this off meetings.bot.start refuses with BOT_OFF and nothing else of Meetings changes.
   MEETINGS_BOT: z.enum(['on', 'off']).default('off'),
-  // The Zoom RTMS part of the bot (ADR-0052 L4b, #6081): the grant carries the stream's server_urls, checked against a fixed Zoom host allowlist and signed by the kernel. That slice (minting the grant from the doorbell, #6091) is not built, so
-  // this stays off and MEETINGS_BOT=on without it refuses to boot: the bot's routes and command exist, but no deployment may switch the bot on before its URLs are checked.
-  MEETINGS_BOT_ZOOM_RTMS: z.enum(['on', 'off']).default('off'),
   // The languages besides vi and en a member's Vy may translate a meeting INTO (E3, #3186): a comma-separated list from zh, ja, ko, empty (none) by default. Each is a separate switch because each needs a
   // native reader's check of its quality before a deployment offers it; it works only where MEETINGS_SUMMARY is on. An unknown name stops the boot, so a typo never silently leaves a language off.
   MEETINGS_TRANSLATION_LANGUAGES: optional.transform((value, ctx): readonly TranslationFlaggedTarget[] => {
@@ -801,6 +817,8 @@ const schema = z.object({
   SMTP_USER: optional,
   SMTP_PASS: optional,
   SMTP_FROM: optional,
+  // The sending provider's SPF include (for example spf.resend.com): the sender domain check wants it in the org's SPF record, and the Email screen shows it (email plan 3.4, #540). Unset: the check wants an SPF record that does not allow everyone.
+  MAIL_SPF_INCLUDE: optional,
   // The provider of Ludy's own mails (#539, #4960, Email plan §3.9): smtp (the settings above; off without SMTP_HOST),
   // resend (RESEND_API_KEY; SMTP_FROM, on a domain verified at Resend, stays the sender; RESEND_WEBHOOK_SECRET whsec_...),
   // or ses (Amazon SES v2 HTTP API with SES_REGION, SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, optional SES_CONFIGURATION_SET
@@ -1012,9 +1030,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`invalid configuration: ${fields}`);
   }
   const raw = parsed.data;
-  if (raw.MEETINGS_BOT === 'on' && raw.MEETINGS_BOT_ZOOM_RTMS !== 'on') {
-    throw new Error('invalid configuration: MEETINGS_BOT=on needs MEETINGS_BOT_ZOOM_RTMS=on (the bot is not switched on before the stream addresses of its grant are checked, #6081)');
-  }
   if (!raw.AUTH_ISSUER) {
     throw new Error('set AUTH_ISSUER to the issuer of your Supabase Auth access tokens (bundled: GOTRUE_JWT_ISSUER)');
   }
@@ -1140,6 +1155,56 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.ARCHIVE_STORE === 's3' && !config.ARCHIVE_S3_BUCKET) throw new Error('ARCHIVE_STORE=s3 needs ARCHIVE_S3_BUCKET');
   // Fails the boot on a malformed key rather than at the first export or download.
   exportSealer(config);
+  const tryDecodeKey = (raw: string | undefined): Buffer | null => {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, 'hex');
+    const decoded = Buffer.from(trimmed, 'base64');
+    return decoded.byteLength === 32 && decoded.toString('base64') === trimmed ? decoded : null;
+  };
+  const tryDecodeContextKey = (raw: string | undefined): Buffer | null => {
+    if (!raw) return null;
+    try {
+      return contextTokenKeyBytes(raw);
+    } catch {
+      return null;
+    }
+  };
+  const assertSeparateUnsubKey = (candidateRaw: string, candidateBytes: Buffer, label: string) => {
+    for (const [otherName, otherVal] of [
+      ['EXPORT_ENCRYPTION_KEY', config.EXPORT_ENCRYPTION_KEY],
+      ['CREDENTIAL_KEY', config.CREDENTIAL_KEY],
+      ['LUDY_CONTEXT_TOKEN_KEY', config.LUDY_CONTEXT_TOKEN_KEY],
+      ['AUTH_JWT_SECRET', config.AUTH_JWT_SECRET],
+      ['INBOUND_SECRET', config.INBOUND_SECRET],
+    ] as const) {
+      if (!otherVal) continue;
+      const otherBytes = otherName === 'LUDY_CONTEXT_TOKEN_KEY' ? tryDecodeContextKey(otherVal) : tryDecodeKey(otherVal);
+      if (candidateRaw.trim() === otherVal.trim() || (otherBytes !== null && candidateBytes.equals(otherBytes))) {
+        throw new Error(`${label} must be separate from ${otherName}`);
+      }
+    }
+  };
+  const currentUnsubKey = config.EMAIL_UNSUBSCRIBE_KEY ? parseUnsubscribeKey(config.EMAIL_UNSUBSCRIBE_KEY) : null;
+  if (config.EMAIL_UNSUBSCRIBE_KEY !== undefined && currentUnsubKey !== null) {
+    if (/change-?me/i.test(config.EMAIL_UNSUBSCRIBE_KEY)) throw new Error('EMAIL_UNSUBSCRIBE_KEY still has a sample value');
+    assertSeparateUnsubKey(config.EMAIL_UNSUBSCRIBE_KEY, currentUnsubKey, 'EMAIL_UNSUBSCRIBE_KEY');
+  }
+  if (config.EMAIL_UNSUBSCRIBE_KEY_PREVIOUS !== undefined) {
+    if (config.EMAIL_UNSUBSCRIBE_KEY === undefined && config.EMAIL_UNSUBSCRIBE_KEY_FILE === undefined) {
+      throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is set without EMAIL_UNSUBSCRIBE_KEY or EMAIL_UNSUBSCRIBE_KEY_FILE');
+    }
+    const prevParts = config.EMAIL_UNSUBSCRIBE_KEY_PREVIOUS.split(',').map((part) => part.trim()).filter((part) => part !== '');
+    if (prevParts.length === 0) throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS is empty');
+    for (const part of prevParts) {
+      if (/change-?me/i.test(part)) throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS still has a sample value');
+      const parsed = parseUnsubscribeKey(part);
+      assertSeparateUnsubKey(part, parsed, 'EMAIL_UNSUBSCRIBE_KEY_PREVIOUS');
+      if (currentUnsubKey && parsed.equals(currentUnsubKey)) {
+        throw new Error('EMAIL_UNSUBSCRIBE_KEY_PREVIOUS contains EMAIL_UNSUBSCRIBE_KEY: remove it once rotation overlap ends');
+      }
+    }
+  }
   if (config.REFUSAL_AUDIT_RESERVE_PER_ACTOR > config.REFUSAL_AUDIT_LIMIT_PER_ACTOR) {
     throw new Error('REFUSAL_AUDIT_RESERVE_PER_ACTOR must not exceed REFUSAL_AUDIT_LIMIT_PER_ACTOR');
   }
@@ -1338,6 +1403,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // 16 at least: an unsigned URL validation challenge hands anyone the HMAC of a plainToken they choose, so a short token could be guessed offline. Zoom's own are random and about 22 characters.
     if (value !== undefined && !/^\S{16,200}$/.test(value)) throw new Error(`${name} is the secret token of the Zoom app: 16 to 200 characters, no whitespace`);
   }
+  if (config.MEETINGS_BOT_ZOOM_RTMS === 'on' && config.ZOOM_WEBHOOK_SECRET_TOKEN === undefined) throw new Error('MEETINGS_BOT_ZOOM_RTMS=on needs ZOOM_WEBHOOK_SECRET_TOKEN');
   if (config.ZOOM_WEBHOOK_SECRET_TOKEN !== undefined && !config.ZOOM_OAUTH_CLIENT_ID) throw new Error('ZOOM_WEBHOOK_SECRET_TOKEN needs ZOOM_OAUTH_CLIENT_ID and ZOOM_OAUTH_CLIENT_SECRET');
   if (config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS !== undefined && config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS === config.ZOOM_WEBHOOK_SECRET_TOKEN) throw new Error('ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS is the same as ZOOM_WEBHOOK_SECRET_TOKEN: remove it');
   if (config.CALENDAR_MICROSOFT_TENANT && !/^(?:common|organizations|consumers|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63})$/.test(config.CALENDAR_MICROSOFT_TENANT)) throw new Error('CALENDAR_MICROSOFT_TENANT is common, organizations, consumers, a directory id or a verified domain');
@@ -1587,6 +1653,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     if (config.APP_URL !== undefined && !config.APP_URL.startsWith('https://')) {
       throw new Error('APP_URL is where people open the app and every link in mail points at it; a public APP_URL must be https');
+    }
+    if (config.USER_CONTENT_URL !== undefined && !config.USER_CONTENT_URL.startsWith('https://')) {
+      throw new Error('USER_CONTENT_URL serves sandboxed user-content previews on a public deployment; it must be https');
     }
     // A browser origin on plain http (a laptop's dev server) is no caller of a public API.
     if (config.CORS_ALLOWED_ORIGINS.some((origin) => !origin.startsWith('https://'))) {

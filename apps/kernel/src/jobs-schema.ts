@@ -119,6 +119,8 @@ export const QUEUES = {
   misaAmisPush: 'finance-misa-amis-push',
   // Created by the ads core migration (20261115120000): an ad account's sync (ADR-0040, #2217).
   adsSync: 'ads-sync',
+  // Created by the email core migration (20270412070000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
+  emailDomainCheck: 'email-domain-check',
   // Created by the conversations migration (20261118120000): a reply or a hide of the conversation core, ids only in its data (#2303).
   conversationsReply: 'kernel-conversation-reply',
   // Created by the conversation drafts migration (20261119200000): Vy's draft of a reply to a customer's message, ids only in its data (#2310).
@@ -148,6 +150,7 @@ export const QUEUES = {
   signCaReconcile: 'sign-ca-reconcile',
   signExpireSweep: 'sign-expire-sweep',
   signCleanup: 'sign-cleanup',
+  signBulkDispatch: 'sign-bulk-dispatch',
   // Worker-side sandboxed PDF/DOCX CV text extraction via crove-extract (#4446 Stage 5D, T12).
   hrCvExtract: 'hr-cv-extract',
   // Created by the eSign webhooks migration (20270316100000): signed HMAC outbound webhook delivery and its minute sweep (#4440).
@@ -288,6 +291,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The ad platform adapters (channels.adPlatforms, @ludy/ad-platform): the offline sandbox reaches nothing, the real ones
   // (Meta from A2, #2218) the host of their platform, each through its own host-bound fetch.
   [QUEUES.adsSync]: ['provider:ad_platform'],
+  // The sender domain check reads TXT records through the DNS reader that rides the mail dependency (deps.mail.dns, @ludy/mail): resolver lookups only, no HTTP.
+  [QUEUES.emailDomainCheck]: ['provider:mail'],
   // The platform's reply and hide calls of the conversation core, through the publishers' conversation adapters (the offline sandbox reaches nothing).
   [QUEUES.conversationsReply]: CHANNELS,
   // The model reads a thread's text and writes the draft (packages/agent's ConversationWriter): the AI endpoint, nothing else.
@@ -316,6 +321,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.signCaReconcile]: 'none',
   [QUEUES.signExpireSweep]: 'none',
   [QUEUES.signCleanup]: 'none',
+  [QUEUES.signBulkDispatch]: 'none',
   // HR CV extraction talks only to the internal crove-extract sandbox and shared BlobStore (#4446).
   [QUEUES.hrCvExtract]: 'none',
   // eSign outbound webhooks (#4440): one signed HTTPS POST per delivery to an owner/admin-configured receiver URL through postSigned (egressFetch), and a sweep that reads and updates the database only.
@@ -348,6 +354,7 @@ export function queueEgress(queue: string): JobEgress {
 const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.agentWake]: 'stately',
   [QUEUES.adsSync]: 'stately',
+  [QUEUES.emailDomainCheck]: 'stately',
   [QUEUES.mcpWake]: 'stately',
   [QUEUES.meetingHook]: 'stately',
   [QUEUES.meetingChat]: 'stately',
@@ -355,6 +362,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.signPdfInspect]: 'exclusive',
   [QUEUES.signPdfSeal]: 'exclusive',
   [QUEUES.signCaReconcile]: 'exclusive',
+  [QUEUES.signBulkDispatch]: 'exclusive',
   [QUEUES.signHookDeliver]: 'stately',
   [QUEUES.projectsGithubHydrate]: 'stately',
   [QUEUES.projectsGithubOutbound]: 'stately',

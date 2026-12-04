@@ -56,7 +56,17 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
   };
   const toFigures = async () => {
     await page.getByTestId('ads-settings-back').click();
-    await expect(totals).toBeVisible();
+    // Wait for the figures shell (not totals, which only mounts once an account's first sync arrives).
+    await expect(page.getByRole('heading', { name: 'Quảng cáo', level: 1 })).toBeVisible();
+    await expect(page.getByTestId('ads-settings-link')).toBeVisible();
+  };
+  const saveSettings = async () => {
+    const save = settings.getByRole('button', { name: 'Lưu cài đặt' });
+    await save.click();
+    // Disabled either while pending (with data-loading) or once refreshed with no remaining changes.
+    await expect(save).toBeDisabled();
+    await expect(save).not.toHaveAttribute('data-loading');
+    await expect(save).toBeDisabled();
   };
 
   await test.step('Ads is an item of the "Thêm" group of the Engage app on the rail', async () => {
@@ -120,7 +130,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await totals.getByRole('button', { name: 'Chọn loại kết quả' }).click();
     await expect(settings).toBeVisible();
     await settings.getByLabel('Loại kết quả được tính').selectOption('purchase');
-    await settings.getByRole('button', { name: 'Lưu cài đặt' }).click();
+    await saveSettings();
     await expect(page.getByRole('status').filter({ hasText: 'Đã lưu cài đặt tài khoản quảng cáo.' })).toBeVisible();
     await toFigures();
     await expect(stat(totals, 'Kết quả')).toHaveText(/[1-9]/);
@@ -145,7 +155,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
 
   await test.step('with the advertising expense account, each month with spend sits beside the books, and the difference is shown', async () => {
     await settings.getByLabel('Tài khoản chi phí quảng cáo trong sổ').fill('6421');
-    await settings.getByRole('button', { name: 'Lưu cài đặt' }).click();
+    await saveSettings();
     await toFigures();
     await expect(books.getByRole('columnheader', { name: 'Nền tảng báo' })).toBeVisible();
     await expect(books.getByRole('columnheader', { name: 'Đã ghi sổ' })).toBeVisible();
@@ -237,23 +247,35 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
   await test.step('a second test account, in dollars, is not set beside the books in dong', async () => {
     await page.goto(`/o/${slug}/ads`);
     await toSettings();
+    const firstAccountId = new URL(page.url()).searchParams.get('account');
+    expect(firstAccountId).toMatch(/^[0-9a-f-]{36}$/);
     await page.getByRole('button', { name: 'Kết nối tài khoản thử khác' }).click();
     const form = page.getByRole('form', { name: 'Kết nối tài khoản quảng cáo thử' });
     await form.getByLabel('Tên tài khoản quảng cáo').fill('Quảng cáo bằng đô la');
     await form.getByLabel('Đơn vị tiền').selectOption('USD');
     await form.getByRole('button', { name: 'Kết nối tài khoản thử' }).click();
-    // The new account is shown, still in the settings; the figures are one click back.
+    // toSettings() already placed the first account's UUID in ?account=, so wait until the connect form closes,
+    // the refreshed account list includes both accounts, ?account= switches to the new account, and the back link
+    // targets it before navigating back to figures.
+    await expect(form).toHaveCount(0);
+    const picker = page.getByLabel('Tài khoản quảng cáo', { exact: true });
+    await expect(picker.locator('option')).toHaveCount(2);
+    await expect.poll(() => new URL(page.url()).searchParams.get('account')).not.toBe(firstAccountId);
     await expect(page).toHaveURL(/\/ads\?.*account=[0-9a-f-]{36}/);
+    const secondAccountId = new URL(page.url()).searchParams.get('account') ?? '';
+    expect(secondAccountId).toMatch(/^[0-9a-f-]{36}$/);
+    await expect(picker).toHaveValue(secondAccountId);
+    await expect(page.getByTestId('ads-settings-back')).toHaveAttribute('href', new RegExp(`account=${secondAccountId}`));
     await toFigures();
     await expect(page.getByText('Tiền tệ USD, múi giờ America/Los_Angeles')).toBeVisible({ timeout: 90_000 });
+    await expect(totals).toBeVisible({ timeout: 30_000 });
     // Each account is picked from the list, and the address keeps the pick.
-    const picker = page.getByLabel('Tài khoản quảng cáo', { exact: true });
     await expect(picker.locator('option')).toHaveCount(2);
     await page.getByLabel('Khoảng thời gian').selectOption('last13Months');
     await expect(stat(totals, 'Chi phí quảng cáo')).toHaveText(/[1-9]/, { timeout: 60_000 });
     await toSettings();
     await settings.getByLabel('Tài khoản chi phí quảng cáo trong sổ').fill('6421');
-    await settings.getByRole('button', { name: 'Lưu cài đặt' }).click();
+    await saveSettings();
     await toFigures();
     await expect(books.getByText('Sổ sách ghi bằng đồng, còn tài khoản này tính bằng USD', { exact: false })).toBeVisible();
     await expect(books.getByRole('table')).toHaveCount(0);

@@ -49,7 +49,15 @@ function build(botOn: boolean) {
     DATABASE_URL: 'postgres://localhost/x',
     AUTH_JWT_SECRET: 'unit-test-jwt-secret-0123456789abcdef',
     AUTH_ISSUER: 'crove-auth',
-    ...(botOn ? { MEETINGS_BOT: 'on', MEETINGS_BOT_ZOOM_RTMS: 'on' } : {}),
+    ...(botOn
+      ? {
+          MEETINGS_BOT: 'on',
+          MEETINGS_BOT_ZOOM_RTMS: 'on',
+          ZOOM_OAUTH_CLIENT_ID: 'zoomtestclient01',
+          ZOOM_OAUTH_CLIENT_SECRET: 'test-only-not-real',
+          ZOOM_WEBHOOK_SECRET_TOKEN: 'zoom-secret-token-not-real-0001',
+        }
+      : {}),
   });
   // A runtime whose org-less database answers "no such grant or token" for every call and counts the calls.
   const runtime = {

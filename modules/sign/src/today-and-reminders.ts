@@ -49,6 +49,8 @@ export interface SignTodayEnvelopeRow {
   expires_at: Date | string | null;
   declined_at: Date | string | null;
   decline_acknowledged_at?: Date | string | null;
+  approval_status?: string | null;
+  approval_decided_at?: Date | string | null;
   updated_at: Date | string;
 }
 
@@ -84,9 +86,16 @@ function declinedTitle(days: number): TodayTitle {
  */
 export function signTodayItemsOf(
   rows: readonly SignTodayEnvelopeRow[],
-  options: { userId: string; role: MemberRole | null; now: Date; totalCount?: number | undefined },
+  options: {
+    userId: string;
+    role: MemberRole | null;
+    now: Date;
+    totalCount?: number | undefined;
+    countersignEnvelopeIds?: ReadonlySet<string> | undefined;
+    pendingApprovalEnvelopeIds?: ReadonlySet<string> | undefined;
+  },
 ): TodayItem[] {
-  const { userId, role, now } = options;
+  const { userId, role, now, countersignEnvelopeIds, pendingApprovalEnvelopeIds } = options;
   if (role === null || role === 'viewer') return [];
 
   const nowMs = now.getTime();
@@ -104,6 +113,77 @@ export function signTodayItemsOf(
     if (!canAccessEnvelopeRow(visibilityCtx, row)) continue;
 
     const href = `/sign/envelopes/${row.id}`;
+
+    if (row.status === 'draft') {
+      if (row.approval_status === 'pending' && pendingApprovalEnvelopeIds?.has(row.id)) {
+        prioritized.push({
+          priority: 0,
+          sortMs: 0,
+          envelopeId: row.id,
+          item: {
+            kind: 'proposal',
+            app: 'sign',
+            id: `approval-waiting:${row.id}`,
+            title: { key: 'sign.approvalWaiting', params: {} },
+            href,
+          },
+        });
+        continue;
+      }
+      if (
+        row.approval_status === 'changes_requested' &&
+        (row.created_by === userId || role === 'owner' || role === 'admin')
+      ) {
+        const updatedMs = row.approval_decided_at ? toDate(row.approval_decided_at).getTime() : toDate(row.updated_at).getTime();
+        prioritized.push({
+          priority: 0,
+          sortMs: -updatedMs,
+          envelopeId: row.id,
+          item: {
+            kind: 'flag',
+            app: 'sign',
+            id: `approval-changes:${row.id}`,
+            title: { key: 'sign.approvalChangesRequested', params: {} },
+            severity: 'warn',
+            href,
+          },
+        });
+        continue;
+      }
+      if (
+        row.approval_status === 'approved' &&
+        (row.created_by === userId || role === 'owner' || role === 'admin')
+      ) {
+        prioritized.push({
+          priority: 1,
+          sortMs: 0,
+          envelopeId: row.id,
+          item: {
+            kind: 'proposal',
+            app: 'sign',
+            id: `approval-ready:${row.id}`,
+            title: { key: 'sign.approvalReadyToSend', params: {} },
+            href,
+          },
+        });
+      }
+      continue;
+    }
+
+    if (countersignEnvelopeIds?.has(row.id) && (row.status === 'sent' || row.status === 'in_progress')) {
+      prioritized.push({
+        priority: 0,
+        sortMs: 0,
+        envelopeId: row.id,
+        item: {
+          kind: 'proposal',
+          app: 'sign',
+          id: `countersign:${row.id}`,
+          title: { key: 'sign.countersignReady', params: {} },
+          href,
+        },
+      });
+    }
 
     if (row.status === 'declined') {
       if (row.decline_acknowledged_at !== undefined && row.decline_acknowledged_at !== null) continue;
@@ -205,11 +285,21 @@ export const signToday = defineQuery({
 
     const isDeclinedRecentExpr = sql<boolean>`status = 'declined' AND decline_acknowledged_at IS NULL AND COALESCE(declined_at, updated_at) >= ${declinedCutoff}`;
     const isExpiringSoonExpr = sql<boolean>`status IN ('sent', 'in_progress') AND expires_at IS NOT NULL AND expires_at > ${now} AND expires_at <= ${expiringUntil}`;
+    const isCountersignReadyExpr = sql<boolean>`status IN ('sent', 'in_progress') AND inspect_status = 'passed' AND (expires_at IS NULL OR expires_at > ${now}) AND EXISTS (SELECT 1 FROM ludy_sign.signer s WHERE s.org_id = ludy_sign.envelope.org_id AND s.envelope_id = ludy_sign.envelope.id AND s.user_id = ${ctx.actor.userId}::uuid AND s.status IN ('pending', 'viewed') AND s.signer_role IN ('signer', 'approver'))`;
+    const isApprovalWaitingExpr = sql<boolean>`status = 'draft' AND approval_status = 'pending' AND EXISTS (SELECT 1 FROM ludy_sign.envelope_approval_step st WHERE st.org_id = ludy_sign.envelope.org_id AND st.envelope_id = ludy_sign.envelope.id AND st.round = ludy_sign.envelope.approval_round AND st.approver_user_id = ${ctx.actor.userId}::uuid AND st.status = 'pending')`;
+    const isDraftOwnerOrAdminExpr =
+      ctx.role === 'owner' || ctx.role === 'admin'
+        ? sql<boolean>`TRUE`
+        : sql<boolean>`created_by = ${ctx.actor.userId}::uuid`;
+    const isApprovalChangesExpr = sql<boolean>`status = 'draft' AND approval_status = 'changes_requested' AND (${isDraftOwnerOrAdminExpr})`;
+    const isApprovalReadyExpr = sql<boolean>`status = 'draft' AND approval_status = 'approved' AND (${isDraftOwnerOrAdminExpr})`;
 
     let base = ctx.trx
       .selectFrom('ludy_sign.envelope')
       .where('org_id', '=', ctx.orgId)
-      .where(sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}))`);
+      .where(
+        sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}) OR (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) OR (${isApprovalReadyExpr}))`,
+      );
     base = applyEnvelopeVisibilityFilter(base, ctx);
     base = applyMeetingMinutesVisibilityFilter(base, ctx);
 
@@ -223,11 +313,20 @@ export const signToday = defineQuery({
         'expires_at',
         'declined_at',
         'decline_acknowledged_at',
+        'approval_status',
+        'approval_decided_at',
         'updated_at',
+        sql<boolean>`(${isCountersignReadyExpr})`.as('is_countersign_ready'),
+        sql<boolean>`(${isApprovalWaitingExpr})`.as('is_approval_waiting'),
       ])
-      .orderBy(sql`CASE WHEN status = 'declined' THEN 0 ELSE 1 END ASC`)
       .orderBy(
-        sql`CASE WHEN status = 'declined' THEN NULL ELSE expires_at END ASC NULLS FIRST`,
+        sql`CASE WHEN status = 'declined' THEN 0 WHEN (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) THEN 1 ELSE 2 END ASC`,
+      )
+      .orderBy(
+        sql`CASE WHEN status = 'declined' THEN NULL WHEN (${isCountersignReadyExpr}) THEN expires_at ELSE NULL END ASC NULLS LAST`,
+      )
+      .orderBy(
+        sql`CASE WHEN status = 'declined' THEN NULL WHEN (${isCountersignReadyExpr}) THEN NULL ELSE expires_at END ASC NULLS FIRST`,
       )
       .orderBy(
         sql`CASE WHEN status = 'declined' THEN COALESCE(declined_at, updated_at) ELSE NULL END DESC NULLS LAST`,
@@ -235,6 +334,9 @@ export const signToday = defineQuery({
       .orderBy('id', 'asc')
       .limit(SIGN_TODAY_ROW_LIMIT)
       .execute();
+
+    const countersignSet = new Set(rows.filter((r) => r.is_countersign_ready).map((r) => r.id));
+    const approvalWaitingSet = new Set(rows.filter((r) => r.is_approval_waiting).map((r) => r.id));
 
     let totalCount: number | undefined;
     if (rows.length === SIGN_TODAY_ROW_LIMIT) {
@@ -246,6 +348,8 @@ export const signToday = defineQuery({
       userId: ctx.actor.userId,
       role: ctx.role,
       now,
+      ...(countersignSet.size > 0 ? { countersignEnvelopeIds: countersignSet } : {}),
+      ...(approvalWaitingSet.size > 0 ? { pendingApprovalEnvelopeIds: approvalWaitingSet } : {}),
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },

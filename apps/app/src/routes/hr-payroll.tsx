@@ -45,7 +45,7 @@ import {
 } from '../components/hr-stage8c-panels.tsx';
 import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TOTAL_RULE, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
@@ -474,7 +474,7 @@ export function Payslip({ lineId, onClose }: { lineId: string; onClose: () => vo
   const f = useFormat();
   const q = useQuery({ ...orpc.hr.payroll.lines.payslip.queryOptions({ input: { lineId } }), ...ONCE });
   if (q.isPending) return <TableSkeleton columns={2} rows={4} />;
-  if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
+  if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const p: HrPayslip = q.data;
   const b = p.breakdown as unknown as PayrollBreakdown;
   const { bonus: bonusAmount, retroPay: retroPayAmount, kpiCommission: kpiCommissionAmount = '0' } = splitBonusAndRetroPay(b, p.inputs);
@@ -1248,7 +1248,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
     },
   });
   if (q.isPending) return <TableSkeleton columns={7} />;
-  if (q.error) return <ErrorText>{errorMessage(q.error)}</ErrorText>;
+  if (q.error) return <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />;
   const s = q.data;
   const draft = s.run.status === 'draft';
   const hasPayLines = s.lines.some((l) => l.kind === 'pay');
@@ -1380,16 +1380,17 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {adjusting && <AdjustForm sheet={s} approvedRuns={approvedRuns} onClose={() => setAdjusting(false)} />}
       <DataTable
         stickyFirstCol
+        stacked
         head={[t('employee'), t('gross'), t('employeeInsurance'), t('pit'), t('net'), t('employerCost'), '']}
         numeric={[1, 2, 3, 4, 5]}
         foot={
           <TableRow>
             <TableCell className="font-medium">{t('totals')}</TableCell>
-            <TableCell className={NUM}>{f.money(s.totals.gross, 'VND')}</TableCell>
-            <TableCell className={NUM}>{f.money(s.totals.employeeInsurance, 'VND')}</TableCell>
-            <TableCell className={NUM}>{f.money(s.totals.pit, 'VND')}</TableCell>
-            <TableCell className={NUM}>{f.money(s.totals.net, 'VND')}</TableCell>
-            <TableCell className={`${NUM} font-medium`} data-testid="hr-employer-total">
+            <TableCell data-label={t('gross')} className={NUM}>{f.money(s.totals.gross, 'VND')}</TableCell>
+            <TableCell data-label={t('employeeInsurance')} className={NUM}>{f.money(s.totals.employeeInsurance, 'VND')}</TableCell>
+            <TableCell data-label={t('pit')} className={NUM}>{f.money(s.totals.pit, 'VND')}</TableCell>
+            <TableCell data-label={t('net')} className={NUM}>{f.money(s.totals.net, 'VND')}</TableCell>
+            <TableCell data-label={t('employerCost')} className={`${NUM} font-medium`} data-testid="hr-employer-total">
               {f.money(s.totals.employerCost, 'VND')}
             </TableCell>
             <TableCell />
@@ -1416,11 +1417,11 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
                   );
                 })}
               </TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.gross, 'VND') : '-'}</TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.employeeInsurance, 'VND') : '-'}</TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.pit, 'VND') : '-'}</TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.net, 'VND') : '-'}</TableCell>
-              <TableCell className={NUM}>{l.figures ? f.money(l.figures.employerCost, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('gross')} className={NUM}>{l.figures ? f.money(l.figures.gross, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('employeeInsurance')} className={NUM}>{l.figures ? f.money(l.figures.employeeInsurance, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('pit')} className={NUM}>{l.figures ? f.money(l.figures.pit, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('net')} className={NUM}>{l.figures ? f.money(l.figures.net, 'VND') : '-'}</TableCell>
+              <TableCell data-label={t('employerCost')} className={NUM}>{l.figures ? f.money(l.figures.employerCost, 'VND') : '-'}</TableCell>
               <TableCell className="text-right">
                 <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setShown(open ? null : l.id)} data-testid="hr-line-open">
                   {open ? t('close') : t('detail')}
@@ -1615,15 +1616,15 @@ export function HrPayrollPage() {
           ) : rows.length === 0 ? (
             <Empty title={t('empty')} hint={t('emptyHint')} />
           ) : (
-            <DataTable head={[t('month'), t('statusLabel'), t('people'), t('net'), '']} numeric={[2, 3]}>
+            <DataTable head={[t('month'), t('statusLabel'), t('people'), t('net'), '']} numeric={[2, 3]} stacked>
               {rows.map((r) => (
                 <TableRow key={r.id} data-testid="hr-run-row">
                   <TableCell>{r.month}</TableCell>
                   <TableCell>
                     <Badge variant={r.status === 'draft' ? 'secondary' : 'brand'}>{t(`status.${r.status}`)}</Badge>
                   </TableCell>
-                  <TableCell className={NUM}>{r.lines}</TableCell>
-                  <TableCell className={NUM}>{f.money(r.totals.net, 'VND')}</TableCell>
+                  <TableCell data-label={t('people')} className={NUM}>{r.lines}</TableCell>
+                  <TableCell data-label={t('net')} className={NUM}>{f.money(r.totals.net, 'VND')}</TableCell>
                   <TableCell className="text-right">
                     <Button variant="ghost" size="sm" onClick={() => setOpen(r.id)} data-testid="hr-run-view">
                       {t('open')}

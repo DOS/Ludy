@@ -194,6 +194,40 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_client_portal.sql',
       // #6023 (eSign Slice 7c-4): org_purge restates the full table list with ludy_sign.envelope_page_text added.
       'ludy_kernel_org_purge_sign_vault_pages.sql',
+      // #6022 (eSign Slice 7c-2): org_purge restates the full table list with ludy_sign.envelope_comment added.
+      'ludy_kernel_org_purge_sign_comments.sql',
+      // #5914 (ADR-0063 Slice B): org_purge restates the full table list with ludy_hr.record_minutes and ludy_meetings.minutes_hr_link added.
+      'ludy_kernel_org_purge_hr_record_minutes.sql',
+      // #6124 (preserve morning_brief_lines for unchanged kept meetings): ludy_meetings.personal_erase is restated without its unconditional morning_brief_lines DELETE while retaining the unchanged translation DELETE; its body is never read as a source.
+      'ludy_meetings_personal_erase_keep_brief_lines.sql',
+      // #540 (Email E3): org_purge restates the full table list with ludy_email.dkim_key and ludy_email.sender_domain added.
+      'ludy_kernel_org_purge_email.sql',
+      // #6178 (meetings sample on first use): org_purge restates the full table list with ludy_meetings.sample_dismissal added.
+      'ludy_kernel_org_purge_meetings_sample_dismissal.sql',
+      // #6012 (HR Stage 9D): org_purge restates the full table list with ludy_hr.interview_booking_link added before ludy_hr.interview_scorecard.
+      'ludy_kernel_org_purge_stage9d.sql',
+      // #6010 (HR Stage 9B): org_purge restates the full table list with ludy_hr.dependent_request added.
+      'ludy_kernel_org_purge_stage9b.sql',
+      // #541 (Email E4): org_purge restates the full table list with ludy_email.template_version and ludy_email.template added.
+      'ludy_kernel_org_purge_email_templates.sql',
+      // #6009 (HR Stage 9A S9-1): org_purge restates the full table list with ludy_hr.attendance_correction_request and ludy_hr.comp_off_entry added.
+      'ludy_kernel_org_purge_stage9a.sql',
+      // #5894 (Projects Client Portals Slice 2): org_purge restates the full table list with ludy_projects.portal_otp, portal_feedback, and portal_update added.
+      'ludy_projects_client_portal_slice2.sql',
+      // #542 (Email E5): org_purge restates the full table list with ludy_email consent/signup tables and ludy_kernel.contact_point added.
+      'ludy_kernel_org_purge_email_consent.sql',
+      // #5309 (non-December fiscal year TT99 switch): org_purge restates the full table list with ludy_kernel.tax_profile deleted inside the ludy.org_purge window.
+      'ludy_kernel_tax_profile_fiscal_year_guard_regime.sql',
+      // #543 (Email E6): org_purge restates the full table list with ludy_email.unsubscribe_revocation deleted inside the ludy.org_purge window.
+      'ludy_kernel_org_purge_email_unsubscribe.sql',
+      // #6296 (eSign Slice 8a bulk send): org_purge restates the full table list with ludy_sign.bulk_send_recipient and ludy_sign.bulk_send added.
+      'ludy_kernel_org_purge_sign_bulk.sql',
+      // #544 (Email E7): org_purge restates the full table list with ludy_email E7 campaign/audience/marketing_setting tables added.
+      'ludy_kernel_org_purge_email_campaigns.sql',
+      // #545 (Email E8): org_purge restates the full table list with ludy_email.campaign_link added.
+      'ludy_kernel_org_purge_email_analytics.sql',
+      // #6346 (eSign Slice 9a pre-send internal approvals): org_purge restates the full table list with ludy_sign.envelope_approval_step and ludy_sign.template_approver added.
+      'ludy_kernel_org_purge_sign_approval.sql',
       // #6080 (meeting bot session): the purge restatement that adds ludy_meetings.bot_session restates the whole list, the translation table included; its body is the previous one.
       'ludy_kernel_org_purge_bot_session.sql',
     ]);

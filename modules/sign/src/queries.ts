@@ -22,6 +22,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { isSignAiStoppedOnTrx } from './ai.ts';
+import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './approval.ts';
 import { signSignalQueries } from './signals.ts';
 import { signApiKeyQueries } from './api-keys.ts';
 import {
@@ -30,6 +31,7 @@ import {
   renderStarterContractPdf,
 } from './contract-drafter.ts';
 import { formatEnvelopeDeposit, signDepositQueries } from './deposit.ts';
+import { signCommentQueries } from './comments.ts';
 import { signDocxConvertQueries } from './docx-convert.ts';
 import { signDossierQueries } from './dossier.ts';
 import { signEnvelopeDocumentQueries } from './envelope-documents.ts';
@@ -52,6 +54,7 @@ import type { SignFieldForSeal, SignSignerForSeal } from './sealing.ts';
 import { SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE } from './sign-mail.ts';
 import {
   SIGN_WRITERS,
+  isDirectLinkEnvelopeInTrx,
   parseDetectedTags,
   parseFieldCondition,
   parseFieldFormula,
@@ -118,6 +121,9 @@ export const envelopeList = defineQuery({
         'decline_acknowledged_at',
         'voided_at',
         'expired_at',
+        'approval_mode',
+        'approval_status',
+        'approval_round',
         'version',
         'created_by',
         'created_at',
@@ -181,6 +187,29 @@ export const envelopeList = defineQuery({
       rows.map((r) => r.id),
     );
 
+    const waitingForMyApprovalSet = new Set<string>();
+    if (actorUserId !== null) {
+      const pendingStepRows = await ctx.trx
+        .selectFrom('ludy_sign.envelope_approval_step')
+        .select(['envelope_id', 'round'])
+        .where('org_id', '=', ctx.orgId)
+        .where(
+          'envelope_id',
+          'in',
+          rows.map((r) => r.id),
+        )
+        .where('approver_user_id', '=', actorUserId)
+        .where('status', '=', 'pending')
+        .where('round', '>', 0)
+        .execute();
+      const roundByEnv = new Map(rows.map((r) => [r.id, r.approval_round]));
+      for (const st of pendingStepRows) {
+        if (roundByEnv.get(st.envelope_id) === st.round) {
+          waitingForMyApprovalSet.add(st.envelope_id);
+        }
+      }
+    }
+
     return {
       items: rows.map((r) => {
         const counts = summaryByEnvelope.get(r.id);
@@ -211,6 +240,10 @@ export const envelopeList = defineQuery({
           createdBy: r.created_by,
           createdAt: new Date(r.created_at).toISOString(),
           updatedAt: new Date(r.updated_at).toISOString(),
+          approvalMode: r.approval_mode,
+          approvalStatus: r.approval_status,
+          approvalRound: r.approval_round,
+          waitingForMyApproval: r.status === 'draft' && r.approval_status === 'pending' && waitingForMyApprovalSet.has(r.id),
           signerSummary: {
             total: counts?.total ?? 0,
             signed: counts?.signed ?? 0,
@@ -432,6 +465,7 @@ export const envelopeGet = defineQuery({
         'id',
         'envelope_id',
         'role_key',
+        'user_id',
         'routing_order',
         'signer_role',
         'role_label',
@@ -486,42 +520,49 @@ export const envelopeGet = defineQuery({
     }
 
     const fields = await ctx.trx
-      .selectFrom('ludy_sign.field')
+      .selectFrom('ludy_sign.field as f')
+      .leftJoin('ludy_sign.envelope_document as d', (join) =>
+        join
+          .onRef('d.org_id', '=', 'f.org_id')
+          .onRef('d.envelope_id', '=', 'f.envelope_id')
+          .onRef('d.id', '=', 'f.document_id'),
+      )
       .select([
-        'id',
-        'envelope_id',
-        'document_id',
-        'signer_id',
-        'field_type',
-        'page_number',
-        'x_norm',
-        'y_norm',
-        'w_norm',
-        'h_norm',
-        'label',
-        'required',
-        'proposed_by_ai',
-        'font_size_pt',
-        'options_json',
-        'field_key',
-        'condition_json',
-        'formula_json',
-        'value_text',
-        'value_checked',
-        'attachment_file_id',
-        'attachment_filename',
-        'attachment_content_type',
-        'attachment_size_bytes',
-        'attachment_sha256',
-        'filled_at',
-        'created_at',
-        'updated_at',
+        'f.id',
+        'f.envelope_id',
+        'f.document_id',
+        'f.signer_id',
+        'f.field_type',
+        'f.page_number',
+        'f.x_norm',
+        'f.y_norm',
+        'f.w_norm',
+        'f.h_norm',
+        'f.label',
+        'f.required',
+        'f.proposed_by_ai',
+        'f.font_size_pt',
+        'f.options_json',
+        'f.field_key',
+        'f.condition_json',
+        'f.formula_json',
+        'f.value_text',
+        'f.value_checked',
+        'f.attachment_file_id',
+        'f.attachment_filename',
+        'f.attachment_content_type',
+        'f.attachment_size_bytes',
+        'f.attachment_sha256',
+        'f.filled_at',
+        'f.created_at',
+        'f.updated_at',
       ])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', '=', env.id)
-      .orderBy('page_number', 'asc')
-      .orderBy('created_at', 'asc')
-      .orderBy('id', 'asc')
+      .where('f.org_id', '=', ctx.orgId)
+      .where('f.envelope_id', '=', env.id)
+      .orderBy(sql`COALESCE(d.doc_index, 0)`, 'asc')
+      .orderBy('f.page_number', 'asc')
+      .orderBy('f.created_at', 'asc')
+      .orderBy('f.id', 'asc')
       .execute();
 
     const docRows = await ctx.trx
@@ -614,6 +655,7 @@ export const envelopeGet = defineQuery({
         allowDelegation: env.allow_delegation,
         sourceKind: env.source_kind,
         sourceId: env.source_id,
+        isDirectLink: await isDirectLinkEnvelopeInTrx(ctx.trx, ctx.orgId, env.id, env.direct_link_id),
         parentEnvelopeId: env.parent_envelope_id ?? null,
         relationshipKind: env.relationship_kind ?? null,
         sourceFileId: docRows[0]?.file_id ?? env.source_file_id,
@@ -645,6 +687,14 @@ export const envelopeGet = defineQuery({
         createdBy: env.created_by,
         createdAt: new Date(env.created_at).toISOString(),
         updatedAt: new Date(env.updated_at).toISOString(),
+        approvalMode: env.approval_mode,
+        approvalStatus: env.approval_status,
+        approvalRound: env.approval_round,
+        approvalContentHash: env.approval_content_hash,
+        approvalRequestedAt: isoOrNull(env.approval_requested_at),
+        approvalRequestedBy: env.approval_requested_by,
+        approvalDecidedAt: isoOrNull(env.approval_decided_at),
+        approvalSteps: await listEnvelopeApprovalStepsWithNames(ctx.trx, ctx.orgId, env.id),
       },
       signers: signers.map((s) => ({
         id: s.id,
@@ -655,6 +705,7 @@ export const envelopeGet = defineQuery({
         name: s.name,
         email: s.email,
         phone: s.phone,
+        userId: s.user_id ?? null,
         deliveryMode: s.delivery_mode,
         requireEmailOtp: s.require_email_otp,
         status: s.status,
@@ -1176,6 +1227,7 @@ export const envelopeSealJobData = defineQuery({
 });
 
 import { signAcceptanceQueries } from './acceptance.ts';
+import { signBulkQueries } from './bulk-send.ts';
 import { signCaQueries } from './ca.ts';
 import { signKycQueries } from './kyc.ts';
 import { signObligationQueries } from './obligations.ts';
@@ -1606,4 +1658,7 @@ export const signQueries = [
   ...signDepositQueries,
   ...signSignalQueries,
   ...signDossierQueries,
+  ...signCommentQueries,
+  ...signBulkQueries,
+  ...signApprovalQueries,
 ];

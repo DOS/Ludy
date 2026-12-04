@@ -40,6 +40,7 @@ import {
   ListChecksIcon,
   ListTodoIcon,
   LockIcon,
+  MailIcon,
   MegaphoneIcon,
   MenuIcon,
   MessageSquareTextIcon,
@@ -103,6 +104,7 @@ const ICONS = {
   vat: FileSpreadsheetIcon,
   // Engage's own: Ads and Reports no longer borrow the banknote of the vouchers and the spreadsheet of the VAT return.
   ads: TargetIcon,
+  email: MailIcon,
   reports: ChartColumnIcon,
   portalList: FileCheck2Icon,
   customers: UsersIcon,

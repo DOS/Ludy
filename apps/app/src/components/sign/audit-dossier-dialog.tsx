@@ -26,6 +26,7 @@ import { AiMeter } from '../ai-meter.tsx';
 import { Empty, ErrorText } from '../ui.tsx';
 import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
+import { AiActionButton } from '../ai-action-button.tsx';
 import {
   SIGN_DOSSIER_MAX_ENVELOPES,
   downloadSignAuditDossierZip,
@@ -329,7 +330,8 @@ export function AuditDossierDialog({
                 {t('refreshButton')}
               </Button>
               {canUseVy ? (
-                <Button
+                <AiActionButton
+                  aiModule="sign"
                   type="button"
                   size="sm"
                   variant="outline"
@@ -345,7 +347,7 @@ export function AuditDossierDialog({
                   data-testid="sign-audit-dossier-vy-btn"
                 >
                   {t('vyCheckButton')}
-                </Button>
+                </AiActionButton>
               ) : null}
             </div>
           </div>

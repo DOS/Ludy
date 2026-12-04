@@ -219,14 +219,15 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(membersDrawerHtml).toContain('min-h-11');
     // Every Settings sub-page link calls onNavigate to close the mobile drawer, while the Cài đặt rail anchor stays outside <Link> and keeps it open.
     const settingsLinks = state.links.filter((l) => l.to.startsWith('/o/$slug/settings'));
-    expect(settingsLinks).toHaveLength(11);
+    expect(settingsLinks).toHaveLength(8);
     for (const link of settingsLinks) expect(link.onClick).toBe(onNavigate);
 
-    // Filtered by installed modules: without crm or finance, their Settings items are omitted.
+    // Filtered by installed modules: without finance, its Settings items are omitted; Bán hàng (with the booking cards) and Tài khoản của tôi are everyone's (lean nav F9, #4799).
     const kernelOnlyHtml = shell('/o/acme/settings', 'vi', ['kernel']);
     expect(kernelOnlyHtml).toContain('Tổ chức');
     expect(kernelOnlyHtml).toContain('Thành viên và quyền');
-    expect(kernelOnlyHtml).not.toContain('Bán hàng');
+    expect(kernelOnlyHtml).toContain('Bán hàng');
+    expect(kernelOnlyHtml).toContain('Tài khoản của tôi');
     expect(kernelOnlyHtml).not.toContain('Báo giá');
     expect(kernelOnlyHtml).not.toContain('Kế toán và thuế');
     expect(kernelOnlyHtml).not.toContain('Kết nối');
@@ -443,7 +444,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
-    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'journal', 'myWork', 'salesInvoices', 'signSettings', 'signTemplates', 'signVerify', 'tasks', 'tax', 'vendors']);
+    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'journal', 'myWork', 'salesInvoices', 'settingsSecurity', 'signSettings', 'signTemplates', 'signVerify', 'tasks', 'tax', 'vendors']);
   });
 
   it('still finds moved eSign screens in Ctrl K by name and keywords (#4797)', () => {

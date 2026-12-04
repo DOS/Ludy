@@ -50,6 +50,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.assets.assign: hr.payroll.run',
       'command hr.assets.update_status: hr.payroll.run',
       'command hr.attendance.adjust: hr.payroll.run',
+      'command hr.attendance.corrections.approve_final: hr.payroll.run',
       'command hr.attendance.exception.decide: hr.payroll.run',
       'command hr.attendance.geofence.create: hr.payroll.run',
       'command hr.attendance.geofence.toggle: hr.payroll.run',
@@ -60,10 +61,13 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.business_trip_expense.approve: hr.payroll.run',
       'command hr.business_trip_expense.ocr_audit: hr.payroll.run',
       'command hr.business_trip_expense.reject: hr.payroll.run',
+      'command hr.comp_off.adjust: hr.payroll.run',
+      'command hr.contract.renew: hr.payroll.run',
       'command hr.department.add: hr.payroll.run',
       'command hr.department.archive: hr.payroll.run',
       'command hr.department.edit: hr.payroll.run',
       'command hr.department.set_manager: hr.payroll.run',
+      'command hr.dependent_request.approve: hr.payroll.run',
       'command hr.employee.bulk_import.commit: hr.payroll.run',
       'command hr.leave_request.approve_final: hr.payroll.run',
       'command hr.offboarding.bootstrap: hr.payroll.run',
@@ -73,6 +77,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.offboarding.task.update: hr.payroll.run',
       'command hr.onboarding.approve: hr.payroll.run',
       'command hr.overtime.approve_final: hr.payroll.run',
+      'command hr.overtime.credit_comp_off: hr.payroll.run',
       'command hr.payroll.adjustment.approve: hr.payroll.run',
       'command hr.payroll.adjustment.cancel: hr.payroll.run',
       'command hr.payroll.adjustment.create: hr.payroll.run',
@@ -268,7 +273,7 @@ describe("the app's permission checks (#1641)", () => {
     const { uses, problems } = appPermissionUses(appSources(), contract);
     expect(problems).toEqual([]);
     // The unlock is decided per legal entity by the lock state the server answers (unlockable, #1507), not by the org list.
-    expect(uses.map((u) => u.permission).sort()).toEqual(['finance.proposal.approve', 'kernel.conversation.direct.read', 'vy.use']);
+    expect(uses.map((u) => u.permission).sort()).toEqual(['finance.proposal.approve', 'kernel.conversation.direct.read', 'kernel.conversation.direct.write', 'vy.use']);
     expect(permissionProblems(MODULE_MANIFESTS, { uses: [...staticPermissionUses().uses, ...uses] })).toEqual([]);
   });
 

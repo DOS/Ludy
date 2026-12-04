@@ -76,6 +76,7 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
     privateTaskMember: '',
     docPartyStale: '',
     crmDealStale: '',
+    unreadBriefEraseKeep: '',
   };
 
   const conns: Record<string, string> = {};
@@ -2023,6 +2024,167 @@ suite('daily morning briefing Vy prep lines worker & definers (#5073 Step 2b-2)'
         'kernel.member_vy.run.finish',
         { runId: crmRun.runId, errorCode: 'AGENT_RUN_NOT_LIVE' },
         { actor: SYSTEM, orgId },
+      );
+    }
+  });
+
+  it('personal_data.erase preserves morning_brief_lines for unread kept meetings (recorded and unrecorded) and clears once redacted (#6124)', async () => {
+    const piiKeep = 'unread-keep-6124@example.com';
+    const recordedSeries = randomUUID();
+    const unrecordedSeries = randomUUID();
+    const eventTimeSql = `('${daytimeDay}'::timestamp + interval '15 hours') AT TIME ZONE '${daytimeZone}'`;
+    let mPrevRecorded = '';
+    let mCurrRecorded = '';
+    let mPrevUnrecorded = '';
+
+    const dayWindow = (
+      await admin((c) =>
+        c.query<{ window_from: Date; window_to: Date }>(
+          `SELECT ($1::date::timestamp AT TIME ZONE $2) AS window_from,
+                  (($1::date + 1)::timestamp AT TIME ZONE $2) AS window_to`,
+          [daytimeDay, daytimeZone],
+        ),
+      )
+    ).rows[0]!;
+
+    await admin(async (c) => {
+      await seedNoticePref(c, users.unreadBriefEraseKeep, { sendMinute: daytimeMinute + 5 });
+      mPrevRecorded = await seedMeetingWithFacts(c, {
+        recorderId: users.unreadBriefEraseKeep,
+        seriesId: recordedSeries,
+        title: 'Hop rieng tu truoc (co ban ghi)',
+        startedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+        decision: `Lien he ${piiKeep} cho buoc tiep theo.`,
+      });
+      await c.query(`UPDATE ludy_meetings.meeting SET visibility = 'attendees' WHERE org_id = $1 AND id = $2`, [orgId, mPrevRecorded]);
+      mCurrRecorded = await seedMeetingWithFacts(c, {
+        recorderId: users.unreadBriefEraseKeep,
+        seriesId: recordedSeries,
+        title: 'Hop rieng tu hom nay (co ban ghi)',
+        startedAt: new Date().toISOString(),
+        decision: 'Chot lich trao doi.',
+      });
+      await seedAgendaEvent(c, {
+        connectionId: conns.unreadBriefEraseKeep!,
+        userId: users.unreadBriefEraseKeep,
+        startsAtSql: eventTimeSql,
+        meetingId: mCurrRecorded,
+        seriesId: recordedSeries,
+      });
+
+      mPrevUnrecorded = await seedMeetingWithFacts(c, {
+        recorderId: users.unreadBriefEraseKeep,
+        seriesId: unrecordedSeries,
+        title: 'Hop rieng tu truoc (chua ghi hom nay)',
+        startedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+        decision: `Phan hoi ${piiKeep} truoc thu Sau.`,
+      });
+      await c.query(`UPDATE ludy_meetings.meeting SET visibility = 'attendees' WHERE org_id = $1 AND id = $2`, [orgId, mPrevUnrecorded]);
+      await seedAgendaEvent(c, {
+        connectionId: conns.unreadBriefEraseKeep!,
+        userId: users.unreadBriefEraseKeep,
+        startsAtSql: eventTimeSql,
+        seriesId: unrecordedSeries,
+      });
+    });
+
+    try {
+      const run = await worker.execute<{ agentId: string; runId: string }>(
+        'kernel.member_vy.run.start_daily',
+        { userId: users.unreadBriefEraseKeep, feature: 'meetings.brief_daily' },
+        { actor: SYSTEM, orgId },
+      );
+      try {
+        const vy = memberVyRuntime(worker, orgId, run);
+        const facts = await vy.query<DailyBriefFacts>('meetings.brief.daily_facts', {
+          from: dayWindow.window_from.toISOString(),
+          to: dayWindow.window_to.toISOString(),
+          connectionIds: [conns.unreadBriefEraseKeep!],
+        });
+        expect(facts.items).toHaveLength(2);
+        const recordedItem = facts.items.find((f) => f.meetingId === mCurrRecorded)!;
+        const unrecordedItem = facts.items.find((f) => f.meetingId === null)!;
+        expect(recordedItem).toBeDefined();
+        expect(unrecordedItem).toBeDefined();
+
+        const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+        await worker.execute(
+          'meetings.brief.store_lines',
+          {
+            userId: users.unreadBriefEraseKeep,
+            meetingId: mCurrRecorded,
+            sourceMeetingId: mPrevRecorded,
+            customerPartyId: null,
+            sourceItemIds: [],
+            checkCrm: recordedItem.crmChecked,
+            sourceKey: recordedItem.sourceKey,
+            lines: ['Khach dang cho gui tai lieu.'],
+            expiresAt,
+          },
+          { actor: SYSTEM, orgId },
+        );
+        await worker.execute(
+          'meetings.brief.store_lines',
+          {
+            userId: users.unreadBriefEraseKeep,
+            meetingId: mPrevUnrecorded,
+            sourceMeetingId: mPrevUnrecorded,
+            customerPartyId: null,
+            sourceItemIds: [],
+            checkCrm: unrecordedItem.crmChecked,
+            sourceKey: unrecordedItem.sourceKey,
+            lines: ['Cho xac nhan lich trao doi tiep theo.'],
+            expiresAt,
+          },
+          { actor: SYSTEM, orgId },
+        );
+      } finally {
+        await worker.execute(
+          'kernel.member_vy.run.finish',
+          { runId: run.runId, errorCode: 'AGENT_RUN_NOT_LIVE' },
+          { actor: SYSTEM, orgId },
+        );
+      }
+
+      const firstErase = await app.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: piiKeep },
+        { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(firstErase.erased.find((entry) => entry.column === 'ludy_meetings.morning_brief_lines.lines')?.rows ?? 0).toBe(0);
+      await admin(async (c) => {
+        const preserved = await c.query<{ meeting_id: string }>(
+          `SELECT meeting_id FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2 ORDER BY meeting_id`,
+          [orgId, users.unreadBriefEraseKeep],
+        );
+        expect(preserved.rows.map((r) => r.meeting_id).sort()).toEqual([mCurrRecorded, mPrevUnrecorded].sort());
+      });
+
+      await admin((c) =>
+        c.query(`UPDATE ludy_meetings.meeting SET visibility = 'org' WHERE org_id = $1 AND id = ANY($2::uuid[])`, [
+          orgId,
+          [mPrevRecorded, mPrevUnrecorded],
+        ]),
+      );
+      const secondErase = await app.execute<PersonalDataErasure>(
+        'kernel.personal_data.erase',
+        { value: piiKeep },
+        { actor: asMfa(users.owner), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(secondErase.erased.find((entry) => entry.column === 'ludy_meetings.morning_brief_lines.lines')?.rows ?? 0).toBeGreaterThanOrEqual(2);
+      await admin(async (c) => {
+        const cleared = await c.query(
+          `SELECT lines FROM ludy_meetings.morning_brief_lines WHERE org_id = $1 AND user_id = $2`,
+          [orgId, users.unreadBriefEraseKeep],
+        );
+        expect(cleared.rows).toEqual([]);
+      });
+    } finally {
+      await admin((c) =>
+        c.query(`UPDATE ludy_meetings.morning_notice SET enabled = false WHERE org_id = $1 AND user_id = $2`, [
+          orgId,
+          users.unreadBriefEraseKeep,
+        ]),
       );
     }
   });

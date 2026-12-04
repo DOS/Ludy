@@ -6,6 +6,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  HR_ATTENDANCE_NOTE_MAX,
   isVietnamHoliday,
   tableWrite,
   vietnamMonth,
@@ -64,6 +65,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { money, toMoney } from '@ludy/l10n-vn';
+import { loadPendingCorrectionAnomalies } from './attendance-corrections.ts';
 import { MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
@@ -90,6 +92,7 @@ export const HALF_DAY_THRESHOLD_MINUTES = 360;
 export const SHORT_DAY_ANOMALY_MINUTES = 240;
 export const LONG_DAY_ANOMALY_MINUTES = 600;
 export const REGULAR_SHIFT_MINUTES = 540;
+export const WORKPLACE_GEOFENCE_LIST_LIMIT = 200;
 const EARTH_RADIUS_METERS = 6_371_000;
 const QR_HASH_PREFIX = 'crove-attendance-qr:v1:';
 const CANONICAL_BSSID_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
@@ -437,6 +440,7 @@ export function computeEmployeeAttendanceRollup(args: {
   hireDate?: string | null | undefined;
   endedOn?: string | null | undefined;
   entries: readonly AttendanceRollupEntry[];
+  compOffOtMinutesByDate?: ReadonlyMap<string, { day: number; night: number }> | undefined;
 }): ComputedEmployeeAttendanceRollup {
   let workedDaysDec = money('0');
   let normalRegularMinutes = 0;
@@ -495,12 +499,25 @@ export function computeEmployeeAttendanceRollup(args: {
         e.checkedInAt && e.checkedOutAt
           ? new Date(Math.min(e.checkedOutAt.getTime(), e.checkedInAt.getTime() + mins * 60_000))
           : null;
-      const night =
+      let night =
         e.checkedInAt && creditedEnd
           ? computeShiftAdjustedNightMinutes(e.checkedInAt, creditedEnd, mins)
           : 0;
+      let day = Math.max(0, mins - night);
+      const compOff = args.compOffOtMinutesByDate?.get(e.workDate);
+      if (compOff) {
+        const deductNight = Math.min(night, compOff.night);
+        night -= deductNight;
+        const leftNight = compOff.night - deductNight;
+        const deductDay = Math.min(day, compOff.day + leftNight);
+        day -= deductDay;
+        const leftDay = compOff.day + leftNight - deductDay;
+        if (leftDay > 0 && night > 0) {
+          night = Math.max(0, night - leftDay);
+        }
+      }
       otMinutes[`${kind}:night`] += night;
-      otMinutes[`${kind}:day`] += Math.max(0, mins - night);
+      otMinutes[`${kind}:day`] += day;
     }
   }
 
@@ -1070,12 +1087,26 @@ export const selfAttendanceCheckOut = defineCommand({
     const outStatus: HrAttendanceGeofenceStatus | null = geoVerdict.configured ? geoVerdict.status : null;
     const outDist: number | null = geoVerdict.configured ? geoVerdict.distance_meters : null;
     const outWifi: boolean | null = geoVerdict.configured ? geoVerdict.wifi_verified : null;
+    const checkoutNeedsException = outStatus === 'out_of_zone' || outStatus === 'unverified';
+    const reopenedAfterApproval = checkoutNeedsException && existing.exception_status === 'approved';
     const nextExceptionStatus: HrAttendanceExceptionStatus | null =
-      existing.exception_status !== null
-        ? existing.exception_status
-        : outStatus === 'out_of_zone' || outStatus === 'unverified'
-          ? 'pending'
-          : null;
+      checkoutNeedsException && (existing.exception_status === null || existing.exception_status === 'approved')
+        ? 'pending'
+        : existing.exception_status;
+    let nextNote = parsed.note ?? existing.note;
+    if (reopenedAfterApproval && existing.note && parsed.note) {
+      const sep = ' | Check-out: ';
+      const merged = `${existing.note}${sep}${parsed.note}`;
+      if (merged.length <= HR_ATTENDANCE_NOTE_MAX) {
+        nextNote = merged;
+      } else {
+        const keepPriorChars = HR_ATTENDANCE_NOTE_MAX - sep.length - parsed.note.length - 3;
+        nextNote =
+          keepPriorChars >= 16
+            ? `${existing.note.slice(0, keepPriorChars).trimEnd()}...${sep}${parsed.note}`
+            : parsed.note;
+      }
+    }
 
     const mins = elapsedMinutes(existing.checked_in_at, ctx.now);
     const nextStatus: HrAttendanceStatus = mins >= HALF_DAY_THRESHOLD_MINUTES ? 'present' : 'half_day';
@@ -1085,7 +1116,7 @@ export const selfAttendanceCheckOut = defineCommand({
         checked_out_at: ctx.now,
         worked_minutes: mins,
         status: nextStatus,
-        note: parsed.note ?? existing.note,
+        note: nextNote,
         checkout_geofence_status: outStatus,
         checkout_distance_meters: outDist,
         checkout_wifi_verified: outWifi,
@@ -1104,6 +1135,7 @@ export const selfAttendanceCheckOut = defineCommand({
       workedMinutes: mins,
       status: nextStatus,
       checkoutGeofenceStatus: outStatus,
+      ...(reopenedAfterApproval ? { exceptionReopened: true, priorExceptionStatus: 'approved' } : {}),
     });
     const shiftMap = await loadShiftWindowsMap(ctx.trx, ctx.orgId, [emp.id], workDate, workDate);
     return toAttendanceLogView(updated!, today, shiftMap.get(`${emp.id}:${workDate}`) ?? null, geoVerdict.geofence_name);
@@ -1318,7 +1350,11 @@ async function loadAdminAttendanceData(
         status: view.status,
         ...(kind === 'out_of_zone'
           ? {
-              distanceMeters: view.geofenceDistanceMeters ?? view.checkoutDistanceMeters ?? null,
+              distanceMeters:
+                (view.checkoutGeofenceStatus === 'out_of_zone' || view.checkoutGeofenceStatus === 'unverified') &&
+                !((view.geofenceStatus === 'out_of_zone' || view.geofenceStatus === 'unverified') && !view.exceptionDecidedAt)
+                  ? view.checkoutDistanceMeters ?? null
+                  : view.geofenceDistanceMeters ?? view.checkoutDistanceMeters ?? null,
               exceptionStatus: view.exceptionStatus ?? null,
             }
           : {}),
@@ -1359,6 +1395,8 @@ export const attendanceList = defineQuery({
       .where('legal_entity_id', '=', legalEntityId)
       .orderBy('enabled', 'desc')
       .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(WORKPLACE_GEOFENCE_LIST_LIMIT)
       .execute();
 
     const filteredLogs = parsed.anomaliesOnly ? allLogs.filter((l) => l.anomalies.length > 0) : allLogs;
@@ -1395,6 +1433,8 @@ export const attendanceGeofenceList = defineQuery({
       .where('legal_entity_id', '=', legalEntityId)
       .orderBy('enabled', 'desc')
       .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(WORKPLACE_GEOFENCE_LIST_LIMIT)
       .execute();
     return {
       legalEntityId,
@@ -1478,7 +1518,7 @@ export const attendanceGeofenceCreate = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   permission: 'hr.payroll.run',
-  target: (input) => (input.legalEntityId ? { type: 'hr.workplace_geofence', id: input.legalEntityId } : null),
+  target: (input) => (input.legalEntityId ? { type: 'kernel.legal_entity', id: input.legalEntityId } : null),
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'workplace_geofence', [
       'org_id',
@@ -2039,7 +2079,10 @@ export const attendanceAnomaliesRead = defineQuery({
     const parsed = zHrAttendanceAnomaliesAsk.parse(input);
     const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
     const month = parsed.month ?? vietnamMonth(new Date());
-    const { today, anomalies } = await loadAdminAttendanceData(ctx, { month, legalEntityId });
+    const [{ today, anomalies }, pendingCorrections] = await Promise.all([
+      loadAdminAttendanceData(ctx, { month, legalEntityId }),
+      loadPendingCorrectionAnomalies(ctx.trx, ctx.orgId, legalEntityId, month),
+    ]);
 
     return {
       month,
@@ -2047,6 +2090,7 @@ export const attendanceAnomaliesRead = defineQuery({
       legalEntityId,
       lang: parsed.lang,
       anomalies,
+      pendingCorrections,
     };
   },
 });
@@ -2188,13 +2232,42 @@ export const attendanceRollupToPayroll = defineCommand({
             .where('legal_entity_id', '=', payRun.legal_entity_id)
             .where('employee_id', 'in', payableEmpIds)
             .where('month', '=', payRun.month)
-            .where('kind', 'in', ['annual_leave', 'personal_paid'])
+            .where('kind', 'in', ['annual_leave', 'personal_paid', 'comp_off'])
             .where('approved', '=', true)
             .execute();
     const paidLeaveByEmp = new Map<string, ReturnType<typeof money>>();
     for (const lr of leaveRows) {
       const prev = paidLeaveByEmp.get(lr.employee_id) ?? money('0');
       paidLeaveByEmp.set(lr.employee_id, prev.plus(lr.days));
+    }
+
+    const compOffOtRows =
+      payableEmpIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_hr.overtime_request')
+            .select(['employee_id', 'work_date', 'hours', 'is_night'])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', payRun.legal_entity_id)
+            .where('employee_id', 'in', payableEmpIds)
+            .where('month', '=', payRun.month)
+            .where('status', '=', 'approved')
+            .where('credit_to_comp_off', '=', true)
+            .execute();
+    const compOffOtByEmp = new Map<string, Map<string, { day: number; night: number }>>();
+    for (const ot of compOffOtRows) {
+      const dateStr = isoDateOnly(ot.work_date);
+      const mins = Math.max(0, money(ot.hours).times(60).round().toNumber());
+      if (mins === 0) continue;
+      let byDate = compOffOtByEmp.get(ot.employee_id);
+      if (!byDate) {
+        byDate = new Map();
+        compOffOtByEmp.set(ot.employee_id, byDate);
+      }
+      const bucket = byDate.get(dateStr) ?? { day: 0, night: 0 };
+      if (ot.is_night) bucket.night += mins;
+      else bucket.day += mins;
+      byDate.set(dateStr, bucket);
     }
 
     const updates: {
@@ -2230,6 +2303,7 @@ export const attendanceRollupToPayroll = defineCommand({
         hireDate: firstHireByEmpId.get(line.employee_id) ?? person.terms.effectiveFrom,
         endedOn: person.endedOn,
         entries: completedLogs,
+        compOffOtMinutesByDate: compOffOtByEmp.get(line.employee_id),
       });
       if (person.terms.payBasis === 'hourly' && computed.workedHours === null) {
         throw new DomainError('HR_ROLLUP_HOURLY_MISSING', 422, 'Nhân viên lương theo giờ thiếu giờ công hợp lệ');

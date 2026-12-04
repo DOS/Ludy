@@ -198,7 +198,7 @@ suite('the original XML after the posting on PostgreSQL (#2320)', () => {
     const { proposalId } = await extractAndPropose({ runtime: worker, store, extractor: reading as never, extract, today: () => '2026-10-13' }, orgId, fileId);
     // A fresh org has no rule for the discount line: the person who uploaded it picks its account, a third person approves.
     const read = await detailOf(users.owner, proposalId as string);
-    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, debitAccount: '6421' }], ...(exchangeRate ? { exchangeRate } : {}) }, { actor: asUser(by), orgId });
+    await rt.execute('kernel.proposal.edit', { id: proposalId, revision: read.revision, lineAccounts: [{ lineNo: 3, account: '6421' }], ...(exchangeRate ? { exchangeRate } : {}) }, { actor: asUser(by), orgId });
     const detail = await detailOf(users.approver, proposalId as string);
     await rt.execute('kernel.proposal.approve', { id: proposalId, revision: detail.revision, acceptFailedChecks: true, acceptUnverifiedSignature: true, ...(postingDate ? { postingDate } : {}) }, { actor: asMfa(users.approver), orgId });
     return { fileId, proposalId: proposalId as string };

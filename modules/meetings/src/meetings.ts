@@ -3,9 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db, MemberRole } from '@ludy/db';
 import { CONSENT_NOTICE_VERSION, MEETING } from './manifest.ts';
+import { decisionRegisterQueries } from './decisions.ts';
 import { meetingSearch } from './search.ts';
 import { labelsOfMeetings } from './labels.ts';
 import { transcriptCorrect, transcriptDraftStore, transcriptGet } from './transcript.ts';
+import {
+  transcriptReplaceWord,
+  transcriptWordLookalikesStart,
+  transcriptWordLookalikesStatus,
+  transcriptWordMatches,
+  transcriptWordMatchesBatch,
+} from './transcript-replace.ts';
 import { createRedactCommands, redactQueries } from './redact.ts';
 import { transcribeCommandList } from './transcribe.ts';
 import { transcribeRunCommands, transcribeRunQueries } from './transcribe-run.ts';
@@ -15,6 +23,7 @@ import { placeCommands } from './place.ts';
 import { titleCommands, titleQueries } from './title.ts';
 import { commitmentsCommands, commitmentsQueries } from './commitments.ts';
 import { templateSuggestCommands, templateSuggestQueries } from './template-suggest.ts';
+import { decisionConflictCommands, decisionConflictQueries } from './decision-conflict.ts';
 import { openPointsCommands, openPointsQueries } from './open-points.ts';
 import { procedureCommands, procedureQueries } from './procedure.ts';
 import { catchUpCommands, catchUpQueries } from './catch-up.ts';
@@ -39,6 +48,7 @@ import { translateRunCommands, translateRunQueries } from './translate-run.ts';
 import { askRunCommands, askRunQueries } from './ask.ts';
 import { briefCommands, briefQueries } from './brief.ts';
 import { briefDraftCommands, briefDraftQueries } from './brief-draft.ts';
+import { dealMinutesQueries } from './deal-minutes.ts';
 import { digestCommands, digestQueries } from './digest.ts';
 import { highlightsCommands, highlightsQueries } from './highlights.ts';
 import { labelsCommands, labelsQueries } from './labels.ts';
@@ -55,6 +65,8 @@ import { adherenceCommands, adherenceQueries } from './adherence.ts';
 import { agendaCommands, agendaQueries } from './agenda.ts';
 import { chatCommands, chatQueries } from './chat.ts';
 import { linkCommands, linkQueries } from './links.ts';
+import { payPromiseCommands, payPromiseQueries } from './pay-promise.ts';
+import { reminderQueries } from './reminder.ts';
 import { hookCommands, hookQueries } from './hook.ts';
 import { liveNotesCommands } from './live-notes.ts';
 import { liveRunCommands, liveRunQueries } from './live-run.ts';
@@ -65,11 +77,16 @@ import { liveAssembleCommands, liveAssembleQueries } from './live-assemble.ts';
 import { lockMeetingMedia, recordSealedMedia } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
 import { importCommands } from './import.ts';
+import { sampleCommands, sampleQueries } from './sample.ts';
 import { meetingMinutesEsignGet, meetingMinutesEsignSet } from './minutes-esign.ts';
 import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
+import { meetingsHrAttachCommands, meetingsHrAttachQueries } from './hr-attach.ts';
 import { dropFollowupPayloads } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
+import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
+import { followupReplyCommands, followupReplyQueries } from './followup-replies.ts';
+import { quoteCheckCommands, quoteCheckQueries } from './quote-check.ts';
 import {
   dayText,
   meetingMediaDiscard,
@@ -209,6 +226,7 @@ interface MeetingRow {
   updated_at: Date | string;
   started_at_iso?: string | null;
   created_at_iso?: string;
+  updated_at_iso?: string;
 }
 
 function toSummary(
@@ -241,7 +259,7 @@ function toSummary(
     platform,
     readersCount,
     createdAt: r.created_at_iso ?? new Date(r.created_at).toISOString(),
-    updatedAt: new Date(r.updated_at).toISOString(),
+    updatedAt: r.updated_at_iso ?? new Date(r.updated_at).toISOString(),
   };
 }
 
@@ -715,6 +733,7 @@ export function buildMeetingListQuery(db: Db, orgId: string, today: string, inpu
     .select([
       sql<string | null>`pg_catalog.to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('started_at_iso'),
       sql<string>`pg_catalog.to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('created_at_iso'),
+      sql<string>`pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('updated_at_iso'),
     ])
     .where('org_id', '=', orgId)
     // A meeting past its text date is gone from its day, not from the nightly job's run (#2579).
@@ -842,6 +861,7 @@ export const meetingGet = defineQuery({
       .select([
         sql<string | null>`pg_catalog.to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('started_at_iso'),
         sql<string>`pg_catalog.to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('created_at_iso'),
+        sql<string>`pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('updated_at_iso'),
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
@@ -1218,11 +1238,14 @@ export const meetingsCommands = [
   meetingConsentPolicySet,
   meetingMinutesEsignSet,
   ...minutesLinkCommands,
+  ...meetingsHrAttachCommands,
   meetingRetentionShred,
   meetingShredReplay,
   meetingMediaDiscard,
   transcriptDraftStore,
   transcriptCorrect,
+  transcriptReplaceWord,
+  transcriptWordLookalikesStart,
   ...createRedactCommands(dropDraftTranslationsForMember),
   ...transcribeRunCommands,
   ...transcribeCommandList,
@@ -1239,6 +1262,8 @@ export const meetingsCommands = [
   ...commitmentsCommands,
   ...templateSuggestCommands,
   ...openPointsCommands,
+  ...decisionConflictCommands,
+  ...payPromiseCommands,
   ...procedureCommands,
   ...catchUpCommands,
   ...notesMinutesCommands,
@@ -1267,7 +1292,10 @@ export const meetingsCommands = [
   ...chatCommands,
   ...linkCommands,
   ...followupCommands,
+  ...followupReplyCommands,
+  ...quoteCheckCommands,
   ...dealUpdateCommands,
+  ...nextMeetingCommands,
   ...liveCommands,
   ...captureCommands,
   ...botCommands,
@@ -1276,6 +1304,7 @@ export const meetingsCommands = [
   ...liveNotesCommands,
   ...hookCommands,
   ...importCommands,
+  ...sampleCommands,
 ];
 
 export const meetingsQueries = [
@@ -1291,10 +1320,15 @@ export const meetingsQueries = [
   meetingConsentPolicyGet,
   meetingMinutesEsignGet,
   ...minutesLinkQueries,
+  ...meetingsHrAttachQueries,
   meetingMediaOrphanKeys,
   transcriptGet,
+  transcriptWordMatches,
+  transcriptWordMatchesBatch,
+  transcriptWordLookalikesStatus,
   ...redactQueries,
   meetingSearch,
+  ...decisionRegisterQueries,
   ...transcribeRunQueries,
   ...resultQueries,
   ...notesQueries,
@@ -1304,6 +1338,7 @@ export const meetingsQueries = [
   ...commitmentsQueries,
   ...templateSuggestQueries,
   ...openPointsQueries,
+  ...decisionConflictQueries,
   ...procedureQueries,
   ...catchUpQueries,
   ...notesMinutesQueries,
@@ -1320,6 +1355,7 @@ export const meetingsQueries = [
   ...briefQueries,
   ...briefDraftQueries,
   ...digestQueries,
+  ...dealMinutesQueries,
   ...loadQueries,
   ...trackersQueries,
   ...trackerAlertQueries,
@@ -1335,12 +1371,18 @@ export const meetingsQueries = [
   ...captureQueries,
   ...chatQueries,
   ...linkQueries,
+  ...payPromiseQueries,
+  ...reminderQueries,
   ...followupQueries,
+  ...followupReplyQueries,
+  ...quoteCheckQueries,
   ...dealUpdateQueries,
+  ...nextMeetingQueries,
   ...liveRunQueries,
   ...liveAssembleQueries,
   ...hookQueries,
   ...mcpMeetingsQueries,
   ...transcriptExportQueries,
   ...speakingStyleQueries,
+  ...sampleQueries,
 ];

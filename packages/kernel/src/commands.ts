@@ -12,10 +12,10 @@ import {
   UPLOAD_PURPOSES,
   VOUCHER_COMMAND,
   VOUCHER_TYPES,
-  zAccountCode,
   zBulkApproveItems,
   zExchangeRate,
   zId,
+  zLineAccount,
   zLocalDate,
   zLookupHint,
   AD_WRITE_PROVIDERS,
@@ -92,6 +92,7 @@ import { aiBudgetCommands } from './ai-budget.ts';
 import { usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
+import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
 import { coworkerChatCommands } from './coworker-chat.ts';
@@ -190,7 +191,7 @@ async function closeMemberAdWriteConnections(ctx: Pick<CommandContext, 'orgId' |
 // decides per proposal.
 const APPROVERS = ADMINS;
 
-const zLineAccounts = z.array(z.object({ lineNo: z.number().int().positive(), debitAccount: zAccountCode })).max(1000);
+const zLineAccounts = z.array(zLineAccount).max(1000);
 
 // Membership and role changes are R3 (plan §4.7): they need a fresh second factor (P11, ADR-0028). Nobody joins an
 // org without consent: members join by accepting an invite (invites.ts, #35); there is no direct add.
@@ -788,8 +789,8 @@ function changesContent(payload: unknown, lineAccounts: z.infer<typeof zLineAcco
   if (lineAccounts.length === 0) return false;
   const parsed = zPurchaseProposal.safeParse(payload);
   if (!parsed.success) return true;
-  const stored = new Map(parsed.data.lines.map((l) => [l.lineNo, l.debitAccount]));
-  return lineAccounts.some((l) => stored.get(l.lineNo) !== l.debitAccount);
+  const stored = new Map(parsed.data.lines.map((l) => [l.lineNo, l.account]));
+  return lineAccounts.some((l) => stored.get(l.lineNo) !== l.account);
 }
 
 // Edits a pending proposal: the new content becomes a new revision authored by the editor (plan §8.3), and
@@ -1022,9 +1023,17 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
   'ENTRY_IS_REVERSAL',
   'REVERSAL_DATE_BEFORE_ENTRY',
   'OPENING_REVERSAL_DATE',
-  // Posting a cash or bank voucher (finance.voucher.record, #327).
+  // Posting a cash or bank voucher (finance.voucher.record, #327) and foreign-currency settlements (#963).
   'VOUCHER_INVALID',
   'PARTY_NOT_FOUND',
+  'FX_DOCUMENT_NOT_OPEN',
+  'FX_INVOICE_OVERSETTLED',
+  'FX_SETTLEMENT_STALE',
+  'FX_DATE_BEFORE_INVOICE',
+  'FX_PARTY_MISMATCH',
+  'FX_PAID_AMOUNT_MISMATCH',
+  'FX_SETTLEMENT_INVALID',
+  'FX_SETTLEMENT_EXISTS',
   // A voucher made from a bank statement line (#326): the line no longer fits it, or another voucher settled it.
   'BANK_LINE_NOT_FOUND',
   'BANK_LINE_MISMATCH',
@@ -1343,6 +1352,7 @@ const otherKernelCommands = [
   ...userStatusCommands,
   ...personalDataCommands,
   ...subjectKeyCommands,
+  ...hrMinutesAttachCommands,
   ...coworkerChatCommands,
 ];
 

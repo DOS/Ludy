@@ -484,11 +484,15 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
     envelope.sourceKind === 'crm_order' ||
     (envelope.sourceKind === 'crm_quote' && quote?.status === 'accepted');
 
+  // A CRM-linked envelope whose CRM module is now off cannot load its source quote or order, so the
+  // invoice action stays blocked (never a free-form /sales-invoices prefill that skips order dedup).
+  const crmSourceUnavailable = isCrmLinked && !hasCrm;
+
   const sourceStateLoadingOrMissing =
+    crmSourceUnavailable ||
     (envelope.sourceKind === 'crm_order' &&
-      (!hasCrm || directOrderQuery.isPending || directOrderQuery.isError || !linkedConfirmedOrderId)) ||
+      (directOrderQuery.isPending || directOrderQuery.isError || !linkedConfirmedOrderId)) ||
     (envelope.sourceKind === 'crm_quote' &&
-      hasCrm &&
       (quoteQuery.isPending ||
         quoteQuery.isError ||
         (quote?.status === 'accepted' && (dealOrdersQuery.isPending || dealOrdersQuery.isError || !linkedConfirmedOrderId))));
@@ -524,6 +528,17 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
   );
   const canWinDeal = Boolean(hasCrm && canEdit && deal && deal.stageKind === 'open' && wonStage);
   const canRetryAmountSync = Boolean(hasCrm && canEdit && deal && deal.stageKind === 'won' && shouldOfferAmountSync);
+
+  const invoiceButtonDisabled = sourceStateLoadingOrMissing || (requiresOrderHandoff && !linkedConfirmedOrderId);
+  const showCrmDisabledNote = crmSourceUnavailable;
+  const showOrderCancelledNote = Boolean(envelope.sourceKind === 'crm_order' && order && order.status !== 'confirmed');
+  const crmDisabledNoteId = `${idPrefix}-crm-disabled-note`;
+  const orderCancelledNoteId = `${idPrefix}-order-cancelled-note`;
+  const invoiceDescribedByIds: string[] = [];
+  if (showCrmDisabledNote) invoiceDescribedByIds.push(crmDisabledNoteId);
+  if (showOrderCancelledNote) invoiceDescribedByIds.push(orderCancelledNoteId);
+  const invoiceDescribedBy =
+    invoiceButtonDisabled && invoiceDescribedByIds.length > 0 ? invoiceDescribedByIds.join(' ') : undefined;
 
   return (
     <Card data-testid="sign-post-seal-bridge-card">
@@ -570,7 +585,8 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
                 type="button"
                 size="sm"
                 className="min-h-11"
-                disabled={sourceStateLoadingOrMissing || requiresOrderHandoff && !linkedConfirmedOrderId}
+                disabled={invoiceButtonDisabled}
+                aria-describedby={invoiceDescribedBy}
                 loading={orderInvoiceMutation.isPending}
                 onClick={handleOpenInvoicePrefill}
                 data-testid="post-seal-create-invoice-btn"
@@ -590,8 +606,14 @@ export function PostSealBridgeCard({ slug, envelope, deposit, canEdit }: PostSea
               </Button>
             </div>
 
-            {envelope.sourceKind === 'crm_order' && order && order.status !== 'confirmed' ? (
-              <p className="text-muted-foreground" data-testid="post-seal-order-cancelled-note">
+            {showCrmDisabledNote ? (
+              <p id={crmDisabledNoteId} className="text-warning" data-testid="post-seal-crm-disabled-note">
+                {t('crmDisabledInvoiceUnavailable')}
+              </p>
+            ) : null}
+
+            {showOrderCancelledNote ? (
+              <p id={orderCancelledNoteId} className="text-muted-foreground" data-testid="post-seal-order-cancelled-note">
                 {t('orderInvoiceUnavailable')}
               </p>
             ) : null}

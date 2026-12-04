@@ -11,6 +11,11 @@ export const hrManifest = defineModule({
   dependsOn: ['kernel'],
   tables: {
     ludy_hr: {
+      // Self-service missed-punch or client-visit attendance correction requests with L1 -> final approval (#6009 Stage 9A).
+      attendance_correction_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'attendance_log_id', 'kind', 'attendance_date', 'requested_check_in', 'requested_check_out', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
+        { reason: 'pii', decision_note: 'pii' },
+      ),
       // Daily attendance check-in/out logs (#4447 Stage 5C, #5423 Stage 8B): note is optional free-text cleared on employee erasure; geofence columns store pass/out-of-zone summary only (zero coordinates or BSSID).
       attendance_log: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'geofence_id', 'geofence_status', 'geofence_distance_meters', 'wifi_verified', 'checkout_geofence_status', 'checkout_distance_meters', 'checkout_wifi_verified', 'exception_status', 'exception_decided_by', 'exception_decided_at', 'created_by', 'created_at', 'updated_at'],
@@ -82,6 +87,11 @@ export const hrManifest = defineModule({
         'created_by',
         'created_at',
       ]),
+      // OT compensatory leave credit/debit ledger per employee (#6009 Stage 9A): hours_delta holds plain hour counts (no money or PII), note cleared on employee erasure.
+      comp_off_entry: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'hours_delta', 'source_kind', 'overtime_request_id', 'leave_request_id', 'work_date', 'expires_on', 'status', 'created_by', 'created_at', 'updated_at'],
+        { note: 'pii' },
+      ),
       // Labor contract addendums (#4528 Stage 6C): owners/admins only; wage deltas are sensitive, free-text summaries/titles are PII.
       contract_addendum: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'employment_id', 'addendum_number', 'effective_on', 'status', 'issued_at', 'voided_at', 'created_by', 'created_at', 'updated_at'],
@@ -89,12 +99,48 @@ export const hrManifest = defineModule({
       ),
       // Departments per legal entity (#3412, #4300): optional team structure with default pay_function and optional L1 leave manager. Org master data: internal.
       department: columns(['org_id', 'id', 'legal_entity_id', 'name', 'code', 'pay_function', 'manager_user_id', 'archived_at', 'created_by', 'created_at', 'updated_at']),
+      // Employee self-service PIT dependent registration drafts (#6010 Stage 9B): reviewed by owner/admin before writing payroll_dependent.
+      dependent_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'relationship', 'registered_on', 'status', 'reviewed_by', 'reviewed_at', 'payroll_dependent_id', 'created_by', 'created_at', 'updated_at'],
+        {
+          full_name: 'pii',
+          birth_date: 'pii',
+          national_id_sealed: 'national_id',
+          tax_code_sealed: 'national_id',
+          note: 'pii',
+          decision_note: 'pii',
+        },
+      ),
       // Employee hardware/asset handover checklist (#4528 Stage 6C): owners/admins manage, linked employee reads non-sensitive own items.
       employee_asset_handover: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'asset_code', 'asset_name', 'handed_over_on', 'returned_on', 'status', 'cleared_by', 'created_by', 'created_at', 'updated_at'],
         { serial_number: 'pii', notes: 'pii' },
       ),
       // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
+      interview_booking_link: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'candidate_id',
+          'job_opening_id',
+          'interviewer_user_id',
+          'slot_options',
+          'time_zone',
+          'expires_at',
+          'status',
+          'chosen_starts_at',
+          'chosen_ends_at',
+          'booked_event_id',
+          'booked_at',
+          'cancelled_at',
+          'cancelled_by',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { token_hash: 'sensitive' },
+      ),
       interview_scorecard: columns(
         ['org_id', 'id', 'legal_entity_id', 'candidate_id', 'interviewer_user_id', 'criteria', 'recommendation', 'created_by', 'created_at', 'updated_at'],
         { notes: 'pii' },
@@ -160,10 +206,10 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'period_month', 'kind', 'amount', 'status', 'reviewed_by', 'reviewed_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', note: 'pii', decision_note: 'pii' },
       ),
-      // Employee leave requests with L1 -> final approval state machine (#4300): reason and decision_note hold user-written PII/text.
+      // Employee leave requests with L1 -> final approval state machine (#4300, #6010 Stage 9B): reason, decision_note, and BHXH claim metadata hold user-written PII/text.
       leave_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'start_on', 'end_on', 'kind', 'days', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_leave_entry_id', 'created_by', 'created_at', 'updated_at'],
-        { reason: 'pii', decision_note: 'pii' },
+        { reason: 'pii', decision_note: 'pii', hospital_discharge_on: 'pii', bhxh_certificate_no: 'pii' },
       ),
       // Employee offboarding checklist tasks linking Stage 6C assets, workspace access revocation, and final leave/severance settlement (#5425 Stage 8D).
       // `settlement_amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): commands omit raw `settlement_amount` from `ctx.audit` so employee figures never enter WORM `audit_event`.
@@ -201,9 +247,9 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'manager_member_id', 'okr_objective_id', 'quarter', 'note_date', 'created_by', 'created_at', 'updated_at'],
         { summary: 'pii', action_items: 'pii', employee_reflection: 'pii' },
       ),
-      // 2-level overtime requests feeding draft payroll runs (#4448 Stage 5B).
+      // 2-level overtime requests feeding draft payroll runs (#4448 Stage 5B, #6009 Stage 9A comp-off toggle).
       overtime_request: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'work_date', 'hours', 'day_type', 'is_night', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'work_date', 'hours', 'day_type', 'is_night', 'credit_to_comp_off', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
         { reason: 'pii', decision_note: 'pii' },
       ),
       // Retro pay and offset deduction items reviewed by owner/admin before rolling into draft payroll (#4527 Stage 6B).
@@ -214,7 +260,12 @@ export const hrManifest = defineModule({
       ),
       // The layout of one bank's bulk-salary file (#2532): the columns, their headers and the content text. Configuration, no person's data: internal.
       payroll_bank_template: columns(['org_id', 'id', 'legal_entity_id', 'name', 'layout', 'created_by', 'created_at', 'updated_at']),
-      payroll_dependent: columns(['org_id', 'id', 'legal_entity_id', 'employee_id', 'relation', 'registered_on', 'ended_on', 'created_by', 'created_at'], { display_name: 'pii' }),
+      payroll_dependent: columns(['org_id', 'id', 'legal_entity_id', 'employee_id', 'relation', 'registered_on', 'ended_on', 'created_by', 'created_at'], {
+        display_name: 'pii',
+        birth_date: 'pii',
+        national_id_sealed: 'national_id',
+        tax_code_sealed: 'national_id',
+      }),
       payroll_employee: columns(['org_id', 'id', 'legal_entity_id', 'department_id', 'job_title', 'user_id', 'status', 'ended_on', 'erased_at', 'finalization_authorized_years', 'is_foreign', 'work_permit_exempt', 'created_by', 'created_at', 'updated_at'], {
         display_name: 'pii',
         // The code of the bank the person is paid at (#2897): a plain column (a bank's code alone identifies no one), read only by the audited sensitive paths, cleared by the erasure.
@@ -288,6 +339,35 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'survey_id'],
         { hmac_key: 'sensitive' },
       ),
+      // Frozen HR copy of published meeting minutes on a candidate or employee record with its own consent metadata (#5914, ADR-0063): owners and admins only.
+      record_minutes: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'kind',
+          'candidate_id',
+          'employee_id',
+          'meeting_id',
+          'language',
+          'minutes_key',
+          'feature',
+          'consent_method',
+          'consent_confirmed_by',
+          'consent_confirmed_at',
+          'consent_notice_version',
+          'erased_at',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          summary: 'pii',
+          decisions: 'pii',
+          action_items: 'pii',
+          consent_subject_name: 'pii',
+        },
+      ),
       // Recurring monthly contract allowances split between PIT-exempt and taxable parts (#5424 Stage 8C).
       // `amount` and `tax_exempt_amount` stay out of `ctx.audit` so monetary figures never enter WORM `audit_event`; custom `label` and `note` are redacted on PDPL employee erase.
       recurring_allowance: columns(
@@ -327,7 +407,8 @@ export const hrManifest = defineModule({
   // Its entities (#1656): the records its commands name as their audit target. The employment rows are written by the commands of their employee and are never a target; their
   // table is append-only with the purge-aware guard (a closing org's purge deletes them), not reject_mutation, which is what audit: append_only stands for.
   entities: [
-    // Daily attendance logs and office QR config (#4447 Stage 5C).
+    // Daily attendance logs, correction requests, and office QR config (#4447 Stage 5C, #6009 Stage 9A).
+    { type: 'hr.attendance_correction_request', table: 'attendance_correction_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_log', table: 'attendance_log', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_qr_config', table: 'attendance_qr_config', legalEntityScoped: true, audit: 'command' },
     // Employee business trip requests and post-trip expense reimbursements (#4527 Stage 6B, #5420 Stage 8A).
@@ -335,10 +416,13 @@ export const hrManifest = defineModule({
     { type: 'hr.business_trip_request', table: 'business_trip_request', legalEntityScoped: true, audit: 'command' },
     // Lightweight recruiting candidates and job openings (#3425): edited by owners and admins, audited as commands.
     { type: 'hr.candidate', table: 'candidate', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.comp_off_entry', table: 'comp_off_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.contract_addendum', table: 'contract_addendum', legalEntityScoped: true, audit: 'command' },
     // Departments per legal entity (#3412): edited and archived by commands, so it is their audit target.
     { type: 'hr.department', table: 'department', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.interview_booking_link', table: 'interview_booking_link', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_opening', table: 'job_opening', legalEntityScoped: true, audit: 'command' },
@@ -363,6 +447,7 @@ export const hrManifest = defineModule({
     { type: 'hr.policy_acknowledgement', table: 'policy_acknowledgement', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.probation_review', table: 'probation_review', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.pulse_survey', table: 'pulse_survey', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.record_minutes', table: 'record_minutes', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.recurring_allowance', table: 'recurring_allowance', legalEntityScoped: true, audit: 'command' },
     // Employee salary advance requests (#4527 Stage 6B).
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },

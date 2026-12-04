@@ -25,7 +25,7 @@ import { TaskConversationLink } from '../components/task-conversation-link.tsx';
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
 import { TaskTimeTrackingPanel } from '../components/project-time-panel.tsx';
 import { TaskRecurrenceControl, formatRecurrenceBadgeLabel } from '../components/task-recurrence-control.tsx';
-import { DataTable, Empty, ErrorText, ListSkeleton, PageHeader, PageSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { OPEN_TASK_STATUSES, TASK_LIST_LIMIT, TASK_STATUSES, agentPermissions, conversationOf, fromTodo, meetingItemOf, meetingSourceOf, socialPostOf, type TaskFilter, type TaskStatus, type TasksSearch } from '../lib/agents.ts';
@@ -225,7 +225,7 @@ export function TasksPage() {
       {tasks.isPending || waitingProjectFilter ? (
         <ListSkeleton />
       ) : tasks.error ? (
-        <ErrorText>{errorMessage(tasks.error)}</ErrorText>
+        <LoadError error={tasks.error} refetch={tasks.refetch} isFetching={tasks.isFetching} />
       ) : projectFilterError ? (
         <ErrorText>{errorMessage(projectFilterError)}</ErrorText>
       ) : tasks.data.length === 0 ? (
@@ -258,6 +258,7 @@ export function TasksPage() {
           )}
           {tasks.data.length >= TASK_LIST_LIMIT && <p className="mb-2 text-xs text-muted-foreground">{t('truncated', { count: String(TASK_LIST_LIMIT) })}</p>}
           <DataTable
+            stacked
             head={
               projectsActive
                 ? [t('colTitle'), t('colProject'), t('colAssignee'), t('colStatus'), t('colCreated'), ...(perms.tasks ? [t('colActions')] : [])]
@@ -285,7 +286,7 @@ export function TasksPage() {
                     )}
                   </TableCell>
                   {projectsActive && (
-                    <TableCell data-testid="task-project-cell">
+                    <TableCell data-label={t('colProject')} data-testid="task-project-cell">
                       {project ? (
                         <Link
                           to="/o/$slug/projects/$id"
@@ -306,11 +307,11 @@ export function TasksPage() {
                       )}
                     </TableCell>
                   )}
-                  <TableCell className="text-sm text-muted-foreground">{positionTitle(chart.data, task.assigneePositionId, t('rootAssignee'), t('unknownPosition'))}</TableCell>
+                  <TableCell data-label={t('colAssignee')} className="text-sm text-muted-foreground">{positionTitle(chart.data, task.assigneePositionId, t('rootAssignee'), t('unknownPosition'))}</TableCell>
                   <TableCell>
                     <Badge variant={statusVariant(task.status)}>{t(`status.${task.status}`)}</Badge>
                   </TableCell>
-                  <TableCell className="text-xs text-muted-foreground tabular-nums">{f.dateTime(task.createdAt)}</TableCell>
+                  <TableCell data-label={t('colCreated')} className="text-xs text-muted-foreground tabular-nums">{f.dateTime(task.createdAt)}</TableCell>
                   {perms.tasks && (
                     <TableCell>
                       <Button type="button" variant="ghost" size="sm" aria-label={t('editRow', { title: taskTitleText(task) })} onClick={() => setPanel({ kind: 'edit', id: task.id })}>

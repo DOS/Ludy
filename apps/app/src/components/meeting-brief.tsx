@@ -5,7 +5,7 @@
 // those numbered facts: code checked each sentence before it got here (it must cite facts above and write no figure they do not hold), the answer lives only in this component's state and is never stored.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { briefLines, vnDateOf, type BriefAnswer, type BriefFacts, type BriefLine, type BriefTarget } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,6 +13,9 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { ErrorText } from './ui.tsx';
 import { askBlocked } from './meeting-ask.tsx';
+import { AiActionButton } from './ai-action-button.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -91,11 +94,15 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
   const decisions = of('decision');
   const items = of('item');
   const deals = of('deal');
+  const supplierPayable = of('supplier_payable');
+  const supplierBills = of('supplier_bill');
+  const hasSupplier = facts.supplier !== null && (supplierPayable.length > 0 || supplierBills.length > 0);
+  const formatMoney = (amount: string, currency: string): string => f.money(amount, currency);
   return (
     <div className="space-y-3 text-sm">
       {decisions.length > 0 && (
         <section className="space-y-1" data-testid="brief-decisions">
-          <h3 className="text-xs font-medium uppercase text-muted-foreground">{t('decisions')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{t('decisions')}</h3>
           <ol className="space-y-1">
             {decisions.map((line, index) => (
               <li key={line.n} className="flex gap-2" data-testid="brief-fact">
@@ -108,7 +115,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
       )}
       {items.length > 0 && (
         <section className="space-y-1" data-testid="brief-items">
-          <h3 className="text-xs font-medium uppercase text-muted-foreground">{t('items')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{t('items')}</h3>
           <ol className="space-y-1">
             {items.map((line, index) => {
               const item = facts.items[index];
@@ -119,7 +126,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
       )}
       {deals.length > 0 && (
         <section className="space-y-1" data-testid="brief-deals">
-          <h3 className="text-xs font-medium uppercase text-muted-foreground">{facts.customer ? t('deals', { name: facts.customer.name }) : t('dealsNoName')}</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('deals', { name: facts.customer.name }) : t('dealsNoName')}</h3>
           <ol className="space-y-1">
             {deals.map((line, index) => {
               const deal = facts.deals[index];
@@ -139,7 +146,51 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           </ol>
         </section>
       )}
-      {facts.customer && deals.length === 0 && (
+      {hasSupplier && facts.supplier && (
+        <section className="space-y-1" data-testid="brief-supplier">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('supplier', { name: facts.customer.name }) : t('supplierNoName')}</h3>
+            <Link to="/o/$slug/vendors" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-vendor-link">
+              {t('openVendors')}
+            </Link>
+          </div>
+          {facts.supplier.payableCount === 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="brief-supplier-settled">
+              {t('supplierNoPayable')}
+            </p>
+          )}
+          <ol className="space-y-1">
+            {supplierPayable[0] && (
+              <li key={supplierPayable[0].n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                <FactNumber n={supplierPayable[0].n} />
+                <span className="font-medium">
+                  {t('supplierPayable', {
+                    totals: facts.supplier.payableTotals.map((total) => formatMoney(total.amount, total.currency)).join(', '),
+                    count: facts.supplier.payableCount,
+                  })}
+                </span>
+                {facts.supplier.oldestPayableDate !== null && (
+                  <span className="text-xs text-muted-foreground">{t('supplierPayableSince', { date: f.date(facts.supplier.oldestPayableDate) })}</span>
+                )}
+              </li>
+            )}
+            {supplierBills.map((line, index) => {
+              const bill = facts.supplier?.recentBills[index];
+              if (!bill) return null;
+              return (
+                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                  <FactNumber n={line.n} />
+                  <span className="font-medium">{bill.number !== '' ? bill.number : t('supplierBillNoNumber')}</span>
+                  <span className="text-xs text-muted-foreground">{f.date(bill.date)}</span>
+                  <span>{formatMoney(bill.total, bill.currency)}</span>
+                  <Badge variant={bill.paid ? 'success' : 'outline'}>{bill.paid ? t('billPaid') : t('billUnpaid')}</Badge>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
+      {facts.customer && deals.length === 0 && !hasSupplier && (
         <Link to="/o/$slug/contacts" params={{ slug }} className="text-sm text-link underline" title={t('openContacts')} data-testid="brief-customer-link">
           {facts.customer.name}
         </Link>
@@ -154,10 +205,11 @@ function VyWords({ input, lines }: { input: BriefTarget; lines: BriefLine[] }) {
   const ask = useTranslations('meetings.ask');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.brief.status.queryOptions({ input: {} }), ...READ_ONCE });
-  const meter = useQuery({ ...orpc.ai.meter.queryOptions({ input: { module: 'meetings' } }), staleTime: 15_000 });
+  const ai = useAiAvailability('meetings');
+  const blockedId = useId();
   const write = useMutation({ mutationFn: (): Promise<BriefAnswer> => orpc.meetings.brief.write.call(input) });
   if (!status.data || lines.length === 0) return null;
-  const blocked = askBlocked(status.data, meter.data);
+  const blocked = askBlocked(status.data, ai.status);
   // With AI off the facts above are the whole brief: no button and no message about what is not there.
   if (blocked === 'off' || blocked === 'noModel') return null;
   const cost = status.data.estimate?.cost ?? null;
@@ -165,11 +217,11 @@ function VyWords({ input, lines }: { input: BriefTarget; lines: BriefLine[] }) {
   return (
     <div className="space-y-2 border-t border-border pt-3" data-testid="brief-vy">
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" loading={write.isPending} disabled={blocked !== null || write.isPending} onClick={() => write.mutate()} data-testid="brief-write">
+        <AiActionButton size="sm" variant="outline" loading={write.isPending} disabled={write.isPending} blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => write.mutate()} data-testid="brief-write">
           {t('submit')}
-        </Button>
+        </AiActionButton>
         {blocked !== null && (
-          <span className="text-xs text-muted-foreground" role="status" data-testid="brief-blocked">
+          <span className="text-xs text-muted-foreground" role="status" id={blockedId} data-testid="brief-blocked">
             {ask(`blocked.${blocked}`)}
           </span>
         )}

@@ -53,8 +53,45 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'pending_merge_values_json',
   'parent_envelope_id',
   'relationship_kind',
+  'bulk_send_id',
+  'approval_mode',
+  'approval_status',
+  'approval_round',
+  'approval_content_hash',
+  'approval_requested_at',
+  'approval_requested_by',
+  'approval_decided_at',
   'version',
   'created_by',
+  'created_at',
+  'updated_at',
+]);
+
+export const SIGN_ENVELOPE_APPROVAL_STEP_TABLE = columns(
+  [
+    'org_id',
+    'id',
+    'envelope_id',
+    'round',
+    'step_order',
+    'approver_user_id',
+    'status',
+    'decided_at',
+    'decided_by',
+    'created_at',
+    'updated_at',
+  ],
+  {
+    decision_note: 'pii',
+  },
+);
+
+export const SIGN_TEMPLATE_APPROVER_TABLE = columns([
+  'org_id',
+  'id',
+  'template_id',
+  'step_order',
+  'approver_user_id',
   'created_at',
   'updated_at',
 ]);
@@ -83,6 +120,7 @@ export const SIGN_SIGNER_TABLE = columns(
     'consent_accepted_at',
     'created_at',
     'updated_at',
+    'user_id',
   ],
   {
     name: 'pii',
@@ -235,6 +273,36 @@ export const SIGN_DEPOSIT_PROFILE_TABLE = columns(
   },
 );
 
+export const SIGN_ENVELOPE_COMMENT_TABLE = columns(
+  [
+    'org_id',
+    'id',
+    'envelope_id',
+    'signer_id',
+    'parent_comment_id',
+    'document_id',
+    'doc_index',
+    'page_number',
+    'author_type',
+    'author_user_id',
+    'tainted',
+    'status',
+    'resolved_by',
+    'resolved_at',
+    'created_at',
+    'updated_at',
+  ],
+  {
+    quote_excerpt: 'pii',
+    author_label: 'pii',
+    body: 'pii',
+    signer_identity_hash: 'sensitive',
+    author_email_hash: 'sensitive',
+    ip_hash: 'sensitive',
+    user_agent: 'pii',
+  },
+);
+
 export const SIGN_ENVELOPE_DEPOSIT_TABLE = columns(
   [
     'org_id',
@@ -299,6 +367,60 @@ export const SIGN_TEMPLATE_DOCUMENT_TABLE = columns([
   'updated_at',
 ]);
 
+export const SIGN_BULK_SEND_TABLE = columns([
+  'org_id',
+  'id',
+  'template_id',
+  'template_version',
+  'template_snapshot_json',
+  'title',
+  'subject',
+  'message',
+  'target_role_key',
+  'delivery_mode',
+  'require_email_otp',
+  'allow_delegation',
+  'expires_at',
+  'source_kind',
+  'status',
+  'recipient_count',
+  'sent_count',
+  'failed_count',
+  'cancelled_count',
+  'ai_checked',
+  'created_by',
+  'started_at',
+  'finished_at',
+  'cancelled_at',
+  'cancelled_by',
+  'version',
+  'created_at',
+  'updated_at',
+]);
+
+export const SIGN_BULK_SEND_RECIPIENT_TABLE = columns(
+  [
+    'org_id',
+    'id',
+    'bulk_send_id',
+    'row_index',
+    'crm_party_id',
+    'envelope_id',
+    'status',
+    'error_code',
+    'attempts',
+    'processed_at',
+    'created_at',
+    'updated_at',
+  ],
+  {
+    recipient_name: 'pii',
+    recipient_email: 'contact',
+    recipient_phone: 'contact',
+    merge_values_json: 'pii',
+  },
+);
+
 export const signManifest = defineModule({
   id: 'sign',
   dependsOn: ['kernel'],
@@ -334,6 +456,8 @@ export const signManifest = defineModule({
         ],
         { key_sha256: 'sensitive' },
       ),
+      bulk_send: SIGN_BULK_SEND_TABLE,
+      bulk_send_recipient: SIGN_BULK_SEND_RECIPIENT_TABLE,
       ca_connection: columns(
         [
           'org_id',
@@ -380,6 +504,8 @@ export const signManifest = defineModule({
       ]),
       deposit_profile: SIGN_DEPOSIT_PROFILE_TABLE,
       envelope: SIGN_ENVELOPE_TABLE,
+      envelope_approval_step: SIGN_ENVELOPE_APPROVAL_STEP_TABLE,
+      envelope_comment: SIGN_ENVELOPE_COMMENT_TABLE,
       envelope_deposit: SIGN_ENVELOPE_DEPOSIT_TABLE,
       envelope_document: SIGN_ENVELOPE_DOCUMENT_TABLE,
       envelope_obligation: columns(
@@ -516,6 +642,7 @@ export const signManifest = defineModule({
         'source_docx_generation',
         'source_docx_sha256',
         'merge_variables_json',
+        'approval_mode',
         'status',
         'version',
         'archived_at',
@@ -524,6 +651,7 @@ export const signManifest = defineModule({
         'created_at',
         'updated_at',
       ]),
+      template_approver: SIGN_TEMPLATE_APPROVER_TABLE,
       template_direct_link: columns(
         [
           'org_id',
@@ -577,6 +705,7 @@ export const signManifest = defineModule({
         'routing_order',
         'delivery_mode',
         'require_email_otp',
+        'fixed_user_id',
         'created_at',
         'updated_at',
       ]),
@@ -625,10 +754,12 @@ export const signManifest = defineModule({
   permissions: [],
   entities: [
     { type: 'sign.api_key', table: 'api_key', legalEntityScoped: false, audit: 'command' },
+    { type: 'sign.bulk_send', table: 'bulk_send', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.ca_connection', table: 'ca_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.ca_signing_request', table: 'ca_signing_request', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.deposit_profile', table: 'deposit_profile', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope', table: 'envelope', legalEntityScoped: false, audit: 'command' },
+    { type: 'sign.envelope_comment', table: 'envelope_comment', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_deposit', table: 'envelope_deposit', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_obligation', table: 'envelope_obligation', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.kyc_check', table: 'kyc_check', legalEntityScoped: false, audit: 'command' },

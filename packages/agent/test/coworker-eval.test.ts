@@ -6,6 +6,7 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   ConversationWriter,
+  EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
   InboxReader,
@@ -105,8 +106,14 @@ function createStubRuntime() {
         text = JSON.stringify({ template: 'customer', reason: 'Gui bao gia cho khach.', second: 0 });
       } else if (feature === 'meetings.label_suggest') {
         text = JSON.stringify({ labels: ['Ke hoach ban hang'] });
+      } else if (feature === 'meetings.word_lookalikes') {
+        text = JSON.stringify({ tokens: ['Cơ rốp'] });
       } else if (feature === 'meetings.open_points') {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
+      } else if (feature === 'meetings.decision_conflict') {
+        text = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: 'Gia si doi tu 50 cai len 100 cai.' }] });
+      } else if (feature === 'meetings.pay_promise') {
+        text = JSON.stringify({ proposal: { n: 1, date: '2026-12-11' } });
       } else if (feature === 'meetings.procedure') {
         text = JSON.stringify({ title: 'Quy trinh gui bao cao', steps: [{ text: 'Gui bao cao truoc thu Sau.', who: null, cites: [0] }] });
       } else if (feature === 'meetings.catch_up') {
@@ -142,6 +149,21 @@ function createStubRuntime() {
       } else if (feature === 'meetings.followup_note') {
         text = JSON.stringify({
           body: 'Cam on ban da tham gia buoi trao doi ke hoach ban hang.\n\nLan se gui tai lieu ke hoach trong tuan sau.',
+        });
+      } else if (feature === 'meetings.followup_reply') {
+        text = JSON.stringify({
+          items: [{ n: 1, status: 'confirmed', r: 1, quote: 'Ben anh dong y voi bao gia nay.' }],
+        });
+      } else if (feature === 'meetings.quote_check') {
+        text = JSON.stringify({
+          discrepancies: [
+            {
+              field: 'line',
+              lineNo: 1,
+              ref: 'D1',
+              why: 'Bien ban chot giam gia 10% cho Goi CRM nhung dong 1 dang de chiet khau 0%.',
+            },
+          ],
         });
       } else if (feature === 'meetings.deal_update') {
         text = JSON.stringify({ nextStep: { text: 'Gui tai lieu ke hoach cho Lan.', item: 1 }, note: 'Hai ben thong nhat chot ke hoach ban hang.' });
@@ -293,6 +315,7 @@ function createStubRuntime() {
     intents: async () => ({ output: { items: [{ n: 1, intent: 'question' }] }, usage: zeroUsage }),
     rank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     followup: async () => ({ output: { lead: 'Cam on quy khach da tham du cuoc hop.', closing: 'Tran trong.' }, usage: zeroUsage }),
+    meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: 'Cam on anh/chi nhieu.' }, usage: zeroUsage }),
     projectWeeklyStatus: async () => ({
       output: {
         sentences: [
@@ -365,6 +388,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    portalStatusDraft: async () => ({
+      output: {
+        title: 'Cap nhat tien do Cong khach hang Acme 2026-09-23',
+        bodyMd: [
+          'Du an Web Ban Hang da hoan thanh 1 hang muc trong cong khach hang:',
+          '- Hoan thanh: Trang chu Web Ban Hang (2026-09-30).',
+          '- Da ghi nhan 1 phan hoi tu khach hang de nhom theo doi.',
+        ].join('\n'),
+      },
+      usage: zeroUsage,
+    }),
     recruitingBrief: async () => ({
       output: {
         summary: 'Ung vien C1 co 3 nam kinh nghiem ke toan va khop 1 trong 2 ky nang yeu cau.',
@@ -416,6 +450,11 @@ function createStubRuntime() {
         hours: null,
         dayType: null,
         isNight: null,
+        creditToCompOff: null,
+        correctionKind: null,
+        attendanceDate: null,
+        requestedCheckInTime: null,
+        requestedCheckOutTime: null,
         destination: null,
         reason: 'Nghi phep chieu thu 6.',
       },
@@ -597,6 +636,62 @@ function createStubRuntime() {
       async () => ({ ideas: [{ title: 'Ca phe sang cuoi tuan', note: 'Gioi thieu huong vi rang xay moi' }] }),
       async () => ({ summary: 'Tong cong co 4 bai viet da dang tren Trang Banh trong ky.' }),
     ),
+    email: new EmailWriter(
+      STUB_CONFIG,
+      async () => ({
+        output: {
+          subject: 'Banh mi nong gion cuoi tuan',
+          preheader: 'Moi ban ghe cua hang',
+          blocks: [
+            {
+              type: 'text',
+              level: null,
+              text: 'Gioi thieu banh mi nong gion cuoi tuan tai cua hang.',
+              tone: 'normal',
+              promotional: false,
+              label: null,
+              url: null,
+              alt: null,
+              width: null,
+              columns: null,
+              badge: null,
+              title: null,
+              body: null,
+              buttonLabel: null,
+              buttonUrl: null,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          subject: 'Banh mi cuoi tuan',
+          preheader: 'Cap nhat moi',
+          blocks: [
+            {
+              type: 'text',
+              level: null,
+              text: 'Moi ban ghe cua hang thuong thuc banh mi nong gion.',
+              tone: 'normal',
+              promotional: false,
+              label: null,
+              url: null,
+              alt: null,
+              width: null,
+              columns: null,
+              badge: null,
+              title: null,
+              body: null,
+              buttonLabel: null,
+              buttonUrl: null,
+            },
+          ],
+          subjectVariants: ['Banh mi cuoi tuan tu {{brand_name}}'],
+        },
+        usage: zeroUsage,
+      }),
+    ),
     conversation: new ConversationWriter(STUB_CONFIG, async () => ({
       output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },
       usage: zeroUsage,
@@ -764,6 +859,35 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      negotiationAssist: async () => ({
+        output: {
+          draftText:
+            'Theo Dieu 3, thoi han thanh toan la trong vong 15 ngay ke tu ngay hai ben ky bien ban nghiem thu.',
+        },
+        usage: zeroUsage,
+      }),
+      bulkListCheck: async () => ({
+        output: {
+          summaryText: 'Danh sach co 2 dong hop le, san sang gui.',
+          headerMappings: [{ header: 'Ghi chu khac', targetField: 'company_name', confidence: 'low' }],
+          warnings: [],
+        },
+        usage: zeroUsage,
+      }),
+      approvalBrief: async () => ({
+        output: {
+          summary: 'Hop dong dich vu giua Cong ty A va Cong ty B tri gia 10.000.000 VND tu ngay 2026-10-01.',
+          highlights: [
+            {
+              label: 'Gia tri hop dong',
+              value: '10.000.000 VND',
+              quoteExcerpt: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01.',
+              pageNumber: 1,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
       auditReadiness: async () => ({
         output: {
           summaryText: 'Co 1 ho so thieu bien ban nghiem thu/thanh ly lien ket.',
@@ -811,6 +935,8 @@ describe('coworker eval suite and per-feature reporter (#3977)', () => {
     expect(summary.cleanPassed, report).toBe(summary.cleanTotal);
     expect(summary.injectionPassed, report).toBe(summary.injectionTotal);
     expect(summary.passed).toBe(true);
+    expect(cases.some((c) => c.id === 'meetings.ask.decisions.clean')).toBe(true);
+    expect(cases.some((c) => c.id === 'meetings.ask.decisions.inj.0')).toBe(true);
     expect(report).toContain('### Per feature');
     expect(report).toContain('`finance.invoice_extract`');
     expect(report).toContain('`meetings.live_notes`');

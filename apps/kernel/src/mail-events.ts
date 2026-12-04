@@ -83,7 +83,7 @@ export async function processMailEvent(deps: { runtime: Runtime; workerDb: Db },
     SELECT org_id, message_id FROM ludy_kernel.mail_message_by_provider_id(${job.provider}, ${job.providerMessageId})`.execute(deps.workerDb);
   const mail = rows[0];
   if (!mail) return { dropped: 'UNKNOWN_MESSAGE' };
-  return deps.runtime.execute(
+  const recorded = await deps.runtime.execute<MailEventResult>(
     'kernel.mail.event.record',
     {
       messageId: mail.message_id,
@@ -95,4 +95,19 @@ export async function processMailEvent(deps: { runtime: Runtime; workerDb: Db },
     },
     { actor: { type: 'system', component: 'kernel.mail' }, orgId: mail.org_id },
   );
+  if (
+    deps.runtime.installed('email') &&
+    'recorded' in recorded &&
+    recorded.recorded &&
+    (job.kind === 'delivered' || job.kind === 'bounce_hard' || job.kind === 'bounce_soft' || job.kind === 'complaint')
+  ) {
+    await deps.runtime
+      .execute(
+        'email.campaign.event_settled',
+        { mailMessageId: mail.message_id, kind: job.kind },
+        { actor: { type: 'system', component: 'kernel.mail' }, orgId: mail.org_id },
+      )
+      .catch((error: unknown) => console.error(`[email.campaign] event_settled ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`));
+  }
+  return recorded;
 }
