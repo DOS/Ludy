@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The grant crove-bot is started with and its egress allowlist (L4b-4, #6082): what is accepted, every way a grant can be wrong, and the addresses a stream may be read from.
 import { describe, expect, it } from 'vitest';
-import { AllowlistError, DEFAULT_ALLOWED_HOSTS, GrantError, MAX_GRANT_BYTES, MAX_GRANT_SECONDS, hostAllowed, parseAllowedHosts, parseGrant } from '../src/grant.ts';
+import { AllowlistError, DEFAULT_ALLOWED_HOSTS, GrantError, KernelUrlError, MAX_GRANT_BYTES, MAX_GRANT_SECONDS, hostAllowed, parseAllowedHosts, parseGrant, parseKernelUrl } from '../src/grant.ts';
 import { wavOfPcm16 } from '../src/wav.ts';
 
 const NOW = 1_800_000_000_000;
@@ -70,6 +70,60 @@ describe('parseGrant', () => {
     expect(code(good({ expiresAtMs: NOW }))).toBe('GRANT_EXPIRED');
     expect(code(good({ expiresAtMs: NOW + (MAX_GRANT_SECONDS + 1) * 1000 }))).toBe('GRANT_EXPIRED');
     expect(code(good({}, { serverUrl: 'wss://evil.example.invalid/s' }))).toBe('GRANT_HOST_REFUSED');
+  });
+
+  it('accepts an optional UUID meetingId and refuses malformed meetingId values', () => {
+    const meetingId = '11111111-2222-4333-8444-555555555555';
+    expect(parseGrant(good({ meetingId }), NOW, DEFAULT_ALLOWED_HOSTS).meetingId).toBe(meetingId);
+    const upper = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE';
+    expect(parseGrant(good({ meetingId: upper }), NOW, DEFAULT_ALLOWED_HOSTS).meetingId).toBe(upper);
+    for (const badId of ['', 123, null, 'not-a-uuid', '11111111-2222-4333-8444-55555555555z', '../other']) {
+      expect(code(good({ meetingId: badId })), String(badId)).toBe('GRANT_MALFORMED');
+    }
+  });
+});
+
+describe('parseKernelUrl', () => {
+  it('returns null when unset or blank', () => {
+    expect(parseKernelUrl(undefined)).toBeNull();
+    expect(parseKernelUrl('')).toBeNull();
+    expect(parseKernelUrl('   \t\n ')).toBeNull();
+  });
+
+  it('accepts http and https URLs and strips trailing slashes from pathname', () => {
+    const plain = parseKernelUrl('http://ludy:8080');
+    expect(plain?.toString()).toBe('http://ludy:8080/');
+    const withSlash = parseKernelUrl('  https://kernel.example.test:8443/  ');
+    expect(withSlash?.toString()).toBe('https://kernel.example.test:8443/');
+    const withPrefix = parseKernelUrl('https://kernel.example.test/sub/path///');
+    expect(withPrefix?.pathname).toBe('/sub/path');
+    expect(withPrefix?.toString()).toBe('https://kernel.example.test/sub/path');
+  });
+
+  it('rejects non-http(s), credentials, query strings, fragments and malformed URLs without echoing the value', () => {
+    const bad = [
+      'ws://ludy:8080',
+      'wss://ludy:8080',
+      'ftp://ludy:8080',
+      'http://user:pass@ludy:8080',
+      'http://user@ludy:8080',
+      'http://:secret@ludy:8080',
+      'http://ludy:8080?token=secret',
+      'http://ludy:8080?',
+      'http://ludy:8080#secret',
+      'http://ludy:8080#',
+      'not-a-url',
+    ];
+    for (const value of bad) {
+      expect(() => parseKernelUrl(value), value).toThrow(KernelUrlError);
+      try {
+        parseKernelUrl(value);
+      } catch (error) {
+        expect(error).toBeInstanceOf(KernelUrlError);
+        expect((error as KernelUrlError).code).toBe('KERNEL_URL_INVALID');
+        expect((error as Error).message).toBe('KERNEL_URL_INVALID');
+      }
+    }
   });
 });
 

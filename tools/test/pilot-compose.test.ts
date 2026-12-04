@@ -100,9 +100,9 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     const services = config(['docker-compose.yml'], {}, ['bot']);
     const bot = services['ludy-bot'];
     expect(bot?.profiles).toEqual(['bot']);
-    // The grant arrives on standard input: no variable, no env file, no published port, one network.
+    // The grant arrives on standard input: only BOT_KERNEL_URL is set (no secrets, no env file, no published port, one network).
     expect(bot?.stdin_open).toBe(true);
-    expect(Object.keys(bot?.environment ?? {})).toEqual([]);
+    expect(bot?.environment).toEqual({ BOT_KERNEL_URL: 'http://ludy:8080' });
     expect(bot?.env_file).toBeUndefined();
     expect(bot?.ports).toBeUndefined();
     expect(Object.keys(bot?.networks ?? {})).toEqual(['bot']);

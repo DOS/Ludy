@@ -2530,6 +2530,12 @@ export function createRpcHandler(
       liveStart: os.meetings.liveStart.handler(meetingsCommand('meetings.live.start')),
       liveTick: os.meetings.liveTick.handler(meetingsCommand('meetings.live.tick')),
       liveStop: os.meetings.liveStop.handler(meetingsCommand('meetings.live.stop')),
+      // Meeting bot consent, status, and one-click stop and delete (ADR-0052 L4b-5, #6083).
+      bot: {
+        status: os.meetings.bot.status.handler(meetingsQuery('meetings.bot.status')),
+        confirmNotice: os.meetings.bot.confirmNotice.handler(meetingsCommand('meetings.bot.confirm_notice')),
+        stop: os.meetings.bot.stop.handler(meetingsCommand('meetings.bot.stop')),
+      },
       // The running notes, from the new lines and the previous notes only (the same stage A shape as the summary, see member-vy-ports.ts).
       liveNotes: os.meetings.liveNotes.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runLiveNotes({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
