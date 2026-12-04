@@ -222,10 +222,13 @@ BEGIN
    LIMIT 1
    FOR UPDATE OF cp;
 
-  -- Serialize suppression checks against concurrent kernel.mail.event.record writes on (org_id, to_hash)
-  -- using the same cp -> advisory_xact_lock order as signup_form_confirm and unsubscribe_apply.
+  -- Serialize suppression checks against concurrent kernel.mail.event.record writes using the shared
+  -- 32-bucket advisory lock (cp -> mail_suppression bucket) matching signup_form_confirm and unsubscribe_apply.
   PERFORM pg_catalog.pg_advisory_xact_lock(
-    pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || v_form.org_id::text || ':' || v_hash, 0)
+    pg_catalog.hashtextextended(
+      'ludy_kernel.mail_suppression:' || v_form.org_id::text || ':b' || ((('x' || pg_catalog.left(v_hash, 2))::bit(8)::int) & 31)::text,
+      0
+    )
   );
 
   -- Never queue confirmation mail or subscribe when scope = 'all' or non-self-liftable suppression
@@ -475,7 +478,10 @@ BEGIN
   IF v_cp_email IS NOT NULL THEN
     v_hash := ludy_kernel.mail_address_hash(v_cp_email);
     PERFORM pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || v_tok_org_id::text || ':' || v_hash, 0)
+      pg_catalog.hashtextextended(
+        'ludy_kernel.mail_suppression:' || v_tok_org_id::text || ':b' || ((('x' || pg_catalog.left(v_hash, 2))::bit(8)::int) & 31)::text,
+        0
+      )
     );
   END IF;
 
@@ -656,6 +662,10 @@ BEGIN
            ms.last_unsubscribed_at IS NOT NULL
            AND ms.last_unsubscribed_at >= v_origin_at
          )
+         OR (
+           ms.last_blocked_at IS NOT NULL
+           AND ms.last_blocked_at >= v_origin_at
+         )
        )
   )
   OR EXISTS (
@@ -820,7 +830,10 @@ BEGIN
   IF v_cp_email IS NOT NULL THEN
     v_cp_hash := ludy_kernel.mail_address_hash(v_cp_email);
     PERFORM pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || v_org::text || ':' || v_cp_hash, 0)
+      pg_catalog.hashtextextended(
+        'ludy_kernel.mail_suppression:' || v_org::text || ':b' || ((('x' || pg_catalog.left(v_cp_hash, 2))::bit(8)::int) & 31)::text,
+        0
+      )
     );
   END IF;
 
@@ -856,6 +869,11 @@ BEGIN
                v_latest_created_at IS NOT NULL
                AND ms.last_unsubscribed_at IS NOT NULL
                AND ms.last_unsubscribed_at >= v_latest_created_at
+             )
+             OR (
+               v_latest_created_at IS NOT NULL
+               AND ms.last_blocked_at IS NOT NULL
+               AND ms.last_blocked_at >= v_latest_created_at
              )
            )
       )
@@ -1052,7 +1070,10 @@ BEGIN
     -- Serialize shared-address unsubscribe_all before writing any consent_event/opt_in_token rows so
     -- two concurrent calls on sibling contact_points sharing value_norm cannot deadlock.
     PERFORM pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || p_org_id::text || ':' || v_to_hash, 0)
+      pg_catalog.hashtextextended(
+        'ludy_kernel.mail_suppression:' || p_org_id::text || ':b' || ((('x' || pg_catalog.left(v_to_hash, 2))::bit(8)::int) & 31)::text,
+        0
+      )
     );
     FOR v_target_topic_id IN
       SELECT DISTINCT tp_id FROM (

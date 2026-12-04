@@ -612,6 +612,7 @@ export const emailContactCreate = defineCommand({
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'operator_note', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
   ],
   handler: async (ctx, input): Promise<EmailContact> => {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
@@ -785,6 +786,7 @@ export const emailSubscriptionChange = defineCommand({
   writes: [
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'operator_note', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
   ],
   handler: async (ctx, input): Promise<EmailSubscriptionSummary> => {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
@@ -1269,6 +1271,7 @@ export const emailImportCommit = defineCommand({
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
       'org_id',
       'id',
@@ -1429,15 +1432,15 @@ export const emailImportCommit = defineCommand({
         if (row.erased_at === null) aliveExistingCpIds.add(row.id);
       }
     }
-    const allUniqueHashes = [...new Set(allHashMap.values())].sort();
-    if (allUniqueHashes.length > 0) {
-      // Acquire contact_point -> mail_suppression:<org>:<hash> in strict ascending order across all chunks
-      // to prevent deadlocks and keep live suppression / unsubscribe_all / complaint history serializable.
+    const allLockBuckets = [...new Set([...allHashMap.values()].map((h) => Number.parseInt(h.slice(0, 2), 16) & 31))].sort((a, b) => a - b);
+    if (allLockBuckets.length > 0) {
+      // Acquire contact_point -> fixed 32-bucket mail_suppression advisory locks in ascending order
+      // so large imports never exhaust shared PostgreSQL lock slots while serializing against suppression writers.
       await sql`
         SELECT pg_catalog.pg_advisory_xact_lock(
-          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':' || u.h, 0)
+          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':b' || u.b::text, 0)
         )
-        FROM pg_catalog.unnest(${allUniqueHashes}::text[]) WITH ORDINALITY AS u(h, ord)
+        FROM pg_catalog.unnest(${allLockBuckets}::int[]) WITH ORDINALITY AS u(b, ord)
         ORDER BY u.ord ASC
       `.execute(ctx.trx);
     }
@@ -1452,8 +1455,7 @@ export const emailImportCommit = defineCommand({
       const existingSubStatusByCp = new Map<string, EmailSubscriptionStatus>();
       const lastOptOutMsByCp = new Map<string, number>();
       const liveSuppressedHashes = new Set<string>();
-      const lastGlobalUnsubMsByHash = new Map<string, number>();
-      const lastEventBlockMsByHash = new Map<string, number>();
+      const lastGlobalBlockMsByHash = new Map<string, number>();
 
       if (chunkUniqueHashes.length > 0) {
         const liveSups = await ctx.trx
@@ -1466,39 +1468,31 @@ export const emailImportCommit = defineCommand({
         for (const s of liveSups) liveSuppressedHashes.add(s.to_hash);
 
         if (input.consentMode === 'import_attested' && att) {
-          const globalUnsubRows = await ctx.trx
+          // Query mail_suppression directly (synced by mail_event_sync_suppression trigger and unsubscribe_apply)
+          // so member CSV imports stay independent of mail_message_conversation_reply RLS.
+          const globalBlockRows = await ctx.trx
             .selectFrom('ludy_kernel.mail_suppression')
             .select([
               'to_hash',
-              sql<Date | string | null>`max(CASE WHEN reason IN ('unsubscribe_all', 'complaint') THEN COALESCE(last_unsubscribed_at, created_at) ELSE last_unsubscribed_at END)`.as(
-                'last_global_unsub_at',
+              sql<Date | string | null>`max(GREATEST(CASE WHEN reason IN ('unsubscribe_all', 'complaint', 'hard_bounce') THEN created_at ELSE NULL END, last_unsubscribed_at, last_blocked_at))`.as(
+                'last_global_block_at',
               ),
             ])
             .where('org_id', '=', ctx.orgId)
             .where('to_hash', 'in', chunkUniqueHashes)
-            .where((eb) => eb.or([eb('reason', 'in', ['unsubscribe_all', 'complaint']), eb('last_unsubscribed_at', 'is not', null)]))
+            .where((eb) =>
+              eb.or([
+                eb('reason', 'in', ['unsubscribe_all', 'complaint', 'hard_bounce']),
+                eb('last_unsubscribed_at', 'is not', null),
+                eb('last_blocked_at', 'is not', null),
+              ]),
+            )
             .groupBy('to_hash')
             .execute();
-          for (const row of globalUnsubRows) {
-            if (!row.last_global_unsub_at) continue;
-            const ms = row.last_global_unsub_at instanceof Date ? row.last_global_unsub_at.getTime() : Date.parse(String(row.last_global_unsub_at));
-            if (Number.isFinite(ms)) lastGlobalUnsubMsByHash.set(row.to_hash, ms);
-          }
-
-          const eventBlockRows = await ctx.trx
-            .selectFrom('ludy_kernel.mail_message as mm')
-            .innerJoin('ludy_kernel.mail_event as me', (join) =>
-              join.onRef('me.org_id', '=', 'mm.org_id').onRef('me.message_id', '=', 'mm.id'),
-            )
-            .select(['mm.to_hash', sql<Date | string>`max(me.created_at)`.as('last_event_at')])
-            .where('mm.org_id', '=', ctx.orgId)
-            .where('mm.to_hash', 'in', chunkUniqueHashes)
-            .where('me.kind', 'in', ['complaint', 'bounce_hard'])
-            .groupBy('mm.to_hash')
-            .execute();
-          for (const row of eventBlockRows) {
-            const ms = row.last_event_at instanceof Date ? row.last_event_at.getTime() : Date.parse(String(row.last_event_at));
-            if (Number.isFinite(ms)) lastEventBlockMsByHash.set(row.to_hash, ms);
+          for (const row of globalBlockRows) {
+            if (!row.last_global_block_at) continue;
+            const ms = row.last_global_block_at instanceof Date ? row.last_global_block_at.getTime() : Date.parse(String(row.last_global_block_at));
+            if (Number.isFinite(ms)) lastGlobalBlockMsByHash.set(row.to_hash, ms);
           }
         }
       }
@@ -1587,12 +1581,10 @@ export const emailImportCommit = defineCommand({
         }
         if (!item.contactOnly && input.consentMode === 'import_attested' && att) {
           const lastOptOutMs = item.existingCpId ? lastOptOutMsByCp.get(item.existingCpId) : undefined;
-          const lastGlobalUnsubMs = itemHash ? lastGlobalUnsubMsByHash.get(itemHash) : undefined;
-          const lastEventBlockMs = itemHash ? lastEventBlockMsByHash.get(itemHash) : undefined;
+          const lastGlobalBlockMs = itemHash ? lastGlobalBlockMsByHash.get(itemHash) : undefined;
           if (
             (lastOptOutMs !== undefined && attestedAtMs <= lastOptOutMs) ||
-            (lastGlobalUnsubMs !== undefined && attestedAtMs <= lastGlobalUnsubMs) ||
-            (lastEventBlockMs !== undefined && attestedAtMs <= lastEventBlockMs)
+            (lastGlobalBlockMs !== undefined && attestedAtMs <= lastGlobalBlockMs)
           ) {
             skippedSuppressed += 1;
             continue;
@@ -2009,6 +2001,7 @@ export const emailSubscriptionOptOut = defineCommand({
   writes: [
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_suppression', ['org_id', 'to_hash', 'scope', 'reason', 'source_message_id']),
   ],
   handler: async (ctx, input): Promise<{ topicId: string; status: EmailSubscriptionStatus; changed: boolean }> => {

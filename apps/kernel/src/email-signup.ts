@@ -142,39 +142,37 @@ export async function emailSignupFormSubmit(
       ? ''
       : opts.expectedFormVersion || '__MISSING__';
 
-  const result = await runtime.orgless((db) =>
-    db.transaction().execute(async (trx) => {
-      await sql`
-        SELECT pg_catalog.set_config('ludy_email.expected_form_version', ${expectedVerConfig}, true)
-      `.execute(trx);
-
-      try {
-        const { rows } = await sql<{ result: SqlSubmitResult | null }>`
-          SELECT ludy_email.signup_form_submit(
-            ${opts.slug},
-            ${emailNorm},
-            ${cleanName},
-            ${tokenHash},
-            ${opts.metaSha256}
-          ) AS result
-        `.execute(trx);
-        return rows[0]?.result ?? null;
-      } catch (error: unknown) {
-        // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000/22023/P0001 into an INTERNAL DomainError.
-        const err = error as { code?: string; message?: string };
-        if (err.message?.includes('SIGNUP_FORM_VERSION_CHANGED')) {
-          throw new DomainError(
-            'SIGNUP_FORM_VERSION_CHANGED',
-            409,
-            'Nội dung đồng ý hoặc cấu hình biểu mẫu vừa được cập nhật, vui lòng kiểm tra lại và gửi lại',
-          );
-        }
-        if (err.code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
-        if (err.code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ');
-        throw error;
+  const result = await runtime.orgless(async (db) => {
+    try {
+      const { rows } = await sql<{ result: SqlSubmitResult | null }>`
+        WITH _cfg AS MATERIALIZED (
+          SELECT pg_catalog.set_config('ludy_email.expected_form_version', ${expectedVerConfig}, true) AS _v
+        )
+        SELECT ludy_email.signup_form_submit(
+          ${opts.slug},
+          ${emailNorm},
+          ${cleanName},
+          ${tokenHash},
+          ${opts.metaSha256}
+        ) AS result
+        FROM _cfg
+      `.execute(db);
+      return rows[0]?.result ?? null;
+    } catch (error: unknown) {
+      // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000/22023/P0001 into an INTERNAL DomainError.
+      const err = error as { code?: string; message?: string };
+      if (err.message?.includes('SIGNUP_FORM_VERSION_CHANGED')) {
+        throw new DomainError(
+          'SIGNUP_FORM_VERSION_CHANGED',
+          409,
+          'Nội dung đồng ý hoặc cấu hình biểu mẫu vừa được cập nhật, vui lòng kiểm tra lại và gửi lại',
+        );
       }
-    }),
-  );
+      if (err.code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
+      if (err.code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ');
+      throw error;
+    }
+  });
   if (!result) return null;
 
   if (result.sendConfirmation && result.messageId && result.orgName && result.topicName) {

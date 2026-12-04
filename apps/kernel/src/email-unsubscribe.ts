@@ -111,38 +111,37 @@ export async function emailUnsubscribeApply(
     opts.expectedPrefsVersion === undefined || opts.expectedPrefsVersion === null
       ? ''
       : opts.expectedPrefsVersion || '__MISSING__';
-  return runtime.orgless((db) =>
-    db.transaction().execute(async (trx) => {
-      await sql`
-        SELECT pg_catalog.set_config('ludy_email.expected_prefs_version', ${expectedVerConfig}, true)
-      `.execute(trx);
-      try {
-        const { rows } = await sql<{ result: EmailUnsubscribeApplyResult | null }>`
-          SELECT ludy_email.unsubscribe_apply(
-            ${verified.orgId}::uuid,
-            ${verified.contactPointId}::uuid,
-            ${verified.topicId}::uuid,
-            ${verified.mailId}::uuid,
-            ${verified.tokenSha256},
-            ${opts.action},
-            ${optIn}::uuid[],
-            ${optOut}::uuid[]
-          ) AS result
-        `.execute(trx);
-        return rows[0]?.result ?? null;
-      } catch (error: unknown) {
-        const err = error as { message?: string };
-        if (err.message?.includes('PREFS_VERSION_CHANGED')) {
-          throw new DomainError(
-            'PREFS_VERSION_CHANGED',
-            409,
-            'Tùy chọn chủ đề vừa được cập nhật, vui lòng kiểm tra lại và lưu lại',
-          );
-        }
-        throw error;
+  return runtime.orgless(async (db) => {
+    try {
+      const { rows } = await sql<{ result: EmailUnsubscribeApplyResult | null }>`
+        WITH _cfg AS MATERIALIZED (
+          SELECT pg_catalog.set_config('ludy_email.expected_prefs_version', ${expectedVerConfig}, true) AS _v
+        )
+        SELECT ludy_email.unsubscribe_apply(
+          ${verified.orgId}::uuid,
+          ${verified.contactPointId}::uuid,
+          ${verified.topicId}::uuid,
+          ${verified.mailId}::uuid,
+          ${verified.tokenSha256},
+          ${opts.action},
+          ${optIn}::uuid[],
+          ${optOut}::uuid[]
+        ) AS result
+        FROM _cfg
+      `.execute(db);
+      return rows[0]?.result ?? null;
+    } catch (error: unknown) {
+      const err = error as { message?: string };
+      if (err.message?.includes('PREFS_VERSION_CHANGED')) {
+        throw new DomainError(
+          'PREFS_VERSION_CHANGED',
+          409,
+          'Tùy chọn chủ đề vừa được cập nhật, vui lòng kiểm tra lại và lưu lại',
+        );
       }
-    }),
-  );
+      throw error;
+    }
+  });
 }
 
 function pageShell(title: string, bodyHtml: string, brand = DEFAULT_BRAND_NAME): string {

@@ -444,7 +444,10 @@ export const recordMailEvent = defineCommand({
     if (suppression) {
       await sql`
         SELECT pg_catalog.pg_advisory_xact_lock(
-          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':' || ${mail.to_hash}, 0)
+          pg_catalog.hashtextextended(
+            'ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':b' || ((('x' || pg_catalog.left(${mail.to_hash}, 2))::bit(8)::int) & 31)::text,
+            0
+          )
         )
       `.execute(ctx.trx);
     }
@@ -770,7 +773,10 @@ export const recordQueuedMail = defineCommand({
     if (stop) {
       await sql`
         SELECT pg_catalog.pg_advisory_xact_lock(
-          pg_catalog.hashtextextended('ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':' || ${mail.to_hash}, 0)
+          pg_catalog.hashtextextended(
+            'ludy_kernel.mail_suppression:' || ${ctx.orgId} || ':b' || ((('x' || pg_catalog.left(${mail.to_hash}, 2))::bit(8)::int) & 31)::text,
+            0
+          )
         )
       `.execute(ctx.trx);
       await ctx.trx

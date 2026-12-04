@@ -948,9 +948,15 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     );
     const repeatMsgId = randomUUID();
     await admin(
-      `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, sent_at, created_at, updated_at)
-       VALUES ($1, $2, 'marketing', 'email.campaign', $3, 'email.campaign', 'repeat-complaint-csv@example.com', $4, 'Campaign', '{}'::jsonb, $5, 'sent', $6, $6, $6)`,
+      `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
+       VALUES ($1, $2, 'transactional', 'kernel.conversation.reply', $3, 'email.campaign', 'repeat-complaint-csv@example.com', $4, 'Campaign', '{}'::jsonb, $5, 'sending', $6, $6)`,
       [a.orgId, repeatMsgId, randomUUID(), repeatCsvCompHash, `<${repeatMsgId}@ludy.test>`, tFirstSup],
+    );
+    await admin(
+      `UPDATE ludy_kernel.mail_message
+          SET status = 'sent', sent_at = $3
+        WHERE org_id = $1 AND id = $2`,
+      [a.orgId, repeatMsgId, tFirstSup],
     );
     await admin(
       `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at, created_at, detail)
@@ -985,6 +991,54 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
       skippedSuppressed: 1,
     });
     expect(repeatComplaintContact.id).toBeTruthy();
+    expect(repeatComplaintContact.id).toBeTruthy();
+
+    // Direct invalid_recipient hard_bounce from kernel.mail.queue.record (without any mail_event)
+    // also blocks older import_attested CSV consent after admin lifts the hard_bounce.
+    await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'direct-bounce-csv@example.com', name: 'Direct Bounce CSV', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const directBounceHash = (await admin<{ h: string }>("SELECT ludy_kernel.mail_address_hash('direct-bounce-csv@example.com') AS h"))[0]!.h;
+    const directBounceMailId = randomUUID();
+    const tPreDirectBounce = new Date(Date.now() - 5_000);
+    await admin(
+      `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at, updated_at)
+       VALUES ($1, $2, 'transactional', 'email.test', 'email.test', 'direct-bounce-csv@example.com', $3, 'Direct Bounce', '{}'::jsonb, $4, 'sending', $5, $5)`,
+      [a.orgId, directBounceMailId, directBounceHash, `<${directBounceMailId}@ludy.test>`, tPreDirectBounce],
+    );
+    await worker.execute(
+      'kernel.mail.queue.record',
+      { messageId: directBounceMailId, attempt: 1, outcome: 'failed', errorKind: 'invalid_recipient', errorCode: 'SMTP_550' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    await api.execute(
+      'kernel.mail.suppression.lift',
+      { email: 'direct-bounce-csv@example.com', scope: 'all', reason: 'Transient bounce cleared' },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const blockedByDirectBounce = await api.execute<EmailImportCommitResult>(
+      'email.import.commit',
+      {
+        topicId: topicB.id,
+        consentMode: 'import_attested',
+        attestation: {
+          source: 'front_desk',
+          basis: 'in_person',
+          consentedAt: tPreDirectBounce.toISOString(),
+          legalConfirmed: true,
+        },
+        rows: [{ email: 'direct-bounce-csv@example.com' }],
+      },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(blockedByDirectBounce).toMatchObject({
+      createdContacts: 0,
+      updatedContacts: 0,
+      subscribedCount: 0,
+      skippedSuppressed: 1,
+    });
 
     // 2. signup_form_submit hard_bounce suppression guard (including scope='marketing') & complaint DOI re-subscription for subscribed contacts.
     const doiSlug = `guard-doi-${randomUUID().slice(0, 6)}`;
