@@ -98,19 +98,19 @@ describe('Vy pre-send approval readiness brief (#6346)', () => {
         {
           label: 'Gia tri hop dong',
           value: '10.000.000 VND',
-          quoteExcerpt: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01',
+          quoteExcerpt: 'Tong gia tri 10.000.000 VND hieu luc tu ngay 2026-10-01',
           pageNumber: 1,
         },
         {
           label: 'So tien bi bia',
           value: '99.999.999 VND',
-          quoteExcerpt: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01',
+          quoteExcerpt: 'Tong gia tri 10.000.000 VND hieu luc tu ngay 2026-10-01',
           pageNumber: 1,
         },
         {
           label: 'Ngay bi bia',
           value: '2030-01-01',
-          quoteExcerpt: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01',
+          quoteExcerpt: 'Tong gia tri 10.000.000 VND hieu luc tu ngay 2026-10-01',
           pageNumber: 1,
         },
         {
@@ -128,19 +128,19 @@ describe('Vy pre-send approval readiness brief (#6346)', () => {
         {
           label: 'Link doc hai',
           value: 'Xem https://evil.example.com ngay',
-          quoteExcerpt: 'Hop dong dich vu tu van',
+          quoteExcerpt: 'Hop dong dich vu 2026 tu van',
           pageNumber: 1,
         },
         {
           label: 'Phi phat 50.000.000 VND',
           value: 'Co quy dinh phi phat',
-          quoteExcerpt: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01',
+          quoteExcerpt: 'Tong gia tri 10.000.000 VND hieu luc tu ngay 2026-10-01',
           pageNumber: 1,
         },
         {
           label: 'Tai lieu khac trang 1',
           value: '10.000.000 VND',
-          quoteExcerpt: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01',
+          quoteExcerpt: 'Tong gia tri 10.000.000 VND hieu luc tu ngay 2026-10-01',
           docIndex: 2,
           pageNumber: 1,
         },
@@ -154,7 +154,7 @@ describe('Vy pre-send approval readiness brief (#6346)', () => {
       {
         label: 'Gia tri hop dong',
         value: '10.000.000 VND',
-        quote: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01',
+        quote: 'Tong gia tri 10.000.000 VND hieu luc tu ngay 2026-10-01',
         docIndex: 1,
         pageNumber: 1,
       },
@@ -214,7 +214,7 @@ describe('Vy pre-send approval readiness brief (#6346)', () => {
                 {
                   label: 'Gia tri',
                   value: '10.000.000 VND',
-                  quoteExcerpt: 'Tong gia tri 10.000.000 VND tu ngay 2026-10-01',
+                  quoteExcerpt: 'Tong gia tri 10.000.000 VND hieu luc tu ngay 2026-10-01',
                   pageNumber: 1,
                 },
               ],
