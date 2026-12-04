@@ -3,12 +3,14 @@
 // manages 1-5 PDF or Word (.docx) documents per template with 25 MiB / 200 page counters and safe reorder/remove.
 import { useMutation } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { cn } from '@ludy/ui/lib/utils';
+import type { Locale } from '../../i18n/locale.ts';
 import { errorMessage } from '../../lib/api.ts';
+import { formatMegabytes } from '../../lib/format.ts';
 import {
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
@@ -42,11 +44,6 @@ function stripExtension(filename: string): string {
   return cleaned || leaf.trim() || 'Document';
 }
 
-function formatMegabytes(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  return mb >= 10 ? mb.toFixed(1) : mb.toFixed(2);
-}
-
 export function SignTemplatePacketManager({
   templateId,
   orgSlug,
@@ -59,6 +56,7 @@ export function SignTemplatePacketManager({
   onBundleChanged,
 }: SignTemplatePacketManagerProps) {
   const t = useTranslations('sign.packet');
+  const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
   const tTemplates = useTranslations('sign.templates');
   const tSign = useTranslations('sign');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -157,7 +155,7 @@ export function SignTemplatePacketManager({
             maxDocs: String(SIGN_MAX_PACKET_DOCS),
             pages: String(totalPages),
             maxPages: String(SIGN_MAX_PAGES),
-            mb: formatMegabytes(totalBytes),
+            mb: formatMegabytes(totalBytes, locale),
             maxMb: maxMbLabel,
           })}
         </p>
@@ -188,7 +186,7 @@ export function SignTemplatePacketManager({
                     </p>
                     <p className="text-[11px] text-muted-foreground">
                       {doc.pageCount !== null ? t('pagesCount', { count: String(doc.pageCount) }) : t('inspectPending')}
-                      {doc.sizeBytes !== null ? ` · ${formatMegabytes(doc.sizeBytes)} MB` : ''}
+                      {doc.sizeBytes !== null ? ` · ${formatMegabytes(doc.sizeBytes, locale)} MB` : ''}
                       {fieldsInDoc > 0 ? ` · ${t('docFieldsCount', { count: String(fieldsInDoc) })}` : ''}
                       {(doc.mergeVariables?.length ?? 0) > 0
                         ? ` · ${tTemplates('mergeVarsBadge', { count: String(doc.mergeVariables!.length) })}`

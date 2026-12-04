@@ -31,7 +31,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { FormPanel } from '../components/form-panel.tsx';
-import { DataTable, Empty, ErrorText, ListSkeleton, PageHeader } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { MeetingDecisions } from '../components/meeting-decisions.tsx';
 import { MeetingSearch } from '../components/meeting-search.tsx';
 import { MeetingAsk } from '../components/meeting-ask.tsx';
@@ -929,7 +929,7 @@ export function MeetingsPage() {
           {meetingsQuery.isPending && !meetingsQuery.error ? (
             <ListSkeleton />
           ) : meetingsQuery.error ? (
-            <ErrorText>{errorMessage(meetingsQuery.error)}</ErrorText>
+            <LoadError error={meetingsQuery.error} refetch={meetingsQuery.refetch} isFetching={meetingsQuery.isFetching} />
           ) : allMeetings.length === 0 ? (
             <div className="space-y-4">
               {sampleStatusQuery.data && !sampleStatusQuery.data.dismissed && (

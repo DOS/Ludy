@@ -56,7 +56,8 @@ describe('fixing a refused image in the media editor (#1500)', () => {
     const html = render([png, jpeg]);
     expect(html.match(/Sửa cho kênh/g)).toHaveLength(1);
     expect(html).toContain('Instagram, Zalo OA không nhận ảnh này');
-    expect(html).toContain('không quá 1.0 MB');
+    // The separator follows the app locale (LocaleContext), which this IntlProvider-only render does not set.
+    expect(html).toMatch(/không quá 1[.,]0 MB/);
     expect(html).toContain('ảnh gốc vẫn còn trong thư viện');
     expect(fixDisabled(html)).toBe(false);
     expect(render([png], { locale: 'en' })).toContain('Fix for channels');

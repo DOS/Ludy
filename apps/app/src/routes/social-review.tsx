@@ -16,7 +16,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { FileSource } from '../components/social-media.tsx';
 import { PlatformPreview } from '../components/social-preview.tsx';
 import { AccentRule, BrandMark, MadeWithLudy, accentStyle, useBrandTitle } from '../components/social-report-branding.tsx';
-import { ErrorText, Logo, Spinner } from '../components/ui.tsx';
+import { ErrorText, LoadError, Logo, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiUrl } from '../lib/api-base.ts';
 import { errorMessage } from '../lib/api.ts';
@@ -279,7 +279,7 @@ export function SocialReviewPage() {
         ) : page.isLoading ? (
           <Spinner />
         ) : page.error ? (
-          <ErrorText>{errorMessage(page.error)}</ErrorText>
+          <LoadError error={page.error} refetch={page.refetch} isFetching={page.isFetching} />
         ) : data?.kind === 'plan' ? (
           token && <PlanReview token={token} data={data} brand={brand} files={files} onAnswered={() => void page.refetch()} />
         ) : data ? (

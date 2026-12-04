@@ -14,7 +14,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { PROVIDERS } from '@ludy/mod-social/contract';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
-import { Empty, ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { providerName } from '../lib/social.ts';
 
@@ -160,7 +160,7 @@ export function SocialSnippetsPage() {
       {list.isLoading ? (
         <Spinner />
       ) : list.error ? (
-        <ErrorText>{errorMessage(list.error)}</ErrorText>
+        <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : (list.data ?? []).length === 0 ? (
         <Empty
           title={t('empty')}

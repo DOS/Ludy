@@ -603,11 +603,11 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(matchedRow).toContainText('Trang 2');
     await expect(matchedRow).toContainText(page2Token);
 
-    await page.getByTestId('sign-vault-ask-btn').click();
-    await expect(page.getByTestId('sign-vault-ai-notice')).toContainText(
-      'AI đang tắt hoặc chưa cấu hình. Đang hiển thị kết quả tìm kiếm hợp đồng bên dưới.',
-      { timeout: 15_000 },
-    );
+    // AI off (#6170): the Vy ask button says so before the click (disabled with its reason); the search results stay.
+    const vaultAsk = page.getByTestId('sign-vault-ask-btn');
+    await expect(vaultAsk).toHaveAttribute('aria-disabled', 'true');
+    await expect(vaultAsk).toHaveAttribute('data-ai-blocked', 'off');
+    await expect(page.getByTestId('sign-vault-ai-notice')).toHaveCount(0);
     await expect(matchedRow).toBeVisible();
 
     // 4. Slice 7c-5 (quarterly AuditDossierDialog ZIP): verify quarter filtering, AI-off Vy notice, and bundle ZIP.
@@ -626,11 +626,10 @@ test.describe('eSign Slice 7c E2E', () => {
     const expectedDateFrom = await dossierDialog.locator('#sign-dossier-date-from').inputValue();
     const expectedDateTo = await dossierDialog.locator('#sign-dossier-date-to').inputValue();
 
-    await page.getByTestId('sign-audit-dossier-vy-btn').click();
-    await expect(dossierDialog).toContainText(
-      'Vy đang tạm tắt hoặc vượt ngân sách; bảng kiểm tra đối chiếu hệ thống vẫn hoạt động đầy đủ.',
-      { timeout: 15_000 },
-    );
+    // AI off (#6170): the dossier's Vy button says so before the click; the system cross-check table works as before.
+    const dossierVy = page.getByTestId('sign-audit-dossier-vy-btn');
+    await expect(dossierVy).toHaveAttribute('aria-disabled', 'true');
+    await expect(dossierVy).toHaveAttribute('data-ai-blocked', 'off');
 
     const downloadBundleBtn = page.getByTestId('sign-audit-dossier-download-btn');
     await expect(downloadBundleBtn).toBeEnabled();
@@ -767,11 +766,11 @@ test.describe('eSign Slice 7c E2E', () => {
       await expect(internalThread).toContainText(questionQuote);
       await expect(internalThread).toContainText(questionBody);
 
-      await internalThread.locator('[data-testid^="envelope-comment-vy-draft-"]').first().click();
-      await expect(internalThread.locator('[data-testid^="envelope-comment-ai-notice-"]').first()).toContainText(
-        'AI đang tắt hoặc hết ngân sách; bạn vẫn soạn trả lời thủ công bên dưới.',
-        { timeout: 15_000 },
-      );
+      // AI off (#6170): the Vy draft reply button says so before the click; manual reply and resolve stay live.
+      const vyDraftBtn = internalThread.locator('[data-testid^="envelope-comment-vy-draft-"]').first();
+      await expect(vyDraftBtn).toHaveAttribute('aria-disabled', 'true');
+      await expect(vyDraftBtn).toHaveAttribute('data-ai-blocked', 'off');
+      await expect(internalThread.locator('[data-testid^="envelope-comment-ai-notice-"]')).toHaveCount(0);
 
       const replyText = 'Agreed: we will update Clause 3 to 50% upfront and 50% on delivery.';
       await internalThread.locator('[data-testid^="envelope-comment-reply-input-"]').first().fill(replyText);

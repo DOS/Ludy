@@ -227,7 +227,7 @@ describe('Multi-document signing packet frontend (#4722)', () => {
     );
 
     expect(html).toContain('data-testid="sign-packet-manager"');
-    expect(html).toContain('2/5 tệp · 5/200 trang · 3.00/25 MB');
+    expect(html).toContain('2/5 tệp · 5/200 trang · 3,00/25 MB');
     expect(html).toContain('data-testid="sign-packet-move-up-2"');
     expect(html).toContain('data-testid="sign-packet-remove-2"');
     expect(html).toContain('data-testid="sign-packet-add-btn"');

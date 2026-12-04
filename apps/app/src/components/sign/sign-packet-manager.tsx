@@ -2,12 +2,14 @@
 // Prepare-screen multi-document packet manager and Vy cross-document consistency card (#4722, Slice 6c).
 import { useMutation } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { cn } from '@ludy/ui/lib/utils';
+import type { Locale } from '../../i18n/locale.ts';
 import { errorMessage } from '../../lib/api.ts';
+import { formatMegabytes } from '../../lib/format.ts';
 import {
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
@@ -42,11 +44,6 @@ function stripExtension(filename: string): string {
   const leaf = filename.split(/[\\/]/).pop() ?? filename;
   const cleaned = leaf.replace(/\.(pdf|docx)$/i, '').trim();
   return cleaned || leaf.trim() || 'Document';
-}
-
-function formatMegabytes(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  return mb >= 10 ? mb.toFixed(1) : mb.toFixed(2);
 }
 
 export async function executePacketConsistencyCheck(params: {
@@ -98,6 +95,7 @@ export function SignPacketManager({
 }: SignPacketManagerProps) {
   const allowConsistencyCheck = canRunConsistency ?? canEditDraft;
   const t = useTranslations('sign.packet');
+  const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadStage, setUploadStage] = useState<'idle' | 'uploading' | 'converting'>('idle');
   const [removeTarget, setRemoveTarget] = useState<SignEnvelopeDocumentSummary | null>(null);
@@ -222,7 +220,7 @@ export function SignPacketManager({
             maxDocs: String(SIGN_MAX_PACKET_DOCS),
             pages: String(totalPages),
             maxPages: String(SIGN_MAX_PAGES),
-            mb: formatMegabytes(totalBytes),
+            mb: formatMegabytes(totalBytes, locale),
             maxMb: maxMbLabel,
           })}
         </p>
@@ -253,7 +251,7 @@ export function SignPacketManager({
                     </p>
                     <p className="text-[11px] text-muted-foreground">
                       {doc.pageCount !== null ? t('pagesCount', { count: String(doc.pageCount) }) : t('inspectPending')}
-                      {doc.sizeBytes !== null ? ` · ${formatMegabytes(doc.sizeBytes)} MB` : ''}
+                      {doc.sizeBytes !== null ? ` · ${formatMegabytes(doc.sizeBytes, locale)} MB` : ''}
                       {fieldsInDoc > 0 ? ` · ${t('docFieldsCount', { count: String(fieldsInDoc) })}` : ''}
                     </p>
                   </div>

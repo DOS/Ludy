@@ -310,9 +310,12 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await expect(dialog.getByTestId('followup-new-expiry-input')).toHaveValue(expiringDate);
     await expect(dialog.getByTestId('followup-copy-signers-checkbox')).toHaveAttribute('aria-checked', 'true');
 
-    // Verify AI-off graceful notice when asking Vy to draft clauses, then edit manually.
-    await dialog.getByTestId('followup-vy-draft-btn').click();
-    await expect(dialog.getByTestId('followup-vy-notice')).toBeVisible({ timeout: 15_000 });
+    // AI off (#6170): the Vy draft button says so before the click (disabled with its reason), so there is no
+    // after-click notice; the renewal is written by hand below, the human path.
+    const vyDraft = dialog.getByTestId('followup-vy-draft-btn');
+    await expect(vyDraft).toHaveAttribute('aria-disabled', 'true');
+    await expect(vyDraft).toHaveAttribute('data-ai-blocked', 'off');
+    await expect(dialog.getByTestId('followup-vy-notice')).toHaveCount(0);
 
     await dialog.getByTestId('followup-new-expiry-input').fill(renewedExpiryDate);
     await dialog
