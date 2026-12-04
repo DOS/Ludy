@@ -192,6 +192,7 @@ describe('the answer of Vy', () => {
           { currency: 'VND', amount: '35000000' },
           { currency: 'USD', amount: '500' },
         ],
+        omittedCurrencyCount: 0,
         oldestPayableDate: '2026-10-12',
         recentBills: [
           { id: D1, number: 'HD-103', date: '2026-11-28', total: '20000000', currency: 'VND', paid: false },
@@ -211,12 +212,50 @@ describe('the answer of Vy', () => {
     expect(viHtml).toContain('HD-103');
     expect(viHtml).toContain(viMessages.meetings.brief.billUnpaid);
     expect(viHtml).toContain(viMessages.meetings.brief.billPaid);
+    expect(viHtml).not.toContain('data-testid="brief-supplier-omitted-currencies"');
 
     const enHtml = render(supplierData, { status: status(), locale: 'en' });
     expect(enHtml).toContain('Payables and last 3 bills of Công ty Vật tư Nam Hải');
     expect(enHtml).toContain(en.meetings.brief.openVendors);
     expect(enHtml).toContain(en.meetings.brief.billUnpaid);
     expect(enHtml).toContain(en.meetings.brief.billPaid);
+    expect(enHtml).not.toContain('data-testid="brief-supplier-omitted-currencies"');
+
+    const overflowData = facts({
+      previous: null,
+      decisions: [],
+      items: [],
+      deals: [],
+      customer: { partyId: P1, name: 'Công ty Vật tư Nam Hải' },
+      supplier: {
+        partyId: P1,
+        payableCount: 7,
+        payableTotals: [
+          { currency: 'VND', amount: '35000000' },
+          { currency: 'AUD', amount: '100' },
+          { currency: 'EUR', amount: '200' },
+          { currency: 'JPY', amount: '3000' },
+          { currency: 'SGD', amount: '400' },
+        ],
+        omittedCurrencyCount: 2,
+        oldestPayableDate: '2026-09-01',
+        recentBills: [{ id: D1, number: 'HD-107', date: '2026-11-28', total: '400', currency: 'SGD', paid: false }],
+      },
+    });
+    const enOverflow = render(overflowData, { status: status(), locale: 'en' });
+    expect(enOverflow).toContain('data-testid="brief-supplier-omitted-currencies"');
+    expect(enOverflow).toContain('+2 other currencies');
+    const viOverflow = render(overflowData, { status: status(), locale: 'vi' });
+    expect(viOverflow).toContain('data-testid="brief-supplier-omitted-currencies"');
+    expect(viOverflow).toContain('+2 loại tiền tệ khác');
+    const enSingleOverflow = render(
+      facts({
+        ...overflowData,
+        supplier: { ...overflowData.supplier!, payableCount: 6, omittedCurrencyCount: 1 },
+      }),
+      { status: status(), locale: 'en' },
+    );
+    expect(enSingleOverflow).toContain('+1 other currency');
 
     const paidOnlyHtml = render(
       facts({
@@ -229,6 +268,7 @@ describe('the answer of Vy', () => {
           partyId: P1,
           payableCount: 0,
           payableTotals: [],
+          omittedCurrencyCount: 0,
           oldestPayableDate: null,
           recentBills: [{ id: M1, number: 'HD-101', date: '2026-09-30', total: '9000000', currency: 'VND', paid: true }],
         },

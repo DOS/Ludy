@@ -169,6 +169,11 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
                     count: facts.supplier.payableCount,
                   })}
                 </span>
+                {facts.supplier.omittedCurrencyCount > 0 && (
+                  <Badge variant="outline" data-testid="brief-supplier-omitted-currencies">
+                    {t('supplierPayableOmittedCurrencies', { count: facts.supplier.omittedCurrencyCount })}
+                  </Badge>
+                )}
                 {facts.supplier.oldestPayableDate !== null && (
                   <span className="text-xs text-muted-foreground">{t('supplierPayableSince', { date: f.date(facts.supplier.oldestPayableDate) })}</span>
                 )}
