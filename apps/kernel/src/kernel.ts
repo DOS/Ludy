@@ -113,7 +113,7 @@ import { createGithubClient } from '@ludy/github';
 import { githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { configureEmail, emailCommands, emailManifest, emailQueries } from '@ludy/mod-email';
-import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
+import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
   setSignCaBrokerAvailable,
   setSignLiveCaEnabled,
@@ -326,6 +326,11 @@ export function transcribeEnabled(config: Pick<Config, 'MEETINGS_TRANSCRIBE' | '
   return config.MEETINGS_TRANSCRIBE === 'on' && Boolean(config.TRANSCRIBE_BASE_URL) && Boolean(config.TRANSCRIBE_MODEL);
 }
 
+// The meeting bot may be started only with MEETINGS_BOT=on (ADR-0052 L4b, #6080); off by default.
+export function botEnabled(config: Pick<Config, 'MEETINGS_BOT'>): boolean {
+  return config.MEETINGS_BOT === 'on';
+}
+
 // The recorder's Vy may summarize a meeting only with MEETINGS_SUMMARY=on (#2580, M6); the module works with it off.
 export function summaryEnabled(config: Pick<Config, 'MEETINGS_SUMMARY'>): boolean {
   return config.MEETINGS_SUMMARY === 'on';
@@ -357,6 +362,8 @@ export function moduleDefinitions(
   // The worker takes a transcription job only with the credential key (a broker); without it the start is refused with its own code instead of queueing a job nobody works (#2863).
   setTranscribeBroker(Boolean(config.CREDENTIAL_KEY ?? config.CREDENTIAL_KEY_FILE));
   setSummaryEnabled(summaryEnabled(config));
+  // The meeting bot (ADR-0052 L4b, #6080): meetings.bot.start refuses unless MEETINGS_BOT=on.
+  setBotEnabled(botEnabled(config));
   // The sending provider's SPF include and the default sender, for the Email module's sender domains (email plan 3.4, #540).
   configureEmail({
     spfInclude: config.MAIL_SPF_INCLUDE,

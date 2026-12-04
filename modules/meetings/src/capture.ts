@@ -53,8 +53,9 @@ export function captureKeyOf(orgId: string, joinUrl: string): string | null {
  * Opens the capture of a meeting the caller has just made, or refuses with CAPTURE_ALREADY_RUNNING (409, details {kind, since} for an attendee only) when the call is already held; the command's transaction then rolls back,
  * the meeting row included. `start` is what the client said of the call; an extension token is a capture even when it said nothing.
  */
-export async function openCapture(ctx: CommandContext, meetingId: string, start: CaptureStart | undefined): Promise<CaptureKind> {
-  const kind = captureKindOf(ctx);
+export async function openCapture(ctx: CommandContext, meetingId: string, start: CaptureStart | undefined, as?: CaptureKind): Promise<CaptureKind> {
+  // `as` is the meeting bot's start (meetings.bot.start, #6080): the kind is then the bot's, never the caller's own, and nothing a client says can ask for it.
+  const kind = as ?? captureKindOf(ctx);
   let joinUrl = start?.joinUrl ?? null;
   let agendaId: string | null = null;
   // The caller's own calendar event for this call, if they named one: the proof that they are an attendee (#4538).
