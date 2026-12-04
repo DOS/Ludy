@@ -1625,6 +1625,8 @@ export interface FinanceEinvoiceDraftTable {
   buyer_nationality: string | null;
   correction_rate_basis: string | null;
   pinned_seller_name: string | null;
+  eod_transmission_state: Generated<string>;
+  eod_transmitted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_finance.einvoice_notice */

@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeSubject, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeMailStatus, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested } from '@ludy/kernel-contract';
+import { agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, isEInvoiceEodOverdue, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeSubject, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeMailStatus, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -1207,6 +1207,59 @@ function DraftNote({ draft }: { draft: EInvoiceDraftSummary }) {
   );
 }
 
+function EodTransmissionBadge({ draft }: { draft: EInvoiceDraftSummary }) {
+  const t = useTranslations('salesInvoices');
+  const isCashRegister = (draft.seriesKind ?? seriesKindOf(draft.seriesSymbol)) === 'cash_register';
+  if (draft.state !== 'issued' || !isCashRegister || draft.eodTransmissionState === 'not_applicable') return null;
+  const overdue = isEInvoiceEodOverdue(draft);
+  const variant =
+    draft.eodTransmissionState === 'transmitted'
+      ? 'success'
+      : draft.eodTransmissionState === 'failed'
+        ? 'destructive'
+        : overdue
+          ? 'warning'
+          : 'secondary';
+  const labelKey =
+    draft.eodTransmissionState === 'transmitted'
+      ? 'eod.transmitted'
+      : draft.eodTransmissionState === 'failed'
+        ? 'eod.failed'
+        : 'eod.pending';
+  return (
+    <Badge
+      variant={variant}
+      className="ml-2"
+      data-testid="invoice-eod-badge"
+      data-eod-state={draft.eodTransmissionState}
+      data-eod-overdue={overdue ? 'true' : 'false'}
+    >
+      {t(labelKey)}
+    </Badge>
+  );
+}
+
+function EodTransmissionAlert({ draft }: { draft: EInvoiceDraftSummary }) {
+  const t = useTranslations('salesInvoices');
+  const isCashRegister = (draft.seriesKind ?? seriesKindOf(draft.seriesSymbol)) === 'cash_register';
+  if (draft.state !== 'issued' || !isCashRegister) return null;
+  if (draft.eodTransmissionState === 'failed') {
+    return (
+      <p className="mt-1 text-xs text-warning" role="alert" data-testid="invoice-eod-alert">
+        {t('eod.failedAlert')}
+      </p>
+    );
+  }
+  if (isEInvoiceEodOverdue(draft)) {
+    return (
+      <p className="mt-1 text-xs text-warning" role="alert" data-testid="invoice-eod-alert">
+        {t('eod.overdueAlert')}
+      </p>
+    );
+  }
+  return null;
+}
+
 export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSearch } = {}) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
@@ -1387,7 +1440,9 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                     {d.correction.kind === 'adjustment' ? t('correction.badgeAdjustment') : t('correction.badgeReplacement')}
                   </Badge>
                 )}
+                <EodTransmissionBadge draft={d} />
                 {d.replaced && <span className="ml-2 text-xs text-subtle-foreground" data-testid="invoice-replaced">{t('correction.replacedNote')}</span>}
+                <EodTransmissionAlert draft={d} />
                 <DraftNote draft={d} />
                 {canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && !d.replaced && <NoticeAction key={`notice-${d.id}`} draft={d} />}
                 {canWrite && d.state === 'issued' && d.evidenceStored && activeForm === null && <CorrectionAction key={`${d.id}:${d.updatedAt}`} draft={d} onStarted={(draftId) => void open(draftId)} />}
