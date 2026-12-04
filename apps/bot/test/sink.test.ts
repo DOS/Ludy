@@ -33,7 +33,7 @@ function mockFetch(handler: (call: RecordedCall, index: number) => Promise<Respo
     if (typeof init.body === 'string') {
       bodyBytes = new Uint8Array(Buffer.from(init.body, 'utf8'));
     } else if (init.body instanceof Uint8Array) {
-      bodyBytes = new Uint8Array(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+      bodyBytes = Uint8Array.from(init.body);
     }
     const call: RecordedCall = { url, init, bodyBytes };
     calls.push(call);
