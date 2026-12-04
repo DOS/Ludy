@@ -597,6 +597,7 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     const orgA = await seedOrg('E7GuardA');
     const orgB = await seedOrg('E7GuardB');
     const adminA = await addMember(orgA.orgId, 'admin', 'guardadmin');
+    const memberA = await addMember(orgA.orgId, 'member', 'guardmember');
     await verifyDomain(orgA.orgId, orgA.userId, 'guard-a.example.com');
     await verifyDomain(orgB.orgId, orgB.userId, 'guard-b.example.com');
 
@@ -778,6 +779,12 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     expect(
       await runAsUserSql(orgA.userId, orgA.orgId, `UPDATE ludy_email.marketing_setting SET guard_resume_reason = 'Edited' WHERE org_id = $1`, [orgA.orgId]),
     ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_GUARD_RESUME_OWNER_ONLY/) });
+    expect(
+      await runAsUserSql(memberA.userId, orgA.orgId, 'UPDATE ludy_email.marketing_setting SET click_tracking_enabled = true WHERE org_id = $1', [orgA.orgId]),
+    ).toMatchObject({ ok: false, code: '42501', message: expect.stringMatching(/MARKETING_SETTING_FORBIDDEN/) });
+    expect(
+      await runAsUserSql(orgA.userId, orgA.orgId, 'UPDATE ludy_email.marketing_setting SET click_tracking_enabled = true WHERE org_id = $1', [orgA.orgId]),
+    ).toEqual({ ok: true });
 
     // Org purge cleans up all E7 tables cleanly when org is offboarding with aged export.
     const dayMs = 86_400_000;
@@ -816,6 +823,7 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
         (SELECT count(*) FROM ludy_email.audience WHERE org_id = $1) +
         (SELECT count(*) FROM ludy_email.campaign WHERE org_id = $1) +
         (SELECT count(*) FROM ludy_email.campaign_approval WHERE org_id = $1) +
+        (SELECT count(*) FROM ludy_email.campaign_link WHERE org_id = $1) +
         (SELECT count(*) FROM ludy_email.campaign_recipient WHERE org_id = $1) +
         (SELECT count(*) FROM ludy_email.marketing_setting WHERE org_id = $1)
       )::text AS cnt`,

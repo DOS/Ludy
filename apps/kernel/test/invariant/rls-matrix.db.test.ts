@@ -143,8 +143,6 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII, system-inserted, definer-incremented, tenant-SELECTable).
-  'ludy_email.campaign_link',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -8478,6 +8476,46 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             }
           } finally {
             await replicaDeleteRows([...setupRows, ...agentSetupRows], 'campaign_link guard test');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.marketing_setting') {
+        it('refuses system actors from initializing click_tracking_enabled = true and refuses non-manager updates to click_tracking_enabled', async () => {
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix marketing_setting click tracking guard');
+          await adminTx(agentSetupRows);
+          try {
+            expect(
+              await probe(systemActor!, (c) =>
+                c.query(
+                  `INSERT INTO ${table} (org_id, id, click_tracking_enabled) VALUES ($1::uuid, $2::uuid, true)`,
+                  [orgs.A.id, randomUUID()],
+                ),
+              ),
+              `system inserting ${table} with click_tracking_enabled = true must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+
+            for (const [who, actor] of [['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+              expect(
+                await probe(actor, (c) =>
+                  c.query(
+                    `INSERT INTO ${table} (org_id, id, click_tracking_enabled) VALUES ($1::uuid, $2::uuid, true)`,
+                    [orgs.A.id, randomUUID()],
+                  ),
+                ),
+                `${who} inserting ${table} with click_tracking_enabled = true must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+              expect(
+                await probe(actor, (c) =>
+                  c.query(`UPDATE ${table} SET click_tracking_enabled = true WHERE org_id = $1`, [orgs.A.id]),
+                ),
+                `${who} updating click_tracking_enabled on ${table} must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+          } finally {
+            await replicaDeleteRows(agentSetupRows, 'marketing_setting click tracking guard');
           }
         });
       }

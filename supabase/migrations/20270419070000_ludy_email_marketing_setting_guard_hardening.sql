@@ -50,6 +50,9 @@ BEGIN
     IF v_actor IS DISTINCT FROM 'system' AND NOT v_is_manager THEN
       RAISE EXCEPTION 'MARKETING_SETTING_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
+    IF NEW.click_tracking_enabled AND NOT v_is_manager THEN
+      RAISE EXCEPTION 'MARKETING_SETTING_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
     IF NEW.guard_paused_at IS NOT NULL OR NEW.guard_pause_reason IS NOT NULL
        OR NEW.guard_complaint_rate IS NOT NULL OR NEW.guard_bounce_rate IS NOT NULL
        OR NEW.guard_resumed_at IS NOT NULL OR NEW.guard_resumed_by IS NOT NULL
@@ -100,9 +103,9 @@ BEGIN
     END IF;
   END IF;
 
-  IF ROW(NEW.qc_label_enabled, NEW.four_eyes_above, NEW.four_eyes_enabled)
+  IF ROW(NEW.qc_label_enabled, NEW.four_eyes_above, NEW.four_eyes_enabled, NEW.click_tracking_enabled)
      IS DISTINCT FROM
-     ROW(OLD.qc_label_enabled, OLD.four_eyes_above, OLD.four_eyes_enabled) THEN
+     ROW(OLD.qc_label_enabled, OLD.four_eyes_above, OLD.four_eyes_enabled, OLD.click_tracking_enabled) THEN
     IF NOT v_is_manager THEN
       RAISE EXCEPTION 'MARKETING_SETTING_FORBIDDEN' USING ERRCODE = '42501';
     END IF;

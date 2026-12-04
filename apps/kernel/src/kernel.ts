@@ -362,6 +362,7 @@ export function moduleDefinitions(
     spfInclude: config.MAIL_SPF_INCLUDE,
     deploymentFrom: config.SMTP_FROM,
     complaintsSupported: config.MAIL_PROVIDER === 'resend' || config.MAIL_PROVIDER === 'ses',
+    brandName: config.BRAND_NAME,
   });
   // The translation languages besides vi and en this deployment offers (#3186): none unless MEETINGS_TRANSLATION_LANGUAGES names them.
   setTranslationTargets(config.MEETINGS_TRANSLATION_LANGUAGES);
