@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- HR Stage 10D (#6408, S10-4):
--- Restate ludy_kernel.org_purge verbatim from 20270421160000_ludy_kernel_org_purge_projects_software_core_slice2.sql
--- adding ludy_hr.employee_certificate DELETE inside the ludy.org_purge GUC window.
+-- Restate ludy_kernel.org_purge verbatim from 20270421190000_ludy_kernel_org_purge_sign_branding.sql
+-- adding ludy_hr.employee_certificate DELETE inside the ludy.org_purge GUC window ahead of ludy_hr.payroll_employment.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -42,7 +42,7 @@ DECLARE
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',
-    'ludy_sign.member_signature', 'ludy_sign.org_stamp',
+    'ludy_sign.brand_settings', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',

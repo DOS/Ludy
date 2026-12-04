@@ -2643,6 +2643,7 @@ type Refined = Tables<{
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
   'ludy_projects.task_attachment': G.ProjectsTaskAttachmentTable;
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
+  'ludy_sign.brand_settings': G.SignBrandSettingsTable;
   'ludy_sign.bulk_send': SignBulkSendTable;
   'ludy_sign.bulk_send_recipient': SignBulkSendRecipientTable;
   'ludy_sign.ca_signing_request': SignCaSigningRequestTable;

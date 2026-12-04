@@ -1179,6 +1179,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_org',
     reason: "Organization's own bank account holder name configured to receive eSign post-sign deposits; deleted with the profile or org",
   },
+  'ludy_sign.brand_settings.display_name': {
+    kind: 'name',
+    handling: 'keep_org',
+    reason: "Organization's own public eSign branding display name (#6410); deleted on reset or org purge",
+  },
+  'ludy_sign.brand_settings.default_email_greeting': {
+    kind: 'free_text',
+    handling: 'keep_org',
+    reason: "Organization's own default eSign email greeting template (#6410); deleted on reset or org purge",
+  },
   'ludy_sign.envelope_deposit.snapshot_bank_code': {
     kind: 'other',
     handling: 'keep_record',
@@ -2775,6 +2785,14 @@ export const personalDataErase = defineCommand({
         }
         const bucket = Number.parseInt(toHash.slice(0, 2), 16) & 31;
         if (!lockedSuppressionBuckets.has(bucket)) newBuckets.add(bucket);
+      }
+      // An email probe re-queries after this lock (pass 2) and may find rows whose addresses fall in lower buckets than the ones held.
+      // Taking those later would break the ascending order every other writer uses (email.import.commit locks its buckets ascending),
+      // so two transactions could wait on each other. Take all 32 buckets once, in order, so pass 2 never needs a new lock (#6399).
+      if (probe.kind === 'email') {
+        for (let b = 0; b < 32; b += 1) {
+          if (!lockedSuppressionBuckets.has(b)) newBuckets.add(b);
+        }
       }
       const sortedBuckets = [...newBuckets].sort((a, b) => a - b);
       if (sortedBuckets.length === 0) return;

@@ -294,26 +294,48 @@ export interface SignPublicCommentResult {
   comment: SignPublicCommentItem;
 }
 
+export const SIGN_BRAND_DISPLAY_NAME_MAX = 100;
+export const SIGN_BRAND_FOOTER_TEXT_MAX = 300;
+export const SIGN_BRAND_GREETING_MAX = 500;
+export const SIGN_BRAND_LOGO_MAX_BYTES = 64 * 1024;
+export const SIGN_BRAND_LOGO_INPUT_MAX = 'data:image/jpeg;base64,'.length + Math.ceil(SIGN_BRAND_LOGO_MAX_BYTES / 3) * 4 + 1024;
+export const SIGN_BRAND_ACCENT_INPUT_MAX = 16;
+export const SIGN_BRAND_ACCENT_HEX_PATTERN = /^#[0-9a-f]{6}$/;
+export const SIGN_BRAND_MIN_CONTRAST_ON_WHITE = 4.5;
+
+export const zSignPublicBranding = z.strictObject({
+  displayName: z.string().nullable(),
+  logoDataUrl: z.string().nullable(),
+  accentColor: z.string().regex(SIGN_BRAND_ACCENT_HEX_PATTERN).nullable(),
+  footerText: z.string().nullable(),
+  hideLudyBadge: z.boolean(),
+});
+export type SignPublicBranding = z.infer<typeof zSignPublicBranding>;
+
 export type SignPublicView =
   | {
       state: 'preparing';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
     }
   | {
       state: 'prepare_failed';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
     }
   | {
       state: 'otp_required';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
       maskedEmail: string | null;
       inPerson?: boolean;
     }
   | {
       state: 'already_completed';
+      branding?: SignPublicBranding | null;
       title: string;
       status: 'sent' | 'in_progress' | 'completed';
       signerRole: 'signer' | 'approver';
@@ -322,6 +344,7 @@ export type SignPublicView =
   | {
       state: 'ready';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
       message: string | null;
       signerName: string;
@@ -437,6 +460,7 @@ export type SignDirectView =
   | {
       state: 'otp_required';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
       description: string | null;
       roleLabel: string;
@@ -446,6 +470,7 @@ export type SignDirectView =
   | {
       state: 'ready';
       orgName: string;
+      branding?: SignPublicBranding | null;
       title: string;
       description: string | null;
       message: string | null;
@@ -547,6 +572,7 @@ export interface SignPublicHubItem {
 export interface SignPublicHubListResult {
   orgSlug: string;
   orgName: string;
+  branding?: SignPublicBranding | null;
   items: SignPublicHubItem[];
 }
 
@@ -4100,3 +4126,79 @@ export const zSignEnvelopeCreateRevisionResult = z.strictObject({
   parentVoided: z.boolean(),
 });
 export type SignEnvelopeCreateRevisionResult = z.infer<typeof zSignEnvelopeCreateRevisionResult>;
+
+// Custom org branding settings & Vy invite copy draft (Slice 10a, #6410).
+export const zSignBrandingSettings = z.strictObject({
+  displayName: z.string().nullable(),
+  logoDataUrl: z.string().nullable(),
+  accentColor: z.string().regex(SIGN_BRAND_ACCENT_HEX_PATTERN).nullable(),
+  footerText: z.string().nullable(),
+  defaultEmailGreeting: z.string().nullable(),
+  hideLudyBadge: z.boolean(),
+  version: z.number().int(),
+  updatedAt: z.string(),
+});
+export type SignBrandingSettings = z.infer<typeof zSignBrandingSettings>;
+
+export const zSignBrandingGetResult = z.strictObject({
+  configured: z.boolean(),
+  branding: zSignBrandingSettings.nullable(),
+});
+export type SignBrandingGetResult = z.infer<typeof zSignBrandingGetResult>;
+
+export const zSignBrandingSaveInput = z.strictObject({
+  displayName: z.string().max(SIGN_BRAND_DISPLAY_NAME_MAX * 2).nullable().optional(),
+  logoDataUrl: z.string().max(SIGN_BRAND_LOGO_INPUT_MAX).nullable().optional(),
+  accentColor: z.string().max(SIGN_BRAND_ACCENT_INPUT_MAX).nullable().optional(),
+  footerText: z.string().max(SIGN_BRAND_FOOTER_TEXT_MAX * 2).nullable().optional(),
+  defaultEmailGreeting: z.string().max(SIGN_BRAND_GREETING_MAX * 2).nullable().optional(),
+  hideLudyBadge: z.boolean().default(false),
+  idempotencyKey: zId.optional(),
+});
+export type SignBrandingSaveInput = z.infer<typeof zSignBrandingSaveInput>;
+
+export const zSignBrandingSaveResult = z.strictObject({
+  configured: z.literal(true),
+  branding: zSignBrandingSettings,
+});
+export type SignBrandingSaveResult = z.infer<typeof zSignBrandingSaveResult>;
+
+export const zSignBrandingResetInput = z.strictObject({
+  idempotencyKey: zId.optional(),
+});
+export type SignBrandingResetInput = z.infer<typeof zSignBrandingResetInput>;
+
+export const zSignBrandingResetResult = z.strictObject({
+  reset: z.literal(true),
+  removed: z.boolean(),
+});
+export type SignBrandingResetResult = z.infer<typeof zSignBrandingResetResult>;
+
+export const SIGN_INVITE_DRAFT_TONES = ['formal', 'friendly', 'concise'] as const;
+export type SignInviteDraftTone = (typeof SIGN_INVITE_DRAFT_TONES)[number];
+export const zSignInviteDraftTone = z.enum(SIGN_INVITE_DRAFT_TONES);
+
+export const zSignInviteDraftInput = z
+  .strictObject({
+    envelopeId: zId.optional(),
+    docTitle: z.string().trim().min(1).max(300).refine(hasNoNul, 'NUL characters are not permitted').optional(),
+    recipientRoleLabel: z.string().trim().min(1).max(120).refine(hasNoNul, 'NUL characters are not permitted').optional(),
+    recipientName: z.string().trim().min(1).max(200).refine(hasNoNul, 'NUL characters are not permitted').optional(),
+    tone: zSignInviteDraftTone.default('formal'),
+    language: z.enum(['vi', 'en']).default('vi'),
+    isReminder: z.boolean().default(false),
+  })
+  .refine((v) => Boolean(v.envelopeId || v.docTitle), {
+    message: 'Either envelopeId or docTitle is required',
+  });
+export type SignInviteDraftInput = z.infer<typeof zSignInviteDraftInput>;
+
+export const zSignInviteDraftResult = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  tainted: z.literal(true),
+  subject: z.string(),
+  message: z.string(),
+  tone: zSignInviteDraftTone,
+  language: z.enum(['vi', 'en']),
+});
+export type SignInviteDraftResult = z.infer<typeof zSignInviteDraftResult>;
