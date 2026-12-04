@@ -106,6 +106,27 @@ function updateFirstButton(blocks: readonly EmailBlock[], label: string, url: st
   return [...blocks, { type: 'button', label, url }];
 }
 
+// What a person decides on when they submit or approve a campaign: who it says it is from, where replies go, and whether an AI wrote it.
+export function CampaignSenderSummary({ campaign }: { campaign: Pick<EmailCampaign, 'fromLocalPart' | 'replyTo' | 'aiDrafted'> }) {
+  const t = useTranslations('email.campaigns');
+  return (
+    <div className="space-y-1 rounded-md border border-border p-3 text-sm" data-testid="email-campaign-detail-sender">
+      <dl className="grid gap-x-3 gap-y-1 sm:grid-cols-[auto_1fr]">
+        <dt className="text-muted-foreground">{t('detailFromLabel')}</dt>
+        <dd className="break-all text-foreground">{campaign.fromLocalPart}</dd>
+        <dt className="text-muted-foreground">{t('detailReplyToLabel')}</dt>
+        <dd className="break-all text-foreground">{campaign.replyTo ?? t('detailReplyToNone')}</dd>
+      </dl>
+      {campaign.aiDrafted && (
+        <p className="flex flex-wrap items-center gap-2 pt-1 text-xs text-foreground" role="note">
+          <Badge variant="outline">{t('aiDraftBadge')}</Badge>
+          {t('detailAiNote')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function EmailCampaignsPanel({
   topics,
   role,
@@ -154,6 +175,8 @@ export function EmailCampaignsPanel({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  // The preview of a draft an AI app wrote loads no remote image (the preview page says so itself); this only tells the person why a picture is missing.
+  const [previewImagesBlocked, setPreviewImagesBlocked] = useState(false);
 
   const statusQuery = useQuery(orpc.email.marketingStatus.queryOptions());
   useEffect(() => {
@@ -303,6 +326,7 @@ export function EmailCampaignsPanel({
   const openPreview = async (target: EmailPreviewTicketInput) => {
     setPreviewLoading(true);
     setPreviewError(null);
+    setPreviewImagesBlocked(target.source === 'campaign' && detail?.campaign.id === target.campaignId && detail.campaign.aiDrafted);
     try {
       const ticket = await fetchEmailPreviewTicket(target);
       setPreviewUrl(ticket.previewUrl);
@@ -1088,6 +1112,8 @@ export function EmailCampaignsPanel({
             </Button>
           </div>
 
+          <CampaignSenderSummary campaign={detail.campaign} />
+
           {detail.fourEyesRequired && (
             <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground" role="note">
               {t('fourEyesNotice')}
@@ -1450,6 +1476,11 @@ export function EmailCampaignsPanel({
             </Button>
           </div>
           {previewLoading && <p className="text-sm text-muted-foreground">{t('previewLoading')}</p>}
+          {previewImagesBlocked && (
+            <p className="text-xs text-muted-foreground" role="note">
+              {t('previewImagesBlocked')}
+            </p>
+          )}
           {previewError && <ErrorText>{previewError}</ErrorText>}
           {trustedPreviewUrl && (
             <iframe
