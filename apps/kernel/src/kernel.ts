@@ -172,6 +172,7 @@ import { setInboundAuthservId } from './inbound.ts';
 import { assertUnsubscribeKeySeparation, parseUnsubscribeKeyRing, setUnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
 import { startWorker, workerApplicationName } from './worker.ts';
 import { configureOpsAlerts, flushOpsAlerts } from './ops-alert.ts';
+import { createZoomRtmsDoorbell } from './zoom-rtms-doorbell.ts';
 
 // How long a stop waits for the queued operational alerts to post (#1993).
 const STOP_FLUSH_MS = 5_000;
@@ -1243,8 +1244,25 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                 },
               }
             : {}),
-          // Zoom's webhook of finished cloud recordings (Meetings C3, #3175): with the Zoom app's secret token.
-          ...(config.ZOOM_WEBHOOK_SECRET_TOKEN ? { zoomWebhook: { secretToken: config.ZOOM_WEBHOOK_SECRET_TOKEN, secretTokenPrevious: config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS, rtmsEnabled: config.MEETINGS_BOT_ZOOM_RTMS === 'on' } } : {}),
+          // Zoom's webhook of finished cloud recordings (Meetings C3, #3175) and the RTMS doorbell-to-grant wiring (#6152, off unless MEETINGS_BOT_ZOOM_RTMS=on; MEETINGS_BOT stays off by default until #6083 and #6084).
+          ...(config.ZOOM_WEBHOOK_SECRET_TOKEN
+            ? {
+                zoomWebhook: {
+                  secretToken: config.ZOOM_WEBHOOK_SECRET_TOKEN,
+                  secretTokenPrevious: config.ZOOM_WEBHOOK_SECRET_TOKEN_PREVIOUS,
+                  rtmsEnabled: config.MEETINGS_BOT_ZOOM_RTMS === 'on',
+                  onRtms:
+                    config.MEETINGS_BOT_ZOOM_RTMS === 'on'
+                      ? createZoomRtmsDoorbell({
+                          clientId: config.ZOOM_OAUTH_CLIENT_ID ?? '',
+                          clientSecret: config.ZOOM_OAUTH_CLIENT_SECRET ?? '',
+                          resolveSinkToken: async () => null,
+                          onGrant: async () => {},
+                        })
+                      : undefined,
+                },
+              }
+            : {}),
           // Zalo OA's webhook for customers' messages (conversation core, #2304): with the Zalo app and its OA secret key configured.
           ...(config.CHANNEL_ZALO_APP_ID && config.CHANNEL_ZALO_OA_SECRET_KEY ? { zaloWebhook: { appId: config.CHANNEL_ZALO_APP_ID, oaSecretKey: config.CHANNEL_ZALO_OA_SECRET_KEY, oaSecretKeyPrevious: config.CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS } } : {}),
           // Meta Page webhook for Page comments (conversation core CV2, #2307): with the Meta app and its webhook verify token configured.

@@ -40,6 +40,11 @@ export function personalDataExportBody(value: string, result: PersonalDataResult
       row: m.row,
     })),
     meetingTextSkipped: Boolean(result.meetingTextSkipped),
+    // Invoice reads, proposals and file names that copy the value (#6389): counted per column and handling, never rows. Present only when there are some, or when that scan was stopped (#6397).
+    ...(result.documentReads && result.documentReads.length > 0
+      ? { documentReads: result.documentReads.map((d) => ({ column: d.column, handling: d.handling, rows: d.rows, reason: d.reason })) }
+      : {}),
+    ...(result.documentReadsSkipped ? { documentReadsSkipped: true } : {}),
     truncated: Boolean(result.truncated),
   };
 }
@@ -70,12 +75,17 @@ export function PendingNoteAttachmentsWarning({
 export function PersonalDataSearchWarnings({
   result,
 }: {
-  result: Pick<PersonalDataResult, 'pendingNoteAttachments' | 'meetingTextSkipped' | 'truncated'>;
+  result: Pick<PersonalDataResult, 'pendingNoteAttachments' | 'meetingTextSkipped' | 'truncated' | 'documentReadsSkipped'>;
 }) {
   const t = useTranslations('personalData');
   return (
     <>
       {result.pendingNoteAttachments && <PendingNoteAttachmentsWarning pending={result.pendingNoteAttachments} />}
+      {result.documentReadsSkipped && (
+        <Alert role="status" className="mb-2 max-w-3xl border-warning/30 bg-warning/10 text-warning" data-testid="personal-data-document-reads-skipped">
+          <AlertDescription className="text-warning">{t('documentReadsSkipped')}</AlertDescription>
+        </Alert>
+      )}
       {result.meetingTextSkipped && (
         <Alert role="status" className="mb-2 max-w-3xl border-warning/30 bg-warning/10 text-warning" data-testid="personal-data-meeting-text-skipped">
           <AlertDescription className="text-warning">{t('meetingTextSkipped')}</AlertDescription>
@@ -90,15 +100,38 @@ export function PersonalDataSearchWarnings({
   );
 }
 
+// Invoice reads, proposals and file names that copy the searched value (#6389, #6397): counted per column and handling, never listed, each with the reason an erasure keeps them.
+export function PersonalDataDocumentReads({ reads }: { reads: NonNullable<PersonalDataResult['documentReads']> }) {
+  const t = useTranslations('personalData');
+  if (reads.length === 0) return null;
+  return (
+    <div className="mb-4 max-w-3xl space-y-1 rounded-lg border p-3 text-sm" data-testid="document-reads">
+      <p className="font-medium text-foreground">{t('documentReadsSummary', { rows: reads.reduce((sum, d) => sum + d.rows, 0) })}</p>
+      {reads.map((d) => (
+        <div key={`${d.column}:${d.handling}`} className="space-y-0.5 text-xs text-muted-foreground">
+          <p>
+            <span className="font-mono text-foreground">{t('documentReadsRow', { column: d.column, rows: d.rows })}</span>{' '}
+            <Badge variant={HANDLING_BADGE[d.handling]}>{t(`handling.${d.handling}`)}</Badge>
+          </p>
+          <p>{d.reason}</p>
+        </div>
+      ))}
+      <p className="pt-1 text-xs text-muted-foreground">{t('documentReadsHint')}</p>
+    </div>
+  );
+}
+
 export function PersonalDataEmptyState({
   result,
 }: {
-  result: Pick<PersonalDataResult, 'pendingNoteAttachments' | 'meetingTextSkipped'>;
+  result: Pick<PersonalDataResult, 'pendingNoteAttachments' | 'meetingTextSkipped' | 'documentReadsSkipped'>;
 }) {
   const t = useTranslations('personalData');
+  // A search that was cut short never reads as "none" (#2594, #5127, #6397).
   const incomplete =
     Boolean(result.pendingNoteAttachments && (result.pendingNoteAttachments.shared > 0 || (result.pendingNoteAttachments.private ?? 0) > 0)) ||
-    result.meetingTextSkipped;
+    result.meetingTextSkipped ||
+    Boolean(result.documentReadsSkipped);
   return <Empty title={t(incomplete ? 'noneInSearched' : 'none')} />;
 }
 
@@ -376,6 +409,8 @@ export function PersonalDataPage() {
   const privateItems = found.data?.privateItems ?? [];
   const hasPrivate = privateItems.length > 0;
   const meetingText = found.data?.meetingText ?? [];
+  // Invoice reads, proposals and file names that copy the value (#6389): counted, never listed.
+  const documentReads = found.data?.documentReads ?? [];
   const convLoading = socialInstalled && conversations.isFetching;
   const convFailed = socialInstalled && !convLoading && Boolean(conversations.error);
   const linkedConversationsCount = socialInstalled ? (conversations.data?.items.filter((item) => item.matchSource === 'linked_contact').length ?? 0) : 0;
@@ -385,7 +420,7 @@ export function PersonalDataPage() {
   // Meeting text the owner reads is redacted in place by the erasure; the rest waits for the notice (#2594).
   const hasErasable = (found.data?.matches.some((m) => m.handling === 'erase') ?? false) || hasPrivate || meetingText.length > 0;
   const searchCompleted = value.length >= 3 && !found.isFetching && !found.error && found.data !== undefined;
-  const hasAny = (found.data?.matches.length ?? 0) > 0 || hasPrivate || meetingText.length > 0 || hasConversations;
+  const hasAny = (found.data?.matches.length ?? 0) > 0 || hasPrivate || meetingText.length > 0 || documentReads.length > 0 || hasConversations;
   const nameOf = (userId: string) => {
     const member = org.data?.members.find((m) => m.userId === userId);
     return member ? (member.displayName ?? member.email) : t('formerMember');
@@ -438,7 +473,7 @@ export function PersonalDataPage() {
         <Button type="submit" disabled={draft.trim().length < 3}>
           {t('search')}
         </Button>
-        {!found.isFetching && found.data && found.data.matches.length > 0 && (
+        {!found.isFetching && found.data && (found.data.matches.length > 0 || documentReads.length > 0) && (
           <Button type="button" variant="outline" onClick={() => download(value, found.data)}>
             {t('download')}
           </Button>
@@ -515,6 +550,7 @@ export function PersonalDataPage() {
                   {privateItems.length === 0 && noticeControls}
                 </div>
               )}
+              <PersonalDataDocumentReads reads={documentReads} />
               {found.data.matches.length > 0 && (
                 <DataTable head={[t('columns.where'), t('columns.handling'), t('columns.reason'), t('columns.row')]}>
                   {found.data.matches.map((m, i) => (

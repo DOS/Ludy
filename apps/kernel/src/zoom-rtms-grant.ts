@@ -45,6 +45,11 @@ export function rtmsAddressAllowed(address: unknown): boolean {
   return ZOOM_RTMS_HOST_SUFFIXES.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix));
 }
 
+// Drops only `srt://` transport entries from a notice's `server_urls` (Zoom sends both `wss://` and `srt://` per stream); all other entries stay so `ws://`, `http://` or non-Zoom hosts still fail closed in `checkRtmsServerUrls`.
+export function selectRtmsWsUrls(serverUrls: readonly string[]): string[] {
+  return serverUrls.filter((entry) => !/^srt:/i.test(entry));
+}
+
 // The first address of a notice's `server_urls`, once every one of them has passed. Throws StreamGrantError (never with an address in it) for a value that is not a short list of strings, or when any one address is refused.
 export function checkRtmsServerUrls(value: unknown): string {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_RTMS_SERVER_URLS) throw new StreamGrantError('RTMS_URLS_INVALID');
