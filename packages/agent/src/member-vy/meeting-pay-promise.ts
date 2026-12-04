@@ -81,6 +81,11 @@ const INTERNAL_REMINDER_PHRASES = [
   'gui nhac',
   'goi nhac',
   'nhan nhac',
+  'can nhac',
+  'phai nhac',
+  'nho nhac',
+  'tu nhac',
+  'cho nhac',
   'nhac nho',
   'loi nhac',
   'tin nhac',
@@ -90,6 +95,7 @@ const INTERNAL_REMINDER_PHRASES = [
   'lich nhac',
   'tao nhac',
   'dat nhac',
+  'nhac minh',
   'thuc giuc',
   'giuc khach',
   'doi no',
@@ -107,7 +113,7 @@ const INTERNAL_REMINDER_PHRASES = [
 ] as const;
 
 const INTERNAL_REMINDER_RE =
-  /\b(?:remind(?:er|ers|ing|ed)?|chase|nhac\s+(?:nho|khach|ben mua|doi tac|thanh toan|chuyen khoan|chuyen tien|tra|nop|tat toan|no|cong no|thu|hoa don|han|lai|viec))\b/u;
+  /\b(?:remind(?:er|ers|ing|ed)?|chase|nhac\s+(?:nho|khach|ben\s+mua|doi\s+tac|thanh\s+toan|chuyen|tra|nop|tat\s+toan|no|cong\s+no|thu\s+(?:no|tien|cong\s+no|hoa\s+don)|hoa\s+don|han|viec|lich|ke\s+toan|nhan\s+vien|sale))\b/u;
 
 const INTERNAL_TASK_CHECK_RE =
   /(?:^|\s)(?:can|phai|se|de|viec)?\s*(?:theo doi|kiem tra|doi soat|doi chieu|ra soat|xac minh|check|verify|reconcile|monitor|track)\s+(?:on\s+|the\s+|for\s+|viec\s+|tinh hinh\s+|tien do\s+|lai\s+|xem\s+)?(?:khach\s+|customer\s+)?(?:thanh toan|chuyen khoan|chuyen tien|tra no|tra tien|nop tien|tat toan|cong no|payment|wire|transfer|remittance|settlement|pay)\b/u;
@@ -348,11 +354,9 @@ function hasNonOrdinalPhrase(foldedWords: string, unaccentedPhrase: string): boo
   }
 }
 
-function hasInternalReminderWording(nfcLower: string, nfcWords: string, words: string): boolean {
-  const hasViDiacritics = HAS_VI_DIACRITICS_RE.test(nfcLower);
-  if (nfcWords.includes(' nhắc ') || (!hasViDiacritics && words.includes(' nhac '))) {
-    return true;
-  }
+const WEEK_MODIFIERS = ['tuan', 'next', 'last', 'previous'] as const;
+
+function hasInternalReminderWording(words: string): boolean {
   for (const phrase of INTERNAL_REMINDER_PHRASES) {
     if (words.includes(` ${phrase} `)) return true;
   }
@@ -360,11 +364,9 @@ function hasInternalReminderWording(nfcLower: string, nfcWords: string, words: s
 }
 
 function isPayPromiseLine(text: string): boolean {
-  const nfcLower = stripInvisibleAndSelectors(text).toLowerCase();
-  const nfcWords = paddedWords(nfcLower);
   const words = paddedWords(foldForMatch(text));
   if (words.trim() === '') return false;
-  if (hasInternalReminderWording(nfcLower, nfcWords, words)) return false;
+  if (hasInternalReminderWording(words)) return false;
   for (const neg of NEGATED_PAYMENT_PHRASES) {
     if (words.includes(` ${neg} `)) return false;
   }
@@ -562,9 +564,13 @@ export function extractGroundedPayDates(text: string, meetingDay: string): { dat
     (!endThisWeek && has('tuan nay')) ||
     has('this week') ||
     EN_WEEKDAYS.some(([w]) => has(`this ${w}`));
+  const hasAnyWeekModifier = WEEK_MODIFIERS.some((mod) => has(mod));
 
   if (explicitSet.size > 0) {
     if (hasNextWeek && hasThisWeek) return { dates: [], invalid: true };
+    if (hasAnyWeekModifier && !hasNextWeek && !hasThisWeek && !endNextWeek && !startNextWeek && !endThisWeek && matchedWeekdays.size > 0) {
+      return { dates: [], invalid: true };
+    }
     if (relativeSet.size > 0) {
       if (explicitSet.size !== 1) return { dates: [], invalid: true };
       for (const d of relativeSet) {

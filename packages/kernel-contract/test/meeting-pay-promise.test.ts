@@ -45,6 +45,8 @@ describe('isPayPromiseLine', () => {
   it('rejects internal reminder and follow-up tasks while preserving genuine promises', () => {
     expect(isPayPromiseLine('Nhắc khách thanh toán vào 15/12/2026')).toBe(false);
     expect(isPayPromiseLine('Gửi nhắc thanh toán cho khách ngày 15/12/2026')).toBe(false);
+    expect(isPayPromiseLine('Nhớ gửi nhắc trả 15/12/2026')).toBe(false);
+    expect(isPayPromiseLine('Nhắc thu công nợ 15/12/2026')).toBe(false);
     expect(isPayPromiseLine('Nhắc nhở chuyển khoản hóa đơn ngày 20/12/2026')).toBe(false);
     expect(isPayPromiseLine('Nhac khach chuyen khoan 15/12/2026')).toBe(false);
     expect(isPayPromiseLine('Theo dõi thanh toán của khách ngày 15/12/2026')).toBe(false);
@@ -54,6 +56,14 @@ describe('isPayPromiseLine', () => {
     expect(isPayPromiseLine('Follow up with customer on payment by 2026-12-20')).toBe(false);
     expect(isPayPromiseLine('Check on customer payment on 2026-12-15')).toBe(false);
     expect(isPayPromiseLine('Công ty Âm nhạc Hoa Mai hẹn thanh toán ngày 15/12/2026')).toBe(true);
+    expect(isPayPromiseLine('Cong ty Am nhac Hoa Mai se thanh toan 15/12/2026')).toBe(true);
+    expect(isPayPromiseLine('Khách nhắc lại: sẽ thanh toán vào 15/12/2026')).toBe(true);
+    expect(
+      detectPayPromise(
+        [{ sourceKind: 'decision', sourceIndex: 0, itemId: null, text: 'Khách nhắc lại: sẽ thanh toán vào 15/12/2026' }],
+        { meetingDay: '2026-12-03', today: '2026-12-03' },
+      )?.promisedOn,
+    ).toBe('2026-12-15');
     expect(isPayPromiseLine('Khách hẹn thanh toán vào 15/12/2026, kế toán kiểm tra tài khoản')).toBe(true);
   });
 });
