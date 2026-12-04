@@ -26,6 +26,7 @@ import {
   zMarketplaceAuthorizeFinish,
   zMarketplaceAuthorizeLookup,
   zMarketplaceAuthorizeRecord,
+  zMarketplaceAutoConfirmSet,
   zMarketplaceConnectionRecordPoll,
   zMarketplaceIngestPage,
   zMarketplaceConnectionRecordTest,
@@ -33,13 +34,14 @@ import {
   zMarketplacePushHookSet,
   MARKETPLACE_PUSH_ADAPTERS,
   type MarketplaceAuthorizeBegun,
+  type MarketplaceAutoConfirmResult,
   type MarketplaceConnection,
   type MarketplaceConnectionTested,
   type MarketplacePageIngested,
   type MarketplacePushHookStatus,
 } from '@ludy/kernel-contract';
 import type { Db, MemberRole } from '@ludy/db';
-import { DomainError, defineCommand, defineQuery, sha256Hex } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { MARKETPLACE_ADAPTER_PLATFORMS, MARKETPLACE_AUTHORIZED_ADAPTERS, isMarketplaceAdapter, type MarketplaceAdapterId, type MarketplacePlatformKey } from './marketplace-provider.ts';
 
@@ -396,7 +398,7 @@ export const marketplaceConnectionIngestPage = defineCommand({
     if (!filed.duplicate) {
       await ctx.trx
         .insertInto('ludy_finance.marketplace_connection_file')
-        .values({ org_id: ctx.orgId, marketplace_connection_id: connection.id, file_id: filed.fileId })
+        .values({ org_id: ctx.orgId, marketplace_connection_id: connection.id, file_id: filed.fileId, ingested_by_system: true })
         .onConflict((conflict) => conflict.columns(['org_id', 'file_id']).doNothing())
         .execute();
     } else {
@@ -709,6 +711,152 @@ export const marketplaceConnectionAuthorizeComplete = defineCommand({
   },
 });
 
+// Platforms for which this org already has at least one prior human-confirmed marketplace_orders import (#2802).
+// Human-confirmed marketplace `(platform, profileVersion)` pairs recorded on ludy_kernel.tenant.marketplace_confirmed_profiles
+// by ludy_kernel.audit_event_marketplace_confirm() when finance.marketplace.confirm commits as a user (#2802).
+// Reading from tenant keeps UI readiness consistent for entity-scoped members without querying entity-scoped orders.
+async function confirmedProfileMap(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<Record<string, readonly string[]>> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('marketplace_confirmed_profiles')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const raw = row?.marketplace_confirmed_profiles;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, readonly string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === 'string');
+  }
+  return out;
+}
+
+export async function confirmedMarketplacePlatforms(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  platforms: readonly string[],
+  _excludeFileId?: string,
+  profileVersion?: string,
+): Promise<Set<string>> {
+  const confirmed = new Set<string>();
+  if (platforms.length === 0) return confirmed;
+  const profiles = await confirmedProfileMap(ctx);
+  for (const platform of platforms) {
+    const versions = profiles[platform];
+    if (!versions || versions.length === 0) continue;
+    if (profileVersion === undefined || versions.includes(profileVersion)) confirmed.add(platform);
+  }
+  return confirmed;
+}
+
+// Whether a staged marketplace_orders file may be auto-confirmed by a system actor (#2802):
+// 1. Linked via ludy_finance.marketplace_connection_file with ingested_by_system = true to an active connection of this org with auto_confirm = true.
+// 2. Connection's platform and legal_entity_id match the staged report's platform and resolved entity.
+// 3. The org already has at least one prior human-confirmed marketplace_orders import matching both platform and profileVersion.
+export async function isMarketplaceAutoConfirmEligible(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  input: { fileId: string; platform: MarketplacePlatformKey; profileVersion: string; legalEntityId: string; lock?: boolean },
+): Promise<boolean> {
+  if (!input.profileVersion) return false;
+  // Lock only c and ch (FOR SHARE OF c, ch) when called inside the confirm write transaction: marketplace_connection_file has UPDATE/DELETE revoked from ludy_tenant (#2802).
+  const lockClause = input.lock === true ? sql`FOR SHARE OF c, ch` : sql``;
+  const { rows } = await sql<{ id: string }>`
+    SELECT c.id::text AS id
+    FROM ludy_finance.marketplace_connection_file l
+    JOIN ludy_finance.marketplace_connection c ON c.org_id = l.org_id AND c.id = l.marketplace_connection_id
+    JOIN ludy_kernel.channel_connection ch ON ch.org_id = c.org_id AND ch.id = c.channel_connection_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.file_id = ${input.fileId}::uuid
+      AND l.marketplace_connection_id IS NOT NULL
+      AND l.ingested_by_system = true
+      AND ch.status = 'active'
+      AND c.auto_confirm = true
+      AND c.platform = ${input.platform}
+      AND c.legal_entity_id = ${input.legalEntityId}::uuid
+    ${lockClause}`.execute(ctx.trx);
+  if (!rows[0]) return false;
+  const confirmed = await confirmedMarketplacePlatforms(ctx, [input.platform], input.fileId, input.profileVersion);
+  return confirmed.has(input.platform);
+}
+
+export const marketplaceConnectionAutoConfirmEligible = defineQuery({
+  name: 'finance.marketplace_connection.auto_confirm_eligible',
+  input: z.strictObject({ fileId: zId }),
+  access: 'system',
+  handler: async (ctx, input): Promise<{ eligible: boolean }> => {
+    const link = await ctx.trx
+      .selectFrom('ludy_finance.marketplace_connection_file as l')
+      .innerJoin('ludy_finance.marketplace_connection as c', (join) => join.onRef('c.org_id', '=', 'l.org_id').onRef('c.id', '=', 'l.marketplace_connection_id'))
+      .innerJoin('ludy_kernel.channel_connection as ch', (join) => join.onRef('ch.org_id', '=', 'c.org_id').onRef('ch.id', '=', 'c.channel_connection_id'))
+      .select(['c.platform', 'c.legal_entity_id'])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.file_id', '=', input.fileId)
+      .where('l.marketplace_connection_id', 'is not', null)
+      .where('l.ingested_by_system', '=', true)
+      .where('ch.status', '=', 'active')
+      .where('c.auto_confirm', '=', true)
+      .executeTakeFirst();
+    if (!link) return { eligible: false };
+    const { rows } = await sql<{
+      version: number;
+      recorded_by_system: boolean;
+      method: string;
+      status: string;
+      kind: string | null;
+      state: string | null;
+      platform: string | null;
+      profile_version: string | null;
+      legal_entity_id: string | null;
+    }>`
+      SELECT version, recorded_by_system, method, status, result ->> 'kind' AS kind, result -> 'summary' ->> 'state' AS state, result -> 'summary' ->> 'platform' AS platform, result -> 'summary' ->> 'profileVersion' AS profile_version, legal_entity_id::text AS legal_entity_id
+      FROM ludy_kernel.extraction
+      WHERE org_id = ${ctx.orgId}::uuid AND file_id = ${input.fileId}::uuid
+      ORDER BY version DESC
+      LIMIT 1`.execute(ctx.trx);
+    const run = rows[0];
+    // Only an initial system-recorded extraction (version 1, recorded_by_system = true) may ever auto-confirm (#2802).
+    if (!run || run.version !== 1 || !run.recorded_by_system || run.method !== 'unsupported' || run.status !== 'done') return { eligible: false };
+    if (run.kind !== 'marketplace_orders' || run.state !== 'staged' || !run.profile_version) return { eligible: false };
+    const parsedPlatform = zMarketplacePlatform.safeParse(run.platform);
+    if (!parsedPlatform.success || parsedPlatform.data !== link.platform) return { eligible: false };
+    const legalEntityId = await resolveLegalEntity(ctx, run.legal_entity_id ?? null);
+    if (legalEntityId !== link.legal_entity_id) return { eligible: false };
+    const confirmed = await confirmedMarketplacePlatforms(ctx, [parsedPlatform.data], input.fileId, run.profile_version);
+    return { eligible: confirmed.has(parsedPlatform.data) };
+  },
+});
+
+export const marketplaceConnectionSetAutoConfirm = defineCommand({
+  name: 'finance.marketplace_connection.set_auto_confirm',
+  input: zMarketplaceAutoConfirmSet,
+  // Toggles the per-connection opt-in for auto-confirming polled order reports (#2802). Off by default; owners and admins only.
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'finance.marketplace_connection', id: input.id }),
+  handler: async (ctx, input): Promise<MarketplaceAutoConfirmResult> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới đổi được cài đặt tự động xác nhận');
+    const row = await ctx.trx
+      .selectFrom('ludy_finance.marketplace_connection as c')
+      .innerJoin('ludy_kernel.channel_connection as ch', (join) => join.onRef('ch.org_id', '=', 'c.org_id').onRef('ch.id', '=', 'c.channel_connection_id'))
+      .select(['c.id', 'c.platform', 'c.auto_confirm', 'ch.status'])
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.id', '=', input.id)
+      .forUpdate('c')
+      .executeTakeFirst();
+    if (!row) throw notFound();
+    if (row.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối này không còn hoạt động, hãy kết nối lại');
+    if (row.auto_confirm !== input.autoConfirm) {
+      await ctx.trx
+        .updateTable('ludy_finance.marketplace_connection')
+        .set({ auto_confirm: input.autoConfirm })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.id)
+        .execute();
+    }
+    ctx.audit({ platform: row.platform, auto_confirm: input.autoConfirm });
+    return { id: row.id, autoConfirm: input.autoConfirm };
+  },
+});
+
 export const marketplaceConnectionList = defineQuery({
   name: 'finance.marketplace_connection.list',
   input: z.object({}),
@@ -734,6 +882,7 @@ export const marketplaceConnectionList = defineQuery({
         'c.reauthorize_by',
         'c.app_key',
         'c.partner_app',
+        'c.auto_confirm',
         'ch.display_name',
         'ch.status',
         'ch.refresh_last_error',
@@ -747,6 +896,8 @@ export const marketplaceConnectionList = defineQuery({
     // What waits in the Inbox for each connection: the orders of the staged reads (no member has confirmed or rejected them) of the files its polls ingested, found through the link written in the
     // same transaction as the ingest (ludy_finance.marketplace_connection_file, #4250), never through a file's name. It is counted here, so a confirm or a reject lowers it and a second page adds to the first.
     const waiting = new Map<string, number>();
+    const confirmedPlatforms =
+      rows.length > 0 ? await confirmedMarketplacePlatforms(ctx, [...new Set(rows.map((r) => r.platform))]) : new Set<string>();
     if (rows.length > 0) {
       const { rows: counted } = await sql<{ id: string; n: string }>`
         SELECT c.id::text AS id, COALESCE(SUM((x.result -> 'summary' ->> 'orders')::int), 0)::text AS n
@@ -784,6 +935,8 @@ export const marketplaceConnectionList = defineQuery({
       appKey: r.app_key,
       // Only when it is so: an own-app connection carries no flag.
       ...(r.partner_app ? { partnerApp: true } : {}),
+      autoConfirm: r.auto_confirm,
+      platformConfirmed: confirmedPlatforms.has(r.platform),
     }));
   },
 });
@@ -905,8 +1058,10 @@ export const marketplaceConnectionCommands = [
   marketplaceConnectionAuthorizeRecord,
   marketplaceConnectionAuthorizeComplete,
   marketplaceConnectionPushHookSet,
+  marketplaceConnectionSetAutoConfirm,
 ];
 export const marketplaceConnectionQueries = [
+  marketplaceConnectionAutoConfirmEligible,
   marketplaceConnectionPushHook,
   marketplaceConnectionList,
   marketplaceConnectionTarget,

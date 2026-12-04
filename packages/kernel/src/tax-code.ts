@@ -7,6 +7,7 @@
 // legal entity (#1278) keeps the same tax code: the database writes it with the tenant row
 // (tenant_default_entity_tax_code, #1316), and a code another legal entity of the org holds is refused. A 12-digit code
 // makes the default entity a household business unless an owner or an admin chose its kind (#1317).
+import { sql } from 'kysely';
 import { z } from 'zod';
 import { VAT_FILING_PERIODS, auditValue, normalizeTaxCode } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
@@ -26,6 +27,8 @@ export const setTaxCode = defineCommand({
     if (input.taxCode && !taxCode) {
       throw new DomainError('INVALID_TAX_CODE', 422, 'Mã số thuế không hợp lệ: 10 chữ số, 10 chữ số kèm 3 chữ số đơn vị phụ thuộc, hoặc 12 chữ số');
     }
+    // Serialize with set_books_regime and tax_profile.save before touching tenant/default legal_entity (#5309).
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
     const before = await ctx.trx.selectFrom('ludy_kernel.tenant').select('tax_code').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
     await assertOrgTaxCodeFree(ctx, taxCode);
     if (before.tax_code !== taxCode) {

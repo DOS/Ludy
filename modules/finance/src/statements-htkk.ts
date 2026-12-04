@@ -1,4 +1,4 @@
-// The year-end financial statements as HTKK XML (issue #920): B01a-DNN, B02-DNN and F01-DNN of a calendar year from
+// The year-end financial statements as HTKK XML (issue #920): B01a-DNN, B02-DNN and F01-DNN of a fiscal year from
 // the ledger, in the layout of domain/statements-htkk-xml.ts. GET /api/export/statements-htkk.xml?year= reads
 // finance.statements.htkk and records its download with finance.statements.export (format htkk_bctc_xml), like the
 // 01/GTGT export. finance.statements.htkk_check says, before the download, what the file would get wrong or leave out:
@@ -6,10 +6,11 @@
 // trial balance list. They are warnings: the accountant decides, the file is still written.
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { vietnamToday, zId, zStatementsHtkkYear, type StatementsHtkkCheck, type StatementsHtkkWarning } from '@ludy/kernel-contract';
+import { vietnamToday, zCashFlowMethod, zId, zStatementsHtkkYear, type CashFlowMethod, type StatementsHtkkCheck, type StatementsHtkkWarning } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { buildStatementsXml, f01Values, type BctcInput, type BctcTaxpayer } from './domain/statements-htkk-xml.ts';
 import { HtkkAmountError } from './domain/vat-01gtgt-xml.ts';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { yearTrialBalance } from './ledger-reports.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { financialStatements } from './statements.ts';
@@ -19,7 +20,11 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 // The statements of one legal entity (#1280): legalEntityId as in zLegalEntityChoice. The taxpayer block is still the
 // org's (its tax code, name and address).
-export const zStatementsYearInput = z.object({ year: zStatementsHtkkYear, legalEntityId: zId.optional() });
+export const zStatementsYearInput = z.object({
+  year: zStatementsHtkkYear,
+  legalEntityId: zId.optional(),
+  cashFlowMethod: zCashFlowMethod.optional(),
+});
 export type { StatementsHtkkWarning };
 
 export interface StatementsFiling {
@@ -30,9 +35,18 @@ export interface StatementsFiling {
   uncovered: string[];
 }
 
-async function loadFiling(ctx: QueryContext, year: number, legalEntityId: string): Promise<Omit<StatementsFiling, 'taxpayer'>> {
-  const current = await financialStatements(ctx, String(year), legalEntityId);
-  const previous = await financialStatements(ctx, String(year - 1), legalEntityId);
+async function loadFiling(ctx: QueryContext, year: number, legalEntityId: string, cashFlowMethod?: CashFlowMethod): Promise<Omit<StatementsFiling, 'taxpayer'>> {
+  const fiscalYearEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
+  if (fiscalYearEndMonth % 3 !== 0) {
+    throw new DomainError(
+      'STATEMENTS_HTKK_FISCAL_YEAR',
+      422,
+      'Theo Luật Kế toán 88/2015/QH13, kỳ kế toán năm xuất báo cáo tài chính HTKK phải kết thúc vào cuối quý (tháng 3, 6, 9 hoặc 12); hãy chọn lại tháng kết thúc năm tài chính trong Cài đặt.',
+    );
+  }
+  const statementOpts = { includeCashFlow: cashFlowMethod === 'direct' };
+  const current = await financialStatements(ctx, String(year), legalEntityId, fiscalYearEndMonth, statementOpts);
+  const previous = await financialStatements(ctx, String(year - 1), legalEntityId, fiscalYearEndMonth, statementOpts);
   // The file is HTKK's TT133 set (form 683, B01a-DNN, B02-DNN, F01-DNN). No HTKK form for TT99 is known (#5187): a year booked under TT99, or straddling the change, is refused rather than written as a TT133 file with wrong lines.
   if (current.regime === 'tt99' || previous.regime === 'tt99' || current.mixedCharts === true) {
     throw new DomainError(
@@ -41,15 +55,22 @@ async function loadFiling(ctx: QueryContext, year: number, legalEntityId: string
       'Tệp báo cáo tài chính cho HTKK hiện chỉ có cho sổ theo Thông tư 133. Pháp nhân này ghi sổ theo Thông tư 99 trong năm này hoặc năm trước, nên chưa xuất được tệp để nộp.',
     );
   }
-  const tb = await yearTrialBalance(ctx, year, legalEntityId);
+  const tb = await yearTrialBalance(ctx, year, legalEntityId, fiscalYearEndMonth);
   const { uncovered } = f01Values(tb);
   const warnings: StatementsHtkkWarning[] = [];
-  if (!(await isClosed(ctx, year, legalEntityId))) warnings.push('YEAR_NOT_CLOSED');
+  if (!(await isClosed(ctx, year, legalEntityId, fiscalYearEndMonth))) warnings.push('YEAR_NOT_CLOSED');
   if (!current.b01.balanced || !previous.b01.balanced) warnings.push('B01_UNBALANCED');
   if ([current, previous].some((s) => s.b01.unmapped.length > 0 || s.b02.unmapped.length > 0)) warnings.push('UNMAPPED_BALANCES');
   if (uncovered.length > 0) warnings.push('F01_UNCOVERED');
   return {
-    input: { year, current: { b01: current.b01.lines, b02: current.b02.lines }, previous: { b01: previous.b01.lines, b02: previous.b02.lines }, trialBalance: tb },
+    input: {
+      year,
+      fiscalYearEndMonth,
+      ...(cashFlowMethod ? { cashFlowMethod } : {}),
+      current: { b01: current.b01.lines, b02: current.b02.lines, ...(current.b03 ? { b03: current.b03.lines } : {}) },
+      previous: { b01: previous.b01.lines, b02: previous.b02.lines, ...(previous.b03 ? { b03: previous.b03.lines } : {}) },
+      trialBalance: tb,
+    },
     warnings,
     uncovered,
   };
@@ -60,8 +81,8 @@ export const statementsHtkkCheckQuery = defineQuery({
   name: 'finance.statements.htkk_check',
   input: zStatementsYearInput,
   access: ALL,
-  handler: async (ctx, { year, legalEntityId }): Promise<StatementsHtkkCheck> => {
-    const { warnings, uncovered } = await loadFiling(ctx, year, await resolveLegalEntity(ctx, legalEntityId));
+  handler: async (ctx, { year, legalEntityId, cashFlowMethod }): Promise<StatementsHtkkCheck> => {
+    const { warnings, uncovered } = await loadFiling(ctx, year, await resolveLegalEntity(ctx, legalEntityId), cashFlowMethod);
     return { year, warnings, uncovered };
   },
 });
@@ -71,11 +92,11 @@ export const statementsHtkkQuery = defineQuery({
   name: 'finance.statements.htkk',
   input: zStatementsYearInput,
   access: ALL,
-  handler: async (ctx, { year, legalEntityId }): Promise<StatementsFiling> => {
+  handler: async (ctx, { year, legalEntityId, cashFlowMethod }): Promise<StatementsFiling> => {
     const entity = await resolveLegalEntity(ctx, legalEntityId);
     const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['tax_code', 'name', 'address']).where('org_id', '=', ctx.orgId).executeTakeFirst();
     if (!org?.tax_code) throw new DomainError('TAX_CODE_REQUIRED', 422, 'Tổ chức chưa có mã số thuế. Nhập mã số thuế trong Cài đặt rồi xuất lại.');
-    return { ...(await loadFiling(ctx, year, entity)), taxpayer: { taxCode: org.tax_code, name: org.name, address: org.address } };
+    return { ...(await loadFiling(ctx, year, entity, cashFlowMethod)), taxpayer: { taxCode: org.tax_code, name: org.name, address: org.address } };
   },
 });
 

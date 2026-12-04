@@ -77,6 +77,9 @@ type SqlHubResolveRow =
       pageCount: number;
       pageDimensions: unknown;
       fieldCount: number;
+      mergeVariables?: unknown;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       sharedSummary?: unknown;
     };
 
@@ -171,6 +174,8 @@ export async function runSignPublicHubList(
         signerRole: item.signerRole === 'approver' ? 'approver' : 'signer',
         requireEmailOtp: Boolean(item.requireEmailOtp),
         pageCount: Number(item.pageCount),
+        hasMergeVariables: Boolean(item.hasMergeVariables),
+        hasCountersigner: Boolean(item.hasCountersigner),
       })),
     },
   };
@@ -270,6 +275,11 @@ function toPublicDirectView(resolved: SqlHubResolveRow): SignDirectView {
     pageCount: resolved.pageCount,
     pageDimensions: normalizeSignPageDimensions(resolved.pageDimensions),
     fieldCount: resolved.fieldCount,
+    mergeVariables: Array.isArray(resolved.mergeVariables)
+      ? resolved.mergeVariables.filter((x): x is string => typeof x === 'string')
+      : [],
+    hasCountersigner: Boolean(resolved.hasCountersigner),
+    countersignerRoleLabel: resolved.countersignerRoleLabel ?? null,
     sharedSummary: parseSharedSummary(resolved.sharedSummary ?? null, resolved.pageCount),
   };
 }
@@ -433,13 +443,21 @@ export async function runSignPublicHubAction(
   }
 
   if (parsed.data.action === 'start') {
-    const { name, email: rawEmail, otpSessionToken } = parsed.data;
+    const { name, email: rawEmail, otpSessionToken, mergeValues } = parsed.data;
     if (name.includes('\u0000') || rawEmail?.includes('\u0000')) {
       return { status: 'validation_error', message: 'NUL is not allowed' };
+    }
+    if (mergeValues) {
+      for (const [k, v] of Object.entries(mergeValues)) {
+        if (k.includes('\u0000') || v.includes('\u0000')) {
+          return { status: 'validation_error', message: 'NUL is not allowed' };
+        }
+      }
     }
     const signingToken = generateRawSigningToken();
     const signingTokenSha256 = hashSigningToken(signingToken);
     const claimHash = otpSessionToken ? hashSigningToken(otpSessionToken) : null;
+    const mergeValuesJson = mergeValues !== undefined ? JSON.stringify(mergeValues) : null;
 
     type SqlHubStartRow =
       | { status: 'not_found' }
@@ -452,11 +470,28 @@ export async function runSignPublicHubAction(
           envelopeId: string;
           signerId: string;
           signingTokenId: string;
+          preparing?: boolean;
           expiresAt: string;
         }
       | null;
 
     const res = await runtime.orgless(async (db) => {
+      if (mergeValuesJson !== null) {
+        const { rows } = await sql<{ result: SqlHubStartRow }>`
+          SELECT ludy_sign.public_hub_start(
+            ${orgSlug},
+            ${templateId}::uuid,
+            ${name},
+            ${rawEmail ?? null},
+            ${claimHash},
+            ${signingTokenSha256},
+            ${mergeValuesJson}::jsonb,
+            ${signIpHash(meta.ip)},
+            ${sanitizeSignUserAgent(meta.userAgent)}
+          ) AS result
+        `.execute(db);
+        return rows[0]?.result ?? { status: 'not_found' as const };
+      }
       const { rows } = await sql<{ result: SqlHubStartRow }>`
         SELECT ludy_sign.public_hub_start(
           ${orgSlug},
