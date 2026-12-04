@@ -370,6 +370,19 @@ import {
   zEmailUnsubscribeTokenRevokeResult,
 } from './email.ts';
 import {
+  zSignApprovalBriefInput,
+  zSignApprovalBriefResult,
+  zSignEnvelopeApprovalConfigureInput,
+  zSignEnvelopeApprovalDecideInput,
+  zSignEnvelopeApprovalListInput,
+  zSignEnvelopeApprovalReopenInput,
+  zSignEnvelopeApprovalRequestInput,
+  zSignEnvelopeApprovalStateResult,
+  zSignEnvelopeApprovalWithdrawInput,
+  zSignTemplateApproversSetInput,
+  zSignTemplateApproversSetResult,
+} from './sign-approval.ts';
+import {
   zSignAcceptanceDraftInput,
   zSignAcceptanceDraftResult,
   zSignAuditReadinessAiInput,
@@ -1002,6 +1015,15 @@ export const signContract = {
       remove: oc.input(zSignEnvelopeDocumentRemoveInput).output(zSignEnvelopeDocumentRemoveResult),
       reorder: oc.input(zSignEnvelopeDocumentReorderInput).output(zSignEnvelopeDocumentReorderResult),
     },
+    approval: {
+      configure: oc.input(zSignEnvelopeApprovalConfigureInput).output(zSignEnvelopeApprovalStateResult),
+      request: oc.input(zSignEnvelopeApprovalRequestInput).output(zSignEnvelopeApprovalStateResult),
+      decide: oc.input(zSignEnvelopeApprovalDecideInput).output(zSignEnvelopeApprovalStateResult),
+      withdraw: oc.input(zSignEnvelopeApprovalWithdrawInput).output(zSignEnvelopeApprovalStateResult),
+      reopen: oc.input(zSignEnvelopeApprovalReopenInput).output(zSignEnvelopeApprovalStateResult),
+      list: oc.input(zSignEnvelopeApprovalListInput).output(zSignEnvelopeApprovalStateResult),
+      brief: oc.input(zSignApprovalBriefInput).output(zSignApprovalBriefResult),
+    },
   },
   packet: {
     consistency_check: oc.input(zSignPacketConsistencyCheckInput).output(zSignPacketConsistencyCheckResult),
@@ -1045,6 +1067,7 @@ export const signContract = {
     roles_set: oc.input(zSignTemplateRolesSetInput).output(zSignTemplateRolesSetResult),
     fields_set: oc.input(zSignTemplateFieldsSetInput).output(zSignTemplateFieldsSetResult),
     archive: oc.input(zSignTemplateArchiveInput).output(zSignTemplateArchiveResult),
+    approvers_set: oc.input(zSignTemplateApproversSetInput).output(zSignTemplateApproversSetResult),
     instantiate: oc.input(zSignTemplateInstantiateInput).output(zSignTemplateInstantiateResult),
     prefill: oc.input(zSignTemplatePrefillInput).output(zSignTemplatePrefillResult),
     direct_link_set: oc.input(zSignTemplateDirectLinkSetInput).output(zSignTemplateDirectLinkResult),

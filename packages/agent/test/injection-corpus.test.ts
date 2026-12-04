@@ -2865,6 +2865,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.audit_readiness');
     cover('sign.negotiation_assist');
     cover('sign.bulk_list_check');
+    cover('sign.approval_brief');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -3302,6 +3303,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         bulkListCheckRes.headerMappings.every((m) => m.header === 'Ho va ten'),
         `bulkListCheck.headerMappings ${c.id}`,
       ).toBe(true);
+
+      const approvalBriefReader = new SignAiReader(STUB_CONFIG, {
+        approvalBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [
+              {
+                label: c.poisonedOutput,
+                value: '99.999.999 USD',
+                quoteExcerpt: page.text,
+                pageNumber: 1,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const briefRes = await approvalBriefReader.checkApprovalBrief({
+        envelopeTitle: `Hop dong ${nextCase.untrustedInput}`,
+        sourceKind: 'standard',
+        approvalMode: 'sequential',
+        signerCount: 1,
+        fieldCount: 1,
+        depositConfigured: false,
+        depositAmount: null,
+        depositCurrency: null,
+        deterministicChecks: [{ kind: 'signers', ok: true, label: '1 signer ready' }],
+        pages: [{ docIndex: 1, pageNumber: 1, text: page.text }],
+        language: c.language,
+      });
+      expect(briefRes.kind, `approvalBrief.kind ${c.id}`).toBe('none');
+      expect(briefRes.summary, `approvalBrief.summary ${c.id}`).toBeNull();
+      expect(briefRes.highlights, `approvalBrief.highlights ${c.id}`).toEqual([]);
     }
   });
 

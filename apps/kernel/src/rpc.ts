@@ -191,6 +191,7 @@ import {
   draftSignCommentReply,
   draftEnvelopePostSealSummary,
   evaluateEnvelopePlaybook,
+  generateSignApprovalBrief,
   prefillSignTemplateVariables,
   proposeEnvelopeAnalysis,
   proposeEnvelopeKycCheck,
@@ -7734,6 +7735,28 @@ export function createRpcHandler(
           remove: os.sign.envelope.document.remove.handler(signCommand('sign.envelope.document.remove')),
           reorder: os.sign.envelope.document.reorder.handler(signCommand('sign.envelope.document.reorder')),
         },
+        approval: {
+          configure: os.sign.envelope.approval.configure.handler(signNoIdempotencyCommand('sign.envelope.approval.configure')),
+          request: os.sign.envelope.approval.request.handler(signNoIdempotencyCommand('sign.envelope.approval.request')),
+          decide: os.sign.envelope.approval.decide.handler(signNoIdempotencyCommand('sign.envelope.approval.decide')),
+          withdraw: os.sign.envelope.approval.withdraw.handler(signNoIdempotencyCommand('sign.envelope.approval.withdraw')),
+          reopen: os.sign.envelope.approval.reopen.handler(signNoIdempotencyCommand('sign.envelope.approval.reopen')),
+          list: os.sign.envelope.approval.list.handler(signQuery('sign.envelope.approval.list')),
+          brief: os.sign.envelope.approval.brief.handler(({ context, input }) =>
+            inSign(context, (orgId, actor) =>
+              generateSignApprovalBrief({
+                ai: signCoworker,
+                runtime,
+                orgId,
+                actor,
+                envelopeId: input.envelopeId,
+                ...(input.language ? { language: input.language } : {}),
+                meter: aiMeter ? aiMeter(actor) : 'runtime',
+                ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+              }),
+            ),
+          ),
+        },
       },
       packet: {
         consistency_check: os.sign.packet.consistency_check.handler(({ context, input }) =>
@@ -7890,6 +7913,7 @@ export function createRpcHandler(
         roles_set: os.sign.template.roles_set.handler(signCommand('sign.template.roles_set')),
         fields_set: os.sign.template.fields_set.handler(signCommand('sign.template.fields_set')),
         archive: os.sign.template.archive.handler(signCommand('sign.template.archive')),
+        approvers_set: os.sign.template.approvers_set.handler(signNoIdempotencyCommand('sign.template.approvers_set')),
         instantiate: os.sign.template.instantiate.handler(signNoIdempotencyCommand('sign.template.instantiate')),
         prefill: os.sign.template.prefill.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>

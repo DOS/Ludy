@@ -54,8 +54,44 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'parent_envelope_id',
   'relationship_kind',
   'bulk_send_id',
+  'approval_mode',
+  'approval_status',
+  'approval_round',
+  'approval_content_hash',
+  'approval_requested_at',
+  'approval_requested_by',
+  'approval_decided_at',
   'version',
   'created_by',
+  'created_at',
+  'updated_at',
+]);
+
+export const SIGN_ENVELOPE_APPROVAL_STEP_TABLE = columns(
+  [
+    'org_id',
+    'id',
+    'envelope_id',
+    'round',
+    'step_order',
+    'approver_user_id',
+    'status',
+    'decided_at',
+    'decided_by',
+    'created_at',
+    'updated_at',
+  ],
+  {
+    decision_note: 'pii',
+  },
+);
+
+export const SIGN_TEMPLATE_APPROVER_TABLE = columns([
+  'org_id',
+  'id',
+  'template_id',
+  'step_order',
+  'approver_user_id',
   'created_at',
   'updated_at',
 ]);
@@ -468,6 +504,7 @@ export const signManifest = defineModule({
       ]),
       deposit_profile: SIGN_DEPOSIT_PROFILE_TABLE,
       envelope: SIGN_ENVELOPE_TABLE,
+      envelope_approval_step: SIGN_ENVELOPE_APPROVAL_STEP_TABLE,
       envelope_comment: SIGN_ENVELOPE_COMMENT_TABLE,
       envelope_deposit: SIGN_ENVELOPE_DEPOSIT_TABLE,
       envelope_document: SIGN_ENVELOPE_DOCUMENT_TABLE,
@@ -605,6 +642,7 @@ export const signManifest = defineModule({
         'source_docx_generation',
         'source_docx_sha256',
         'merge_variables_json',
+        'approval_mode',
         'status',
         'version',
         'archived_at',
@@ -613,6 +651,7 @@ export const signManifest = defineModule({
         'created_at',
         'updated_at',
       ]),
+      template_approver: SIGN_TEMPLATE_APPROVER_TABLE,
       template_direct_link: columns(
         [
           'org_id',

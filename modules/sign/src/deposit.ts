@@ -830,7 +830,7 @@ export const envelopeDepositSet = defineCommand({
 
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'source_kind', 'title', 'direct_link_id', 'pending_merge_values_json'])
+      .select(['id', 'status', 'approval_status', 'source_kind', 'title', 'direct_link_id', 'pending_merge_values_json'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
@@ -848,6 +848,9 @@ export const envelopeDepositSet = defineCommand({
     }
     if (env.status !== 'draft') {
       throw new DomainError('SIGN_ENVELOPE_NOT_DRAFT', 409, 'Deposit settings can only change while envelope is a draft');
+    }
+    if (env.approval_status === 'pending' || env.approval_status === 'approved') {
+      throw new DomainError('ENVELOPE_APPROVAL_LOCKED', 409, 'Deposit settings cannot change while internal approval is pending or approved');
     }
     if (env.direct_link_id !== null || env.pending_merge_values_json !== null) {
       throw new DomainError(
@@ -1048,7 +1051,7 @@ export const envelopeDepositClear = defineCommand({
   handler: async (ctx, input): Promise<{ cleared: boolean }> => {
     const env = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'status', 'source_kind', 'title', 'direct_link_id', 'pending_merge_values_json'])
+      .select(['id', 'status', 'approval_status', 'source_kind', 'title', 'direct_link_id', 'pending_merge_values_json'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .forUpdate()
@@ -1066,6 +1069,9 @@ export const envelopeDepositClear = defineCommand({
     }
     if (env.status !== 'draft') {
       throw new DomainError('SIGN_ENVELOPE_NOT_DRAFT', 409, 'Deposit settings can only change while envelope is a draft');
+    }
+    if (env.approval_status === 'pending' || env.approval_status === 'approved') {
+      throw new DomainError('ENVELOPE_APPROVAL_LOCKED', 409, 'Deposit settings cannot change while internal approval is pending or approved');
     }
     if (env.direct_link_id !== null || env.pending_merge_values_json !== null) {
       throw new DomainError(
