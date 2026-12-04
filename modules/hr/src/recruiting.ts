@@ -1950,8 +1950,8 @@ export const candidateScheduleInterview = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
-    // Cancel any pending 1-time self-booking links for this candidate in the same transaction
-    // so an older link cannot overwrite or conflict with the manually scheduled interview.
+    // Cancel any active, non-expired 1-time self-booking links for this candidate in the same transaction
+    // so an older link cannot overwrite or conflict with the manually scheduled interview while preserving expired history.
     const cancelledBookingLinks = await ctx.trx
       .updateTable('ludy_hr.interview_booking_link')
       .set({
@@ -1963,6 +1963,7 @@ export const candidateScheduleInterview = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('candidate_id', '=', existing.id)
       .where('status', '=', 'active')
+      .where('expires_at', '>', ctx.now)
       .returning('id')
       .execute();
 

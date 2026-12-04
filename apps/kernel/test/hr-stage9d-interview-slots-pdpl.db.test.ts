@@ -466,9 +466,9 @@ suite('HR Stage 9D 1-time interview slot picker & PDPL returning applicant (#601
       email: 'other.cand@hr.test',
     });
 
-    const link1Slots = [futureSlot(11, 2), futureSlot(11, 7)];
-    const link2Slots = [futureSlot(12, 2), futureSlot(12, 7)];
-    const otherSlots = [futureSlot(13, 2), futureSlot(13, 7)];
+    const link1Slots = [futureSlot(11, 2), futureSlot(11, 7), futureSlot(11, 9)];
+    const link2Slots = [futureSlot(12, 2), futureSlot(12, 7), futureSlot(12, 9)];
+    const otherSlots = [futureSlot(13, 2), futureSlot(13, 7), futureSlot(13, 9)];
 
     const link1 = await o.exec<HrInterviewBookingLinkCreated>(o.admin, 'hr.recruiting.interview_booking.create', {
       candidateId: cand.candidateId,
@@ -485,10 +485,40 @@ suite('HR Stage 9D 1-time interview slot picker & PDPL returning applicant (#601
       interviewerUserId: o.owner,
       slots: otherSlots,
     });
+    const expiredLinkId = await withAdmin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `INSERT INTO ludy_hr.interview_booking_link (
+           org_id,
+           legal_entity_id,
+           candidate_id,
+           job_opening_id,
+           interviewer_user_id,
+           token_hash,
+           slot_options,
+           time_zone,
+           expires_at,
+           status,
+           created_by
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'Asia/Ho_Chi_Minh', pg_catalog.now() - interval '1 hour', 'active', $8)
+         RETURNING id`,
+        [
+          o.orgId,
+          cand.legalEntityId,
+          cand.candidateId,
+          opening.openingId,
+          o.owner,
+          sha256Hex(randomBytes(32).toString('base64url')),
+          JSON.stringify(link1Slots),
+          o.admin,
+        ],
+      );
+      return r.rows[0]!.id;
+    });
 
     expect((await postPublicView({ token: link1.token })).status).toBe(200);
 
-    // Manually schedule an interview for cand -> all active booking links for cand are cancelled atomically.
+    // Manually schedule an interview for cand -> all active non-expired booking links for cand are cancelled atomically.
     const manualSlot = futureSlot(14, 3);
     const scheduled = await o.exec<HrCandidateInterviewScheduled>(o.admin, 'hr.recruiting.candidate.schedule_interview', {
       candidateId: cand.candidateId,
@@ -500,7 +530,7 @@ suite('HR Stage 9D 1-time interview slot picker & PDPL returning applicant (#601
     expect(scheduled.stage).toBe('interview');
     expect(scheduled.eventId).toBeTruthy();
 
-    // DB rows for cand's booking links are cancelled with cancelled_at and cancelled_by; otherCand's link remains active.
+    // DB rows for cand's non-expired active links are cancelled; expired link and otherCand's link remain untouched.
     const dbState = await withAdmin(async (c) => {
       const linkRows = (
         await c.query<{
@@ -513,7 +543,7 @@ suite('HR Stage 9D 1-time interview slot picker & PDPL returning applicant (#601
           `SELECT id, candidate_id, status, cancelled_at, cancelled_by
              FROM ludy_hr.interview_booking_link
             WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-          [o.orgId, [link1.linkId, link2.linkId, otherLink.linkId]],
+          [o.orgId, [link1.linkId, link2.linkId, expiredLinkId, otherLink.linkId]],
         )
       ).rows;
       const auditRow = (
@@ -526,15 +556,7 @@ suite('HR Stage 9D 1-time interview slot picker & PDPL returning applicant (#601
           [o.orgId],
         )
       ).rows[0];
-      const eventRow = (
-        await c.query<{ id: string; status: string; starts_at: Date; ends_at: Date }>(
-          `SELECT id, status, starts_at, ends_at
-             FROM ludy_kernel.calendar_event
-            WHERE org_id = $1 AND id = $2`,
-          [o.orgId, scheduled.eventId],
-        )
-      ).rows[0];
-      return { linkRows, auditRow, eventRow };
+      return { linkRows, auditRow };
     });
 
     const byId = new Map(dbState.linkRows.map((row) => [row.id, row]));
@@ -544,11 +566,15 @@ suite('HR Stage 9D 1-time interview slot picker & PDPL returning applicant (#601
       expect(row?.cancelled_at).not.toBeNull();
       expect(row?.cancelled_by).toBe(o.admin);
     }
-    expect(byId.get(otherLink.linkId)?.status).toBe('active');
-    expect(byId.get(otherLink.linkId)?.cancelled_at).toBeNull();
-    expect(byId.get(otherLink.linkId)?.cancelled_by).toBeNull();
+    for (const untouchedId of [expiredLinkId, otherLink.linkId]) {
+      const row = byId.get(untouchedId);
+      expect(row?.status).toBe('active');
+      expect(row?.cancelled_at).toBeNull();
+      expect(row?.cancelled_by).toBeNull();
+    }
 
     expect(dbState.auditRow?.detail?.cancelledBookingLinkCount).toBe(2);
+    expect(dbState.auditRow?.detail?.cancelledBookingLinkIds).toHaveLength(2);
     expect(dbState.auditRow?.detail?.cancelledBookingLinkIds).toEqual(
       expect.arrayContaining([link1.linkId, link2.linkId]),
     );
@@ -556,8 +582,11 @@ suite('HR Stage 9D 1-time interview slot picker & PDPL returning applicant (#601
     const listed = await o.query<HrInterviewBookingLinkItem[]>(o.admin, 'hr.recruiting.interview_booking.list', {
       candidateId: cand.candidateId,
     });
-    expect(listed).toHaveLength(2);
-    expect(listed.every((item) => item.status === 'cancelled')).toBe(true);
+    expect(listed).toHaveLength(3);
+    const listedById = new Map(listed.map((item) => [item.id, item]));
+    expect(listedById.get(link1.linkId)?.status).toBe('cancelled');
+    expect(listedById.get(link2.linkId)?.status).toBe('cancelled');
+    expect(listedById.get(expiredLinkId)?.status).toBe('expired');
 
     // Public HTTP view/book and direct SQL RPCs reject the old tokens and do not overwrite the scheduled interview.
     expect((await postPublicView({ token: link1.token })).status).toBe(404);
@@ -584,17 +613,28 @@ suite('HR Stage 9D 1-time interview slot picker & PDPL returning applicant (#601
     );
     expect(sqlConsumeRes.rows[0]?.out).toEqual({ status: 'not_found' });
 
-    // Manually scheduled interview event remains active and unchanged; other candidate's booking link still works.
+    // Query calendar_event and candidate AFTER the failed public consume attempts to verify both remain unchanged.
     const candAfter = await o.query<HrCandidateView>(o.admin, 'hr.recruiting.candidate.get', {
       candidateId: cand.candidateId,
     });
+    const eventRowAfter = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ id: string; status: string; starts_at: Date; ends_at: Date }>(
+            `SELECT id, status, starts_at, ends_at
+               FROM ludy_kernel.calendar_event
+              WHERE org_id = $1 AND id = $2`,
+            [o.orgId, scheduled.eventId],
+          )
+        ).rows[0],
+    );
     expect(candAfter.stage).toBe('interview');
     expect(candAfter.interviewEventId).toBe(scheduled.eventId);
     expect(candAfter.interviewStartsAt).toBe(scheduled.startsAt);
     expect(candAfter.interviewEndsAt).toBe(scheduled.endsAt);
-    expect(dbState.eventRow?.status).toBe('active');
-    expect(dbState.eventRow?.starts_at.toISOString()).toBe(scheduled.startsAt);
-    expect(dbState.eventRow?.ends_at.toISOString()).toBe(scheduled.endsAt);
+    expect(eventRowAfter?.status).toBe('active');
+    expect(eventRowAfter?.starts_at.toISOString()).toBe(scheduled.startsAt);
+    expect(eventRowAfter?.ends_at.toISOString()).toBe(scheduled.endsAt);
 
     expect((await postPublicView({ token: otherLink.token })).status).toBe(200);
   });
