@@ -2857,10 +2857,26 @@ export function createRpcHandler(
       },
       quoteCheck: {
         status: os.meetings.quoteCheck.status.handler(({ context, input }) =>
-          inMeetings(context, (orgId, actor) => quoteCheckStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), price: aiPrice }, orgId, actor, input.quoteId)),
+          inMeetings(context, (orgId, actor) =>
+            quoteCheckStatusOf(
+              { runtime, model: summaryModel, meter: aiMeter ?? (() => null), price: aiPrice },
+              orgId,
+              actor,
+              input.quoteId,
+              input.quoteVersion !== undefined ? { quoteVersion: input.quoteVersion } : undefined,
+            ),
+          ),
         ),
         check: os.meetings.quoteCheck.check.handler(({ context, input }) =>
-          inMeetings(context, (orgId, actor) => runMeetingQuoteCheck({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.quoteId)),
+          inMeetings(context, (orgId, actor) =>
+            runMeetingQuoteCheck(
+              { runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries },
+              orgId,
+              actor,
+              input.quoteId,
+              input.quoteVersion !== undefined ? { quoteVersion: input.quoteVersion } : undefined,
+            ),
+          ),
         ),
       },
       // "Viết thành quy trình" (#5888): `status` feeds the button, `propose` runs the recorder's own Vy once, stores the checked proposal in the run's private result and returns it, with the run's id, to the browser.

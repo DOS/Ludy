@@ -47,19 +47,20 @@ export function quoteCheckBlockedKey(status: QuoteCheckStatus, aiStatus: AiAvail
   return null;
 }
 
-export function QuoteMinutesCheck({ quoteId, dirty }: { quoteId: string; dirty: boolean }) {
+export function QuoteMinutesCheck({ quoteId, quoteVersion, dirty }: { quoteId: string; quoteVersion?: number; dirty: boolean }) {
   const t = useTranslations('quotes.minutesCheck');
   const f = useFormat();
   const params = useParams({ strict: false }) as { slug?: string } | undefined;
   const slug = params?.slug ?? '';
   const blockedId = useId();
-  const status = useQuery({ ...orpc.meetings.quoteCheck.status.queryOptions({ input: { quoteId } }), ...READ_ONCE });
+  const input = quoteVersion !== undefined ? { quoteId, quoteVersion } : { quoteId };
+  const status = useQuery({ ...orpc.meetings.quoteCheck.status.queryOptions({ input }), ...READ_ONCE });
   const ai = useAiAvailability('meetings');
   const check = useMutation({
-    mutationFn: (): Promise<QuoteCheckAnswer> => orpc.meetings.quoteCheck.check.call({ quoteId }),
+    mutationFn: (): Promise<QuoteCheckAnswer> => orpc.meetings.quoteCheck.check.call(input),
     onSuccess: (answer) => {
       if (answer.errorCode === 'QUOTE_CHECK_NO_MINUTES') {
-        void queryClient.invalidateQueries({ queryKey: orpc.meetings.quoteCheck.status.key({ input: { quoteId } }) });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.quoteCheck.status.key({ input }) });
       }
     },
   });

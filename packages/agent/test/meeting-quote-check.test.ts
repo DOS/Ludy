@@ -130,6 +130,24 @@ describe('serializeQuoteCheckSubject', () => {
     expect(out).toContain('[I1] Action item: Cập nhật hiệu lực báo giá đến 2026-12-15');
     expect(out).not.toContain('<script>');
     expect(out).not.toContain('</quote-abc>');
+    expect(out).toContain('&lt;script&gt;');
+  });
+
+  it('preserves comparison operators (< vs >) via entity encoding instead of erasing them', () => {
+    const facts = makeFacts({
+      quote: { ...makeFacts().quote, notes: 'Số lượng < 50' },
+      meetings: [
+        {
+          meetingId: MEETING_1,
+          heldOn: '2026-11-20',
+          decisions: [{ index: 1, text: 'Số lượng > 50 mới giảm giá.' }],
+          items: [],
+        },
+      ],
+    });
+    const out = serializeQuoteCheckSubject(facts, 'cmp123');
+    expect(out).toContain('Số lượng &lt; 50');
+    expect(out).toContain('Số lượng &gt; 50');
   });
 
   it('refuses QUOTE_CHECK_NO_FACTS when there are no meetings, decisions, or items', () => {
@@ -207,6 +225,23 @@ describe('checkQuoteCheck', () => {
       },
       why: 'Biên bản chốt giảm giá 10% cho "Gói CRM tiêu chuẩn" giá 10.000.000 nhưng dòng 1 đang để chiết khấu 0%.',
     });
+
+    // Plain CRM ungrouped unitPrice `10000000` is also accepted on the cited line while an 8+-digit phone stays rejected.
+    const ungroupedOut = checkQuoteCheck(
+      JSON.stringify({
+        discrepancies: [
+          {
+            field: 'line',
+            lineNo: 1,
+            ref: 'D1',
+            why: 'Đơn giá 10000000 trên dòng 1 chưa áp dụng giảm giá 10%.',
+          },
+        ],
+      }),
+      facts,
+    );
+    expect(ungroupedOut.discrepancies).toHaveLength(1);
+    expect(ungroupedOut.dropped).toBe(0);
     expect(out.discrepancies[1]?.quoteSnippet).toBe('(Trống - chưa có điều khoản)');
     expect(out.discrepancies[2]?.citation.kind).toBe('item');
 
@@ -243,6 +278,8 @@ describe('checkQuoteCheck', () => {
       discrepancies: [
         // Cross-line borrowing: 50% belongs to line 2 and D2, NOT line 1 or D1!
         { field: 'line', lineNo: 1, ref: 'D1', why: 'Dòng 1 ghi chiết khấu 50% sai với biên bản.' },
+        // Decision index #2 does NOT ground percentage "2%" when D2 has no "2" (Wait: D2 has 50% and notes empty -> test D3 or text without 2).
+        { field: 'notes', lineNo: null, ref: 'D2', why: 'Ghi chú sai mức giảm 2% so với quyết định.' },
         // Unquoted fabricated quote
         { field: 'line', lineNo: 1, ref: 'D1', why: 'Biên bản viết "Gói đặc biệt" với giảm giá 10%.' },
         // Invalid ref
@@ -275,7 +312,7 @@ describe('checkQuoteCheck', () => {
     });
     const out = checkQuoteCheck(raw, facts);
     expect(out.discrepancies).toHaveLength(3);
-    expect(out.dropped).toBe(12);
+    expect(out.dropped).toBe(13);
     expect(out.discrepancies.map((d) => d.field)).toEqual(['line', 'line', 'notes']);
   });
 });

@@ -47,9 +47,13 @@ async function isConversationAutoDraftEnabled(ctx: Pick<QueryContext, 'query'>):
 
 type QuoteLoadResult =
   | { ok: true; quote: Quote }
-  | { ok: false; reason: 'no_crm' | 'not_draft' };
+  | { ok: false; reason: 'no_crm' | 'not_draft' | 'stale' };
 
-async function loadQuoteForCheck(ctx: Pick<QueryContext, 'query'>, quoteId: string): Promise<QuoteLoadResult> {
+async function loadQuoteForCheck(
+  ctx: Pick<QueryContext, 'query'>,
+  quoteId: string,
+  expectedVersion?: number,
+): Promise<QuoteLoadResult> {
   let res;
   try {
     res = await ctx.query<Quote>('crm.quote.get', { quoteId });
@@ -64,6 +68,9 @@ async function loadQuoteForCheck(ctx: Pick<QueryContext, 'query'>, quoteId: stri
   }
   if (res.value.status !== 'draft') {
     return { ok: false, reason: 'not_draft' };
+  }
+  if (expectedVersion !== undefined && res.value.version !== expectedVersion) {
+    return { ok: false, reason: 'stale' };
   }
   return { ok: true, quote: res.value };
 }
@@ -236,8 +243,11 @@ export const quoteCheckStatus = defineQuery({
   access: EDITORS,
   handler: async (ctx, input): Promise<QuoteCheckStatus> => {
     userOf(ctx.actor);
-    const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId);
+    const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId, input.quoteVersion);
     if (!loadedQuote.ok) {
+      if (loadedQuote.reason === 'stale') {
+        throw new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
+      }
       return zQuoteCheckStatus.parse({
         quoteId: input.quoteId,
         available: false,
@@ -305,10 +315,13 @@ export const quoteCheckFacts = defineQuery({
   target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
   handler: async (ctx, input): Promise<QuoteCheckFacts> => {
     userOf(ctx.actor);
-    const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId);
+    const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId, input.quoteVersion);
     if (!loadedQuote.ok) {
       if (loadedQuote.reason === 'no_crm') {
         throw new DomainError('MODULE_OFF', 404, 'Ứng dụng crm chưa được bật cho công ty này', { module: 'crm' });
+      }
+      if (loadedQuote.reason === 'stale') {
+        throw new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
       }
       throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Báo giá đã gửi không kiểm tra được như bản nháp');
     }
@@ -358,10 +371,13 @@ export const quoteCheckStart = defineCommand({
     if (!isSummaryEnabled()) {
       throw new DomainError('SUMMARY_OFF', 422, 'Vy hiện chưa được bật ở đây');
     }
-    const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId);
+    const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId, input.quoteVersion);
     if (!loadedQuote.ok) {
       if (loadedQuote.reason === 'no_crm') {
         throw new DomainError('MODULE_OFF', 404, 'Ứng dụng crm chưa được bật cho công ty này', { module: 'crm' });
+      }
+      if (loadedQuote.reason === 'stale') {
+        throw new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
       }
       throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Báo giá đã gửi không kiểm tra được như bản nháp');
     }

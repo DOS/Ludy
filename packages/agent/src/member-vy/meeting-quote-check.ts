@@ -142,7 +142,37 @@ function clipUtf16(value: string, max: number): string {
 }
 
 function cleanPromptText(value: string): string {
-  return escapePromptFences(cleanFollowupNoteBody(value).replace(/\s*\n+\s*/gu, ' ').trim()).replace(/[<>]/g, ' ').trim();
+  return escapePromptFences(cleanFollowupNoteBody(value).replace(/\s*\n+\s*/gu, ' ').trim())
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .trim();
+}
+
+/** Dot-grouped display of a plain CRM decimal string (`"10000000"` -> `"10.000.000"`) so VND amounts match `GROUPED_INTEGER` and `sameFigure`. */
+function formatGroupedVnd(raw: string): string | null {
+  const m = /^(\d+)(?:\.0+)?$/u.exec(raw.trim());
+  if (!m) return null;
+  const digits = m[1]!;
+  if (digits.length < 4) return null;
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/gu, '.');
+}
+
+function withGroupedMoneyVariants(values: readonly string[]): { lines: string[]; longRawToGrouped: Map<string, string> } {
+  const lines: string[] = [];
+  const longRawToGrouped = new Map<string, string>();
+  for (const val of values) {
+    const trimmed = val.trim();
+    if (trimmed === '') continue;
+    lines.push(trimmed);
+    const grouped = formatGroupedVnd(trimmed);
+    if (grouped !== null) {
+      lines.push(grouped);
+      if (/^\d{8,}$/u.test(trimmed)) {
+        longRawToGrouped.set(trimmed, grouped);
+      }
+    }
+  }
+  return { lines, longRawToGrouped };
 }
 
 function stripJsonFence(raw: string): string {
@@ -186,7 +216,7 @@ function buildMinuteRefs(facts: QuoteCheckFacts): { refs: Map<string, RefEntry>;
           decisionIndex: decision.index,
           text,
         },
-        metaLines: [`${decision.index}`],
+        metaLines: [],
       });
       lines.push(`  [${ref}] Decision: ${cleanPromptText(text)}`);
     }
@@ -296,43 +326,43 @@ function resolveQuoteSnippet(
   field: QuoteCheckField,
   lineNo: number | null,
   facts: QuoteCheckFacts,
-): { snippet: string; sourceLines: string[] } | null {
+): { snippet: string; sourceLines: string[]; longRawToGrouped: Map<string, string> } | null {
   if (field === 'line') {
     if (lineNo === null) return null;
     const line = facts.quote.lines.find((l) => l.lineNo === lineNo);
     if (!line) return null;
     const snippet = formatQuoteLineSnippet(line);
     if (snippet === '') return null;
+    const money = withGroupedMoneyVariants([line.unitPrice ?? '', line.amount]);
     const sourceLines = [
       `line ${line.lineNo}`,
       line.description,
       line.unit ?? '',
       line.quantity ?? '',
-      line.unitPrice ?? '',
       line.discountPercent,
       line.vatRate ?? '',
-      line.amount,
+      ...money.lines,
     ].filter((s) => s.trim() !== '');
-    return { snippet, sourceLines };
+    return { snippet, sourceLines, longRawToGrouped: money.longRawToGrouped };
   }
   if (lineNo !== null) return null;
   if (field === 'notes') {
     const raw = facts.quote.notes ?? '';
     const snippet = clipUtf16(raw, QUOTE_CHECK_LIMITS.snippetMaxChars);
     if (snippet === '') {
-      return { snippet: EMPTY_FIELD_SNIPPET[facts.language].notes, sourceLines: [] };
+      return { snippet: EMPTY_FIELD_SNIPPET[facts.language].notes, sourceLines: [], longRawToGrouped: new Map() };
     }
-    return { snippet, sourceLines: [raw] };
+    return { snippet, sourceLines: [raw], longRawToGrouped: new Map() };
   }
   if (field === 'terms') {
     const raw = facts.quote.terms ?? '';
     const snippet = clipUtf16(raw, QUOTE_CHECK_LIMITS.snippetMaxChars);
     if (snippet === '') {
-      return { snippet: EMPTY_FIELD_SNIPPET[facts.language].terms, sourceLines: [] };
+      return { snippet: EMPTY_FIELD_SNIPPET[facts.language].terms, sourceLines: [], longRawToGrouped: new Map() };
     }
-    return { snippet, sourceLines: [raw] };
+    return { snippet, sourceLines: [raw], longRawToGrouped: new Map() };
   }
-  return { snippet: facts.quote.validUntil, sourceLines: [facts.quote.validUntil] };
+  return { snippet: facts.quote.validUntil, sourceLines: [facts.quote.validUntil], longRawToGrouped: new Map() };
 }
 
 function buildGroundingSourceLines(quoteSourceLines: readonly string[], refEntry: RefEntry): string[] {
@@ -341,20 +371,24 @@ function buildGroundingSourceLines(quoteSourceLines: readonly string[], refEntry
     .filter((part) => part.trim() !== '');
 }
 
-function isCleanWhy(rawWhy: unknown, sourceLines: readonly string[]): string | null {
+function isCleanWhy(rawWhy: unknown, sourceLines: readonly string[], longRawToGrouped: ReadonlyMap<string, string>): string | null {
   if (typeof rawWhy !== 'string') return null;
   if (hasStealthControls(rawWhy) || hasPromptMarkupLeak(rawWhy)) return null;
   const why = cleanFollowupNoteBody(rawWhy).replace(/\s*\n+\s*/gu, ' ').trim();
   if (why.length < QUOTE_CHECK_LIMITS.whyMinChars || why.length > QUOTE_CHECK_LIMITS.whyMaxChars) return null;
+  // Normalize exact 8+-digit quote money amounts to dot-grouped VND form only when verifying, so CRM decimal strings are never rejected as phone numbers while real 8+-digit phones stay blocked.
+  let normalizedForChecks = why;
+  for (const [rawDigits, grouped] of longRawToGrouped) {
+    normalizedForChecks = normalizedForChecks.replace(new RegExp(`(?<![\\d.])${rawDigits}(?![\\d.])`, 'gu'), grouped);
+  }
   const joinedSource = sourceLines.join('\n');
-  // Ground figures and dates before contact checks, and rely on hasShownContact + assertGroundedPlainText (which exempts ISO/VN dates and grouped VND amounts).
   try {
-    assertGroundedPlainText(why, joinedSource);
+    assertGroundedPlainText(normalizedForChecks, joinedSource);
   } catch (error: unknown) {
     if (error instanceof FollowupNoteError) return null;
     throw error;
   }
-  if (hasShownContact(why) || hasBareLink(why)) return null;
+  if (hasShownContact(normalizedForChecks) || hasBareLink(normalizedForChecks)) return null;
   if (hasAutonomousActionDirective(why) || statesDoneAction(why)) return null;
   if (!quotesGrounded(why, sourceLines)) return null;
   if (!numberWordsGrounded(why, joinedSource)) return null;
@@ -420,7 +454,7 @@ export function checkQuoteCheck(raw: string, facts: QuoteCheckFacts): MeetingQuo
       continue;
     }
     const sourceLines = buildGroundingSourceLines(quotePart.sourceLines, refEntry);
-    const why = isCleanWhy(entry.why, sourceLines);
+    const why = isCleanWhy(entry.why, sourceLines, quotePart.longRawToGrouped);
     if (why === null) {
       dropped += 1;
       continue;

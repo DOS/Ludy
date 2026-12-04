@@ -4521,8 +4521,10 @@ export async function quoteCheckStatusOf(
   orgId: string,
   actor: UserActor,
   quoteId: string,
+  options?: { quoteVersion?: number },
 ): Promise<QuoteCheckStatus> {
-  const status = await deps.runtime.query<QuoteCheckStatus>('meetings.quote_check.status', { quoteId }, { actor, orgId });
+  const input = options?.quoteVersion !== undefined ? { quoteId, quoteVersion: options.quoteVersion } : { quoteId };
+  const status = await deps.runtime.query<QuoteCheckStatus>('meetings.quote_check.status', input, { actor, orgId });
   if (!status.available) return { ...status, enabled: false, estimate: null };
   if ((!deps.model || !deps.meter(actor)) && status.reason === null) {
     return { ...status, enabled: false, reason: 'off', estimate: null };
@@ -4544,14 +4546,16 @@ export async function runMeetingQuoteCheck(
   orgId: string,
   actor: UserActor,
   quoteId: string,
+  options?: { quoteVersion?: number },
 ): Promise<QuoteCheckAnswer> {
   const as = { actor, orgId };
+  const input = options?.quoteVersion !== undefined ? { quoteId, quoteVersion: options.quoteVersion } : { quoteId };
   const timeoutMs = deps.timeoutMs ?? QUOTE_CHECK_TIMEOUT_MS;
   const model = deps.model;
   const meter = deps.meter(actor);
   const failed = (errorCode: string, dropped = 0): QuoteCheckAnswer => ({ state: 'failed', errorCode, discrepancies: [], dropped });
 
-  const status = await deps.runtime.query<QuoteCheckStatus>('meetings.quote_check.status', { quoteId }, as);
+  const status = await deps.runtime.query<QuoteCheckStatus>('meetings.quote_check.status', input, as);
   if (!status.enabled) {
     if (status.reason === 'no_crm') throw new DomainError('MODULE_OFF', 404, 'CRM module is not installed', { module: 'crm' });
     if (status.reason === 'not_draft') throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Báo giá đã gửi không kiểm tra được như bản nháp');
@@ -4578,7 +4582,7 @@ export async function runMeetingQuoteCheck(
   try {
     let started: { quoteId: string; runId: string };
     try {
-      started = await deps.runtime.execute<{ quoteId: string; runId: string }>('meetings.quote_check.start', { quoteId }, as);
+      started = await deps.runtime.execute<{ quoteId: string; runId: string }>('meetings.quote_check.start', input, as);
     } catch (error: unknown) {
       if (error instanceof DomainError && error.code === 'VY_RUN_BUSY') {
         ticket.refund?.();
@@ -4602,7 +4606,7 @@ export async function runMeetingQuoteCheck(
 
     let facts: QuoteCheckFacts;
     try {
-      facts = await deps.runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId }, as);
+      facts = await deps.runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', input, as);
       // Pre-flight serialization before calling the model so oversized or vanished minutes refund the ticket and never bill a run.
       serializeQuoteCheckSubject(facts, 'preflight');
     } catch (error: unknown) {

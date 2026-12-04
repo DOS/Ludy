@@ -34,6 +34,7 @@ export const QUOTE_CHECK_STATES = ['checked', 'none', 'failed'] as const;
 
 export const zQuoteCheckInput = z.strictObject({
   quoteId: zId,
+  quoteVersion: z.number().int().min(1).optional(),
 });
 export type QuoteCheckInput = z.infer<typeof zQuoteCheckInput>;
 

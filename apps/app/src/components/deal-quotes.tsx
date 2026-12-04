@@ -376,7 +376,7 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
           {sent.mailed ? t('send.mailedTo', { to: sent.mailed }) : t('send.mailed')}
         </p>
       )}
-      {!readOnly && canEdit && !sent && meetingsInstalled() && <QuoteMinutesCheck key={quote.id} quoteId={quote.id} dirty={dirty} />}
+      {!readOnly && canEdit && !sent && meetingsInstalled() && <QuoteMinutesCheck key={`${quote.id}-${quote.version}`} quoteId={quote.id} quoteVersion={quote.version} dirty={dirty} />}
       {!readOnly && canEdit && !sent && <QuoteSendPanel quote={quote} dirty={dirty} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
       {readOnly && <QuoteLinks quote={quote} canEdit={canEdit} />}
       {invalid !== null && <ErrorText>{t('editor.lineInvalid', { n: String(invalid) })}</ErrorText>}

@@ -610,5 +610,10 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     expect(status.meetingCount).toBe(1);
     const facts = await runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
     expect(facts.meetings.map((m) => m.meetingId)).toEqual([publishedId]);
+
+    // Stale quoteVersion is rejected before calling any model.
+    expect(
+      await refuses(runMeetingQuoteCheck(deps(), orgId, asUser('seller'), quote.id, { quoteVersion: quote.version + 1 })),
+    ).toBe('STALE_VERSION');
   });
 });
