@@ -431,17 +431,18 @@ export class YouTubeConversations implements ConversationAdapter {
         nextDeferred.delete(threadId);
         // More replies than one page holds: what follows is not read in this poll (the cap on a poll's units), and the read says so. The thread stays in
         // the deferred queue with the page token (#3143), so the next poll continues from the page it stopped at, whatever its own `since` is: replies of
-        // a thread past its first 100 are not lost once the thread falls behind the read cursor, and the gap stays until the last page is read.
+        // a thread past its first 100 are not lost once the thread falls behind the read cursor, and the read stays incomplete until the last page is read.
         const nextReplyPage = validPageToken(answer.body.nextPageToken);
         if (nextReplyPage) {
           complete = false;
           if (nextDeferred.size < MAX_DEFERRED_THREADS) {
             nextDeferred.set(threadId, { id: threadId, videoId, sinceIso: replySinceIso, sinceMs: replySinceMs, pageToken: nextReplyPage });
           }
-          if (!nextTargets.has(`thread:${threadId}`) && nextTargets.size < MAX_UNCERTAIN_PAGE_TARGETS && uncertain.some((u) => u.threadId === threadId && !confirmedUncertainIds.has(u.messageId))) {
+          // A continuation did not read the thread from its first page, so the uncertain-comment check (which assumes page 1) is left to the poll that does.
+          if (!continueFrom && !nextTargets.has(`thread:${threadId}`) && nextTargets.size < MAX_UNCERTAIN_PAGE_TARGETS && uncertain.some((u) => u.threadId === threadId && !confirmedUncertainIds.has(u.messageId))) {
             nextTargets.set(`thread:${threadId}`, nextReplyPage);
           }
-        } else {
+        } else if (!continueFrom) {
           exhaustedRefreshThreads.add(threadId);
         }
         for (const reply of Array.isArray(answer.body?.items) ? answer.body.items : []) {
@@ -468,8 +469,9 @@ export class YouTubeConversations implements ConversationAdapter {
         if (c.result.kind === 'rejected' && (c.result.error === 'bad_request' || c.result.code === 'YOUTUBE_FORBIDDEN')) {
           nextDeferred.delete(threadId);
           // A page token the platform no longer accepts (#3143) is not the thread's refusal: the thread is read again from its first page next poll
-          // (what was stored is a duplicate and changes nothing), and if the refusal is the thread's own, that read drops it.
-          if (continueFrom && c.result.error === 'bad_request' && nextDeferred.size < MAX_DEFERRED_THREADS) {
+          // (what was stored is a duplicate and changes nothing), and if the refusal is the thread's own, that read drops it. A thread already at the
+          // 7-day floor is dropped instead, so a token that is refused every time cannot hold a slot for ever.
+          if (continueFrom && c.result.error === 'bad_request' && replySinceMs > floorMs && nextDeferred.size < MAX_DEFERRED_THREADS) {
             nextDeferred.set(threadId, { id: threadId, videoId, sinceIso: replySinceIso, sinceMs: replySinceMs });
           }
           continue;
