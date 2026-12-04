@@ -62,7 +62,7 @@ Every step has **Actor**, **Do**, **Check** and **Rollback**. "Check" is evidenc
 - **Actor:** the coordinator.
 - **Do:** add the adapter to `MARKETPLACE_PROVIDERS` (`lazada`, `tiktok_shop`, `shopee`; a typo offers nothing). Leave `MARKETPLACE_APP_PUSH` and `MARKETPLACE_INCOME_PROVIDERS` as they are: unset push means `lazada` only, empty income means off. Apply the settings the way the deployment applies any (for the compose stack, `docker compose up -d` runs the migration first and recreates what changed, with about 15 seconds of downtime, so pick a quiet time; see [deploy.md](deploy.md)).
 - **Check:** `pnpm pilot:check` gives the item `Marketplace partner app (<adapter>)` as a manual line with the **redirect address** (`<APP_URL>/marketplace/oauth/<adapter>/callback`; for Shopee the domain) and, when the push is on, the **push address** (`<PUBLIC_URL>/api/marketplace/<adapter>/webhook`). No FAIL line. The two addresses can be on different hosts; the coordinator copies them from this output, never from memory. The "Marketplace partner app" card appears in Settings, Integrations for this adapter on the deployment.
-- **Rollback:** remove the adapter from `MARKETPLACE_PROVIDERS` and apply. The adapter is off for new connections; see "What a rollback leaves behind" below for rows that exist.
+- **Rollback:** remove the adapter from `MARKETPLACE_PROVIDERS` and apply. This is a pause, not only an offer withdrawn: new connections are refused and existing ones are neither read nor renewed until the adapter is named again (see "What a rollback leaves behind"). To stop only the push, use step 7's rollback instead.
 
 ### 4. The owner registers the two addresses
 
@@ -104,7 +104,7 @@ Every step has **Actor**, **Do**, **Check** and **Rollback**. "Check" is evidenc
 - **Actor:** the Accounting PO decides, the owner approves in the coordinator's chat.
 - **Do:** tell design partners the platform is available. Until this step the platform appears only where the deployment offers it and only the owner's shop is connected.
 - **Check:** the first partner connects with only Connect and Authorize; their first order arrives. Written on the issue.
-- **Rollback:** step 7's rollback (push off), then remove the adapter from `MARKETPLACE_PROVIDERS` if sellers must stop connecting. Tell the affected sellers first.
+- **Rollback:** step 7's rollback (push off), then remove the adapter from `MARKETPLACE_PROVIDERS` only if the platform must stop for everyone: that also stops reading and renewing the connections sellers already have (step 3's rollback). To stop only new connections there is no setting; ask the Accounting PO. Tell the affected sellers first.
 
 ## If a key may be exposed
 
@@ -118,7 +118,7 @@ Every step has **Actor**, **Do**, **Check** and **Rollback**. "Check" is evidenc
 | Change undone | What stays | What goes |
 |---|---|---|
 | Push off (adapter out of `MARKETPLACE_APP_PUSH`) | every connection, every order, the 15-minute poll | the push route and the "Ludy receives notifications" card for that adapter |
-| Adapter out of `MARKETPLACE_PROVIDERS` | connection rows are not deleted by this change; a connection whose adapter is off has no Authorize button, and the card tells the seller to disconnect and connect again (plan, S3b) | the adapter's offer for new connections |
+| Adapter out of `MARKETPLACE_PROVIDERS` | connection rows and the sealed credentials, unchanged: a poll, a `Test` and an authorize of such a connection each end `skipped` (`provider_off`) with nothing sent and the record left as it was (`marketplace-poll-job.ts`); the token renewal sweep does not look at them either (`kernel.ts`, `channel-refresh.ts`), so nothing renews, fails or expires while the adapter is off. A connection whose adapter is off has no Authorize button, and the card tells the seller to disconnect and connect again (plan, S3b) | the adapter's offer for new connections, its push route (`marketplacePush.adapters` is built from the offered providers), and every read and renewal for its existing connections: orders stop arriving, not only the push |
 | Seller disconnects, or the platform authorization is revoked | the orders a member already booked (accounting law) | the credential, the connection row, and, within the retention rules below, what no member booked |
 | App values removed from the Cloud layer | nothing in Ludy's data | Ludy's own app (the deployment falls back to the seller's own app) |
 
@@ -127,5 +127,5 @@ Data retention after a connection is gone (plan, #4284): what no member booked i
 ## Not verified
 
 - Nothing in this runbook has been run. The behaviour of each platform at go-live, at refresh and for a push is from documents (the plan, the registration guide of 2026-11-29), not from a console.
-- Whether removing an adapter from `MARKETPLACE_PROVIDERS` stops the poll of an existing connection of that adapter is not stated by the plan text read for this page; the coordinator checks it on the test machine before relying on it as a rollback for live sellers.
+- Removing an adapter from `MARKETPLACE_PROVIDERS` stops the poll, `Test` and authorize of its existing connections (code read: `marketplace-poll-job.ts`, `provider_off`) and their token renewal (`channel-refresh.ts` asks the database only for providers that have a refresher, and `kernel.ts` registers one only for a named adapter). What this page does not know: whether a long pause outlasts a platform's refresh token, so that the seller must authorize again once the adapter is named again. That depends on the real token lifetimes (items A4 and E2 of the live check), not on code; until they are known, treat any pause as possibly ending the authorization.
 - Fees, the signer of each platform's terms, and TikTok Shop's and Shopee's review times for Vietnam are open (registration guide, "what is not known").
