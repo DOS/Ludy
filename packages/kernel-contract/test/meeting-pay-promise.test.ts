@@ -41,6 +41,21 @@ describe('isPayPromiseLine', () => {
     expect(isPayPromiseLine('Customer will not pay by 2026-12-20')).toBe(false);
     expect(isPayPromiseLine('Customer cannot pay on 2026-12-20')).toBe(false);
   });
+
+  it('rejects internal reminder and follow-up tasks while preserving genuine promises', () => {
+    expect(isPayPromiseLine('Nhắc khách thanh toán vào 15/12/2026')).toBe(false);
+    expect(isPayPromiseLine('Gửi nhắc thanh toán cho khách ngày 15/12/2026')).toBe(false);
+    expect(isPayPromiseLine('Nhắc nhở chuyển khoản hóa đơn ngày 20/12/2026')).toBe(false);
+    expect(isPayPromiseLine('Nhac khach chuyen khoan 15/12/2026')).toBe(false);
+    expect(isPayPromiseLine('Theo dõi thanh toán của khách ngày 15/12/2026')).toBe(false);
+    expect(isPayPromiseLine('Kiểm tra chuyển khoản ngày 15/12/2026')).toBe(false);
+    expect(isPayPromiseLine('Remind customer to pay by 2026-12-20')).toBe(false);
+    expect(isPayPromiseLine('Send payment reminder on 2026-12-15')).toBe(false);
+    expect(isPayPromiseLine('Follow up with customer on payment by 2026-12-20')).toBe(false);
+    expect(isPayPromiseLine('Check on customer payment on 2026-12-15')).toBe(false);
+    expect(isPayPromiseLine('Công ty Âm nhạc Hoa Mai hẹn thanh toán ngày 15/12/2026')).toBe(true);
+    expect(isPayPromiseLine('Khách hẹn thanh toán vào 15/12/2026, kế toán kiểm tra tài khoản')).toBe(true);
+  });
 });
 
 describe('extractDatesFromPayLine', () => {
@@ -71,6 +86,22 @@ describe('extractDatesFromPayLine', () => {
       dates: ['2026-12-15', '2026-12-20'],
       invalid: false,
     });
+  });
+
+  it('detects conflicts between explicit calendar dates and relative weekdays/days/week modifiers', () => {
+    expect(extractDatesFromPayLine('Khách hẹn thứ Hai 11/12/2026 sẽ thanh toán', '2026-12-03')).toEqual({ dates: [], invalid: true });
+    expect(extractDatesFromPayLine('Thứ Sáu tuần sau 04/12/2026 sẽ thanh toán', '2026-12-03')).toEqual({ dates: [], invalid: true });
+    expect(extractDatesFromPayLine('Thứ Sáu tuần này 11/12/2026 sẽ thanh toán', '2026-12-03')).toEqual({ dates: [], invalid: true });
+    expect(extractDatesFromPayLine('Ngày mai 15/12/2026 khách thanh toán', '2026-12-03')).toEqual({ dates: [], invalid: true });
+    expect(extractDatesFromPayLine('Will pay Friday 2026-12-15', '2026-12-03')).toEqual({ dates: [], invalid: true });
+    expect(extractDatesFromPayLine('Ngày mai 04/12/2026 khách thanh toán', '2026-12-03')).toEqual({ dates: ['2026-12-04'], invalid: false });
+    expect(extractDatesFromPayLine('Thanh toán đợt thứ hai ngày 15/12/2026', '2026-12-03')).toEqual({ dates: ['2026-12-15'], invalid: false });
+    expect(
+      detectPayPromise(
+        [{ sourceKind: 'decision', sourceIndex: 0, itemId: null, text: 'Khách hẹn thứ Hai 11/12/2026 sẽ thanh toán' }],
+        { meetingDay: '2026-12-03', today: '2026-12-03' },
+      ),
+    ).toBeNull();
   });
 });
 

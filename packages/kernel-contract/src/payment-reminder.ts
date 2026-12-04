@@ -183,4 +183,23 @@ export const zCustomerCollectionList = z.object({
 });
 export type CustomerCollectionList = z.infer<typeof zCustomerCollectionList>;
 // Only what is named changes: leaving a field out keeps it (lifting a pause keeps the customer's own terms).
-export const zCustomerCollectionSet = z.object({ partyId: zId, termsDays: zTermsDays.nullable().optional(), pausedUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional() });
+// When keepLongerPausedUntil is true, an existing longer pausedUntil on the customer is preserved instead of shortened.
+export const zCustomerCollectionSet = z.object({
+  partyId: zId,
+  termsDays: zTermsDays.nullable().optional(),
+  pausedUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  keepLongerPausedUntil: z.boolean().optional(),
+});
+
+export const zCustomerCollectionPausesInput = z.object({
+  partyIds: z.array(zId).max(CUSTOMER_COLLECTION_MAX),
+});
+export const zCustomerCollectionPausesOutput = z.object({
+  items: z.array(
+    z.object({
+      partyId: zId,
+      pausedUntil: z.string().nullable(),
+    }),
+  ),
+});
+export type CustomerCollectionPausesOutput = z.infer<typeof zCustomerCollectionPausesOutput>;
