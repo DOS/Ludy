@@ -55,7 +55,15 @@ function isPrivateOrReservedHostname(hostname: string): boolean {
     return (
       bare === '::' ||
       bare === '::1' ||
+      bare === '::0' ||
+      bare.startsWith('0:') ||
       bare.startsWith('::ffff:') ||
+      bare.startsWith('64:ff9b:') ||
+      bare.startsWith('100::') ||
+      bare.startsWith('2001:db8:') ||
+      bare.startsWith('2001:0db8:') ||
+      bare.startsWith('2002:') ||
+      bare.startsWith('3fff:') ||
       bare.startsWith('fe80:') ||
       bare.startsWith('fec0:') ||
       bare.startsWith('fc') ||
@@ -86,10 +94,10 @@ export function normalizePartyWebsite(raw: string | null): string | null | undef
 
 export function isSafePartyWebsiteUrl(raw: string | null | undefined): boolean {
   if (!raw) return false;
-  const trimmed = raw.trim();
-  if (!/^https?:\/\//i.test(trimmed) || /[\s\p{Cc}]/u.test(trimmed)) return false;
+  if (/[\s\p{Cc}]/u.test(raw)) return false;
+  if (!/^https?:\/\//i.test(raw)) return false;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(raw);
     return (
       (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
       parsed.username === '' &&

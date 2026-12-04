@@ -2877,6 +2877,26 @@ export const personalDataErase = defineCommand({
         .onConflict((oc) => oc.columns(['org_id', 'to_hash', 'scope']).where('lifted_at', 'is', null).doNothing())
         .execute();
     }
+    const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
+    if (!shortNumber) {
+      const jtMatch = freeTextMatch(probe, sql.ref('p.job_title'));
+      const wsMatch = freeTextMatch(probe, sql.ref('p.website'));
+      const { rows: clearedProfileRows } = await sql<{ job_title: boolean; website: boolean }>`
+        UPDATE ludy_kernel.party p
+           SET job_title = CASE WHEN p.job_title IS NOT NULL AND ${jtMatch} THEN NULL ELSE p.job_title END,
+               website = CASE WHEN p.website IS NOT NULL AND ${wsMatch} THEN NULL ELSE p.website END,
+               version = p.version + 1,
+               updated_at = ${ctx.now}
+          FROM ludy_kernel.party o
+         WHERE o.org_id = p.org_id
+           AND o.id = p.id
+           AND p.org_id = ${ctx.orgId}::uuid
+           AND ((p.job_title IS NOT NULL AND ${jtMatch}) OR (p.website IS NOT NULL AND ${wsMatch}))
+         RETURNING (o.job_title IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.job_title'))}) AS job_title,
+                   (o.website IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.website'))}) AS website`.execute(ctx.trx);
+      add('ludy_kernel.party.job_title', clearedProfileRows.filter((r) => r.job_title).length);
+      add('ludy_kernel.party.website', clearedProfileRows.filter((r) => r.website).length);
+    }
     let clearedEmailSubNotes = 0;
     if (contactPoints.length > 0) {
       const cpIds = contactPoints.map((cp) => cp.id);
@@ -2953,7 +2973,6 @@ export const personalDataErase = defineCommand({
         add('ludy_kernel.party.name', erasedCpParties.length);
       }
     }
-    const shortNumber = probe.kind === 'digits' && probe.digits.length < ACTIVITY_REDACT_MIN_DIGITS;
     const clearedMentionCount = shortNumber
       ? 0
       : Number(
@@ -2967,25 +2986,6 @@ export const personalDataErase = defineCommand({
           ).numAffectedRows ?? 0,
         );
     add('ludy_email.subscription.operator_note', clearedEmailSubNotes + clearedMentionCount);
-    if (!shortNumber) {
-      const jtMatch = freeTextMatch(probe, sql.ref('p.job_title'));
-      const wsMatch = freeTextMatch(probe, sql.ref('p.website'));
-      const { rows: clearedProfileRows } = await sql<{ job_title: boolean; website: boolean }>`
-        UPDATE ludy_kernel.party p
-           SET job_title = CASE WHEN p.job_title IS NOT NULL AND ${jtMatch} THEN NULL ELSE p.job_title END,
-               website = CASE WHEN p.website IS NOT NULL AND ${wsMatch} THEN NULL ELSE p.website END,
-               version = p.version + 1,
-               updated_at = ${ctx.now}
-          FROM ludy_kernel.party o
-         WHERE o.org_id = p.org_id
-           AND o.id = p.id
-           AND p.org_id = ${ctx.orgId}::uuid
-           AND ((p.job_title IS NOT NULL AND ${jtMatch}) OR (p.website IS NOT NULL AND ${wsMatch}))
-         RETURNING (o.job_title IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.job_title'))}) AS job_title,
-                   (o.website IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.website'))}) AS website`.execute(ctx.trx);
-      add('ludy_kernel.party.job_title', clearedProfileRows.filter((r) => r.job_title).length);
-      add('ludy_kernel.party.website', clearedProfileRows.filter((r) => r.website).length);
-    }
     if (forgottenPartyIds.length > 0) {
       const { rows: clearedDealSignals } = await sql<{ id: string; had_label: boolean }>`
         UPDATE ludy_projects.roadmap_signal s
