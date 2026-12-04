@@ -299,7 +299,7 @@ SUITE('Dy contact signature extraction over HTTP API on PostgreSQL 17 (#6496)', 
 
     // 5. Usage recorded under crm.contact_profile_extract.
     const usageRows = await rows<{ feature: string; module: string; input_tokens: number; output_tokens: number }>(
-      "SELECT feature, module, input_tokens, output_tokens FROM ludy_kernel.ai_usage WHERE org_id = $1 AND feature = 'crm.contact_profile_extract'",
+      "SELECT feature, module, input_tokens, output_tokens FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'ai_cost' AND feature = 'crm.contact_profile_extract'",
       [org.orgId],
     );
     expect(usageRows).toEqual([{ feature: 'crm.contact_profile_extract', module: 'crm', input_tokens: 90, output_tokens: 30 }]);
@@ -346,17 +346,21 @@ SUITE('Dy contact signature extraction over HTTP API on PostgreSQL 17 (#6496)', 
     // 9. Kill switch -> ai: 'paused'.
     const ksId = randomUUID();
     await rows(
-      "INSERT INTO ludy_kernel.kill_switch (id, org_id, scope, target, reason, tripped_by) VALUES ($1, $2, 'module', 'crm', 'test pause', $3)",
+      "INSERT INTO ludy_kernel.kill_switch (id, org_id, scope, target, reason, engaged_by) VALUES ($1, $2, 'module', 'crm', 'test pause', $3)",
       [ksId, org.orgId, owner.userId],
     );
     const pausedRes = await rpc(appOn, 'crm/contacts/profileExtract', owner, { partyId });
     expect(pausedRes.status).toBe(200);
     expect((pausedRes.body as ContactProfileExtractOutput).ai).toBe('paused');
-    await rows('UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE id = $1', [ksId]);
+    await rows('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $3 AND id = $1', [
+      ksId,
+      owner.userId,
+      org.orgId,
+    ]);
 
     // 10. Audit rows contain ONLY IDs and counts (zero PII, zero extracted text).
     const auditRows = await rows<{ detail: Record<string, unknown> }>(
-      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.contact.profile_extract.audit' ORDER BY id ASC",
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.contact.profile_extract.audit' AND outcome = 'ok' ORDER BY id ASC",
       [org.orgId],
     );
     expect(auditRows.length).toBeGreaterThanOrEqual(4);
