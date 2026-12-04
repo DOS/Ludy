@@ -25,6 +25,7 @@ import type {
   HrOffboardingBootstrapResult,
   HrOffboardingChecklistView,
   HrOffboardingCompleteTerminationResult,
+  HrOffboardingTaskWriteResult,
   HrSelfAssetAcknowledgeResult,
   HrSelfAssetView,
   HrSelfOnboardingSubmitResult,
@@ -468,6 +469,28 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
       o.exec(o.admin, 'hr.offboarding.task.update', { taskId: settlementTask.id, status: 'completed' }),
     ).rejects.toMatchObject({ code: 'HR_UNRETURNED_ASSETS', status: 409 });
 
+    // A settlement task carrying a linkedAssetId of an already-returned asset MUST still block while laptopA remains assigned!
+    const mouseA = await o.exec<HrAssetWriteResult>(o.admin, 'hr.assets.assign', {
+      employeeId: empA,
+      assetCode: 'TS-MOUSE-10C',
+      assetName: 'Logitech MX Master',
+      handedOverOn: '2025-01-15',
+    });
+    await o.exec<HrAssetWriteResult>(o.admin, 'hr.assets.update_status', {
+      assetId: mouseA.assetId,
+      status: 'returned',
+      returnedOn: todayVn,
+    });
+    const linkedSettlementTask = await o.exec<HrOffboardingTaskWriteResult>(o.admin, 'hr.offboarding.task.add', {
+      employeeId: empA,
+      title: 'Quyết toán cuối kỳ kèm kiểm tra chuột đã trả',
+      category: 'settlement',
+      linkedAssetId: mouseA.assetId,
+    });
+    await expect(
+      o.exec(o.admin, 'hr.offboarding.task.update', { taskId: linkedSettlementTask.taskId, status: 'completed' }),
+    ).rejects.toMatchObject({ code: 'HR_UNRETURNED_ASSETS', status: 409 });
+
     await expect(
       o.exec(
         o.owner,
@@ -495,6 +518,7 @@ suite('HR Stage 10C Assigned Assets Handoff Ledger on PostgreSQL 17 (#6407)', ()
     await o.exec(o.admin, 'hr.offboarding.task.update', { taskId: assetTask.id, status: 'completed' });
     await o.exec(o.admin, 'hr.offboarding.task.update', { taskId: handoverTask.id, status: 'completed' });
     await o.exec(o.admin, 'hr.offboarding.task.update', { taskId: settlementTask.id, status: 'completed' });
+    await o.exec(o.admin, 'hr.offboarding.task.update', { taskId: linkedSettlementTask.taskId, status: 'completed' });
 
     const termRes = await o.exec<HrOffboardingCompleteTerminationResult>(
       o.owner,

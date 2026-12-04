@@ -745,7 +745,8 @@ export const offboardingTaskUpdate = defineCommand({
             'Tài sản liên kết vẫn đang ở trạng thái chưa trả. Hãy cập nhật trạng thái trả tài sản hoặc chọn Miễn trừ có ghi chú.',
           );
         }
-      } else if (existing.category === 'settlement' || existing.category === 'asset') {
+      }
+      if (existing.category === 'settlement' || (existing.category === 'asset' && existing.linked_asset_id === null)) {
         const unreturned = await ctx.trx
           .selectFrom('ludy_hr.employee_asset_handover')
           .select(['asset_code', 'asset_name'])
