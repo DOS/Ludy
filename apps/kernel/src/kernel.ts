@@ -154,6 +154,7 @@ import { runUserDisable } from './user-disable.ts';
 import { ConcurrencyLimiter, Semaphore } from './concurrency.ts';
 import { createOauthServer } from './oauth-server.ts';
 import { createHttpApp, type StreamDeps } from './http.ts';
+import { mergeAppPreviousCutover, resolveMetaPreviousPolicies } from './meta-previous-signatures.ts';
 import { createDnsTxtReader } from '@ludy/mail';
 import { createLogProvider, createMailer, messageIdDomain, type MailProvider } from './mail.ts';
 import { MAIL_TEMPLATES } from './mail-templates.ts';
@@ -1168,7 +1169,15 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         const conversationSecrets = metaConversationSecrets(config);
         const threadsWebhookSecret = config.CHANNEL_THREADS_APP_ID && config.CHANNEL_THREADS_APP_SECRET ? config.CHANNEL_THREADS_APP_SECRET : undefined;
         const threadsWebhookSecretPrevious = threadsWebhookSecret ? config.CHANNEL_THREADS_APP_SECRET_PREVIOUS : undefined;
-        const verifyPreviousSignatures = config.CHANNEL_META_PREVIOUS_SIGNATURES !== 'false';
+        const metaPreviousPolicies = resolveMetaPreviousPolicies(config);
+        const primaryConversationPolicy =
+          config.CHANNEL_META_APP_ID && config.CHANNEL_META_APP_SECRET ? metaPreviousPolicies.pages : metaPreviousPolicies.instagram;
+        const adsCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.ads);
+        const adsWriteCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.adsWrite);
+        const pagesCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, primaryConversationPolicy);
+        const instagramCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.instagram);
+        const threadsCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.threads);
+        const whatsappCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.whatsapp);
         // The MCP endpoint's authorization server (ADR-0051 decision 2, #2975), only when the deployment turned it on (OAUTH_SERVER=on, keys and cookie secrets checked at load).
         const oauth = config.OAUTH_SERVER === 'on' ? await createOauthServer(config, (fn) => runtime.orgless(fn)) : null;
         const app = createHttpApp({
@@ -1201,7 +1210,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                 adsDeletion: {
                   appSecret: config.CHANNEL_META_ADS_APP_SECRET,
                   ...(config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS } : {}),
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(adsCutover.verifyPrevious !== undefined ? { verifyPreviousSignatures: adsCutover.verifyPrevious } : {}),
+                  ...(adsCutover.verifyPreviousUntil !== undefined ? { verifyPreviousUntil: adsCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),
@@ -1210,7 +1220,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                 adsWriteDeletion: {
                   appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET,
                   ...(config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS ? { appSecretPrevious: config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS } : {}),
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(adsWriteCutover.verifyPrevious !== undefined ? { verifyPreviousSignatures: adsWriteCutover.verifyPrevious } : {}),
+                  ...(adsWriteCutover.verifyPreviousUntil !== undefined ? { verifyPreviousUntil: adsWriteCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),
@@ -1223,7 +1234,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                   ...(conversationSecrets?.instagramPrevious ? { instagramAppSecretPrevious: conversationSecrets.instagramPrevious } : {}),
                   ...(threadsWebhookSecret ? { threadsAppSecret: threadsWebhookSecret } : {}),
                   ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(pagesCutover.verifyPrevious !== undefined ? { pagesVerifyPrevious: pagesCutover.verifyPrevious } : {}),
+                  ...(pagesCutover.verifyPreviousUntil !== undefined ? { pagesVerifyPreviousUntil: pagesCutover.verifyPreviousUntil } : {}),
+                  ...(instagramCutover.verifyPrevious !== undefined ? { instagramVerifyPrevious: instagramCutover.verifyPrevious } : {}),
+                  ...(instagramCutover.verifyPreviousUntil !== undefined ? { instagramVerifyPreviousUntil: instagramCutover.verifyPreviousUntil } : {}),
+                  ...(threadsCutover.verifyPrevious !== undefined ? { threadsVerifyPrevious: threadsCutover.verifyPrevious } : {}),
+                  ...(threadsCutover.verifyPreviousUntil !== undefined ? { threadsVerifyPreviousUntil: threadsCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),
@@ -1246,7 +1262,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                   ...(threadsWebhookSecretPrevious ? { threadsAppSecretPrevious: threadsWebhookSecretPrevious } : {}),
                   appSecretPrevious: conversationSecrets?.primaryPrevious ?? config.CHANNEL_META_APP_SECRET_PREVIOUS,
                   verifyToken: config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN,
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(pagesCutover.verifyPrevious !== undefined ? { pagesVerifyPrevious: pagesCutover.verifyPrevious } : {}),
+                  ...(pagesCutover.verifyPreviousUntil !== undefined ? { pagesVerifyPreviousUntil: pagesCutover.verifyPreviousUntil } : {}),
+                  ...(instagramCutover.verifyPrevious !== undefined ? { instagramVerifyPrevious: instagramCutover.verifyPrevious } : {}),
+                  ...(instagramCutover.verifyPreviousUntil !== undefined ? { instagramVerifyPreviousUntil: instagramCutover.verifyPreviousUntil } : {}),
+                  ...(threadsCutover.verifyPrevious !== undefined ? { threadsVerifyPrevious: threadsCutover.verifyPrevious } : {}),
+                  ...(threadsCutover.verifyPreviousUntil !== undefined ? { threadsVerifyPreviousUntil: threadsCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),
@@ -1257,7 +1278,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                   appSecret: config.CHANNEL_WHATSAPP_APP_SECRET,
                   appSecretPrevious: config.CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS,
                   verifyToken: config.CHANNEL_WHATSAPP_VERIFY_TOKEN,
-                  ...(verifyPreviousSignatures ? {} : { verifyPreviousSignatures: false }),
+                  ...(whatsappCutover.verifyPrevious !== undefined ? { verifyPreviousSignatures: whatsappCutover.verifyPrevious } : {}),
+                  ...(whatsappCutover.verifyPreviousUntil !== undefined ? { verifyPreviousUntil: whatsappCutover.verifyPreviousUntil } : {}),
                 },
               }
             : {}),

@@ -24,6 +24,7 @@ import { WEBHOOK_ENV } from './alert.ts';
 import { parseAllowedOrigins } from './cors.ts';
 import { parseUnsubscribeKey } from './email-unsubscribe-tokens.ts';
 import { exportSealer } from './export-seal.ts';
+import { parseMetaPreviousUntilMs } from './meta-previous-signatures.ts';
 import { STAGING_MAX_AGE_MS } from './retention.ts';
 
 // The product name when BRAND_NAME is unset (#1040).
@@ -37,6 +38,17 @@ const optional = z
   .string()
   .optional()
   .transform((v) => (v && v.trim() !== '' ? v.trim() : undefined));
+
+const optionalMetaPreviousUntil = (name: string) =>
+  optional.pipe(
+    z
+      .string()
+      .refine(
+        (v) => parseMetaPreviousUntilMs(v) !== null,
+        `${name} must be an ISO 8601 date and time with timezone offset (for example 2026-12-06T00:00:00Z)`,
+      )
+      .optional(),
+  );
 
 // Modules this build ships (plan Decision 12, ADR-0031). kernel is always on; the others are on unless LUDY_MODULES
 // leaves them out.
@@ -541,19 +553,27 @@ const schema = z.object({
   CHANNEL_META_APP_SECRET: optional,
   // The secret CHANNEL_META_APP_SECRET replaces while Meta may still sign webhook notices with it during a rotation (conversation core CV2, #2307).
   CHANNEL_META_APP_SECRET_PREVIOUS: optional,
+  // Per-app signature cutover and optional timed expiry window for the Pages app (#6020; overrides global CHANNEL_META_PREVIOUS_SIGNATURES).
+  CHANNEL_META_APP_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).optional()),
+  CHANNEL_META_APP_PREVIOUS_SIGNATURES_UNTIL: optionalMetaPreviousUntil('CHANNEL_META_APP_PREVIOUS_SIGNATURES_UNTIL'),
   // A separate Meta app for Instagram (#2212), for an operator whose Pages app cannot carry the Instagram use case. Both or neither;
   // unset, Instagram keeps using the Meta app above. Its valid OAuth redirect URI is APP_URL/channels/oauth/instagram/callback.
   CHANNEL_INSTAGRAM_APP_ID: optional,
   CHANNEL_INSTAGRAM_APP_SECRET: optional,
   // The secret CHANNEL_INSTAGRAM_APP_SECRET replaces while Meta may still sign webhook notices or deletion requests match pre-rotation grants (#2776).
   CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS: optional,
+  // Per-app signature cutover and optional timed expiry window for the separate Instagram app (#6020).
+  CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).optional()),
+  CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES_UNTIL: optionalMetaPreviousUntil('CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES_UNTIL'),
   // The verify token Meta sends on GET /api/channels/facebook/webhook when subscribing the app's Page webhook (conversation core CV2, #2307).
   // Set alongside CHANNEL_META_APP_ID and CHANNEL_META_APP_SECRET, the route /api/channels/facebook/webhook exists and Page comment notices are taken in.
   CHANNEL_META_WEBHOOK_VERIFY_TOKEN: optional,
-  // Whether Meta *_PREVIOUS secrets are accepted when verifying webhook HMACs (Pages, Instagram, Threads, WhatsApp) and data deletion signed_request
-  // signatures during a rotation overlap window (#5969). Unset or true keeps accepting *_PREVIOUS signatures; false restricts signature checks to
-  // current secrets while keeping *_PREVIOUS active for platformUserHash data deletion matching.
+  // Global fallback for whether Meta *_PREVIOUS secrets are accepted when verifying webhook HMACs (Pages, Instagram, Threads, WhatsApp) and data
+  // deletion signed_request signatures during a rotation overlap window (#5969, #6020). Per-app CHANNEL_*_APP_PREVIOUS_SIGNATURES[_UNTIL] settings
+  // override this global fallback; unset or true keeps accepting *_PREVIOUS signatures unless an *_UNTIL window has expired (or is malformed), while
+  // false restricts signature checks to current secrets and keeps *_PREVIOUS active for platformUserHash data deletion matching.
   CHANNEL_META_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).default('true')),
+  CHANNEL_META_PREVIOUS_SIGNATURES_UNTIL: optionalMetaPreviousUntil('CHANNEL_META_PREVIOUS_SIGNATURES_UNTIL'),
   // Reconcile recent comments on connected Facebook Pages that granted pages_read_user_content (conversation core CV2, #2307).
   CHANNEL_FACEBOOK_HISTORY: z.enum(['true', 'false']).default('true'),
   // Reconcile the replies under recent posts of connected Threads profiles that opted in to reading replies (#3133). Nothing is read for a
@@ -573,6 +593,9 @@ const schema = z.object({
   CHANNEL_WHATSAPP_APP_SECRET: optional,
   // The secret CHANNEL_WHATSAPP_APP_SECRET replaces while Meta may still sign notices with it during a rotation.
   CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS: optional,
+  // Per-app signature cutover and optional timed expiry window for WhatsApp (#6020).
+  CHANNEL_WHATSAPP_APP_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).optional()),
+  CHANNEL_WHATSAPP_APP_PREVIOUS_SIGNATURES_UNTIL: optionalMetaPreviousUntil('CHANNEL_WHATSAPP_APP_PREVIOUS_SIGNATURES_UNTIL'),
   // The verify token Meta sends on GET /api/channels/whatsapp/webhook when the callback URL is saved in the app dashboard. With the app secret above, the route
   // /api/channels/whatsapp/webhook exists and customers' messages to the connected numbers are taken in. A credential, as the secret is.
   CHANNEL_WHATSAPP_VERIFY_TOKEN: optional,
@@ -590,6 +613,9 @@ const schema = z.object({
   CHANNEL_META_ADS_APP_SECRET: optional,
   // The secret CHANNEL_META_ADS_APP_SECRET replaces while deletion requests match pre-rotation ad-account grants (#2776).
   CHANNEL_META_ADS_APP_SECRET_PREVIOUS: optional,
+  // Per-app signature cutover and optional timed expiry window for Meta Ads read (#6020).
+  CHANNEL_META_ADS_APP_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).optional()),
+  CHANNEL_META_ADS_APP_PREVIOUS_SIGNATURES_UNTIL: optionalMetaPreviousUntil('CHANNEL_META_ADS_APP_PREVIOUS_SIGNATURES_UNTIL'),
   // The Meta app for the write connection of an ad account, which can run ads (ADR-0043, #2294, W0b): set both to offer "Connect to run
   // ads" on the Ads screen (it also needs the org's switch on); neither hides it. It may be the read ads app above (the owner's own account:
   // a classic app holds Facebook Login and the Marketing API together) or an app of its own. A Meta permission belongs to the pair of the
@@ -603,6 +629,9 @@ const schema = z.object({
   CHANNEL_META_ADS_WRITE_APP_SECRET: optional,
   // The secret CHANNEL_META_ADS_WRITE_APP_SECRET replaces while deletion requests match pre-rotation ad-write grants (#2776).
   CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS: optional,
+  // Per-app signature cutover and optional timed expiry window for Meta Ads write (#6020).
+  CHANNEL_META_ADS_WRITE_APP_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).optional()),
+  CHANNEL_META_ADS_WRITE_APP_PREVIOUS_SIGNATURES_UNTIL: optionalMetaPreviousUntil('CHANNEL_META_ADS_WRITE_APP_PREVIOUS_SIGNATURES_UNTIL'),
   // The Google Cloud OAuth web client for Google Ads, read only (ADR-0040, #2220): set both to offer "Connect a Google Ads
   // account" on the Ads screen; neither hides it. Each deployment brings its own Google Cloud project and OAuth client (no
   // developer token: Google sunset them in 2026-09), and the callback URI is APP_URL/channels/oauth/google_ads/callback.
@@ -631,6 +660,9 @@ const schema = z.object({
   CHANNEL_THREADS_APP_SECRET: optional,
   // The secret CHANNEL_THREADS_APP_SECRET replaces while Threads webhooks or deletion requests match pre-rotation grants (#2776).
   CHANNEL_THREADS_APP_SECRET_PREVIOUS: optional,
+  // Per-app signature cutover and optional timed expiry window for Threads (#6020).
+  CHANNEL_THREADS_APP_PREVIOUS_SIGNATURES: optional.pipe(z.enum(['true', 'false']).optional()),
+  CHANNEL_THREADS_APP_PREVIOUS_SIGNATURES_UNTIL: optionalMetaPreviousUntil('CHANNEL_THREADS_APP_PREVIOUS_SIGNATURES_UNTIL'),
   // The deployment's LinkedIn app (Share on LinkedIn, Sign In with OpenID Connect), S9. Callback URL:
   // APP_URL/channels/oauth/linkedin/callback.
   CHANNEL_LINKEDIN_CLIENT_ID: optional,
@@ -1271,6 +1303,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   ) {
     throw new Error('CHANNEL_META_APP_SECRET_PREVIOUS is not CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS; remove one or match them');
   }
+  if (
+    !config.CHANNEL_META_APP_SECRET &&
+    config.CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES !== undefined &&
+    config.CHANNEL_META_APP_PREVIOUS_SIGNATURES !== undefined &&
+    config.CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES !== config.CHANNEL_META_APP_PREVIOUS_SIGNATURES
+  ) {
+    throw new Error('CHANNEL_META_APP_PREVIOUS_SIGNATURES is not CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES; remove one or match them');
+  }
+  if (
+    !config.CHANNEL_META_APP_SECRET &&
+    config.CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES_UNTIL !== undefined &&
+    config.CHANNEL_META_APP_PREVIOUS_SIGNATURES_UNTIL !== undefined &&
+    parseMetaPreviousUntilMs(config.CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES_UNTIL) !==
+      parseMetaPreviousUntilMs(config.CHANNEL_META_APP_PREVIOUS_SIGNATURES_UNTIL)
+  ) {
+    throw new Error('CHANNEL_META_APP_PREVIOUS_SIGNATURES_UNTIL is not CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES_UNTIL; remove one or match them');
+  }
   if (config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN !== undefined) {
     if (!config.CHANNEL_META_APP_ID && !config.CHANNEL_INSTAGRAM_APP_ID && !config.CHANNEL_THREADS_APP_ID) throw new Error('CHANNEL_META_WEBHOOK_VERIFY_TOKEN needs CHANNEL_META_APP_ID and CHANNEL_META_APP_SECRET, CHANNEL_INSTAGRAM_APP_ID and CHANNEL_INSTAGRAM_APP_SECRET, or CHANNEL_THREADS_APP_ID and CHANNEL_THREADS_APP_SECRET');
     if (!/^\S{8,200}$/.test(config.CHANNEL_META_WEBHOOK_VERIFY_TOKEN)) throw new Error('CHANNEL_META_WEBHOOK_VERIFY_TOKEN is the verify token for the Meta Page webhook: 8 to 200 characters, no spaces');
@@ -1313,18 +1362,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     config.CHANNEL_META_APP_SECRET_PREVIOUS !== undefined
       ? 'CHANNEL_META_APP_SECRET_PREVIOUS'
       : 'CHANNEL_INSTAGRAM_APP_SECRET_PREVIOUS';
+  const effectiveInstagramPreviousSignatures =
+    config.CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES ??
+    (!config.CHANNEL_META_APP_SECRET ? config.CHANNEL_META_APP_PREVIOUS_SIGNATURES : undefined);
+  const effectiveInstagramPreviousSignaturesUntil =
+    config.CHANNEL_INSTAGRAM_APP_PREVIOUS_SIGNATURES_UNTIL ??
+    (!config.CHANNEL_META_APP_SECRET ? config.CHANNEL_META_APP_PREVIOUS_SIGNATURES_UNTIL : undefined);
   type MetaAppEntry = {
     readonly prefix: string;
     readonly id: string | undefined;
     readonly secret: string | undefined;
     readonly previous: string | undefined;
     readonly previousName?: string;
+    readonly previousSignatures?: 'true' | 'false' | undefined;
+    readonly previousSignaturesUntil?: string | undefined;
   };
   const metaAppEntry: MetaAppEntry = {
     prefix: 'CHANNEL_META_APP',
     id: config.CHANNEL_META_APP_ID,
     secret: config.CHANNEL_META_APP_SECRET,
     previous: config.CHANNEL_META_APP_SECRET_PREVIOUS,
+    previousSignatures: config.CHANNEL_META_APP_PREVIOUS_SIGNATURES,
+    previousSignaturesUntil: config.CHANNEL_META_APP_PREVIOUS_SIGNATURES_UNTIL,
   };
   const instagramAppEntry: MetaAppEntry = {
     prefix: 'CHANNEL_INSTAGRAM_APP',
@@ -1332,24 +1391,32 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     secret: config.CHANNEL_INSTAGRAM_APP_SECRET,
     previous: effectiveInstagramPrevious,
     previousName: instagramPreviousName,
+    previousSignatures: effectiveInstagramPreviousSignatures,
+    previousSignaturesUntil: effectiveInstagramPreviousSignaturesUntil,
   };
   const adsAppEntry: MetaAppEntry = {
     prefix: 'CHANNEL_META_ADS_APP',
     id: config.CHANNEL_META_ADS_APP_ID,
     secret: config.CHANNEL_META_ADS_APP_SECRET,
     previous: config.CHANNEL_META_ADS_APP_SECRET_PREVIOUS,
+    previousSignatures: config.CHANNEL_META_ADS_APP_PREVIOUS_SIGNATURES,
+    previousSignaturesUntil: config.CHANNEL_META_ADS_APP_PREVIOUS_SIGNATURES_UNTIL,
   };
   const adsWriteAppEntry: MetaAppEntry = {
     prefix: 'CHANNEL_META_ADS_WRITE_APP',
     id: config.CHANNEL_META_ADS_WRITE_APP_ID,
     secret: config.CHANNEL_META_ADS_WRITE_APP_SECRET,
     previous: config.CHANNEL_META_ADS_WRITE_APP_SECRET_PREVIOUS,
+    previousSignatures: config.CHANNEL_META_ADS_WRITE_APP_PREVIOUS_SIGNATURES,
+    previousSignaturesUntil: config.CHANNEL_META_ADS_WRITE_APP_PREVIOUS_SIGNATURES_UNTIL,
   };
   const threadsAppEntry: MetaAppEntry = {
     prefix: 'CHANNEL_THREADS_APP',
     id: config.CHANNEL_THREADS_APP_ID,
     secret: config.CHANNEL_THREADS_APP_SECRET,
     previous: config.CHANNEL_THREADS_APP_SECRET_PREVIOUS,
+    previousSignatures: config.CHANNEL_THREADS_APP_PREVIOUS_SIGNATURES,
+    previousSignaturesUntil: config.CHANNEL_THREADS_APP_PREVIOUS_SIGNATURES_UNTIL,
   };
   // One Meta app has one secret (and one previous secret during rotation): settings that share an app ID must share both values.
   const checkSharedMetaApp = (app: MetaAppEntry, against: readonly MetaAppEntry[]): void => {
@@ -1362,6 +1429,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       if (app.previous !== other.previous) {
         const otherPrevName = other.previousName ?? `${other.prefix}_SECRET_PREVIOUS`;
         throw new Error(`${app.prefix}_ID is the id of ${other.prefix}_ID but its previous secret is not ${otherPrevName}; one Meta app has one secret`);
+      }
+      if (app.previousSignatures !== undefined && other.previousSignatures !== undefined && app.previousSignatures !== other.previousSignatures) {
+        throw new Error(`${app.prefix}_ID is the id of ${other.prefix}_ID so ${app.prefix}_PREVIOUS_SIGNATURES must match ${other.prefix}_PREVIOUS_SIGNATURES`);
+      }
+      if (
+        app.previousSignaturesUntil !== undefined &&
+        other.previousSignaturesUntil !== undefined &&
+        parseMetaPreviousUntilMs(app.previousSignaturesUntil) !== parseMetaPreviousUntilMs(other.previousSignaturesUntil)
+      ) {
+        throw new Error(`${app.prefix}_ID is the id of ${other.prefix}_ID so ${app.prefix}_PREVIOUS_SIGNATURES_UNTIL must match ${other.prefix}_PREVIOUS_SIGNATURES_UNTIL`);
       }
     }
   };
