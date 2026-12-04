@@ -559,12 +559,14 @@ export const projectRecurringAdvance = defineCommand({
 
     const dueInstant = new Date(todoDueInstant(dueDate, '23:59', rule.timeZone));
     const origin = await meetingOriginOf(ctx.trx, ctx.orgId, srcTask.source_ref);
+    const fromMeeting = origin !== null && origin.startsWith('meetings.');
     const insertedTask = await ctx.trx
       .insertInto('ludy_kernel.task')
       .values({
         org_id: ctx.orgId,
         title: srcTask.title,
-        description: srcTask.description,
+        // A task made from a meeting (such as a deal-update note) keeps its description bound to that meeting; recurring occurrences never copy it (#6245).
+        description: fromMeeting ? null : srcTask.description,
         assignee_position_id: assigneePositionId,
         legal_entity_id: srcTask.legal_entity_id,
         status: 'todo',
