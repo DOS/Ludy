@@ -1233,6 +1233,11 @@ describe('YouTubeConversations.history continues a thread past its first 100 rep
   const fixedNow = () => new Date('2026-11-14T00:00:00Z');
   const BIG = 'UgxBIGTHREADDDDDDDDDDDDDDDDDD';
   const COMMENTS = 'GET /youtube/v3/comments';
+  // A pass that did not read fails the test with its code, so no assertion below is skipped by a guard.
+  const ok = (r: Awaited<ReturnType<ReturnType<typeof adapter>['history']>>) => {
+    if (r.kind !== 'ok') throw new Error(`expected an ok read, got ${r.kind}`);
+    return r;
+  };
   const replyIds = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `${BIG}.R${String(from + i).padStart(4, '0')}xx`);
   const repliesOf = (ids: string[]) => ids.map((id) => comment(id, { parentId: BIG, at: '2026-11-13T10:00:00Z' }));
 
@@ -1242,9 +1247,7 @@ describe('YouTubeConversations.history continues a thread past its first 100 rep
       [LIST]: [{ body: { items: [thread(BIG, comment(BIG, { at: '2026-11-13T09:00:00Z' }), [], 250)] } }],
       [COMMENTS]: [{ body: { items: repliesOf(replyIds(0, 100)), nextPageToken: 'REPLIES_P2' } }],
     });
-    const p1 = await new YouTubePublisher(APP, g1.fetchImpl, fixedNow).conversations.history({ externalAccountId: CHANNEL, secret: SECRET, since: poll1Since, maxChats: 25 });
-    expect(p1.kind).toBe('ok');
-    if (p1.kind !== 'ok') return;
+    const p1 = ok(await new YouTubePublisher(APP, g1.fetchImpl, fixedNow).conversations.history({ externalAccountId: CHANNEL, secret: SECRET, since: poll1Since, maxChats: 25 }));
     // The first 100 replies are returned, the pass says it is incomplete, and the thread is remembered with where it stopped.
     expect(p1.events.filter((e) => e.direction === 'in' && e.messageId !== BIG)).toHaveLength(100);
     expect(p1.complete).toBe(false);
@@ -1256,15 +1259,13 @@ describe('YouTubeConversations.history continues a thread past its first 100 rep
       [LIST]: [{ body: { items: [] } }],
       [COMMENTS]: [{ body: { items: repliesOf(replyIds(100, 200)), nextPageToken: 'REPLIES_P3' } }],
     });
-    const p2 = await new YouTubePublisher(APP, g2.fetchImpl, fixedNow).conversations.history({
+    const p2 = ok(await new YouTubePublisher(APP, g2.fetchImpl, fixedNow).conversations.history({
       externalAccountId: CHANNEL,
       secret: SECRET,
       since: new Date('2026-11-14T00:00:00Z'),
       maxChats: 25,
       uncertainPages: p1.uncertainPages,
-    });
-    expect(p2.kind).toBe('ok');
-    if (p2.kind !== 'ok') return;
+    }));
     expect(new URL(g2.calls.find((c) => c.route === COMMENTS)!.url).searchParams.get('pageToken')).toBe('REPLIES_P2');
     expect(p2.events).toHaveLength(100);
     // A reply to a thread the core already holds; a reply never opens a thread by itself here.
@@ -1273,15 +1274,13 @@ describe('YouTubeConversations.history continues a thread past its first 100 rep
     expect(p2.uncertainPages?.deferredThreads).toEqual([{ id: BIG, videoId: VIDEO, since: poll1Since.toISOString(), pageToken: 'REPLIES_P3' }]);
 
     const g3 = google({ [LIST]: [{ body: { items: [] } }], [COMMENTS]: [{ body: { items: repliesOf(replyIds(200, 250)) } }] });
-    const p3 = await new YouTubePublisher(APP, g3.fetchImpl, fixedNow).conversations.history({
+    const p3 = ok(await new YouTubePublisher(APP, g3.fetchImpl, fixedNow).conversations.history({
       externalAccountId: CHANNEL,
       secret: SECRET,
       since: new Date('2026-11-14T01:00:00Z'),
       maxChats: 25,
       uncertainPages: p2.uncertainPages,
-    });
-    expect(p3.kind).toBe('ok');
-    if (p3.kind !== 'ok') return;
+    }));
     expect(new URL(g3.calls.find((c) => c.route === COMMENTS)!.url).searchParams.get('pageToken')).toBe('REPLIES_P3');
     expect(p3.events).toHaveLength(50);
     expect(p3.complete).toBe(true);
@@ -1295,15 +1294,11 @@ describe('YouTubeConversations.history continues a thread past its first 100 rep
     const since = new Date('2026-11-12T00:00:00Z');
     const stuck = { id: BIG, videoId: VIDEO, since: since.toISOString(), pageToken: 'REPLIES_P2' };
     const transient = google({ [LIST]: [{ body: { items: [] } }], [COMMENTS]: [{ status: 503, body: { error: { code: 503, message: 'x', errors: [{ reason: 'backendError' }] } } }] });
-    const t = await new YouTubePublisher(APP, transient.fetchImpl, fixedNow).conversations.history({ externalAccountId: CHANNEL, secret: SECRET, since: new Date('2026-11-14T00:00:00Z'), maxChats: 25, uncertainPages: { deferredThreads: [stuck] } });
-    expect(t.kind).toBe('ok');
-    if (t.kind !== 'ok') return;
+    const t = ok(await new YouTubePublisher(APP, transient.fetchImpl, fixedNow).conversations.history({ externalAccountId: CHANNEL, secret: SECRET, since: new Date('2026-11-14T00:00:00Z'), maxChats: 25, uncertainPages: { deferredThreads: [stuck] } }));
     expect(t.uncertainPages?.deferredThreads).toEqual([stuck]);
 
     const refused = google({ [LIST]: [{ body: { items: [] } }], [COMMENTS]: [refusal(400, 'invalidPageToken')] });
-    const r = await new YouTubePublisher(APP, refused.fetchImpl, fixedNow).conversations.history({ externalAccountId: CHANNEL, secret: SECRET, since: new Date('2026-11-14T00:00:00Z'), maxChats: 25, uncertainPages: { deferredThreads: [stuck] } });
-    expect(r.kind).toBe('ok');
-    if (r.kind !== 'ok') return;
+    const r = ok(await new YouTubePublisher(APP, refused.fetchImpl, fixedNow).conversations.history({ externalAccountId: CHANNEL, secret: SECRET, since: new Date('2026-11-14T00:00:00Z'), maxChats: 25, uncertainPages: { deferredThreads: [stuck] } }));
     expect(r.complete).toBe(false);
     expect(r.uncertainPages?.deferredThreads).toEqual([{ id: BIG, videoId: VIDEO, since: since.toISOString() }]);
   });
