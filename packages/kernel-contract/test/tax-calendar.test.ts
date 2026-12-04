@@ -17,8 +17,9 @@ describe('tax calendar rules', () => {
     const p = profile({ vatFilingPeriod: 'month' });
     // 20 February 2026 is a Friday and the last day of Tết: the January return is due on Monday 23 February.
     expect(dues(p, '2026-02-01', '2026-02-28')).toEqual([['vat_return', '2026-01', '2026-02-23']]);
-    // 30 April 2027 is a Friday and a holiday, 1 May a Saturday holiday, and Monday 3 May its compensatory day off: the first quarter is due on Tuesday 4 May.
-    expect(dues(profile({ vatFilingPeriod: 'quarter' }), '2027-04-01', '2027-05-31')).toEqual([['vat_return', '2027-Q1', '2027-05-04']]);
+    // 30 April 2027 is a Friday and a holiday, 1 May a Saturday holiday: the first quarter is due on Monday 3 May. The make-up Monday for the Saturday
+    // 1 May is not a day off until the Ministry's notice for 30/4 and 1/5 exists (around March 2027), so the date shown is the earlier one (issue #2143).
+    expect(dues(profile({ vatFilingPeriod: 'quarter' }), '2027-04-01', '2027-05-31')).toEqual([['vat_return', '2027-Q1', '2027-05-03']]);
   });
 
   it('dues the monthly VAT and PIT returns on the 20th of the next month, across the year end and the weekend', () => {
@@ -60,11 +61,28 @@ describe('tax calendar rules', () => {
       ['cit_finalization', '2026', '2027-03-31'],
       ['pit_finalization', '2026', '2027-03-31'],
       ['financial_statements', '2026', '2027-03-31'],
-      // 30 April 2027 is a Friday and a holiday, then a weekend and the compensatory day of 1 May.
-      ['cit_provisional', '2027-Q1', '2027-05-04'],
+      // 30 April 2027 is a Friday and a holiday, then the weekend (1 May is a Saturday holiday): Monday 3 May, the make-up day not given yet.
+      ['cit_provisional', '2027-Q1', '2027-05-03'],
     ]);
     // 90 days after 31 December 2027 is 30 March 2028, a leap year.
     expect(dues(calendar, '2028-03-01', '2028-03-31').filter(([o]) => o === 'financial_statements')).toEqual([['financial_statements', '2027', '2028-03-30']]);
+  });
+
+  it('keeps Monday 31 January 2028 as a working day: no Tết 2028 notice exists yet, so nothing is guessed (issue #2143)', () => {
+    const p = profile({ vatFilingPeriod: 'quarter', obligations: ['pit_withholding', 'cit_provisional'], pitFilingPeriod: 'quarter' });
+    // The fourth quarter of 2027: the last day of January 2028, due the same day. The earlier table guessed Tết 2028 as 25 to 29 January and a make-up Monday
+    // 31 January, which showed 1 February: one day later than the real date if the 2028 notice gives the days as 2027's does.
+    expect(dues(p, '2028-01-01', '2028-02-29')).toEqual([
+      ['vat_return', '2027-Q4', '2028-01-31'],
+      ['pit_withholding', '2027-Q4', '2028-01-31'],
+      ['cit_provisional', '2027-Q4', '2028-01-31'],
+    ]);
+    // The same quarter a year before: 31 January 2027 is a Sunday, Tết is 4 to 10 February (dispatch 10065/VPCP-KGVX), so Monday 1 February.
+    expect(dues(p, '2027-01-01', '2027-02-28')).toEqual([
+      ['vat_return', '2026-Q4', '2027-02-01'],
+      ['pit_withholding', '2026-Q4', '2027-02-01'],
+      ['cit_provisional', '2026-Q4', '2027-02-01'],
+    ]);
   });
 
   it('keeps the 30th for a quarter that began before 2026-07-01 and uses the last day from the next quarter', () => {
@@ -96,8 +114,8 @@ describe('tax calendar rules', () => {
     // Its finalization is due at the end of June 2027; the PIT finalization stays on the calendar year.
     expect(dues(march, '2027-03-01', '2027-06-30')).toEqual([
       ['pit_finalization', '2026', '2027-03-31'],
-      // 30 April 2027, a holiday.
-      ['cit_provisional', '2027-Q4', '2027-05-04'],
+      // 30 April 2027, a Friday and a holiday, then 1 May (a Saturday holiday) and the weekend: Monday 3 May.
+      ['cit_provisional', '2027-Q4', '2027-05-03'],
       ['cit_finalization', '2027', '2027-06-30'],
     ]);
   });

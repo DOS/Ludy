@@ -36,6 +36,26 @@ describe('readBankStatement', () => {
     expect(statement.rows[0]?.date).toBe('2026-09-01');
   });
 
+  it('keeps the leading zeros an all-zero number format shows on a counterparty account, and only there (#2484)', () => {
+    // Excel stores 123456789 and shows 0123456789 under the format "0000000000"; a plain number cell and a text cell are read as they are.
+    const rows = statementRows().map((row, i) => {
+      if (i === 5) return [...row, 'Số tài khoản đối tác'];
+      if (i >= 6 && i <= 8) return [...row, [{ zeroPadded: 123456789 }, 987654321, '0123456789'][i - 6] ?? null];
+      return row;
+    });
+    const statement = readBankStatement(buildXlsx(rows));
+    expect(statement.rows.map((r) => r.counterpartyAccount)).toEqual(['0123456789', '987654321', '0123456789']);
+    // The amounts are untouched by the format reading.
+    expect(statement.rows[0]).toMatchObject({ moneyIn: { kind: 'number', value: '2000000' } });
+  });
+
+  it('reads a number cell under an all-zero format with its width, and no other cell (#2484)', () => {
+    const cells = readFirstSheet(buildXlsx([[{ zeroPadded: 123456789 }, 5, 'x']])).rows[0]?.cells;
+    expect(cells?.get(0)).toEqual({ kind: 'number', value: '123456789', pad: 10 });
+    expect(cells?.get(1)).toEqual({ kind: 'number', value: '5' });
+    expect(cells?.get(2)).toEqual({ kind: 'text', value: 'x' });
+  });
+
   it('reads the same statement from CSV, with a byte order mark', () => {
     const csv = readBankStatement(statementCsv());
     const xlsx = readBankStatement(statementXlsx());

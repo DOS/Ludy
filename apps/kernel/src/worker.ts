@@ -121,6 +121,7 @@ import {
   runSignCaReconcileJob,
   runSignPdfInspectJob,
   runSignPdfSealJob,
+  sweepSignBlobs,
   sweepSignCleanup,
   sweepSignExpire,
   sweepSignPendingKycWork,
@@ -2026,6 +2027,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (res.otps + res.tokens + res.drafts > 0) {
         console.log(`[sign-cleanup] orgs=${res.orgs} otps=${res.otps} tokens=${res.tokens} drafts=${res.drafts}`);
       }
+      await sweepSignBlobs({ workerDb: deps.workerDb, store: deps.store, force: true });
     });
     await boss.schedule(QUEUES.signCleanup, SIGN_CLEANUP_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     await boss.work<SignBulkDispatchJob>(
@@ -3395,7 +3397,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (done.resealed + done.failed + done.leftActive + done.leftInactive + done.leftWaiting > 0) {
         console.log(
           `[credential-reseal] resealed ${done.resealed}, failed ${done.failed}; left under an older key: ${done.leftActive} active, ${done.leftInactive} to reconnect` +
-            (done.leftWaiting > 0 ? `, ${done.leftWaiting} team chat alerts waiting for the Social module (keep CREDENTIAL_KEY_PREVIOUS)` : ''),
+            (done.leftWaiting > 0 ? `, ${done.leftWaiting} waiting for disabled modules (keep CREDENTIAL_KEY_PREVIOUS)` : ''),
         );
       }
       // Key ids and counts only (#1888): never a token or an envelope.
@@ -4761,6 +4763,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepConversationBlobs({ workerDb: deps.workerDb, store: deps.store });
       // Doomed note attachment blobs across all deletion paths (delete, trash_empty, member_items_purge, PDPL erase, org_purge): swept in every deployment.
       await sweepNoteAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
+      // Doomed sign blobs from erased unsigned meeting minutes envelopes (#6129): swept in every deployment.
+      await sweepSignBlobs({ workerDb: deps.workerDb, store: deps.store });
       if (projects && (await hasGithubWebhookWork(deps.workerDb))) {
         await boss.send(
           QUEUES.projectsGithubWebhook,

@@ -5329,8 +5329,9 @@ export function createRpcHandler(
           inFinance(context, async (orgId, actor) => {
             const rows = await runtime.query<MarketplaceConnection[]>('finance.marketplace_connection.list', {}, { actor, orgId });
             // The flow follows the public id (#5491): a connection whose id is the deployment's current partner id is on the partner app (`partnerApp`), so the card and the consent address agree whatever the column says.
-            // The `partner_app` column (#5500) drives WORDING only: a connection made on Ludy's own app (marked) that is no longer on the deployment's current app, while its adapter is offered here, is `partnerAppChanged`.
-            // A partner seller has no key to fix, so the card tells them to connect again. An adapter that is off says nothing.
+            // The `partner_app` column (#5500) marks a connection made on Ludy's own app. A marked connection that is no longer on the deployment's current app, while its adapter is offered here, is `partnerAppChanged`: a
+            // partner seller has no key to fix, so the card tells them to connect again, and Authorize is refused for it (#5565, the same `partnerAppStateOf`). An adapter that is off says nothing. The marker also decides, in SQL,
+            // that `marketplace_hook_set` never makes a key address for such a connection (#5550); the flow flag `partnerApp` below still follows the public id, not the column.
             return rows.map((raw) => {
               const { partnerApp: _marker, ...row } = raw;
               const state = partnerAppStateOf(raw);
@@ -6966,6 +6967,21 @@ export function createRpcHandler(
         }),
       ),
       exportWorkloadCsv: os.projects.exportWorkloadCsv.handler(projectsQuery('projects.workload.export_csv')),
+      task: {
+        setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
+      },
+      labels: {
+        list: os.projects.labels.list.handler(projectsQuery('projects.label.list')),
+        create: os.projects.labels.create.handler(projectsCommand('projects.label.create')),
+        update: os.projects.labels.update.handler(projectsCommand('projects.label.update')),
+        delete: os.projects.labels.delete.handler(projectsCommand('projects.label.delete')),
+      },
+      milestones: {
+        list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),
+        create: os.projects.milestones.create.handler(projectsCommand('projects.milestone.create')),
+        update: os.projects.milestones.update.handler(projectsCommand('projects.milestone.update')),
+        delete: os.projects.milestones.delete.handler(projectsCommand('projects.milestone.delete')),
+      },
       roadmap: {
         boards: os.projects.roadmap.boards.handler(projectsQuery('projects.roadmap.boards')),
         boardDetail: os.projects.roadmap.boardDetail.handler(projectsQuery('projects.roadmap.board.get')),

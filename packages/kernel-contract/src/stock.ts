@@ -86,6 +86,11 @@ export const zStockMoveReturn = z.strictObject({
 });
 export type StockMoveReturn = z.infer<typeof zStockMoveReturn>;
 
+// The correction of a stock move (#2618 L3): the reason is required, so the audit trail of the stock book says why a move was undone, not only who undid it.
+export const STOCK_REVERSE_REASON_MAX = 500;
+export const zStockMoveReverse = z.strictObject({ moveId: zId, reason: z.string().trim().min(1).max(STOCK_REVERSE_REASON_MAX) });
+export type StockMoveReverse = z.infer<typeof zStockMoveReverse>;
+
 export const zStockUnassignedInput = z.strictObject({ legalEntityId: zId.optional(), limit: z.number().int().min(1).max(500).optional() });
 
 // A goods line of a posted document that moved no stock: it matched no item by code or by a taught name ("Chua gan hang").

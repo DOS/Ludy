@@ -16,6 +16,7 @@ import { sql } from 'kysely';
 import { ConversationNoticeError, WHATSAPP_SIGNATURE_HEADER, metaSignatureOk, parseWhatsAppNotices, type InboundConversationEvent } from '@ludy/channel';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import { FacebookReplayCache, verifyFacebookWebhookChallenge, type FacebookWebhookChallengeOutcome } from './facebook-webhook.ts';
+import { isMetaPreviousSignatureAllowed, type MetaPreviousUntilInput } from './meta-previous-signatures.ts';
 
 export const WHATSAPP_WEBHOOK_PATH = '/api/channels/whatsapp/webhook';
 export { WHATSAPP_SIGNATURE_HEADER };
@@ -27,9 +28,11 @@ export interface WhatsAppWebhookConfig {
   appSecretPrevious?: string | undefined;
   // The token configured beside the callback URL in the Meta app dashboard (CHANNEL_WHATSAPP_VERIFY_TOKEN): a credential, never logged or answered.
   verifyToken: string;
-  // Whether CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is accepted for X-Hub-Signature-256 verification during a rotation overlap window (#5969; defaults to true).
+  // Whether CHANNEL_WHATSAPP_APP_SECRET_PREVIOUS is accepted for X-Hub-Signature-256 verification during a rotation overlap window (#5969, #6020; defaults to true).
+  // Expired or malformed verifyPreviousUntil fails closed.
   verifyPreviousSignatures?: boolean | undefined;
-  // The clock the age of a notice is read against; the real one when absent.
+  verifyPreviousUntil?: MetaPreviousUntilInput;
+  // The clock notice age and previous-secret expiry are read against; the real one when absent.
   now?: (() => number) | undefined;
 }
 
@@ -80,13 +83,18 @@ export const WHATSAPP_SEEN_KEYS_MAX = 1000;
 
 export async function acceptWhatsAppWebhook(
   runtime: Runtime,
-  config: Pick<WhatsAppWebhookConfig, 'appSecret' | 'appSecretPrevious' | 'verifyPreviousSignatures' | 'now'>,
+  config: Pick<WhatsAppWebhookConfig, 'appSecret' | 'appSecretPrevious' | 'verifyPreviousSignatures' | 'verifyPreviousUntil' | 'now'>,
   request: { signature: string | undefined; body: Uint8Array },
   replays?: FacebookReplayCache,
 ): Promise<WhatsAppWebhookOutcome> {
-  const appSecretPrevious = config.verifyPreviousSignatures !== false ? config.appSecretPrevious : undefined;
-  if (!metaSignatureOk({ body: request.body, header: request.signature, appSecret: config.appSecret, appSecretPrevious })) return { status: 401, code: 'WEBHOOK_SIGNATURE' };
   const now = (config.now ?? Date.now)();
+  const allowPrevious = isMetaPreviousSignatureAllowed({
+    verifyPrevious: config.verifyPreviousSignatures,
+    verifyPreviousUntil: config.verifyPreviousUntil,
+    now,
+  });
+  const appSecretPrevious = allowPrevious ? config.appSecretPrevious : undefined;
+  if (!metaSignatureOk({ body: request.body, header: request.signature, appSecret: config.appSecret, appSecretPrevious })) return { status: 401, code: 'WEBHOOK_SIGNATURE' };
   let notices: ReturnType<typeof parseWhatsAppNotices>;
   try {
     notices = parseWhatsAppNotices(request.body, now);

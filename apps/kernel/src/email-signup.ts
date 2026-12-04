@@ -48,6 +48,7 @@ export interface EmailSignupFormPublicView {
   slug: string;
   title: string;
   description: string | null;
+  topicId?: string | undefined;
   topicName: string;
   preferenceText: string;
   consentText: string;
@@ -75,6 +76,36 @@ interface SqlConfirmResult {
   preferenceText: string | null;
 }
 
+export function computeSignupFormVersion(
+  form: Pick<
+    EmailSignupFormPublicView,
+    'orgName' | 'slug' | 'title' | 'description' | 'topicId' | 'topicName' | 'preferenceText' | 'consentText' | 'consentTextVersion' | 'doubleOptIn'
+  >,
+): string {
+  return createHash('sha256')
+    .update(form.orgName)
+    .update('\0')
+    .update(form.slug)
+    .update('\0')
+    .update(form.title)
+    .update('\0')
+    .update(form.description ?? '')
+    .update('\0')
+    .update(form.topicId ?? '')
+    .update('\0')
+    .update(form.topicName)
+    .update('\0')
+    .update(form.preferenceText)
+    .update('\0')
+    .update(form.consentTextVersion)
+    .update('\0')
+    .update(form.consentText)
+    .update('\0')
+    .update(form.doubleOptIn ? '1' : '0')
+    .digest('hex')
+    .slice(0, 32);
+}
+
 export async function emailSignupFormView(runtime: Runtime, slug: string): Promise<EmailSignupFormPublicView | null> {
   if (!SLUG.test(slug)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'email', kind: 'signup_form' }, slug))) return null;
@@ -91,6 +122,7 @@ export async function emailSignupFormSubmit(
     email: string;
     name: string | null;
     metaSha256: string;
+    expectedFormVersion?: string | null | undefined;
     mailer?: MailProvider | undefined;
     publicUrl: string;
   },
@@ -105,10 +137,17 @@ export async function emailSignupFormSubmit(
   const rawToken = randomBytes(32).toString('base64url');
   const tokenHash = sha256Hex(rawToken);
   const cleanName = sanitizeContactText(opts.name, 200);
+  const expectedVerConfig =
+    opts.expectedFormVersion === undefined || opts.expectedFormVersion === null
+      ? ''
+      : opts.expectedFormVersion || '__MISSING__';
 
   const result = await runtime.orgless(async (db) => {
     try {
       const { rows } = await sql<{ result: SqlSubmitResult | null }>`
+        WITH _cfg AS MATERIALIZED (
+          SELECT pg_catalog.set_config('ludy_email.expected_form_version', ${expectedVerConfig}, true) AS _v
+        )
         SELECT ludy_email.signup_form_submit(
           ${opts.slug},
           ${emailNorm},
@@ -116,13 +155,21 @@ export async function emailSignupFormSubmit(
           ${tokenHash},
           ${opts.metaSha256}
         ) AS result
+        FROM _cfg
       `.execute(db);
       return rows[0]?.result ?? null;
     } catch (error: unknown) {
-      // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000/22023 into an INTERNAL DomainError.
-      const code = (error as { code?: string }).code;
-      if (code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
-      if (code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ');
+      // Catch inside orgless before Runtime.orgless wraps SQLSTATE 54000/22023/P0001 into an INTERNAL DomainError.
+      const err = error as { code?: string; message?: string };
+      if (err.message?.includes('SIGNUP_FORM_VERSION_CHANGED')) {
+        throw new DomainError(
+          'SIGNUP_FORM_VERSION_CHANGED',
+          409,
+          'Nội dung đồng ý hoặc cấu hình biểu mẫu vừa được cập nhật, vui lòng kiểm tra lại và gửi lại',
+        );
+      }
+      if (err.code === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
+      if (err.code === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin đăng ký không hợp lệ');
       throw error;
     }
   });
@@ -227,6 +274,7 @@ function pageShell(title: string, bodyHtml: string, brand = DEFAULT_BRAND_NAME, 
     input[type="email"], input[type="text"] { width: 100%; box-sizing: border-box; min-height: 44px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 16px; margin-bottom: 14px; }
     .consent { font-size: 13px; color: #334155; background: #f1f5f9; padding: 12px; border-radius: 8px; margin-bottom: 16px; line-height: 1.5; }
     .error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; }
+    .notice { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; padding: 12px 14px; border-radius: 8px; font-size: 13px; line-height: 1.5; margin-bottom: 14px; }
     .ok { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; padding: 12px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; }
     button { width: 100%; padding: 11px 16px; background: #0f172a; color: #ffffff; border: 0; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; min-height: 44px; }
     button:hover { background: #1e293b; }
@@ -247,6 +295,7 @@ export function renderSignupFormPage(opts: {
   turnstileSiteKey?: string | null | undefined;
   submitted?: { status: string; doubleOptIn: boolean } | undefined;
   errorMessage?: string | undefined;
+  staleForm?: boolean | undefined;
 }): string {
   const f = opts.form;
   const header = `<h1>${escapeHtml(f.title)}</h1><p class="meta">${escapeHtml(f.orgName)} · Chủ đề: ${escapeHtml(f.topicName)}</p>`;
@@ -257,10 +306,15 @@ export function renderSignupFormPage(opts: {
       : 'Đăng ký nhận email thành công.';
     return pageShell(f.title, `${header}<div class="ok" role="status">${escapeHtml(msg)}</div>`, opts.brand);
   }
+  const staleNotice = opts.staleForm
+    ? `<div class="notice" role="status">Nội dung đồng ý hoặc cấu hình biểu mẫu vừa được cập nhật kể từ khi bạn mở trang. Vui lòng kiểm tra lại và gửi lại.<br />Form consent text or settings changed since you opened this page. Please review and submit again.</div>`
+    : '';
   const err = opts.errorMessage ? `<div class="error" role="alert">${escapeHtml(opts.errorMessage)}</div>` : '';
   const turnstileBox = opts.turnstileSiteKey ? `<div class="cf-turnstile" data-sitekey="${escapeHtml(opts.turnstileSiteKey)}" style="margin-bottom:14px"></div>` : '';
+  const formVersion = computeSignupFormVersion(f);
   const formHtml = `
     <form method="post" action="/-/f/${escapeHtml(encodeURIComponent(f.slug))}">
+      <input type="hidden" name="formVersion" value="${escapeHtml(formVersion)}" />
       <label for="email">Địa chỉ email</label>
       <input id="email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="ten@example.com" />
       <label for="name">Họ và tên (không bắt buộc)</label>
@@ -269,7 +323,7 @@ export function renderSignupFormPage(opts: {
       ${turnstileBox}
       <button type="submit">${f.doubleOptIn ? 'Đăng ký và nhận email xác nhận' : 'Đăng ký nhận email'}</button>
     </form>`;
-  return pageShell(f.title, `${header}${desc}${err}${formHtml}`, opts.brand, opts.turnstileSiteKey ?? null);
+  return pageShell(f.title, `${header}${desc}${staleNotice}${err}${formHtml}`, opts.brand, opts.turnstileSiteKey ?? null);
 }
 
 export function renderSignupConfirmPromptPage(opts: { token: string; brand?: string | undefined }): string {

@@ -215,6 +215,7 @@ import { FACEBOOK_SIGNATURE_HEADER, FACEBOOK_WEBHOOK_PATH, FacebookReplayCache, 
 import { WHATSAPP_SIGNATURE_HEADER, WHATSAPP_WEBHOOK_PATH, WhatsAppReplayCache, acceptWhatsAppWebhook, verifyWhatsAppWebhookChallenge, type WhatsAppWebhookConfig } from './whatsapp-webhook.ts';
 import { ADS_DELETION_PATH, MAX_ADS_DELETION_BYTES } from './ads-deletion.ts';
 import { acceptMetaDeletion, metaDeletionStatus, renderMetaDeletionStatus } from './meta-deletion.ts';
+import { mergeAppPreviousCutover, resolveMetaPreviousPolicies, type MetaPreviousUntilInput } from './meta-previous-signatures.ts';
 import type { BankFeedProvider } from '@ludy/bank-feed';
 import { createInviteMailSender } from './invite-mail.ts';
 import { createCredentialBroker } from './credentials.ts';
@@ -392,6 +393,7 @@ import {
   emailUnsubscribeView,
   renderGenericUnsubscribePage,
   renderUnsubscribePage,
+  UNSUBSCRIBE_PREFS_MAX_BODY,
   type UnsubscribeAction,
 } from './email-unsubscribe.ts';
 import { createTurnstileVerifier, type TurnstileVerifier } from './turnstile.ts';
@@ -536,10 +538,10 @@ export interface HttpDeps {
   whatsappReplays?: WhatsAppReplayCache;
   // Meta's data deletion callback for the Ads connection (plan section 9, #2219): the app secret (and previous secret, #2776) that signs the request. Unset
   // (no Meta ads app configured): the route does not exist. With ads installed only.
-  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
+  adsDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined; verifyPreviousUntil?: MetaPreviousUntilInput };
   // The app that runs ads (the write connection's), when it is set (#2366): the same callback also verifies a request signed by it, and a
   // person's write grant is found by the hash keyed with its secret (and previous secret, #2776). With ads installed only.
-  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined };
+  adsWriteDeletion?: { appSecret: string; appSecretPrevious?: string | undefined; verifyPreviousSignatures?: boolean | undefined; verifyPreviousUntil?: MetaPreviousUntilInput };
   // The Pages app's secret for the conversations of the Facebook Pages and Instagram accounts, answered by the same callback (CV6, #2305).
   // The Threads app's secret rides along (#3138): a Threads-only deployment has no Pages secret, so appSecret is optional.
   conversationsDeletion?: {
@@ -550,6 +552,13 @@ export interface HttpDeps {
     threadsAppSecret?: string | undefined;
     threadsAppSecretPrevious?: string | undefined;
     verifyPreviousSignatures?: boolean | undefined;
+    verifyPreviousUntil?: MetaPreviousUntilInput;
+    pagesVerifyPrevious?: boolean | undefined;
+    pagesVerifyPreviousUntil?: MetaPreviousUntilInput;
+    instagramVerifyPrevious?: boolean | undefined;
+    instagramVerifyPreviousUntil?: MetaPreviousUntilInput;
+    threadsVerifyPrevious?: boolean | undefined;
+    threadsVerifyPreviousUntil?: MetaPreviousUntilInput;
   };
   // Requests per minute per client address for that callback and its status page.
   adsDeletionLimit?: RateLimiter;
@@ -1987,7 +1996,9 @@ export function createHttpApp(deps: HttpDeps) {
     );
   }
 
-  const metaPreviousSignatures = config.CHANNEL_META_PREVIOUS_SIGNATURES !== 'false';
+  const metaPrevPolicies = resolveMetaPreviousPolicies(config);
+  const primaryConversationPolicy =
+    !config.CHANNEL_META_APP_ID && config.CHANNEL_INSTAGRAM_APP_ID ? metaPrevPolicies.instagram : metaPrevPolicies.pages;
   const facebookWebhook = deps.facebookWebhook;
   if (facebookWebhook) {
     const facebookLimit = deps.facebookWebhookLimit ?? new RateLimiter({ perMinute: FACEBOOK_WEBHOOKS_PER_MINUTE });
@@ -2013,10 +2024,36 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(FACEBOOK_WEBHOOK_PATH, bodyLimit({ maxSize: FACEBOOK_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const webhookConfig =
-          metaPreviousSignatures || facebookWebhook.verifyPreviousSignatures === false
-            ? facebookWebhook
-            : { ...facebookWebhook, verifyPreviousSignatures: false };
+        const pagesCutover = mergeAppPreviousCutover(
+          facebookWebhook.pagesVerifyPrevious,
+          facebookWebhook.pagesVerifyPreviousUntil,
+          facebookWebhook.verifyPreviousSignatures,
+          facebookWebhook.verifyPreviousUntil,
+          primaryConversationPolicy,
+        );
+        const instagramCutover = mergeAppPreviousCutover(
+          facebookWebhook.instagramVerifyPrevious,
+          facebookWebhook.instagramVerifyPreviousUntil,
+          facebookWebhook.verifyPreviousSignatures,
+          facebookWebhook.verifyPreviousUntil,
+          metaPrevPolicies.instagram,
+        );
+        const threadsCutover = mergeAppPreviousCutover(
+          facebookWebhook.threadsVerifyPrevious,
+          facebookWebhook.threadsVerifyPreviousUntil,
+          facebookWebhook.verifyPreviousSignatures,
+          facebookWebhook.verifyPreviousUntil,
+          metaPrevPolicies.threads,
+        );
+        const webhookConfig: FacebookWebhookConfig = {
+          ...facebookWebhook,
+          pagesVerifyPrevious: pagesCutover.verifyPrevious,
+          pagesVerifyPreviousUntil: pagesCutover.verifyPreviousUntil,
+          instagramVerifyPrevious: instagramCutover.verifyPrevious,
+          instagramVerifyPreviousUntil: instagramCutover.verifyPreviousUntil,
+          threadsVerifyPrevious: threadsCutover.verifyPrevious,
+          threadsVerifyPreviousUntil: threadsCutover.verifyPreviousUntil,
+        };
         const outcome = await acceptFacebookWebhook(runtime, webhookConfig, { signature: c.req.header(FACEBOOK_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, facebookReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
@@ -2059,10 +2096,18 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post(WHATSAPP_WEBHOOK_PATH, bodyLimit({ maxSize: WHATSAPP_MAX_NOTICE_BYTES }), async (c) => {
       try {
-        const webhookConfig =
-          metaPreviousSignatures || whatsappWebhook.verifyPreviousSignatures === false
-            ? whatsappWebhook
-            : { ...whatsappWebhook, verifyPreviousSignatures: false };
+        const whatsappCutover = mergeAppPreviousCutover(
+          whatsappWebhook.verifyPreviousSignatures,
+          whatsappWebhook.verifyPreviousUntil,
+          undefined,
+          undefined,
+          metaPrevPolicies.whatsapp,
+        );
+        const webhookConfig: WhatsAppWebhookConfig = {
+          ...whatsappWebhook,
+          verifyPreviousSignatures: whatsappCutover.verifyPrevious,
+          verifyPreviousUntil: whatsappCutover.verifyPreviousUntil,
+        };
         const outcome = await acceptWhatsAppWebhook(runtime, webhookConfig, { signature: c.req.header(WHATSAPP_SIGNATURE_HEADER), body: new Uint8Array(await c.req.arrayBuffer()) }, whatsappReplays);
         if (outcome.status === 200) return c.json({ ok: true }, 200);
         if (outcome.status === 401 || outcome.status === 400) {
@@ -2105,24 +2150,64 @@ export function createHttpApp(deps: HttpDeps) {
       bodyLimit({ maxSize: MAX_ADS_DELETION_BYTES }),
       async (c) => {
         try {
+          const adsCutover = mergeAppPreviousCutover(
+            adsDeletion?.verifyPreviousSignatures,
+            adsDeletion?.verifyPreviousUntil,
+            undefined,
+            undefined,
+            metaPrevPolicies.ads,
+          );
+          const adsWriteCutover = mergeAppPreviousCutover(
+            adsWriteDeletion?.verifyPreviousSignatures,
+            adsWriteDeletion?.verifyPreviousUntil,
+            undefined,
+            undefined,
+            metaPrevPolicies.adsWrite,
+          );
+          const pagesCutover = mergeAppPreviousCutover(
+            conversationsDeletion?.pagesVerifyPrevious,
+            conversationsDeletion?.pagesVerifyPreviousUntil,
+            conversationsDeletion?.verifyPreviousSignatures,
+            conversationsDeletion?.verifyPreviousUntil,
+            primaryConversationPolicy,
+          );
+          const instagramCutover = mergeAppPreviousCutover(
+            conversationsDeletion?.instagramVerifyPrevious,
+            conversationsDeletion?.instagramVerifyPreviousUntil,
+            conversationsDeletion?.verifyPreviousSignatures,
+            conversationsDeletion?.verifyPreviousUntil,
+            metaPrevPolicies.instagram,
+          );
+          const threadsCutover = mergeAppPreviousCutover(
+            conversationsDeletion?.threadsVerifyPrevious,
+            conversationsDeletion?.threadsVerifyPreviousUntil,
+            conversationsDeletion?.verifyPreviousSignatures,
+            conversationsDeletion?.verifyPreviousUntil,
+            metaPrevPolicies.threads,
+          );
           const outcome = await acceptMetaDeletion(
             runtime,
             {
               ads: adsDeletion?.appSecret,
               adsPrevious: adsDeletion?.appSecretPrevious,
-              adsVerifyPrevious: metaPreviousSignatures && adsDeletion?.verifyPreviousSignatures !== false,
+              adsVerifyPrevious: adsCutover.verifyPrevious,
+              adsVerifyPreviousUntil: adsCutover.verifyPreviousUntil,
               adsWrite: adsWriteDeletion?.appSecret,
               adsWritePrevious: adsWriteDeletion?.appSecretPrevious,
-              adsWriteVerifyPrevious: metaPreviousSignatures && adsWriteDeletion?.verifyPreviousSignatures !== false,
+              adsWriteVerifyPrevious: adsWriteCutover.verifyPrevious,
+              adsWriteVerifyPreviousUntil: adsWriteCutover.verifyPreviousUntil,
               conversations: conversationsDeletion?.appSecret,
               conversationsPrevious: conversationsDeletion?.appSecretPrevious,
-              conversationsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              conversationsVerifyPrevious: pagesCutover.verifyPrevious,
+              conversationsVerifyPreviousUntil: pagesCutover.verifyPreviousUntil,
               instagram: conversationsDeletion?.instagramAppSecret,
               instagramPrevious: conversationsDeletion?.instagramAppSecretPrevious,
-              instagramVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              instagramVerifyPrevious: instagramCutover.verifyPrevious,
+              instagramVerifyPreviousUntil: instagramCutover.verifyPreviousUntil,
               threads: conversationsDeletion?.threadsAppSecret,
               threadsPrevious: conversationsDeletion?.threadsAppSecretPrevious,
-              threadsVerifyPrevious: metaPreviousSignatures && conversationsDeletion?.verifyPreviousSignatures !== false,
+              threadsVerifyPrevious: threadsCutover.verifyPrevious,
+              threadsVerifyPreviousUntil: threadsCutover.verifyPreviousUntil,
             },
             await c.req.text(),
           );
@@ -3939,6 +4024,7 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         let email = '';
         let name: string | null = null;
+        let formVersion: string | undefined;
         let turnstileToken: unknown;
         if (isJson) {
           const body: unknown = await c.req.json().catch(() => null);
@@ -3946,12 +4032,14 @@ export function createHttpApp(deps: HttpDeps) {
             const obj = body as Record<string, unknown>;
             if (typeof obj.email === 'string') email = obj.email;
             if (typeof obj.name === 'string') name = obj.name;
+            if (obj.formVersion !== undefined) formVersion = typeof obj.formVersion === 'string' ? obj.formVersion : '';
             turnstileToken = obj.turnstile;
           }
         } else {
           const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
           if (typeof body.email === 'string') email = body.email;
           if (typeof body.name === 'string') name = body.name;
+          if (body.formVersion !== undefined) formVersion = typeof body.formVersion === 'string' ? body.formVersion : '';
           turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
         }
         if (emailTurnstile) {
@@ -3969,8 +4057,9 @@ export function createHttpApp(deps: HttpDeps) {
           email,
           name,
           metaSha256,
+          expectedFormVersion: isJson ? formVersion : (formVersion ?? ''),
           mailer: deps.mailer,
-          publicUrl: appUrl(config),
+          publicUrl: config.PUBLIC_URL,
         });
         if (!submitted) return emailNotFound(c);
         if (isJson) {
@@ -3984,7 +4073,7 @@ export function createHttpApp(deps: HttpDeps) {
           emailPageHeaders(false),
         );
       } catch (error) {
-        if (!isJson && error instanceof DomainError && error.code === 'INVALID_EMAIL') {
+        if (!isJson && error instanceof DomainError && (error.code === 'INVALID_EMAIL' || error.code === 'SIGNUP_FORM_VERSION_CHANGED')) {
           const form = await emailSignupFormView(runtime, slug);
           if (!form) return emailNotFound(c);
           return c.html(
@@ -3992,9 +4081,9 @@ export function createHttpApp(deps: HttpDeps) {
               form,
               brand: config.BRAND_NAME,
               turnstileSiteKey: emailTurnstileSiteKey,
-              errorMessage: error.message,
+              ...(error.code === 'SIGNUP_FORM_VERSION_CHANGED' ? { staleForm: true } : { errorMessage: error.message }),
             }),
-            422,
+            error.code === 'SIGNUP_FORM_VERSION_CHANGED' ? 409 : 422,
             emailPageHeaders(Boolean(emailTurnstileSiteKey)),
           );
         }
@@ -4024,7 +4113,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    app.post('/-/u/:token', bodyLimit({ maxSize: 16_384 }), async (c) => {
+    app.post('/-/u/:token', bodyLimit({ maxSize: UNSUBSCRIBE_PREFS_MAX_BODY }), async (c) => {
       const limited = emailBudget(c, emailUnsubscribePosts);
       if (limited) return limited;
       c.header('cache-control', 'no-store');
@@ -4053,10 +4142,11 @@ export function createHttpApp(deps: HttpDeps) {
 
         let optInTopicIds: string[] = [];
         let optOutTopicIds: string[] = [];
+        let submittedVersion: string | null = null;
         if (action === 'preferences') {
           const current = await emailUnsubscribeView(runtime, token, unsubscribeKeyRing);
           if (!current) return genericUnsubscribeResponse();
-          const submittedVersion = pickSingle(rawBody.prefsVersion);
+          submittedVersion = pickSingle(rawBody.prefsVersion);
           if (submittedVersion === null || submittedVersion !== computePreferencesVersion(current.state.topics)) {
             return c.html(
               renderUnsubscribePage({ token, state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
@@ -4091,6 +4181,7 @@ export function createHttpApp(deps: HttpDeps) {
           action,
           optInTopicIds,
           optOutTopicIds,
+          ...(action === 'preferences' ? { expectedPrefsVersion: submittedVersion ?? '' } : {}),
         });
         if (!applied) return genericUnsubscribeResponse();
         return c.html(
@@ -4099,6 +4190,15 @@ export function createHttpApp(deps: HttpDeps) {
           EMAIL_UNSUBSCRIBE_HEADERS,
         );
       } catch (error) {
+        if (error instanceof DomainError && error.code === 'PREFS_VERSION_CHANGED') {
+          const current = await emailUnsubscribeView(runtime, c.req.param('token'), unsubscribeKeyRing);
+          if (!current) return genericUnsubscribeResponse();
+          return c.html(
+            renderUnsubscribePage({ token: c.req.param('token'), state: current.state, stalePreferences: true, brand: config.BRAND_NAME }),
+            200,
+            EMAIL_UNSUBSCRIBE_HEADERS,
+          );
+        }
         return problem(c, error);
       }
     });

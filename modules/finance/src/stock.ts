@@ -4,14 +4,14 @@
 //   its unit and its account (the database says so too).
 // - finance.stock_item.set_active (same roles; R1): deactivates an item or brings it back. An item is never deleted.
 // - finance.stock_alias.teach / forget (same roles; R1): the names a source uses for an item and the factor to its unit.
-// - finance.stock_move.reverse (same roles; R1): the correction of a move, which is a reversing move of the opposite quantity; moves are append-only and written only here
+// - finance.stock_move.reverse (same roles; R1; the reason is required and goes to the audit trail, #2618 L3): the correction of a move, which is a reversing move of the opposite quantity; moves are append-only and written only here
 //   and by the lines of a posted document (stock-lines.ts: the posting, finance.stock.assign and the void of a document), always through writeStockMove.
 // - finance.stock_item.list / finance.stock_move.list: every member reads. On hand is the sum of an item's moves, computed here, never a column.
-// Quantities are decimal strings (numeric(20,6) in the database) and sums go through decimal.js; audit facts carry ids and counts, never a name.
+// Quantities are decimal strings (numeric(20,6) in the database) and sums go through decimal.js; audit facts carry ids and counts, never a name (the one free text is the reason a person gives for a reversal, #2618).
 import { sql } from 'kysely';
 import { money } from '@ludy/l10n-vn';
 import { z } from 'zod';
-import { zId, zStockAliasTeach, zStockItemInput, zStockMoveReturn, type StockItem, type StockMove } from '@ludy/kernel-contract';
+import { zId, zStockAliasTeach, zStockItemInput, zStockMoveReturn, zStockMoveReverse, type StockItem, type StockMove } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
@@ -285,7 +285,7 @@ export const stockAliasForget = defineCommand({
 
 export const stockMoveReverse = defineCommand({
   name: 'finance.stock_move.reverse',
-  input: z.strictObject({ moveId: zId }),
+  input: zStockMoveReverse,
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
@@ -311,7 +311,7 @@ export const stockMoveReverse = defineCommand({
     // Two reversals at once: the second meets the unique index (a move is reversed once), and the move rows cannot be locked here (the tenant role only reads and inserts).
     try {
       const id = await writeStockMove(ctx, { itemId: move.item_id, date: await databaseToday(ctx.trx), quantity: oppositeQuantity(move.quantity), source: { type: 'reversal', reversesMoveId: move.id } });
-      ctx.audit({ moveId: move.id, reversalId: id });
+      ctx.audit({ moveId: move.id, reversalId: id, reason: input.reason });
       return { id };
     } catch (error) {
       if (pgCode(error) === '23505') throw new DomainError('STOCK_MOVE_REVERSED', 409, 'Phát sinh kho này đã được đảo');

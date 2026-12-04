@@ -332,8 +332,11 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
+  'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
+  'ludy_projects.project_task_label': ProjectsProjectTaskLabelTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_board': ProjectsRoadmapBoardTable;
@@ -3976,6 +3979,8 @@ export interface KernelMailSuppressionTable {
   lifted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   lifted_by: string | null;
   lift_reason: string | null;
+  last_unsubscribed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  last_blocked_at: ColumnType<Date | null, Date | string | null, NotGranted>;
 }
 
 /** ludy_kernel.mcp_member_table */
@@ -5414,6 +5419,17 @@ export interface ProjectsProjectCycleTaskHistoryTable {
   left_reason: string | null;
 }
 
+/** ludy_projects.project_label */
+export interface ProjectsProjectLabelTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  name: string;
+  color_token: Generated<string>;
+  description: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_member */
 export interface ProjectsProjectMemberTable {
   org_id: string;
@@ -5421,6 +5437,21 @@ export interface ProjectsProjectMemberTable {
   project_id: string;
   user_id: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_milestone */
+export interface ProjectsProjectMilestoneTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  name: string;
+  description: string | null;
+  target_on: string | null;
+  status: Generated<string>;
+  sort_key: string;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project */
@@ -5440,6 +5471,16 @@ export interface ProjectsProjectTable {
   cycle_duration_weeks: Generated<number>;
   points_enabled: Generated<boolean>;
   visibility: Generated<string>;
+}
+
+/** ludy_projects.project_task_label */
+export interface ProjectsProjectTaskLabelTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  project_task_id: ColumnType<string, string, NotGranted>;
+  label_id: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_projects.project_task */
@@ -5462,6 +5503,9 @@ export interface ProjectsProjectTaskTable {
   story_points: number | null;
   task_number: number | null;
   estimated_minutes: number | null;
+  priority: Generated<string>;
+  issue_type: Generated<string>;
+  milestone_id: string | null;
 }
 
 /** ludy_projects.project_triage_item */
@@ -5870,9 +5914,9 @@ export interface SignEnvelopeTable {
   routing_mode: Generated<string>;
   source_kind: Generated<string>;
   source_id: string | null;
-  source_file_id: string;
-  source_storage_key: string;
-  source_generation: string;
+  source_file_id: string | null;
+  source_storage_key: string | null;
+  source_generation: string | null;
   source_sha256: string;
   inspect_status: Generated<string>;
   inspect_error: string | null;

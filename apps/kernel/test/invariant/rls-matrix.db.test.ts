@@ -90,7 +90,7 @@ const MACHINERY = new Set([
   'ludy_kernel.subject_key',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
   'ludy_meetings.media_key',
-  // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Its table landed in #6089, which removed it from PENDING_TABLES.
   'ludy_meetings.bot_session',
   // #3164 (meetings integrations A6): a member's own webhook for the minutes they publish (address and sealed secret) and its deliveries, a body that is wiped when the delivery settles:
   // reached only by definers, no login role grant. Land before their tables (PENDING_TABLES).
@@ -155,16 +155,11 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #6080 (L4b-2, ADR-0052): the session of a meeting bot (recorder, one meeting, expiry, status) and the hash of its single-use capture grant (org_id, apply_tenant_rls; definer-only machinery).
-  'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6290 / #6338 Step 0 (Projects Software Core, ADR-0064): Slice 1 (#6339) adds project_label, project_milestone, project_task_label;
+  // #6290 / #6338 Step 0 (Projects Software Core, ADR-0064): Slice 1 (#6339) tables landed;
   // Slice 2 (#6340) adds project_issue_template, task_attachment, and MACHINERY task_attachment_blob_cleanup.
   'ludy_projects.project_issue_template',
-  'ludy_projects.project_label',
-  'ludy_projects.project_milestone',
-  'ludy_projects.project_task_label',
   'ludy_projects.task_attachment',
   'ludy_projects.task_attachment_blob_cleanup',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
