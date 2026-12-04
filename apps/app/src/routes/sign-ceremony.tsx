@@ -20,20 +20,26 @@ import {
   CeremonyCommentsTrigger,
 } from '../components/sign/ceremony-comments-drawer.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
+import {
+  getBrandedCtaAttributes,
+  SignBrandedFooter,
+  SignBrandedHeader,
+} from '../components/sign/sign-public-branding.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { StampPadModal } from '../components/sign/stamp-pad-modal.tsx';
-import { ErrorText, isEmailAddress, ListSkeleton, Logo, ScreenTitle } from '../components/ui.tsx';
+import { ErrorText, isEmailAddress, ListSkeleton, ScreenTitle } from '../components/ui.tsx';
 import {
   loadCeremonyWorkspaceProfiles,
   publicSignApi,
   PublicSignError,
-  saveCeremonyMemberSignature,
   type PublicFieldSubmission,
   type PublicSignField,
   type PublicSignFieldAttachment,
   type PublicSignViewState,
   type SignMemberSignatureItem,
   type SignOrgStampItem,
+  type SignPublicBranding,
+  saveCeremonyMemberSignature,
 } from '../lib/sign-api.ts';
 import { SIGN_ATTACHMENT_MAX_BYTES, isChoiceFieldType, type SignSignerRole } from '../lib/sign-fields.ts';
 import {
@@ -293,10 +299,12 @@ export function buildOtpRequiredViewState(input: {
   orgName: string;
   title: string;
   inPerson?: boolean;
+  branding?: SignPublicBranding | null | undefined;
 }): Extract<PublicSignViewState, { state: 'otp_required' }> {
   return {
     state: 'otp_required',
     orgName: input.orgName,
+    ...(input.branding !== undefined ? { branding: input.branding } : {}),
     title: input.title,
     maskedEmail: null,
     ...(input.inPerson ? { inPerson: true } : {}),
@@ -829,6 +837,7 @@ export function SignCeremonyPage() {
                 orgName: view.orgName,
                 title: view.title,
                 inPerson: Boolean(inPersonModeRef.current || hasInPersonQueryFlag() || view.inPerson),
+                branding: view.branding,
               }),
             );
           } else {
@@ -1104,6 +1113,7 @@ export function SignCeremonyPage() {
                 orgName: viewState.orgName,
                 title: viewState.title,
                 inPerson: Boolean(inPersonMode || viewState.inPerson),
+                branding: viewState.branding,
               }),
             );
           } else {
@@ -1171,6 +1181,7 @@ export function SignCeremonyPage() {
         toast(t(isApproverCeremony ? 'approverSubmitSuccessToast' : 'submitSuccessToast'));
         setViewState({
           state: 'already_completed',
+          ...(viewState.branding !== undefined ? { branding: viewState.branding } : {}),
           title: viewState.title,
           status: 'completed',
           signerRole: isApproverCeremony ? 'approver' : 'signer',
@@ -1190,6 +1201,7 @@ export function SignCeremonyPage() {
               orgName: viewState.orgName,
               title: viewState.title,
               inPerson: Boolean(inPersonMode || viewState.inPerson),
+              branding: viewState.branding,
             }),
           );
           toast(t('otpInvalid'), 'error');
@@ -1229,6 +1241,7 @@ export function SignCeremonyPage() {
       toast(t(isApproverCeremony ? 'approverDeclineSuccessToast' : 'declineSuccessToast'));
       setViewState({
         state: 'declined',
+        ...(viewState.branding !== undefined ? { branding: viewState.branding } : {}),
         title: viewState.title,
         status: 'declined',
         signerRole: isApproverCeremony ? 'approver' : 'signer',
@@ -1286,6 +1299,7 @@ export function SignCeremonyPage() {
       toast(t('delegateSuccessToast'));
       setViewState({
         state: 'delegated',
+        ...(viewState.branding !== undefined ? { branding: viewState.branding } : {}),
         title: viewState.title,
         delegateName: res.delegateName,
         maskedDelegateEmail: res.maskedDelegateEmail,
@@ -1417,28 +1431,32 @@ export function SignCeremonyPage() {
   }, [qrOpen, qrHandoffEligible, token, readyTitle, tQr]);
 
   const qrSigningUrl = qrHandoffEligible && token ? buildSigningUrl(token) : '';
+  const activeBranding = viewState?.branding ?? null;
+  const activeOrgName = viewState && 'orgName' in viewState ? viewState.orgName : null;
+  const otpCtaBrand = getBrandedCtaAttributes(activeBranding);
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
       <ScreenTitle name={viewState?.title ?? qrHandoffEndedTitle ?? t('invalidTitle')} />
 
-      <header className="border-b bg-card px-4 py-3">
-        <div className="mx-auto flex max-w-3xl flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Logo />
-            {isInPerson ? (
-              <Badge variant="brand" data-testid="ceremony-header-in-person-badge">
-                {t('inPersonBadge')}
-              </Badge>
-            ) : null}
-          </div>
+      <SignBrandedHeader
+        branding={activeBranding}
+        orgName={activeOrgName}
+        badgeContent={
+          isInPerson ? (
+            <Badge variant="brand" data-testid="ceremony-header-in-person-badge">
+              {t('inPersonBadge')}
+            </Badge>
+          ) : null
+        }
+        rightContent={
           <span className="text-xs leading-relaxed text-muted-foreground">
             {isInPerson ? t('inPersonSecurityNote') : t('securityNote')}
           </span>
-        </div>
-      </header>
+        }
+      />
 
-      <main className="mx-auto max-w-3xl px-3 py-5 pb-28 sm:px-6">
+      <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-5 pb-28 sm:px-6">
         {qrHandoffEndedTitle !== null ? (
           <SignCeremonyQrEndedCard title={qrHandoffEndedTitle} />
         ) : !token || viewError ? (
@@ -1582,7 +1600,9 @@ export function SignCeremonyPage() {
                 </div>
                 <Button
                   type="submit"
-                  className="min-h-11 w-full"
+                  className={cn('min-h-11 w-full', otpCtaBrand.className)}
+                  style={otpCtaBrand.style}
+                  {...(otpCtaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': otpCtaBrand['data-sign-branded-cta'] } : {})}
                   disabled={otpCode.trim().length < 6}
                   loading={otpVerifying}
                   data-testid="otp-verify-btn"
@@ -1736,6 +1756,8 @@ export function SignCeremonyPage() {
         ) : null}
       </main>
 
+      <SignBrandedFooter branding={activeBranding} />
+
       {qrHandoffEligible && viewState?.state === 'ready' ? (
         <SignQrModal
           open={qrOpen}
@@ -1830,6 +1852,7 @@ export interface SignCeremonyReadyViewProps {
 
 export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const { viewState, answers } = props;
+  const submitCtaBrand = getBrandedCtaAttributes(viewState.branding);
   const t = useTranslations('sign.ceremony');
   const tPacket = useTranslations('sign.packet');
   const tQr = useTranslations('sign.qrHandoff');
@@ -2483,7 +2506,9 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
             </div>
             <Button
               type="button"
-              className="min-h-11"
+              className={cn('min-h-11', submitCtaBrand.className)}
+              style={submitCtaBrand.style}
+              {...(submitCtaBrand['data-sign-branded-cta'] ? { 'data-sign-branded-cta': submitCtaBrand['data-sign-branded-cta'] } : {})}
               disabled={!props.canSubmit}
               loading={props.submitting}
               onClick={props.onSubmit}
