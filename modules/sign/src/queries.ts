@@ -489,42 +489,49 @@ export const envelopeGet = defineQuery({
     }
 
     const fields = await ctx.trx
-      .selectFrom('ludy_sign.field')
+      .selectFrom('ludy_sign.field as f')
+      .leftJoin('ludy_sign.envelope_document as d', (join) =>
+        join
+          .onRef('d.org_id', '=', 'f.org_id')
+          .onRef('d.envelope_id', '=', 'f.envelope_id')
+          .onRef('d.id', '=', 'f.document_id'),
+      )
       .select([
-        'id',
-        'envelope_id',
-        'document_id',
-        'signer_id',
-        'field_type',
-        'page_number',
-        'x_norm',
-        'y_norm',
-        'w_norm',
-        'h_norm',
-        'label',
-        'required',
-        'proposed_by_ai',
-        'font_size_pt',
-        'options_json',
-        'field_key',
-        'condition_json',
-        'formula_json',
-        'value_text',
-        'value_checked',
-        'attachment_file_id',
-        'attachment_filename',
-        'attachment_content_type',
-        'attachment_size_bytes',
-        'attachment_sha256',
-        'filled_at',
-        'created_at',
-        'updated_at',
+        'f.id',
+        'f.envelope_id',
+        'f.document_id',
+        'f.signer_id',
+        'f.field_type',
+        'f.page_number',
+        'f.x_norm',
+        'f.y_norm',
+        'f.w_norm',
+        'f.h_norm',
+        'f.label',
+        'f.required',
+        'f.proposed_by_ai',
+        'f.font_size_pt',
+        'f.options_json',
+        'f.field_key',
+        'f.condition_json',
+        'f.formula_json',
+        'f.value_text',
+        'f.value_checked',
+        'f.attachment_file_id',
+        'f.attachment_filename',
+        'f.attachment_content_type',
+        'f.attachment_size_bytes',
+        'f.attachment_sha256',
+        'f.filled_at',
+        'f.created_at',
+        'f.updated_at',
       ])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', '=', env.id)
-      .orderBy('page_number', 'asc')
-      .orderBy('created_at', 'asc')
-      .orderBy('id', 'asc')
+      .where('f.org_id', '=', ctx.orgId)
+      .where('f.envelope_id', '=', env.id)
+      .orderBy(sql`COALESCE(d.doc_index, 0)`, 'asc')
+      .orderBy('f.page_number', 'asc')
+      .orderBy('f.created_at', 'asc')
+      .orderBy('f.id', 'asc')
       .execute();
 
     const docRows = await ctx.trx
