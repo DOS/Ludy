@@ -2278,6 +2278,7 @@ async function runGroundedAsk<TLine>(
       );
       checked = result.answer;
     } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return { state: 'failed', errorCode: 'AI_STOPPED', sentences: [], sources: [], hits, dropped: 0 };
       // Any failure before the answer is named by a fixed code and stored as the run's failed result: the run must not stay open.
       return await fail(error instanceof SummaryModelError ? 'ASK_TIMEOUT' : askCodeOf(error));
     }

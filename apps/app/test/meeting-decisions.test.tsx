@@ -417,6 +417,8 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
 
     await act(async () => {
       if (textarea) typeTextarea(textarea, 'Chiết khấu hợp đồng năm bao nhiêu?');
+    });
+    await act(async () => {
       if (askForm) submitForm(askForm);
       await flushAsync();
     });

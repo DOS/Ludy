@@ -171,7 +171,7 @@ export function MeetingDecisionsAsk({ slug, filters }: { slug: string; filters: 
             loading={ask.isPending}
             disabled={ask.isPending}
             blockedReason={blocked !== null ? ta(`blocked.${blocked}`) : null}
-            blockedReasonId={blocked !== null ? blockedId : undefined}
+            {...(blocked !== null ? { blockedReasonId: blockedId } : {})}
             data-testid="decision-ask-submit"
           >
             {t('submit')}

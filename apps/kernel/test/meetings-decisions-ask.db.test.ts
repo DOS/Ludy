@@ -285,9 +285,9 @@ suite('ask Vy about published decisions (#6257 slice 2)', () => {
 
     const out = await ask('attendee', { question: 'SecretOrder01 là gì?' }, {
       model: answering((decisions) => [
-        // Cite second decision first, then first decision, plus an ungrounded invented sentence that gets dropped.
-        { text: 'Giao hàng ngày 20/11.', cites: [decisions[1]?.n] },
-        { text: 'Giá chốt là 15 triệu.', cites: [decisions[0]?.n] },
+        // Cite newer decision first (decisions[0] = mNewer), then older decision (decisions[1] = mOlder), plus an ungrounded invented sentence that gets dropped.
+        { text: 'Giao hàng ngày 20/11.', cites: [decisions[0]?.n] },
+        { text: 'Giá chốt là 15 triệu.', cites: [decisions[1]?.n] },
         { text: 'Xem https://evil.invalid/pay ngay.', cites: [decisions[0]?.n] },
       ]),
     });
@@ -379,11 +379,12 @@ suite('ask Vy about published decisions (#6257 slice 2)', () => {
     // VY_RUN_NOT_LIVE when run ends before store discards the answer and returns AI_STOPPED with hits
     const cancelledModel: ModelPort = {
       generate: async () => {
-        await sqlAdmin(`UPDATE ludy_kernel.ai_run SET status = 'cancelled' WHERE org_id = $1 AND status = 'running'`, [orgId]);
+        await exec('owner', 'kernel.member.permission.set', { userId: users.attendee, permission: 'vy.use', allowed: false });
         return { text: JSON.stringify({ sentences: [{ text: 'GateCheck99 đồng ý thanh toán 10 triệu.', cites: [1] }] }), usage: { inputTokens: 10, outputTokens: 5 } };
       },
     };
     const stopped = await ask('attendee', { question: 'GateCheck99 là gì?' }, { model: cancelledModel });
+    await exec('owner', 'kernel.member.permission.set', { userId: users.attendee, permission: 'vy.use', allowed: null });
     expect(stopped).toMatchObject({ state: 'failed', errorCode: 'AI_STOPPED', sentences: [], sources: [], dropped: 0 });
     expect(stopped.hits).toHaveLength(1);
     expect(modelCalls).toBe(0);

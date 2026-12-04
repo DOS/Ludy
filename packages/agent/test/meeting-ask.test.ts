@@ -306,7 +306,7 @@ describe('askAcrossDecisions (#6257 slice 2)', () => {
     expect(checkDecisionSentence(sentence('Cuộc họp 99 chốt gói chuẩn.', [1]), lines)).toBeNull();
     expect(checkDecisionSentence(sentence('Ngày 14 áp dụng gói chuẩn.', [1]), lines)).toBeNull();
     // Ungrounded written number words and weekday/relative date words are dropped.
-    expect(checkDecisionSentence(sentence('Áp dụng cho hai khách mới.', [1]), lines)).toBeNull();
+    expect(checkDecisionSentence(sentence('Áp dụng gói chuẩn trong hai tháng.', [1]), lines)).toBeNull();
     expect(checkDecisionSentence(sentence('Áp dụng gói chuẩn từ tuần sau.', [1]), lines)).toBeNull();
     // Grounded weekday present in line.text is kept.
     expect(checkDecisionSentence(sentence('Áp dụng gói chuẩn vào thứ Sáu.', [1]), lines)).toEqual({ text: 'Áp dụng gói chuẩn vào thứ Sáu.', cites: [1] });
