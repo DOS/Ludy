@@ -2691,11 +2691,11 @@ export interface HrEmployeeCertificateTable {
   renewal_reminder_days: Generated<number>;
   note: string | null;
   status: Generated<string>;
-  renewed_from_id: ColumnType<string | null, string | null | undefined, NotGranted>;
-  revoked_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  renewed_from_id: ColumnType<string | null, string | null, NotGranted>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   revoked_by: string | null;
   revoke_reason: string | null;
-  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
