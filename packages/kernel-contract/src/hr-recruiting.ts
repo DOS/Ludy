@@ -3,6 +3,7 @@
 // and Ly screening brief (#3425, part of #3403 Stage 3 slice 3b-2).
 import { z } from 'zod';
 import { zTimeZone } from './calendar.ts';
+import { zHrRecruitingReturningDelta } from './hr-stage9d.ts';
 import {
   HR_CONTRACT_FORMS,
   HR_CONTRACT_TYPES,
@@ -207,6 +208,7 @@ export const zHrCandidateView = z.strictObject({
   hiredEmployeeId: zId.nullable(),
   hiredAt: zInstant.nullable(),
   erasedAt: zInstant.nullable(),
+  returningCount: z.number().int().nonnegative().optional(),
   createdAt: zInstant,
   updatedAt: zInstant,
 });
@@ -240,6 +242,7 @@ export const zHrCandidateAdd = z.strictObject({
   agreedWage: zHrWage.nullable().optional(),
   plannedStartOn: zLocalDate.nullable().optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
+  pdplConsent: z.boolean().optional(),
 });
 export type HrCandidateAdd = z.input<typeof zHrCandidateAdd>;
 
@@ -420,6 +423,8 @@ export const zHrRecruitingBriefResult = z.strictObject({
   strengths: z.array(z.string()),
   risks: z.array(z.string()),
   interviewQuestions: z.array(z.string()),
+  returningDelta: zHrRecruitingReturningDelta.nullable().optional(),
+  autoRejected: z.literal(false).optional(),
   ai: z.strictObject({
     ok: z.boolean(),
     reason: z.enum(HR_RECRUITING_BRIEF_REASONS),

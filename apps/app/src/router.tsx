@@ -1,4 +1,4 @@
-import { CAREERS_PAGE_PREFIX, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, notFound, redirect, type ErrorComponentProps } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
@@ -131,6 +131,7 @@ import { Toaster } from './components/toaster.tsx';
 import { VersionBanner } from './components/version-banner.tsx';
 import { FixedAssetsPage } from './routes/fixed-assets.tsx';
 import { SignCeremonyPage } from './routes/sign-ceremony.tsx';
+import { SignBulkBatchDetailPage, SignBulkPage, parseSignBulkSearch } from './routes/sign-bulk.tsx';
 import { SignDirectPage } from './routes/sign-direct.tsx';
 import { SignEnvelopeDetailPage } from './routes/sign-envelope-detail.tsx';
 import { SignEnvelopesPage } from './routes/sign-envelopes.tsx';
@@ -147,6 +148,7 @@ import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boo
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
 import { PublicPortalPage } from './routes/portal.$token.tsx';
 import { PublicCareersPage } from './routes/careers-public.tsx';
+import { InterviewBookingPublicPage } from './routes/interview-booking-public.tsx';
 
 async function requireSession() {
   await enforceSessionGuard({
@@ -380,6 +382,14 @@ const publicCareersRoute = createRoute({
     const { orgSlug } = publicCareersRoute.useParams();
     return <PublicCareersPage orgSlug={orgSlug} />;
   },
+});
+
+// 1-time candidate interview slot-picker page (#6012, Stage 9D): /-/interview#<token>, no account and zero CAPTCHA.
+const publicInterviewBookingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: HR_INTERVIEW_BOOKING_PAGE_PATH,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: InterviewBookingPublicPage,
 });
 
 // Accept links are /-/invite#<token>. The token is moved from the address bar to storage before the sign-in
@@ -883,6 +893,17 @@ const projectDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: '
 const signEnvelopesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes', component: SignEnvelopesPage });
 const signEnvelopeDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes/$id', component: SignEnvelopeDetailPage });
 const signTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/templates', component: SignTemplatesPage });
+const signBulkRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'sign/bulk',
+  validateSearch: parseSignBulkSearch,
+  component: SignBulkPage,
+});
+const signBulkDetailRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'sign/bulk/$batchId',
+  component: SignBulkBatchDetailPage,
+});
 const signVerifyRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/verify', component: SignVerifyPage });
 const signSettingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/settings', component: SignSettingsPage });
 
@@ -917,6 +938,7 @@ const routeTree = rootRoute.addChildren([
   publicRoadmapRoute,
   publicPortalRoute,
   publicCareersRoute,
+  publicInterviewBookingRoute,
   shareRoute,
   socialPlanPrintRoute,
   meetingMinutesRoute,
@@ -931,7 +953,7 @@ const routeTree = rootRoute.addChildren([
   calendarOAuthCallbackRoute,
   meetingPlatformOAuthCallbackRoute,
   marketplaceOAuthCallbackRoute,
-  orgRoute.addChildren([orgIndexRoute, overviewRoute, accountingOverviewRoute, inboxRoute, inboxDetailRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, fixedAssetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, adsRoute, adsCampaignsRoute, emailRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, overviewRoute, accountingOverviewRoute, inboxRoute, inboxDetailRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, fixedAssetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, adsRoute, adsCampaignsRoute, emailRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({ routeTree, defaultPreload: 'intent' });

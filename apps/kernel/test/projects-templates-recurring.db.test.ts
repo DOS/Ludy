@@ -921,6 +921,40 @@ suite('projects templates & recurring tasks on PostgreSQL (#2607)', () => {
     const plain = await advance(plainTask);
     expect(plain.reason).toBe('advanced');
     expect(await sourceRefOf(plain.createdTaskId as string)).toEqual({ type: 'projects.recurring', id: plainTask });
+
+    // A task made from a roadmap item that a meeting signal supports hands the same meeting origin to its occurrences (#6123); one whose item has no meeting signal does not.
+    const board = await withAdmin(async (c) => (
+      await c.query<{ id: string }>(
+        `INSERT INTO ludy_projects.roadmap_board (org_id, slug, title, enabled, project_id, created_by) VALUES ($1, $2, 'Lộ trình thử', false, $3, $4) RETURNING id`,
+        [org.orgId, `rec-origin-${randomUUID().slice(0, 8)}`, projectId, owner.userId],
+      )
+    ).rows[0]?.id as string);
+    const item = (title: string, signalType: 'meetings.meeting' | 'crm.deal') =>
+      withAdmin(async (c) => {
+        const row = await c.query<{ id: string }>(`INSERT INTO ludy_projects.roadmap_item (org_id, board_id, source, public_title) VALUES ($1, $2, 'internal', $3) RETURNING id`, [org.orgId, board, title]);
+        await c.query(
+          `INSERT INTO ludy_projects.roadmap_signal (org_id, board_id, roadmap_item_id, source_type, source_id, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [org.orgId, board, row.rows[0]?.id, signalType, randomUUID(), owner.userId],
+        );
+        return row.rows[0]?.id as string;
+      });
+    const fromMeetingItem = await seed('Tính năng từ cuộc họp', { type: 'projects.roadmap_item', id: await item('Tính năng từ cuộc họp', 'meetings.meeting') });
+    const fromDealItem = await seed('Tính năng từ giao dịch', { type: 'projects.roadmap_item', id: await item('Tính năng từ giao dịch', 'crm.deal') });
+    for (const taskId of [fromMeetingItem, fromDealItem]) {
+      await exec(owner.userId, org.orgId, 'projects.task.add', { projectId, taskId });
+      await exec(owner.userId, org.orgId, 'projects.task.recurrence.set', {
+        projectId,
+        taskId,
+        recurrence: { cadence: 'weekly', interval: 1, weekday: 1, timeZone: 'Asia/Ho_Chi_Minh' },
+      });
+      await exec(owner.userId, org.orgId, 'kernel.task.set_status', { id: taskId, status: 'done' });
+    }
+    const supported = await advance(fromMeetingItem);
+    expect(supported.reason).toBe('advanced');
+    expect(await sourceRefOf(supported.createdTaskId as string)).toEqual({ type: 'projects.recurring', id: fromMeetingItem, via: 'meetings.meeting' });
+    const unsupported = await advance(fromDealItem);
+    expect(unsupported.reason).toBe('advanced');
+    expect(await sourceRefOf(unsupported.createdTaskId as string)).toEqual({ type: 'projects.recurring', id: fromDealItem });
   });
 
   it('aborts recurring advance cleanly when assignee_position_id changes concurrently before project lock and succeeds on retry', async () => {

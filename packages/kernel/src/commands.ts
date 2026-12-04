@@ -1023,9 +1023,17 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
   'ENTRY_IS_REVERSAL',
   'REVERSAL_DATE_BEFORE_ENTRY',
   'OPENING_REVERSAL_DATE',
-  // Posting a cash or bank voucher (finance.voucher.record, #327).
+  // Posting a cash or bank voucher (finance.voucher.record, #327) and foreign-currency settlements (#963).
   'VOUCHER_INVALID',
   'PARTY_NOT_FOUND',
+  'FX_DOCUMENT_NOT_OPEN',
+  'FX_INVOICE_OVERSETTLED',
+  'FX_SETTLEMENT_STALE',
+  'FX_DATE_BEFORE_INVOICE',
+  'FX_PARTY_MISMATCH',
+  'FX_PAID_AMOUNT_MISMATCH',
+  'FX_SETTLEMENT_INVALID',
+  'FX_SETTLEMENT_EXISTS',
   // A voucher made from a bank statement line (#326): the line no longer fits it, or another voucher settled it.
   'BANK_LINE_NOT_FOUND',
   'BANK_LINE_MISMATCH',

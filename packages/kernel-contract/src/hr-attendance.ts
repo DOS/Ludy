@@ -373,6 +373,21 @@ export const zHrAttendanceAnomaliesSnapshot = z.object({
   legalEntityId: zId,
   lang: z.enum(['vi', 'en']),
   anomalies: z.array(zHrAttendanceAnomaly),
+  pendingCorrections: z
+    .array(
+      z.object({
+        requestId: zId,
+        employeeId: zId,
+        employeeName: z.string(),
+        attendanceDate: zLocalDate,
+        kind: z.enum(['missed_checkin', 'missed_checkout', 'client_visit', 'time_adjustment']),
+        status: z.enum(['pending', 'pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled']),
+        matchesApprovedShift: z.boolean(),
+        matchesApprovedTrip: z.boolean(),
+        cleanMatch: z.boolean(),
+      }),
+    )
+    .optional(),
 });
 export type HrAttendanceAnomaliesSnapshot = z.infer<typeof zHrAttendanceAnomaliesSnapshot>;
 
@@ -380,6 +395,22 @@ export const zHrAttendanceAnomaliesBrief = z.object({
   month: zHrMonth,
   legalEntityId: zId,
   anomalies: z.array(zHrAttendanceAnomaly),
+  pendingCorrections: z
+    .array(
+      z.object({
+        requestId: zId,
+        employeeId: zId,
+        employeeName: z.string(),
+        attendanceDate: zLocalDate,
+        kind: z.enum(['missed_checkin', 'missed_checkout', 'client_visit', 'time_adjustment']),
+        status: z.enum(['pending', 'pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled']),
+        matchesApprovedShift: z.boolean(),
+        matchesApprovedTrip: z.boolean(),
+        cleanMatch: z.boolean(),
+      }),
+    )
+    .optional(),
+  cleanCorrectionCount: z.number().int().nonnegative().optional(),
   summary: z.string().nullable(),
   highlights: z.array(z.string()),
   ai: z.object({
@@ -388,3 +419,230 @@ export const zHrAttendanceAnomaliesBrief = z.object({
   }),
 });
 export type HrAttendanceAnomaliesBrief = z.infer<typeof zHrAttendanceAnomaliesBrief>;
+
+// ============================================================================
+// Stage 9A (S9-1): Self-service attendance correction requests & OT comp-off ledger
+// ============================================================================
+
+export const HR_ATTENDANCE_CORRECTION_KINDS = [
+  'missed_checkin',
+  'missed_checkout',
+  'client_visit',
+  'time_adjustment',
+] as const;
+export type HrAttendanceCorrectionKind = (typeof HR_ATTENDANCE_CORRECTION_KINDS)[number];
+
+export const HR_ATTENDANCE_CORRECTION_STATUSES = [
+  'pending',
+  'pending_l1',
+  'pending_final',
+  'approved',
+  'rejected',
+  'cancelled',
+] as const;
+export type HrAttendanceCorrectionStatus = (typeof HR_ATTENDANCE_CORRECTION_STATUSES)[number];
+
+export const HR_COMP_OFF_SOURCE_KINDS = [
+  'overtime_credit',
+  'leave_debit',
+  'manual_adjustment',
+  'expiry_debit',
+  'reversal',
+] as const;
+export type HrCompOffSourceKind = (typeof HR_COMP_OFF_SOURCE_KINDS)[number];
+
+export const HR_COMP_OFF_STATUSES = ['active', 'voided'] as const;
+export type HrCompOffStatus = (typeof HR_COMP_OFF_STATUSES)[number];
+
+const noNul = (value: string): boolean => !value.includes('\u0000');
+
+export const zHrAttendanceCorrectionNote = z
+  .string()
+  .trim()
+  .min(1)
+  .max(1000)
+  .refine(noNul, 'no NUL character');
+
+export const zHrSelfAttendanceCorrectionSubmit = z
+  .strictObject({
+    attendanceDate: zLocalDate,
+    kind: z.enum(HR_ATTENDANCE_CORRECTION_KINDS),
+    requestedCheckIn: z.string().datetime({ offset: true }).nullable().optional(),
+    requestedCheckOut: z.string().datetime({ offset: true }).nullable().optional(),
+    reason: zHrAttendanceCorrectionNote,
+  })
+  .refine((v) => Boolean(v.requestedCheckIn) || Boolean(v.requestedCheckOut), {
+    message: 'at least one of requestedCheckIn or requestedCheckOut is required',
+    path: ['requestedCheckIn'],
+  })
+  .refine(
+    (v) => {
+      if (!v.requestedCheckIn || !v.requestedCheckOut) return true;
+      const inMs = Date.parse(v.requestedCheckIn);
+      const outMs = Date.parse(v.requestedCheckOut);
+      return outMs >= inMs && outMs - inMs <= 24 * 3_600_000;
+    },
+    { message: 'requestedCheckOut must be within 24 hours of requestedCheckIn', path: ['requestedCheckOut'] },
+  )
+  .refine(
+    (v) => {
+      const vnDate = (isoTs: string) => new Date(Date.parse(isoTs) + 7 * 3_600_000).toISOString().slice(0, 10);
+      const nextDay = new Date(Date.parse(`${v.attendanceDate}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      if (v.requestedCheckIn && vnDate(v.requestedCheckIn) !== v.attendanceDate) return false;
+      if (v.requestedCheckOut) {
+        const outDate = vnDate(v.requestedCheckOut);
+        if (outDate !== v.attendanceDate && outDate !== nextDay) return false;
+      }
+      return true;
+    },
+    { message: 'requested timestamps must align with attendanceDate in Asia/Ho_Chi_Minh', path: ['attendanceDate'] },
+  );
+export type HrSelfAttendanceCorrectionSubmit = z.input<typeof zHrSelfAttendanceCorrectionSubmit>;
+
+export const zHrAttendanceCorrectionRef = z.strictObject({
+  requestId: zId,
+});
+export type HrAttendanceCorrectionRef = z.input<typeof zHrAttendanceCorrectionRef>;
+
+export const zHrAttendanceCorrectionDecide = z.strictObject({
+  requestId: zId,
+  note: zHrAttendanceCorrectionNote.optional(),
+});
+export type HrAttendanceCorrectionDecide = z.input<typeof zHrAttendanceCorrectionDecide>;
+
+export const zHrAttendanceCorrectionView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  employeeId: zId,
+  employeeName: z.string(),
+  departmentId: zId.nullable(),
+  departmentName: z.string().nullable(),
+  attendanceLogId: zId.nullable(),
+  kind: z.enum(HR_ATTENDANCE_CORRECTION_KINDS),
+  attendanceDate: zLocalDate,
+  requestedCheckIn: z.string().nullable(),
+  requestedCheckOut: z.string().nullable(),
+  reason: z.string().nullable(),
+  status: z.enum(HR_ATTENDANCE_CORRECTION_STATUSES),
+  l1ApproverUserId: zId.nullable(),
+  l1ActedAt: z.string().nullable(),
+  finalActedBy: zId.nullable(),
+  finalActedAt: z.string().nullable(),
+  decisionNote: z.string().nullable(),
+  matchesApprovedShift: z.boolean(),
+  matchesApprovedTrip: z.boolean(),
+  cleanMatch: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type HrAttendanceCorrectionView = z.infer<typeof zHrAttendanceCorrectionView>;
+
+export const zHrSelfAttendanceCorrectionList = z.strictObject({
+  month: zHrMonth.optional(),
+  scope: z.enum(['mine', 'team', 'all']).default('all'),
+  status: z.enum(HR_ATTENDANCE_CORRECTION_STATUSES).optional(),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export type HrSelfAttendanceCorrectionList = z.input<typeof zHrSelfAttendanceCorrectionList>;
+
+export const zHrSelfAttendanceCorrectionListResult = z.object({
+  requests: z.array(zHrAttendanceCorrectionView),
+  teamPending: z.array(zHrAttendanceCorrectionView),
+});
+export type HrSelfAttendanceCorrectionListResult = z.infer<typeof zHrSelfAttendanceCorrectionListResult>;
+
+export const zHrAttendanceCorrectionList = z.strictObject({
+  month: zHrMonth.optional(),
+  legalEntityId: zId.optional(),
+  employeeId: zId.optional(),
+  status: z.enum(HR_ATTENDANCE_CORRECTION_STATUSES).optional(),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export type HrAttendanceCorrectionList = z.input<typeof zHrAttendanceCorrectionList>;
+
+export const zHrAttendanceCorrectionActionResult = z.object({
+  requestId: zId,
+  status: z.enum(HR_ATTENDANCE_CORRECTION_STATUSES),
+  attendanceLogId: zId.nullable(),
+});
+export type HrAttendanceCorrectionActionResult = z.infer<typeof zHrAttendanceCorrectionActionResult>;
+
+export const zHrCompOffEntryView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  employeeId: zId,
+  employeeName: z.string(),
+  hoursDelta: z.string(),
+  sourceKind: z.enum(HR_COMP_OFF_SOURCE_KINDS),
+  overtimeRequestId: zId.nullable(),
+  leaveRequestId: zId.nullable(),
+  workDate: zLocalDate.nullable(),
+  expiresOn: zLocalDate.nullable(),
+  status: z.enum(HR_COMP_OFF_STATUSES),
+  note: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type HrCompOffEntryView = z.infer<typeof zHrCompOffEntryView>;
+
+export const zHrSelfCompOffBalanceAsk = z.strictObject({
+  limit: z.number().int().min(1).max(100).default(50),
+});
+export type HrSelfCompOffBalanceAsk = z.input<typeof zHrSelfCompOffBalanceAsk>;
+
+export const zHrSelfCompOffBalanceResult = z.object({
+  linked: z.boolean(),
+  employeeId: zId.nullable(),
+  balanceHours: z.string(),
+  totalCreditedHours: z.string(),
+  totalDebitedHours: z.string(),
+  scheduledHoursPerDay: z.string(),
+  availableLeaveDays: z.string(),
+  entries: z.array(zHrCompOffEntryView),
+});
+export type HrSelfCompOffBalanceResult = z.infer<typeof zHrSelfCompOffBalanceResult>;
+
+export const zHrCompOffList = z.strictObject({
+  legalEntityId: zId.optional(),
+  employeeId: zId.optional(),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export type HrCompOffList = z.input<typeof zHrCompOffList>;
+
+export const zHrCompOffBalanceSummary = z.object({
+  employeeId: zId,
+  employeeName: z.string(),
+  legalEntityId: zId,
+  balanceHours: z.string(),
+  totalCreditedHours: z.string(),
+  totalDebitedHours: z.string(),
+  scheduledHoursPerDay: z.string(),
+  availableLeaveDays: z.string(),
+});
+export type HrCompOffBalanceSummary = z.infer<typeof zHrCompOffBalanceSummary>;
+
+export const zHrCompOffListResult = z.object({
+  legalEntityId: zId,
+  balances: z.array(zHrCompOffBalanceSummary),
+  entries: z.array(zHrCompOffEntryView),
+});
+export type HrCompOffListResult = z.infer<typeof zHrCompOffListResult>;
+
+export const zHrCompOffHoursDelta = z
+  .string()
+  .trim()
+  .regex(/^-?(?:0(?:\.\d{1,2})?|[1-9]\d{0,2}(?:\.\d{1,2})?)$/, 'non-zero decimal hours -744..744')
+  .refine((v) => {
+    const neg = v.startsWith('-');
+    const abs = neg ? v.slice(1) : v;
+    const [w = '0', f = ''] = abs.split('.');
+    const centi = Number.parseInt(w, 10) * 100 + Number.parseInt(f.padEnd(2, '0'), 10);
+    return centi > 0 && centi <= 74400;
+  }, 'hoursDelta must be non-zero and within [-744, 744]');
+
+export const zHrCompOffAdjust = z.strictObject({
+  employeeId: zId,
+  hoursDelta: zHrCompOffHoursDelta,
+  workDate: zLocalDate.optional(),
+  note: z.string().trim().min(1).max(500).refine(noNul, 'no NUL character').optional(),
+});
+export type HrCompOffAdjust = z.input<typeof zHrCompOffAdjust>;

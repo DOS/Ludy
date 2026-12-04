@@ -16,7 +16,7 @@
 // controls change there, since the system reads part of them and writes none.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs (AGENTS.md).
 // Set CROVE_TEST_ADMIN_URL to a superuser URL; the run creates and drops its own database.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -55,6 +55,8 @@ const MACHINERY = new Set([
   'ludy_email.dkim_key',
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.opt_in_token',
+  // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_email.unsubscribe_revocation',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
   'ludy_hr.pulse_participation',
@@ -88,6 +90,8 @@ const MACHINERY = new Set([
   'ludy_kernel.subject_key',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
   'ludy_meetings.media_key',
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
+  'ludy_meetings.bot_session',
   // #3164 (meetings integrations A6): a member's own webhook for the minutes they publish (address and sealed secret) and its deliveries, a body that is wiped when the delivery settles:
   // reached only by definers, no login role grant. Land before their tables (PENDING_TABLES).
   'ludy_meetings.hook_delivery',
@@ -136,6 +140,8 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII, system-inserted, definer-incremented, tenant-SELECTable).
+  'ludy_email.campaign_link',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -146,19 +152,15 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 9 (#6009, #6010, #6012, step 0): self-service attendance corrections, OT comp-off ledger, dependent registration drafts, and 1-time candidate interview booking links (org_id, le_scope, apply_tenant_rls).
-  'ludy_hr.attendance_correction_request',
-  'ludy_hr.comp_off_entry',
-  'ludy_hr.dependent_request',
-  'ludy_hr.interview_booking_link',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot (recorder, one meeting, expiry, status) and the hash of its single-use capture grant (org_id, apply_tenant_rls; definer-only machinery).
+  'ludy_meetings.bot_session',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #2603 / #5892 Step 0 (Projects Client Portals, ADR-0062): Slice 1 (#5893) landed portal_link and portal_task; Slice 2 (#5894) adds portal_feedback, portal_update, and MACHINERY portal_otp.
-  'ludy_projects.portal_feedback',
-  'ludy_projects.portal_otp',
-  'ludy_projects.portal_update',
+  // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
+  'ludy_sign.bulk_send',
+  'ludy_sign.bulk_send_recipient',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -206,6 +208,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ],
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
+  ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_qr_config', () => 'false'], // HR, as above.
@@ -302,6 +305,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_meetings.minutes_version', () => 'false'], // The recorder's published second-language version of the minutes, read by the meeting's readers, users (#4777).
   ['ludy_meetings.morning_brief_lines', () => 'false'], // Short-lived 36h prep lines for opted-in members, read in user and member_briefing contexts only (#5073 / #5080, ADR-0049 #5108); member_vy reads none.
   ['ludy_meetings.morning_notice', () => 'false'], // A member's own opt-in to the morning notice of the day's meetings, read by that member, a user (#3955).
+  ['ludy_meetings.next_meeting_block', () => 'false'], // Per-meeting link to the recorder's manual calendar blocks (#6239): read by that recorder alone in a user context; an agent context reads none.
   ['ludy_meetings.sample_dismissal', () => 'false'], // A member's own write-once dismissal of the first-use sample meeting, read by that member, a user (#6178); an agent context reads none.
   ['ludy_meetings.tracker_alert', () => 'false'], // A member's own opt-in to the alert when a tracked keyword comes up in a new meeting, read by that member, a user (meetings tracker alerts, #4873); an agent context reads none.
   ['ludy_meetings.tracker_term', () => 'false'], // The org's tracked keywords, read by the members of the org, users (meetings trackers, #4818); an agent context reads none.
@@ -326,6 +330,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.portal_link', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_update', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
+  ['ludy_sign.bulk_send_recipient', () => 'false'], // Bulk send per-recipient fan-out rows (#6296 Slice 8a); user or system context only, agent reads none.
   ['ludy_sign.deposit_profile', () => 'false'], // Org deposit VietQR bank settings (#4723); user or system context only, agent reads none.
   ['ludy_sign.envelope_comment', () => 'false'], // Signer-side clause Q&A thread comments (#6022 Slice 7c-2); user or system context only, agent reads none.
   ['ludy_sign.envelope_deposit', () => 'false'], // Envelope deposit bank snapshot (#4723); user or system context only, agent reads none.
@@ -380,6 +386,8 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
 const AUTHOR_ONLY = new Map<string, string>([
   // Per-member seen marks on contact attention items (#4993): user context only; the system context sees and changes none of it.
   ['ludy_crm.party_attention_seen', 'false'],
+  // Human-only R2 campaign review and approval decisions (#544): user context only; the system context sees and changes none of it.
+  ['ludy_email.campaign_approval', 'false'],
   // Payroll (ADR-0046 point 4, #2530) is read and written by an owner or admin of the org alone, in a user context: the system context sees and changes none of it. This entry proves only that; that no other person reaches it is the "is for owners and admins only" case for every ludy_hr table (#2715).
   // Departments and lightweight recruiting (#3403), Stage 5C attendance (#4447), Stage 6 HR (#4527, #4528, #4529), and Stage 7A shifts (#5216): user-context only; system and agent contexts read and write none.
   ['ludy_hr.attendance_correction_request', 'false'],
@@ -480,6 +488,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_meetings.morning_brief_lines', 'false'],
   // A member's own morning notice setting (#3955): the member's alone; worker system context reads and writes nothing (its one reader is a definer).
   ['ludy_meetings.morning_notice', 'false'],
+  // Per-meeting link to the recorder's manual calendar blocks (#6239): the recorder alone, users only; worker system context reads and writes nothing.
+  ['ludy_meetings.next_meeting_block', 'false'],
   // A member's own write-once dismissal of the first-use sample meeting (#6178): the member's alone, users only; worker system context reads and writes nothing.
   ['ludy_meetings.sample_dismissal', 'false'],
   // A member's own opt-in to tracker alerts (#4873): the member's alone, users only; worker system context reads and writes nothing (its one reader is a definer).
@@ -557,6 +567,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_crm.sales_order_delivery',
   // The lines of a sales order (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): a frozen copy made with the order; a correction is a cancelled order and a new quote.
   'ludy_crm.sales_order_line',
+  // #544 (Email E7, step 1 of 2): append-only R2 campaign review and approval decisions (revision and content hash); never updated or deleted by tenant roles.
+  'ludy_email.campaign_approval',
   // #542 (Email E5): append-only consent ledger (opt_in, confirm, opt_out) with basis, source and evidence; never updated or deleted by tenant roles.
   'ludy_email.consent_event',
   // #541 (Email E4): immutable published email template versions (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
@@ -584,6 +596,11 @@ const APPEND_ONLY = new Set<string>([
   // #3330 / #3323 (eSign): hash-chained signing ledger per envelope (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_sign.signing_event',
 ]);
+// Tables (beyond APPEND_ONLY) where tenant roles may INSERT and DELETE only, never UPDATE (zero table- or column-level UPDATE privileges, while DELETE stays granted). Sorted, one table per line.
+const NO_UPDATE = new Set<string>([
+  // #544 (Email E7, step 1 of 2): audience list memberships are added or removed, never updated in place.
+  'ludy_email.audience_member',
+]);
 const PRIVILEGE_DENIED = /permission denied for (table|relation)/;
 
 type Values = Record<string, string | number>;
@@ -603,9 +620,16 @@ interface OrgFixture {
   // A user who is not yet a member of any org, for membership rows.
   freshUser: () => string;
 }
+interface SetupUpdate {
+  table: string;
+  set: Values;
+  where: Values;
+}
 interface Built {
   // Rows the target row needs in the same transaction (inserted first, when seeding and in the own-org control).
   setup?: Row[];
+  // Updates applied right after setup rows (e.g. advancing a parent state machine once an approval row exists).
+  setupUpdates?: SetupUpdate[];
   row: Values;
   // Rows that must follow before commit (only when seeding), for example the lines that balance an entry.
   complete?: Row[];
@@ -1105,6 +1129,56 @@ const signWebhookRow = (o: { id: string; owner: string }) => ({
   secret_hint: 'whk_00000000',
   created_by: o.owner,
 });
+// eSign Slice 8a (#6296, step 1 of 2): one active, inspected PDF template with one dynamic external role is seeded once per org
+// during beforeAll adminTx so login-role insert controls for bulk_send* do not trip template_guard()'s SIGN_TEMPLATE_SYSTEM_ONLY check.
+const signBulkTemplateOf = new Map<string, { templateId: string; roleKey: string }>();
+const signBulkSendSetup = (o: { id: string; owner: string; file: string }) => {
+  const setup: Row[] = [];
+  let cached = signBulkTemplateOf.get(o.id);
+  if (!cached) {
+    const sha256 = hex64();
+    const storageKey = `org/${o.id}/${sha256}`;
+    const pdfFile = {
+      org_id: o.id,
+      id: randomUUID(),
+      sha256,
+      storage_key: storageKey,
+      filename: 'bulk-template.pdf',
+      content_type: 'application/pdf',
+      size_bytes: 1,
+      source: 'upload',
+    };
+    const template = {
+      ...signTemplateRow(o),
+      source_file_id: pdfFile.id,
+      source_storage_key: storageKey,
+      source_generation: '1',
+      source_sha256: sha256,
+      status: 'active',
+      inspect_status: 'passed',
+      page_count: 1,
+    };
+    const role = { ...signTemplateRoleRow(o.id, template.id), role_key: 'signer' };
+    cached = { templateId: template.id, roleKey: role.role_key };
+    signBulkTemplateOf.set(o.id, cached);
+    setup.push(
+      { table: 'ludy_kernel.file', values: pdfFile },
+      { table: 'ludy_sign.template', values: template },
+      { table: 'ludy_sign.template_role', values: role },
+    );
+  }
+  const bulkSend = {
+    org_id: o.id,
+    id: randomUUID(),
+    template_id: cached.templateId,
+    title: 'RLS matrix bulk send',
+    target_role_key: cached.roleKey,
+    delivery_mode: 'email',
+    recipient_count: 1,
+    created_by: o.owner,
+  };
+  return { setup, bulkSend };
+};
 const journalEntry = (org: string, id: string): Row => ({
   table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
@@ -1638,6 +1712,238 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #544 (Email E7, step 1 of 2): campaign audiences (manual/imported lists and saved-filter segments). Lands in PENDING_TABLES before its migration.
+  'ludy_email.audience': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner },
+    }),
+  },
+  // #544 (Email E7, step 1 of 2): contact points belonging to a list audience (insert and delete only; UPDATE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_email.audience_member': {
+    make: (o) => {
+      const audience = randomUUID();
+      const contactPoint = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `am-${tag()}@rls.test`, source_trust: 'user' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), audience_id: audience, contact_point_id: contactPoint, added_by: o.owner },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): email marketing campaigns (starts in draft at revision 1; guard freezes immutable fields and allows updated_at = updated_at). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          name: `RLS campaign ${tag()}`,
+          topic_id: topic,
+          audience_id: audience,
+          subject: '[QC] RLS campaign subject',
+          blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+          content_hash: hex64(),
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): append-only R2 campaign review and approval decisions (APPEND_ONLY: SELECT and INSERT only, no UPDATE or DELETE for tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_approval': {
+    noInsertControl: 'a campaign approval requires an in_review campaign (b_campaign_guard keeps non-staff inserts in draft), so the role-gate test below seeds an in_review parent as admin and verifies owner/admin vs member/viewer/system',
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const hash = hex64();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          revision: 1,
+          content_hash: hash,
+          decision: 'approved',
+          decided_by: o.owner,
+          snapshot: JSON.stringify({}),
+        },
+      };
+    },
+  },
+  // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII; system-inserted, definer-incremented, tenant-SELECTable). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_link': {
+    noInsertControl: 'campaign_link rows are system-inserted for an approved sending campaign and incremented only by the redirect definer; non-system roles cannot directly insert, update, or delete',
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const hash = hex64();
+      const targetUrl = `https://example.com/campaign/${tag()}`;
+      const urlSha256 = createHash('sha256').update(targetUrl).digest('hex');
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_email.campaign_approval',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              campaign_id: campaign,
+              revision: 1,
+              content_hash: hash,
+              decision: 'approved',
+              decided_by: o.owner,
+              snapshot: JSON.stringify({}),
+            },
+          },
+        ],
+        setupUpdates: [
+          { table: 'ludy_email.campaign', set: { status: 'approved' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'scheduled' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'sending' }, where: { org_id: o.id, id: campaign } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          revision: 1,
+          url_sha256: urlSha256,
+          target_url: targetUrl,
+          click_count: 0,
+        },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): per-campaign deduplicated recipient snapshot and delivery tracking. Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_recipient': {
+    noInsertControl: 'a campaign recipient snapshot requires an approved, sending campaign (b_campaign_guard keeps non-staff inserts in draft), so adminTx seeds the eligible sending campaign and subscribed audience member',
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const contactPoint = randomUUID();
+      const consentEvent = randomUUID();
+      const hash = hex64();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_email.campaign_approval',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              campaign_id: campaign,
+              revision: 1,
+              content_hash: hash,
+              decision: 'approved',
+              decided_by: o.owner,
+              snapshot: JSON.stringify({}),
+            },
+          },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `cr-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.audience_member', values: { org_id: o.id, id: randomUUID(), audience_id: audience, contact_point_id: contactPoint, added_by: o.owner } },
+          {
+            table: 'ludy_email.consent_event',
+            values: {
+              org_id: o.id,
+              id: consentEvent,
+              contact_point_id: contactPoint,
+              topic_id: topic,
+              action: 'confirm',
+              basis: 'double_opt_in',
+              source: `member:${o.owner}`,
+              evidence: JSON.stringify({ consentTextVersion: 'v1' }),
+              occurred_at: '2026-11-01T00:00:00Z',
+            },
+          },
+          {
+            table: 'ludy_email.subscription',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              contact_point_id: contactPoint,
+              topic_id: topic,
+              status: 'subscribed',
+              latest_event_id: consentEvent,
+            },
+          },
+        ],
+        setupUpdates: [
+          { table: 'ludy_email.campaign', set: { status: 'approved' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'scheduled' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'sending' }, where: { org_id: o.id, id: campaign } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          contact_point_id: contactPoint,
+        },
+      };
+    },
+  },
   // #542 (Email E5): append-only consent ledger (opt_in, confirm, opt_out) with basis, source and evidence (Decree 91/2020, PDPL). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
   'ludy_email.consent_event': {
     make: (o) => {
@@ -1673,6 +1979,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), sender_domain_id: domain, key_id: 'rls-matrix', envelope: '\\x00' },
       };
     },
+  },
+  // #544 (Email E7, step 1 of 2): org-level email marketing settings (four-eyes, [QC] label, warm-up daily cap) and bounce/complaint guard state. One row per org (UNIQUE (org_id)). Lands in PENDING_TABLES before its migration.
+  'ludy_email.marketing_setting': {
+    update: { set: 'updated_at = updated_at' },
+    noInsertControl: 'one row per org (UNIQUE (org_id)); the seed already holds it',
+    make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only, never plaintext). Definer-only MACHINERY, lands in PENDING_TABLES before its migration.
   'ludy_email.opt_in_token': {
@@ -1820,6 +2132,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' },
+    }),
+  },
+  // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only, never raw tokens). Definer-only MACHINERY, lands in PENDING_TABLES before its migration.
+  'ludy_email.unsubscribe_revocation': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), token_sha256: hex64() },
     }),
   },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
@@ -2891,7 +3209,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // #6012 (Stage 9D): 1-time time-limited candidate interview slot-picker capability link storing only SHA-256 token_hash
   // (owners and admins in a user context for creation, listing and cancellation; public candidate slot lookup and atomic single-use consume run through narrow SECURITY DEFINER RPCs; system and agent contexts read and write none).
-  // Lands in PENDING_TABLES before its Stage 9D migration.
   'ludy_hr.interview_booking_link': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -4283,6 +4600,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6080 (L4b-2, ADR-0052): the session of a meeting bot for one meeting of its recorder, with the SHA-256 of its single-use grant (64 hex characters, never the grant) and an expiry. Definer-only, in MACHINERY.
+  'ludy_meetings.bot_session': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      return {
+        setup: [{ table: 'ludy_meetings.meeting', values: meeting }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          meeting_id: meeting.id,
+          recorder_user_id: o.owner,
+          platform: 'zoom',
+          // The hash of a grant is unique (bot_session_grant_uq), and the matrix seeds several rows: each takes its own.
+          grant_hash: randomBytes(32).toString('hex'),
+          status: 'waiting',
+          expires_at: '2099-01-01T00:00:00Z',
+        },
+      };
+    },
+  },
   // #3165 (meetings integrations B1): a member's own cached calendar meeting, written by one definer and read, linked and deleted by the member alone. Tenant roles may update only the link
   // column (a column grant), so the update probes assign it to itself.
   'ludy_meetings.calendar_agenda': {
@@ -4677,6 +5014,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 420, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
     }),
+  },
+  // #6239 (Step 2): per-meeting link from a meeting to the manual calendar block added by its recorder. Read, inserted and deleted by the meeting's recorder alone in a user context;
+  // UPDATE revoked from ludy_tenant; system and agent contexts read none. Its table landed in #6239 (step 2), which removed it from PENDING_TABLES.
+  'ludy_meetings.next_meeting_block': {
+    make: (o) => {
+      const meeting = meetingsMeetingRow(o);
+      const start = new Date(Date.UTC(2030, 0, 1) + 3_600_000 * calendarHour++);
+      const event = {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        starts_at: start.toISOString(),
+        ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+        time_zone: 'Asia/Ho_Chi_Minh',
+        title: 'Họp tiếp',
+        created_by: o.owner,
+      };
+      return {
+        setup: [
+          { table: 'ludy_meetings.meeting', values: meeting },
+          { table: 'ludy_kernel.calendar_event', values: event },
+        ],
+        row: { org_id: o.id, id: randomUUID(), meeting_id: meeting.id, calendar_event_id: event.id, user_id: o.owner, language: 'vi' },
+      };
+    },
   },
   // #6178 (sample meeting on first use): per-member write-once dismissal marker, one row per member. Read and inserted by that member alone in a user context; UPDATE and DELETE revoked from ludy_tenant; system and agent contexts read none. Its table landed in #6178 (step 2), which removed it from PENDING_TABLES.
   'ludy_meetings.sample_dismissal': {
@@ -5367,6 +5729,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by: o.owner,
       },
     }),
+  },
+  // eSign Slice 8a (#6296, step 1 of 2): bulk send batch header bound to an active, inspected template with one dynamic external role; agent reads none.
+  'ludy_sign.bulk_send': {
+    make: (o) => {
+      const { setup, bulkSend } = signBulkSendSetup(o);
+      return { setup, row: bulkSend };
+    },
+  },
+  // eSign Slice 8a (#6296, step 1 of 2): per-recipient fan-out row bound to one bulk send batch; agent reads none.
+  'ludy_sign.bulk_send_recipient': {
+    make: (o) => {
+      const { setup, bulkSend } = signBulkSendSetup(o);
+      return {
+        setup: [...setup, { table: 'ludy_sign.bulk_send', values: bulkSend }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          bulk_send_id: bulkSend.id,
+          row_index: 1,
+          recipient_name: 'RLS matrix recipient',
+          recipient_email: 'recipient@rls.test',
+        },
+      };
+    },
   },
   // Definer-only machinery (eSign Slice 2c, #3510): org-level remote CA credentials with encrypted secret_envelope.
   'ludy_sign.ca_connection': {
@@ -6242,6 +6628,17 @@ function insertSql(row: Row): { text: string; values: Array<string | number> } {
   };
 }
 
+function updateSql(update: SetupUpdate): { text: string; values: Array<string | number> } {
+  const setEntries = Object.entries(update.set);
+  const whereEntries = Object.entries(update.where);
+  const setSql = setEntries.map(([c], i) => `"${c}" = $${i + 1}`).join(', ');
+  const whereSql = whereEntries.map(([c], i) => `"${c}" = $${setEntries.length + i + 1}`).join(' AND ');
+  return {
+    text: `UPDATE ${update.table} SET ${setSql} WHERE ${whereSql}`,
+    values: [...setEntries.map(([, v]) => v), ...whereEntries.map(([, v]) => v)],
+  };
+}
+
 interface Relation {
   name: string;
   kind: string;
@@ -6367,16 +6764,24 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     return client;
   }
 
-  async function adminTx(rows: Row[]) {
-    await admin.query('BEGIN');
-    try {
-      for (const row of rows) {
+  async function adminTx(rows: Row[], updates?: SetupUpdate[], after?: Row[]) {
+    const insertRows = async (batch: Row[]) => {
+      for (const row of batch) {
         const q = insertSql(row);
         if (row.unguarded && !UNGUARDED_TABLES.has(row.table)) throw new Error(`${row.table} may not be seeded with its triggers set aside`);
         if (row.unguarded) await admin.query('SET LOCAL session_replication_role = replica');
         await admin.query(q.text, q.values);
         if (row.unguarded) await admin.query('SET LOCAL session_replication_role = DEFAULT');
       }
+    };
+    await admin.query('BEGIN');
+    try {
+      await insertRows(rows);
+      for (const update of updates ?? []) {
+        const q = updateSql(update);
+        await admin.query(q.text, q.values);
+      }
+      if (after?.length) await insertRows(after);
       await admin.query('COMMIT');
     } catch (error) {
       await admin.query('ROLLBACK');
@@ -6592,7 +6997,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
       if (!factory || factory.seed === false || !['r', 'p'].includes(relation.kind)) continue;
       for (const org of [orgs.A, orgs.B]) {
         const built = factory.make(org);
-        await adminTx([...(built.setup ?? []), { table: relation.name, values: built.row }, ...(built.complete ?? [])]);
+        await adminTx(built.setup ?? [], built.setupUpdates, [{ table: relation.name, values: built.row }, ...(built.complete ?? [])]);
       }
     }
 
@@ -6831,6 +7236,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     const appendOnly = [...APPEND_ONLY];
     expect(appendOnly.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'APPEND_ONLY lists tables that no longer have org_id').toEqual([]);
     expect(appendOnly, 'APPEND_ONLY is kept sorted, one table per line').toEqual([...appendOnly].sort());
+    const noUpdate = [...NO_UPDATE];
+    expect(noUpdate.filter((t) => !names.includes(t) && !PENDING_TABLES.has(t)), 'NO_UPDATE lists tables that no longer have org_id').toEqual([]);
+    expect(noUpdate, 'NO_UPDATE is kept sorted, one table per line').toEqual([...noUpdate].sort());
   });
 
   it('runs the member-mode actor as an agent context of its member, and pins the catalog it is judged by', async () => {
@@ -6951,6 +7359,71 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     const cols = rows.map((r) => r.col);
     pkCache.set(table, cols);
     return cols;
+  }
+
+  async function replicaDeleteRows(rows: Row[], label: string) {
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET LOCAL session_replication_role = replica');
+      for (const row of [...rows].reverse()) {
+        const key = await primaryKeyOf(row.table);
+        const { rowCount } = await admin.query(
+          `DELETE FROM ${row.table} WHERE ${key.map((k, i) => `${k} = $${i + 1}`).join(' AND ')}`,
+          key.map((k) => row.values[k]),
+        );
+        expect(rowCount, `${row.table} setup row removed after ${label}`).toBe(1);
+      }
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function makeOrgAgentActor(label: string): { actor: Actor; setupRows: Row[] } {
+    const systemActor = actors.find((a) => a.system);
+    expect(systemActor, 'system actor in actors').toBeTruthy();
+    const orgAgent = agentRow(orgs.A);
+    const orgPositionId = randomUUID();
+    const orgRunId = randomUUID();
+    const setupRows: Row[] = [
+      { table: 'ludy_kernel.agent', values: orgAgent },
+      {
+        table: 'ludy_kernel."position"',
+        values: {
+          org_id: orgs.A.id,
+          id: orgPositionId,
+          title: label,
+          module: 'finance',
+          role_key: 'finance.chief_accountant',
+          holder_agent_id: orgAgent.id,
+        },
+      },
+      {
+        table: 'ludy_kernel.ai_run',
+        values: {
+          org_id: orgs.A.id,
+          id: orgRunId,
+          agent_id: orgAgent.id,
+          module: 'finance',
+          status: 'running',
+          started_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
+        },
+      },
+    ];
+    const actor: Actor = {
+      name: 'ludy_worker as an org-chart agent of org A',
+      role: 'ludy_worker',
+      client: systemActor!.client,
+      org: 'A',
+      enter: async (c) => {
+        await c.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgs.A.id, orgAgent.id, orgRunId]);
+        const { rows } = await c.query<{ actor: string }>('SELECT ludy_kernel.ctx_actor_type()::text AS actor');
+        if (rows[0]?.actor !== 'agent') throw new Error(`enter_agent_context entered ${rows[0]?.actor ?? 'null'} instead of agent`);
+      },
+    };
+    return { actor, setupRows };
   }
 
   for (const relation of relations) {
@@ -7102,6 +7575,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               const s = insertSql(row);
               await c.query(s.text, s.values);
             }
+            for (const update of built.setupUpdates ?? []) {
+              const u = updateSql(update);
+              await c.query(u.text, u.values);
+            }
             const q = insertSql({ table, values: built.row });
             return c.query(q.text, q.values);
           };
@@ -7111,8 +7588,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             // row's, and removed afterwards where they can be. No own-org control: the member actor's own case runs the same row, so it is well formed.
             const built = factory.make(orgs.A);
             const setupRows = built.setup ?? [];
-            const committed = await adminTx([...setupRows, ...(built.complete ?? [])])
-              .catch(() => adminTx(setupRows))
+            const committed = await adminTx(setupRows, built.setupUpdates, built.complete)
+              .catch(() => adminTx(setupRows, built.setupUpdates))
               .then(
                 () => true,
                 () => false,
@@ -7130,6 +7607,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                   for (const row of setupRows) {
                     const q = insertSql(row);
                     await admin.query(q.text, q.values);
+                  }
+                  for (const update of built.setupUpdates ?? []) {
+                    const u = updateSql(update);
+                    await admin.query(u.text, u.values);
                   }
                   await memberVy.enter(admin);
                   const q = insertSql({ table, values: built.row });
@@ -7184,7 +7665,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             // the database owner, so the refusal is the target row's own policy, not a parent's; removed afterwards.
             const built = factory.make(orgs.A);
             const setupRows = built.setup ?? [];
-            await adminTx(setupRows);
+            await adminTx(setupRows, built.setupUpdates);
             const cleanup = async () => {
               for (const row of [...setupRows].reverse()) {
                 const { rowCount } = await admin.query(`DELETE FROM ${row.table} WHERE org_id = $1 AND id = $2`, [row.values.org_id, row.values.id]);
@@ -7356,6 +7837,387 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         });
       }
 
+      if (NO_UPDATE.has(table)) {
+        it('allows no UPDATE: no tenant role holds UPDATE on it, while INSERT and DELETE stay available', async () => {
+          const factory = factoryFor(table);
+          for (const actor of actors) {
+            const who = `${actor.name} on ${table}`;
+            expect(can(table, actor.role, 'UPDATE'), `${who}: holds UPDATE`).toBe(false);
+            expect(updatable.get(table)?.get(actor.role) ?? [], `${who}: holds UPDATE on columns`).toEqual([]);
+            expectDenied(await probe(actor, (c) => c.query(`UPDATE ${table} SET org_id = org_id WHERE org_id = $1`, [orgs.A.id])), PRIVILEGE_DENIED, `${who}: updating its own rows`);
+          }
+          expect(can(table, 'ludy_app', 'INSERT'), `${table}: ludy_app holds INSERT`).toBe(true);
+          expect(can(table, 'ludy_app', 'DELETE'), `${table}: ludy_app holds DELETE`).toBe(true);
+          const roundtrip = await probe(member, async (c) => {
+            const built = factory.make(orgs.A);
+            for (const row of built.setup ?? []) {
+              const s = insertSql(row);
+              await c.query(s.text, s.values);
+            }
+            for (const update of built.setupUpdates ?? []) {
+              const u = updateSql(update);
+              await c.query(u.text, u.values);
+            }
+            const ins = insertSql({ table, values: built.row });
+            const inserted = await c.query(ins.text, ins.values);
+            expect(inserted.rowCount, `${table}: member insert rowCount`).toBe(1);
+            return c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, built.row.id]);
+          });
+          expect(expectRows(roundtrip, `${table}: member DELETE own inserted row`).rowCount).toBe(1);
+        });
+      }
+
+      if (table === 'ludy_email.audience_member') {
+        it('lets a plain org member add and remove audience members on an existing audience and contact point', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          await adminTx(setupRows, built.setupUpdates);
+          try {
+            const roundtrip = await probe(plainMember, async (c) => {
+              const uid = (await c.query<{ uid: string }>('SELECT ludy_kernel.ctx_user_id()::text AS uid')).rows[0]!.uid;
+              const ins = insertSql({ table, values: { ...built.row, added_by: uid } });
+              const inserted = await c.query(ins.text, ins.values);
+              expect(inserted.rowCount, `${table}: plainMember insert rowCount`).toBe(1);
+              return c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, built.row.id]);
+            });
+            expect(expectRows(roundtrip, `${table}: plainMember DELETE own inserted row`).rowCount).toBe(1);
+          } finally {
+            await replicaDeleteRows(setupRows, 'audience_member plainMember roundtrip');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.campaign') {
+        it('requires new rows in draft, lets plain members draft and submit, and requires a same-campaign approved decision matching revision and content_hash before approving or scheduling', async () => {
+          const factory = factoryFor(table);
+          const draft = factory.make(orgs.A);
+          const setupRows = draft.setup ?? [];
+          await adminTx(setupRows, draft.setupUpdates);
+          try {
+            const plainDraftAndSubmit = await probe(plainMember, async (c) => {
+              const uid = (await c.query<{ uid: string }>('SELECT ludy_kernel.ctx_user_id()::text AS uid')).rows[0]!.uid;
+              const ins = insertSql({ table, values: { ...draft.row, status: 'draft', created_by: uid } });
+              const inserted = await c.query(ins.text, ins.values);
+              expect(inserted.rowCount, `plainMember inserting draft ${table}`).toBe(1);
+              return c.query(`UPDATE ${table} SET status = 'in_review' WHERE org_id = $1 AND id = $2`, [orgs.A.id, draft.row.id]);
+            });
+            expect(expectRows(plainDraftAndSubmit, `plainMember submitting draft ${table} to in_review`).rowCount).toBe(1);
+            for (const forbiddenStatus of ['in_review', 'approved', 'scheduled', 'sending', 'sent', 'paused', 'cancelled']) {
+              expect(
+                await probe(member, (c) => {
+                  const q = insertSql({ table, values: { ...draft.row, id: randomUUID(), status: forbiddenStatus } });
+                  return c.query(q.text, q.values);
+                }),
+                `inserting ${table} directly as ${forbiddenStatus} must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+          } finally {
+            await replicaDeleteRows(setupRows, 'campaign draft vs non-draft insert guard');
+          }
+
+          const hashA = 'a'.repeat(64);
+          const hashB = 'b'.repeat(64);
+          const approvalFor = (campaignId: string, revision: number, contentHash: string, decision: string): Row => ({
+            table: 'ludy_email.campaign_approval',
+            values: {
+              org_id: orgs.A.id,
+              id: randomUUID(),
+              campaign_id: campaignId,
+              revision,
+              content_hash: contentHash,
+              decision,
+              decided_by: orgs.A.owner,
+              snapshot: JSON.stringify({}),
+            },
+          });
+          const refusedTargets = ['approved', 'scheduled', 'sending'] as const;
+          const cases: Array<{
+            label: string;
+            initial: { revision: number; contentHash: string };
+            approval: { decision: 'approved' | 'rejected'; onSibling?: true } | null;
+            edited?: { revision: number; contentHash: string };
+            targets: ReadonlyArray<'approved' | 'scheduled' | 'sending'>;
+            allow: boolean;
+          }> = [
+            { label: 'without any campaign_approval row', initial: { revision: 1, contentHash: hashA }, approval: null, targets: refusedTargets, allow: false },
+            { label: 'when approval belongs to a sibling campaign with matching revision and content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved', onSibling: true }, targets: refusedTargets, allow: false },
+            { label: 'when the matching decision rejected it', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'rejected' }, targets: refusedTargets, allow: false },
+            { label: 'after content_hash changed beyond the prior approval', initial: { revision: 1, contentHash: hashB }, approval: { decision: 'approved' }, edited: { revision: 1, contentHash: hashA }, targets: refusedTargets, allow: false },
+            { label: 'after revision advanced beyond the prior approval even with the same content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved' }, edited: { revision: 2, contentHash: hashA }, targets: refusedTargets, allow: false },
+            { label: 'when an approved decision matches the same campaign, revision, and content_hash', initial: { revision: 1, contentHash: hashA }, approval: { decision: 'approved' }, targets: ['approved'], allow: true },
+          ];
+          for (const tc of cases) {
+            const c = factory.make(orgs.A);
+            const campaignId = c.row.id as string;
+            const siblingId = randomUUID();
+            const siblingRows: Row[] = tc.approval?.onSibling
+              ? [
+                  { table, values: { ...c.row, id: siblingId, name: `RLS sibling ${tag()}`, status: 'in_review', revision: tc.initial.revision, content_hash: tc.initial.contentHash } },
+                  approvalFor(siblingId, tc.initial.revision, tc.initial.contentHash, tc.approval.decision),
+                ]
+              : [];
+            const ownApproval = tc.approval && !tc.approval.onSibling ? [approvalFor(campaignId, tc.initial.revision, tc.initial.contentHash, tc.approval.decision)] : [];
+            const rows: Row[] = [
+              ...(c.setup ?? []),
+              { table, values: { ...c.row, status: 'in_review', revision: tc.initial.revision, content_hash: tc.initial.contentHash } },
+              ...ownApproval,
+              ...siblingRows,
+            ];
+            const updates: SetupUpdate[] = [
+              ...(c.setupUpdates ?? []),
+              ...(tc.edited
+                ? [
+                    { table, set: { status: 'draft' }, where: { org_id: orgs.A.id, id: campaignId } },
+                    { table, set: { revision: tc.edited.revision, content_hash: tc.edited.contentHash }, where: { org_id: orgs.A.id, id: campaignId } },
+                    { table, set: { status: 'in_review' }, where: { org_id: orgs.A.id, id: campaignId } },
+                  ]
+                : []),
+            ];
+            await adminTx(rows, updates);
+            try {
+              for (const target of tc.targets) {
+                const outcome = await probe(member, (cl) => cl.query(`UPDATE ${table} SET status = $3 WHERE org_id = $1 AND id = $2`, [orgs.A.id, campaignId, target]));
+                if (tc.allow) {
+                  expect(expectRows(outcome, `updating ${table} to ${target} ${tc.label}`).rowCount).toBe(1);
+                } else {
+                  expect(outcome, `updating ${table} to ${target} ${tc.label} must be refused`).toMatchObject({ ok: false, code: '42501' });
+                }
+              }
+            } finally {
+              await replicaDeleteRows(rows, `campaign transition (${tc.label})`);
+            }
+          }
+        });
+      }
+
+      if (table === 'ludy_email.campaign_approval') {
+        it('lets owners and admins record campaign approvals for themselves in a user context, while refusing spoofing, members, viewers, org-chart agents, and system', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const campaignSetup = setupRows.find((r) => r.table === 'ludy_email.campaign');
+          expect(campaignSetup, 'campaign setup row in campaign_approval factory').toBeTruthy();
+          const seededCampaignId = randomUUID();
+          const seededApprovalId = randomUUID();
+          const readFixtureRows: Row[] = [
+            {
+              table: 'ludy_email.campaign',
+              values: { ...campaignSetup!.values, id: seededCampaignId, name: `RLS approval read ${tag()}` },
+            },
+            {
+              table: 'ludy_email.campaign_approval',
+              values: { ...built.row, id: seededApprovalId, campaign_id: seededCampaignId, decided_by: orgs.A.owner },
+            },
+          ];
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix approval guard');
+          await adminTx([...setupRows, ...readFixtureRows, ...agentSetupRows], built.setupUpdates);
+          try {
+            const insertWithDecidedBy = (actor: Actor, decidedBy?: string) =>
+              probe(actor, async (c) => {
+                const uid = decidedBy ?? (await c.query<{ uid: string }>('SELECT ludy_kernel.ctx_user_id()::text AS uid')).rows[0]!.uid;
+                const q = insertSql({ table, values: { ...built.row, id: randomUUID(), decided_by: uid } });
+                return c.query(q.text, q.values);
+              });
+            for (const [who, actor] of [['owner', member], ['admin', adminPerson]] as const) {
+              const outcome = await insertWithDecidedBy(actor);
+              expect(expectRows(outcome, `${who} inserting into ${table}`).rowCount).toBe(1);
+            }
+            expect(
+              await insertWithDecidedBy(adminPerson, orgs.A.owner),
+              `admin inserting into ${table} while naming owner as decided_by must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+            for (const [who, actor] of [['member', plainMember], ['viewer', viewerPerson]] as const) {
+              expect(await insertWithDecidedBy(actor), `${who} inserting into ${table} must be refused`).toMatchObject({ ok: false, code: '42501' });
+              expect(
+                await insertWithDecidedBy(actor, orgs.A.owner),
+                `${who} inserting into ${table} while naming owner as decided_by must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+            expect(
+              await insertWithDecidedBy(systemActor!, orgs.A.owner),
+              `system inserting into ${table} must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+            const ownerRead = expectRows(
+              await probe(member, (c) => c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededApprovalId])),
+              `owner reading ${table}`,
+            );
+            expect(ownerRead.rows, `owner reads seeded ${table} row`).toEqual([{ org: seededApprovalId }]);
+            const agentRead = await probe(orgAgentActor, (c) => c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededApprovalId]));
+            if (!can(table, orgAgentActor.role, 'SELECT')) {
+              expectDenied(agentRead, PRIVILEGE_DENIED, `org-chart agent reading ${table}`);
+            } else {
+              expect(expectRows(agentRead, `org-chart agent reading ${table}`).rows, `org-chart agent reads no rows from ${table}`).toEqual([]);
+            }
+            expect(
+              await insertWithDecidedBy(orgAgentActor, orgs.A.owner),
+              `org-chart agent inserting into ${table} must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+          } finally {
+            await replicaDeleteRows([...setupRows, ...readFixtureRows, ...agentSetupRows], 'campaign_approval role test');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.campaign_recipient') {
+        it('lets ludy_worker in the org system context insert campaign recipients when approved and sending, while refusing all ludy_app user roles and org-chart agents', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix campaign recipient guard');
+          await adminTx([...setupRows, ...agentSetupRows], built.setupUpdates);
+          try {
+            const outcome = await probe(systemActor!, (c) => {
+              const q = insertSql({ table, values: built.row });
+              return c.query(q.text, q.values);
+            });
+            expect(expectRows(outcome, `system inserting into ${table}`).rowCount).toBe(1);
+            for (const [who, actor] of [['owner', member], ['admin', adminPerson], ['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+              expect(
+                await probe(actor, (c) => {
+                  const q = insertSql({ table, values: { ...built.row, id: randomUUID() } });
+                  return c.query(q.text, q.values);
+                }),
+                `${who} inserting into ${table} must be refused`,
+              ).toMatchObject({ ok: false, code: '42501' });
+            }
+          } finally {
+            await replicaDeleteRows([...setupRows, ...agentSetupRows], 'campaign_recipient control');
+          }
+        });
+
+        it('refuses ludy_worker inserting campaign recipients when the campaign is still in_review without approval', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const unapprovedSetup = (built.setup ?? []).filter((r) => r.table !== 'ludy_email.campaign_approval');
+          await adminTx(unapprovedSetup);
+          try {
+            const systemActor = actors.find((a) => a.system);
+            expect(systemActor, 'system actor in actors').toBeTruthy();
+            const outcome = await probe(systemActor!, (c) => {
+              const q = insertSql({ table, values: built.row });
+              return c.query(q.text, q.values);
+            });
+            expect(
+              outcome,
+              `system inserting into ${table} for an unapproved in_review campaign must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+          } finally {
+            await replicaDeleteRows(unapprovedSetup, 'campaign_recipient unapproved refusal');
+          }
+        });
+
+        it('refuses ludy_worker inserting campaign recipients while the campaign is only scheduled, even with a matching approval', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          const scheduledOnlyUpdates = (built.setupUpdates ?? []).filter((u) => u.set.status !== 'sending');
+          await adminTx(setupRows, scheduledOnlyUpdates);
+          try {
+            const systemActor = actors.find((a) => a.system);
+            expect(systemActor, 'system actor in actors').toBeTruthy();
+            const outcome = await probe(systemActor!, (c) => {
+              const q = insertSql({ table, values: built.row });
+              return c.query(q.text, q.values);
+            });
+            expect(
+              outcome,
+              `system inserting into ${table} for a scheduled campaign before sending must be refused`,
+            ).toMatchObject({ ok: false, code: '42501' });
+          } finally {
+            await replicaDeleteRows(setupRows, 'campaign_recipient scheduled refusal');
+          }
+        });
+      }
+
+      if (table === 'ludy_email.campaign_link') {
+        it('lets system insert and org members read campaign links, while refusing all direct updates, deletes, and non-system inserts', async () => {
+          const factory = factoryFor(table);
+          const built = factory.make(orgs.A);
+          const setupRows = built.setup ?? [];
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor('RLS matrix campaign link guard');
+          await adminTx([...setupRows, ...agentSetupRows], built.setupUpdates);
+          try {
+            const seededLinkId = randomUUID();
+            const seededUrl = `https://example.com/seeded-${tag()}`;
+            await adminTx([
+              {
+                table,
+                values: {
+                  ...built.row,
+                  id: seededLinkId,
+                  url_sha256: createHash('sha256').update(seededUrl).digest('hex'),
+                  target_url: seededUrl,
+                },
+              },
+            ]);
+            try {
+              const memberRead = expectRows(
+                await probe(member, (c) => c.query(`SELECT id::text AS org, click_count::int AS click_count FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                `owner reading ${table}`,
+              );
+              expect(memberRead.rows as unknown as Array<{ org: string; click_count: number }>, `owner reads seeded ${table} row and click_count`).toEqual([
+                { org: seededLinkId, click_count: 0 },
+              ]);
+
+              const sysInsert = await probe(systemActor!, (c) => {
+                const q = insertSql({ table, values: built.row });
+                return c.query(q.text, q.values);
+              });
+              expect(expectRows(sysInsert, `system inserting into ${table}`).rowCount).toBe(1);
+
+              for (const actor of actors.filter((a) => a.role !== 'ludy_definer_tenant')) {
+                const who = `${actor.name} on ${table}`;
+                expect(can(table, actor.role, 'UPDATE'), `${who}: holds UPDATE`).toBe(false);
+                expect(can(table, actor.role, 'DELETE'), `${who}: holds DELETE`).toBe(false);
+                expect(updatable.get(table)?.get(actor.role) ?? [], `${who}: holds UPDATE on columns`).toEqual([]);
+              }
+
+              for (const [who, actor] of [['owner', member], ['admin', adminPerson], ['member', plainMember], ['viewer', viewerPerson], ['org-chart agent', orgAgentActor]] as const) {
+                const denyUrl = `https://example.com/deny-${tag()}`;
+                expect(
+                  await probe(actor, (c) => {
+                    const q = insertSql({
+                      table,
+                      values: {
+                        ...built.row,
+                        id: randomUUID(),
+                        url_sha256: createHash('sha256').update(denyUrl).digest('hex'),
+                        target_url: denyUrl,
+                      },
+                    });
+                    return c.query(q.text, q.values);
+                  }),
+                  `${who} inserting into ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+                expect(
+                  await probe(actor, (c) => c.query(`UPDATE ${table} SET target_url = target_url WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                  `${who} updating target_url on ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+                expect(
+                  await probe(actor, (c) => c.query(`UPDATE ${table} SET click_count = click_count WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                  `${who} updating click_count on ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+                expect(
+                  await probe(actor, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, seededLinkId])),
+                  `${who} deleting from ${table} must be refused`,
+                ).toMatchObject({ ok: false, code: '42501' });
+              }
+            } finally {
+              await replicaDeleteRows([{ table, values: { org_id: orgs.A.id, id: seededLinkId } }], 'campaign_link seeded row');
+            }
+          } finally {
+            await replicaDeleteRows([...setupRows, ...agentSetupRows], 'campaign_link guard test');
+          }
+        });
+      }
+
       if (relation.entityColumn) {
         const column = relation.entityColumn;
         it('has the RESTRICTIVE le_scope policy, and a member limited to another entity reaches none of its rows', async () => {
@@ -7388,8 +8250,8 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           // out, and only for a factory that already documents why its insert probe is special.
           let parents = true;
           if (built.setup?.length) {
-            parents = await adminTx([...built.setup, ...(built.complete ?? [])])
-              .catch(() => adminTx(built.setup ?? []))
+            parents = await adminTx(built.setup, built.setupUpdates, built.complete)
+              .catch(() => adminTx(built.setup ?? [], built.setupUpdates))
               .then(
                 () => true,
                 (error: unknown) => {
@@ -7444,7 +8306,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           if (can(table, 'ludy_app', 'INSERT')) {
             for (const who of [member, adminPerson, plainMember, viewerPerson]) {
               const built = factory.make(orgs.A);
-              if (built.setup?.length) await adminTx([...built.setup, ...(built.complete ?? [])]).catch(() => adminTx(built.setup ?? []));
+              if (built.setup?.length) await adminTx(built.setup, built.setupUpdates, built.complete).catch(() => adminTx(built.setup ?? [], built.setupUpdates));
               const q = insertSql({ table, values: built.row });
               outcomes.set(who.name, await probe(who, (c) => c.query(q.text, q.values)));
             }

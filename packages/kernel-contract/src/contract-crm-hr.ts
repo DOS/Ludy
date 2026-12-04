@@ -276,6 +276,11 @@ import {
   zHrAttendanceAdjust,
   zHrAttendanceAnomaliesAsk,
   zHrAttendanceAnomaliesBrief,
+  zHrAttendanceCorrectionActionResult,
+  zHrAttendanceCorrectionDecide,
+  zHrAttendanceCorrectionList,
+  zHrAttendanceCorrectionRef,
+  zHrAttendanceCorrectionView,
   zHrAttendanceExceptionDecide,
   zHrAttendanceList,
   zHrAttendanceListResult,
@@ -284,10 +289,19 @@ import {
   zHrAttendanceQrRotateResult,
   zHrAttendanceRollupResult,
   zHrAttendanceRollupToPayroll,
+  zHrCompOffAdjust,
+  zHrCompOffEntryView,
+  zHrCompOffList,
+  zHrCompOffListResult,
   zHrSelfAttendanceCheckIn,
   zHrSelfAttendanceCheckOut,
+  zHrSelfAttendanceCorrectionList,
+  zHrSelfAttendanceCorrectionListResult,
+  zHrSelfAttendanceCorrectionSubmit,
   zHrSelfAttendanceList,
   zHrSelfAttendanceListResult,
+  zHrSelfCompOffBalanceAsk,
+  zHrSelfCompOffBalanceResult,
   zHrWorkplaceGeofenceCreate,
   zHrWorkplaceGeofenceList,
   zHrWorkplaceGeofenceListResult,
@@ -523,6 +537,18 @@ import {
 } from './hr-team.ts';
 import { zHrLaborCheckAsk, zHrLaborCheckResult } from './hr-declarations.ts';
 import {
+  zHrDependentRequestActionResult,
+  zHrDependentRequestApproveResult,
+  zHrDependentRequestDecide,
+  zHrDependentRequestList,
+  zHrDependentRequestRef,
+  zHrDependentRequestView,
+  zHrSelfDependentsGetAsk,
+  zHrSelfDependentsState,
+  zHrSelfDependentRequestSubmit,
+  zHrSelfDependentSubmitResult,
+} from './hr-dependents.ts';
+import {
   zHrCandidateAdd,
   zHrCandidateEdit,
   zHrCandidateEraseResult,
@@ -559,6 +585,14 @@ import {
   zHrContractRenewalPreviewAsk,
   zHrContractRenewalPreviewResult,
 } from './hr-stage9c.ts';
+import {
+  zHrCandidateReturningHistory,
+  zHrInterviewBookingLinkCancel,
+  zHrInterviewBookingLinkCancelled,
+  zHrInterviewBookingLinkCreate,
+  zHrInterviewBookingLinkCreated,
+  zHrInterviewBookingLinkItem,
+} from './hr-stage9d.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -746,12 +780,25 @@ export const hrContract = {
       checkIn: oc.input(zHrSelfAttendanceCheckIn).output(zHrAttendanceLogView),
       checkOut: oc.input(zHrSelfAttendanceCheckOut).output(zHrAttendanceLogView),
       list: oc.input(zHrSelfAttendanceList).output(zHrSelfAttendanceListResult),
+      corrections: {
+        list: oc.input(zHrSelfAttendanceCorrectionList).output(zHrSelfAttendanceCorrectionListResult),
+        submit: oc.input(zHrSelfAttendanceCorrectionSubmit).output(zHrAttendanceCorrectionActionResult),
+        cancel: oc.input(zHrAttendanceCorrectionRef).output(zHrAttendanceCorrectionActionResult),
+      },
+    },
+    compOff: {
+      balance: oc.input(zHrSelfCompOffBalanceAsk).output(zHrSelfCompOffBalanceResult),
     },
     onboarding: {
       get: oc.input(z.strictObject({})).output(zHrSelfOnboardingState),
       submit: oc.input(zHrSelfOnboardingSubmit).output(zHrSelfOnboardingSubmitResult),
       cancel: oc.input(zHrOnboardingSubmissionRef).output(zHrOnboardingCancelResult),
       ocrAutofill: oc.input(zHrIdOcrAutofillInput).output(zHrIdOcrAutofillResult),
+    },
+    dependents: {
+      get: oc.input(zHrSelfDependentsGetAsk).output(zHrSelfDependentsState),
+      submit: oc.input(zHrSelfDependentRequestSubmit).output(zHrSelfDependentSubmitResult),
+      cancel: oc.input(zHrDependentRequestRef).output(zHrDependentRequestActionResult),
     },
     overtime: {
       list: oc.input(zHrSelfOvertimeList).output(zHrSelfOvertimeListResult),
@@ -832,6 +879,16 @@ export const hrContract = {
     list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
     adjust: oc.input(zHrAttendanceAdjust).output(zHrAdminAttendanceRow),
     decideException: oc.input(zHrAttendanceExceptionDecide).output(zHrAdminAttendanceRow),
+    corrections: {
+      list: oc.input(zHrAttendanceCorrectionList).output(z.array(zHrAttendanceCorrectionView)),
+      approveL1: oc.input(zHrAttendanceCorrectionDecide).output(zHrAttendanceCorrectionActionResult),
+      approveFinal: oc.input(zHrAttendanceCorrectionDecide).output(zHrAttendanceCorrectionActionResult),
+      reject: oc.input(zHrAttendanceCorrectionDecide).output(zHrAttendanceCorrectionActionResult),
+    },
+    compOff: {
+      list: oc.input(zHrCompOffList).output(zHrCompOffListResult),
+      adjust: oc.input(zHrCompOffAdjust).output(zHrCompOffEntryView),
+    },
     qr: {
       rotate: oc.input(zHrAttendanceQrRotate).output(zHrAttendanceQrRotateResult),
     },
@@ -854,6 +911,7 @@ export const hrContract = {
     approveL1: oc.input(zHrOvertimeDecide).output(zHrOvertimeActionResult),
     approveFinal: oc.input(zHrOvertimeDecide).output(zHrOvertimeActionResult),
     reject: oc.input(zHrOvertimeDecide).output(zHrOvertimeActionResult),
+    creditCompOff: oc.input(zHrOvertimeRef).output(zHrOvertimeActionResult),
     settings: {
       get: oc.input(zHrOvertimeSettingsGet).output(zHrOvertimeSettings),
       set: oc.input(zHrOvertimeSettingsSet).output(zHrOvertimeSettings),
@@ -923,6 +981,11 @@ export const hrContract = {
     approveL1: oc.input(zHrLeaveRequestDecide).output(zHrLeaveRequestActionResult),
     approveFinal: oc.input(zHrLeaveRequestDecide).output(zHrLeaveRequestActionResult),
     reject: oc.input(zHrLeaveRequestDecide).output(zHrLeaveRequestActionResult),
+  },
+  dependentRequests: {
+    list: oc.input(zHrDependentRequestList).output(z.array(zHrDependentRequestView)),
+    approve: oc.input(zHrDependentRequestDecide).output(zHrDependentRequestApproveResult),
+    reject: oc.input(zHrDependentRequestDecide).output(zHrDependentRequestActionResult),
   },
   payroll: {
     employees: {
@@ -1071,6 +1134,12 @@ export const hrContract = {
       hire: oc.input(zHrCandidateHire).output(zHrCandidateHireResult),
       erase: oc.input(zHrCandidateRef).output(zHrCandidateEraseResult),
       cvDownload: oc.input(zHrCandidateRef).output(zHrCandidateCvResult),
+      returningHistory: oc.input(zHrCandidateRef).output(zHrCandidateReturningHistory),
+    },
+    interviewBookings: {
+      list: oc.input(zHrCandidateRef).output(z.array(zHrInterviewBookingLinkItem)),
+      create: oc.input(zHrInterviewBookingLinkCreate).output(zHrInterviewBookingLinkCreated),
+      cancel: oc.input(zHrInterviewBookingLinkCancel).output(zHrInterviewBookingLinkCancelled),
     },
     scorecards: {
       list: oc.input(zHrScorecardList).output(z.array(zHrScorecardView)),

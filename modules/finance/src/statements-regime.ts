@@ -17,7 +17,12 @@ export function statementsBooksOf(rows: readonly BooksRow[], to: string, spans: 
   const here = booksOnDate(rows, to);
   // The map depends on the regime only, so a later chart version of the same regime is not a mix.
   const regimeOn = (date: string) => booksOnDate(rows, date).regime;
-  const mixed = spans.some((span) => regimeOn(span.from) !== here.regime || regimeOn(span.to) !== here.regime);
+  const mixed = spans.some(
+    (span) =>
+      regimeOn(span.from) !== here.regime ||
+      regimeOn(span.to) !== here.regime ||
+      rows.some((row) => row.effectiveFrom > span.from && row.effectiveFrom <= span.to && row.regime !== here.regime),
+  );
   return { regime: here.regime, mixedCharts: mixed };
 }
 

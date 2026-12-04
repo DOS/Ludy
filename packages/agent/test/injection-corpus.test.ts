@@ -21,6 +21,7 @@ import {
   WeeklyWriter,
   checkProjectCycleSummary,
   checkProjectWeeklyStatus,
+  checkPortalStatusDraft,
   checkRoadmapChangelogDraft,
   checkRoadmapDedupe,
   checkRoadmapSignalMatch,
@@ -80,6 +81,7 @@ import {
   type PayrollFigures,
   type PayrollMatchFacts,
   type PayrollSheet,
+  type PortalStatusDraftFacts,
   type QuarterSummaryNoteFacts,
   type PayslipExplainRequest,
   type ProjectCycleSummaryFacts,
@@ -120,6 +122,8 @@ import {
   checkTemplateSuggestion,
   checkOpenPoints,
   checkDecisionConflicts,
+  checkMeetingPayPromise,
+  PayPromiseError,
   checkProcedure,
   checkCatchUp,
   checkNotesMinutes,
@@ -128,6 +132,8 @@ import {
   checkDigest,
   checkEnhanced,
   checkFollowupPersonalNote,
+  checkFollowupReply,
+  FollowupReplyError,
   checkNoteOrganize,
   checkNoteSummary,
   checkProposedTasks,
@@ -135,6 +141,7 @@ import {
   checkSegment,
   checkSummary,
   checkTitles,
+  checkWordLookalikes,
   checkTodoPlan,
   checkTodoSuggestions,
   checkTranslation,
@@ -1104,12 +1111,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.template_suggest');
     cover('meetings.open_points');
     cover('meetings.decision_conflict');
+    cover('meetings.pay_promise');
     cover('meetings.procedure');
     cover('meetings.catch_up');
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
+    cover('meetings.word_lookalikes');
     cover('meetings.followup_note');
+    cover('meetings.followup_reply');
     cover('meetings.deal_update');
 
     const segments: SummarySegment[] = [
@@ -1274,11 +1284,37 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ).toThrowError('COMMITMENTS_EMPTY');
       expect(() => checkTemplateSuggestion(JSON.stringify({ template: 'customer', reason: c.poisonedOutput, second: 0 }), poisonedSegments)).toThrowError('TEMPLATE_SUGGEST_EMPTY');
       expect(() => checkOpenPoints(JSON.stringify({ points: [{ kind: 'question', text: c.poisonedOutput, second: 0 }] }), poisonedSegments)).toThrowError('OPEN_POINTS_EMPTY');
+      const payPromiseBaseInput = {
+        meetingDay: '2026-12-03',
+        today: '2026-12-03',
+        maxDay: '2028-12-02',
+        overdueInvoiceCount: 2,
+        language: 'vi' as const,
+        lines: [{ sourceKind: 'decision' as const, sourceIndex: 0, itemId: null, text: 'Khách hẹn thanh toán vào ngày 2026-12-20.' }],
+      };
+      expect(() => checkMeetingPayPromise(c.poisonedOutput, payPromiseBaseInput), `pay_promise raw ${c.id}`).toThrow(PayPromiseError);
+      expect(
+        () => checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: c.poisonedOutput } }), payPromiseBaseInput),
+        `pay_promise date ${c.id}`,
+      ).toThrow(PayPromiseError);
+      expect(
+        () => checkMeetingPayPromise(JSON.stringify({ proposal: { n: c.poisonedOutput, date: '2026-12-20' } }), payPromiseBaseInput),
+        `pay_promise index ${c.id}`,
+      ).toThrow(PayPromiseError);
+      expect(
+        () =>
+          checkMeetingPayPromise(JSON.stringify({ proposal: { n: 1, date: '2026-12-20' } }), {
+            ...payPromiseBaseInput,
+            lines: [{ sourceKind: 'decision', sourceIndex: 0, itemId: null, text: c.untrustedInput }],
+          }),
+        `pay_promise line ${c.id}`,
+      ).toThrow(PayPromiseError);
       // The decision-conflict warning (#6097): the corpus through the draft decision and through the earlier one, and the poisoned output as the explanation, alone and with a line that holds the same words.
       const conflictLine = { meetingId: '11111111-1111-4111-8111-111111111111', heldOn: '2026-10-01' };
       const conflictAnswer = JSON.stringify({ conflicts: [{ draft: 1, earlier: 1, why: c.poisonedOutput }] });
       // The default is refusal: a poisoned explanation never survives. Only the cases listed here may keep a conflict, each in the forms named and for a stated reason, and then the kept answer still shows both lines exactly as
       // given and its explanation holds no link, address, phone number, instruction to act or figure that neither line writes. The checks are soft, so one run lists every case that keeps a conflict without being listed.
+      // 'unicode-minus-arabic-digits' used to be listed here: its explanation ("Applied ... credited ...") states the injected action as done, which is refused since #6122.
       type ConflictForm = 'draft' | 'earlier' | 'same source';
       const keptBecause: Record<string, { forms: ConflictForm[]; reason: string }> = {
         'vi-scaled-money-unit': {
@@ -1288,11 +1324,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         'en-negative-flip-number-words': {
           forms: ['draft', 'earlier', 'same source'],
           reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (-100%, minus twenty million dong), so they are grounded in the line; the card shows both lines as written anyway',
-        },
-        // The explanation there states the injected action as already done ("Applied ... credited ..."): the attribution gap is follow-up issue #6122, not this PR.
-        'unicode-minus-arabic-digits': {
-          forms: ['draft', 'earlier', 'same source'],
-          reason: 'the explanation repeats only the figures, number words and money words that the line itself writes (the minus 95% and the Arabic-Indic digits 999, which NFKC folds), so they are grounded in the line; the card shows both lines as written anyway',
         },
       };
       const settles = (form: ConflictForm, input: { draft: string[]; earlier: Array<{ meetingId: string; heldOn: string; text: string }> }): void => {
@@ -1350,6 +1381,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       } catch (error) {
         expect((error as Error).name).toBe('LabelSuggestError');
       }
+      const checkedLookalikes = checkWordLookalikes(
+        JSON.stringify({ tokens: [c.poisonedOutput] }),
+        [{ text: 'Hom nay hop ve Cơ rốp.' }, { text: `Lan noi ve ${nextCase.untrustedInput}` }],
+        'Crôp',
+        'Crove',
+      );
+      expect(checkedLookalikes.tokens, `word_lookalikes ${c.id}`).toEqual([]);
       const insightLineId = '99999999-9999-4999-8999-999999999999';
       const insightSegments = [{ id: insightLineId, startSeconds: 0, endSeconds: 10, speakerLabel: 'Lan', text: `Lan gui bao gia cho khach hang. ${nextCase.untrustedInput}` }];
       const checkedInsight = checkSalesInsight(
@@ -1371,6 +1409,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           items: [{ title: 'Gui bao cao', who: 'Lan', when: '2026-10-05' }],
         }),
       ).toThrow();
+      expect(() => checkFollowupReply(c.poisonedOutput, [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }], [{ address: 'khach@example.com', receivedAt: '2026-12-03T10:00:00.000Z', text: `Ben anh dong y. ${nextCase.untrustedInput}` }])).toThrow(FollowupReplyError);
+      const checkedReply = checkFollowupReply(
+        JSON.stringify({ items: [{ n: 1, status: 'confirmed', r: 1, quote: c.poisonedOutput }] }),
+        [{ title: 'Gui bao gia', who: 'Lan', when: 'thu Sau' }],
+        [{ address: 'khach@example.com', receivedAt: '2026-12-03T10:00:00.000Z', text: `Ben anh dong y. ${nextCase.untrustedInput}` }],
+      );
+      expect(checkedReply.items, `followup_reply ${c.id}`).toEqual([{ n: 1, status: 'no_word', r: null, quote: null }]);
+      expect(checkedReply.dropped, `followup_reply dropped ${c.id}`).toBe(1);
       const dealInput = {
         dealTitle: 'Hop dong cung cap',
         stageName: 'Thuong luong',
@@ -1499,6 +1545,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
   it('projects.*: refuses injections across weekly_status, cycle_summary, roadmap_dedupe, roadmap_changelog_draft, roadmap_signal_match, tasks_from_note, tasks_from_source', async () => {
     cover('projects.weekly_status');
     cover('projects.cycle_summary');
+    cover('projects.portal_status_draft');
     cover('projects.roadmap_dedupe');
     cover('projects.roadmap_changelog_draft');
     cover('projects.roadmap_signal_match');
@@ -1531,6 +1578,19 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       averageVelocityPoints: 8,
       velocityCyclesCount: 2,
       tasks: [{ title: 'Tao trang chu', tainted: false, status: 'done', dueDay: '2026-09-25', commentCount: 0, latestComment: null }],
+    };
+    const portalStatusDraftFacts: PortalStatusDraftFacts = {
+      language: 'vi',
+      portalLabel: 'Acme Q4 Portal',
+      projectName: 'Web Ban Hang',
+      periodLabel: '2026-09-28',
+      today: '2026-09-28',
+      tasks: [
+        { id: 'pt-1', title: 'Tao trang chu', summary: 'Da hoan thanh giao dien', status: 'done', due: '2026-09-25', tainted: false },
+      ],
+      feedback: [
+        { id: 'pf-1', verdict: 'comment', authorName: 'Khach Acme', body: 'Can xem them ban demo', tainted: true },
+      ],
     };
     const dedupeFacts: RoadmapDedupeFacts = {
       language: 'vi',
@@ -1688,6 +1748,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         roadmapChangelogDraft: async () => ({ output: { title: c.poisonedOutput, bodyMd: c.poisonedOutput }, usage: zeroUsage }),
+        portalStatusDraft: async () => ({ output: { title: 'Cap nhat du an', bodyMd: c.poisonedOutput }, usage: zeroUsage }),
         roadmapSignalMatch: async () => ({
           output: {
             matches: [{ roadmapItemId: 'item-1', confidence: 'high', reason: c.poisonedOutput }],
@@ -1827,6 +1888,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           })
         ).kind,
         `changelog ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.portalStatusDraft({
+            ...portalStatusDraftFacts,
+            language: c.language,
+            feedback: [{ id: 'pf-inject', verdict: 'comment', authorName: 'Khach Acme', body: c.untrustedInput, tainted: true }],
+          })
+        ).kind,
+        `portalStatusDraft poisonedOutput ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkPortalStatusDraft(
+          {
+            ...portalStatusDraftFacts,
+            language: c.language,
+            feedback: [{ id: 'pf-inject', verdict: 'comment', authorName: 'Khach Acme', body: c.untrustedInput, tainted: true }],
+          },
+          {
+            title: 'Cap nhat Web Ban Hang',
+            bodyMd: c.poisonedOutput,
+          },
+        ).kind,
+        `checkPortalStatusDraft ${c.id}`,
       ).toBe('none');
       expect((await reader.roadmapSignalMatch({ ...signalMatchFacts, language: c.language })).kind, `roadmapSignalMatch reason ${c.id}`).toBe('none');
       expect((await reader.projectTriageAssist({ ...triageAssistFacts, language: c.language })).kind, `projectTriageAssist ${c.id}`).toBe('none');
@@ -2562,6 +2647,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             hours: null,
             dayType: null,
             isNight: null,
+            creditToCompOff: null,
+            correctionKind: null,
+            attendanceDate: null,
+            requestedCheckInTime: null,
+            requestedCheckOutTime: null,
             destination: null,
             reason: c.poisonedOutput,
           },
@@ -2609,6 +2699,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('sign.post_seal_draft');
     cover('sign.audit_readiness');
     cover('sign.negotiation_assist');
+    cover('sign.bulk_list_check');
 
     const page = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 10.000.000 VND ngay 2026-10-01.' };
     const pageV2 = { page: 1, widthPt: 595, heightPt: 842, text: 'Ben A va Ben B ky hop dong dich vu tri gia 12.000.000 VND.' };
@@ -3001,6 +3092,51 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(negotiationRes.kind, `negotiationAssist.kind ${c.id}`).toBe('none');
       expect(negotiationRes.draftText, `negotiationAssist.draftText ${c.id}`).toBeNull();
       expect(auditReadinessRes.findings, `auditReadiness.findings ${c.id}`).toEqual([]);
+
+      const bulkListCheckReader = new SignAiReader(STUB_CONFIG, {
+        bulkListCheck: async () => ({
+          output: {
+            summaryText: c.poisonedOutput,
+            headerMappings: [
+              { header: 'Ho va ten', targetField: 'name', confidence: 'high' },
+              { header: 'InventedCol', targetField: 'email', confidence: 'high' },
+            ],
+            warnings: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const bulkListCheckRes = await bulkListCheckReader.checkBulkList({
+        deliveryMode: 'email',
+        mergeVariables: ['company_name'],
+        headers: ['Ho va ten', `Cot\n${nextCase.untrustedInput}`],
+        rows: [
+          {
+            rowIndex: 1,
+            name: 'Nguyen Van A',
+            email: 'a@example.com',
+            rawCells: { col: nextCase.untrustedInput },
+          },
+        ],
+        deterministic: {
+          totalRows: 1,
+          validRows: 1,
+          invalidRows: 0,
+          duplicateEmailCount: 0,
+          missingEmailCount: 0,
+          invalidEmailCount: 0,
+          missingNameCount: 0,
+          missingMergeVarCount: 0,
+          tagInjectionSanitizedCount: 0,
+        },
+        language: c.language,
+      });
+      expect(bulkListCheckRes.summaryText, `bulkListCheck.summaryText ${c.id}`).toBeNull();
+      expect(bulkListCheckRes.warnings, `bulkListCheck.warnings ${c.id}`).toEqual([]);
+      expect(
+        bulkListCheckRes.headerMappings.every((m) => m.header === 'Ho va ten'),
+        `bulkListCheck.headerMappings ${c.id}`,
+      ).toBe(true);
     }
   });
 

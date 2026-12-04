@@ -57,6 +57,8 @@ export interface PublicConfig {
   taxCodeLookup?: boolean;
   // Pluggable enterprise tax-code lookup for CRM/parties (TAX_LOOKUP_PROVIDER, issue #4988 TC1).
   partyTaxLookup?: boolean;
+  // Dedicated user-content origin for sandboxed email previews (#541); null or absent falls back to API origin.
+  userContentUrl?: string | null;
   // The reconciliation screen may fetch a period's purchase list from the tax portal (TAX_PORTAL_SYNC, issue #325).
   taxPortalSync?: boolean;
   // The offline sandbox channel can be connected (CHANNEL_SANDBOX); `oauth` lists the providers connected through

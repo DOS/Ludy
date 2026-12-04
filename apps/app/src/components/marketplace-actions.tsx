@@ -106,9 +106,9 @@ function SettlementRow({ s, open }: { s: MarketplaceSettlementToPost; open: bool
   return (
     <TableRow data-testid="marketplace-action-settlement">
       <TableCell>{s.platformName}</TableCell>
-      <TableCell>{period(s.periodFrom, s.periodTo)}</TableCell>
-      <TableCell data-testid="marketplace-settlement-month">{s.months.length === 0 ? t('monthWaiting', { count: String(s.waitingLines) }) : s.months.join(', ')}</TableCell>
-      <TableCell className={NUM}>{s.months.length === 0 ? '' : f.money(s.net)}</TableCell>
+      <TableCell data-label={t('period')}>{period(s.periodFrom, s.periodTo)}</TableCell>
+      <TableCell data-label={t('month')} data-testid="marketplace-settlement-month">{s.months.length === 0 ? t('monthWaiting', { count: String(s.waitingLines) }) : s.months.join(', ')}</TableCell>
+      <TableCell data-label={t('net')} className={NUM}>{s.months.length === 0 ? '' : f.money(s.net)}</TableCell>
       <TableCell className="text-right">
         {s.months.length === 0 ? (
           <span className="text-sm text-subtle-foreground" data-testid="marketplace-post-waiting">{t('waitingDelivery')}</span>
@@ -209,9 +209,9 @@ export function PayoutRow({
     <>
       <TableRow data-testid="marketplace-action-payout">
         <TableCell>{p.platformName}</TableCell>
-        <TableCell>{period(p.periodFrom, p.periodTo)}</TableCell>
-        <TableCell className={NUM}>{f.money(p.received)}</TableCell>
-        <TableCell>
+        <TableCell data-label={t('period')}>{period(p.periodFrom, p.periodTo)}</TableCell>
+        <TableCell data-label={t('received')} className={NUM}>{f.money(p.received)}</TableCell>
+        <TableCell data-label={t('pickLine')}>
           {p.proposalId !== null ? null : p.candidates.length === 0 ? (
             <span className="text-subtle-foreground" data-testid="marketplace-no-candidates">
               {t('noCandidates')}
@@ -339,8 +339,8 @@ function AccrualRow({ a, open }: { a: MarketplaceFeeAccrual; open: boolean }) {
   return (
     <TableRow data-testid="marketplace-action-accrual">
       <TableCell>{a.platformName}</TableCell>
-      <TableCell>{monthLabel(a.month)}</TableCell>
-      <TableCell className={NUM}>{f.money(a.amount)}</TableCell>
+      <TableCell data-label={t('accrualMonth')}>{monthLabel(a.month)}</TableCell>
+      <TableCell data-label={t('accrualAmount')} className={NUM}>{f.money(a.amount)}</TableCell>
       <TableCell className="text-right">
         <AskButton
           label={t('accrue')}
@@ -388,10 +388,10 @@ function ReturnRow({ r }: { r: MarketplaceReturnToConfirm }) {
   return (
     <TableRow data-testid="marketplace-action-return">
       <TableCell>{r.platformName}</TableCell>
-      <TableCell>{r.orderNo}</TableCell>
-      <TableCell>{r.itemCode} {r.itemName}</TableCell>
-      <TableCell className={NUM}>{f.number(r.quantity)} {r.unit}</TableCell>
-      <TableCell>{t(`returnStage_${r.stage}`)}</TableCell>
+      <TableCell data-label={t('orderNo')}>{r.orderNo}</TableCell>
+      <TableCell data-label={t('returnItem')}>{r.itemCode} {r.itemName}</TableCell>
+      <TableCell data-label={t('returnQuantity')} className={NUM}>{f.number(r.quantity)} {r.unit}</TableCell>
+      <TableCell data-label={t('returnState')}>{t(`returnStage_${r.stage}`)}</TableCell>
       <TableCell className="text-right">
         {!canAnswer ? (
           org.data ? <span className="text-xs text-subtle-foreground" data-testid="marketplace-return-no-right">{t('returnNoRight')}</span> : null
@@ -448,9 +448,9 @@ function AccrualReversalRow({ r, open }: { r: MarketplaceFeeAccrualReversal; ope
   return (
     <TableRow data-testid="marketplace-action-accrual-reversal">
       <TableCell>{r.platformName}</TableCell>
-      <TableCell>{monthLabel(r.month)}</TableCell>
-      <TableCell className={NUM}>{f.money(r.amount)}</TableCell>
-      <TableCell className="tabular-nums">{r.reverseOn}</TableCell>
+      <TableCell data-label={t('accrualMonth')}>{monthLabel(r.month)}</TableCell>
+      <TableCell data-label={t('accrualAmount')} className={NUM}>{f.money(r.amount)}</TableCell>
+      <TableCell data-label={t('reverseOn')} className="tabular-nums">{r.reverseOn}</TableCell>
       <TableCell className="text-right">
         <AskButton
           label={t('reverseAccrual')}
@@ -472,10 +472,10 @@ function InvoiceRow({ i, open }: { i: MarketplaceInvoiceToClear; open: boolean }
   return (
     <TableRow data-testid="marketplace-action-invoice">
       <TableCell>{i.platformName}</TableCell>
-      <TableCell>
+      <TableCell data-label={t('invoice')}>
         {i.invoice} ({i.date})
       </TableCell>
-      <TableCell className={NUM}>{f.money(i.clearable)}</TableCell>
+      <TableCell data-label={t('clearable')} className={NUM}>{f.money(i.clearable)}</TableCell>
       <TableCell className="text-right">
         <AskButton label={t('clear')} disabled={!open} testId="marketplace-clear" pending={i.proposalId} ask={(idempotencyKey) => client.inbox.request({ command: 'finance.marketplace_fee_clearing.record', idempotencyKey, input: { purchaseDocumentId: i.documentId } })} />
       </TableCell>
@@ -505,7 +505,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-settlements">
           <h3 className="mb-1 text-sm font-medium">{t('settlementsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('settlementsHint')}</p>
-          <DataTable head={[t('platform'), t('period'), t('month'), t('net'), '']} numeric={[3]}>
+          <DataTable head={[t('platform'), t('period'), t('month'), t('net'), '']} numeric={[3]} stacked>
             {data.settlements.map((s) => (
               <SettlementRow key={s.id} s={s} open={salesOpen} />
             ))}
@@ -516,7 +516,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-returns">
           <h3 className="mb-1 text-sm font-medium">{t('returnsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('returnsHint')}</p>
-          <DataTable head={[t('platform'), t('orderNo'), t('returnItem'), t('returnQuantity'), t('returnState'), '']} numeric={[3]}>
+          <DataTable head={[t('platform'), t('orderNo'), t('returnItem'), t('returnQuantity'), t('returnState'), '']} numeric={[3]} stacked>
             {data.returns.map((r) => (
               <ReturnRow key={r.orderLineId} r={r} />
             ))}
@@ -527,7 +527,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-payouts">
           <h3 className="mb-1 text-sm font-medium">{t('payoutsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('payoutsHint')}</p>
-          <DataTable head={[t('platform'), t('period'), t('received'), t('pickLine'), '']} numeric={[2]}>
+          <DataTable head={[t('platform'), t('period'), t('received'), t('pickLine'), '']} numeric={[2]} stacked>
             {data.payouts.map((p) => (
               <PayoutRow key={p.settlementId} p={p} open={open} />
             ))}
@@ -538,12 +538,12 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-half-reversed">
           <h3 className="mb-1 text-sm font-medium">{t('halfReversedTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('halfReversedHint')}</p>
-          <DataTable head={[t('platform'), t('period'), t('state')]}>
+          <DataTable head={[t('platform'), t('period'), t('state')]} stacked>
             {data.halfReversed.map((h) => (
               <TableRow key={h.settlementId} data-testid="marketplace-action-half-reversed">
                 <TableCell>{h.platformName}</TableCell>
-                <TableCell>{period(h.periodFrom, h.periodTo)}</TableCell>
-                <TableCell data-testid="marketplace-half-reversed-state">{t('halfReversedRow', { standing: String(h.standingMonths), reversed: String(h.reversedMonths) })}</TableCell>
+                <TableCell data-label={t('period')}>{period(h.periodFrom, h.periodTo)}</TableCell>
+                <TableCell data-label={t('state')} data-testid="marketplace-half-reversed-state">{t('halfReversedRow', { standing: String(h.standingMonths), reversed: String(h.reversedMonths) })}</TableCell>
               </TableRow>
             ))}
           </DataTable>
@@ -553,7 +553,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-accrual-reversals">
           <h3 className="mb-1 text-sm font-medium">{t('accrualReversalsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('accrualReversalsHint')}</p>
-          <DataTable head={[t('platform'), t('accrualMonth'), t('accrualAmount'), t('reverseOn'), '']} numeric={[2]}>
+          <DataTable head={[t('platform'), t('accrualMonth'), t('accrualAmount'), t('reverseOn'), '']} numeric={[2]} stacked>
             {data.accrualReversals.map((r) => (
               <AccrualReversalRow key={r.entryId} r={r} open={open} />
             ))}
@@ -564,7 +564,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-accruals">
           <h3 className="mb-1 text-sm font-medium">{t('accrualsTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('accrualsHint')}</p>
-          <DataTable head={[t('platform'), t('accrualMonth'), t('accrualAmount'), '']} numeric={[2]}>
+          <DataTable head={[t('platform'), t('accrualMonth'), t('accrualAmount'), '']} numeric={[2]} stacked>
             {data.accruals.map((a) => (
               <AccrualRow key={`${a.legalEntityId}:${a.platform}:${a.month}`} a={a} open={open} />
             ))}
@@ -575,7 +575,7 @@ export function MarketplaceActions({ legalEntityId, ready }: { legalEntityId: st
         <div data-testid="marketplace-actions-invoices">
           <h3 className="mb-1 text-sm font-medium">{t('invoicesTitle')}</h3>
           <p className="mb-2 text-sm text-subtle-foreground">{t('invoicesHint')}</p>
-          <DataTable head={[t('platform'), t('invoice'), t('clearable'), '']} numeric={[2]}>
+          <DataTable head={[t('platform'), t('invoice'), t('clearable'), '']} numeric={[2]} stacked>
             {data.invoices.map((i) => (
               <InvoiceRow key={i.documentId} i={i} open={open} />
             ))}
