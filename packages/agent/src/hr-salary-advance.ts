@@ -192,10 +192,11 @@ export function buildDeterministicSalaryAdvanceSummary(input: HrSalaryAdvanceSum
     };
   }
 
+  const capModeVi = p.capMode === 'reject' ? 'từ chối' : 'cảnh báo';
   const capBasisText =
     input.capBasisKind === 'statutory_civic_duty'
       ? `Theo Điều 101(2) BLLĐ 2019 (nghỉ thực hiện nghĩa vụ công dân), trần tạm ứng là ${p.capPolicyPercent}% lương tháng (${maxFmt} VND trên cơ sở ${basisFmt} VND).`
-      : `Theo thỏa thuận nội bộ tại Điều 101(1) BLLĐ 2019, hạn mức chính sách công ty là ${p.capPolicyPercent}% lương tháng (${maxFmt} VND trên cơ sở ${basisFmt} VND, chế độ ${p.capMode}).`;
+      : `Theo thỏa thuận nội bộ tại Điều 101(1) BLLĐ 2019, hạn mức chính sách công ty là ${p.capPolicyPercent}% lương tháng (${maxFmt} VND trên cơ sở ${basisFmt} VND, chế độ ${capModeVi}).`;
   const statusText = p.blockedByCap
     ? `Tổng dư dự kiến ${projFmt} VND (đang chờ/đã ứng ${activeFmt} VND + đề nghị ${reqFmt} VND) vượt mức ${maxFmt} VND nên bị chặn.`
     : p.exceedsStatutoryCap
@@ -312,7 +313,7 @@ export async function summarizeSalaryAdvanceWithLy(
   const inputJson = JSON.stringify(input);
   const leaked = findForbiddenLeaks(inputJson, forbidden);
   if (leaked.length > 0) {
-    throw new PayrollPromptLeakError(`salary advance AI prompt contains forbidden names: ${leaked.join(', ')}`);
+    throw new PayrollPromptLeakError();
   }
 
   const deterministic = buildDeterministicSalaryAdvanceSummary(input);

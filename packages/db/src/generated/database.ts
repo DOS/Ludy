@@ -3021,7 +3021,7 @@ export interface HrPayrollEmployeeTable {
   work_permit_expires_on: string | null;
   work_permit_number_sealed: string | null;
   user_id: string | null;
-  advance_terms_snapshot: Generated<unknown>;
+  advance_terms_snapshot: ColumnType<unknown, string | undefined, NotGranted>;
 }
 
 /** ludy_hr.payroll_employment */
@@ -3252,7 +3252,7 @@ export interface HrSalaryAdvanceInstallmentTable {
   status: Generated<string>;
   payroll_run_id: string | null;
   note: string | null;
-  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -3266,11 +3266,6 @@ export interface HrSalaryAdvanceRequestTable {
   department_id: ColumnType<string | null, string | null, NotGranted>;
   month: ColumnType<string, string, NotGranted>;
   amount: ColumnType<string, string, NotGranted>;
-  installment_months: ColumnType<number, number | undefined, NotGranted>;
-  advance_reason_kind: ColumnType<string, string | undefined, NotGranted>;
-  cap_policy_percent: ColumnType<string | null, string | null | undefined, NotGranted>;
-  cap_warning: ColumnType<boolean, boolean | undefined, NotGranted>;
-  cap_override_note: string | null;
   reason: string | null;
   status: Generated<string>;
   l1_approver_user_id: string | null;
@@ -3279,9 +3274,14 @@ export interface HrSalaryAdvanceRequestTable {
   final_acted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   decision_note: string | null;
   payroll_run_id: string | null;
-  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  installment_months: ColumnType<number, number | undefined, NotGranted>;
+  advance_reason_kind: ColumnType<string, string | undefined, NotGranted>;
+  cap_policy_percent: ColumnType<string | null, string | null, NotGranted>;
+  cap_warning: ColumnType<boolean, boolean | undefined, NotGranted>;
+  cap_override_note: string | null;
 }
 
 /** ludy_hr.shift_assignment */
@@ -4622,12 +4622,12 @@ export interface KernelTenantTable {
   apps_version: Generated<number>;
   meeting_minutes_esign: Generated<boolean>;
   hr_overtime_require_l1: Generated<boolean>;
-  hr_advance_cap_percent: Generated<string>;
-  hr_advance_cap_mode: Generated<string>;
   meeting_minutes_link: Generated<boolean>;
   tax_lookup_enabled: Generated<boolean>;
   hr_minutes_attach: Generated<boolean>;
   marketplace_confirmed_profiles: ColumnType<unknown, string | undefined, string>;
+  hr_advance_cap_percent: Generated<string>;
+  hr_advance_cap_mode: Generated<string>;
 }
 
 /** ludy_kernel.today_mail */

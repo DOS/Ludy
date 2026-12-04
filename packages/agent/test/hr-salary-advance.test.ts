@@ -61,6 +61,7 @@ describe('Stage 10B Ly salary advance summary (hr.salary_advance_summary, #6406)
 
     const detViGeneral = buildDeterministicSalaryAdvanceSummary(sampleInput({ language: 'vi', capBasisKind: 'agreed_policy' }));
     expect(detViGeneral.summary).toContain('101(1)');
+    expect(detViGeneral.summary).toContain('chế độ từ chối');
     expect(detViGeneral.summary).toContain('5,000,000 VND');
     expect(detViGeneral.summary).toContain('4,000,000 VND');
     expect(detViGeneral.summary).not.toMatch(/Decree 145|Nghị định 145|102/);
