@@ -2,7 +2,7 @@
 // browser and sent as plain strings, then checked and deduplicated by the finance module. The module decides every
 // rule; the SPA only finds the columns and shows the answer.
 import { z } from 'zod';
-import { zVoucherCode } from './cash-voucher.ts';
+import { zOpenForeignInvoice, zVoucherCode } from './cash-voucher.ts';
 import { PAYROLL_PAYMENT_KINDS } from './hr-payroll.ts';
 import { BANK_MATCH_REASONS, zAccountCode, zBankMatchedBy, zId, zLocalDate, zMoney, zVoucherAmount, zVoucherType } from './schemas.ts';
 
@@ -256,6 +256,8 @@ export const zBankLineVoucher = z.object({
     .nullable(),
   suggested: zBankLineCandidate.nullable(),
   candidates: z.array(zBankLineCandidate),
+  // Open foreign-currency invoices matching the candidate parties or invoice number in the description (#963).
+  foreignInvoices: z.array(zOpenForeignInvoice).optional(),
 });
 export type BankLineVoucher = z.infer<typeof zBankLineVoucher>;
 

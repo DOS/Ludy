@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@ludy/db": "workspace:*",
+    "@ludy/kernel": "workspace:*",
     "@ludy/kernel-contract": "workspace:*",
     "@ludy/kernel-runtime": "workspace:*",
     "kysely": "catalog:",

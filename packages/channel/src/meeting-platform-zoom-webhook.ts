@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Zoom's signed webhook, the doorbell of the recording import (meetings integrations C3, issue #3175, plan docs/plan/meetings-integrations.md section 6.3). Pure functions, no network and no state:
 // the signature check, the answer to the URL validation challenge and the reading of a notice. The route (apps/kernel/src/zoom-webhook.ts) decides what a verified notice does, and all it does is ask the
-// sweep to list the member's recordings again; nothing in a notice is stored or used, least of all the download address and token it carries.
+// sweep to list the member's recordings again; nothing in a notice is stored or used, least of all the download address and token it carries. The one exception is the stream addresses (`server_urls`) of a
+// Realtime Media Streams start notice (#6152): they are handed on as raw, untrusted strings, and nothing may connect to one before it passes the host check of the stream grant (`checkRtmsServerUrls`, #6160).
 //
 // Zoom signs `v0:{x-zm-request-timestamp}:{raw body}` with HMAC-SHA256 and the app's secret token, and sends `v0=<hex>` in `x-zm-signature`. The URL validation answers `{ plainToken, encryptedToken }` where
 // encryptedToken is the hex HMAC-SHA256 of plainToken with the same secret.
@@ -91,12 +92,21 @@ export type ZoomNotice =
   | { kind: 'validation'; plainToken: unknown }
   // A recording (or its transcript) is finished: the host's Zoom user id (lower case, the way a connection keys its account) and the meeting instance, for the replay guard.
   | { kind: 'recording'; event: string; hostId: string; uuid: string; eventTs: string }
-  // A Realtime Media Streams event (#6079): which event, the meeting instance and the stream, and Zoom's event time for the replay guard. The stream's addresses (`server_urls`) and every other field of the notice are never read.
-  | { kind: 'rtms'; event: string; uuid: string; streamId: string; eventTs: string }
+  // A Realtime Media Streams event (#6079): which event, the meeting instance and the stream, and Zoom's event time for the replay guard. Only a `*.rtms_started` notice has addresses: its `server_urls` come back as raw strings, never parsed, trusted or logged here (every one must pass `checkRtmsServerUrls` (#6160, not in `dev` yet) before any use); every other event, and every other field of the notice, is never read.
+  | { kind: 'rtms'; event: string; uuid: string; streamId: string; eventTs: string; serverUrls: string[] }
   // Any other event, or a recording notice with no usable host id: acknowledged and ignored.
   | { kind: 'ignored' };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// The stream addresses of a started stream, as Zoom sends them: one string (comma separated) or a list of strings, in the payload or under its object. Kept as given (no trimming of the inside, no parsing): the host check of the grant decides. At most 16 strings are kept, so that a long list still reads as "too many" there, not as a shorter one that passes; anything that is not a string, and any entry longer than 2048 characters (no address of Zoom's is that long), is dropped.
+const RTMS_SERVER_URLS_KEPT = 16;
+const RTMS_SERVER_URL_MAX_CHARS = 2048;
+function rtmsServerUrls(payload: Record<string, unknown>, inner: Record<string, unknown>): string[] {
+  const raw = payload.server_urls ?? inner.server_urls;
+  const list: unknown[] = typeof raw === 'string' ? raw.split(',') : Array.isArray(raw) ? raw : [];
+  return list.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter((item) => item !== '' && item.length <= RTMS_SERVER_URL_MAX_CHARS).slice(0, RTMS_SERVER_URLS_KEPT);
+}
 
 // Reads a body that already passed the signature (or is an unsigned challenge). Only the few fields it needs; everything else, the download address and token included, is never looked at.
 export function parseZoomNotice(body: Uint8Array): ZoomNotice {
@@ -122,7 +132,7 @@ export function parseZoomNotice(body: Uint8Array): ZoomNotice {
     const uuid = pick('meeting_uuid') || pick('webinar_uuid');
     const rtmsEventTs = typeof parsed.event_ts === 'number' && Number.isFinite(parsed.event_ts) ? String(parsed.event_ts) : '';
     if (uuid === '' || rtmsEventTs === '') return { kind: 'ignored' };
-    return { kind: 'rtms', event: parsed.event, uuid, streamId: pick('rtms_stream_id'), eventTs: rtmsEventTs };
+    return { kind: 'rtms', event: parsed.event, uuid, streamId: pick('rtms_stream_id'), eventTs: rtmsEventTs, serverUrls: parsed.event.endsWith('.rtms_started') ? rtmsServerUrls(payload, inner) : [] };
   }
   if (parsed.event !== 'recording.completed' && parsed.event !== 'recording.transcript_completed') return { kind: 'ignored' };
   const object = isRecord(payload.object) ? payload.object : {};

@@ -6,12 +6,22 @@
 // one and sends a new mail.
 //
 // The mail is the same whether or not the email has an account, and says nothing about one.
+import type { EmailBlock, EmailTemplateLocale } from '@ludy/kernel-contract';
+import { builtinTemplateFor, renderEmailTemplate } from '@ludy/mod-email';
 import { deliver, type DeliverOptions, type DeliveryResult, type MailProvider, type OutboundMail } from './mail.ts';
 import { DEFAULT_BRAND_NAME } from './config.ts';
 
 export type InviteRole = 'admin' | 'member' | 'viewer';
 
 const ROLE_LABEL: Record<InviteRole, string> = { admin: 'quản trị', member: 'thành viên', viewer: 'chỉ xem' };
+const ROLE_LABEL_EN: Record<InviteRole, string> = { admin: 'admin', member: 'member', viewer: 'viewer' };
+
+export interface InviteTemplateOverride {
+  locale: EmailTemplateLocale;
+  subject: string;
+  preheader: string;
+  blocks: EmailBlock[];
+}
 
 export interface InviteMailInput {
   to: string;
@@ -26,6 +36,8 @@ export interface InviteMailInput {
   messageId?: string;
   // The row's bounce token (#539): with INBOUND_DOMAIN set, the Return-Path is bounce+<token>@INBOUND_DOMAIN.
   bounceToken?: string | null;
+  // Optional published org template override (#541, Email E4) when the Email module is active.
+  template?: InviteTemplateOverride;
 }
 
 export type SendInviteMail = (invite: InviteMailInput) => Promise<DeliveryResult>;
@@ -33,10 +45,6 @@ export type SendInviteMail = (invite: InviteMailInput) => Promise<DeliveryResult
 // Operator configuration only (plan §7.7): the link never takes its host from the request.
 export function acceptUrl(publicUrl: string, acceptPath: string): string {
   return `${publicUrl.replace(/\/+$/, '')}${acceptPath}`;
-}
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
 }
 
 // Names come from users (org name, display name): one line, no control characters, bounded.
@@ -60,8 +68,11 @@ const EXPIRY_PARTS = new Intl.DateTimeFormat('en-GB', {
 });
 
 // "10:00 ngày 23/10/2026 (giờ Việt Nam)", the same on every ICU build.
-export function formatExpiry(iso: string): string {
+export function formatExpiry(iso: string, locale: EmailTemplateLocale = 'vi'): string {
   const parts = Object.fromEntries(EXPIRY_PARTS.formatToParts(new Date(iso)).map((p) => [p.type, p.value]));
+  if (locale === 'en') {
+    return `${parts.hour}:${parts.minute} on ${parts.day}/${parts.month}/${parts.year} (Vietnam time)`;
+  }
   return `${parts.hour}:${parts.minute} ngày ${parts.day}/${parts.month}/${parts.year} (giờ Việt Nam)`;
 }
 
@@ -71,32 +82,34 @@ export function inviteMail(input: InviteMailInput, publicUrl: string, brand = DE
   const org = oneLine(input.orgName);
   const inviterEmail = oneLine(input.inviterEmail, 320);
   const inviter = input.inviterName ? `${oneLine(input.inviterName)} (${inviterEmail})` : inviterEmail;
-  const role = ROLE_LABEL[input.role];
-  const expires = formatExpiry(input.expiresAt);
-  const subject = `Lời mời tham gia ${org} trên ${brand}`;
-  const text = [
-    'Xin chào,',
-    '',
-    `${inviter} mời bạn tham gia tổ chức "${org}" trên ${brand} với vai trò ${role}.`,
-    '',
-    'Mở liên kết sau để xem và chấp nhận lời mời:',
-    url,
-    '',
-    `Hãy đăng nhập hoặc tạo tài khoản bằng đúng địa chỉ email này (${input.to}); lời mời chỉ dành cho email được mời. Nếu chưa có tài khoản, hãy tạo tài khoản sau khi mở liên kết này, trên cùng thiết bị.`,
-    `Liên kết dùng được một lần và hết hạn lúc ${expires}.`,
-    '',
-    'Nếu bạn không mong đợi lời mời này, hãy bỏ qua email. Bạn chỉ vào tổ chức khi tự chấp nhận lời mời.',
-  ].join('\n');
-  const html = `<!doctype html>
-<html lang="vi"><body style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2328">
-<p>Xin chào,</p>
-<p>${escapeHtml(inviter)} mời bạn tham gia tổ chức <strong>${escapeHtml(org)}</strong> trên ${escapeHtml(brand)} với vai trò ${escapeHtml(role)}.</p>
-<p><a href="${escapeHtml(url)}" style="display:inline-block;padding:10px 16px;background:#1f6feb;color:#ffffff;text-decoration:none;border-radius:6px">Xem và chấp nhận lời mời</a></p>
-<p style="font-size:13px;color:#57606a">Nếu nút không mở được, hãy dán liên kết này vào trình duyệt:<br><span style="word-break:break-all">${escapeHtml(url)}</span></p>
-<p>Hãy đăng nhập hoặc tạo tài khoản bằng đúng địa chỉ email này (${escapeHtml(input.to)}); lời mời chỉ dành cho email được mời. Nếu chưa có tài khoản, hãy tạo tài khoản sau khi mở liên kết này, trên cùng thiết bị. Liên kết dùng được một lần và hết hạn lúc ${escapeHtml(expires)}.</p>
-<p style="font-size:13px;color:#57606a">Nếu bạn không mong đợi lời mời này, hãy bỏ qua email. Bạn chỉ vào tổ chức khi tự chấp nhận lời mời.</p>
-</body></html>`;
-  return { to: input.to, subject, text, html, ...(input.messageId ? { messageId: input.messageId } : {}) };
+  const tpl = input.template ?? builtinTemplateFor('kernel.member.invite', 'vi');
+  const role = tpl.locale === 'en' ? ROLE_LABEL_EN[input.role] : ROLE_LABEL[input.role];
+  const expires = formatExpiry(input.expiresAt, tpl.locale);
+  const rendered = renderEmailTemplate(
+    {
+      kind: 'transactional',
+      locale: tpl.locale,
+      subject: tpl.subject,
+      preheader: tpl.preheader,
+      blocks: tpl.blocks,
+    },
+    {
+      org_name: org,
+      brand_name: brand,
+      inviter,
+      role_label: role,
+      accept_url: url,
+      recipient_email: input.to,
+      expires_at: expires,
+    },
+  );
+  return {
+    to: input.to,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    ...(input.messageId ? { messageId: input.messageId } : {}),
+  };
 }
 
 // The Return-Path of a mail with this bounce token (#539), or nothing without an inbound domain to receive reports.

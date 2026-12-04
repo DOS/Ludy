@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import { zFinanceOverviewInput, type FinanceOverview } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { buildOverview, overviewMonths, overviewPeriods, overviewSpans } from './domain/overview.ts';
@@ -50,7 +51,8 @@ async function overviewRows(ctx: QueryContext, entity: string, periods: ReturnTy
 export async function financeOverview(ctx: QueryContext, input: { range: FinanceOverview['range']; asOf?: string | undefined; legalEntityId?: string | undefined }): Promise<FinanceOverview> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = input.asOf ?? (await databaseToday(ctx.trx));
-  const periods = overviewPeriods(input.range, today);
+  const fyEndMonth = input.range === 'this_year' ? await readFiscalYearEndMonth(ctx, entity) : 12;
+  const periods = overviewPeriods(input.range, today, fyEndMonth);
   const months = overviewMonths(periods.to);
   const rows = await overviewRows(ctx, entity, periods, months);
   // The cards and charts are read under the chart the entity's books have on the period's last day; flag when the period, comparison or six months cross a chart change (#5214).

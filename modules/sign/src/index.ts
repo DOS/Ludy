@@ -344,3 +344,8 @@ export {
   type SignDossierDataResult,
 } from './dossier.ts';
 export type { SignCommentDraftSource } from './comments.ts';
+export {
+  mapClosedBulkErrorCode,
+  signBulkCommands,
+  signBulkQueries,
+} from './bulk-send.ts';

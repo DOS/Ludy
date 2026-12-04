@@ -17,9 +17,12 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { BANK_SUGGESTIONS_MAX, bankLineStates, bankLineView, findBankLines, lineMatchFor, readParties } from './bank-match.ts';
+import { numbersIn } from './domain/bank-match.ts';
 import { classifyLine, invoiceKey, sharedInvoices, type Classified } from './domain/bank-groups.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
+import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
+import { openForeignInvoicesByNumbers } from './fx-settlement.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
 
@@ -66,8 +69,8 @@ export const bankMatchGroups = defineQuery({
   input: z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() }),
   access: REQUESTERS,
   handler: async (ctx, input): Promise<BankMatchGroups> => {
-    const period = ledgerPeriod(input.period);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const ids = await ctx.trx
       .selectFrom('ludy_finance.bank_line')
       .select('id')
@@ -85,6 +88,23 @@ export const bankMatchGroups = defineQuery({
     const open = await findBankLines(ctx, ids.filter((r) => states.get(r.id)?.status === 'open').map((r) => r.id));
     const byId = new Map(open.map((l) => [l.id, l]));
     const parties = await readParties(ctx);
+    const numbersByBucket = new Map<string, Set<string>>();
+    for (const line of open) {
+      const nums = numbersIn(line.description);
+      if (nums.size === 0) continue;
+      const key = `${line.legalEntityId}:${new Decimal(line.amount).isPositive() ? 'sale' : 'purchase'}`;
+      let set = numbersByBucket.get(key);
+      if (!set) {
+        set = new Set();
+        numbersByBucket.set(key, set);
+      }
+      for (const n of nums) set.add(n);
+    }
+    const foreignHitsByBucket = new Map<string, Awaited<ReturnType<typeof openForeignInvoicesByNumbers>>>();
+    for (const [key, nums] of numbersByBucket) {
+      const [legalEntityId, direction] = key.split(':') as [string, 'sale' | 'purchase'];
+      foreignHitsByBucket.set(key, await openForeignInvoicesByNumbers(ctx, legalEntityId, direction, [...nums]));
+    }
     const rows: Array<{ id: string; made: BankMatchLine; partyId: string | null; classified: Classified; amount: DecimalValue; inflow: boolean }> = [];
     const balances = new Map<string, DecimalValue | null>();
     for (const { id } of ids) {
@@ -94,26 +114,38 @@ export const bankMatchGroups = defineQuery({
       // A line with no voucher to make (fractions of a dong) or no party in sight stays an Inbox exception.
       if (!made.voucher || made.candidates.length === 0) continue;
       const partyId = made.suggested?.party.id ?? null;
-      const exactInvoices = partyId ? invoices.filter((i) => i.partyId === partyId).map((i) => ({ series: i.series, number: i.number })) : [];
+      const exactAll = partyId ? invoices.filter((i) => i.partyId === partyId) : [];
+      const exactInvoices = exactAll.map((i) => ({ series: i.series, number: i.number }));
       const strong = made.suggested !== null && (made.suggested.reason === 'tax_code' || made.suggested.reason === 'invoice');
       const amount = new Decimal(line.amount).abs();
       const inflow = new Decimal(line.amount).isPositive();
       const only = exactInvoices.length === 1 ? exactInvoices[0] : undefined;
+      let singleIsForeign = exactAll.length === 1 && exactAll[0]!.currency !== 'VND';
       let covers: boolean | null = null;
-      if (partyId && strong && only && made.candidates.length === 1 && !line.ambiguous) {
+      if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
+        const mentioned = numbersIn(line.description);
+        if (mentioned.size > 0) {
+          const hits = foreignHitsByBucket.get(`${line.legalEntityId}:${inflow ? 'sale' : 'purchase'}`) ?? [];
+          if (hits.some((h) => (h.partyId === partyId || h.partyGroupId === partyId) && h.issueDate <= line.date && mentioned.has(h.normalizedNumber))) {
+            singleIsForeign = true;
+          }
+        }
+      }
+      if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
         const key = `${partyId}:${inflow}`;
         if (!balances.has(key)) balances.set(key, await openBalance(ctx, line.legalEntityId, inflow, partyId));
         const balance = balances.get(key) ?? null;
         covers = balance !== null && balance.greaterThanOrEqualTo(amount) && !(await settledThroughGroup(ctx, partyId, only));
       }
       // At the size of the invoice read's cut, a party's second invoice of the amount may have been left out: not clean.
+      // Single foreign-currency matches are also excluded from clean auto-approve so settlement FX rates & 515/635 are reviewed.
       const classified = truncated
         ? ({ group: 'look', why: 'several' } as const)
         : classifyLine({
             suggested: made.suggested ? { reason: made.suggested.reason } : null,
             candidates: made.candidates.length,
             flaggedAtImport: line.ambiguous,
-            exactInvoices,
+            exactInvoices: singleIsForeign ? [] : exactInvoices,
             balanceCovers: covers,
           });
       rows.push({ id, made: { ...made, group: classified.group, why: classified.why }, partyId, classified, amount, inflow });
@@ -176,8 +208,8 @@ export const bankMatched = defineQuery({
   input: z.object({ bankAccount: zAccountCode.optional(), period: zLedgerPeriod, legalEntityId: zId.optional() }),
   access: ALL,
   handler: async (ctx, input): Promise<BankMatched> => {
-    const period = ledgerPeriod(input.period);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const { rows } = await sql<MatchedRow>`
       SELECT v.bank_line_id::text AS line_id, v.id::text AS voucher_id, v.voucher_type, v.number,
              pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date, v.amount::text AS amount,
