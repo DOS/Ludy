@@ -34,7 +34,7 @@ function isPrivateOrReservedHostname(hostname: string): boolean {
   if (ipv4Match) {
     const octets = ipv4Match.slice(1, 5).map(Number);
     if (octets.some((n) => n < 0 || n > 255)) return true;
-    const [a, b] = octets as [number, number, number, number];
+    const [a, b, c] = octets as [number, number, number, number];
     if (
       a === 0 ||
       a === 10 ||
@@ -42,9 +42,15 @@ function isPrivateOrReservedHostname(hostname: string): boolean {
       (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+      (a === 192 && b === 31 && c === 196) ||
+      (a === 192 && b === 52 && c === 193) ||
+      (a === 192 && b === 88 && c === 99) ||
       (a === 192 && b === 168) ||
-      (a === 192 && b === 0) ||
+      (a === 192 && b === 175 && c === 48) ||
       (a === 198 && (b === 18 || b === 19)) ||
+      (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113) ||
       a >= 224
     ) {
       return true;
@@ -52,24 +58,27 @@ function isPrivateOrReservedHostname(hostname: string): boolean {
     return false;
   }
   if (bare.includes(':')) {
-    return (
-      bare === '::' ||
-      bare === '::1' ||
-      bare === '::0' ||
+    if (
+      bare.startsWith('::') ||
       bare.startsWith('0:') ||
-      bare.startsWith('::ffff:') ||
       bare.startsWith('64:ff9b:') ||
       bare.startsWith('100::') ||
       bare.startsWith('2001:db8:') ||
       bare.startsWith('2001:0db8:') ||
+      bare.startsWith('2001::') ||
       bare.startsWith('2002:') ||
       bare.startsWith('3fff:') ||
-      bare.startsWith('fe80:') ||
-      bare.startsWith('fec0:') ||
       bare.startsWith('fc') ||
       bare.startsWith('fd') ||
-      bare.startsWith('ff')
-    );
+      bare.startsWith('ff') ||
+      /^fe[89ab][0-9a-f]:/.test(bare) ||
+      /^fe[c-f][0-9a-f]:/.test(bare)
+    ) {
+      return true;
+    }
+    const teredoOrProtocol = /^2001:([0-9a-f]{1,4}):/.exec(bare);
+    if (teredoOrProtocol && parseInt(teredoOrProtocol[1]!, 16) < 0x200) return true;
+    return false;
   }
   return !bare.includes('.');
 }

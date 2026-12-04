@@ -4389,8 +4389,6 @@ export interface KernelPartyTable {
   address: string | null;
   email: string | null;
   phone: string | null;
-  job_title: string | null;
-  website: string | null;
   source_trust: Generated<string>;
   verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   verified_by: string | null;
@@ -4402,6 +4400,8 @@ export interface KernelPartyTable {
   company_id: string | null;
   actor_origin: Generated<string>;
   tainted: Generated<boolean>;
+  job_title: string | null;
+  website: string | null;
 }
 
 /** ludy_kernel.permission_catalog */

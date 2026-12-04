@@ -6,7 +6,6 @@
 // The tax code is how an e-invoice finds its party (finance's upsertParty), so it can be added to a party without one
 // but never changed or removed: a party recorded under a wrong tax code is merged with "mark duplicate" (#887).
 import { randomUUID } from 'node:crypto';
-import { isIP } from 'node:net';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -20,7 +19,7 @@ import {
   zPartyCreate,
   zPartyKind,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, isPublicAddress, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { kernelManifest } from './manifest.ts';
 import { seesEveryEntity } from './file-status.ts';
 import { normalizeAddress } from './org-address.ts';
@@ -50,15 +49,6 @@ function normalizePhone(raw: string | null): string | null | undefined {
   return PHONE_PATTERN.test(value) ? value : undefined;
 }
 
-function normalizeWebsite(raw: string | null): string | null | undefined {
-  const normalized = normalizePartyWebsite(raw);
-  if (normalized == null) return normalized;
-  const hostname = new URL(normalized).hostname;
-  const bare = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
-  if (isIP(bare) !== 0 && !isPublicAddress(bare)) return undefined;
-  return normalized;
-}
-
 const zText = (max: number) => z.string().max(max).nullable();
 
 interface PartyFieldsInput {
@@ -85,7 +75,7 @@ function normalizedFields(input: PartyFieldsInput) {
   if (jobTitle === undefined) {
     throw new DomainError('INVALID_JOB_TITLE', 422, `Chức danh không hợp lệ: một dòng, tối đa ${PARTY_JOB_TITLE_MAX_LENGTH} ký tự`);
   }
-  const website = normalizeWebsite(input.website ?? null);
+  const website = normalizePartyWebsite(input.website ?? null);
   if (website === undefined) {
     throw new DomainError('INVALID_WEBSITE', 422, `Website không hợp lệ: địa chỉ http:// hoặc https:// công khai, tối đa ${PARTY_WEBSITE_MAX_LENGTH} ký tự`);
   }
