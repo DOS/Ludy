@@ -283,7 +283,7 @@ export function hasPositiveDecimalAmount(amount: string): boolean {
 
 function hasInternalReminderWording(nfcLower: string, nfcWords: string, words: string): boolean {
   const hasViDiacritics = HAS_VI_DIACRITICS_RE.test(nfcLower);
-  if (nfcWords.includes(' nhắc ') || (!hasViDiacritics && words.includes(' nhac ')) || words.startsWith(' nhac ')) {
+  if (nfcWords.includes(' nhắc ') || (!hasViDiacritics && words.includes(' nhac '))) {
     return true;
   }
   for (const phrase of INTERNAL_REMINDER_PHRASES) {
