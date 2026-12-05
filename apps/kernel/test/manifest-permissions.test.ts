@@ -57,6 +57,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.attendance.geofence.update: hr.payroll.run',
       'command hr.attendance.holidays.delete: hr.payroll.run',
       'command hr.attendance.holidays.upsert: hr.payroll.run',
+      'command hr.attendance.import.commit: hr.payroll.run',
       'command hr.attendance.qr.rotate: hr.payroll.run',
       'command hr.attendance.rollup_to_payroll: hr.payroll.run',
       'command hr.business_trip.approve_final: hr.payroll.run',

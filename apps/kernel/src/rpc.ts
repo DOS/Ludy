@@ -103,6 +103,7 @@ import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './
 import { generateRecruitingBrief, type RecruitingBriefAi, type RecruitingBriefPorts } from './recruiting-coworker-ai.ts';
 import {
   generateAttendanceAnomaliesBrief,
+  generateAttendanceImportAnomaliesBrief,
   type AttendanceAnomaliesAi,
   type AttendanceAnomaliesPorts,
 } from './attendance-coworker-ai.ts';
@@ -2134,6 +2135,28 @@ export function createRpcHandler(
           list: os.hr.attendance.holidays.list.handler(hrQuery('hr.attendance.holidays.list')),
           upsert: os.hr.attendance.holidays.upsert.handler(hrCommand('hr.attendance.holidays.upsert')),
           delete: os.hr.attendance.holidays.delete.handler(hrCommand('hr.attendance.holidays.delete')),
+        },
+        import: {
+          preview: os.hr.attendance.import.preview.handler(hrQuery('hr.attendance.import.preview')),
+          commit: os.hr.attendance.import.commit.handler(hrCommand('hr.attendance.import.commit')),
+          batches: os.hr.attendance.import.batches.handler(hrQuery('hr.attendance.import.batches')),
+          anomaliesBrief: os.hr.attendance.import.anomaliesBrief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateAttendanceImportAnomaliesBrief(
+                attendanceAnomaliesAi,
+                async () => {
+                  await runtime.query(
+                    'hr.attendance.import.batches',
+                    { ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}), limit: 1 },
+                    { actor, orgId },
+                  );
+                },
+                orgId,
+                actor.userId,
+                input,
+              ),
+            ),
+          ),
         },
       },
       onboarding: {

@@ -16,6 +16,11 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'attendance_log_id', 'kind', 'attendance_date', 'requested_check_in', 'requested_check_out', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
         { reason: 'pii', decision_note: 'pii' },
       ),
+      // Attendance machine Excel/CSV punch import batches (#6673 Stage 12D): biometric-free batch metadata & SHA-256 idempotency.
+      attendance_import_batch: columns(
+        ['org_id', 'id', 'legal_entity_id', 'vendor_format', 'file_sha256', 'period_month', 'total_rows', 'matched_employees', 'imported_logs', 'skipped_duplicates', 'anomaly_count', 'error_count', 'status', 'imported_by', 'committed_at', 'created_at', 'updated_at'],
+        { source_filename: 'pii' },
+      ),
       // Daily attendance check-in/out logs (#4447 Stage 5C, #5423 Stage 8B): note is optional free-text cleared on employee erasure; geofence columns store pass/out-of-zone summary only (zero coordinates or BSSID).
       attendance_log: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'geofence_id', 'geofence_status', 'geofence_distance_meters', 'wifi_verified', 'checkout_geofence_status', 'checkout_distance_meters', 'checkout_wifi_verified', 'exception_status', 'exception_decided_by', 'exception_decided_at', 'created_by', 'created_at', 'updated_at'],
@@ -531,6 +536,7 @@ export const hrManifest = defineModule({
   entities: [
     // Daily attendance logs, correction requests, and office QR config (#4447 Stage 5C, #6009 Stage 9A).
     { type: 'hr.attendance_correction_request', table: 'attendance_correction_request', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.attendance_import_batch', table: 'attendance_import_batch', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_log', table: 'attendance_log', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_qr_config', table: 'attendance_qr_config', legalEntityScoped: true, audit: 'command' },
     // Employee business trip requests and post-trip expense reimbursements (#4527 Stage 6B, #5420 Stage 8A).
