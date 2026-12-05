@@ -32,7 +32,7 @@ import {
   toMoney,
   type LeaveEntry,
 } from '@ludy/l10n-vn';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { MANAGERS, lockEmployeeErasure, userOf } from './employees.ts';
 import { computeAnnualLeaveBalance } from './leave.ts';
 import { hrManifest } from './manifest.ts';
@@ -101,7 +101,7 @@ export async function loadTakenDaysBeforeExpiryByEntry(
 }
 
 async function trimOpeningBalanceForCarryover(
-  ctx: QueryContext,
+  ctx: CommandContext,
   employeeId: string,
   toYear: number,
   daysToRemove: ReturnType<typeof money>,
@@ -352,7 +352,7 @@ export const leaveCarryoverPreview = defineCommand({
 
     let empQ = ctx.trx
       .selectFrom('ludy_hr.payroll_employee as e')
-      .select(['e.id', 'e.legal_entity_id', 'e.status', 'e.ended_on', 'e.erased_at'])
+      .select(['e.id'])
       .where('e.org_id', '=', ctx.orgId)
       .where('e.erased_at', 'is', null)
       .where('e.status', '=', 'active')
@@ -363,10 +363,28 @@ export const leaveCarryoverPreview = defineCommand({
       empQ = empQ.where('e.id', 'in', [...input.employeeIds]);
     }
 
-    const employees = (await empQ.orderBy('e.id', 'asc').execute()).sort((a, b) => a.id.localeCompare(b.id));
-    for (const emp of employees) {
-      await lockEmployeeErasure(ctx.trx, ctx.orgId, emp.id);
+    const candidateIds = (await empQ.orderBy('e.id', 'asc').execute())
+      .map((e) => e.id)
+      .sort((a, b) => a.localeCompare(b));
+
+    for (const empId of candidateIds) {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, empId);
     }
+
+    const employees =
+      candidateIds.length > 0
+        ? (
+            await ctx.trx
+              .selectFrom('ludy_hr.payroll_employee as e')
+              .select(['e.id', 'e.legal_entity_id', 'e.status', 'e.ended_on', 'e.erased_at'])
+              .where('e.org_id', '=', ctx.orgId)
+              .where('e.id', 'in', candidateIds)
+              .where('e.erased_at', 'is', null)
+              .where('e.status', '=', 'active')
+              .where(legalEntityScopeSql('e.legal_entity_id'))
+              .execute()
+          ).sort((a, b) => a.id.localeCompare(b.id))
+        : [];
 
     const empIds = employees.map((e) => e.id);
     const existingRows =
@@ -503,7 +521,7 @@ export const leaveCarryoverPreview = defineCommand({
 
     const entries =
       touchedEntryIds.length > 0
-        ? await loadCarryoverViews(ctx, { entryIds: touchedEntryIds, limit: 200 })
+        ? await loadCarryoverViews(ctx, { entryIds: touchedEntryIds, limit: Math.max(200, touchedEntryIds.length) })
         : [];
 
     let totalUnused = money('0');
@@ -575,16 +593,7 @@ export const leaveCarryoverCommit = defineCommand({
 
     let q = ctx.trx
       .selectFrom('ludy_hr.leave_carryover_entry as lce')
-      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-        j.onRef('e.org_id', '=', 'lce.org_id').onRef('e.id', '=', 'lce.employee_id'),
-      )
-      .select([
-        'lce.id',
-        'lce.legal_entity_id',
-        'lce.employee_id',
-        'lce.carried_days',
-        'e.erased_at',
-      ])
+      .select(['lce.id', 'lce.legal_entity_id', 'lce.employee_id', 'lce.carried_days'])
       .where('lce.org_id', '=', ctx.orgId)
       .where('lce.from_year', '=', input.fromYear)
       .where('lce.to_year', '=', input.toYear)
@@ -607,9 +616,21 @@ export const leaveCarryoverCommit = defineCommand({
       );
     }
 
-    for (const row of targets) {
-      await lockEmployeeErasure(ctx.trx, ctx.orgId, row.employee_id);
-      if (row.erased_at !== null) {
+    const targetEmpIds = [...new Set(targets.map((t) => t.employee_id))].sort((a, b) => a.localeCompare(b));
+    for (const empId of targetEmpIds) {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, empId);
+    }
+
+    const empRowsAfterLock = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', targetEmpIds)
+      .execute();
+    const empById = new Map(empRowsAfterLock.map((r) => [r.id, r]));
+    for (const empId of targetEmpIds) {
+      const emp = empById.get(empId);
+      if (!emp || emp.erased_at !== null) {
         throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên đã được xóa theo yêu cầu');
       }
     }
@@ -662,7 +683,7 @@ export const leaveCarryoverCommit = defineCommand({
 
     const entries = await loadCarryoverViews(ctx, {
       entryIds: targets.map((t) => t.id),
-      limit: 200,
+      limit: Math.max(200, targets.length),
     });
 
     ctx.audit({
@@ -713,7 +734,6 @@ export const leaveCarryoverExpire = defineCommand({
         'lce.to_year',
         'lce.carried_days',
         'lce.expires_on',
-        'e.erased_at',
       ])
       .where('lce.org_id', '=', ctx.orgId)
       .where('lce.status', '=', 'committed')
@@ -724,13 +744,27 @@ export const leaveCarryoverExpire = defineCommand({
     if (input.toYear !== undefined) q = q.where('lce.to_year', '=', input.toYear);
     if (input.legalEntityId !== undefined) q = q.where('lce.legal_entity_id', '=', input.legalEntityId);
 
-    const targets = (await q.orderBy('lce.employee_id', 'asc').execute()).sort((a, b) =>
+    const candidateTargets = (await q.orderBy('lce.employee_id', 'asc').execute()).sort((a, b) =>
       a.employee_id.localeCompare(b.employee_id),
     );
 
-    for (const row of targets) {
-      await lockEmployeeErasure(ctx.trx, ctx.orgId, row.employee_id);
+    const candidateEmpIds = [...new Set(candidateTargets.map((t) => t.employee_id))].sort((a, b) => a.localeCompare(b));
+    for (const empId of candidateEmpIds) {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, empId);
     }
+
+    const activeEmpAfterLock =
+      candidateEmpIds.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_hr.payroll_employee')
+            .select(['id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', candidateEmpIds)
+            .where('erased_at', 'is', null)
+            .execute()
+        : [];
+    const activeEmpSet = new Set(activeEmpAfterLock.map((r) => r.id));
+    const targets = candidateTargets.filter((row) => activeEmpSet.has(row.employee_id));
 
     const takenMap = await loadTakenDaysBeforeExpiryByEntry(ctx.trx, ctx.orgId, targets);
     let totalForfeited = money('0');
@@ -762,7 +796,7 @@ export const leaveCarryoverExpire = defineCommand({
 
     const entries =
       targets.length > 0
-        ? await loadCarryoverViews(ctx, { entryIds: targets.map((t) => t.id), limit: 200 })
+        ? await loadCarryoverViews(ctx, { entryIds: targets.map((t) => t.id), limit: Math.max(200, targets.length) })
         : [];
 
     ctx.audit({
@@ -1217,6 +1251,17 @@ export const leaveCarryoverCancel = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrLeaveCarryoverCancelResult> => {
     userOf(ctx.actor);
+    const preRead = await ctx.trx
+      .selectFrom('ludy_hr.leave_carryover_entry as lce')
+      .select(['lce.id', 'lce.employee_id'])
+      .where('lce.org_id', '=', ctx.orgId)
+      .where('lce.id', '=', input.entryId)
+      .where(legalEntityScopeSql('lce.legal_entity_id'))
+      .executeTakeFirst();
+    if (!preRead) throw carryoverNotFound();
+
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
+
     const existing = await ctx.trx
       .selectFrom('ludy_hr.leave_carryover_entry as lce')
       .innerJoin('ludy_hr.payroll_employee as pe', (join) =>
@@ -1236,8 +1281,6 @@ export const leaveCarryoverCancel = defineCommand({
       .where(legalEntityScopeSql('lce.legal_entity_id'))
       .executeTakeFirst();
     if (!existing) throw carryoverNotFound();
-
-    await lockEmployeeErasure(ctx.trx, ctx.orgId, existing.employee_id);
     if (existing.erased_at !== null) {
       throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên đã được xóa theo yêu cầu');
     }

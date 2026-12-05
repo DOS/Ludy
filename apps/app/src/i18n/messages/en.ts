@@ -4182,7 +4182,7 @@ export const en = {
       coverageRefreshing: 'Summarizing...',
       coverageHint: 'Ly only receives E1..En aliases and headcounts. Managers always decide approvals.',
       coverageFallback: 'Deterministic summary (AI off or limit reached)',
-      carryoverLiability: 'Carry-over {year}: {remaining}/{carried} day(s) remaining ({expiring} expiring soon); payout liability {payoutDays} day(s) ({payoutAmount} VND).',
+      carryoverLiability: 'Carry-over {year}: {remaining}/{carried} day(s) remaining ({expiring} expiring soon); payout liability {payoutDays} day(s) ({payoutAmount}).',
     },
     orgChart: {
       rootTitle: 'Organization ({count} active staff)',

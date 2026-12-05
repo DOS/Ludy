@@ -4183,7 +4183,7 @@ export const vi = {
       coverageRefreshing: 'Đang tổng hợp...',
       coverageHint: 'Ly chỉ xem bí danh E1..En và quân số phòng ban. Quản lý luôn là người quyết định duyệt đơn.',
       coverageFallback: 'Chế độ quy tắc (AI đang tắt hoặc hết hạn mức)',
-      carryoverLiability: 'Chuyển phép {year}: còn {remaining}/{carried} ngày ({expiring} sắp hết hạn); quỹ thanh toán {payoutDays} ngày ({payoutAmount} VND).',
+      carryoverLiability: 'Chuyển phép {year}: còn {remaining}/{carried} ngày ({expiring} sắp hết hạn); quỹ thanh toán {payoutDays} ngày ({payoutAmount}).',
     },
     orgChart: {
       rootTitle: 'Toàn tổ chức ({count} nhân sự đang làm việc)',

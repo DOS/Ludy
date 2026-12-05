@@ -75,6 +75,37 @@ DECLARE
   v_is_admin boolean := false;
   v_emp_erased timestamptz;
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF v_actor IS NOT NULL THEN
+      IF v_actor IS DISTINCT FROM 'user' OR v_org IS DISTINCT FROM NEW.org_id OR v_user IS NULL THEN
+        RAISE EXCEPTION 'HR_CARRYOVER_USER_ONLY' USING ERRCODE = '42501';
+      END IF;
+
+      SELECT EXISTS (
+        SELECT 1
+          FROM ludy_kernel.tenant_member m
+         WHERE m.org_id = NEW.org_id
+           AND m.user_id = v_user
+           AND m.role IN ('owner', 'admin')
+      ) INTO v_is_admin;
+      IF NOT v_is_admin THEN
+        RAISE EXCEPTION 'HR_CARRYOVER_ADMIN_ONLY' USING ERRCODE = '42501';
+      END IF;
+    END IF;
+
+    SELECT e.erased_at
+      INTO v_emp_erased
+      FROM ludy_hr.payroll_employee e
+     WHERE e.org_id = NEW.org_id
+       AND e.id = NEW.employee_id;
+
+    IF v_emp_erased IS NOT NULL THEN
+      RAISE EXCEPTION 'HR_CARRYOVER_ERASE_IMMUTABLE' USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NEW;
+  END IF;
+
   IF v_actor IS NOT NULL THEN
     IF v_actor IS DISTINCT FROM 'user' OR v_org IS DISTINCT FROM OLD.org_id OR v_user IS NULL THEN
       RAISE EXCEPTION 'HR_CARRYOVER_USER_ONLY' USING ERRCODE = '42501';
@@ -170,7 +201,7 @@ REVOKE ALL ON FUNCTION ludy_hr.leave_carryover_entry_write_guard() FROM PUBLIC, 
 
 DROP TRIGGER IF EXISTS z_leave_carryover_write_guard ON ludy_hr.leave_carryover_entry;
 CREATE TRIGGER z_leave_carryover_write_guard
-  BEFORE UPDATE ON ludy_hr.leave_carryover_entry
+  BEFORE INSERT OR UPDATE ON ludy_hr.leave_carryover_entry
   FOR EACH ROW EXECUTE FUNCTION ludy_hr.leave_carryover_entry_write_guard();
 ALTER TABLE ludy_hr.leave_carryover_entry ENABLE ALWAYS TRIGGER z_leave_carryover_write_guard;
 

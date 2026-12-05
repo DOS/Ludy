@@ -89,6 +89,7 @@ export function HrAbsenceCoverageCard({
   lang: 'vi' | 'en';
 }) {
   const t = useTranslations('hrTeam.absences');
+  const f = useFormat();
   const [brief, setBrief] = useState<HrAbsenceCoverageBrief | null>(null);
 
   const runCoverage = useMutation({
@@ -154,7 +155,7 @@ export function HrAbsenceCoverageCard({
                 carried: brief.carryoverSummary.totalCarriedDays,
                 expiring: String(brief.carryoverSummary.expiringSoonEntries),
                 payoutDays: brief.carryoverSummary.totalPayoutDays,
-                payoutAmount: brief.carryoverSummary.totalPayoutAmount,
+                payoutAmount: f.money(brief.carryoverSummary.totalPayoutAmount, 'VND'),
               })}
             </p>
           )}
