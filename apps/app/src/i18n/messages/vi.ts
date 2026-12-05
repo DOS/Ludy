@@ -25038,6 +25038,7 @@ export const vi = {
       },
       fixed_assets: {
         list: 'Xem sổ tài sản cố định và chi phí trả trước',
+        unregistered: 'Xem dòng hóa đơn mua ở tài khoản tài sản chưa có trong sổ',
       },
       journal: {
         export: 'Xuất sổ nhật ký chung',

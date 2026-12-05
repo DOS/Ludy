@@ -25034,6 +25034,7 @@ export const en = {
       },
       fixed_assets: {
         list: 'List fixed assets and prepaid costs',
+        unregistered: 'List purchase lines on asset accounts that are not in the register',
       },
       journal: {
         export: 'Export the general journal',
