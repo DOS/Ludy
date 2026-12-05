@@ -44,7 +44,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
-import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
+import { Empty, ErrorText, ListSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { copyText } from '../lib/minutes-link.ts';
@@ -71,6 +71,9 @@ export function ProjectPortalPanelView({
   error,
   tasks,
   onRefresh,
+  initialCreateOpen = false,
+  initialCreateEmailError = null,
+  initialAllowedEmailsError = null,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
@@ -79,6 +82,9 @@ export function ProjectPortalPanelView({
   error: unknown;
   tasks: readonly ProjectTaskCard[];
   onRefresh?: () => void;
+  initialCreateOpen?: boolean | undefined;
+  initialCreateEmailError?: string | null | undefined;
+  initialAllowedEmailsError?: string | null | undefined;
 }) {
   const t = useTranslations('projects.portal.admin');
   const tPublic = useTranslations('projects.portal.public');
@@ -90,16 +96,16 @@ export function ProjectPortalPanelView({
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
 
   const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(initialCreateOpen);
   const [newLabel, setNewLabel] = useState('');
   const [newExpiryDays, setNewExpiryDays] = useState(String(PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT));
   const [newShowDueDate, setNewShowDueDate] = useState(true);
   const [newAllowFeedback, setNewAllowFeedback] = useState(false);
   const [newAllowedEmailsText, setNewAllowedEmailsText] = useState('');
-  const [createEmailError, setCreateEmailError] = useState<string | null>(null);
+  const [createEmailError, setCreateEmailError] = useState<string | null>(initialCreateEmailError);
 
   const [allowedEmailsDraft, setAllowedEmailsDraft] = useState('');
-  const [allowedEmailsError, setAllowedEmailsError] = useState<string | null>(null);
+  const [allowedEmailsError, setAllowedEmailsError] = useState<string | null>(initialAllowedEmailsError);
 
   const [tokenDialog, setTokenDialog] = useState<{ label: string; url: string; rotated: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -432,6 +438,13 @@ export function ProjectPortalPanelView({
     replyFeedback.error;
 
   const canMutateActive = canWrite && Boolean(activeLink?.canManage) && activeLink?.state !== 'revoked';
+  const allowedEmailsField = fieldControl('portal-allowed-emails', {
+    hint: true,
+    error: Boolean(allowedEmailsError),
+  });
+  const createAllowedEmailsField = fieldControl('portal-create-allowed-emails', {
+    error: Boolean(createEmailError),
+  });
 
   return (
     <div className="space-y-4" data-testid="project-portal-panel">
@@ -602,20 +615,27 @@ export function ProjectPortalPanelView({
                     data-testid="portal-allowed-emails-form"
                   >
                     <div className="space-y-0.5">
-                      <Label htmlFor="portal-allowed-emails">
+                      <Label htmlFor={allowedEmailsField.id}>
                         {t('allowedEmailsTitle', { max: PROJECT_PORTAL_EMAILS_MAX })}
                       </Label>
-                      <p className="text-xs text-muted-foreground">{t('allowedEmailsHint')}</p>
+                      <p id={fieldHintId(allowedEmailsField.id)} className="text-xs text-muted-foreground">
+                        {t('allowedEmailsHint')}
+                      </p>
                     </div>
-                    {allowedEmailsError && <ErrorText>{allowedEmailsError}</ErrorText>}
+                    {allowedEmailsError && (
+                      <ErrorText id={fieldErrorId(allowedEmailsField.id)}>{allowedEmailsError}</ErrorText>
+                    )}
                     <Textarea
-                      id="portal-allowed-emails"
+                      {...allowedEmailsField}
                       data-testid="portal-allowed-emails-input"
                       rows={2}
                       disabled={!canMutateActive || updateLink.isPending}
                       value={allowedEmailsDraft}
                       placeholder={t('allowedEmailsPlaceholder')}
-                      onChange={(e) => setAllowedEmailsDraft(e.target.value)}
+                      onChange={(e) => {
+                        setAllowedEmailsDraft(e.target.value);
+                        if (allowedEmailsError) setAllowedEmailsError(null);
+                      }}
                     />
                     {canMutateActive && (
                       <Button
@@ -1152,17 +1172,22 @@ export function ProjectPortalPanelView({
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="portal-create-allowed-emails">
+              <Label htmlFor={createAllowedEmailsField.id}>
                 {t('allowedEmailsTitle', { max: PROJECT_PORTAL_EMAILS_MAX })}
               </Label>
-              {createEmailError && <ErrorText>{createEmailError}</ErrorText>}
+              {createEmailError && (
+                <ErrorText id={fieldErrorId(createAllowedEmailsField.id)}>{createEmailError}</ErrorText>
+              )}
               <Textarea
-                id="portal-create-allowed-emails"
+                {...createAllowedEmailsField}
                 data-testid="portal-create-allowed-emails"
                 rows={2}
                 value={newAllowedEmailsText}
                 placeholder={t('allowedEmailsPlaceholder')}
-                onChange={(e) => setNewAllowedEmailsText(e.target.value)}
+                onChange={(e) => {
+                  setNewAllowedEmailsText(e.target.value);
+                  if (createEmailError) setCreateEmailError(null);
+                }}
               />
             </div>
             <div className="flex flex-col gap-1">

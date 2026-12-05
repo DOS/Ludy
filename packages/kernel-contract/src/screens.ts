@@ -238,6 +238,7 @@ export const PROJECTS_SCREENS = {
   routes: [{ path: 'projects' }, { path: 'projects/$id' }],
   outside: [
     { path: '/-/roadmap/$orgSlug/$boardSlug', public: true },
+    { path: '/-/portal', public: true },
     { path: '/-/portal/$token', public: true },
   ],
   nav: [{ app: 'teamwork', group: 'work', path: 'projects', label: 'projects' }],

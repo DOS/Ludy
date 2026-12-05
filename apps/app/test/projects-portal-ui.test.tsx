@@ -3,6 +3,7 @@
 // verifies EN/VI rendering, zero internal chrome/links, 2-step OTP prompt, published updates (zero raw HTML),
 // opt-in tainted client feedback + team replies, Vy status draft UI, >= 44px touch targets, and POST-only helpers.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -11,11 +12,34 @@ import { catalog } from '../src/i18n/runtime.ts';
 import type { PublicPortalState } from '../src/routes/portal.$token.tsx';
 
 vi.stubGlobal('window', {
-  location: { origin: 'https://app.ludy.test' },
+  location: { origin: 'https://app.ludy.test', hash: '' },
   navigator: { clipboard: { writeText: async () => undefined } },
 });
 afterAll(() => {
   vi.unstubAllGlobals();
+});
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({ children, ...rest }: { children?: ReactNode | undefined } & Record<string, unknown>) =>
+      createElement(
+        tag,
+        typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : null,
+        children,
+      );
+  return {
+    Dialog: ({ children, open }: { children?: ReactNode | undefined; open?: boolean | undefined }) =>
+      open === false ? null : createElement('div', null, children),
+    DialogClose: wrap('button'),
+    DialogContent: wrap('div'),
+    DialogDescription: wrap('p'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
+    DialogTrigger: wrap('div'),
+  };
 });
 
 const { ProjectPortalPanelView } = await import('../src/components/project-portal-panel.tsx');
@@ -23,11 +47,12 @@ const {
   loadProjectPortalView,
   parsePortalAllowedEmailsText,
   portalShareUrl,
+  portalTokenOfHash,
   requestProjectPortalOtp,
   submitProjectPortalFeedback,
   verifyProjectPortalOtp,
 } = await import('../src/lib/project-portal.ts');
-const { PublicPortalView } = await import('../src/routes/portal.$token.tsx');
+const { PublicPortalHashPage, PublicPortalView } = await import('../src/routes/portal.$token.tsx');
 
 const PROJECT_1 = '00000000-0000-4000-8000-000000000011';
 const LINK_1 = '00000000-0000-4000-8000-000000000101';
@@ -549,5 +574,92 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(portalShareUrl('https://app.ludy.vn/', `/-/portal/${validToken}`)).toBe(
       `https://app.ludy.vn/-/portal/${validToken}`,
     );
+
+    // Fragment routing parity (/-/portal#<token>, #6284): validates 43-char fragment tokens cleanly.
+    expect(portalTokenOfHash(`#${validToken}`)).toBe(validToken);
+    expect(portalTokenOfHash(`  #${validToken}  `)).toBe(validToken);
+    expect(portalTokenOfHash('#short-bad')).toBeNull();
+    expect(portalTokenOfHash('')).toBeNull();
+    const invalidFragmentHtml = renderWithIntl('vi', <PublicPortalHashPage />);
+    expect(invalidFragmentHtml).toContain('client-portal-invalid');
+  });
+
+  it('wires aria-invalid and aria-describedby to error/hint IDs on allowed-email Textarea controls (#6284)', () => {
+    const listData: ProjectPortalLinkListResult = {
+      projectId: PROJECT_1,
+      canWrite: true,
+      canManage: true,
+      links: [
+        {
+          id: LINK_1,
+          projectId: PROJECT_1,
+          label: 'Portal A11y',
+          allowedEmails: ['client@example.com'],
+          allowClientFeedback: false,
+          showDueDate: true,
+          state: 'live',
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          revokedAt: null,
+          createdBy: '00000000-0000-4000-8000-000000000099',
+          createdByName: 'Minh',
+          canManage: true,
+          tasks: [],
+          feedback: [],
+          updates: [],
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+    };
+
+    const cleanHtml = renderWithIntl(
+      'vi',
+      <ProjectPortalPanelView
+        projectId={PROJECT_1}
+        projectStatus="active"
+        data={listData}
+        isPending={false}
+        error={null}
+        tasks={[]}
+        initialCreateOpen
+      />,
+    );
+    const cleanAllowedTag = /<textarea[^>]*data-testid="portal-allowed-emails-input"[^>]*>/.exec(cleanHtml)?.[0] ?? '';
+    expect(cleanAllowedTag).toContain('id="portal-allowed-emails"');
+    expect(cleanAllowedTag).toContain('aria-describedby="portal-allowed-emails-hint"');
+    expect(cleanAllowedTag).not.toContain('aria-invalid=');
+    expect(cleanHtml).toContain('id="portal-allowed-emails-hint"');
+    expect(cleanHtml).not.toContain('id="portal-allowed-emails-error"');
+
+    const cleanCreateTag = /<textarea[^>]*data-testid="portal-create-allowed-emails"[^>]*>/.exec(cleanHtml)?.[0] ?? '';
+    expect(cleanCreateTag).toContain('id="portal-create-allowed-emails"');
+    expect(cleanCreateTag).not.toContain('aria-invalid=');
+    expect(cleanCreateTag).not.toContain('aria-describedby=');
+    expect(cleanHtml).not.toContain('id="portal-create-allowed-emails-error"');
+
+    const errMsg = catalog('vi').projects.portal.admin.allowedEmailsInvalid.replace('{max, number}', '10');
+    const errorHtml = renderWithIntl(
+      'vi',
+      <ProjectPortalPanelView
+        projectId={PROJECT_1}
+        projectStatus="active"
+        data={listData}
+        isPending={false}
+        error={null}
+        tasks={[]}
+        initialCreateOpen
+        initialAllowedEmailsError={errMsg}
+        initialCreateEmailError={errMsg}
+      />,
+    );
+    const errAllowedTag = /<textarea[^>]*data-testid="portal-allowed-emails-input"[^>]*>/.exec(errorHtml)?.[0] ?? '';
+    expect(errAllowedTag).toContain('aria-invalid="true"');
+    expect(errAllowedTag).toContain('aria-describedby="portal-allowed-emails-hint portal-allowed-emails-error"');
+    expect(errorHtml).toContain('id="portal-allowed-emails-error"');
+
+    const errCreateTag = /<textarea[^>]*data-testid="portal-create-allowed-emails"[^>]*>/.exec(errorHtml)?.[0] ?? '';
+    expect(errCreateTag).toContain('aria-invalid="true"');
+    expect(errCreateTag).toContain('aria-describedby="portal-create-allowed-emails-error"');
+    expect(errorHtml).toContain('id="portal-create-allowed-emails-error"');
   });
 });

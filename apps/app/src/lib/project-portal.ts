@@ -315,6 +315,23 @@ export function parsePortalAllowedEmailsText(
 export const portalShareUrl = (origin: string, path: string): string =>
   `${origin.replace(/\/+$/, '')}${path}`;
 
+export function portalTokenOfHash(
+  hash = typeof window !== 'undefined' ? (window.location?.hash ?? '') : '',
+): string | null {
+  const raw = hash.trim().replace(/^#/, '').trim();
+  return PROJECT_PORTAL_TOKEN_PATTERN.test(raw) ? raw : null;
+}
+
+export function subscribeToPortalHash(onChange: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return () => {};
+  }
+  window.addEventListener('hashchange', onChange);
+  return () => {
+    window.removeEventListener?.('hashchange', onChange);
+  };
+}
+
 export function groupPortalTasksByStatus(
   tasks: readonly ProjectPortalPublicTask[],
 ): Array<{ status: PortalTaskStatus; items: ProjectPortalPublicTask[] }> {
