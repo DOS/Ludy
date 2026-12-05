@@ -10,6 +10,10 @@ export interface PillViewPayload {
   eventDetached?: boolean;
 }
 
+export const PILL_STOP_LABEL = 'Dừng ghi';
+export const PILL_STOPPING_LABEL = 'Đang dừng...';
+export const PILL_DETACH_LABEL = 'Không phải cuộc họp này';
+export const PILL_DETACHING_LABEL = 'Đang gỡ...';
 export const PILL_DETACHED_TEXT = 'Đã gỡ sự kiện lịch';
 export const PILL_DETACH_FAILED_TEXT = 'Chưa gỡ được, thử lại';
 
@@ -42,6 +46,7 @@ export function bootPillUi(): void {
   const detachBtn = document.getElementById('pill-detach') as HTMLButtonElement;
   const detachStatus = document.getElementById('pill-detach-status')!;
 
+  let stopping = false;
   let detaching = false;
 
   const render = (state: PillViewPayload | null) => {
@@ -60,27 +65,42 @@ export function bootPillUi(): void {
       if (state.eventDetached) {
         // The old title is not shown beside "removed": it is no longer the call of this recording.
         eventTitleEl.textContent = '';
+        eventRow.classList.add('detached');
         detachBtn.classList.add('hidden');
+        detachBtn.textContent = PILL_DETACH_LABEL;
         detachStatus.textContent = PILL_DETACHED_TEXT;
       } else {
+        eventRow.classList.remove('detached');
         detachBtn.classList.remove('hidden');
-        if (!detaching) detachBtn.disabled = false;
+        if (!detaching) {
+          detachBtn.disabled = false;
+          detachBtn.textContent = PILL_DETACH_LABEL;
+        }
         // Keep a failure message across the elapsed-time updates until the next try.
       }
     } else {
       eventRow.classList.add('hidden');
+      eventRow.classList.remove('detached');
     }
   };
 
   stopBtn.addEventListener('click', () => {
+    if (stopping) return;
+    stopping = true;
     stopBtn.disabled = true;
-    void bridge.pillStop();
+    stopBtn.textContent = PILL_STOPPING_LABEL;
+    void bridge.pillStop().catch(() => {
+      stopping = false;
+      stopBtn.disabled = false;
+      stopBtn.textContent = PILL_STOP_LABEL;
+    });
   });
 
   detachBtn.addEventListener('click', () => {
     if (detaching) return;
     detaching = true;
     detachBtn.disabled = true;
+    detachBtn.textContent = PILL_DETACHING_LABEL;
     detachStatus.textContent = '';
     void bridge
       .pillDetachEvent()
@@ -88,10 +108,14 @@ export function bootPillUi(): void {
       .then((res) => {
         detaching = false;
         if (res.ok) {
+          eventTitleEl.textContent = '';
+          eventRow.classList.add('detached');
           detachBtn.classList.add('hidden');
+          detachBtn.textContent = PILL_DETACH_LABEL;
           detachStatus.textContent = PILL_DETACHED_TEXT;
         } else {
           detachBtn.disabled = false;
+          detachBtn.textContent = PILL_DETACH_LABEL;
           detachStatus.textContent = PILL_DETACH_FAILED_TEXT;
         }
       });

@@ -8,18 +8,26 @@ import {
   extractHrPolicyKeywords,
   foldVietnameseText,
   foldedTextHasWord,
+  vietnamToday,
   zHrSelfAiStatusAsk,
   zHrSelfPolicyQaAsk,
+  type HrOvertimeAnnualCapHours,
   type Note,
   type NoteSummary,
+  type OrgHolidayOverrideEntry,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { userOf } from './employees.ts';
-import { STAFF_ROLES, selfNotLinked } from './leave-requests.ts';
+import { loadHolidayOverrides } from './holidays.ts';
+import { STAFF_ROLES, resolveSelfEmployee, selfNotLinked } from './leave-requests.ts';
+import { loadEmployeeYtdOvertimeTotals, readOvertimeSettings } from './overtime.ts';
 
 export interface HrSelfAiStatusContext {
   aiStopped: boolean;
   aiBudgetSpent: boolean;
+  annualCapHours?: HrOvertimeAnnualCapHours;
+  ytdOvertimeHours?: string;
+  holidayOverrides?: OrgHolidayOverrideEntry[];
 }
 
 export interface HrSelfPolicyNoteCandidate {
@@ -93,7 +101,30 @@ export const selfRequestDraftContext = defineQuery({
   access: STAFF_ROLES,
   handler: async (ctx): Promise<HrSelfAiStatusContext> => {
     await assertSelfPortalCallerAccess(ctx);
-    return readHrSelfAiMeta(ctx, false);
+    const [meta, settings, callerEmp] = await Promise.all([
+      readHrSelfAiMeta(ctx, false),
+      readOvertimeSettings(ctx.trx, ctx.orgId),
+      resolveSelfEmployee(ctx.trx, ctx.orgId, userOf(ctx.actor)),
+    ]);
+    if (!callerEmp) {
+      return {
+        ...meta,
+        annualCapHours: settings.annualCapHours,
+        ytdOvertimeHours: '0',
+        holidayOverrides: [],
+      };
+    }
+    const yearNum = Number(vietnamToday(new Date()).slice(0, 4));
+    const [ytdTotals, holidayOverrides] = await Promise.all([
+      loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, callerEmp.id, String(yearNum)),
+      loadHolidayOverrides(ctx.trx, ctx.orgId, callerEmp.legal_entity_id, `${yearNum - 1}-01-01`, `${yearNum + 1}-12-31`),
+    ]);
+    return {
+      ...meta,
+      annualCapHours: settings.annualCapHours,
+      ytdOvertimeHours: ytdTotals.activeHours.toDecimalPlaces(2).toString(),
+      holidayOverrides,
+    };
   },
 });
 

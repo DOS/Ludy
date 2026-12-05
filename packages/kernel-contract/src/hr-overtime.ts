@@ -14,6 +14,12 @@ export type HrOvertimeDayType = (typeof HR_OVERTIME_DAY_TYPES)[number];
 export const HR_OVERTIME_MONTHLY_CAP_HOURS = '40';
 // Physical single-day ceiling (24 hours/day): multi-request same-day totals above 24h are flagged to approvers.
 export const HR_OVERTIME_DAILY_MAX_HOURS = '24';
+// Vietnam Labor Code 2019 Art. 107(2)-(3) annual overtime cap options (200h standard / 300h special-sector opt-in).
+export const HR_OVERTIME_ANNUAL_CAP_OPTIONS = [200, 300] as const;
+export type HrOvertimeAnnualCapHours = (typeof HR_OVERTIME_ANNUAL_CAP_OPTIONS)[number];
+export const HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS: HrOvertimeAnnualCapHours = 200;
+export const HR_OVERTIME_ANNUAL_NEAR_CAP_PERCENT = 80;
+export const zHrOvertimeAnnualCapHours = z.union([z.literal(200), z.literal(300)]);
 
 // Art. 98 multipliers explicitly marked commentary until accountant primary confirmation (#2535).
 export const HR_OVERTIME_COMMENTARY_RULES: Record<
@@ -65,6 +71,11 @@ export const zHrSelfOvertimeSubmitResult = z.object({
   exceedsMonthlyCap: z.boolean(),
   dayHoursTotal: z.string(),
   exceedsDailyCap: z.boolean(),
+  year: z.string().optional(),
+  yearHoursTotal: z.string().optional(),
+  annualCapHours: zHrOvertimeAnnualCapHours.optional(),
+  nearAnnualCap: z.boolean().optional(),
+  exceedsAnnualCap: z.boolean().optional(),
 });
 export type HrSelfOvertimeSubmitResult = z.infer<typeof zHrSelfOvertimeSubmitResult>;
 
@@ -100,6 +111,10 @@ export const zHrOvertimeRequestView = z.object({
   exceedsMonthlyCap: z.boolean(),
   dayHoursTotal: z.string(),
   exceedsDailyCap: z.boolean(),
+  yearHoursTotal: z.string().optional(),
+  annualCapHours: zHrOvertimeAnnualCapHours.optional(),
+  nearAnnualCap: z.boolean().optional(),
+  exceedsAnnualCap: z.boolean().optional(),
   createdAt: z.string(),
 });
 export type HrOvertimeRequestView = z.infer<typeof zHrOvertimeRequestView>;
@@ -115,6 +130,11 @@ export const zHrSelfOvertimeListResult = z.object({
   requests: z.array(zHrOvertimeRequestView),
   teamPending: z.array(zHrOvertimeRequestView),
   monthApprovedHours: z.string(),
+  yearApprovedHours: z.string().optional(),
+  yearActiveHours: z.string().optional(),
+  annualCapHours: zHrOvertimeAnnualCapHours.optional(),
+  nearAnnualCap: z.boolean().optional(),
+  exceedsAnnualCap: z.boolean().optional(),
 });
 export type HrSelfOvertimeListResult = z.infer<typeof zHrSelfOvertimeListResult>;
 
@@ -144,18 +164,86 @@ export const zHrOvertimeActionResult = z.object({
   exceedsMonthlyCap: z.boolean().optional(),
   dayHoursTotal: z.string().optional(),
   exceedsDailyCap: z.boolean().optional(),
+  yearHoursTotal: z.string().optional(),
+  annualCapHours: zHrOvertimeAnnualCapHours.optional(),
+  nearAnnualCap: z.boolean().optional(),
+  exceedsAnnualCap: z.boolean().optional(),
 });
 export type HrOvertimeActionResult = z.infer<typeof zHrOvertimeActionResult>;
 
 export const zHrOvertimeSettingsGet = z.strictObject({});
 export type HrOvertimeSettingsGet = z.input<typeof zHrOvertimeSettingsGet>;
 
-export const zHrOvertimeSettingsSet = z.strictObject({
-  requireL1: z.boolean(),
-});
+export const zHrOvertimeSettingsSet = z
+  .strictObject({
+    requireL1: z.boolean().optional(),
+    annualCapHours: zHrOvertimeAnnualCapHours.optional(),
+  })
+  .refine((v) => v.requireL1 !== undefined || v.annualCapHours !== undefined, {
+    message: 'At least one overtime setting is required',
+  });
 export type HrOvertimeSettingsSet = z.input<typeof zHrOvertimeSettingsSet>;
 
 export const zHrOvertimeSettings = z.object({
   requireL1: z.boolean(),
+  annualCapHours: zHrOvertimeAnnualCapHours,
 });
 export type HrOvertimeSettings = z.infer<typeof zHrOvertimeSettings>;
+
+export const zHrSelfOvertimePreview = z.strictObject({
+  workDate: zLocalDate,
+  hours: zHrOvertimeHours.default('2'),
+});
+export type HrSelfOvertimePreview = z.input<typeof zHrSelfOvertimePreview>;
+
+export const zHrSelfOvertimePreviewResult = z.object({
+  workDate: zLocalDate,
+  year: z.string(),
+  resolvedDayType: z.enum(HR_OVERTIME_DAY_TYPES),
+  isHolidayOverride: z.boolean(),
+  isCompensatoryWorkday: z.boolean(),
+  holidayLabel: z.string().nullable(),
+  monthHoursTotal: z.string(),
+  exceedsMonthlyCap: z.boolean(),
+  dayHoursTotal: z.string(),
+  exceedsDailyCap: z.boolean(),
+  ytdApprovedHours: z.string(),
+  ytdActiveHours: z.string(),
+  projectedYtdHours: z.string(),
+  annualCapHours: zHrOvertimeAnnualCapHours,
+  percentOfCap: z.number().nonnegative(),
+  nearAnnualCap: z.boolean(),
+  exceedsAnnualCap: z.boolean(),
+});
+export type HrSelfOvertimePreviewResult = z.infer<typeof zHrSelfOvertimePreviewResult>;
+
+export const zHrOvertimeYtdSummaryAsk = z.strictObject({
+  year: z.string().regex(/^\d{4}$/, 'YYYY').optional(),
+  legalEntityId: zId.optional(),
+  employeeId: zId.optional(),
+});
+export type HrOvertimeYtdSummaryAsk = z.input<typeof zHrOvertimeYtdSummaryAsk>;
+
+export const zHrOvertimeYtdEmployeeSummary = z.object({
+  employeeId: zId,
+  employeeName: z.string(),
+  legalEntityId: zId,
+  departmentName: z.string().nullable(),
+  ytdApprovedHours: z.string(),
+  ytdActiveHours: z.string(),
+  percentOfCap: z.number().nonnegative(),
+  nearAnnualCap: z.boolean(),
+  exceedsAnnualCap: z.boolean(),
+});
+export type HrOvertimeYtdEmployeeSummary = z.infer<typeof zHrOvertimeYtdEmployeeSummary>;
+
+export const zHrOvertimeYtdSummaryResult = z.object({
+  year: z.string(),
+  legalEntityId: zId,
+  annualCapHours: zHrOvertimeAnnualCapHours,
+  nearCapThresholdHours: z.number().nonnegative(),
+  nearCapCount: z.number().int().nonnegative(),
+  exceededCount: z.number().int().nonnegative(),
+  employees: z.array(zHrOvertimeYtdEmployeeSummary),
+});
+export type HrOvertimeYtdSummaryResult = z.infer<typeof zHrOvertimeYtdSummaryResult>;

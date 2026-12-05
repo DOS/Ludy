@@ -432,6 +432,17 @@ export function HrSelfOvertimeCard({
     ...ONCE,
     gcTime: 0,
   });
+  const previewQ = useQuery({
+    ...orpc.hr.self.overtime.preview.queryOptions({
+      input: {
+        workDate,
+        ...(isValidOtHoursText(hours.trim()) ? { hours: hours.trim() } : {}),
+      },
+    }),
+    ...ONCE,
+    gcTime: 0,
+    enabled: linked && /^\d{4}-\d{2}-\d{2}$/.test(workDate),
+  });
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.self.key() });
 
@@ -504,11 +515,24 @@ export function HrSelfOvertimeCard({
             <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
             <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
           </div>
-          <div className="rounded-lg border px-3 py-2 text-right">
-            <div className="text-xs text-subtle-foreground">{t('monthApproved')}</div>
-            <div className="text-lg font-semibold tabular-nums text-foreground">
-              {t('hoursUnit', { hours: monthApprovedHours })}
+          <div className="flex flex-wrap gap-2">
+            <div className="rounded-lg border px-3 py-2 text-right">
+              <div className="text-xs text-subtle-foreground">{t('monthApproved')}</div>
+              <div className="text-lg font-semibold tabular-nums text-foreground">
+                {t('hoursUnit', { hours: monthApprovedHours })}
+              </div>
             </div>
+            {previewQ.data && (
+              <div className="rounded-lg border px-3 py-2 text-right" data-testid="hr-my-ot-ytd-summary">
+                <div className="text-xs text-subtle-foreground">{t('ytdProgressLabel')}</div>
+                <div className="text-lg font-semibold tabular-nums text-foreground">
+                  {t('ytdProgressValue', {
+                    hours: previewQ.data.ytdActiveHours,
+                    cap: String(previewQ.data.annualCapHours),
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -608,6 +632,37 @@ export function HrSelfOvertimeCard({
             />
           </div>
 
+          {previewQ.data?.isCompensatoryWorkday && (
+            <p
+              className="rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-foreground"
+              data-testid="hr-my-ot-comp-workday-hint"
+            >
+              {t('compensatoryWorkdayHint', { date: workDate })}
+            </p>
+          )}
+          {previewQ.data?.exceedsAnnualCap ? (
+            <p
+              className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
+              data-testid="hr-my-ot-annual-preview-exceeded"
+            >
+              {t('annualCapExceededWarning', {
+                total: previewQ.data.projectedYtdHours,
+                cap: String(previewQ.data.annualCapHours),
+              })}
+            </p>
+          ) : previewQ.data?.nearAnnualCap ? (
+            <p
+              className="rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning"
+              data-testid="hr-my-ot-annual-preview-near"
+            >
+              {t('annualCapNearWarning', {
+                total: previewQ.data.projectedYtdHours,
+                cap: String(previewQ.data.annualCapHours),
+                percent: String(previewQ.data.percentOfCap),
+              })}
+            </p>
+          ) : null}
+
           {lastSubmit?.exceedsMonthlyCap && (
             <p className="rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning" data-testid="hr-my-ot-cap-warning">
               {t('capWarning', { month: lastSubmit.month, total: lastSubmit.monthHoursTotal })}
@@ -618,6 +673,28 @@ export function HrSelfOvertimeCard({
               {t('dailyCapWarning', { total: lastSubmit.dayHoursTotal })}
             </p>
           )}
+          {lastSubmit?.exceedsAnnualCap ? (
+            <p className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive" data-testid="hr-my-ot-annual-warning">
+              {t('annualCapExceededWarning', {
+                total: lastSubmit.yearHoursTotal ?? lastSubmit.monthHoursTotal,
+                cap: String(lastSubmit.annualCapHours ?? 200),
+              })}
+            </p>
+          ) : lastSubmit?.nearAnnualCap ? (
+            <p className="rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning" data-testid="hr-my-ot-annual-near-warning">
+              {t('annualCapNearWarning', {
+                total: lastSubmit.yearHoursTotal ?? lastSubmit.monthHoursTotal,
+                cap: String(lastSubmit.annualCapHours ?? 200),
+                percent: String(
+                  Math.round(
+                    (Number(lastSubmit.yearHoursTotal ?? lastSubmit.monthHoursTotal) /
+                      (lastSubmit.annualCapHours ?? 200)) *
+                      1000,
+                  ) / 10,
+                ),
+              })}
+            </p>
+          ) : null}
 
           <Button
             type="submit"
@@ -688,6 +765,22 @@ export function HrSelfOvertimeCard({
                               {t('dailyCapBadge', { total: r.dayHoursTotal })}
                             </Badge>
                           )}
+                          {!isTerminalOvertime(r.status) && r.exceedsAnnualCap && (
+                            <Badge variant="destructive" data-testid="hr-my-ot-annual-exceeded-badge">
+                              {t('annualCapExceededBadge', {
+                                total: r.yearHoursTotal ?? r.monthHoursTotal,
+                                cap: String(r.annualCapHours ?? 200),
+                              })}
+                            </Badge>
+                          )}
+                          {!isTerminalOvertime(r.status) && !r.exceedsAnnualCap && r.nearAnnualCap && (
+                            <Badge variant="warning" data-testid="hr-my-ot-annual-near-badge">
+                              {t('annualCapNearBadge', {
+                                total: r.yearHoursTotal ?? r.monthHoursTotal,
+                                cap: String(r.annualCapHours ?? 200),
+                              })}
+                            </Badge>
+                          )}
                         </div>
                       </td>
                       <td className="py-2 text-right">
@@ -751,6 +844,22 @@ export function HrSelfOvertimeCard({
                       {!isTerminalOvertime(r.status) && r.exceedsDailyCap && (
                         <Badge variant="destructive" data-testid="hr-my-ot-team-daily-badge">
                           {t('dailyCapBadge', { total: r.dayHoursTotal })}
+                        </Badge>
+                      )}
+                      {!isTerminalOvertime(r.status) && r.exceedsAnnualCap && (
+                        <Badge variant="destructive" data-testid="hr-my-ot-team-annual-exceeded-badge">
+                          {t('annualCapExceededBadge', {
+                            total: r.yearHoursTotal ?? r.monthHoursTotal,
+                            cap: String(r.annualCapHours ?? 200),
+                          })}
+                        </Badge>
+                      )}
+                      {!isTerminalOvertime(r.status) && !r.exceedsAnnualCap && r.nearAnnualCap && (
+                        <Badge variant="warning" data-testid="hr-my-ot-team-annual-near-badge">
+                          {t('annualCapNearBadge', {
+                            total: r.yearHoursTotal ?? r.monthHoursTotal,
+                            cap: String(r.annualCapHours ?? 200),
+                          })}
                         </Badge>
                       )}
                       <Badge variant="warning">{t(`statuses.${r.status}`)}</Badge>

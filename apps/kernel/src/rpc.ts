@@ -1941,8 +1941,12 @@ export function createRpcHandler(
         },
         overtime: {
           list: os.hr.self.overtime.list.handler(hrQuery('hr.self.overtime.list')),
+          preview: os.hr.self.overtime.preview.handler(hrQuery('hr.self.overtime.preview')),
           submit: os.hr.self.overtime.submit.handler(hrCommand('hr.self.overtime.submit')),
           cancel: os.hr.self.overtime.cancel.handler(hrCommand('hr.self.overtime.cancel')),
+        },
+        holidays: {
+          list: os.hr.self.holidays.list.handler(hrQuery('hr.self.holidays.list')),
         },
         salaryAdvance: {
           list: os.hr.self.salaryAdvance.list.handler(hrQuery('hr.self.salary_advance.list')),
@@ -2115,6 +2119,11 @@ export function createRpcHandler(
           ),
         ),
         rollupToPayroll: os.hr.attendance.rollupToPayroll.handler(hrCommand('hr.attendance.rollup_to_payroll')),
+        holidays: {
+          list: os.hr.attendance.holidays.list.handler(hrQuery('hr.attendance.holidays.list')),
+          upsert: os.hr.attendance.holidays.upsert.handler(hrCommand('hr.attendance.holidays.upsert')),
+          delete: os.hr.attendance.holidays.delete.handler(hrCommand('hr.attendance.holidays.delete')),
+        },
       },
       onboarding: {
         list: os.hr.onboarding.list.handler(hrQuery('hr.onboarding.list')),
@@ -2131,6 +2140,7 @@ export function createRpcHandler(
           get: os.hr.overtimeRequests.settings.get.handler(hrQuery('hr.overtime.settings.get')),
           set: os.hr.overtimeRequests.settings.set.handler(hrCommand('hr.overtime.settings.set')),
         },
+        ytdSummary: os.hr.overtimeRequests.ytdSummary.handler(hrQuery('hr.overtime.ytd_summary')),
       },
       salaryAdvances: {
         list: os.hr.salaryAdvances.list.handler(hrQuery('hr.salary_advance.list')),

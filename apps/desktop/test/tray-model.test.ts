@@ -105,4 +105,85 @@ describe('describeTray', () => {
       expect(actions(spec.items).some((a) => a.startsWith('retry-recordings') || a.startsWith('delete-recordings'))).toBe(false);
     }
   });
+
+  it('prioritizes recording icon over errors, gates quick-add on availability, disables restart while busy, and supports preparing/retryingRecordings (#6597)', () => {
+    const signedIn = { kind: 'signed-in' as const, orgSlug: 'acme', online: true, persisted: true };
+    const recordingWithErrors = describeTray({
+      ...base,
+      auth: signedIn,
+      update: { kind: 'ready', version: '0.2.0' },
+      notice: 'Có thông báo',
+      capture: {
+        enabled: true,
+        reconnectNeeded: false,
+        agendaEnabled: false,
+        phase: 'recording',
+        meetingTitle: 'Sync',
+        elapsedMs: 5_000,
+        detectedApp: null,
+        warning: null,
+      },
+      desktop: {
+        notificationsAvailable: true,
+        notificationsEnabled: true,
+        quickAddAvailable: true,
+        quickAddEnabled: false,
+        quickAddAccelerator: 'CommandOrControl+Shift+L',
+        reconnectNeeded: false,
+        shortcutError: 'Xung đột phím tắt',
+      },
+    });
+    expect(recordingWithErrors.icon).toBe('recording');
+    expect(actions(recordingWithErrors.items)).toContain('quick-add:Lưu nhanh...:true');
+    expect(actions(recordingWithErrors.items)).toContain('restart:Khởi động lại để cập nhật:false');
+
+    const preparing = describeTray({
+      ...base,
+      auth: signedIn,
+      update: { kind: 'ready', version: '0.2.0' },
+      capture: {
+        enabled: true,
+        reconnectNeeded: false,
+        agendaEnabled: false,
+        phase: 'preparing',
+        meetingTitle: null,
+        elapsedMs: 0,
+        detectedApp: null,
+        warning: null,
+      },
+    });
+    expect(preparing.items[0]).toEqual({ kind: 'status', label: 'Đang chuẩn bị ghi âm...' });
+    expect(actions(preparing.items)).toContain('restart:Khởi động lại để cập nhật:false');
+
+    const retrying = describeTray({
+      ...base,
+      auth: signedIn,
+      capture: {
+        enabled: true,
+        reconnectNeeded: false,
+        agendaEnabled: false,
+        phase: 'idle',
+        meetingTitle: null,
+        elapsedMs: 0,
+        detectedApp: null,
+        warning: null,
+        pendingRecordings: 2,
+        retryingRecordings: true,
+      },
+    });
+    expect(actions(retrying.items)).toContain('retry-recordings:Đang tải lại bản ghi...:false');
+    expect(actions(retrying.items)).toContain('delete-recordings:Xóa bản ghi chưa tải lên...:false');
+
+    // Omits no-feed clutter from tooltip while keeping status item in menu, and truncates cleanly with '...'.
+    const noFeed = describeTray({ ...base, update: { kind: 'off', reason: 'no-feed' } });
+    expect(noFeed.tooltip).not.toContain('Tự cập nhật: tắt');
+    expect(noFeed.items.some((i) => i.kind === 'status' && i.label.includes('Tự cập nhật: tắt'))).toBe(true);
+
+    const longWords = Array.from({ length: 20 }, (_, i) => `word${i}`).join(' ');
+    const truncated = describeTray({ ...base, notice: longWords });
+    expect(truncated.tooltip.length).toBeLessThanOrEqual(127);
+    expect(truncated.tooltip.endsWith('...')).toBe(true);
+    // Cut at word boundary (no partial "word15" cut to "wo...").
+    expect(truncated.tooltip).toMatch(/word\d+\.\.\.$/);
+  });
 });

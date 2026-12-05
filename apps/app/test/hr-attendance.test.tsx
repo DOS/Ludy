@@ -6,10 +6,17 @@ import {
   vietnamMonth,
   type HrAttendanceListResult,
   type HrEmployeeSummary,
+  type HrOrgHolidayListResult,
+  type HrOvertimeSettings,
+  type HrOvertimeYtdSummaryResult,
   type HrRunSummary,
   type HrSelfAttendanceListResult,
 } from '@ludy/kernel-contract';
 import { HrAttendanceCheckinCard } from '../src/components/hr-attendance-checkin-card.tsx';
+import {
+  HrAnnualOvertimeCapPanel,
+  HrHolidayCalendarPanel,
+} from '../src/components/hr-stage11a-holiday-ot-panels.tsx';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
@@ -729,5 +736,89 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
     expect(adminMultiEn).toContain('aria-label="Edit workplace geofence Chi nhánh Thủ Đức"');
     expect(adminMultiEn).toContain('Check-out out of zone (1200m)');
     expect(adminMultiEn).toContain('Re-opened on check-out (check-in approved)');
+  });
+
+  it('renders Stage 11A org holiday calendar and annual 200h/300h overtime cap tracker inside /hr/attendance (#6513)', () => {
+    const leId = '00000000-0000-7000-8000-000000000001';
+    const empId = '00000000-0000-7000-8000-000000000010';
+    const year = Number(month.slice(0, 4));
+    const holidayData: HrOrgHolidayListResult = {
+      year,
+      legalEntityId: leId,
+      overrides: [
+        {
+          id: '00000000-0000-7000-8000-000000000901',
+          legalEntityId: leId,
+          overrideDate: `${year}-11-18`,
+          kind: 'holiday',
+          label: 'Ngày thành lập công ty',
+          note: null,
+          updatedAt: `${month}-01T00:00:00.000Z`,
+        },
+      ],
+      holidays: [
+        {
+          date: `${year}-01-01`,
+          name: 'Tết Dương lịch',
+          kind: 'holiday',
+          source: 'statutory',
+          overrideId: null,
+          note: null,
+        },
+        {
+          date: `${year}-11-18`,
+          name: 'Ngày thành lập công ty',
+          kind: 'holiday',
+          source: 'org_holiday',
+          overrideId: '00000000-0000-7000-8000-000000000901',
+          note: null,
+        },
+      ],
+    };
+    const otSettings: HrOvertimeSettings = { requireL1: false, annualCapHours: 200 };
+    const otYtd: HrOvertimeYtdSummaryResult = {
+      year: String(year),
+      legalEntityId: leId,
+      annualCapHours: 200,
+      nearCapThresholdHours: 160,
+      nearCapCount: 1,
+      exceededCount: 0,
+      employees: [
+        {
+          employeeId: empId,
+          employeeName: 'Nguyễn Thị Lan',
+          legalEntityId: leId,
+          departmentName: null,
+          ytdApprovedHours: '170',
+          ytdActiveHours: '180',
+          percentOfCap: 90,
+          nearAnnualCap: true,
+          exceedsAnnualCap: false,
+        },
+      ],
+    };
+
+    cache.current.setQueryData(['hr', 'attendance', 'holidays', 'list', { year, legalEntityId: leId }], holidayData);
+    cache.current.setQueryData(['hr', 'overtimeRequests', 'settings', 'get', {}], otSettings);
+    cache.current.setQueryData(
+      ['hr', 'overtimeRequests', 'ytdSummary', { year: String(year), legalEntityId: leId }],
+      otYtd,
+    );
+
+    const calVi = wrap(<HrHolidayCalendarPanel legalEntityId={leId} year={year} />, 'vi');
+    expect(calVi).toContain('data-testid="hr-attendance-holiday-calendar"');
+    expect(calVi).toContain('Ngày thành lập công ty');
+    expect(calVi).toContain('Tết Dương lịch');
+    expect(calVi).toContain('data-testid="hr-holiday-delete-00000000-0000-7000-8000-000000000901"');
+
+    const capVi = wrap(<HrAnnualOvertimeCapPanel legalEntityId={leId} year={year} />, 'vi');
+    expect(capVi).toContain('data-testid="hr-attendance-ot-cap-card"');
+    expect(capVi).toContain('Nguyễn Thị Lan');
+    expect(capVi).toContain('180/200');
+    expect(capVi).toContain('data-testid="hr-ot-ytd-near-badge"');
+
+    const capEn = wrap(<HrAnnualOvertimeCapPanel legalEntityId={leId} year={year} />, 'en');
+    expect(capEn.replaceAll('&gt;', '>')).toContain(enMessages.hrAttendance.annualOvertimeCap.statusNearCap);
+    expect(viMessages.hrAttendance.holidayCalendar.title).toContain('Lịch nghỉ lễ');
   });
 });
