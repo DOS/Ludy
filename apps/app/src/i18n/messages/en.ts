@@ -18537,6 +18537,8 @@ export const en = {
         clear: 'Clear',
         updatedToast: 'Updated {count} tasks',
       },
+      priorityFilterSelected: 'Priority ({count})',
+      issueTypeFilterSelected: 'Issue type ({count})',
       labelsFilterSelected: 'Labels ({count})',
     },
     analytics: {

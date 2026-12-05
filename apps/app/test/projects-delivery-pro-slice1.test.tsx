@@ -2,6 +2,7 @@
 // UI and SSR unit checks for Wave 12 Slice 1 (#6486, ADR-0065): Project Saved Views & Atomic Bulk Actions.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type {
+  ProjectBoard,
   ProjectColumn,
   ProjectLabel,
   ProjectMilestone,
@@ -73,6 +74,9 @@ const { ProjectBoardView } = await import('../src/components/project-board.tsx')
 const {
   ProjectSavedViewsBar,
   normalizeProjectSavedViewFilters,
+  resolveSavedViewIssueTypes,
+  resolveSavedViewPriorities,
+  sameProjectSavedViewFilters,
   sameProjectSavedViewState,
 } = await import('../src/components/project-saved-views-bar.tsx');
 const {
@@ -80,7 +84,11 @@ const {
   ProjectBulkActionBar,
   buildBulkUpdatePayload,
 } = await import('../src/components/project-bulk-action-bar.tsx');
-const { buildProjectBoardInput } = await import('../src/routes/projects.tsx');
+const {
+  ProjectDetailView,
+  buildProjectBoardInput,
+  buildProjectSavedViewFilters,
+} = await import('../src/routes/projects.tsx');
 
 const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
   <QueryClientProvider client={queryClientState.current}>
@@ -234,6 +242,164 @@ describe('Projects Delivery Pro Slice 1 (#6486)', () => {
     };
     expect(sameProjectSavedViewState(a, b)).toBe(true);
     expect(sameProjectSavedViewState(a, { ...b, viewMode: 'list' })).toBe(false);
+  });
+
+  it('preserves multi-value priorities and issueTypes across buildProjectBoardInput, saved views, and legacy single-value views (#6508)', () => {
+    const multiBoardInput = buildProjectBoardInput({
+      projectId: PROJECT_ID,
+      positionId: '',
+      includeCancelled: false,
+      cycleFilter: { mode: 'all' },
+      priorityFilters: ['urgent', 'high', 'urgent'],
+      issueTypeFilters: ['bug', 'feature', 'bug'],
+      labelFilters: [LABEL_A.id],
+      milestoneFilter: '',
+      filters: { v: 1, all: [] },
+      sort: null,
+    });
+    expect(multiBoardInput).toEqual({
+      projectId: PROJECT_ID,
+      priority: ['urgent', 'high'],
+      issueType: ['bug', 'feature'],
+      labelIds: [LABEL_A.id],
+    });
+
+    const multiSaved = buildProjectSavedViewFilters({
+      priorityFilters: ['urgent', 'high', 'urgent'],
+      issueTypeFilters: ['bug', 'feature', 'bug'],
+      labelFilters: [LABEL_A.id],
+      milestoneFilter: '',
+      cycleFilter: { mode: 'all' },
+      positionId: '',
+      includeCancelled: false,
+      filters: { v: 1, all: [] },
+    });
+    expect(multiSaved).toEqual({
+      priorities: ['urgent', 'high'],
+      issueTypes: ['bug', 'feature'],
+      labelIds: [LABEL_A.id],
+    });
+
+    const singleSaved = buildProjectSavedViewFilters({
+      priorityFilters: ['high'],
+      issueTypeFilters: ['bug'],
+      labelFilters: [],
+      milestoneFilter: '',
+      cycleFilter: { mode: 'all' },
+      positionId: '',
+      includeCancelled: false,
+      filters: { v: 1, all: [] },
+    });
+    expect(singleSaved).toEqual({
+      priority: 'high',
+      issueType: 'bug',
+    });
+
+    expect(resolveSavedViewPriorities({ priorities: ['urgent', 'high'] })).toEqual(['urgent', 'high']);
+    expect(resolveSavedViewIssueTypes({ issueTypes: ['bug', 'feature'] })).toEqual(['bug', 'feature']);
+    expect(resolveSavedViewPriorities({ priority: 'urgent', priorities: ['high', 'urgent'] })).toEqual([
+      'high',
+      'urgent',
+    ]);
+    expect(resolveSavedViewIssueTypes({ issueType: 'bug' })).toEqual(['bug']);
+
+    expect(
+      normalizeProjectSavedViewFilters({
+        priority: 'urgent',
+        priorities: ['high', 'urgent'],
+        issueType: 'bug',
+        issueTypes: ['feature', 'bug'],
+      }),
+    ).toEqual({
+      priorities: ['high', 'urgent'],
+      issueTypes: ['bug', 'feature'],
+    });
+
+    expect(sameProjectSavedViewFilters({ priority: 'urgent' }, { priorities: ['urgent'] })).toBe(true);
+    expect(sameProjectSavedViewFilters({ issueType: 'bug' }, { issueTypes: ['bug'] })).toBe(true);
+    expect(
+      sameProjectSavedViewFilters(
+        { priorities: ['urgent', 'high'], issueTypes: ['bug', 'feature'] },
+        { priorities: ['high', 'urgent'], issueTypes: ['feature', 'bug'] },
+      ),
+    ).toBe(true);
+    expect(
+      sameProjectSavedViewFilters(
+        { priorities: ['urgent', 'high'] },
+        { priority: 'urgent' },
+      ),
+    ).toBe(false);
+
+    const restoredFilters = buildProjectSavedViewFilters({
+      priorityFilters: resolveSavedViewPriorities({ priorities: ['urgent', 'high'] }),
+      issueTypeFilters: resolveSavedViewIssueTypes({ issueTypes: ['bug', 'feature'] }),
+      labelFilters: [],
+      milestoneFilter: '',
+      cycleFilter: { mode: 'all' },
+      positionId: '',
+      includeCancelled: false,
+      filters: { v: 1, all: [] },
+    });
+    expect(
+      sameProjectSavedViewState(
+        {
+          viewMode: 'board',
+          filters: { priorities: ['urgent', 'high'], issueTypes: ['bug', 'feature'] },
+          sort: null,
+        },
+        {
+          viewMode: 'board',
+          filters: restoredFilters,
+          sort: null,
+        },
+      ),
+    ).toBe(true);
+  });
+
+  it('renders multi-select Priority and Issue Type toolbar popover buttons with >= 44px mobile touch targets (#6508)', () => {
+    const board: ProjectBoard = {
+      project: {
+        id: PROJECT_ID,
+        name: 'Delivery Pro',
+        description: null,
+        ownerUserId: null,
+        ownerName: null,
+        status: 'active',
+        visibility: 'org',
+        cyclesEnabled: false,
+        cycleDurationWeeks: 2,
+        pointsEnabled: false,
+        canManage: true,
+        canWrite: true,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+      members: [],
+      seats: [SEAT],
+      isTeamOrg: true,
+      viewerHasSeat: true,
+      columns: COLUMNS,
+      labels: [LABEL_A, LABEL_B],
+      milestones: [MILESTONE],
+      tasks: [makeCard({})],
+      totalVisible: 1,
+      hiddenByEntityCount: 0,
+      truncated: false,
+    };
+    queryClientState.current.setQueryData(['projects', 'board', { projectId: PROJECT_ID }], board);
+
+    const viHtml = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="board" />));
+    expect(viHtml).toContain('data-testid="project-priority-filter"');
+    expect(viHtml).toContain('data-testid="project-issue-type-filter"');
+    expect(viHtml).toContain(catalog('vi').projects.softwareMeta.filters.priorityAll);
+    expect(viHtml).toContain(catalog('vi').projects.softwareMeta.filters.issueTypeAll);
+    expect(viHtml).not.toContain('id="project-priority-filter"');
+    expect(viHtml).not.toContain('id="project-issue-type-filter"');
+    expect(viHtml).toContain('min-h-11');
+
+    const enHtml = renderToStaticMarkup(wrap('en', <ProjectDetailView initialView="board" />));
+    expect(enHtml).toContain(catalog('en').projects.softwareMeta.filters.priorityAll);
+    expect(enHtml).toContain(catalog('en').projects.softwareMeta.filters.issueTypeAll);
   });
 
   it('renders ProjectSavedViewsBar with own + shared views cleanly', () => {

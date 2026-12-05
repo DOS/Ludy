@@ -18540,6 +18540,8 @@ export const vi = {
         clear: 'Bỏ chọn',
         updatedToast: 'Đã cập nhật hàng loạt {count} công việc',
       },
+      priorityFilterSelected: 'Độ ưu tiên ({count})',
+      issueTypeFilterSelected: 'Loại việc ({count})',
       labelsFilterSelected: 'Nhãn ({count})',
     },
     analytics: {
