@@ -278,6 +278,8 @@ export function HrAttendancePage() {
   const attendanceTabRef = useRef<HTMLButtonElement>(null);
   const shiftsTabRef = useRef<HTMLButtonElement>(null);
   const approvalsTabRef = useRef<HTMLButtonElement>(null);
+  const memberApprovalsTabRef = useRef<HTMLButtonElement>(null);
+  const memberShiftsTabRef = useRef<HTMLButtonElement>(null);
 
   const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, current: 'attendance' | 'shifts' | 'approvals') => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
@@ -294,6 +296,26 @@ export function HrAttendancePage() {
             : order[(idx - 1 + order.length) % order.length]!;
     setActiveTab(next);
     (next === 'attendance' ? attendanceTabRef : next === 'shifts' ? shiftsTabRef : approvalsTabRef).current?.focus();
+  };
+
+  const onMemberTabKeyDown = (
+    e: KeyboardEvent<HTMLButtonElement>,
+    current: 'approvals' | 'shifts',
+    showShifts: boolean,
+  ) => {
+    if (!showShifts) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault();
+    const order: readonly ('approvals' | 'shifts')[] = ['approvals', 'shifts'];
+    const idx = order.indexOf(current);
+    const next: 'approvals' | 'shifts' =
+      e.key === 'Home'
+        ? 'approvals'
+        : e.key === 'End'
+          ? 'shifts'
+          : order[(idx + 1) % order.length]!;
+    setActiveTab(next);
+    (next === 'approvals' ? memberApprovalsTabRef : memberShiftsTabRef).current?.focus();
   };
 
   const rotateQr = useMutation({
@@ -389,26 +411,36 @@ export function HrAttendancePage() {
           <PageHeader title={t('title')} subtitle={t('subtitle')} />
           <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('title')}>
             <Button
+              ref={memberApprovalsTabRef}
+              id="hr-attendance-member-tab-approvals"
               type="button"
               role="tab"
               aria-selected={effectiveMemberTab === 'approvals'}
+              aria-controls={effectiveMemberTab === 'approvals' ? 'hr-attendance-member-tabpanel-approvals' : undefined}
+              tabIndex={effectiveMemberTab === 'approvals' ? 0 : -1}
               variant={effectiveMemberTab === 'approvals' ? 'default' : 'outline'}
               size="sm"
               className={PHONE_TARGET}
               onClick={() => setActiveTab('approvals')}
+              onKeyDown={(e) => onMemberTabKeyDown(e, 'approvals', showShifts)}
               data-testid="hr-attendance-tab-approvals"
             >
               {t('approvalsTab')}
             </Button>
             {showShifts && (
               <Button
+                ref={memberShiftsTabRef}
+                id="hr-attendance-member-tab-shifts"
                 type="button"
                 role="tab"
                 aria-selected={effectiveMemberTab === 'shifts'}
+                aria-controls={effectiveMemberTab === 'shifts' ? 'hr-attendance-member-tabpanel-shifts' : undefined}
+                tabIndex={effectiveMemberTab === 'shifts' ? 0 : -1}
                 variant={effectiveMemberTab === 'shifts' ? 'default' : 'outline'}
                 size="sm"
                 className={PHONE_TARGET}
                 onClick={() => setActiveTab('shifts')}
+                onKeyDown={(e) => onMemberTabKeyDown(e, 'shifts', showShifts)}
                 data-testid="hr-attendance-tab-shifts"
               >
                 {t('shiftsTab')}
@@ -416,9 +448,21 @@ export function HrAttendancePage() {
             )}
           </div>
           {effectiveMemberTab === 'shifts' && l1RosterQ.data ? (
-            <HrShiftsPanel legalEntityId={l1RosterQ.data.legalEntityId} canManageOrgRoster={false} />
+            <div
+              id="hr-attendance-member-tabpanel-shifts"
+              role="tabpanel"
+              aria-labelledby="hr-attendance-member-tab-shifts"
+            >
+              <HrShiftsPanel legalEntityId={l1RosterQ.data.legalEntityId} canManageOrgRoster={false} />
+            </div>
           ) : (
-            <HrApprovalHubPanel canManage={false} />
+            <div
+              id="hr-attendance-member-tabpanel-approvals"
+              role="tabpanel"
+              aria-labelledby="hr-attendance-member-tab-approvals"
+            >
+              <HrApprovalHubPanel canManage={false} />
+            </div>
           )}
         </div>
       );

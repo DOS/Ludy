@@ -16868,6 +16868,7 @@ export const en = {
       hr_asset_clearance_summary: 'Summarizing pseudonymized P1 unreturned assigned assets and overdue clearance status for HR review',
       hr_certificate_compliance_summary: 'Summarizing mandatory certificate expiry posture and renewal checklist using anonymized counts and aliases',
       hr_recognition_discipline_summary: 'Drafting neutral recognition notes or Arts. 122-126 discipline procedural checklists under P1 pseudonymized aliases',
+      hr_approval_triage: 'Grouping clean operational HR requests vs items needing manual inspection under E1..En aliases (never auto-approves)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',

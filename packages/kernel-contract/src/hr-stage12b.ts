@@ -22,6 +22,7 @@ export type HrApprovalHubKind = (typeof HR_APPROVAL_HUB_KINDS)[number];
 export const HR_APPROVAL_BATCH_FORBIDDEN_KINDS = [
   'salary_advance',
   'payout',
+  'payroll',
   'discipline',
 ] as const;
 
@@ -207,6 +208,14 @@ export const zHrApprovalTriageAsk = z.strictObject({
   language: z.enum(['vi', 'en']).optional(),
 });
 export type HrApprovalTriageAsk = z.input<typeof zHrApprovalTriageAsk>;
+
+export const zHrApprovalTriageAudit = z.strictObject({
+  aiStatus: z.enum(HR_APPROVAL_TRIAGE_AI_STATES),
+  cleanGroupCount: z.number().int().nonnegative(),
+  needsReviewCount: z.number().int().nonnegative(),
+  mfaExcludedCount: z.number().int().nonnegative(),
+});
+export type HrApprovalTriageAudit = z.input<typeof zHrApprovalTriageAudit>;
 
 export const zHrApprovalTriageResult = z.object({
   status: z.enum(HR_APPROVAL_TRIAGE_AI_STATES),

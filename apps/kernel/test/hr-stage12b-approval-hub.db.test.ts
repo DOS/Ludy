@@ -418,7 +418,7 @@ suite('HR Stage 12B Unified Approval Hub, Batch Approve & OOO Delegation (#6671 
         startsOn: todayVn,
         endsOn: tomorrowVn,
       }),
-    ).rejects.toMatchObject({ code: 'HR_APPROVAL_DELEGATION_SELF', status: 400 });
+    ).rejects.toMatchObject({ code: 'HR_APPROVAL_DELEGATION_SELF', status: 422 });
 
     await expect(
       o.exec(o.manager, 'hr.approvals.delegation.create', {
@@ -426,7 +426,7 @@ suite('HR Stage 12B Unified Approval Hub, Batch Approve & OOO Delegation (#6671 
         startsOn: todayVn,
         endsOn: tomorrowVn,
       }),
-    ).rejects.toMatchObject({ code: 'HR_APPROVAL_DELEGATE_INVALID', status: 400 });
+    ).rejects.toMatchObject({ code: 'HR_APPROVAL_DELEGATION_INVALID_MEMBER', status: 422 });
 
     // Create a FUTURE delegation (starts tomorrow) -> delegate still cannot approve today!
     const futureDelegation = await o.exec<HrApprovalDelegationView>(o.manager, 'hr.approvals.delegation.create', {
@@ -447,14 +447,14 @@ suite('HR Stage 12B Unified Approval Hub, Batch Approve & OOO Delegation (#6671 
       }),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Overlapping range check (day 3-5 overlaps day 2-4)
+    // Overlapping range check for the same (delegator, delegate) pair (day 3-5 overlaps day 2-4)
     await expect(
       o.exec(o.manager, 'hr.approvals.delegation.create', {
-        delegateUserId: o.staffB,
+        delegateUserId: o.delegate,
         startsOn: addDaysIso(todayVn, 3),
         endsOn: addDaysIso(todayVn, 5),
       }),
-    ).rejects.toMatchObject({ code: 'HR_APPROVAL_DELEGATION_OVERLAP', status: 400 });
+    ).rejects.toMatchObject({ code: 'HR_APPROVAL_DELEGATION_OVERLAP', status: 409 });
 
     // Create ACTIVE delegation covering todayVn
     const activeDelegation = await o.exec<HrApprovalDelegationView>(o.manager, 'hr.approvals.delegation.create', {
@@ -503,15 +503,15 @@ suite('HR Stage 12B Unified Approval Hub, Batch Approve & OOO Delegation (#6671 
         ],
         decision: 'approve',
       }),
-    ).rejects.toMatchObject({ code: 'HR_APPROVAL_BATCH_FORBIDDEN_KIND', status: 400 });
+    ).rejects.toMatchObject({ code: 'HR_APPROVAL_BATCH_FORBIDDEN_KIND', status: 403 });
 
-    for (const forbiddenKind of ['salary_advance', 'payout', 'discipline'] as const) {
+    for (const forbiddenKind of ['salary_advance', 'payout', 'payroll', 'discipline'] as const) {
       await expect(
         o.exec(o.admin, 'hr.approvals.batch_decide', {
           items: [{ kind: forbiddenKind, id: randomUUID() }],
           decision: 'approve',
         }),
-      ).rejects.toMatchObject({ code: 'HR_APPROVAL_BATCH_FORBIDDEN_KIND', status: 400 });
+      ).rejects.toMatchObject({ code: 'HR_APPROVAL_BATCH_FORBIDDEN_KIND', status: 403 });
     }
 
     // Also test Ly AI triage before approvals resolve everything!

@@ -15,6 +15,7 @@ import {
   zHrApprovalDelegationList,
   zHrApprovalDelegationRevoke,
   zHrApprovalTriageAsk,
+  zHrApprovalTriageAudit,
   zHrApprovalsBatchDecide,
   zHrApprovalsInboxAsk,
   type HrApprovalAttentionFlag,
@@ -35,7 +36,6 @@ import {
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { z } from 'zod';
 import { memberLabel, resolveEntity, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { evaluateAnnualOvertimeCap, readOvertimeSettings } from './overtime.ts';
@@ -72,13 +72,6 @@ export interface HrApprovalTriageAiSource {
   aiStopped: boolean;
   aiBudgetSpent: boolean;
 }
-
-const zHrApprovalTriageAudit = z.strictObject({
-  aiStatus: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'no_data']),
-  cleanGroupCount: z.number().int().nonnegative(),
-  needsReviewCount: z.number().int().nonnegative(),
-  mfaExcludedCount: z.number().int().nonnegative(),
-});
 
 function isoTs(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();

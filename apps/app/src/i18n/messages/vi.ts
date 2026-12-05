@@ -16871,6 +16871,7 @@ export const vi = {
       hr_asset_clearance_summary: 'Tổng hợp tài sản chưa thu hồi và trạng thái quá hạn trả dưới nhãn ẩn danh P1 để nhân sự đối chiếu trước khi chốt nghỉ việc',
       hr_certificate_compliance_summary: 'Tóm tắt tình trạng chứng chỉ bắt buộc và danh sách việc cần gia hạn dưới dạng ẩn danh',
       hr_recognition_discipline_summary: 'Soạn ghi chú khen thưởng trung tính hoặc danh mục kiểm tra thủ tục kỷ luật Điều 122-126 dưới nhãn ẩn danh P1',
+      hr_approval_triage: 'Phân nhóm đơn vận hành HR sạch so với đơn cần rà soát riêng dưới nhãn ẩn danh E1..En (không tự duyệt)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',

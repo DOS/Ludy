@@ -117,6 +117,40 @@ describe('HR Stage 12B approval triage assistant (hr.approval_triage, #6671)', (
     });
     expect(ungroundedOut.ai).toEqual({ ok: false, reason: 'refused' });
 
+    let capturedPrompt = '';
+    const scrubbedOut = await summarizeApprovalTriage(
+      {
+        ...SAMPLE_INPUT,
+        items: [
+          {
+            alias: 'E1',
+            kind: 'leave_request',
+            subKind: 'Don cua Nguyễn Thị Minh Ánh',
+            workDate: '2026-12-06',
+            approvalStage: 'l1',
+            isBatchEligible: true,
+            attentionFlags: [],
+          },
+        ],
+      },
+      {
+        forbidden: ['Nguyễn Thị Minh Ánh'],
+        generate: async ({ prompt }) => {
+          capturedPrompt = prompt;
+          return {
+            output: {
+              summary: 'Tính đến 2026-12-05, có 2 đơn vận hành sạch và 2 đơn cần rà soát riêng.',
+              cleanHighlights: [],
+              reviewHighlights: [],
+            },
+          };
+        },
+      },
+    );
+    expect(scrubbedOut.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(capturedPrompt).not.toContain('Nguyễn Thị Minh Ánh');
+
+    let modelCalled = false;
     await expect(
       summarizeApprovalTriage(
         {
@@ -124,9 +158,9 @@ describe('HR Stage 12B approval triage assistant (hr.approval_triage, #6671)', (
           items: [
             {
               alias: 'E1',
-              kind: 'Nguyễn Thị Minh Ánh',
+              kind: 'leave_request',
               subKind: null,
-              workDate: null,
+              workDate: 'Nguyễn Thị Minh Ánh',
               approvalStage: 'l1',
               isBatchEligible: true,
               attentionFlags: [],
@@ -135,12 +169,16 @@ describe('HR Stage 12B approval triage assistant (hr.approval_triage, #6671)', (
         },
         {
           forbidden: ['Nguyễn Thị Minh Ánh'],
-          generate: async () => ({
-            output: { summary: 'ok', cleanHighlights: [], reviewHighlights: [] },
-          }),
+          generate: async () => {
+            modelCalled = true;
+            return {
+              output: { summary: 'ok', cleanHighlights: [], reviewHighlights: [] },
+            };
+          },
         },
       ),
     ).rejects.toBeInstanceOf(PayrollPromptLeakError);
+    expect(modelCalled).toBe(false);
   });
 
   it('routes through metered(hr.approval_triage) and surfaces AiBudgetExhaustedError cleanly', async () => {

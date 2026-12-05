@@ -549,6 +549,8 @@ export const hrManifest = defineModule({
   // Its entities (#1656): the records its commands name as their audit target. The employment rows are written by the commands of their employee and are never a target; their
   // table is append-only with the purge-aware guard (a closing org's purge deletes them), not reject_mutation, which is what audit: append_only stands for.
   entities: [
+    // Out-of-office L1 operational approval delegations (#6671 Stage 12B).
+    { type: 'hr.approval_delegation', table: 'approval_delegation', legalEntityScoped: true, audit: 'command' },
     // Daily attendance logs, correction requests, and office QR config (#4447 Stage 5C, #6009 Stage 9A).
     { type: 'hr.attendance_correction_request', table: 'attendance_correction_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_log', table: 'attendance_log', legalEntityScoped: true, audit: 'command' },

@@ -339,7 +339,7 @@ export function HrApprovalHubPanel({
               return (
                 <TableRow key={key} data-testid={`hr-hub-row-${item.kind}-${item.id}`}>
                   <TableCell>
-                    <label className={`inline-flex items-center justify-center ${PHONE_TARGET}`}>
+                    <label className={`inline-flex items-center justify-center max-md:min-w-11 ${PHONE_TARGET}`}>
                       <input
                         type="checkbox"
                         className={PHONE_CHECKBOX_TARGET}
