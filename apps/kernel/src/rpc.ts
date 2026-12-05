@@ -2319,6 +2319,7 @@ export function createRpcHandler(
       },
       okr: {
         tree: os.hr.okr.tree.handler(hrQuery('hr.okr.tree')),
+        alignmentOptions: os.hr.okr.alignmentOptions.handler(hrQuery('hr.okr.alignment_options')),
         projectOptions: os.hr.okr.projectOptions.handler(hrQuery('hr.okr.project_options')),
         projectTasks: os.hr.okr.projectTasks.handler(hrQuery('hr.okr.project_tasks')),
         draftCheckin: os.hr.okr.draftCheckin.handler(({ context, input }) =>
@@ -7365,6 +7366,18 @@ export function createRpcHandler(
         rename: os.projects.savedView.rename.handler(projectsCommand('projects.saved_view.rename')),
         setShared: os.projects.savedView.setShared.handler(projectsCommand('projects.saved_view.set_shared')),
         delete: os.projects.savedView.delete.handler(projectsCommand('projects.saved_view.delete')),
+      },
+      settings: {
+        get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),
+        goalsToggle: os.projects.settings.goalsToggle.handler(projectsCommand('projects.settings.goals_toggle')),
+      },
+      goal: {
+        list: os.projects.goal.list.handler(projectsQuery('projects.goal.list')),
+        create: os.projects.goal.create.handler(projectsCommand('projects.goal.create')),
+        update: os.projects.goal.update.handler(projectsCommand('projects.goal.update')),
+        delete: os.projects.goal.delete.handler(projectsCommand('projects.goal.delete')),
+        link: os.projects.goal.link.handler(projectsCommand('projects.goal.link')),
+        unlink: os.projects.goal.unlink.handler(projectsCommand('projects.goal.unlink')),
       },
       milestones: {
         list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),
