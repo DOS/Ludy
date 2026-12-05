@@ -2084,13 +2084,18 @@ function substituteParagraphVariables(
   paragraph.runs = nextRuns;
 }
 
+function cloneDocParagraph(p: DocParagraph): DocParagraph {
+  return {
+    ...p,
+    runs: p.runs.map((r) => ({ ...r })),
+  };
+}
+
 function cloneDocTableRow(row: readonly DocTableCell[]): DocTableCell[] {
   return row.map((cell) => ({
+    ...cell,
     borders: { ...cell.borders },
-    paragraphs: cell.paragraphs.map((p) => ({
-      ...p,
-      runs: p.runs.map((r) => ({ ...r })),
-    })),
+    paragraphs: cell.paragraphs.map(cloneDocParagraph),
   }));
 }
 
@@ -2230,7 +2235,24 @@ function collectAndApplyBlockVariables(
         const repeatKey = detectRepeatingRowTableKey(row);
         const tableRows = repeatKey && tables && Object.hasOwn(tables, repeatKey) ? tables[repeatKey] : undefined;
 
-        if (repeatKey && tableRows !== undefined && tableRows.length > 0) {
+        if (repeatKey && tableRows !== undefined) {
+          if (tableRows.length === 0) {
+            const clearedVars: Record<string, string> = {};
+            const prefix = `${repeatKey}.`;
+            for (const [k, v] of Object.entries(variables)) {
+              if (!k.startsWith(prefix)) {
+                clearedVars[k] = v;
+              }
+            }
+            for (const cell of row) {
+              for (const p of cell.paragraphs) {
+                stripParagraphTableLoopMarkers(p, totalCharsState);
+                substituteParagraphVariables(p, clearedVars, totalCharsState);
+              }
+            }
+            nextRows.push(row);
+            continue;
+          }
           if (tableRows.length > EXTRACT_LIMITS.maxDocxMergeTableRows) {
             throw new DocxError(`Bảng dữ liệu vượt quá giới hạn ${EXTRACT_LIMITS.maxDocxMergeTableRows} dòng`);
           }

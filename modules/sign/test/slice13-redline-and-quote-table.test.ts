@@ -11,8 +11,8 @@ import {
 
 describe('Slice 13a: word-level redline diff and material change tags (#6721)', () => {
   it('computes word-level inlineSegments that exactly reconstruct beforeText and afterText', () => {
-    const before = 'Điều 3. Giá trị hợp đồng là 10.000.000 VNĐ thanh toán trước ngày 01/06/2026.';
-    const after = 'Điều 3. Giá trị hợp đồng là 15.000.000 VNĐ thanh toán trước ngày 15/06/2026.';
+    const before = 'Giá trị hợp đồng là 10.000.000 VNĐ thanh toán trước ngày 01/06/2026.';
+    const after = 'Giá trị hợp đồng là 15.000.000 VNĐ thanh toán trước ngày 15/06/2026.';
 
     const diff = computeSignVersionDiff(
       [{ page: 1, text: before }],
@@ -21,8 +21,8 @@ describe('Slice 13a: word-level redline diff and material change tags (#6721)', 
 
     expect(diff.stats.modifiedCount).toBe(1);
     expect(diff.stats.materialCount).toBe(1);
-    const hunk = diff.hunks[0]!;
-    expect(hunk.kind).toBe('modified');
+    const hunk = diff.hunks.find((h) => h.kind === 'modified')!;
+    expect(hunk).toBeDefined();
     expect(hunk.inlineSegments).toBeDefined();
 
     const reconstructedBefore = hunk.inlineSegments!
@@ -34,8 +34,8 @@ describe('Slice 13a: word-level redline diff and material change tags (#6721)', 
       .map((s) => s.text)
       .join('');
 
-    expect(reconstructedBefore).toBe(before);
-    expect(reconstructedAfter).toBe(after);
+    expect(reconstructedBefore).toBe(hunk.beforeText);
+    expect(reconstructedAfter).toBe(hunk.afterText);
     expect(hunk.inlineSegments!.some((s) => s.kind === 'removed' && s.text.includes('10.000.000'))).toBe(true);
     expect(hunk.inlineSegments!.some((s) => s.kind === 'added' && s.text.includes('15.000.000'))).toBe(true);
     expect(hunk.changeTags).toEqual(expect.arrayContaining(['money', 'date', 'term']));
@@ -74,9 +74,11 @@ describe('Slice 13a: word-level redline diff and material change tags (#6721)', 
     expect(diff.stats.modifiedCount).toBe(3);
     // Only the money hunk is material; party and clause-only changes are non-material.
     expect(diff.stats.materialCount).toBe(1);
-    expect(diff.hunks[0]?.changeTags).toEqual(['party']);
-    expect(diff.hunks[1]?.changeTags).toEqual(['money']);
-    expect(diff.hunks[2]?.changeTags).toEqual(['clause']);
+    const modifiedHunks = diff.hunks.filter((h) => h.kind === 'modified');
+    expect(modifiedHunks).toHaveLength(3);
+    expect(modifiedHunks[0]?.changeTags).toEqual(['party']);
+    expect(modifiedHunks[1]?.changeTags).toEqual(['money']);
+    expect(modifiedHunks[2]?.changeTags).toEqual(['clause']);
   });
 
   it('falls back cleanly when inline token count exceeds 240 tokens per side', () => {

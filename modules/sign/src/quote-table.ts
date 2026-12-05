@@ -13,6 +13,7 @@ const DECIMAL_INPUT_RE = /^\d{1,16}(?:\.\d{1,4})?$/;
 const CURRENCY_CODE_RE = /^[A-Z]{3}$/;
 const INVISIBLE_CONTROL_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu;
 const HUNDRED = new Decimal(100);
+type DecimalInstance = InstanceType<typeof Decimal>;
 
 interface SignQuoteTableSummaryVariables {
   items_count: string;
@@ -40,7 +41,7 @@ function neutralizeQuoteText(raw: string, maxLen: number): string {
   return out.length > maxLen ? out.slice(0, maxLen).trim() : out;
 }
 
-function parseStrictDecimal(raw: string, label: string): Decimal {
+function parseStrictDecimal(raw: string, label: string): DecimalInstance {
   const trimmed = raw.trim();
   if (!DECIMAL_INPUT_RE.test(trimmed)) {
     throw new DomainError('SIGN_INVALID_MERGE_VARIABLE', 422, `Invalid decimal value for ${label}`);
@@ -52,13 +53,13 @@ function parseStrictDecimal(raw: string, label: string): Decimal {
   return value;
 }
 
-function formatTrimmedDecimal(value: Decimal): string {
+function formatTrimmedDecimal(value: DecimalInstance): string {
   const fixed = value.toFixed();
   if (!fixed.includes('.')) return fixed;
   return fixed.replace(/\.?0+$/, '');
 }
 
-function formatAmountDisplay(value: Decimal, scale: number, currency: string): string {
+function formatAmountDisplay(value: DecimalInstance, scale: number, currency: string): string {
   const fixed = value.toFixed(scale);
   const dotIdx = fixed.indexOf('.');
   const whole = dotIdx === -1 ? fixed : fixed.slice(0, dotIdx);

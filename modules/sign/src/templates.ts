@@ -3649,10 +3649,19 @@ export const templateInstantiate = defineCommand({
         })
       : null;
 
+    const computedQuoteSummaryVars: Record<string, string> = {};
+    if (computedQuote) {
+      for (const [k, v] of Object.entries(computedQuote.summaryVariables)) {
+        if (tplMergeVarSet.has(k)) {
+          computedQuoteSummaryVars[k] = v;
+        }
+      }
+    }
+
     const pendingMergePayload: Record<string, unknown> = computedQuote
       ? {
           ...input.mergeValues,
-          ...computedQuote.summaryVariables,
+          ...computedQuoteSummaryVars,
           __tables: { items: computedQuote.rows },
         }
       : { ...input.mergeValues };

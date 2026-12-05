@@ -402,7 +402,7 @@ suite('eSign Slice 13a: quote table instantiate, CRM prefill, and redline diff (
       c
         .query<{ id: string }>(
           `INSERT INTO ludy_kernel.party (org_id, name, kind, email, tax_code, address)
-           VALUES ($1, 'Công ty TNHH Hoa Sen', 'organization', 'hoasen@example.com', '0311223344', '99 Nguyễn Huệ, Q1')
+           VALUES ($1, 'Công ty TNHH Hoa Sen', 'organization', 'hoasen@example.com', '0100000000', '99 Nguyễn Huệ, Q1')
            RETURNING id`,
           [orgA.orgId],
         )
