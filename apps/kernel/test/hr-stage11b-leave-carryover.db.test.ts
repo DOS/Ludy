@@ -452,11 +452,9 @@ suite('HR Stage 11B leave carry-over, Q1 expiry, and payout settlement on Postgr
 
   it('accumulates existing opening_balance on commit and closes prior committed carry-over on offboarding settlement', async () => {
     const o = await setupOrg();
-    const emp = await o.exec<{ employeeId: string; legalEntityId: string }>(o.owner, 'hr.payroll.employee.add', {
+    const emp = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       displayName: 'Lê Hoàng Nam',
-      baseWage: '26000000',
-      payBasis: 'monthly',
-      effectiveFrom: '2026-01-01',
+      employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '26000000' },
     });
 
     // Seed an existing 2027-01 opening_balance before committing 2026 -> 2027 carry-over.
