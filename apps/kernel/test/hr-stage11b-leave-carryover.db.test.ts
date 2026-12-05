@@ -32,10 +32,7 @@ import {
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
-  contentGeneration,
   parseVaultKey,
-  sha256Hex,
-  type BlobStore,
 } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -51,24 +48,6 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-function makeMemoryBlobStore(): BlobStore {
-  const map = new Map<string, Uint8Array>();
-  return {
-    put: async (key, bytes) => {
-      map.set(key, bytes);
-      return contentGeneration(sha256Hex(bytes));
-    },
-    get: async (key) => {
-      const got = map.get(key);
-      if (!got) throw new Error(`missing blob ${key}`);
-      return got;
-    },
-    delete: async (key) => {
-      map.delete(key);
-    },
-  };
-}
-
 function addDaysIso(baseIso: string, deltaDays: number): string {
   const [y, m, d] = baseIso.split('-').map(Number);
   const dt = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));
@@ -83,7 +62,6 @@ suite('HR Stage 11B leave carry-over, Q1 expiry, and payout settlement on Postgr
   let workerPool: pg.Pool;
   let rt: Runtime;
   let workerRt: Runtime;
-  const store = makeMemoryBlobStore();
 
   const root = parseVaultKey(randomBytes(32).toString('base64'));
   const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
@@ -156,7 +134,6 @@ suite('HR Stage 11B leave carry-over, Q1 expiry, and payout settlement on Postgr
       manifests: TEST_MANIFESTS,
       subjectVault,
       readAuditKey: randomBytes(32),
-      blobs: store,
     }).register({
       commands: [...kernelCommands, ...hrCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
@@ -166,7 +143,6 @@ suite('HR Stage 11B leave carry-over, Q1 expiry, and payout settlement on Postgr
       manifests: TEST_MANIFESTS,
       subjectVault,
       readAuditKey: randomBytes(32),
-      blobs: store,
     }).register({
       commands: [...kernelCommands, ...hrCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],

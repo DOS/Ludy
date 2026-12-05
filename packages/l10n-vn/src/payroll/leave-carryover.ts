@@ -39,8 +39,14 @@ export interface LeaveCarryoverExpiryCalculationResult {
   expiredDays: string;
 }
 
+const DAY_ROUND_SCALE = 100;
+
+function roundDays(d: ReturnType<typeof money>): ReturnType<typeof money> {
+  return d.times(DAY_ROUND_SCALE).toDecimalPlaces(0).div(DAY_ROUND_SCALE);
+}
+
 function formatDays(d: ReturnType<typeof money>): string {
-  const rounded = d.toDecimalPlaces(2);
+  const rounded = roundDays(d);
   return rounded.isZero() ? '0' : rounded.toFixed();
 }
 
@@ -70,9 +76,9 @@ export function computeLeaveDailyWage(input: LeaveDailyWageInput): {
 export function computeYearEndLeaveCarryover(input: LeaveCarryoverCalculationInput): LeaveCarryoverCalculationResult {
   const zero = money('0');
   const rawUnused = money(input.remainingAnnualDays || '0');
-  const unused = rawUnused.gt(0) ? rawUnused.toDecimalPlaces(2) : zero;
+  const unused = rawUnused.gt(0) ? roundDays(rawUnused) : zero;
   const rawCap = money(input.maxCarryoverDays || '0');
-  const cap = rawCap.gt(0) ? rawCap.toDecimalPlaces(2) : zero;
+  const cap = rawCap.gt(0) ? roundDays(rawCap) : zero;
 
   let carried = zero;
   let payout = zero;
@@ -102,9 +108,9 @@ export function computeCarryoverQ1Expiry(input: {
   takenAnnualDaysBeforeExpiry: string;
 }): LeaveCarryoverExpiryCalculationResult {
   const zero = money('0');
-  const carriedRaw = money(input.carriedDays || '0').toDecimalPlaces(2);
+  const carriedRaw = roundDays(money(input.carriedDays || '0'));
   const carried = carriedRaw.gt(0) ? carriedRaw : zero;
-  const takenRaw = money(input.takenAnnualDaysBeforeExpiry || '0').toDecimalPlaces(2);
+  const takenRaw = roundDays(money(input.takenAnnualDaysBeforeExpiry || '0'));
   const taken = takenRaw.gt(0) ? takenRaw : zero;
   const used = taken.lte(carried) ? taken : carried;
   const expired = carried.minus(used);
@@ -117,11 +123,11 @@ export function computeCarryoverQ1Expiry(input: {
 
 /** Validates and constructs the ISO expiry date (`YYYY-MM-DD`) in `toYear` from an `MM-DD` suffix. */
 export function resolveCarryoverExpiryDate(toYear: number, expiryMonthDay: string): string | null {
-  const match = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.exec(expiryMonthDay.trim());
+  const match = new RegExp('^(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$').exec(expiryMonthDay.trim());
   if (!match) return null;
   const candidate = `${String(toYear).padStart(4, '0')}-${match[1]}-${match[2]}`;
   const dt = new Date(`${candidate}T00:00:00Z`);
-  if (Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== candidate) {
+  if (Number.isNaN(dt.getTime()) || !dt.toISOString().startsWith(`${candidate}T`)) {
     return null;
   }
   return candidate;
