@@ -13870,10 +13870,11 @@ export const vi = {
     },
     payment: {
       title: '{count, plural, other {Kiểm tra thanh toán không dùng tiền mặt (# hóa đơn)}}',
-      hint: 'Hóa đơn mua vào từ 5 triệu đồng trở lên (tính cả thuế GTGT; 20 triệu đồng với hóa đơn trước ngày 01/07/2025) chỉ được khấu trừ thuế GTGT khi có chứng từ thanh toán không dùng tiền mặt. Đây là các hóa đơn của kỳ không ghi rõ là đã chuyển khoản. Kế toán đánh dấu từng hóa đơn; chỉ số đề xuất của [25] thay đổi, sổ sách thì không. Ngưỡng và ngày áp dụng cần kế toán xác nhận.',
+      hint: 'Hóa đơn mua vào từ 5 triệu đồng trở lên (tính cả thuế GTGT; 20 triệu đồng với hóa đơn trước ngày 01/07/2025), kể cả trường hợp nhiều hóa đơn của cùng một người bán trong cùng một ngày có tổng từ mức này trở lên, chỉ được khấu trừ thuế GTGT khi có chứng từ thanh toán không dùng tiền mặt. Đây là các hóa đơn của kỳ không ghi rõ là đã chuyển khoản. Kế toán đánh dấu từng hóa đơn; chỉ số đề xuất của [25] thay đổi, sổ sách thì không. Ngưỡng và ngày áp dụng cần kế toán xác nhận.',
       empty: 'Không có hóa đơn nào của kỳ cần kiểm tra',
       unchecked: 'Chưa kiểm tra',
       outcome: { paid_by_bank: 'Đã thanh toán qua ngân hàng', not_deductible: 'Không được khấu trừ' },
+      reason: { same_day_total: 'Cùng ngày, cùng người bán' },
       withVoucher: 'Có giấy báo Nợ',
       methodMissing: 'Hóa đơn không ghi',
       voucher: 'Giấy báo Nợ đã thanh toán',

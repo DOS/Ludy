@@ -276,6 +276,7 @@ function PaymentChecks({ data, canMark, legalEntityId }: { data: VatReport; canM
                   <TableCell data-label={t('columns.method')} className="text-muted-foreground">{item.paymentMethod ?? t('methodMissing')}</TableCell>
                   <TableCell>
                     <Badge variant={item.mark?.outcome === 'paid_by_bank' ? 'success' : 'warning'}>{status(item)}</Badge>
+                    {item.reason === 'same_day_total' && <span className="block text-xs text-subtle-foreground">{t('reason.same_day_total')}</span>}
                     {item.mark?.voucherId && <span className="block text-xs text-subtle-foreground">{t('withVoucher')}</span>}
                   </TableCell>
                   {canMark && (

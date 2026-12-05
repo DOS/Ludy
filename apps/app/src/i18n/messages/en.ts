@@ -13870,10 +13870,11 @@ export const en = {
     },
     payment: {
       title: '{count, plural, one {Non-cash payment check (# invoice)} other {Non-cash payment check (# invoices)}}',
-      hint: 'A purchase invoice of 5 million VND or more, VAT included (20 million for invoices before 1 July 2025), may have its VAT deducted only with proof of a non-cash payment. These are the invoices of the period that do not say they were paid by bank transfer. Mark each one; only the suggested [25] changes, never the books. Your accountant must confirm the threshold and its date.',
+      hint: 'A purchase invoice of 5 million VND or more, VAT included (20 million for invoices before 1 July 2025), including multiple invoices from one seller on the same day that add up to the threshold, may have its VAT deducted only with proof of a non-cash payment. These are the invoices of the period that do not say they were paid by bank transfer. Mark each one; only the suggested [25] changes, never the books. Your accountant must confirm the threshold and its date.',
       empty: 'No invoice of the period needs the check',
       unchecked: 'Not checked',
       outcome: { paid_by_bank: 'Paid by bank', not_deductible: 'Not deductible' },
+      reason: { same_day_total: 'Same day, same seller' },
       withVoucher: 'Bank voucher linked',
       methodMissing: 'Not on the invoice',
       voucher: 'Bank payment voucher',
