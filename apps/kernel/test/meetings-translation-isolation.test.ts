@@ -250,6 +250,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_party_job_title_website.sql',
       // #6486 (Projects Delivery Pro Slice 1): org_purge restates the full table list with ludy_projects.project_saved_view added before project.
       'ludy_kernel_org_purge_projects_saved_views.sql',
+      // #6515 (Stage 11C): org_purge restates the full table list with employee_profile_change_request and employment_letter_request ahead of payroll_employee.
+      'ludy_kernel_org_purge_stage11c.sql',
     ]);
   });
 });

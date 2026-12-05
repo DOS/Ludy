@@ -1754,6 +1754,32 @@ export type HrEmployeeCertificateTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_PROFILE_CHANGE_KINDS = ['bank_account', 'contact', 'address', 'emergency_contact'] as const;
+export type HrProfileChangeKind = (typeof HR_PROFILE_CHANGE_KINDS)[number];
+export const HR_PROFILE_CHANGE_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
+export type HrProfileChangeStatus = (typeof HR_PROFILE_CHANGE_STATUSES)[number];
+export type HrEmployeeProfileChangeRequestTable = Refine<
+  G.HrEmployeeProfileChangeRequestTable,
+  {
+    request_kind: HrProfileChangeKind;
+    status: Generated<HrProfileChangeStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_EMPLOYMENT_LETTER_KINDS = ['employment_verification', 'income_verification'] as const;
+export type HrEmploymentLetterKind = (typeof HR_EMPLOYMENT_LETTER_KINDS)[number];
+export const HR_EMPLOYMENT_LETTER_STATUSES = ['pending', 'approved', 'rejected', 'issued', 'cancelled'] as const;
+export type HrEmploymentLetterStatus = (typeof HR_EMPLOYMENT_LETTER_STATUSES)[number];
+export type HrEmploymentLetterRequestTable = Refine<
+  G.HrEmploymentLetterRequestTable,
+  {
+    letter_kind: HrEmploymentLetterKind;
+    status: Generated<HrEmploymentLetterStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_OKR_SCOPES = ['company', 'department', 'individual'] as const;
 export type HrOkrScope = (typeof HR_OKR_SCOPES)[number];
 export const HR_OKR_STATUSES = ['draft', 'active', 'completed', 'archived'] as const;
@@ -2621,6 +2647,8 @@ type Refined = Tables<{
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
+  'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;

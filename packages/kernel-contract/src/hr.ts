@@ -92,6 +92,8 @@ export const HR_DEPARTMENT_CODE_MAX = 32;
 export const HR_JOB_TITLE_MAX = 160;
 const zName = z.string().trim().min(1).max(200);
 const zAddress = z.string().trim().min(1).max(500);
+const zPhone = z.string().trim().min(6).max(40).regex(/^[+0-9][0-9\s().-]{4,38}$/, 'phone number');
+const zEmergencyContact = z.string().trim().min(3).max(200).refine((v) => !v.includes('\u0000'), 'no NUL character');
 export const zHrDepartmentName = z.string().trim().min(1).max(HR_DEPARTMENT_NAME_MAX).refine(noNul, 'no NUL character');
 export const zHrDepartmentCode = z.string().trim().min(1).max(HR_DEPARTMENT_CODE_MAX).regex(/^[A-Za-z0-9._-]+$/, 'department code');
 export const zHrJobTitle = z.string().trim().min(1).max(HR_JOB_TITLE_MAX).refine(noNul, 'no NUL character');
@@ -206,6 +208,8 @@ export const zHrBankCode = z.string().regex(/^[A-Z0-9]{2,12}$/, 'bank code: 2 to
 export const zHrEmployeeAdd = z.strictObject({
   displayName: zName,
   address: zAddress.optional(),
+  phone: zPhone.optional(),
+  emergencyContact: zEmergencyContact.optional(),
   identityNumber: zHrIdentityNumber.optional(),
   accountNumber: zHrAccountNumber.optional(),
   bankCode: zHrBankCode.optional(),
@@ -229,6 +233,8 @@ export const zHrEmployeeEdit = z
     employeeId: zId,
     displayName: zName.optional(),
     address: zAddress.nullable().optional(),
+    phone: zPhone.nullable().optional(),
+    emergencyContact: zEmergencyContact.nullable().optional(),
     identityNumber: zHrIdentityNumber.nullable().optional(),
     accountNumber: zHrAccountNumber.nullable().optional(),
     bankCode: zHrBankCode.nullable().optional(),
@@ -246,6 +252,8 @@ export const zHrEmployeeEdit = z
     (v) =>
       v.displayName !== undefined ||
       v.address !== undefined ||
+      v.phone !== undefined ||
+      v.emergencyContact !== undefined ||
       v.identityNumber !== undefined ||
       v.accountNumber !== undefined ||
       v.bankCode !== undefined ||
@@ -386,6 +394,8 @@ export type HrDependentView = z.infer<typeof zHrDependentView>;
 // One employee, with the sealed values opened. `erased` says the person's key is gone: the two numbers then read as none, and the name and address are the placeholder.
 export const zHrEmployee = zHrEmployeeSummary.extend({
   address: z.string().nullable(),
+  phone: z.string().nullable().optional(),
+  emergencyContact: z.string().nullable().optional(),
   identityNumber: z.string().nullable(),
   accountNumber: z.string().nullable(),
   workPermitNumber: z.string().nullable(),

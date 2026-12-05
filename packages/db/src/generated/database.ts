@@ -152,6 +152,8 @@ export interface LudyHrSchema {
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
+  'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
@@ -2718,6 +2720,52 @@ export interface HrEmployeeCertificateTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.employee_profile_change_request */
+export interface HrEmployeeProfileChangeRequestTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  requester_user_id: ColumnType<string | null, string | null | undefined, NotGranted>;
+  request_kind: ColumnType<string, string, NotGranted>;
+  proposed_bank_code: string | null;
+  proposed_bank_name: string | null;
+  proposed_bank_account_masked: string | null;
+  proposed_bank_account_sealed: string | null;
+  proposed_phone: string | null;
+  proposed_address: string | null;
+  proposed_emergency_contact: string | null;
+  reason: string | null;
+  status: Generated<string>;
+  decision_note: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.employment_letter_request */
+export interface HrEmploymentLetterRequestTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  requester_user_id: ColumnType<string | null, string | null | undefined, NotGranted>;
+  letter_kind: ColumnType<string, string, NotGranted>;
+  include_salary: Generated<boolean>;
+  purpose: string | null;
+  status: Generated<string>;
+  decision_note: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  sign_envelope_id: string | null;
+  pdf_file_id: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.interview_booking_link */
 export interface HrInterviewBookingLinkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -3064,6 +3112,8 @@ export interface HrPayrollEmployeeTable {
   work_permit_number_sealed: string | null;
   user_id: string | null;
   advance_terms_snapshot: ColumnType<unknown, string | undefined, NotGranted>;
+  phone: string | null;
+  emergency_contact: string | null;
 }
 
 /** ludy_hr.payroll_employment */

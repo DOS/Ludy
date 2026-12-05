@@ -141,6 +141,26 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', issuer: 'pii', certificate_no: 'pii', note: 'pii', revoke_reason: 'pii' },
       ),
+      // Employee self-service profile and bank-account change requests (#6515 Stage 11C S11-3): linked employee submits/cancels, HR owner/admin reviews (with step-up MFA on bank_account approval).
+      employee_profile_change_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'requester_user_id', 'request_kind', 'status', 'decided_by', 'decided_at', 'created_by', 'created_at', 'updated_at'],
+        {
+          proposed_bank_code: 'payment',
+          proposed_bank_name: 'payment',
+          proposed_bank_account_masked: 'payment',
+          proposed_bank_account_sealed: 'payment',
+          proposed_phone: 'contact',
+          proposed_address: 'contact',
+          proposed_emergency_contact: 'pii',
+          reason: 'pii',
+          decision_note: 'pii',
+        },
+      ),
+      // Employee self-service employment/income verification letter requests (#6515 Stage 11C S11-3): HR approves/issues PDF and optionally hands off to Ludy Ky ket eSign.
+      employment_letter_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'requester_user_id', 'letter_kind', 'include_salary', 'status', 'decided_by', 'decided_at', 'sign_envelope_id', 'pdf_file_id', 'created_by', 'created_at', 'updated_at'],
+        { purpose: 'pii', decision_note: 'pii' },
+      ),
       // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
       interview_booking_link: columns(
         [
@@ -300,6 +320,8 @@ export const hrManifest = defineModule({
         tax_code_sealed: 'national_id',
         insurance_number_sealed: 'national_id',
         address: 'contact',
+        phone: 'contact',
+        emergency_contact: 'pii',
         national_id_sealed: 'national_id',
         bank_account_sealed: 'payment',
         work_permit_expires_on: 'pii',
@@ -458,6 +480,8 @@ export const hrManifest = defineModule({
     { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_certificate', table: 'employee_certificate', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employee_profile_change_request', table: 'employee_profile_change_request', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employment_letter_request', table: 'employment_letter_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_booking_link', table: 'interview_booking_link', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },

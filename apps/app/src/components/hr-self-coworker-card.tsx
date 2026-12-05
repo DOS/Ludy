@@ -8,8 +8,10 @@ import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   HrAttendanceCorrectionKind,
+  HrEmploymentLetterKind,
   HrLeaveRequestKind,
   HrOvertimeDayType,
+  HrProfileChangeKind,
   HrSalaryAdvanceReasonKind,
   HrSelfPolicyQaResult,
   HrSelfRequestDraftResult,
@@ -60,12 +62,25 @@ export interface HrSelfSalaryAdvancePrefill {
   reason: string;
 }
 
+export interface HrSelfProfileChangeDraftPrefill {
+  requestKind: HrProfileChangeKind;
+  reason?: string;
+}
+
+export interface HrSelfEmploymentLetterDraftPrefill {
+  letterKind: HrEmploymentLetterKind;
+  includeSalary: boolean;
+  purpose?: string;
+}
+
 export interface HrSelfCoworkerCardProps {
   linked: boolean;
   onApplyLeave: (draft: HrSelfLeavePrefill) => void;
   onApplyOvertime: (draft: HrSelfOvertimePrefill) => void;
   onApplyCorrection?: (draft: HrSelfCorrectionPrefill) => void;
   onApplySalaryAdvance?: (draft: HrSelfSalaryAdvancePrefill) => void;
+  onApplyProfileChange?: (draft: HrSelfProfileChangeDraftPrefill) => void;
+  onApplyEmploymentLetter?: (draft: HrSelfEmploymentLetterDraftPrefill) => void;
   initialDraftResult?: HrSelfRequestDraftResult | null;
   initialQaResult?: HrSelfPolicyQaResult | null;
 }
@@ -76,6 +91,8 @@ export function HrSelfCoworkerCard({
   onApplyOvertime,
   onApplyCorrection,
   onApplySalaryAdvance,
+  onApplyProfileChange,
+  onApplyEmploymentLetter,
   initialDraftResult = null,
   initialQaResult = null,
 }: HrSelfCoworkerCardProps) {
@@ -83,6 +100,7 @@ export function HrSelfCoworkerCard({
   const tLeave = useTranslations('hrMy.leave');
   const tOt = useTranslations('hrMy.overtime');
   const tCorr = useTranslations('hrMy.attendance.corrections');
+  const tProfileLetters = useTranslations('hrMy.profileLetters');
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const params = useParams({ strict: false }) as { slug?: string } | undefined;
@@ -432,6 +450,80 @@ export function HrSelfCoworkerCard({
                           data-testid="hr-my-ly-apply-salary-advance"
                         >
                           {t('draft.applySalaryAdvance')}
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {draftResult.draft.kind === 'profile_change' && (() => {
+                  const d = draftResult.draft;
+                  return (
+                    <div className="space-y-2 text-xs" data-testid="hr-my-ly-draft-profile-change">
+                      <p className="font-medium text-foreground">{t('draft.previewProfileChangeTitle')}</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Badge variant="outline">{tProfileLetters(`kinds.${d.requestKind}`)}</Badge>
+                        {d.proposedBankName && <Badge variant="secondary">{d.proposedBankName}</Badge>}
+                      </div>
+                      {d.reason && (
+                        <p className="text-subtle-foreground">
+                          {t('draft.reasonLabel', { reason: d.reason })}
+                        </p>
+                      )}
+                      {onApplyProfileChange && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className={PHONE_TARGET}
+                          onClick={() => {
+                            onApplyProfileChange({
+                              requestKind: d.requestKind,
+                              ...(d.reason ? { reason: d.reason } : {}),
+                            });
+                            setAppliedHint(true);
+                          }}
+                          data-testid="hr-my-ly-apply-profile-change"
+                        >
+                          {t('draft.applyProfileChange')}
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {draftResult.draft.kind === 'employment_letter' && (() => {
+                  const d = draftResult.draft;
+                  return (
+                    <div className="space-y-2 text-xs" data-testid="hr-my-ly-draft-employment-letter">
+                      <p className="font-medium text-foreground">{t('draft.previewEmploymentLetterTitle')}</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Badge variant="outline">{tProfileLetters(`letterKinds.${d.letterKind}`)}</Badge>
+                        {d.includeSalary && (
+                          <Badge variant="secondary">{tProfileLetters('salaryIncludedBadge')}</Badge>
+                        )}
+                      </div>
+                      {(d.purpose || d.reason) && (
+                        <p className="text-subtle-foreground">
+                          {t('draft.reasonLabel', { reason: d.purpose || d.reason })}
+                        </p>
+                      )}
+                      {onApplyEmploymentLetter && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className={PHONE_TARGET}
+                          onClick={() => {
+                            const purpose = d.purpose || d.reason;
+                            onApplyEmploymentLetter({
+                              letterKind: d.letterKind,
+                              includeSalary: d.includeSalary,
+                              ...(purpose ? { purpose } : {}),
+                            });
+                            setAppliedHint(true);
+                          }}
+                          data-testid="hr-my-ly-apply-employment-letter"
+                        >
+                          {t('draft.applyEmploymentLetter')}
                         </Button>
                       )}
                     </div>

@@ -67,6 +67,7 @@ import { HrCertificatesWorkspace, HrEmployeeCertificatesPanel } from '../compone
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
 import { DependentRequestQueue, childAge18Status } from '../components/hr-dependents-cards.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
+import { HrStage11cAdminQueues } from '../components/hr-stage11c-cards.tsx';
 import { HrTeamDirectoryWorkspace, HrTeammateOverlapAlert } from '../components/hr-team-directory-panel.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -3123,6 +3124,7 @@ export function HrEmployeesPage() {
           <HrOnboardingReviewQueue />
           <HrOvertimeReviewQueue />
           <HrStage6bApprovalQueues entities={entities} />
+          <HrStage11cAdminQueues signEnabled={signEnabled} entities={entities} orgName={org.data?.name ?? null} />
         </>
       )}
     </>

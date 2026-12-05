@@ -221,6 +221,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
   ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
+  ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above.
+  ['ludy_hr.employment_letter_request', () => 'false'], // HR, as above.
   ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
@@ -414,6 +416,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.dependent_request', 'false'],
   ['ludy_hr.employee_asset_handover', 'false'],
   ['ludy_hr.employee_certificate', 'false'],
+  ['ludy_hr.employee_profile_change_request', 'false'],
+  ['ludy_hr.employment_letter_request', 'false'],
   ['ludy_hr.interview_booking_link', 'false'],
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
@@ -3289,6 +3293,42 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           title: 'RLS matrix safety certificate',
           issued_on: '2026-11-01',
           status: 'valid',
+        },
+      };
+    },
+  },
+  // #6515 (Stage 11C, S11-3): employee self-service profile and payroll bank change requests (owner/admin and linked member in a user context; system, agent, MCP, and member_vy contexts read and write none).
+  'ludy_hr.employee_profile_change_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          request_kind: 'contact',
+          proposed_phone: '0901234567',
+          status: 'pending',
+        },
+      };
+    },
+  },
+  // #6515 (Stage 11C, S11-3): employee self-service employment and income verification letter requests (owner/admin and linked member in a user context; system, agent, MCP, and member_vy contexts read and write none).
+  'ludy_hr.employment_letter_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          letter_kind: 'employment_verification',
+          include_salary: false,
+          status: 'pending',
         },
       };
     },
