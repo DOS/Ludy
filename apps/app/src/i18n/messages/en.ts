@@ -1481,6 +1481,7 @@ export const en = {
         email: 'Open Email',
         agents: 'Open AI team',
         aiConnections: 'Open AI connections',
+        connections: 'Open Connections',
         signEnvelope: 'Open signing envelope',
         signEnvelopes: 'Open signing envelopes',
         openItem: 'Open',

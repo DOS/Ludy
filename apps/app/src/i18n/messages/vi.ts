@@ -1483,6 +1483,7 @@ export const vi = {
         email: 'Mở Email',
         agents: 'Mở Đội ngũ AI',
         aiConnections: 'Mở Kết nối AI',
+        connections: 'Mở Kết nối',
         signEnvelope: 'Mở hồ sơ ký',
         signEnvelopes: 'Mở danh sách hồ sơ ký',
         openItem: 'Mở',

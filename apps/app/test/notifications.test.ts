@@ -351,6 +351,9 @@ describe('the notice of a connection that needs a person (#6549)', () => {
     }
     expect(vi.notifications.text.connection_attention_other).toBeTruthy();
     expect(en.notifications.text.connection_attention_other).toBeTruthy();
+    // The button of the new target (#6549) has its label in both locales.
+    expect(vi.notifications.detail.actions.connections).toBeTruthy();
+    expect(en.notifications.detail.actions.connections).toBeTruthy();
     expect(connectionAttentionReason('something_new')).toBe('other');
     expect(connectionAttentionReason(undefined)).toBe('other');
     expect(connectionAttentionReason('')).toBe('other');
