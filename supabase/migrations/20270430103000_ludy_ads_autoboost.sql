@@ -226,11 +226,12 @@ BEGIN
   IF p_start NOT BETWEEN v_today AND v_today + 1 THEN
     RETURN;
   END IF;
-  -- The draft is the draft of a post this rule dealt with, with the rule's objective and budget.
+  -- The draft is the draft of a post this rule dealt with, with the rule's objective and budget, and its words are a person's: an AI-worded draft never launches on the rule's standing approval.
   IF NOT EXISTS (
     SELECT 1 FROM ludy_ads.ad_autoboost_post b
     JOIN ludy_ads.ad_campaign_draft d ON d.org_id = b.org_id AND d.id = b.draft_id
     WHERE b.org_id = v_org AND b.rule_id = p_rule AND b.draft_id = p_draft AND b.outcome = 'launched' AND d.source_post_id = b.post_id
+      AND d.origin = 'human' AND pg_catalog.cardinality(d.ai_fields) = 0
       AND d.ad_account_id = p_account AND d.objective = v_r.objective AND d.page_connection_id IS NOT DISTINCT FROM v_r.page_connection_id AND d.daily_budget = v_r.daily_budget AND d.start_on = p_start AND d.end_on = p_end
   ) THEN
     RETURN;
@@ -338,6 +339,10 @@ BEGIN
     IF NEW.legal_entity_id IS DISTINCT FROM OLD.legal_entity_id AND (pg_catalog.to_jsonb(NEW) - 'legal_entity_id') = (pg_catalog.to_jsonb(OLD) - 'legal_entity_id') THEN
       RETURN NEW;
     END IF;
+  END IF;
+  -- An update that changes nothing passes for any context (the same as launch_guard): the guard judges what changes, not who touches the row without changing it.
+  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN
+    RETURN OLD;
   END IF;
   IF ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
     RAISE EXCEPTION 'ADS_AUTOBOOST_FORBIDDEN' USING ERRCODE = '42501';

@@ -323,6 +323,38 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect(draft).toEqual({ status: 'draft', origin: 'ai', ai_fields: ['variants'] });
   });
 
+  it('refuses in the database a launch whose draft the AI worded, even when the application would let it through', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const post = randomUUID();
+    expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });
+    const [launch] = await launchesOf(o);
+    const [draft] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, post]);
+    const authorizes = async (aiWorded: boolean) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+          if (aiWorded) {
+            // The draft's own guard keeps its origin, so the test swaps the words with the triggers off: the question is what the launch guard's judge says of such a draft.
+            await c.query('SET LOCAL session_replication_role = replica');
+            await c.query("UPDATE ludy_ads.ad_campaign_draft SET origin = 'ai', ai_fields = ARRAY['variants']::text[] WHERE org_id = $1 AND id = $2", [o.orgId, draft?.id]);
+            await c.query('SET LOCAL session_replication_role = DEFAULT');
+          }
+          const { rows: got } = await c.query<{ o_proposal: string | null }>(
+            'SELECT o_proposal FROM ludy_ads.autoboost_authorizes($1::uuid, $2::uuid, $3::uuid, $4, $5::numeric, $6::date, $7::date, $8::numeric, false)',
+            [ruleId, draft?.id, o.accountId, 'VND', '100000', launch?.start_on, launch?.end_on, '300000'],
+          );
+          return got[0]?.o_proposal ?? null;
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+    // The human draft of the rule's own boost is authorized; the same draft worded by the AI is not.
+    expect(await authorizes(false)).not.toBeNull();
+    expect(await authorizes(true)).toBeNull();
+  });
+
   it('counts a launch the way the ledger does: one stopped before its objects are paused still holds its days, so the room does not come back early', async () => {
     const o = await org();
     const ruleId = await enable(o);
