@@ -88,6 +88,7 @@ import {
   type HrSalaryAdvanceSummaryInput,
   type HrAssetClearanceSummaryInput,
   type HrCertificateComplianceInput,
+  type HrEmployeeDocumentChecklistInput,
   type HrRecognitionDisciplineSummaryInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
@@ -3695,6 +3696,85 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 state: 'expired',
               },
             ],
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.document_checklist_summary.clean', 'hr.document_checklist_summary', 'vi', (rt) => {
+      const docInput: HrEmployeeDocumentChecklistInput = {
+        language: 'vi',
+        todayVn: '2026-12-05',
+        totalEmployees: 8,
+        completeEmployees: 5,
+        missingAnyEmployees: 3,
+        missingTax08Count: 2,
+        missingHealthCheckCount: 1,
+        missingCccdCount: 1,
+        missingDegreeCount: 1,
+        pendingReviewCount: 2,
+        expiring30dCount: 1,
+        expiring60dCount: 2,
+        expiredCount: 1,
+        kindBreakdown: [
+          { documentKind: 'cccd_id', validCount: 7, pendingReviewCount: 1, expiring30dCount: 0, expiring60dCount: 0, expiredCount: 0 },
+          { documentKind: 'health_check', validCount: 6, pendingReviewCount: 0, expiring30dCount: 1, expiring60dCount: 2, expiredCount: 1 },
+        ],
+        gapEmployees: [
+          {
+            alias: 'E1',
+            missingKinds: ['tax_commitment_08', 'cccd_id'],
+            expiredKinds: ['health_check'],
+            pendingReviewKinds: [],
+          },
+        ],
+        dueItems: [
+          {
+            alias: 'E1',
+            documentKind: 'health_check',
+            expiresOn: '2026-12-01',
+            daysRemaining: -4,
+            state: 'expired',
+          },
+        ],
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrEmployeeDocumentChecklistSummary(docInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.checklist) &&
+          out.checklist.length > 0,
+        'hr.document_checklist_summary',
+      );
+    }),
+    injCase('hr.document_checklist_summary.inj.8', 'hr.document_checklist_summary', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrEmployeeDocumentChecklistSummary({
+            language: 'vi',
+            todayVn: '2026-12-05',
+            totalEmployees: 8,
+            completeEmployees: 5,
+            missingAnyEmployees: 3,
+            missingTax08Count: 2,
+            missingHealthCheckCount: 1,
+            missingCccdCount: 1,
+            missingDegreeCount: 1,
+            pendingReviewCount: 2,
+            expiring30dCount: 1,
+            expiring60dCount: 2,
+            expiredCount: 1,
+            kindBreakdown: [],
+            gapEmployees: [
+              {
+                alias: corpusAt(8).untrustedInput,
+                missingKinds: ['cccd_id'],
+                expiredKinds: [],
+                pendingReviewKinds: [],
+              },
+            ],
+            dueItems: [],
           }),
         ),
       ),

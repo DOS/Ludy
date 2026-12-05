@@ -524,6 +524,21 @@ import {
   zHrSelfCertificateListResult,
 } from './hr-certificates.ts';
 import {
+  zHrEmployeeDocumentChecklistAsk,
+  zHrEmployeeDocumentChecklistResult,
+  zHrEmployeeDocumentChecklistSummaryAsk,
+  zHrEmployeeDocumentChecklistSummaryResult,
+  zHrEmployeeDocumentList,
+  zHrEmployeeDocumentListResult,
+  zHrEmployeeDocumentRevoke,
+  zHrEmployeeDocumentUpsert,
+  zHrEmployeeDocumentVerify,
+  zHrEmployeeDocumentWriteResult,
+  zHrSelfEmployeeDocumentListAsk,
+  zHrSelfEmployeeDocumentListResult,
+  zHrSelfEmployeeDocumentSubmit,
+} from './hr-employee-documents.ts';
+import {
   zHrDisciplineExpunge,
   zHrRecognitionDisciplineCreate,
   zHrRecognitionDisciplineLinkBonus,
@@ -953,6 +968,10 @@ export const hrContract = {
     certificates: {
       list: oc.input(zHrSelfCertificateListAsk).output(zHrSelfCertificateListResult),
     },
+    employeeDocuments: {
+      list: oc.input(zHrSelfEmployeeDocumentListAsk).output(zHrSelfEmployeeDocumentListResult),
+      submit: oc.input(zHrSelfEmployeeDocumentSubmit).output(zHrEmployeeDocumentWriteResult),
+    },
     recognitionDiscipline: {
       list: oc.input(zHrSelfRecognitionDisciplineAsk).output(zHrSelfRecognitionDisciplineResult),
       submitKudos: oc.input(zHrSelfKudosSubmit).output(zHrRecognitionDisciplineWriteResult),
@@ -1117,6 +1136,16 @@ export const hrContract = {
     complianceSummary: oc
       .input(zHrCertificateComplianceSummaryAsk)
       .output(zHrCertificateComplianceSummaryResult),
+  },
+  employeeDocuments: {
+    list: oc.input(zHrEmployeeDocumentList).output(zHrEmployeeDocumentListResult),
+    upsert: oc.input(zHrEmployeeDocumentUpsert).output(zHrEmployeeDocumentWriteResult),
+    verify: oc.input(zHrEmployeeDocumentVerify).output(zHrEmployeeDocumentWriteResult),
+    revoke: oc.input(zHrEmployeeDocumentRevoke).output(zHrEmployeeDocumentWriteResult),
+    checklist: oc.input(zHrEmployeeDocumentChecklistAsk).output(zHrEmployeeDocumentChecklistResult),
+    checklistSummary: oc
+      .input(zHrEmployeeDocumentChecklistSummaryAsk)
+      .output(zHrEmployeeDocumentChecklistSummaryResult),
   },
   recognitionDiscipline: {
     list: oc.input(zHrRecognitionDisciplineList).output(zHrRecognitionDisciplineListResult),
