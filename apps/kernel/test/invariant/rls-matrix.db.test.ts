@@ -3320,6 +3320,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           org_id: o.id,
           id: randomUUID(),
           employee_id: employee,
+          request_kind: 'contact',
           status: 'pending',
         },
       };
@@ -3337,6 +3338,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           id: randomUUID(),
           employee_id: employee,
           entry_kind: 'recognition',
+          title: 'RLS matrix recognition',
           issued_on: '2026-11-01',
         },
       };
@@ -3353,6 +3355,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           org_id: o.id,
           id: randomUUID(),
           employee_id: employee,
+          letter_kind: 'employment_verification',
           status: 'pending',
         },
       };
@@ -3445,6 +3448,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           employee_id: employee,
           from_year: 2025,
           to_year: 2026,
+          unused_days: '5',
           carried_days: '3',
           expires_on: '2026-03-31',
           status: 'preview',
