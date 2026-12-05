@@ -4,7 +4,7 @@
 -- unmerged, non-erased `ludy_kernel.party` with a mandatory `version` bump (`version = old.version + 1`). No new scope, kind or context: `enter_mcp_company_write_context`
 -- and `agent_write_guard` are unchanged; this file only restates `mcp_write_row_ok` whole from 20270425160000_ludy_kernel_mcp_email_template_draft.sql and extends
 -- `WHEN p_table = 'ludy_kernel.party'` with the narrow null-fill UPDATE branch. Overwriting any existing non-null email/phone, clearing fields, touching any other
--- column, skipping the version bump, updating a merged duplicate (`duplicate_of IS NOT NULL`), or updating an erased party (`name = 'Đã xóa theo yêu cầu'`) is refused.
+-- column, skipping the version bump, updating a merged duplicate (`duplicate_of IS NOT NULL`), or updating an erased party (`erased_at IS NOT NULL` or `name = 'Đã xóa theo yêu cầu'`) is refused.
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_kernel.party ADD COLUMN IF NOT EXISTS erased_at timestamptz;
@@ -36,7 +36,9 @@ BEGIN
       WHEN p_table = 'ludy_kernel.party' THEN
         (p_op = 'INSERT' AND p_new ->> 'source_trust' = 'external' AND p_new ->> 'erased_at' IS NULL)
         OR (p_op = 'UPDATE'
-            AND v_changed <@ ARRAY['email', 'phone', 'version', 'updated_at']::text[]
+            AND v_changed <@ ARRAY['email', 'phone', 'version', 'updated_at', 'search']::text[]
+            -- Postgres sets STORED generated `search` to NULL on NEW inside BEFORE UPDATE triggers (recomputed after BEFORE triggers, matching `search_text` on `ludy_social.post` in 20270429110000); direct `SET search = ...` is refused by Postgres and `name`/`tax_code` cannot change.
+            AND (p_new ->> 'search' IS NULL OR p_new -> 'search' IS NOT DISTINCT FROM p_old -> 'search')
             AND (p_old ->> 'version') ~ '^[0-9]+$'
             AND (p_new ->> 'version') ~ '^[0-9]+$'
             AND (p_new ->> 'version')::int = (p_old ->> 'version')::int + 1

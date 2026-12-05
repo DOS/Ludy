@@ -201,7 +201,9 @@ suite('filling missing contact details via MCP (#6626)', () => {
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 2, updated_at: '2026-12-05T00:01:00Z' })).toBe(true);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, phone: '0901234567', version: 2 })).toBe(true);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', phone: '0901234567', version: 2 })).toBe(true);
-    // Refuses missing version bump, overwrites, clearing, other columns, merged duplicates, erased parties, no-ops, and other contexts.
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, search: "'khach':1" }, { ...base, search: null, email: 'a@example.com', version: 2 })).toBe(true);
+    // Refuses missing version bump, overwrites, clearing, other columns, forged search, merged duplicates, erased parties, no-ops, and other contexts.
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, search: "'khach':1" }, { ...base, search: "'forged':1", email: 'a@example.com', version: 2 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 1 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 3 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', { ...base, email: 'old@example.com' }, { ...base, email: 'new@example.com', version: 2 })).toBe(false);
@@ -315,7 +317,7 @@ suite('filling missing contact details via MCP (#6626)', () => {
     // Non-overwrite: refuses completely with zero write even when the other field is null.
     const hasEmail = await createParty(orgA, { name: 'Có email', email: 'co@example.com', phone: null });
     const errOverwrite = await refusal(
-      runtime.execute('kernel.mcp.party_fill_contact', { partyId: hasEmail, conversationId: convUnlinkedA, email: 'moi@example.com', phone: '0909999999' }, { actor, orgId: orgA }),
+      runtime.execute('kernel.mcp.party_fill_contact', { partyId: hasEmail, conversationId: convUnlinkedA, email: 'moi@example.com', phone: '0900000003' }, { actor, orgId: orgA }),
     );
     expect([errOverwrite.status, errOverwrite.code]).toEqual([409, 'PARTY_FIELD_EXISTS']);
     expect((await q<{ phone: string | null; version: number }>(`SELECT phone, version FROM ludy_kernel.party WHERE id = $1`, [hasEmail])).rows[0]).toEqual({ phone: null, version: 1 });

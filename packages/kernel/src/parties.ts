@@ -24,9 +24,10 @@ import { DomainError, defineCommand, defineQuery, type CommandContext } from '@l
 import { kernelManifest } from './manifest.ts';
 import { seesEveryEntity } from './file-status.ts';
 import { normalizeAddress } from './org-address.ts';
-import { ERASED_PARTY_NAME } from './personal-data.ts';
 
 const PARTY = kernelManifest.tables.ludy_kernel.party;
+// Mirrors personal-data.ts without importing that frozen-importer module.
+const ERASED_PARTY_NAME = 'Đã xóa theo yêu cầu';
 
 export const PARTY_NAME_MAX_LENGTH = 300;
 const EMAIL_MAX_LENGTH = 254;
