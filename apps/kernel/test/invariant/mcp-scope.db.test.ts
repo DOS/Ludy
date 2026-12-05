@@ -92,6 +92,10 @@ const REACHABLE = [
   // company grant's owner or admin only. Its projection pins (an id and a plain-line title per seat; no holder, role, module, job description or reporting line; paused and archived seats and other orgs' never) are
   // in the DB test engage-mcp-results.db.test.ts. Named `kernel.mcp.*` like the conversation reads, so the check below that keeps the screens' own `kernel.*` queries out of a grant's reach still holds.
   'kernel.mcp.seats:ludy.read',
+  // The kernel read of the org's saved replies (#6609, epic #3857; step 2 of the two-step landing, step 0 was #6610): the business's own answers a coworker reuses when it proposes a reply, for a company grant's
+  // owner or admin only. Its projection pins (an id, a plain-line title, the body, keywords and use count per reply, all tainted; no author, time, conversation or other org's reply) are in the DB test
+  // engage-mcp-results.db.test.ts.
+  'kernel.mcp.saved_replies:ludy.read',
   // The CRM records: deals and quotes for every role (the CRM tables carry the org policy only, so a member-bound grant reads the whole org's, as that member does in the app); the bookings, a guest's
   // contact details, for a company grant only. Pinned in engage-mcp-crm.db.test.ts.
   'crm.mcp.deals:ludy.read',
@@ -182,13 +186,6 @@ const EMAIL_READS: readonly string[] = [
   // decided, a checklist, an internal comment, a recipient, the blocks of another draft, a person's own draft, or a campaign that is not sent back. Its projection pins land under test/invariant/ with the query.
   'email.mcp.change_requests:ludy.read',
 ];
-
-// The Hộp thư read of the org's saved replies (#6609, epic #3857; ADR-0051; Dy reads the business's own approved answers and proposes a reply that reuses their wording), step 0 of the landing: this list lets the
-// name in before its query exists, so the base copy of this test does not reject it in the next PR (it lets a name in and does not require it). For a company grant's owner or admin only, as every Engage read.
-// `kernel.mcp.saved_replies`: per reply (at most 20) its id, title, body (the org's own text, at most 2,000 characters, control characters removed), keywords and use count, all marked tainted; never who wrote it, a
-// timestamp, a conversation, a draft or another org's reply. Its projection pins land in apps/kernel/test/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for
-// every later protected PR). It graduates into REACHABLE once its query is registered, when a missing name starts to fail.
-const INBOX_READS: readonly string[] = ['kernel.mcp.saved_replies:ludy.read'];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -295,7 +292,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !INBOX_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);

@@ -3375,6 +3375,7 @@ export function createHttpApp(deps: HttpDeps) {
       c.header('referrer-policy', 'no-referrer');
       c.header('cache-control', 'no-store');
       c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex, nofollow');
     };
 
     const roadmapBodyLimit = (maxSize: number) =>
@@ -3545,18 +3546,23 @@ export function createHttpApp(deps: HttpDeps) {
 
     const setPortalSecurityHeaders = (c: Context) => {
       setRoadmapSecurityHeaders(c);
-      c.header('x-robots-tag', 'noindex, nofollow');
       c.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
     };
 
+    const portalHttpsPublicUrl = (() => {
+      try {
+        return new URL(config.PUBLIC_URL).protocol === 'https:';
+      } catch {
+        return config.PUBLIC_URL.trim().toLowerCase().startsWith('https://');
+      }
+    })();
+
     const isPortalHttpsRequest = (c: Context): boolean => {
-      const forwarded = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
-      if (forwarded === 'https') return true;
-      if (forwarded === 'http') return false;
+      if (portalHttpsPublicUrl) return true;
       try {
         return new URL(c.req.url).protocol === 'https:';
       } catch {
-        return config.PUBLIC_URL.startsWith('https://');
+        return false;
       }
     };
 
