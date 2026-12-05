@@ -58,6 +58,16 @@ export function connectionAttentionReason(reason: string | undefined): Connectio
   return (CONNECTION_ATTENTION_REASONS as readonly string[]).includes(reason ?? '') ? (reason as ConnectionAttentionReason) : 'other';
 }
 
+// The reasons of the same notice for an e-invoice provider connection (#6557): its credential was refused, the member who connected it left, or it expired some other way. The provider id in the
+// detail tells the notice apart from a bank feed's, so an e-invoice notice is never worded as a bank feed. Anything else reads as the general e-invoice one.
+export const EINVOICE_CONNECTION_REASONS = ['credentials_refused', 'owner_left', 'expired'] as const;
+export type EInvoiceConnectionReason = (typeof EINVOICE_CONNECTION_REASONS)[number];
+export function einvoiceConnectionReason(reason: string | undefined): EInvoiceConnectionReason | 'other' {
+  return (EINVOICE_CONNECTION_REASONS as readonly string[]).includes(reason ?? '') ? (reason as EInvoiceConnectionReason) : 'other';
+}
+// Whether a finance.connection_attention notice is about an e-invoice provider connection (its channel provider id is `einvoice_<adapter>`).
+export const isEInvoiceConnectionNotice = (detail: Record<string, string>): boolean => (detail.provider ?? '').startsWith('einvoice_');
+
 export type NotificationTarget =
   | { to: 'proposal'; id: string }
   | { to: 'inbox' }
@@ -116,7 +126,7 @@ export function notificationTarget(item: {
     }
     case 'finance.period_closing':
       return { to: 'ledger' };
-    // A bank feed connection that expired or keeps failing opens Settings > Connections, where the feed's status is shown and it is connected again (#6549).
+    // A bank feed or e-invoice provider connection that expired or keeps failing opens Settings > Connections, where its status is shown and it is connected again (#6549, #6557).
     // (Slice 1a sent it to the bank screen, which is the statement import and has no connection status: fixed with slice 1b.)
     case 'finance.connection_attention':
       return { to: 'connections' };

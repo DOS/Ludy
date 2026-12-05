@@ -394,6 +394,49 @@ suite('the issue job of a sales e-invoice (#2502)', () => {
     expect(control.calls.filter((c) => c.startsWith('issue'))).toHaveLength(1);
   });
 
+  const connectionRow = (o: Org) =>
+    rows<{ id: string; status: string; status_reason: string | null }>("SELECT id, status, status_reason FROM ludy_kernel.channel_connection WHERE org_id = $1 AND provider = 'einvoice_sandbox'", [o.orgId]).then((r) => r[0]);
+  const expiredEvents = (o: Org) =>
+    rows<{ payload: { connection_id: string; provider: string; reason: string } }>("SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.channel.expired'", [o.orgId]);
+
+  it('expires the connection at the first refusal of its credential, once, and no new issue is asked until it is connected again (#6557)', async () => {
+    const o = await org();
+    const draftId = await submitted(o);
+    const { provider } = createSandboxEInvoiceProvider();
+    const refused: EInvoiceProvider = {
+      ...provider,
+      issue: async () => {
+        throw new EInvoiceProviderError('credentials');
+      },
+    };
+    expect(await run(o, draftId, refused)).toEqual({ action: 'issue', state: 'draft' });
+    expect(await draftRow(o, draftId)).toMatchObject({ state: 'draft', error_code: 'CREDENTIALS' });
+    // The connection stopped at the first refusal, for the closed reason the notice words, and the event carries the provider id and that word only.
+    const connection = await connectionRow(o);
+    expect(connection).toMatchObject({ status: 'expired', status_reason: 'credentials_refused' });
+    expect((await expiredEvents(o)).map((e) => e.payload)).toEqual([{ connection_id: connection?.id, provider: 'einvoice_sandbox', reason: 'credentials_refused' }]);
+    // The connection is no longer active, so nobody is asked to approve what the job could not send: asking again is refused until it is connected again, and no second event is written.
+    await expect(execute(o, 'kernel.proposal.request', { command: 'finance.einvoice.issue', input: { draftId } })).rejects.toMatchObject({ code: 'EINVOICE_PROVIDER_NOT_READY' });
+    expect(await expiredEvents(o)).toHaveLength(1);
+  });
+
+  it('leaves alone a connection that was connected again while the refused call was in flight (#6557)', async () => {
+    const o = await org();
+    const draftId = await submitted(o);
+    const { provider } = createSandboxEInvoiceProvider();
+    // The member connects it again (a new version of the connection) while the provider is still answering the old credential with a refusal.
+    const refused: EInvoiceProvider = {
+      ...provider,
+      issue: async () => {
+        await fixture('UPDATE ludy_kernel.channel_connection SET updated_at = pg_catalog.now() WHERE org_id = $1', [o.orgId]);
+        throw new EInvoiceProviderError('credentials');
+      },
+    };
+    expect(await run(o, draftId, refused)).toEqual({ action: 'issue', state: 'draft' });
+    expect(await connectionRow(o)).toMatchObject({ status: 'active' });
+    expect(await expiredEvents(o)).toEqual([]);
+  });
+
   it('asks about an invoice only through the connection it was sent through, whatever the entity\'s tax code is later, and holds it when that connection is gone', async () => {
     const o = await org();
     const connectionOf = async (draftId: string) => (await rows<{ channel_connection_id: string | null }>('SELECT channel_connection_id FROM ludy_finance.einvoice_draft WHERE org_id = $1 AND id = $2', [o.orgId, draftId]))[0]?.channel_connection_id;
