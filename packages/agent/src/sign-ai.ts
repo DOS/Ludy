@@ -13,6 +13,7 @@ import {
   hasPromptMarkupLeak,
   hasUngroundedMoneyOrIdToken,
   hasUngroundedMoneyOrScaleWords,
+  stripStealthControls,
 } from './injection-guards.ts';
 import { metered, type AiUsage, type AiUsageSink } from './meter.ts';
 

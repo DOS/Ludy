@@ -205,13 +205,18 @@ const DEFAULT_STARTER_SCOPE_VI: Readonly<Record<SignStarterTemplateKind, string>
   freelancer_contract: 'Thực hiện độc lập các đầu việc chuyên môn theo mô tả công việc và tiến độ bàn giao đã thỏa thuận.',
 };
 
-function addMonthsToIsoDate(isoDate: string, months: number): string | null {
+export function addMonthsToIsoDate(isoDate: string, months: number): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!match) return null;
   const year = Number.parseInt(match[1]!, 10);
   const month = Number.parseInt(match[2]!, 10);
   const day = Number.parseInt(match[3]!, 10);
-  const target = new Date(Date.UTC(year, month - 1 + months, day));
+  const targetMonthIndex = month - 1 + months;
+  const targetYear = year + Math.floor(targetMonthIndex / 12);
+  const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, normalizedMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(day, lastDayOfTargetMonth);
+  const target = new Date(Date.UTC(targetYear, normalizedMonth, clampedDay));
   if (Number.isNaN(target.getTime())) return null;
   return target.toISOString().slice(0, 10);
 }
@@ -222,7 +227,7 @@ export function buildDeterministicStarterVariables(
   const todayIso =
     input.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(input.todayIso.trim())
       ? input.todayIso.trim()
-      : new Date().toISOString().slice(0, 10);
+      : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
 
   const orgNameClean = input.orgName ? neutralizeContractInputText(input.orgName) : '';
   const orgTaxCodeClean = input.orgTaxCode ? neutralizeContractInputText(input.orgTaxCode) : null;

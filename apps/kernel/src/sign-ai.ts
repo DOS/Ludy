@@ -743,6 +743,18 @@ function buildStarterPrefillSummary(
   return `Đã điền sẵn ${meta.labelVi} từ hồ sơ doanh nghiệp${hasCrmContact ? ' và danh bạ CRM' : ''}.`;
 }
 
+interface CrmContactForStarter {
+  name: string;
+  company?: { name: string } | null;
+  taxCode: string | null;
+  address: string | null;
+  email: string | null;
+}
+
+function todayVietnamIso(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+}
+
 export async function prefillSignStarterFromBrief(
   params: PrefillSignStarterFromBriefParams,
 ): Promise<SignDrafterPrefillFromBriefResult> {
@@ -769,7 +781,7 @@ export async function prefillSignStarterFromBrief(
       (runtime.installed ? runtime.installed('crm') : true) &&
       (runtime.appOn ? await runtime.appOn(orgId, 'crm') : true);
     if (crmAvailable) {
-      const contact = await runtime.query<Contact>(
+      const contact = await runtime.query<CrmContactForStarter>(
         'crm.contact.get',
         { partyId: input.crmContactId },
         { actor, orgId },
@@ -784,7 +796,7 @@ export async function prefillSignStarterFromBrief(
     }
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = todayVietnamIso();
   const deterministicVars = buildDeterministicStarterVariables({
     kind: input.kind,
     orgName: org.name,
@@ -830,21 +842,21 @@ export async function prefillSignStarterFromBrief(
     };
   }
 
-  const isAiStopped = async (): Promise<boolean> => {
-    const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
-    return latest.aiStopped;
-  };
-
-  const baseMeter =
-    params.meter === 'runtime'
-      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
-      : params.meter;
-  const guardedMeter = guardAiMeter(baseMeter, {
-    isStopped: isAiStopped,
-    stoppedError: () => new SignAiStoppedError(),
-  });
-
   try {
+    const isAiStopped = async (): Promise<boolean> => {
+      const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+      return latest.aiStopped;
+    };
+
+    const baseMeter =
+      params.meter === 'runtime'
+        ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+        : params.meter;
+    const guardedMeter = guardAiMeter(baseMeter, {
+      isStopped: isAiStopped,
+      stoppedError: () => new SignAiStoppedError(),
+    });
+
     const prefill = ai.reader.prefillStarterFromBrief.bind(ai.reader);
     const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
       prefill({

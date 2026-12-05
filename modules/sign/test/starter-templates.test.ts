@@ -7,6 +7,7 @@ import { SIGN_STARTER_TEMPLATE_KINDS, type SignStarterTemplateKind } from '@ludy
 import {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
+  addMonthsToIsoDate,
   buildDeterministicStarterVariables,
   buildStarterContractClauses,
   formatContractDecimalAmount,
@@ -141,5 +142,13 @@ describe('Vietnamese SME starter template pack (#6667)', () => {
     expect(() => formatContractDecimalAmount('25,000,000', 'VND')).toThrow();
     expect(() => formatContractDecimalAmount('-500', 'VND')).toThrow();
     expect(() => formatContractDecimalAmount('1e6', 'VND')).toThrow();
+  });
+
+  it('clamps month-end dates when adding months without overflowing into the next month', () => {
+    expect(addMonthsToIsoDate('2026-01-31', 1)).toBe('2026-02-28');
+    expect(addMonthsToIsoDate('2024-01-31', 1)).toBe('2024-02-29');
+    expect(addMonthsToIsoDate('2026-08-31', 1)).toBe('2026-09-30');
+    expect(addMonthsToIsoDate('2026-08-31', 6)).toBe('2027-02-28');
+    expect(addMonthsToIsoDate('2026-01-31', 12)).toBe('2027-01-31');
   });
 });

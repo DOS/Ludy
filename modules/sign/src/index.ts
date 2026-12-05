@@ -86,6 +86,7 @@ export {
   FOLLOWUP_CONTRACT_TEMPLATES,
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
+  addMonthsToIsoDate,
   buildDefaultFollowupClauses,
   buildDeterministicStarterVariables,
   buildFollowupContractFilename,

@@ -314,10 +314,27 @@ suite('eSign Slice 12a SME starter templates and Vy brief prefill (#6667)', () =
   });
 
   it('installs office_house_lease in 1 click with file, template, 2 roles, 6 fields, pending inspect_status, and enforces viewer 403', async () => {
+    const blobsBeforeViewer = store.blobs.size;
+    const filesBeforeViewer = await admin(async (client) => {
+      const r = await client.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM ludy_kernel.file WHERE org_id = $1',
+        [orgA.orgId],
+      );
+      return Number(r.rows[0]?.count ?? 0);
+    });
     const viewerAttempt = await rpcOn(appAiOff, 'sign/template/installStarter', viewerA, {
       kind: 'office_house_lease',
     });
     expect(viewerAttempt.status).toBe(403);
+    expect(store.blobs.size).toBe(blobsBeforeViewer);
+    const filesAfterViewer = await admin(async (client) => {
+      const r = await client.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM ludy_kernel.file WHERE org_id = $1',
+        [orgA.orgId],
+      );
+      return Number(r.rows[0]?.count ?? 0);
+    });
+    expect(filesAfterViewer).toBe(filesBeforeViewer);
 
     const installed = await rpcOn(appAiOff, 'sign/template/installStarter', memberA, {
       kind: 'office_house_lease',

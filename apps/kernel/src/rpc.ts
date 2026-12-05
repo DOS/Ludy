@@ -8319,18 +8319,23 @@ export function createRpcHandler(
         ),
         installStarter: os.sign.template.installStarter.handler(({ context, input }) =>
           inSign(context, async (orgId, actor) => {
-            // Enforce SIGN_WRITERS access before touching blob storage or file ingestion.
-            await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
-            if (!store) {
-              throw new DomainError('SIGN_STORAGE_NOT_CONFIGURED', 503, 'Chưa cấu hình kho lưu trữ tệp cho mẫu hợp đồng');
-            }
-
             const org = await runtime.query<{
               name: string;
+              role: string;
               taxCode: string | null;
               address: string | null;
               members?: Array<{ userId: string; displayName: string | null; role: string }>;
             }>('kernel.org.get', {}, { actor, orgId });
+
+            // Explicitly enforce SIGN_WRITERS (owner/admin/member, matching sign.template.create)
+            // before any blob upload, file ingestion, or template write.
+            if (org.role !== 'owner' && org.role !== 'admin' && org.role !== 'member') {
+              throw new DomainError('SIGN_FORBIDDEN', 403, 'Chỉ thành viên có quyền ghi mới cài đặt được mẫu hợp đồng');
+            }
+            if (!store) {
+              throw new DomainError('SIGN_STORAGE_NOT_CONFIGURED', 503, 'Chưa cấu hình kho lưu trữ tệp cho mẫu hợp đồng');
+            }
+
             const callerMember = org.members?.find((m) => m.userId === actor.userId);
             const ownerMember = org.members?.find((m) => m.role === 'owner');
             const orgRepresentative = callerMember?.displayName ?? ownerMember?.displayName ?? null;
@@ -8343,39 +8348,66 @@ export function createRpcHandler(
               orgRepresentative,
             });
 
+            const cleanOpt = (value: string | null | undefined, maxLen: number): string | null => {
+              if (value === null || value === undefined) return null;
+              const cleaned = neutralizeContractInputText(value).slice(0, maxLen);
+              return cleaned.length > 0 ? cleaned : null;
+            };
+
             const partyAInput = input.variables?.partyA;
             const partyBInput = input.variables?.partyB;
+            const rawClauses = input.customClauses ?? input.variables?.customClauses ?? [];
+            const sanitizedCustomClauses = rawClauses
+              .map((c) => ({
+                heading: neutralizeContractInputText(c.heading).slice(0, 200),
+                body: neutralizeContractInputText(c.body).slice(0, 3000),
+                proposedByAi: Boolean(c.proposedByAi),
+              }))
+              .filter((c) => c.heading.length > 0 && c.body.length > 0);
+
+            const cleanPartyAName = partyAInput?.name ? neutralizeContractInputText(partyAInput.name).slice(0, 200) : '';
+            const cleanPartyBName = partyBInput?.name
+              ? neutralizeContractInputText(partyBInput.name).slice(0, 200)
+              : input.recipientName
+                ? neutralizeContractInputText(input.recipientName).slice(0, 200)
+                : '';
+            const cleanScope = input.variables?.scopeSummary
+              ? neutralizeContractInputText(input.variables.scopeSummary).slice(0, 3000)
+              : '';
+
             const mergedVars = {
               ...baseVars,
               contractNumber:
-                input.variables?.contractNumber !== undefined ? input.variables.contractNumber : baseVars.contractNumber,
+                input.variables?.contractNumber !== undefined
+                  ? cleanOpt(input.variables.contractNumber, 80)
+                  : baseVars.contractNumber,
               partyA: {
                 ...baseVars.partyA,
-                ...(partyAInput?.name ? { name: partyAInput.name } : {}),
-                ...(partyAInput?.taxCode !== undefined ? { taxCode: partyAInput.taxCode } : {}),
-                ...(partyAInput?.address !== undefined ? { address: partyAInput.address } : {}),
-                ...(partyAInput?.representative !== undefined ? { representative: partyAInput.representative } : {}),
-                ...(partyAInput?.roleTitle !== undefined ? { roleTitle: partyAInput.roleTitle } : {}),
+                ...(cleanPartyAName ? { name: cleanPartyAName } : {}),
+                ...(partyAInput?.taxCode !== undefined ? { taxCode: cleanOpt(partyAInput.taxCode, 32) } : {}),
+                ...(partyAInput?.address !== undefined ? { address: cleanOpt(partyAInput.address, 300) } : {}),
+                ...(partyAInput?.representative !== undefined
+                  ? { representative: cleanOpt(partyAInput.representative, 160) }
+                  : {}),
+                ...(partyAInput?.roleTitle !== undefined ? { roleTitle: cleanOpt(partyAInput.roleTitle, 120) } : {}),
               },
               partyB: {
                 ...baseVars.partyB,
-                ...(partyBInput?.name
-                  ? { name: partyBInput.name }
-                  : input.recipientName
-                    ? { name: input.recipientName }
-                    : {}),
-                ...(partyBInput?.taxCode !== undefined ? { taxCode: partyBInput.taxCode } : {}),
-                ...(partyBInput?.address !== undefined ? { address: partyBInput.address } : {}),
-                ...(partyBInput?.representative !== undefined ? { representative: partyBInput.representative } : {}),
-                ...(partyBInput?.roleTitle !== undefined ? { roleTitle: partyBInput.roleTitle } : {}),
+                ...(cleanPartyBName ? { name: cleanPartyBName } : {}),
+                ...(partyBInput?.taxCode !== undefined ? { taxCode: cleanOpt(partyBInput.taxCode, 32) } : {}),
+                ...(partyBInput?.address !== undefined ? { address: cleanOpt(partyBInput.address, 300) } : {}),
+                ...(partyBInput?.representative !== undefined
+                  ? { representative: cleanOpt(partyBInput.representative, 160) }
+                  : {}),
+                ...(partyBInput?.roleTitle !== undefined ? { roleTitle: cleanOpt(partyBInput.roleTitle, 120) } : {}),
               },
-              scopeSummary: input.variables?.scopeSummary ?? baseVars.scopeSummary,
+              scopeSummary: cleanScope || baseVars.scopeSummary,
               contractValue:
                 input.variables?.contractValue !== undefined ? input.variables.contractValue : baseVars.contractValue,
               currency: input.variables?.currency ?? baseVars.currency,
               effectiveDate: input.variables?.effectiveDate ?? baseVars.effectiveDate,
               expiryDate: input.variables?.expiryDate !== undefined ? input.variables.expiryDate : baseVars.expiryDate,
-              customClauses: input.customClauses ?? input.variables?.customClauses ?? [],
+              customClauses: sanitizedCustomClauses,
             };
 
             const meta = STARTER_CONTRACT_TEMPLATES[input.kind];
