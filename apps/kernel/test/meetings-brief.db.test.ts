@@ -814,7 +814,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
       status: 'draft' | 'sent' | 'in_progress' | 'completed' | 'declined' | 'voided' | 'expired';
       sourceKind?: 'standalone' | 'hr_contract' | 'meeting_minutes';
       sourceId?: string | null;
-      createdBy?: string;
+      createdBy?: string | undefined;
       expiresAt?: string | null;
       completedAt?: string | null;
       signers?: Array<{ email: string | null; phone?: string | null; role?: 'signer' | 'cc'; status?: string }>;
