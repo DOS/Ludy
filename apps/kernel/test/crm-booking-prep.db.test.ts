@@ -227,8 +227,9 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect((await rows('SELECT 1 FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = $2', [o.orgId, 'ai_cost'])).length).toBe(1);
     // The audit row holds ids and a state, never Dy's words.
     const audits = await rows<{ detail: unknown }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking_prep.store'", [o.orgId]);
-    expect(audits).toHaveLength(1);
-    expect(JSON.stringify(audits[0]?.detail)).not.toContain('quan tâm');
+    // Two runs of the store are audited: the refused one (another contact) and the real one.
+    expect(audits).toHaveLength(2);
+    expect(JSON.stringify(audits.map((a) => a.detail))).not.toContain('quan tâm');
   });
 
   it('prepares with the facts alone, once, when there is no model, no budget, or the words are refused; a contact with no open deal gets no call', async () => {

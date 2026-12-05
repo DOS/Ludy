@@ -10484,7 +10484,7 @@ export const vi = {
     // Dy chuẩn bị trước lịch hẹn với khách (#6512): bản Dy chuẩn bị, và các dữ kiện dạng số đếm kèm liên kết.
     prepSetting: {
       title: 'Dy chuẩn bị bản tóm tắt trước lịch hẹn với khách',
-      hint: 'Khi bật, Dy chuẩn bị mỗi lịch hẹn đã xác nhận với khách đã có trong danh bạ trong 18 giờ trước giờ hẹn: một đoạn tóm tắt ngắn và các điểm nên nêu, viết từ cơ hội đang mở và báo giá đã gửi gần nhất của khách. Tên của khách và của người đặt lịch, cùng chi tiết cơ hội và báo giá, được gửi tới máy chủ AI của bạn; email, số điện thoại và tin nhắn của khách thì không. Người phụ trách xem ngay trên lịch hẹn. Chỉ đọc, không gửi gì cho khách, và dùng ngân sách AI của bạn. Tắt bất cứ lúc nào; bản đã chuẩn bị vẫn còn.',
+      hint: 'Khi bật, Dy chuẩn bị mỗi lịch hẹn đã xác nhận với khách đã có trong danh bạ trong 18 giờ trước giờ hẹn: một đoạn tóm tắt ngắn và các điểm nên nêu, viết từ cơ hội đang mở và báo giá đã gửi gần nhất của khách. Tên của khách và của người đặt lịch, cùng chi tiết cơ hội và báo giá, được gửi tới dịch vụ AI của bạn; email, số điện thoại và tin nhắn của khách thì không. Người phụ trách xem ngay trên lịch hẹn. Chỉ đọc, không gửi gì cho khách, và dùng ngân sách AI của bạn. Tắt bất cứ lúc nào; bản đã chuẩn bị vẫn còn.',
     },
     prep: {
       title: 'Dy đã chuẩn bị cho cuộc hẹn này',
