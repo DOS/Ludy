@@ -97,6 +97,7 @@ const SIGN_TRIGGERS = [
   ['routes/sign-envelope-detail.tsx', 'data-testid="vy-suggest-logic-btn"'],
   ['components/sign/envelope-approval-card.tsx', 'data-testid="sign-approval-vy-brief-btn"'],
   ['components/sign/vy-invite-composer.tsx', 'data-testid={triggerTestId}'],
+  ['routes/sign-templates.tsx', 'data-testid="template-quote-vy-prefill-btn"'],
 ] as const;
 
 describe('Sign AI triggers', () => {

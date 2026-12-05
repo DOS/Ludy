@@ -118,6 +118,7 @@ import {
   type SignPublicDepositNoticeResult,
   type SignPublicDepositSummary,
   type SignPublicDocument,
+  type SignQuoteTableRowInput,
   type SignReminderSettingsGetResult,
   type SignReminderSettingsResetResult,
   type SignReminderSettingsSaveInput,
@@ -1344,6 +1345,8 @@ export const signApi = {
       requireEmailOtp?: boolean;
     }>;
     mergeValues?: Record<string, string>;
+    quoteItems?: SignQuoteTableRowInput[];
+    quoteCurrency?: string;
   }) => client.sign.template.instantiate(input),
   prefillTemplateVariables: (input: SignTemplatePrefillInput): Promise<SignTemplatePrefillResult> =>
     client.sign.template.prefill(input),
