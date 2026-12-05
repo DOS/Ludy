@@ -1,7 +1,7 @@
 // The register form (#919): its defaults per kind, its checks and the input it sends, and the months offered for a
 // depreciation.
 import { describe, expect, it } from 'vitest';
-import { defaultAccounts, findDuplicateAsset, FIXED_ASSET_FORM_FIELDS, fixedAssetFieldProblem, fixedAssetFormProblem, fixedAssetInput, monthLabel, previousMonth, recentMonths, type FixedAssetForm } from '../src/lib/fixed-assets.ts';
+import { defaultAccounts, findDuplicateAsset, FIXED_ASSET_FORM_FIELDS, fixedAssetFieldProblem, fixedAssetFormProblem, fixedAssetInput, formFromUnregistered, monthLabel, previousMonth, recentMonths, type FixedAssetForm } from '../src/lib/fixed-assets.ts';
 
 const form = (over: Partial<FixedAssetForm> = {}): FixedAssetForm => ({
   kind: 'fixed_asset',
@@ -11,6 +11,37 @@ const form = (over: Partial<FixedAssetForm> = {}): FixedAssetForm => ({
   startMonth: '2026-10',
   months: '36',
   ...over,
+});
+
+describe('the form for a purchase line the register does not know (#6641)', () => {
+  const line = { documentId: '0190a000-0000-7000-8000-0000000000d1', lineNo: 2, description: '  Laptop Dell Latitude  ', invoiceDate: '2026-10-05', account: '2111', amount: '45000000', kind: 'fixed_asset' as const };
+
+  it('is filled from the line, leaves the months to the person and sends the line as the source', () => {
+    const filled = formFromUnregistered(line);
+    expect(filled).toEqual({ kind: 'fixed_asset', name: 'Laptop Dell Latitude', cost: '45000000', assetAccount: '2111', accumulatedAccount: '2141', expenseAccount: '6422', startMonth: '2026-10', months: '', source: { documentId: line.documentId, lineNo: 2 } });
+    // The months are the person's: the form cannot be sent without them.
+    expect(fixedAssetFormProblem(filled)).toBe('months');
+    expect(fixedAssetInput({ ...filled, months: '36' })).toEqual({
+      kind: 'fixed_asset',
+      name: 'Laptop Dell Latitude',
+      cost: '45000000',
+      assetAccount: '2111',
+      accumulatedAccount: '2141',
+      expenseAccount: '6422',
+      startMonth: '2026-10',
+      months: 36,
+      source: { documentId: line.documentId, lineNo: 2 },
+    });
+  });
+
+  it('is a prepaid cost with no accumulated account for a line on 242, and keeps the line\'s own sub-account', () => {
+    const prepaid = formFromUnregistered({ ...line, account: '242', kind: 'prepaid_cost', description: 'Phần mềm 1 năm', amount: '12000000' });
+    expect(prepaid).toMatchObject({ kind: 'prepaid_cost', assetAccount: '242', accumulatedAccount: '', expenseAccount: '6422', cost: '12000000' });
+    expect(fixedAssetFormProblem({ ...prepaid, months: '12' })).toBeNull();
+    expect(fixedAssetInput({ ...prepaid, months: '12' }).accumulatedAccount).toBeNull();
+    expect(formFromUnregistered({ ...line, account: '2131' }).assetAccount).toBe('2131');
+    expect(fixedAssetInput(form())).not.toHaveProperty('source');
+  });
 });
 
 describe('the fixed asset form', () => {

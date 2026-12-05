@@ -1,7 +1,7 @@
 // The register of fixed assets and prepaid costs (#919): the form's defaults and checks, the months offered for a
 // depreciation and the label of a month. The kernel decides every rule again (modules/finance/src/fixed-assets.ts);
 // these only spare a round trip.
-import type { FixedAssetCreate } from '@ludy/kernel-contract';
+import type { FixedAssetCreate, UnregisteredAsset } from '@ludy/kernel-contract';
 import { amountUnits, normalizeAmount } from './vouchers.ts';
 
 export type FixedAssetKind = FixedAssetCreate['kind'];
@@ -15,6 +15,8 @@ export interface FixedAssetForm {
   expenseAccount: string;
   startMonth: string;
   months: string;
+  // The approved purchase line the entry comes from (#6641), when it comes from one; the kernel then checks the account and the cost against the line.
+  source?: { documentId: string; lineNo: number } | null;
 }
 
 export type FixedAssetFormProblem = 'name' | 'cost' | 'accounts' | 'startMonth' | 'months';
@@ -76,6 +78,22 @@ export function fixedAssetInput(form: FixedAssetForm): FixedAssetCreate {
     expenseAccount: form.expenseAccount.trim(),
     startMonth: form.startMonth,
     months: Number(form.months),
+    ...(form.source ? { source: { documentId: form.source.documentId, lineNo: form.source.lineNo } } : {}),
+  };
+}
+
+// The form for an entry made from a purchase line the register does not know yet (#6641): the line gives the name, the cost, the asset account and the month of the invoice; the person gives the months
+// of use (left empty, so the form cannot be sent without them). The kind follows the account (242 is a prepaid cost), and the accumulated and expense accounts are the usual ones for it.
+export function formFromUnregistered(line: UnregisteredAsset): FixedAssetForm {
+  return {
+    kind: line.kind,
+    name: line.description.trim().slice(0, 500),
+    cost: line.amount,
+    ...defaultAccounts(line.kind),
+    assetAccount: line.account,
+    startMonth: line.invoiceDate.slice(0, 7),
+    months: '',
+    source: { documentId: line.documentId, lineNo: line.lineNo },
   };
 }
 
