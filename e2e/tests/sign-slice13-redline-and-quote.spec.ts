@@ -232,6 +232,7 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
     await page.locator('#sign-new-title').fill(`Hop dong v1 S13b ${Date.now()}`);
     await page.getByTestId('sign-create-submit-btn').click();
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    const v1EnvelopeUrl = page.url();
 
     await expect
       .poll(
@@ -258,6 +259,7 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
       ]),
     });
     await page.getByTestId('revision-submit-btn').click();
+    await expect(page).not.toHaveURL(v1EnvelopeUrl, { timeout: 30_000 });
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
 
     await expect
