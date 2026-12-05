@@ -59,7 +59,7 @@ export function MeetingPortalUpdate({
   const projectsWithLinks = source.projects.filter((p) => p.links.length > 0);
   if (projectsWithLinks.length === 0) return null;
 
-  return <PortalUpdateCard meetingId={meetingId} slug={slug} source={source} />;
+  return <PortalUpdateCard key={meetingId} meetingId={meetingId} slug={slug} source={source} />;
 }
 
 function PortalUpdateCard({
@@ -93,11 +93,35 @@ function PortalUpdateCard({
   const [vyState, setVyState] = useState<MeetingPortalUpdateDraftWithVyResult['ai'] | null>(null);
   const [savedUpdateId, setSavedUpdateId] = useState<string | null>(null);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
+  const prevMeetingIdRef = useRef<string>(meetingId);
 
   const touch = () => {
     idempotencyKeyRef.current = crypto.randomUUID();
     setSavedUpdateId(null);
   };
+
+  const resetDraftState = () => {
+    setTitle(defaultDraft.title);
+    setBodyMd(defaultDraft.bodyMd);
+    setDirty(false);
+    setAiAssisted(false);
+    setVyState(null);
+    touch();
+  };
+
+  useEffect(() => {
+    if (prevMeetingIdRef.current === meetingId) return;
+    prevMeetingIdRef.current = meetingId;
+    const firstProject = projects[0];
+    setPickedProjectId(firstProject?.projectId ?? '');
+    setPickedLinkId(firstProject?.links[0]?.portalLinkId ?? '');
+    setTitle(defaultDraft.title);
+    setBodyMd(defaultDraft.bodyMd);
+    setDirty(false);
+    setAiAssisted(false);
+    setVyState(null);
+    touch();
+  }, [meetingId, projects, defaultDraft.title, defaultDraft.bodyMd]);
 
   useEffect(() => {
     if (!dirty) {
@@ -160,7 +184,7 @@ function PortalUpdateCard({
   const estimate = source.ai.estimate;
   const estimateTokens = estimate ? estimate.inputTokens + estimate.outputTokens : null;
 
-  const canSave = title.trim().length > 0 && bodyMd.trim().length > 0 && !saveDraft.isPending;
+  const canSave = title.trim().length > 0 && bodyMd.trim().length > 0 && !saveDraft.isPending && savedUpdateId === null;
 
   return (
     <section
@@ -199,8 +223,7 @@ function PortalUpdateCard({
               const nextProject = projects.find((p) => p.projectId === e.target.value) ?? projects[0]!;
               setPickedProjectId(nextProject.projectId);
               setPickedLinkId(nextProject.links[0]?.portalLinkId ?? '');
-              setVyState(null);
-              touch();
+              resetDraftState();
             }}
           >
             {projects.map((p) => (
@@ -222,8 +245,7 @@ function PortalUpdateCard({
             data-testid="portal-update-link-select"
             onChange={(e) => {
               setPickedLinkId(e.target.value);
-              setVyState(null);
-              touch();
+              resetDraftState();
             }}
           >
             {selectedProject.links.map((l) => (
@@ -256,7 +278,11 @@ function PortalUpdateCard({
             blockedReason={blockedReason}
             {...(blockedReason ? { blockedReasonId } : {})}
             data-testid="portal-update-vy-btn"
-            onClick={() => rewriteWithVy.mutate()}
+            onClick={() => {
+              if (!blockedReason && !rewriteWithVy.isPending) {
+                rewriteWithVy.mutate();
+              }
+            }}
           >
             {rewriteWithVy.isPending ? t('vyRewriting') : t('vyRewriteBtn')}
           </AiActionButton>
@@ -265,12 +291,12 @@ function PortalUpdateCard({
               {blockedReason}
             </span>
           )}
-          {!blockedReason && estimate?.cost != null && (
+          {!blockedReason && estimate !== null && estimate.cost !== null && (
             <span className="text-xs text-muted-foreground" data-testid="portal-update-vy-estimate">
               {t('estimate', { cost: f.aiAmount(estimate.cost) })}
             </span>
           )}
-          {!blockedReason && estimate?.cost == null && estimateTokens != null && (
+          {!blockedReason && (estimate === null || estimate.cost === null) && estimateTokens !== null && (
             <span className="text-xs text-muted-foreground" data-testid="portal-update-vy-estimate">
               {t('estimateTokens', { tokens: f.number(estimateTokens) })}
             </span>
@@ -282,14 +308,7 @@ function PortalUpdateCard({
               size="sm"
               className="min-h-11"
               data-testid="portal-update-reset-btn"
-              onClick={() => {
-                setTitle(defaultDraft.title);
-                setBodyMd(defaultDraft.bodyMd);
-                setAiAssisted(false);
-                setDirty(false);
-                setVyState(null);
-                touch();
-              }}
+              onClick={resetDraftState}
             >
               {t('resetDraftBtn')}
             </Button>

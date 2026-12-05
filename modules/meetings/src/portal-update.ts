@@ -133,11 +133,12 @@ export const portalUpdateSource = defineQuery({
 
       try {
         const [projRes, linksRes] = await Promise.all([
-          ctx.query<{ id: string; name: string; status: string }>('projects.project.get', { id: projectId }),
+          ctx.query<{ id: string; name: string }>('projects.project.get', { id: projectId }),
           ctx.query<ProjectPortalLinkListResult>('projects.portal.link.list', { projectId }),
         ]);
         if (projRes.status !== 'ok' || linksRes.status !== 'ok') continue;
-        if (projRes.value.status === 'archived' || !linksRes.value.canWrite) continue;
+        const projectValue = projRes.value as { id: string; name: string; status: string };
+        if (projectValue.status === 'archived' || !linksRes.value.canWrite) continue;
 
         const liveLinks = linksRes.value.links
           .filter((l) => l.state === 'live' && l.canManage)

@@ -96,7 +96,7 @@ function renderPanel(
   }
   return renderToStaticMarkup(
     <QueryClientProvider client={client.current}>
-      <IntlProvider locale={locale} messages={catalog(locale)}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
         <MeetingPortalUpdate meetingId={MEETING_ID} slug="acme" />
       </IntlProvider>
     </QueryClientProvider>,
