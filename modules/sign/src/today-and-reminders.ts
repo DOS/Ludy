@@ -17,6 +17,7 @@ import { applyEnvelopeVisibilityFilter, canAccessEnvelopeRow } from './hr-visibi
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
 import {
+  SIGN_CADENCE_REMIND_MAIL_SOURCE,
   SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE,
   SIGN_REMIND_MAIL_TEMPLATE,
   queueSignInviteEmail,
@@ -32,6 +33,8 @@ export const SIGN_TODAY_EXPIRING_HOURS = 48;
 export const SIGN_TODAY_DECLINED_DAYS = 14;
 export const SIGN_PRE_EXPIRY_REMIND_HOURS = 24;
 export const SIGN_ACTIVE_VIEW_GRACE_MINUTES = 15;
+export const SIGN_CADENCE_COOLDOWN_HOURS = 12;
+export const SIGN_STALLED_AFTER_REMINDER_HOURS = 24;
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
@@ -39,6 +42,7 @@ const DAY_MS = 86_400_000;
 const VN_TZ_OFFSET_MS = 7 * HOUR_MS;
 const SIGN_TODAY_ROW_LIMIT = 500;
 const PRE_EXPIRY_SWEEP_BATCH = 100;
+const CADENCE_SWEEP_BATCH = 100;
 
 export interface SignTodayEnvelopeRow {
   id: string;
@@ -51,6 +55,8 @@ export interface SignTodayEnvelopeRow {
   decline_acknowledged_at?: Date | string | null;
   approval_status?: string | null;
   approval_decided_at?: Date | string | null;
+  stalled_reminder_count?: number | null;
+  stalled_last_reminded_at?: Date | string | null;
   updated_at: Date | string;
 }
 
@@ -207,24 +213,52 @@ export function signTodayItemsOf(
       continue;
     }
 
-    if ((row.status === 'sent' || row.status === 'in_progress') && row.expires_at !== null) {
-      const expiresDate = toDate(row.expires_at);
-      const expiresMs = expiresDate.getTime();
-      if (Number.isNaN(expiresMs) || expiresMs <= nowMs || expiresMs > expiringUntilMs) continue;
-      const hours = Math.max(1, Math.ceil((expiresMs - nowMs) / HOUR_MS));
-      prioritized.push({
-        priority: 1,
-        sortMs: expiresMs,
-        envelopeId: row.id,
-        item: {
-          kind: 'deadline',
-          app: 'sign',
-          id: `expiring:${row.id}`,
-          title: { key: 'sign.envelopeExpiringHours', params: { hours } },
-          dueAt: expiresDate.toISOString(),
-          href,
-        },
-      });
+    if (row.status === 'sent' || row.status === 'in_progress') {
+      const expiresDate = row.expires_at !== null ? toDate(row.expires_at) : null;
+      const expiresMs = expiresDate ? expiresDate.getTime() : Number.NaN;
+      if (expiresDate && !Number.isNaN(expiresMs) && expiresMs > nowMs && expiresMs <= expiringUntilMs) {
+        const hours = Math.max(1, Math.ceil((expiresMs - nowMs) / HOUR_MS));
+        prioritized.push({
+          priority: 1,
+          sortMs: expiresMs,
+          envelopeId: row.id,
+          item: {
+            kind: 'deadline',
+            app: 'sign',
+            id: `expiring:${row.id}`,
+            title: { key: 'sign.envelopeExpiringHours', params: { hours } },
+            dueAt: expiresDate.toISOString(),
+            href,
+          },
+        });
+      }
+
+      const stalledCount = row.stalled_reminder_count ?? 0;
+      const stalledAtMs = row.stalled_last_reminded_at ? toDate(row.stalled_last_reminded_at).getTime() : Number.NaN;
+      if (
+        (row.expires_at === null || (!Number.isNaN(expiresMs) && expiresMs > nowMs)) &&
+        stalledCount >= 1 &&
+        !Number.isNaN(stalledAtMs) &&
+        stalledAtMs <= nowMs - SIGN_STALLED_AFTER_REMINDER_HOURS * HOUR_MS
+      ) {
+        const days = Math.max(1, Math.floor((nowMs - stalledAtMs) / DAY_MS));
+        prioritized.push({
+          priority: 2,
+          sortMs: stalledAtMs,
+          envelopeId: row.id,
+          item: {
+            kind: 'flag',
+            app: 'sign',
+            id: `stalled:${row.id}`,
+            title: {
+              key: 'sign.envelopeStalledAfterReminders',
+              params: { count: stalledCount, days },
+            },
+            severity: 'warn',
+            href,
+          },
+        });
+      }
     }
   }
 
@@ -282,9 +316,12 @@ export const signToday = defineQuery({
     const now = input.now ? new Date(input.now) : new Date();
     const expiringUntil = new Date(now.getTime() + SIGN_TODAY_EXPIRING_HOURS * HOUR_MS);
     const declinedCutoff = new Date(now.getTime() - SIGN_TODAY_DECLINED_DAYS * DAY_MS);
+    const stalledCutoff = new Date(now.getTime() - SIGN_STALLED_AFTER_REMINDER_HOURS * HOUR_MS);
 
     const isDeclinedRecentExpr = sql<boolean>`status = 'declined' AND decline_acknowledged_at IS NULL AND COALESCE(declined_at, updated_at) >= ${declinedCutoff}`;
     const isExpiringSoonExpr = sql<boolean>`status IN ('sent', 'in_progress') AND expires_at IS NOT NULL AND expires_at > ${now} AND expires_at <= ${expiringUntil}`;
+    const stalledDueSignerSql = sql<boolean>`s.org_id = ludy_sign.envelope.org_id AND s.envelope_id = ludy_sign.envelope.id AND s.signer_role <> 'cc' AND s.status IN ('pending', 'viewed') AND s.auto_reminder_count >= ludy_sign.envelope.reminder_max_count AND s.last_auto_reminded_at IS NOT NULL AND s.last_auto_reminded_at <= ${stalledCutoff} AND (ludy_sign.envelope.routing_mode <> 'sequential' OR NOT EXISTS (SELECT 1 FROM ludy_sign.signer earlier WHERE earlier.org_id = ludy_sign.envelope.org_id AND earlier.envelope_id = ludy_sign.envelope.id AND earlier.signer_role <> 'cc' AND earlier.status IN ('waiting', 'pending', 'viewed') AND earlier.routing_order < s.routing_order))`;
+    const isStalledExpr = sql<boolean>`status IN ('sent', 'in_progress') AND auto_remind_cadence_enabled = true AND (expires_at IS NULL OR expires_at > ${now}) AND EXISTS (SELECT 1 FROM ludy_sign.signer s WHERE ${stalledDueSignerSql})`;
     const isCountersignReadyExpr = sql<boolean>`status IN ('sent', 'in_progress') AND inspect_status = 'passed' AND (expires_at IS NULL OR expires_at > ${now}) AND EXISTS (SELECT 1 FROM ludy_sign.signer s WHERE s.org_id = ludy_sign.envelope.org_id AND s.envelope_id = ludy_sign.envelope.id AND s.user_id = ${ctx.actor.userId}::uuid AND s.status IN ('pending', 'viewed') AND s.signer_role IN ('signer', 'approver'))`;
     const isApprovalWaitingExpr = sql<boolean>`status = 'draft' AND approval_status = 'pending' AND EXISTS (SELECT 1 FROM ludy_sign.envelope_approval_step st WHERE st.org_id = ludy_sign.envelope.org_id AND st.envelope_id = ludy_sign.envelope.id AND st.round = ludy_sign.envelope.approval_round AND st.approver_user_id = ${ctx.actor.userId}::uuid AND st.status = 'pending')`;
     const isDraftOwnerOrAdminExpr =
@@ -298,7 +335,7 @@ export const signToday = defineQuery({
       .selectFrom('ludy_sign.envelope')
       .where('org_id', '=', ctx.orgId)
       .where(
-        sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}) OR (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) OR (${isApprovalReadyExpr}))`,
+        sql<boolean>`((${isDeclinedRecentExpr}) OR (${isExpiringSoonExpr}) OR (${isStalledExpr}) OR (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) OR (${isApprovalReadyExpr}))`,
       );
     base = applyEnvelopeVisibilityFilter(base, ctx);
     base = applyMeetingMinutesVisibilityFilter(base, ctx);
@@ -318,9 +355,11 @@ export const signToday = defineQuery({
         'updated_at',
         sql<boolean>`(${isCountersignReadyExpr})`.as('is_countersign_ready'),
         sql<boolean>`(${isApprovalWaitingExpr})`.as('is_approval_waiting'),
+        sql<number | null>`CASE WHEN (${isStalledExpr}) THEN (SELECT MAX(s.auto_reminder_count) FROM ludy_sign.signer s WHERE ${stalledDueSignerSql}) ELSE NULL END`.as('stalled_reminder_count'),
+        sql<Date | null>`CASE WHEN (${isStalledExpr}) THEN (SELECT MIN(s.last_auto_reminded_at) FROM ludy_sign.signer s WHERE ${stalledDueSignerSql}) ELSE NULL END`.as('stalled_last_reminded_at'),
       ])
       .orderBy(
-        sql`CASE WHEN status = 'declined' THEN 0 WHEN (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) THEN 1 ELSE 2 END ASC`,
+        sql`CASE WHEN status = 'declined' THEN 0 WHEN (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) THEN 1 WHEN (${isExpiringSoonExpr}) OR (${isApprovalReadyExpr}) THEN 2 ELSE 3 END ASC`,
       )
       .orderBy(
         sql`CASE WHEN status = 'declined' THEN NULL WHEN (${isCountersignReadyExpr}) THEN expires_at ELSE NULL END ASC NULLS LAST`,
@@ -649,6 +688,408 @@ export const envelopePreExpiryRemindSweep = defineCommand({
           queuedCount: envQueued,
           suppressedCount: envSuppressed,
           expiresAt: expiresAtIso,
+        },
+        occurredAt: sweepNow,
+      });
+
+      envelopesReminded += 1;
+      remindedSigners += stampedSigners.length;
+      queuedEmails += envQueued;
+      suppressedEmails += envSuppressed;
+      remindedEnvelopeIds.push(env.id);
+    }
+
+    ctx.audit({
+      envelopesReminded,
+      remindedSigners,
+      queuedEmails,
+      suppressedEmails,
+    });
+
+    return {
+      envelopesReminded,
+      remindedSigners,
+      queuedEmails,
+      suppressedEmails,
+      remindedEnvelopeIds,
+    };
+  },
+});
+
+export interface SignCadenceSignerCandidate {
+  id: string;
+  routing_order: number;
+  signer_role: string;
+  role_label: string;
+  email: string | null;
+  delivery_mode: string;
+  status: string;
+  viewed_at?: Date | string | null;
+  otp_verified_at?: Date | string | null;
+  token_last_reminded_at: Date | string | null;
+  pre_expiry_reminded_at: Date | string | null;
+  auto_reminder_count: number;
+  last_auto_reminded_at: Date | string | null;
+}
+
+/**
+ * Selects active email-mode signers eligible for a cadence auto-reminder sweep pass.
+ * Enforces sequential routing_order, 15m active-view grace, N1(a) direct-link OTP guard,
+ * 12h cross-reminder cooldown across manual/pre-expiry/auto reminders, max reminder cap,
+ * and first-day / repeat-day cadence intervals.
+ */
+export function selectCadenceEligibleSigners<T extends SignCadenceSignerCandidate>(
+  envelope: {
+    routing_mode: string;
+    sent_at: Date | string | null;
+    created_at: Date | string;
+    reminder_first_days: number;
+    reminder_repeat_days: number;
+    reminder_max_count: number;
+  },
+  signers: readonly T[],
+  options?: { isDirectLinkEnvelope?: boolean; now?: Date },
+): T[] {
+  const nonCc = signers.filter((s) => s.signer_role !== 'cc');
+  if (nonCc.length === 0) return [];
+  const now = options?.now ?? new Date();
+  const nowMs = now.getTime();
+  const isDirectLinkEnvelope = options?.isDirectLinkEnvelope === true;
+  const activeViewCutoffMs = nowMs - SIGN_ACTIVE_VIEW_GRACE_MINUTES * MINUTE_MS;
+  const cooldownCutoffMs = nowMs - SIGN_CADENCE_COOLDOWN_HOURS * HOUR_MS;
+  const sentMs = toDate(envelope.sent_at ?? envelope.created_at).getTime();
+  if (Number.isNaN(sentMs)) return [];
+
+  let activeOrder: number | null = null;
+  if (envelope.routing_mode === 'sequential') {
+    const remaining = nonCc.filter(
+      (s) => s.status === 'waiting' || s.status === 'pending' || s.status === 'viewed',
+    );
+    if (remaining.length === 0) return [];
+    activeOrder = remaining.reduce(
+      (min, s) => (s.routing_order < min ? s.routing_order : min),
+      remaining[0]!.routing_order,
+    );
+  }
+
+  return nonCc
+    .filter((s) => {
+      if (activeOrder !== null && s.routing_order !== activeOrder) return false;
+      if (s.status !== 'pending' && s.status !== 'viewed') return false;
+      if (s.viewed_at !== undefined && s.viewed_at !== null) {
+        const viewedMs = toDate(s.viewed_at).getTime();
+        if (!Number.isNaN(viewedMs) && viewedMs > activeViewCutoffMs) return false;
+      }
+      if (s.delivery_mode !== 'email') return false;
+      if (isDirectLinkEnvelope && (s.otp_verified_at === undefined || s.otp_verified_at === null)) {
+        return false;
+      }
+      if (s.auto_reminder_count >= envelope.reminder_max_count) return false;
+
+      const normalized = s.email?.trim().toLowerCase() ?? '';
+      if (normalized.length === 0 || !isMailAddress(normalized)) return false;
+
+      const touchTimes = [sentMs];
+      if (s.token_last_reminded_at !== null) {
+        const ms = toDate(s.token_last_reminded_at).getTime();
+        if (!Number.isNaN(ms)) touchTimes.push(ms);
+      }
+      if (s.pre_expiry_reminded_at !== null) {
+        const ms = toDate(s.pre_expiry_reminded_at).getTime();
+        if (!Number.isNaN(ms)) touchTimes.push(ms);
+      }
+      if (s.last_auto_reminded_at !== null) {
+        const ms = toDate(s.last_auto_reminded_at).getTime();
+        if (!Number.isNaN(ms)) touchTimes.push(ms);
+      }
+      const lastTouchMs = Math.max(...touchTimes);
+      if (lastTouchMs > cooldownCutoffMs) return false;
+
+      if (s.auto_reminder_count === 0) {
+        return nowMs - sentMs >= envelope.reminder_first_days * DAY_MS;
+      }
+      if (s.last_auto_reminded_at === null) return false;
+      const lastAutoMs = toDate(s.last_auto_reminded_at).getTime();
+      if (Number.isNaN(lastAutoMs)) return false;
+      return nowMs - lastAutoMs >= envelope.reminder_repeat_days * DAY_MS;
+    })
+    .sort((a, b) => a.routing_order - b.routing_order || byText(a.id, b.id));
+}
+
+export interface SignCadenceSweepResult {
+  envelopesReminded: number;
+  remindedSigners: number;
+  queuedEmails: number;
+  suppressedEmails: number;
+  remindedEnvelopeIds: string[];
+}
+
+export const envelopeCadenceRemindSweep = defineCommand({
+  name: 'sign.envelope.cadence_remind_sweep',
+  input: z.strictObject({
+    now: z.iso.datetime({ offset: true }).optional(),
+  }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  writes: [
+    tableWrite(signManifest.tables, 'ludy_sign', 'signer', [
+      'auto_reminder_count',
+      'last_auto_reminded_at',
+      'updated_at',
+    ]),
+    SIGNING_EVENT_WRITE,
+    MAIL_MESSAGE_WRITE,
+  ],
+  handler: async (ctx, input): Promise<SignCadenceSweepResult> => {
+    assertSystemCommand(ctx);
+    const sweepNow = input.now ? new Date(input.now) : ctx.now;
+    const activeViewCutoff = new Date(sweepNow.getTime() - SIGN_ACTIVE_VIEW_GRACE_MINUTES * MINUTE_MS);
+    const cooldownCutoff = new Date(sweepNow.getTime() - SIGN_CADENCE_COOLDOWN_HOURS * HOUR_MS);
+
+    const dueEnvelopes = await ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select([
+        'e.id',
+        'e.title',
+        'e.routing_mode',
+        'e.expires_at',
+        'e.sent_at',
+        'e.created_at',
+        'e.source_sha256',
+        'e.direct_link_id',
+        'e.reminder_first_days',
+        'e.reminder_repeat_days',
+        'e.reminder_max_count',
+        'e.reminder_custom_note',
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where('e.status', 'in', ['sent', 'in_progress'])
+      .where('e.auto_remind_cadence_enabled', '=', true)
+      .where(sql<boolean>`(e.expires_at IS NULL OR e.expires_at > ${sweepNow})`)
+      .where(
+        sql<boolean>`EXISTS (
+          SELECT 1
+          FROM ludy_sign.signer s
+          WHERE s.org_id = e.org_id
+            AND s.envelope_id = e.id
+            AND s.signer_role <> 'cc'
+            AND s.delivery_mode = 'email'
+            AND s.email IS NOT NULL
+            AND s.status IN ('pending', 'viewed')
+            AND (s.viewed_at IS NULL OR s.viewed_at <= ${activeViewCutoff})
+            AND s.auto_reminder_count < e.reminder_max_count
+            AND (
+              e.routing_mode <> 'sequential'
+              OR NOT EXISTS (
+                SELECT 1
+                FROM ludy_sign.signer earlier
+                WHERE earlier.org_id = e.org_id
+                  AND earlier.envelope_id = e.id
+                  AND earlier.signer_role <> 'cc'
+                  AND earlier.status IN ('waiting', 'pending', 'viewed')
+                  AND earlier.routing_order < s.routing_order
+              )
+            )
+            AND (
+              s.otp_verified_at IS NOT NULL
+              OR (
+                e.direct_link_id IS NULL
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM ludy_sign.signing_event ge
+                  WHERE ge.org_id = e.org_id
+                    AND ge.envelope_id = e.id
+                    AND ge.seq = 1
+                    AND ge.actor_label = 'system:sign-direct-link'
+                )
+              )
+            )
+            AND pg_catalog.greatest(
+              COALESCE(e.sent_at, e.created_at),
+              s.token_last_reminded_at,
+              s.pre_expiry_reminded_at,
+              s.last_auto_reminded_at
+            ) <= ${cooldownCutoff}
+            AND (
+              (
+                s.auto_reminder_count = 0
+                AND COALESCE(e.sent_at, e.created_at) <= ${sweepNow}::timestamptz - pg_catalog.make_interval(days => e.reminder_first_days)
+              )
+              OR (
+                s.auto_reminder_count > 0
+                AND s.last_auto_reminded_at IS NOT NULL
+                AND s.last_auto_reminded_at <= ${sweepNow}::timestamptz - pg_catalog.make_interval(days => e.reminder_repeat_days)
+              )
+            )
+        )`,
+      )
+      .orderBy(sql`COALESCE(e.sent_at, e.created_at) ASC`)
+      .orderBy('e.id', 'asc')
+      .limit(CADENCE_SWEEP_BATCH)
+      .forUpdate()
+      .skipLocked()
+      .execute();
+
+    if (dueEnvelopes.length === 0) {
+      ctx.audit({ envelopesReminded: 0, remindedSigners: 0, queuedEmails: 0, suppressedEmails: 0 });
+      return {
+        envelopesReminded: 0,
+        remindedSigners: 0,
+        queuedEmails: 0,
+        suppressedEmails: 0,
+        remindedEnvelopeIds: [],
+      };
+    }
+
+    const dueIds = dueEnvelopes.map((e) => e.id);
+    const idsWithoutDirectFk = dueEnvelopes.filter((e) => e.direct_link_id == null).map((e) => e.id);
+
+    const directGenesisSet = new Set<string>();
+    if (idsWithoutDirectFk.length > 0) {
+      const genesisRows = await ctx.trx
+        .selectFrom('ludy_sign.signing_event')
+        .select(['envelope_id', 'actor_label'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', 'in', idsWithoutDirectFk)
+        .where('seq', '=', 1)
+        .execute();
+      for (const g of genesisRows) {
+        if (g.actor_label === 'system:sign-direct-link') {
+          directGenesisSet.add(g.envelope_id);
+        }
+      }
+    }
+
+    const allSigners = await ctx.trx
+      .selectFrom('ludy_sign.signer')
+      .select([
+        'id',
+        'envelope_id',
+        'routing_order',
+        'signer_role',
+        'role_label',
+        'email',
+        'delivery_mode',
+        'status',
+        'viewed_at',
+        'otp_verified_at',
+        'token_last_reminded_at',
+        'pre_expiry_reminded_at',
+        'auto_reminder_count',
+        'last_auto_reminded_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', 'in', dueIds)
+      .orderBy('envelope_id', 'asc')
+      .orderBy('routing_order', 'asc')
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+
+    const signersByEnvelope = new Map<string, typeof allSigners>();
+    for (const s of allSigners) {
+      const list = signersByEnvelope.get(s.envelope_id);
+      if (list) {
+        list.push(s);
+      } else {
+        signersByEnvelope.set(s.envelope_id, [s]);
+      }
+    }
+
+    let orgName: string | null = null;
+    let envelopesReminded = 0;
+    let remindedSigners = 0;
+    let queuedEmails = 0;
+    let suppressedEmails = 0;
+    const remindedEnvelopeIds: string[] = [];
+
+    for (const env of dueEnvelopes) {
+      const isDirectLinkEnvelope = env.direct_link_id != null || directGenesisSet.has(env.id);
+      const signers = signersByEnvelope.get(env.id) ?? [];
+
+      const eligible = selectCadenceEligibleSigners(env, signers, {
+        isDirectLinkEnvelope,
+        now: sweepNow,
+      });
+      if (eligible.length === 0) continue;
+
+      const stampedRows = await ctx.trx
+        .updateTable('ludy_sign.signer')
+        .set({
+          auto_reminder_count: sql<number>`auto_reminder_count + 1`,
+          last_auto_reminded_at: sweepNow,
+          updated_at: sweepNow,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', env.id)
+        .where(
+          'id',
+          'in',
+          eligible.map((s) => s.id),
+        )
+        .where('auto_reminder_count', '<', env.reminder_max_count)
+        .where('status', 'in', ['pending', 'viewed'])
+        .returning(['id', 'auto_reminder_count'])
+        .execute();
+
+      const stampedMap = new Map(stampedRows.map((r) => [r.id, r.auto_reminder_count]));
+      const stampedSigners = eligible.filter((s) => stampedMap.has(s.id));
+      if (stampedSigners.length === 0) continue;
+
+      if (orgName === null) {
+        const tenant = await ctx.trx
+          .selectFrom('ludy_kernel.tenant')
+          .select('name')
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirstOrThrow();
+        orgName = tenant.name;
+      }
+
+      const expiresAtIso = env.expires_at ? new Date(env.expires_at).toISOString() : null;
+      let envQueued = 0;
+      let envSuppressed = 0;
+      for (const s of stampedSigners) {
+        if (!s.email) continue;
+        const mail = await queueSignInviteEmail(ctx, {
+          source: SIGN_CADENCE_REMIND_MAIL_SOURCE,
+          templateKey: SIGN_REMIND_MAIL_TEMPLATE,
+          orgName,
+          envelopeId: env.id,
+          signerId: s.id,
+          signerRole: s.signer_role === 'approver' ? 'approver' : 'signer',
+          to: s.email,
+          docTitle: env.title,
+          roleLabel: s.role_label,
+          expiresAt: expiresAtIso,
+          ...(env.reminder_custom_note ? { reminderNote: env.reminder_custom_note } : {}),
+        });
+        if (mail.status === 'suppressed') {
+          envSuppressed += 1;
+        } else {
+          envQueued += 1;
+        }
+      }
+
+      const reminderCounts: Record<string, number> = {};
+      for (const s of stampedSigners) {
+        reminderCounts[s.id] = stampedMap.get(s.id) ?? s.auto_reminder_count + 1;
+      }
+
+      await appendSigningEvent(ctx.trx, {
+        orgId: ctx.orgId,
+        envelopeId: env.id,
+        signerId: stampedSigners.length === 1 ? stampedSigners[0]!.id : null,
+        eventType: 'signer_auto_reminded',
+        actorType: 'system',
+        actorLabel: ctx.actor.type === 'system' ? `system:${ctx.actor.component}` : 'system',
+        documentSha256: env.source_sha256,
+        payloadJson: {
+          signerIds: stampedSigners.map((s) => s.id),
+          reminderCounts,
+          queuedCount: envQueued,
+          suppressedCount: envSuppressed,
+          hasCustomNote: env.reminder_custom_note !== null,
         },
         occurredAt: sweepNow,
       });

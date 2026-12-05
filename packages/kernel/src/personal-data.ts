@@ -1217,6 +1217,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_org',
     reason: "Organization's own default eSign email greeting template (#6410); deleted on reset or org purge",
   },
+  'ludy_sign.reminder_settings.default_reminder_note': {
+    kind: 'free_text',
+    handling: 'keep_org',
+    reason: "Organization's own default eSign auto-reminder note (#6519); deleted on reset or org purge",
+  },
+  'ludy_sign.envelope.reminder_custom_note': {
+    kind: 'free_text',
+    handling: 'keep_org',
+    reason: 'Sender-configured reminder note attached to an eSign envelope (#6519); purged on org deletion',
+  },
   'ludy_sign.envelope_deposit.snapshot_bank_code': {
     kind: 'other',
     handling: 'keep_record',

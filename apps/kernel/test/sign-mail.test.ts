@@ -429,4 +429,53 @@ describe('sign completed mail template attachments', () => {
     expect(customMsgRendered?.html).toContain('border-top:4px solid #0f172a');
     expect(customMsgRendered?.html).toContain('background:#0f172a');
   });
+
+  it('prioritizes reminderNote over envelope message and defaultEmailGreeting on sign.remind while preserving branding and escaping XSS (#6519)', async () => {
+    const signerId = '0198f3a2-7b1c-7d2e-8f3a-123456789ccf';
+    const rawToken = 'C'.repeat(43);
+    const branding = {
+      displayName: 'Cong ty Minh Anh',
+      accentColor: '#0f766e',
+      footerText: 'Bo phan phap che',
+      defaultEmailGreeting: 'Loi chao mac dinh tu branding',
+      hideLudyBadge: true,
+    };
+
+    const rendered = await signMailTemplates[SIGN_REMIND_MAIL_TEMPLATE]!.render({
+      messageId: '0198f3a2-7b1c-7d2e-8f3a-123456789cd1',
+      subject: 'Nhac ky gap: Hop dong dich vu 2026',
+      payload: {
+        lang: 'vi',
+        orgName: 'Cong ty ABC',
+        envelopeId: ENV_ID,
+        signerId,
+        docTitle: 'Hop dong dich vu 2026',
+        roleLabel: 'Giam doc',
+        reminderNote: 'Vui long ky trong hom nay <script>alert(1)</script>\u202E',
+        expiresAt: null,
+      },
+      publicUrl: 'https://app.example.test',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: (async () => ({
+        token: rawToken,
+        signerName: 'Nguyen Van A',
+        signerRole: 'signer',
+        message: 'Loi nhan goc cua phong bi',
+        branding,
+      })) as MailTemplateInput['execute'],
+    });
+
+    expect(rendered).not.toBeNull();
+    expect(rendered?.subject).toBe('Nhac ky gap: Hop dong dich vu 2026');
+    expect(rendered?.fromName).toBe('Cong ty Minh Anh');
+    expect(rendered?.html).toContain('border-top:4px solid #0f766e');
+    expect(rendered?.html).toContain('background:#0f766e');
+    expect(rendered?.text).toContain('Loi nhan: Vui long ky trong hom nay <script>alert(1)</script>');
+    expect(rendered?.text).not.toContain('\u202E');
+    expect(rendered?.text).not.toContain('Loi nhan goc cua phong bi');
+    expect(rendered?.text).not.toContain('Loi chao mac dinh tu branding');
+    expect(rendered?.html).toContain('Vui long ky trong hom nay &lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(rendered?.html).not.toContain('<script>');
+  });
 });

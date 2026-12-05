@@ -510,6 +510,8 @@ import {
   zSignEnvelopeListResult,
   zSignEnvelopeRemindInput,
   zSignEnvelopeRemindResult,
+  zSignEnvelopeReminderScheduleSetInput,
+  zSignEnvelopeReminderScheduleSetResult,
   zSignEnvelopeSendInput,
   zSignEnvelopeSendResult,
   zSignEnvelopeSharedSummarySetInput,
@@ -643,6 +645,11 @@ import {
   zSignBrandingSaveResult,
   zSignInviteDraftInput,
   zSignInviteDraftResult,
+  zSignReminderSettingsGetResult,
+  zSignReminderSettingsResetInput,
+  zSignReminderSettingsResetResult,
+  zSignReminderSettingsSaveInput,
+  zSignReminderSettingsSaveResult,
 } from './sign.ts';
 import {
   zSignBulkCancelInput,
@@ -1168,6 +1175,7 @@ export const signContract = {
     shared_summary_set: oc.input(zSignEnvelopeSharedSummarySetInput).output(zSignEnvelopeSharedSummarySetResult),
     send: oc.input(zSignEnvelopeSendInput).output(zSignEnvelopeSendResult),
     remind: oc.input(zSignEnvelopeRemindInput).output(zSignEnvelopeRemindResult),
+    reminder_schedule_set: oc.input(zSignEnvelopeReminderScheduleSetInput).output(zSignEnvelopeReminderScheduleSetResult),
     void: oc.input(zSignEnvelopeVoidInput).output(zSignEnvelopeVoidResult),
     acknowledge_decline: oc.input(zSignEnvelopeAcknowledgeDeclineInput).output(zSignEnvelopeAcknowledgeDeclineResult),
     document: {
@@ -1308,6 +1316,11 @@ export const signContract = {
     get: oc.output(zSignBrandingGetResult),
     save: oc.input(zSignBrandingSaveInput).output(zSignBrandingSaveResult),
     reset: oc.input(zSignBrandingResetInput).output(zSignBrandingResetResult),
+  },
+  reminderSettings: {
+    get: oc.output(zSignReminderSettingsGetResult),
+    save: oc.input(zSignReminderSettingsSaveInput).output(zSignReminderSettingsSaveResult),
+    reset: oc.input(zSignReminderSettingsResetInput).output(zSignReminderSettingsResetResult),
   },
   deposit: {
     set: oc.input(zSignEnvelopeDepositSetInput).output(zSignEnvelopeDepositRecord),

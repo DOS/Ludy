@@ -7958,6 +7958,9 @@ export function createRpcHandler(
         shared_summary_set: os.sign.envelope.shared_summary_set.handler(signCommand('sign.envelope.shared_summary_set')),
         send: os.sign.envelope.send.handler(signNoIdempotencyCommand('sign.envelope.send')),
         remind: os.sign.envelope.remind.handler(signCommand('sign.envelope.remind')),
+        reminder_schedule_set: os.sign.envelope.reminder_schedule_set.handler(
+          signCommand('sign.envelope.reminder_schedule_set'),
+        ),
         void: os.sign.envelope.void.handler(signCommand('sign.envelope.void')),
         acknowledge_decline: os.sign.envelope.acknowledge_decline.handler(signCommand('sign.envelope.acknowledge_decline')),
         document: {
@@ -8570,6 +8573,13 @@ export function createRpcHandler(
         ),
         save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
         reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
+      },
+      reminderSettings: {
+        get: os.sign.reminderSettings.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.reminder_settings.get', {}, { actor, orgId })),
+        ),
+        save: os.sign.reminderSettings.save.handler(signCommand('sign.reminder_settings.save')),
+        reset: os.sign.reminderSettings.reset.handler(signCommand('sign.reminder_settings.reset')),
       },
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),
