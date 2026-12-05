@@ -818,7 +818,7 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
     expect(capVi).toContain('data-testid="hr-ot-ytd-near-badge"');
 
     const capEn = wrap(<HrAnnualOvertimeCapPanel legalEntityId={leId} year={year} />, 'en');
-    expect(capEn).toContain(enMessages.hrAttendance.annualOvertimeCap.statusNearCap);
+    expect(capEn.replaceAll('&gt;', '>')).toContain(enMessages.hrAttendance.annualOvertimeCap.statusNearCap);
     expect(viMessages.hrAttendance.holidayCalendar.title).toContain('Lịch nghỉ lễ');
   });
 });
