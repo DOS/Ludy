@@ -30,6 +30,8 @@ export const MISA_AMIS_CHANNEL_PROVIDER = 'accounting_misa_amis';
 // MISA ASP's own provider id (#4111, S2 of #4103): its access code is sealed under this binding, so the code of one product is never opened as the other's.
 export const MISA_ASP_CHANNEL_PROVIDER = 'accounting_misa_asp';
 export const misaChannelProvider = (product: MisaAmisProduct): string => (product === 'asp' ? MISA_ASP_CHANNEL_PROVIDER : MISA_AMIS_CHANNEL_PROVIDER);
+// Whether a channel provider id is one of the two MISA accounting connections (#6694): the expiry notice of finance and the worker's route to it take exactly these two ids, no other `accounting_` one.
+export const isMisaChannelProvider = (provider: string): boolean => provider === MISA_AMIS_CHANNEL_PROVIDER || provider === MISA_ASP_CHANNEL_PROVIDER;
 
 export const misaAmisConnectionTarget = defineQuery({
   name: 'finance.misa_amis_connection.target',

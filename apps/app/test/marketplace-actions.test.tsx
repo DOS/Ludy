@@ -380,6 +380,28 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
     expect(render({ ...base, settlements: [{ ...one, months: ['2026-09', '2026-10'] }] })).toContain('data-testid="marketplace-post"');
   });
 
+  it('warns beside the post button when a month has an 8% rate outside the reduced-rate period, and never blocks the post (#6639)', () => {
+    const base = FULL();
+    const one = base.settlements[0]!;
+    const warned = { ...base, settlements: [{ ...one, months: ['2027-01'], reducedRateOutsideMonths: ['2027-01'] }] };
+    const html = render(warned);
+    expect(html).toContain('data-testid="marketplace-reduced-rate-outside"');
+    expect(html).toContain('The VAT of 2027-01 is split at 8% on a day outside the reduced-rate period.');
+    // The post button is still there: a rate row is a person's confirmation and the warning only tells.
+    expect(html).toContain('data-testid="marketplace-post"');
+    expect(html).toContain('Ask an owner or admin to enter it.');
+    expect(render(warned, 'vi')).toContain('Thuế GTGT của 2027-01 đang tách ở mức 8% cho ngày giao nằm ngoài thời gian giảm thuế.');
+    // An owner or admin gets the link to the rate rows.
+    cache.current.setQueryData(['org', 'get'], { role: 'owner' });
+    expect(render(warned)).toContain('/settings/accounting');
+    cache.current.removeQueries({ queryKey: ['org', 'get'] });
+    // No warning without the field, or with an empty list.
+    expect(render(base)).not.toContain('marketplace-reduced-rate-outside');
+    expect(render({ ...base, settlements: [{ ...one, reducedRateOutsideMonths: [] }] })).not.toContain('marketplace-reduced-rate-outside');
+    // A settlement that waits for a rate row shows that wait, not the warning.
+    expect(render({ ...base, settlements: [{ ...one, months: ['2027-01'], waitingVatMonths: ['2027-01'], reducedRateOutsideMonths: ['2027-01'] }] })).not.toContain('marketplace-reduced-rate-outside');
+  });
+
   it('shows a settlement whose delivery months span a books switch with an explanation and no post button (#5443, #5337)', () => {
     const base = FULL();
     const one = base.settlements[0]!;

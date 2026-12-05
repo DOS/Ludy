@@ -57,7 +57,7 @@ const wrap = (node: ReactNode) => (
     </IntlProvider>
   </QueryClientProvider>
 );
-const briefOf = (over: Partial<BriefFacts> = {}): BriefFacts => ({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true, ...over });
+const briefOf = (over: Partial<BriefFacts> = {}): BriefFacts => ({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true, ...over });
 const todayOf = (events: AgendaEvent[], briefs: Record<string, BriefFacts> = {}, totalMinutes = 60) => ({ enabled: true, totalMinutes, items: events.map((e) => ({ event: e, brief: briefs[e.id] ?? briefOf() })) });
 const reset = () => {
   client.current.clear();

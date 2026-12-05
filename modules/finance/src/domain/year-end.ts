@@ -68,6 +68,8 @@ export interface YearEndReads {
   balances: number;
   // Asset months of the year (through the last month that has ended) with no depreciation line, or null when the entity keeps no fixed asset or prepaid cost.
   assetMonthsOpen: number | null;
+  // Purchase lines booked to 211, 213 or 242 by the year's last day that no register entry names (#6641); 0 or absent when there is none. A person has to enter them before anything is depreciated.
+  unregisteredAssets?: number;
   // The entity keeps stock, and a confirmed count dated in December of the year exists.
   stockKept: boolean;
   stockCounted: boolean;
@@ -90,10 +92,14 @@ const one = (key: YearEndKey, done: boolean, waiting: boolean, due: string | nul
 export function buildYearEnd(legalEntityId: string, year: number, today: string, reads: YearEndReads): YearEnd {
   const fyEndMonth = reads.tax.fiscalYearEndMonth;
   const over = yearOver(year, today, fyEndMonth);
+  const unregistered = reads.unregisteredAssets ?? 0;
   const rows: Record<YearEndKey, YearEndItem> = {
     balances: reads.balances > 0 ? item('balances', 'open', false, reads.balances) : item('balances', 'done', false, 0),
     depreciation:
-      reads.assetMonthsOpen === null
+      unregistered > 0
+        ? // Purchase lines on an asset account that the register does not know: open and ready now, even when the register is empty (then no month is open), and they say how many.
+          { ...item('depreciation', 'open', false, reads.assetMonthsOpen ?? 0), unregistered }
+        : reads.assetMonthsOpen === null
         ? na('depreciation')
         : reads.assetMonthsOpen > 0
           ? item('depreciation', 'open', false, reads.assetMonthsOpen)

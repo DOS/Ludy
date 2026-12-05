@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { brandName } from '../i18n/brand.ts';
-import { auth, authErrorText, authFailure, type AuthFailure, verifySecondFactor } from '../lib/auth.ts';
+import { auth, authErrorText, authFailure, oauthSignInConfig, redirectOauthMfa, type AuthFailure, verifySecondFactor } from '../lib/auth.ts';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -24,9 +24,11 @@ function failureOf(error: unknown): AuthFailure {
 }
 
 // The signed-in user's Supabase Auth MFA factors; `totp` lists the verified ones.
+// Disabled when OAuth App sign-in is active (#6650): Supabase Auth refuses `/factors` for OAuth client access tokens.
 export function useFactors() {
   return useQuery({
     queryKey: ['auth', 'factors'],
+    enabled: !oauthSignInConfig(),
     queryFn: async () => {
       const { data, error } = await auth().mfa.listFactors();
       if (error) throw error;
@@ -35,10 +37,45 @@ export function useFactors() {
   });
 }
 
+// Redirect button shared by OAuth MFA challenge and step-up flows (#6650).
+function OauthMfaAction({
+  label,
+  returnPath,
+}: {
+  label: string;
+  returnPath?: string;
+}) {
+  const t = useTranslations('twoFactor');
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function start() {
+    setBusy(true);
+    setFailed(false);
+    try {
+      await redirectOauthMfa(returnPath);
+    } catch {
+      setFailed(true);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      {failed && <ErrorText>{t('oauthRedirectFailed')}</ErrorText>}
+      <Button type="button" size="lg" className="min-h-11 w-full" disabled={busy} onClick={() => void start()}>
+        {busy ? t('checking') : label}
+      </Button>
+    </div>
+  );
+}
+
 // Verifies a code from the user's authenticator app, which raises the session to aal2.
-export function MfaChallengeForm({ onVerified }: { onVerified: () => Promise<void> | void }) {
+// Under OAuth App sign-in (#6650), redirects to the identity provider instead of calling `/factors/*`.
+export function MfaChallengeForm({ onVerified, returnPath }: { onVerified: () => Promise<void> | void; returnPath?: string }) {
   const root = useTranslations();
   const t = useTranslations('twoFactor');
+  const oauth = oauthSignInConfig();
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   // The code field names the error under it (#1515), and takes the focus back after a refused code.
@@ -46,6 +83,16 @@ export function MfaChallengeForm({ onVerified }: { onVerified: () => Promise<voi
   const codeInput = useRef<HTMLInputElement>(null);
   // A Supabase Auth failure, or 'noFactor'; worded at render.
   const [error, setError] = useState<AuthFailure | 'noFactor' | null>(null);
+
+  if (oauth) {
+    const provider = oauth.name ?? t('oauthProviderFallback');
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">{t('oauthSignInIntro', { provider })}</p>
+        <OauthMfaAction label={t('oauthSignInButton', { provider })} returnPath={returnPath ?? '/'} />
+      </div>
+    );
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -100,6 +147,7 @@ export function MfaChallengeForm({ onVerified }: { onVerified: () => Promise<voi
 export function TwoFactorCard({ onEnabled, bare = false }: { onEnabled?: () => void; bare?: boolean }) {
   const root = useTranslations();
   const t = useTranslations('twoFactor');
+  const oauth = oauthSignInConfig();
   const factors = useFactors();
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
   const [code, setCode] = useState('');
@@ -112,6 +160,19 @@ export function TwoFactorCard({ onEnabled, bare = false }: { onEnabled?: () => v
   const codeInput = useRef<HTMLInputElement>(null);
   const [notice, setNotice] = useState<'enabled' | 'disabled' | null>(null);
   const verified = factors.data?.totp ?? [];
+
+  const Frame = bare ? 'div' : Card;
+  if (oauth) {
+    const provider = oauth.name ?? t('oauthProviderFallback');
+    return (
+      <Frame className={bare ? 'block' : 'block p-4'}>
+        {!bare && <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>}
+        <p className={bare ? 'text-sm text-muted-foreground' : 'mt-2 text-sm text-muted-foreground'}>
+          {t('oauthManagedIntro', { provider })}
+        </p>
+      </Frame>
+    );
+  }
 
   async function run(action: () => Promise<AuthFailure | null>) {
     setBusy(true);
@@ -172,7 +233,6 @@ export function TwoFactorCard({ onEnabled, bare = false }: { onEnabled?: () => v
     });
   };
 
-  const Frame = bare ? 'div' : Card;
   return (
     <Frame className={bare ? 'block' : 'block p-4'}>
       {!bare && (
@@ -267,16 +327,30 @@ export function StepUpPrompt({
   enroll?: boolean;
 }) {
   const root = useTranslations();
+  const tTwoFactor = useTranslations('twoFactor');
   const t = useTranslations('twoFactor.stepUp');
+  const oauth = oauthSignInConfig();
   const factors = useFactors();
-  if (factors.isLoading) return <CardSkeleton className="max-w-sm" />;
-  if (factors.error) return <ErrorText>{authErrorText(failureOf(factors.error), root)}</ErrorText>;
   const pending = <p className="text-sm text-muted-foreground">{t('pending', { action })}</p>;
   const cancel = onCancel && (
     <Button type="button" variant="ghost" onClick={onCancel}>
       {t('cancel')}
     </Button>
   );
+  if (oauth) {
+    const provider = oauth.name ?? tTwoFactor('oauthProviderFallback');
+    return (
+      <Card className="block max-w-sm space-y-3 p-4">
+        <p className="text-sm font-medium text-foreground">{t('title')}</p>
+        <p className="text-sm text-muted-foreground">{t('oauthIntro', { provider })}</p>
+        {pending}
+        <OauthMfaAction label={t('oauthButton', { provider })} />
+        {cancel}
+      </Card>
+    );
+  }
+  if (factors.isLoading) return <CardSkeleton className="max-w-sm" />;
+  if (factors.error) return <ErrorText>{authErrorText(failureOf(factors.error), root)}</ErrorText>;
   if ((factors.data?.totp.length ?? 0) > 0) {
     return (
       <Card className="block max-w-sm space-y-3 p-4">
@@ -315,7 +389,9 @@ export function StepUpDialog({
   returnFocus?: () => HTMLElement | null;
 }) {
   const root = useTranslations();
+  const tTwoFactor = useTranslations('twoFactor');
   const t = useTranslations('twoFactor.stepUp');
+  const oauth = oauthSignInConfig();
   const factors = useFactors();
   const enrolled = (factors.data?.totp.length ?? 0) > 0;
   // Closing the dialog ends the attempt: a code or an enrollment that finishes afterwards, even once the dialog is open again, must not repeat the refused request
@@ -329,6 +405,7 @@ export function StepUpDialog({
   );
   const mine = attempt.current;
   const verified = () => (attempt.current === mine ? onVerified() : undefined);
+  const provider = oauth ? (oauth.name ?? tTwoFactor('oauthProviderFallback')) : '';
   return (
     <Dialog
       open={open}
@@ -340,13 +417,21 @@ export function StepUpDialog({
     >
       <DialogContent closeLabel={root('common.close')} finalFocus={() => returnFocus?.() ?? true}>
         <DialogHeader>
-          <DialogTitle>{factors.isSuccess && !enrolled ? t('enrollTitle') : t('title')}</DialogTitle>
-          <DialogDescription>{factors.isSuccess && !enrolled ? t('enrollHere') : t('recent')}</DialogDescription>
+          <DialogTitle>{!oauth && factors.isSuccess && !enrolled ? t('enrollTitle') : t('title')}</DialogTitle>
+          <DialogDescription>
+            {oauth ? t('oauthIntro', { provider }) : factors.isSuccess && !enrolled ? t('enrollHere') : t('recent')}
+          </DialogDescription>
         </DialogHeader>
         <p className="text-sm text-muted-foreground">{t('pending', { action })}</p>
-        {factors.isLoading && <CardSkeleton />}
-        {factors.error && <ErrorText>{authErrorText(failureOf(factors.error), root)}</ErrorText>}
-        {factors.isSuccess && (enrolled ? <MfaChallengeForm onVerified={verified} /> : <TwoFactorCard bare onEnabled={verified} />)}
+        {oauth ? (
+          <OauthMfaAction label={t('oauthButton', { provider })} />
+        ) : (
+          <>
+            {factors.isLoading && <CardSkeleton />}
+            {factors.error && <ErrorText>{authErrorText(failureOf(factors.error), root)}</ErrorText>}
+            {factors.isSuccess && (enrolled ? <MfaChallengeForm onVerified={verified} /> : <TwoFactorCard bare onEnabled={verified} />)}
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

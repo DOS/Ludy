@@ -119,10 +119,29 @@ describe('starting the sign-in', () => {
   });
 
   it('drops any query the configured endpoint carried: nothing there stands in for a parameter it sets', async () => {
-    const address = new URL(await startOauthLogin({ ...CONFIG, authorizeUrl: `${CONFIG.authorizeUrl}?client_id=evil&state=evil&scope=admin` }, { origin: ORIGIN, returnPath: '/', storage: memory() }));
+    const address = new URL(await startOauthLogin({ ...CONFIG, authorizeUrl: `${CONFIG.authorizeUrl}?client_id=evil&state=evil&scope=admin&prompt=none` }, { origin: ORIGIN, returnPath: '/', storage: memory() }));
     expect(address.searchParams.getAll('client_id')).toEqual([CLIENT_ID]);
     expect(address.searchParams.getAll('scope')).toEqual(['openid email profile']);
     expect(address.searchParams.get('state')).not.toBe('evil');
+    expect(address.searchParams.has('prompt')).toBe(false);
+  });
+
+  it('sets prompt=login when requested for MFA re-verification while keeping PKCE, state and returnPath intact (#6650)', async () => {
+    const storage = memory();
+    const address = new URL(
+      await startOauthLogin(CONFIG, { origin: ORIGIN, returnPath: '/o/acme/settings?tab=security', storage, prompt: 'login' }),
+    );
+    const p = address.searchParams;
+    expect(p.get('prompt')).toBe('login');
+    expect(p.get('response_type')).toBe('code');
+    expect(p.get('client_id')).toBe(CLIENT_ID);
+    expect(p.get('redirect_uri')).toBe(`${ORIGIN}/oauth-login/callback`);
+    expect(p.get('scope')).toBe('openid email profile');
+    expect(p.get('code_challenge_method')).toBe('S256');
+    const kept = JSON.parse(storage.data.get(OAUTH_STORAGE_KEY) ?? '{}') as { verifier: string; state: string; returnPath: string };
+    expect(p.get('state')).toBe(kept.state);
+    expect(p.get('code_challenge')).toBe(await pkceChallenge(kept.verifier));
+    expect(kept.returnPath).toBe('/o/acme/settings?tab=security');
   });
 });
 

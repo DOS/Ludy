@@ -35,7 +35,7 @@ const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
 // The fixed label of each item and what it depends on, as the prompt gives them (English: the instructions are English whatever language the note is written in).
 const LABEL: Record<YearEndKey, string> = {
   balances: 'Customer, supplier, unearned revenue and advance balances that sit on the unusual side at the year end and need a person to look at them',
-  depreciation: 'Depreciation and allocation of fixed assets and prepaid costs not posted for the months that have ended',
+  depreciation: 'Fixed assets and prepaid costs not yet entered in the register (purchase lines booked to an asset account), or their depreciation and allocation not posted for the months that have ended',
   stock_count: 'The stock count at the year end has not been confirmed',
   closing_entry: 'The year-closing entry to the result account has not been made',
   months_locked: 'The period lock does not cover the whole year',

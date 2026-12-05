@@ -218,6 +218,17 @@ describe('the risk of the commands of running ads (#2294)', () => {
     expect(byName().get('ads.campaign.launch')).toMatchObject({ risk: 'R3', sideEffect: 'financial', access: 'proposal' });
   });
 
+  it('keeps the automatic Boost (W6, #6511) one R3 proposal command asked for by an owner, a way to switch it off for owners and admins, and a system-only run, none of them for an agent', () => {
+    expect(byName().get('ads.autoboost.enable')).toMatchObject({ risk: 'R3', sideEffect: 'financial', access: 'proposal' });
+    expect(byName().get('ads.autoboost.prepare_enable')).toMatchObject({ risk: 'R1', sideEffect: 'internal', access: ['owner'] });
+    expect(byName().get('ads.autoboost.disable')).toMatchObject({ risk: 'R2', sideEffect: 'external', access: ['owner', 'admin'] });
+    expect(byName().get('ads.autoboost.run_one')).toMatchObject({ risk: 'R3', sideEffect: 'financial', access: 'system' });
+    expect([...byName().keys()].filter((name) => name.startsWith('ads.autoboost.')).sort()).toEqual(['ads.autoboost.disable', 'ads.autoboost.enable', 'ads.autoboost.prepare_enable', 'ads.autoboost.run_one']);
+    for (const name of ['ads.autoboost.enable', 'ads.autoboost.prepare_enable', 'ads.autoboost.disable', 'ads.autoboost.run_one']) {
+      expect(byName().get(name)?.agent, name).toBeUndefined();
+    }
+  });
+
   it('keeps the issue of a sales e-invoice (#2502) an R3 legal proposal command asked for through an R1 preparer of owners, admins and members, and no agent either', () => {
     expect(byName().get('finance.einvoice.issue')).toMatchObject({ risk: 'R3', sideEffect: 'legal', access: 'proposal' });
     expect(byName().get('finance.einvoice.prepare_issue')).toMatchObject({ risk: 'R1', sideEffect: 'internal', access: ['owner', 'admin', 'member'] });

@@ -2,6 +2,7 @@
 // - finance.fixed_asset.create (R1, audited): an entry, by hand or from an approved purchase line.
 // - finance.fixed_asset.end (R1, audited): stops a schedule early (disposed of, written off); the month named still counts.
 // - finance.fixed_assets.list: the register with what was posted and what is left.
+// - finance.fixed_assets.unregistered: the purchase lines in force booked to 211, 213 or 242 that no register entry names (#6641; the lines of a replacement that an earlier entry covers are not asked for, and the lines of an adjustment invoice are marked, #6654), so a person can enter them; a read, nothing is created.
 // - finance.depreciation.prepare: a user names a month through kernel.proposal.request; this reads the register and
 //   builds one general journal voucher dated the month's last day, Dr expense / Cr 214x (fixed assets) or 242
 //   (prepaid costs), grouped by account, with each asset's amount. It writes nothing; it refuses a locked month and a
@@ -21,8 +22,10 @@ import {
   zFixedAssetCreate,
   zFixedAssetEnd,
   zId,
+  UNREGISTERED_ASSET_LINES_MAX,
   type DepreciationProposal,
   type FixedAsset,
+  type UnregisteredAssets,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -255,6 +258,113 @@ export const fixedAssetsQuery = defineQuery({
   },
 });
 
+// Whether the document `d` stands in for an earlier one that a register entry names (#6654): `d` replaces a voided document, either the same supplier invoice recorded again (replaces_document_id) or a replacement invoice
+// of the supplier (correction_kind 'replacement', corrects_document_id), and an entry of the register names that voided document or one before it in the chain (a replacement that was itself replaced). The replacement's
+// cost is then in the register through that entry, so its lines are not asked for again: entering them would make a second asset. An adjustment invoice is no replacement (its original stays in force) and is not here.
+// The chain stops at 10 links; the recursive term reads the org from the CTE's own columns and not from the outer query (a recursive term must not hold an outer reference). The entry keeps its source: nothing is re-pointed.
+const COVERED_BY_EARLIER_ENTRY = sql<boolean>`(
+  (d.replaces_document_id IS NOT NULL OR d.correction_kind = 'replacement')
+  AND EXISTS (
+    WITH RECURSIVE earlier(id, org_id, depth) AS (
+      SELECT p.id, p.org_id, 1
+      FROM ludy_finance.purchase_document p
+      WHERE p.org_id = d.org_id AND (p.id = d.replaces_document_id OR (d.correction_kind = 'replacement' AND p.id = d.corrects_document_id))
+      UNION ALL
+      SELECT p.id, e.org_id, e.depth + 1
+      FROM earlier e
+      JOIN ludy_finance.purchase_document cur ON cur.org_id = e.org_id AND cur.id = e.id
+      JOIN ludy_finance.purchase_document p ON p.org_id = e.org_id AND (p.id = cur.replaces_document_id OR (cur.correction_kind = 'replacement' AND p.id = cur.corrects_document_id))
+      WHERE e.depth < 10
+    )
+    SELECT 1
+    FROM earlier e
+    JOIN ludy_finance.purchase_document_void v ON v.org_id = e.org_id AND v.document_id = e.id
+    JOIN ludy_finance.fixed_asset f ON f.org_id = e.org_id AND f.source_document_id = e.id
+  )
+)`;
+
+// The purchase lines of one legal entity that belong in the register and are not in it (#6641): a line of a live purchase (not voided) booked to a fixed asset account (211, 213) or to 242, of a positive amount, that no
+// register entry names as its source (an entry that was stopped early still names it). `until` keeps the invoices dated on or before that day (the year-end check). Nothing is created: the person decides, and
+// finance.fixed_asset.create takes the line as `source`. The lines of a replacement that an earlier entry already covers (COVERED_BY_EARLIER_ENTRY, #6654) are left out, or only they are (`coverage` 'covered'), to be counted.
+const ASSET_ACCOUNT_PREFIXES = ['211', '213', '242'] as const;
+function unregisteredLines(ctx: QueryContext, legalEntityId: string, until?: string, coverage: 'uncovered' | 'covered' = 'uncovered') {
+  const lines = ctx.trx
+    .selectFrom('ludy_finance.purchase_line as l')
+    .innerJoin('ludy_finance.purchase_document as d', (join) => join.onRef('d.org_id', '=', 'l.org_id').onRef('d.id', '=', 'l.document_id'))
+    .where('l.org_id', '=', ctx.orgId)
+    .where('d.legal_entity_id', '=', legalEntityId)
+    .where('d.direction', '=', 'purchase')
+    .where('l.amount', '>', '0')
+    .where((eb) => eb.or(ASSET_ACCOUNT_PREFIXES.map((prefix) => eb('l.debit_account', 'like', `${prefix}%`))))
+    .where(({ not, exists, selectFrom }) =>
+      not(exists(selectFrom('ludy_finance.purchase_document_void as v').select('v.document_id').whereRef('v.org_id', '=', 'd.org_id').whereRef('v.document_id', '=', 'd.id'))),
+    )
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('ludy_finance.fixed_asset as f')
+            .select('f.id')
+            .whereRef('f.org_id', '=', 'l.org_id')
+            .whereRef('f.source_document_id', '=', 'l.document_id')
+            .whereRef('f.source_line_no', '=', 'l.line_no'),
+        ),
+      ),
+    )
+    .where(coverage === 'covered' ? COVERED_BY_EARLIER_ENTRY : sql<boolean>`NOT ${COVERED_BY_EARLIER_ENTRY}`);
+  return until === undefined ? lines : lines.where('d.invoice_date', '<=', until);
+}
+
+// How many such lines the entity has (the year-end checklist counts them, by the invoices up to the year's last day).
+export async function countUnregisteredAssetLines(ctx: QueryContext, legalEntityId: string, until?: string): Promise<number> {
+  const row = await unregisteredLines(ctx, legalEntityId, until)
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .executeTakeFirst();
+  return Number(row?.n ?? 0);
+}
+
+// How many lines of a replacement the list leaves out because an earlier entry covers them (#6654), for the note on the screen.
+async function countCoveredAssetLines(ctx: QueryContext, legalEntityId: string): Promise<number> {
+  const row = await unregisteredLines(ctx, legalEntityId, undefined, 'covered')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .executeTakeFirst();
+  return Number(row?.n ?? 0);
+}
+
+export const unregisteredAssetsQuery = defineQuery({
+  name: 'finance.fixed_assets.unregistered',
+  input: z.object({ legalEntityId: zId.optional() }),
+  access: ALL,
+  handler: async (ctx, input): Promise<UnregisteredAssets> => {
+    // The register of one legal entity (#1280).
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const total = await countUnregisteredAssetLines(ctx, legalEntityId);
+    const covered = await countCoveredAssetLines(ctx, legalEntityId);
+    if (total === 0) return { lines: [], total: 0, covered };
+    const rows = await unregisteredLines(ctx, legalEntityId)
+      .select(['l.document_id', 'l.line_no', 'l.description', 'l.amount', 'l.debit_account', 'd.invoice_date', 'd.correction_kind'])
+      .orderBy('d.invoice_date')
+      .orderBy('l.document_id')
+      .orderBy('l.line_no')
+      .limit(UNREGISTERED_ASSET_LINES_MAX)
+      .execute();
+    return {
+      total,
+      covered,
+      lines: rows.map((r) => ({
+        documentId: r.document_id,
+        lineNo: r.line_no,
+        description: r.description,
+        invoiceDate: r.invoice_date,
+        account: r.debit_account ?? '',
+        amount: canonical(money(r.amount)),
+        kind: r.debit_account?.startsWith('242') ? ('prepaid_cost' as const) : ('fixed_asset' as const),
+        // An adjustment invoice changes the cost of an asset that is already there: the screen says so and offers no new entry (#6654). It is still listed and counted at year end.
+        adjustment: r.correction_kind === 'adjustment',
+      })),
+    };
+  },
+});
+
 // The month's voucher from the register of one legal entity (#1280) as it reads now. Refuses a locked month, a month
 // with nothing to post, and a month already posted.
 async function buildDepreciation(ctx: QueryContext, month: string, legalEntityId: string): Promise<DepreciationProposal> {
@@ -391,4 +501,4 @@ export const exportFixedAssets = defineCommand({
 });
 
 export const fixedAssetCommands = [createFixedAsset, endFixedAsset, prepareDepreciation, recordDepreciation, exportFixedAssets];
-export const fixedAssetQueries = [fixedAssetsQuery];
+export const fixedAssetQueries = [fixedAssetsQuery, unregisteredAssetsQuery];

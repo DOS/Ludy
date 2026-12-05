@@ -12,7 +12,10 @@
 // - learned: the line's distinctive words are the key of a rule a person taught by matching such a line to the party by
 //   hand (#2402); only a hint of the party, a person still makes and approves the voucher;
 // - name: a party's name, without its legal form (Công ty TNHH ...), is written in the description;
-// - balance: a party's open balance (receivable on 131 for money in, payable on 331 for money out) equals the amount.
+// - balance: a party's open balance (receivable on 131 for money in, payable on 331 for money out) equals the amount;
+// - invoice_amount (#6649): the amount is the total of exactly one invoice the org still has open, whether or not its number is written;
+// - invoices_sum (#6649): the amount is the total of two to four of one party's oldest open invoices (SUM_POOL of them are tried).
+// The last two are weaker than everything above, are given only for the one line a person opens, and are never enough for a bulk match.
 // The line's suggestion is the party of the strongest reason when no other party shares that reason; otherwise the
 // candidates are listed and none is chosen.
 import { BANK_MATCH_REASONS, type BankMatchReason } from '@ludy/kernel-contract';
@@ -38,10 +41,39 @@ export interface MatchBalance {
   balance: string;
 }
 
+// The open invoices a weak reason is looked for in, oldest first within a party, and whether the read that gave them is complete (a bound hit means other parties may hold some too, so none is trusted).
+export interface OpenInvoices {
+  invoices: readonly MatchInvoice[];
+  complete: boolean;
+}
+
+// The most of a party's oldest open invoices tried for a sum, and the most invoices in one sum (12 choose up to 4 is at most 781 sums).
+export const SUM_POOL = 12;
+export const SUM_MAX = 4;
+
+// Whether two to SUM_MAX of the first SUM_POOL totals add up to the amount exactly. Bounded: at most 781 sums.
+export function hasInvoiceSum(totals: readonly string[], amount: string): boolean {
+  const target = new Decimal(amount);
+  const values = totals.slice(0, SUM_POOL).map((t) => new Decimal(t)).filter((v) => v.greaterThan(0));
+  const walk = (from: number, size: number, sum: InstanceType<typeof Decimal>): boolean => {
+    if (size >= 2 && sum.equals(target)) return true;
+    if (size === SUM_MAX) return false;
+    for (let i = from; i < values.length; i++) {
+      const value = values[i];
+      if (value === undefined) continue;
+      const next = sum.plus(value);
+      if (next.greaterThan(target)) continue;
+      if (walk(i + 1, size + 1, next)) return true;
+    }
+    return false;
+  };
+  return walk(0, 0, new Decimal(0));
+}
+
 export interface MatchCandidate {
   partyId: string;
   reason: BankMatchReason;
-  // The invoice found in the description, for the invoice reason.
+  // The invoice found in the description, for the invoice reason, or the one open invoice of the amount, for invoice_amount.
   invoice?: { series: string; number: string };
 }
 
@@ -151,6 +183,8 @@ export function matchLine(
   learned: readonly string[] = [],
   // The parties whose learned rule the line's counterparty account number hits (#2402).
   accounts: readonly string[] = [],
+  // The open invoices of the parties that owe at least the amount (#6649), for the two weakest reasons; left out where the line is not the one a person opens.
+  open?: OpenInvoices,
 ): LineMatch {
   const amount = new Decimal(line.amount).abs();
   const known = new Set(parties.map((p) => p.id));
@@ -185,6 +219,18 @@ export function matchLine(
   }
   for (const b of balances) {
     if (new Decimal(b.balance).equals(amount)) add({ partyId: b.partyId, reason: 'balance' });
+  }
+  if (open?.complete) {
+    // Exactly one open invoice of the amount in the whole entity: its party, whether or not its number is written (a number that is written gave `invoice` above).
+    const ofAmount = open.invoices.filter((i) => new Decimal(i.total).equals(amount));
+    const only = ofAmount.length === 1 ? ofAmount[0] : undefined;
+    if (only) add({ partyId: only.partyId, reason: 'invoice_amount', invoice: { series: only.series, number: only.number } });
+    // A set of one party's oldest open invoices that adds up to the amount (a single invoice is the reason above).
+    const byParty = new Map<string, string[]>();
+    for (const invoice of open.invoices) byParty.set(invoice.partyId, [...(byParty.get(invoice.partyId) ?? []), invoice.total]);
+    for (const [partyId, totals] of byParty) {
+      if (hasInvoiceSum(totals, amount.toFixed())) add({ partyId, reason: 'invoices_sum' });
+    }
   }
 
   const candidates = BANK_MATCH_REASONS.flatMap((r) => byReason.get(r) ?? []).slice(0, MAX_CANDIDATES);

@@ -32,6 +32,9 @@ export const zYearEndItem = z.object({
   state: zYearEndState,
   waiting: z.boolean(),
   count: z.number().int().nonnegative(),
+  // Only on `depreciation`, and only when above zero (#6641): the purchase lines booked to an asset account (211, 213, 242) that no register entry names, which the register has to be told of before anything is
+  // depreciated. Absent on every other item and when there is none.
+  unregistered: z.number().int().positive().optional(),
   due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
 });
 export type YearEndItem = z.infer<typeof zYearEndItem>;

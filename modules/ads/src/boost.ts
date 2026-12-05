@@ -49,7 +49,7 @@ function refused(reason: BoostRefusal): DomainError {
 }
 
 // A boost that is waiting for approval or still going (approved and its launch not over): it holds its post.
-const isGoing = (b: { row: DraftRow; state: AdsBoostState }): boolean => b.state === 'waiting_approval' || (b.row.status === 'approved' && !OVER.includes(b.state));
+export const isGoing = (b: { row: DraftRow; state: AdsBoostState }): boolean => b.state === 'waiting_approval' || (b.row.status === 'approved' && !OVER.includes(b.state));
 
 // Where a boost stands, from its draft and its launch: waiting in the Inbox, a draft, or the state of the launch an approved plan left.
 // A launch whose last day has passed in the account's own time is over whatever its row says (a flight that runs out is not a stop): 'ended'. Its last day is the one it HOLDS
@@ -64,7 +64,7 @@ export function boostStateOf(row: DraftRow, waiting: boolean, launch: { state: A
 }
 
 // The drafts of the org that came from these posts and are not discarded, newest change first, with where each stands.
-async function boostsOf(ctx: Pick<QueryContext, 'trx' | 'orgId'>, postIds: readonly string[]) {
+export async function boostsOf(ctx: Pick<QueryContext, 'trx' | 'orgId'>, postIds: readonly string[]) {
   const list = await rows(ctx, { postIds, notDiscarded: true }).limit(200).execute();
   const launches = await launchesOfDrafts(
     ctx,

@@ -139,6 +139,27 @@ suite('the finance MCP reads of the cash forecast and the month-close checklist 
     expect((await o.close('2026-04')).month).toBe('2026-04');
   });
 
+  it('reads the depreciation item of the month like the screen does, as a key, a count and no period, and not before the entity has an asset (#6643)', async () => {
+    const o = await org();
+    // No fixed asset or prepaid cost yet: the item does not apply, so it is absent, not zero.
+    expect(((await o.close('2026-03')).items as Array<{ key: string }>).some((i) => i.key === 'depreciation')).toBe(false);
+    await rows(
+      `INSERT INTO ludy_finance.fixed_asset (org_id, kind, name, cost, asset_account, accumulated_account, expense_account, start_month, months, legal_entity_id)
+       VALUES ($1, 'fixed_asset', 'Máy chủ bí mật', 1200000, '211', '214', '6422', '2026-03-01', 12, $2)`,
+      [o.orgId, o.entity],
+    );
+    const screen = await o.screenClose('2026-03');
+    const seen = await o.close('2026-03');
+    const open = (seen.items as Array<{ key: string; count: number; period: string | null }>).find((i) => i.key === 'depreciation');
+    expect(open).toEqual({ key: 'depreciation', count: 1, period: null });
+    expect(seen.items).toEqual(screen.items.map((i) => ({ key: i.key, count: i.count, period: i.period })));
+    // Before the lock in the screen's fixed order, and nothing of the asset (its name or cost) leaves.
+    const keys = (seen.items as Array<{ key: string }>).map((i) => i.key);
+    expect(keys.indexOf('depreciation')).toBe(keys.indexOf('lock') - 1);
+    expect(JSON.stringify(seen)).not.toContain('Máy chủ');
+    expect(JSON.stringify(seen)).not.toContain('1200000');
+  });
+
   it('refuses both reads for an org with more than one legal entity and answers nothing of the part it could see', async () => {
     const o = await org(true);
     await o.post(10, '111', '511', '50000000');

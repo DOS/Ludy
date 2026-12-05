@@ -23,6 +23,10 @@ export function useMatchText() {
         return t('reason.name');
       case 'balance':
         return t('reason.balance');
+      case 'invoiceAmount':
+        return t('reason.invoiceAmount');
+      case 'invoicesSum':
+        return t('reason.invoicesSum');
       default:
         return t('reason.none');
     }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The month-close checklist (finance.month_close) as pure functions: the bounds of the month, which VAT period a month belongs to for an entity's filing period, which items
 // apply to the entity and the month, and the checklist built from the counts the reads gave. The reads are in ../month-close.ts; nothing here touches the database, so every rule
-// below has a plain unit test. No money is read anywhere in the checklist: every item is a count.
+// below has a plain unit test. Every item is a count and no amount leaves the checklist (the depreciation item reads each asset's amount for the month only to know whether it is above zero).
+import { money } from '@ludy/l10n-vn';
 import { MONTH_CLOSE_ITEMS, type MonthClose, type MonthCloseItem, type MonthCloseKey, type VatFilingPeriod } from '@ludy/kernel-contract';
+import { monthAmount, type ScheduledAsset } from './depreciation.ts';
 
 export interface MonthBounds {
   month: string;
@@ -45,7 +47,7 @@ export function vatMarkPeriod(month: string, kind: VatFilingPeriod | null): stri
 export const monthOver = (bounds: MonthBounds, today: string): boolean => bounds.next <= today;
 
 // What the reads found. null means the item does not apply (and is left out): no tax-portal list for the month, no stock move or the month not over for the stock close, a month that
-// ends no VAT period for the VAT mark.
+// ends no VAT period for the VAT mark, no fixed asset or prepaid cost that starts by the month or the month not over for the depreciation.
 export interface MonthCloseCounts {
   proposals: number;
   invoices: { count: number; period: string; direction?: 'sale' } | null;
@@ -54,6 +56,8 @@ export interface MonthCloseCounts {
   // The stock close is open: the month is over, the entity has stock moves up to it and no close covers the month.
   stock: boolean | null;
   vat: { period: string; open: boolean } | null;
+  // The depreciation of the month is open: the month is over, the entity has a fixed asset or prepaid cost that starts by it, and one of them has an amount for the month and no depreciation line.
+  depreciation: boolean | null;
   // The entity's lock does not cover the whole month.
   lock: boolean;
 }
@@ -69,9 +73,16 @@ export function buildMonthClose(legalEntityId: string, bounds: MonthBounds, coun
     marketplace: { key: 'marketplace', count: counts.marketplace, period: null },
     stock: counts.stock === null ? null : { key: 'stock', count: counts.stock ? 1 : 0, period: null },
     vat: counts.vat === null ? null : { key: 'vat', count: counts.vat.open ? 1 : 0, period: counts.vat.period },
+    depreciation: counts.depreciation === null ? null : { key: 'depreciation', count: counts.depreciation ? 1 : 0, period: null },
     lock: { key: 'lock', count: counts.lock ? 1 : 0, period: null },
   };
   return { month: bounds.month, legalEntityId, items: MONTH_CLOSE_ITEMS.flatMap((key) => rows[key] ?? []) };
+}
+
+// Whether the depreciation of `month` ('YYYY-MM-01') is open: some asset has an amount above zero for it (as the depreciation voucher itself reads it) and no depreciation line. `posted` holds
+// "<asset id>|<YYYY-MM-01>" for every line of the month. The same rule as year-end's openAssetMonths, for one month.
+export function depreciationOpen(assets: ReadonlyArray<ScheduledAsset & { id: string }>, posted: ReadonlySet<string>, month: string): boolean {
+  return assets.some((asset) => !money(monthAmount(asset, month)).isZero() && !posted.has(`${asset.id}|${month}`));
 }
 
 /** The keys of the open items, in the fixed order. */

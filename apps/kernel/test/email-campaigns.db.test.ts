@@ -406,6 +406,33 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     expect(testRes.queuedCount).toBe(1);
     expect(testRes.mailedUserIds).toEqual([adminUser.userId]);
 
+    // A test mail loads a remote image for a person's own draft, and for a draft an AI app wrote shows each image as its description (#6481): no server outside learns when a member opens it.
+    const imageBlocks = [
+      { type: 'text', text: 'Xin chào {{recipient_name}}' },
+      { type: 'image', url: 'https://tracker.example.net/open.gif?u=1', alt: 'Banner mùa thu' },
+    ];
+    const withImage = (name: string, aiDrafted: boolean) =>
+      api.execute<EmailCampaign>(
+        'email.campaign.create',
+        { name, topicId: topic.id, audienceId: list.id, locale: 'vi', fromLocalPart: 'news', subject: `Thư có ảnh ${name}`, preheader: '', blocks: imageBlocks, ...(aiDrafted ? { aiDrafted: true } : {}) },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+    const testMail = (campaignId: string) =>
+      worker.query<{ sendable: boolean; html: string; text: string }>(
+        'email.campaign.render_context',
+        { campaignId, testRecipientEmail: 'thanh-vien@example.test' },
+        { actor: SYSTEM, orgId: owner.orgId },
+      );
+    const person = await testMail((await withImage('Ảnh của người', false)).id);
+    expect(person.sendable).toBe(true);
+    expect(person.html).toContain('<img src="https://tracker.example.net/open.gif?u=1"');
+    const ai = await testMail((await withImage('Ảnh của trợ lý', true)).id);
+    expect(ai.sendable).toBe(true);
+    expect(ai.html).not.toContain('<img');
+    expect(ai.html).not.toContain('tracker.example.net');
+    expect(ai.html).toContain('Banner mùa thu');
+    expect(ai.text).not.toContain('tracker.example.net');
+
     // Edit after approval bumps revision and returns to draft, clearing prior approval.
     const edited = await api.execute<EmailCampaign>(
       'email.campaign.update',

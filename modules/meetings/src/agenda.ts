@@ -363,13 +363,22 @@ export const agendaAttendeeHashes = defineQuery({
         .where('a.id', '=', input.targetId)
         .executeTakeFirst();
       if (!row) {
-        return zMeetingsAttendeeHashesOutput.parse({ found: false, linkedMeetingId: null, hashes: [], calendarEventIds: [] });
+        return zMeetingsAttendeeHashesOutput.parse({
+          found: false,
+          linkedMeetingId: null,
+          hashes: [],
+          calendarEventIds: [],
+          linkedPartyIds: [],
+          linkedDealIds: [],
+        });
       }
       return zMeetingsAttendeeHashesOutput.parse({
         found: true,
         linkedMeetingId: row.meeting_id,
         hashes: row.attendee_email_hashes.slice(0, 50),
         calendarEventIds: [],
+        linkedPartyIds: [],
+        linkedDealIds: [],
       });
     }
 
@@ -380,7 +389,14 @@ export const agendaAttendeeHashes = defineQuery({
       .where('id', '=', input.targetId)
       .executeTakeFirst();
     if (!meeting) {
-      return zMeetingsAttendeeHashesOutput.parse({ found: false, linkedMeetingId: null, hashes: [], calendarEventIds: [] });
+      return zMeetingsAttendeeHashesOutput.parse({
+        found: false,
+        linkedMeetingId: null,
+        hashes: [],
+        calendarEventIds: [],
+        linkedPartyIds: [],
+        linkedDealIds: [],
+      });
     }
     await openMeeting(ctx.trx, ctx.orgId, input.targetId);
 
@@ -403,22 +419,47 @@ export const agendaAttendeeHashes = defineQuery({
       if (hashes.length >= 50) break;
     }
 
-    const linkRows = await ctx.trx
+    const calLinkRows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link')
       .select('calendar_event_id')
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.targetId)
       .where('calendar_event_id', 'is not', null)
       .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
       .limit(10)
       .execute();
-    const calendarEventIds = [...new Set(linkRows.flatMap((l) => (l.calendar_event_id ? [l.calendar_event_id] : [])))];
+    const partyLinkRows = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_link')
+      .select('party_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.targetId)
+      .where('party_id', 'is not', null)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(10)
+      .execute();
+    const dealLinkRows = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_link')
+      .select('deal_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.targetId)
+      .where('deal_id', 'is not', null)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(10)
+      .execute();
+    const calendarEventIds = [...new Set(calLinkRows.flatMap((l) => (l.calendar_event_id ? [l.calendar_event_id] : [])))].slice(0, 10);
+    const linkedPartyIds = [...new Set(partyLinkRows.flatMap((l) => (l.party_id ? [l.party_id] : [])))].slice(0, 10);
+    const linkedDealIds = [...new Set(dealLinkRows.flatMap((l) => (l.deal_id ? [l.deal_id] : [])))].slice(0, 10);
 
     return zMeetingsAttendeeHashesOutput.parse({
       found: true,
       linkedMeetingId: input.targetId,
       hashes,
       calendarEventIds,
+      linkedPartyIds,
+      linkedDealIds,
     });
   },
 });
