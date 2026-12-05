@@ -14397,6 +14397,8 @@ export const en = {
         account: 'Suggested match: the counterparty account number was matched to this party at an earlier approval',
         name: "Suggested match: the party's name is in the transfer text",
         balance: "Suggested match: the amount equals the party's open balance",
+        invoiceAmount: "Suggested match: the amount equals exactly one open invoice of the party, though the text does not name an invoice",
+        invoicesSum: 'Suggested match: the amount equals the total of several of the party\'s open invoices',
         none: 'How it matched is not known',
       },
       look: {
@@ -14976,6 +14978,8 @@ export const en = {
       account: 'the counterparty account number was matched to this party at an earlier approval',
       name: 'its name is in the transfer description',
       balance: 'its open balance is exactly this amount',
+      invoice_amount: 'this amount equals exactly one open invoice of this party',
+      invoices_sum: 'this amount equals the total of several open invoices of this party',
     },
     notAllowed: 'Viewers cannot enter vouchers.',
     errors: {
@@ -30303,6 +30307,8 @@ export const en = {
       learned: 'learned rule',
       name: 'party name match',
       balance: 'open balance match',
+      invoice_amount: 'amount equals one open invoice',
+      invoices_sum: 'amount equals the total of several open invoices',
     },
   },
 } as const satisfies CatalogShape<Messages>;

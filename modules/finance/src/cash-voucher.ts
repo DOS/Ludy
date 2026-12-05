@@ -48,7 +48,7 @@ import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
-import { checkBankLineVoucher, lineMatchFor, lockBankLine, readParties, type StoredBankLine } from './bank-match.ts';
+import { checkBankLineVoucher, lineMatchFor, lockBankLine, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
 import {
   VOUCHER_LABELS,
   VOUCHER_SOURCE,
@@ -131,12 +131,18 @@ export const openForeignInvoices = defineQuery({
 // a request cannot label its own choice as the suggestion; anything else is the person's own choice.
 async function verifiedMatch(ctx: CommandContext, line: StoredBankLine, partyId: string | null, claimed: BankMatchedBy | undefined): Promise<BankMatchedBy> {
   if (claimed?.kind !== 'suggested' || !partyId) return { kind: 'manual' };
-  // The open-balance reason only decides when no stronger one exists, so its costly query runs only for a claim of it.
-  const { made, invoices } = await lineMatchFor(ctx, line, { status: 'open' }, await readParties(ctx), claimed.reason === 'balance');
+  // The open-balance reason and the two weaker ones (#6649) only decide when no stronger one exists, so their costly reads run only for a claim of one of them.
+  const { made, invoices } = await lineMatchFor(ctx, line, { status: 'open' }, await readParties(ctx), claimed.reason !== undefined && OPEN_READ_REASONS.includes(claimed.reason));
   const suggested = made.suggested;
   if (!suggested || suggested.party.id !== partyId || suggested.reason !== claimed.reason) return { kind: 'manual' };
   const named = claimed.invoice;
-  const invoice = named && invoices.some((i) => i.partyId === partyId && i.series === named.series && i.number === named.number) ? named : undefined;
+  // The invoice of a weak reason is the matcher's own: the one open invoice of the amount (invoice_amount), and none for a sum (#6649); a claim may not name another, since an invoice named here counts as settled once the voucher posts.
+  let invoice: { series: string; number: string } | undefined;
+  if (suggested.reason === 'invoice_amount') {
+    if (named && suggested.invoice && named.series === suggested.invoice.series && named.number === suggested.invoice.number) invoice = named;
+  } else if (suggested.reason !== 'invoices_sum') {
+    if (named && invoices.some((i) => i.partyId === partyId && i.series === named.series && i.number === named.number)) invoice = named;
+  }
   return { kind: 'suggested', reason: suggested.reason, ...(invoice ? { invoice } : {}) };
 }
 
