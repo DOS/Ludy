@@ -300,9 +300,6 @@ export const signReminderSettingsSave = defineCommand({
       SIGN_REMINDER_NOTE_MAX,
       'Default reminder note',
     );
-    const defaultExpiryDays = input.defaultExpiryDays ?? null;
-    const autoRemindBeforeExpiryDefault = input.autoRemindBeforeExpiryDefault ?? true;
-    const zaloRemindEnabled = input.zaloRemindEnabled ?? true;
 
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_sign.reminder_settings:${ctx.orgId}`}, 0))`.execute(
       ctx.trx,
@@ -310,10 +307,29 @@ export const signReminderSettingsSave = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_sign.reminder_settings')
-      .select(['id', 'version'])
+      .select([
+        'id',
+        'version',
+        'default_expiry_days',
+        'auto_remind_before_expiry_default',
+        'zalo_remind_enabled',
+      ])
       .where('org_id', '=', ctx.orgId)
       .forUpdate()
       .executeTakeFirst();
+
+    const defaultExpiryDays =
+      input.defaultExpiryDays !== undefined
+        ? input.defaultExpiryDays
+        : (existing?.default_expiry_days ?? null);
+    const autoRemindBeforeExpiryDefault =
+      input.autoRemindBeforeExpiryDefault !== undefined
+        ? input.autoRemindBeforeExpiryDefault
+        : (existing?.auto_remind_before_expiry_default ?? true);
+    const zaloRemindEnabled =
+      input.zaloRemindEnabled !== undefined
+        ? input.zaloRemindEnabled
+        : (existing?.zalo_remind_enabled ?? true);
 
     const nextVersion = existing ? existing.version + 1 : 1;
     const saved = existing

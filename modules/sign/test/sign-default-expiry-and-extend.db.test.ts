@@ -328,7 +328,7 @@ suite('eSign Slice 11B-a default expiry, Zalo preference & active envelope exten
     expect(saved.settings.autoRemindBeforeExpiryDefault).toBe(false);
     expect(saved.settings.zaloRemindEnabled).toBe(false);
 
-    // Omitting optional fields defaults to null / true / true.
+    // Omitting optional fields on update preserves existing values (backward-compatible for older callers).
     const savedOmitted = await runtime.execute<SignReminderSettingsSaveResult>(
       'sign.reminder_settings.save',
       {
@@ -339,9 +339,27 @@ suite('eSign Slice 11B-a default expiry, Zalo preference & active envelope exten
       },
       { actor: asUser(ownerA), orgId: orgA },
     );
-    expect(savedOmitted.settings.defaultExpiryDays).toBeNull();
-    expect(savedOmitted.settings.autoRemindBeforeExpiryDefault).toBe(true);
-    expect(savedOmitted.settings.zaloRemindEnabled).toBe(true);
+    expect(savedOmitted.settings.defaultExpiryDays).toBe(14);
+    expect(savedOmitted.settings.autoRemindBeforeExpiryDefault).toBe(false);
+    expect(savedOmitted.settings.zaloRemindEnabled).toBe(false);
+
+    // Explicit null clears defaultExpiryDays and explicit booleans update preferences.
+    const savedCleared = await runtime.execute<SignReminderSettingsSaveResult>(
+      'sign.reminder_settings.save',
+      {
+        autoRemindEnabled: false,
+        firstReminderDays: 3,
+        repeatEveryDays: 3,
+        maxReminders: 3,
+        defaultExpiryDays: null,
+        autoRemindBeforeExpiryDefault: true,
+        zaloRemindEnabled: true,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(savedCleared.settings.defaultExpiryDays).toBeNull();
+    expect(savedCleared.settings.autoRemindBeforeExpiryDefault).toBe(true);
+    expect(savedCleared.settings.zaloRemindEnabled).toBe(true);
 
     // Reset restores defaults.
     const reset = await runtime.execute<SignReminderSettingsResetResult>(
@@ -701,24 +719,32 @@ suite('eSign Slice 11B-a default expiry, Zalo preference & active envelope exten
         mfaAt: null,
       });
       await ownerClient.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgA, tok]);
+      await ownerClient.query('SAVEPOINT sp_pre_expiry_non_null');
       await expect(
         ownerClient.query(
           `UPDATE ludy_sign.signer SET pre_expiry_reminded_at = now() WHERE org_id = $1::uuid AND id = $2::uuid`,
           [orgA, signerId],
         ),
       ).rejects.toThrow(/SIGNER_SYSTEM_ONLY/);
+      await ownerClient.query('ROLLBACK TO SAVEPOINT sp_pre_expiry_non_null');
+
+      await ownerClient.query('SAVEPOINT sp_auto_reminder_count');
       await expect(
         ownerClient.query(
           `UPDATE ludy_sign.signer SET auto_reminder_count = 2 WHERE org_id = $1::uuid AND id = $2::uuid`,
           [orgA, signerId],
         ),
       ).rejects.toThrow(/SIGNER_SYSTEM_ONLY/);
+      await ownerClient.query('ROLLBACK TO SAVEPOINT sp_auto_reminder_count');
+
+      await ownerClient.query('SAVEPOINT sp_expiry_over_30d');
       await expect(
         ownerClient.query(
           `UPDATE ludy_sign.envelope SET expires_at = now() + interval '35 days' WHERE org_id = $1::uuid AND id = $2::uuid`,
           [orgA, envelopeId],
         ),
       ).rejects.toThrow(/SIGN_INVALID_EXPIRY/);
+      await ownerClient.query('ROLLBACK TO SAVEPOINT sp_expiry_over_30d');
       await ownerClient.query('ROLLBACK');
     } finally {
       ownerClient.release();
