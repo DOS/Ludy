@@ -470,7 +470,7 @@ export function SignReminderSettingsCard({
           onError: (err) => toast(errorMessage(err), 'error'),
         }
       : {
-          mutationFn: async (_input?: Record<string, never>) => {
+          mutationFn: async (_input: Record<string, never>) => {
             throw new Error('sign.reminder_settings.reset unavailable');
           },
         },
