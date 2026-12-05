@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The tools an AI app uses to ASK for an Engage step that needs a person (epic #3857, E4 #3863; ADR-0051 decision 10, owner decision 2026-11-19, "Cho làm, việc lớn chờ duyệt"): a reply to a customer, a
-// private reply, hiding a comment, sending a quote, moving or cancelling a booking, sending a post to review, scheduling it, and the ads that only stop or reduce spend (the four that start or raise spend are not offered, by decision: a person launches from Ludy). Each tool runs the proposal-only
+// private reply, hiding a comment, sending a quote, moving or cancelling a booking, sending a post to review, scheduling it, sending an approved Email campaign, and the ads that only stop or reduce spend (the four that start or raise spend are not offered, by decision: a person launches from Ludy). Each tool runs the proposal-only
 // twin of its command (`<command>_approved`) as the grant: the runtime never runs it, it runs kernel.mcp.propose in its place, which leaves ONE pending proposal marked tainted and naming the grant, the
 // client and its host. A person approves it in Ludy (the Inbox); only then does the original command run, as that person, with every check it has (the reply window, the platform's limits, the caps, the kill
 // switch). The tool answers `{ proposalId, status: 'pending' }`: asked, not done. The arguments are the original command's own strict input, checked here before anything runs.
@@ -10,6 +10,7 @@ import { conversationProposalCommands } from '@ludy/kernel';
 import type { McpWriteScopeId } from '@ludy/kernel-contract';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { crmEngageProposalCommands } from '@ludy/mod-crm';
+import { emailEngageProposalCommands } from '@ludy/mod-email';
 import { postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -114,6 +115,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'social',
   },
   {
+    command: 'email.campaign.schedule_approved',
+    tool: 'ludy_email_campaign_schedule',
+    title: 'Propose sending an Email campaign',
+    description:
+      'Proposes sending an Email campaign that a person has ALREADY approved (id from ludy_email_campaigns, a campaign whose status is "approved": you cannot approve a campaign, and a campaign changed after its approval needs a new approval first). `sendAt` is an optional ISO time with an offset, at most 90 days ahead; leave it out to ask for the send as soon as a person approves. Customer-facing and not undoable: the campaign goes to the people of its audience who agreed to its topic, exactly as it stands when a person approves. A person must approve this proposal in Ludy; a `sendAt` that has passed by then refuses it. The sender domain, the guard, the content checks and the four-eyes rule are judged then, and the consent of each recipient, the 3-mails-in-24-hours rule and the daily cap are judged as each mail leaves.' +
+      HOW,
+    module: 'email',
+  },
+  {
     command: 'ads.pause_all_approved',
     tool: 'ludy_ads_pause_all',
     title: 'Propose stopping all ads',
@@ -165,7 +175,7 @@ const SPECS: readonly ToolSpec[] = [
   },
 ];
 
-const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, ...adsEngageProposalCommands].map((c) => [c.name, c]));
+const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, ...emailEngageProposalCommands, ...adsEngageProposalCommands].map((c) => [c.name, c]));
 
 // The JSON Schema a tool's arguments are advertised with, from the same zod schema that checks them.
 const schemaOf = (schema: z.ZodType): Record<string, unknown> => {
