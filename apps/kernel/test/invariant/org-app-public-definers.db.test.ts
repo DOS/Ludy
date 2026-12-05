@@ -48,11 +48,6 @@ interface PendingEntry {
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
-  // #6511 (Ads W6 automated Boost, step 1 of 3): the three helpers of the cap and the standing approval. Each reads ctx_org_id() inside the Runtime-gated autoboost commands and queries, and the
-  // gate that decides a launch (ludy_ads.launch_guard) re-checks them in the database. Step 2 moves them to EXEMPT.
-  ['ludy_ads.autoboost_committed(uuid,date,date)', 'sealed-context helper summing the ledger commitments of one automated Boost rule (requires ctx_org_id; reached only inside Runtime-gated ads autoboost commands and queries)', { reason: '#6511 automated Boost step 1', expires: '2027-01-15' }],
-  ['ludy_ads.autoboost_standing_now(uuid)', 'sealed-context helper answering whether a rule still has its standing approval (requires ctx_org_id; reached only inside Runtime-gated ads autoboost commands and queries)', { reason: '#6511 automated Boost step 1', expires: '2027-01-15' }],
-  ['ludy_ads.autoboost_within_cap(uuid,numeric,date,date)', 'sealed-context helper judging one boost against the monthly cap under the org lock (requires ctx_org_id; reached only inside the Runtime-gated ads.autoboost.run_one)', { reason: '#6511 automated Boost step 1', expires: '2027-01-15' }],
   // #6590 (Uy revises its own sent-back Email campaign draft, step 0 of 2): the narrow read of the reviewer's latest decision. It takes no parameter: the org, grant and grantor come from the sealed MCP context, it answers only
   // for that grant's own AI drafts that are still drafts, and it returns nothing outside an agent context. Step 1 (the feature PR) moves it to EXEMPT.
   ['ludy_kernel.mcp_email_latest_decisions()', 'sealed-context definer answering the latest review decision of the asking MCP grant\'s own AI Email campaign drafts (no parameter; org, grant and grantor from ctx_verified; empty outside an agent context)', { reason: '#6590 Uy revises its own sent-back Email draft, step 0', expires: '2027-01-15' }],
