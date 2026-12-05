@@ -674,7 +674,7 @@ suite('learned bank line rules (#2402)', () => {
         await workerRuntime.stream(
           'kernel.org.export.snapshot',
           { table: 'finance.bank_party_rule' },
-          { actor: { type: 'system', workerInstance: 'test' }, orgId: org.orgId },
+          { actor: { type: 'system', component: 'org-export' }, orgId: org.orgId },
           async (raw) => {
             for (const line of (raw as { lines: string[] }).lines) exported.push(JSON.parse(line) as Record<string, unknown>);
           },
