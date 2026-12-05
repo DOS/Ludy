@@ -157,9 +157,10 @@ export function HrApprovalHubPanel({
   const delegations = delegationQ.data?.items ?? [];
 
   useEffect(() => {
-    if (memberOptions.length > 0 && !delegateUserId) {
+    if (memberOptions.length === 0) return;
+    if (!delegateUserId || (delegatorUserId && delegateUserId === delegatorUserId)) {
       const candidate = memberOptions.find((m) => m.userId !== delegatorUserId);
-      if (candidate) setDelegateUserId(candidate.userId);
+      setDelegateUserId(candidate?.userId ?? '');
     }
   }, [memberOptions, delegateUserId, delegatorUserId]);
 
@@ -503,7 +504,14 @@ export function HrApprovalHubPanel({
               <NativeSelect
                 id="hr-del-delegator"
                 value={delegatorUserId}
-                onChange={(e) => setDelegatorUserId(e.target.value)}
+                onChange={(e) => {
+                  const nextDelegator = e.target.value;
+                  setDelegatorUserId(nextDelegator);
+                  if (nextDelegator && delegateUserId === nextDelegator) {
+                    const candidate = memberOptions.find((m) => m.userId !== nextDelegator);
+                    setDelegateUserId(candidate?.userId ?? '');
+                  }
+                }}
                 className={PHONE_SELECT_TARGET}
                 data-testid="hr-del-delegator"
               >

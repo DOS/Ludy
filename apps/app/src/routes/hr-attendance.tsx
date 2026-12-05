@@ -403,7 +403,11 @@ export function HrAttendancePage() {
   }
 
   if (!canManage) {
-    if (l1RosterQ.data || l1ApprovalsQ.data) {
+    const hasL1Approvals = Boolean(
+      l1ApprovalsQ.data &&
+        (l1ApprovalsQ.data.counts.total > 0 || l1ApprovalsQ.data.activeDelegationsAsDelegate.length > 0),
+    );
+    if (l1RosterQ.data || hasL1Approvals) {
       const showShifts = Boolean(l1RosterQ.data);
       const effectiveMemberTab = activeTab === 'shifts' && showShifts ? 'shifts' : 'approvals';
       return (

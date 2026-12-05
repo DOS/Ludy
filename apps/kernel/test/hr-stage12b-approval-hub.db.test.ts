@@ -246,7 +246,7 @@ suite('HR Stage 12B Unified Approval Hub, Batch Approve & OOO Delegation (#6671 
           ...(departmentId ? { departmentId } : {}),
           jobTitle: 'Ky su phan mem',
           phone: '0900000001',
-          emergencyContact: 'Lien he khan cap - 0900000002',
+          emergencyContact: 'Lien he khan cap - 0900000003',
           employment: { effectiveFrom: '2025-01-01', contractType: 'indefinite', region: 'I', baseWage: '24000000' },
         },
         asMfa(orgCtx.owner),
@@ -362,7 +362,7 @@ suite('HR Stage 12B Unified Approval Hub, Batch Approve & OOO Delegation (#6671 
     const bankReq = await o.exec<HrProfileChangeSubmitResult>(o.staffA, 'hr.self.profile_change.submit', {
       requestKind: 'bank_account',
       bankCode: 'VCB',
-      accountNumber: '102030405060',
+      bankAccountNumber: '102030405060',
       reason: 'Doi tai khoan nhan luong',
     });
 

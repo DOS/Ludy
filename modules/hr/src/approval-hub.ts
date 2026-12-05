@@ -115,9 +115,9 @@ async function hydrateDelegationViews(
       id: r.id,
       legalEntityId: r.legal_entity_id,
       delegatorUserId: r.delegator_user_id,
-      delegatorName: memberLabel(profiles.get(r.delegator_user_id)),
+      delegatorName: memberLabel(profiles.get(r.delegator_user_id)) ?? '',
       delegateUserId: r.delegate_user_id,
-      delegateName: memberLabel(profiles.get(r.delegate_user_id)),
+      delegateName: memberLabel(profiles.get(r.delegate_user_id)) ?? '',
       startsOn,
       endsOn,
       scope: 'hr_operational',
@@ -264,11 +264,11 @@ function isSelfBlocked(scope: CallerApprovalScope, employeeId: string): boolean 
 }
 
 async function computeInboxPayload(
-  ctx: { trx: QueryContext['trx']; orgId: string; role?: MemberRole | null },
+  ctx: { trx: QueryContext['trx']; orgId: string; actor: QueryContext['actor']; role: MemberRole | null },
   input: { legalEntityId?: string | undefined; departmentId?: string | undefined; kind?: HrApprovalHubKind | undefined; limit: number },
   todayVn: string,
 ): Promise<HrApprovalsInboxResult> {
-  const callerUserId = userOf((ctx as { actor: Parameters<typeof userOf>[0] }).actor);
+  const callerUserId = userOf(ctx.actor);
   const scope = await resolveCallerApprovalScope(ctx.trx, ctx.orgId, callerUserId, ctx.role, todayVn);
   const memberAllowedDepts = [...new Set([...scope.managedDeptIds, ...scope.delegatedDeptMap.keys()])];
 
@@ -910,7 +910,7 @@ export const approvalsInbox = defineQuery({
   sensitive: true,
   handler: async (ctx, input: HrApprovalsInboxAsk): Promise<HrApprovalsInboxResult> => {
     const parsed = zHrApprovalsInboxAsk.parse(input);
-    const todayVn = vietnamToday(ctx.now);
+    const todayVn = vietnamToday(new Date());
     return computeInboxPayload(ctx, parsed, todayVn);
   },
 });
@@ -1121,7 +1121,7 @@ export const approvalDelegationList = defineQuery({
   handler: async (ctx, input: HrApprovalDelegationList): Promise<HrApprovalDelegationListResult> => {
     const parsed = zHrApprovalDelegationList.parse(input);
     userOf(ctx.actor);
-    const todayVn = vietnamToday(ctx.now);
+    const todayVn = vietnamToday(new Date());
 
     let q = ctx.trx
       .selectFrom('ludy_hr.approval_delegation')
@@ -1163,7 +1163,7 @@ export const approvalDelegationList = defineQuery({
     const memberOptions: HrApprovalMemberOption[] = members
       .map((m) => ({
         userId: m.user_id,
-        displayName: memberLabel(memberProfilesMap.get(m.user_id)),
+        displayName: memberLabel(memberProfilesMap.get(m.user_id)) ?? '',
         role: m.role as 'owner' | 'admin' | 'member',
       }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName));
@@ -1410,7 +1410,7 @@ export const approvalTriageAiSource = defineQuery({
   sensitive: true,
   handler: async (ctx, input): Promise<HrApprovalTriageAiSource> => {
     userOf(ctx.actor);
-    const todayVn = vietnamToday(ctx.now);
+    const todayVn = vietnamToday(new Date());
     const [inbox, { rows: aiRows }] = await Promise.all([
       computeInboxPayload(
         ctx,
