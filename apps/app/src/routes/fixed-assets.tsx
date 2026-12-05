@@ -336,6 +336,7 @@ function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; o
   // Only a fixed asset has a disposal entry; disposal is the common case, so it is the default.
   const [kind, setKind] = useState<FixedAssetDisposal | 'other'>(asset.kind === 'fixed_asset' ? 'disposed' : 'other');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const hintId = useId();
   const end = useMutation(orpc.fixedAssets.end.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries() }));
   const proposalId = end.data?.proposalId ?? null;
 
@@ -350,7 +351,7 @@ function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; o
           </Button>
         }
       >
-        <Alert>
+        <Alert role="status">
           <AlertDescription>
             {t('endCreated', { name: asset.name })}{' '}
             <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
@@ -389,14 +390,18 @@ function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; o
       {asset.kind === 'fixed_asset' && (
         <label className="block text-xs">
           <span className="text-subtle-foreground">{t('endKind')}</span>
-          <NativeSelect className="mt-1 w-full" value={kind} onChange={(e) => setKind(e.target.value as FixedAssetDisposal | 'other')} disabled={end.isPending}>
+          <NativeSelect className="mt-1 w-full" value={kind} aria-describedby={kind !== 'other' ? hintId : undefined} onChange={(e) => setKind(e.target.value as FixedAssetDisposal | 'other')} disabled={end.isPending}>
             {(['disposed', 'written_off', 'other'] as const).map((k) => (
               <NativeSelectOption key={k} value={k}>
                 {t(`endKinds.${k}`)}
               </NativeSelectOption>
             ))}
           </NativeSelect>
-          {kind !== 'other' && <span className="mt-1 block text-muted-foreground">{t('endKindHint')}</span>}
+          {kind !== 'other' && (
+            <span id={hintId} className="mt-1 block text-muted-foreground">
+              {t('endKindHint')}
+            </span>
+          )}
         </label>
       )}
       <label className="block text-xs">

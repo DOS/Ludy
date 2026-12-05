@@ -189,7 +189,7 @@ export const createFixedAsset = defineCommand({
 // The disposal voucher of a fixed asset (#6711), as the request of finance.journal_voucher.record: Dr 214x what was posted, Dr 811 what is left in the books (no line when it is 0), Cr the asset's account at cost,
 // dated the last day of the month the asset still counts. Prepaid costs have no such entry. The depreciation of every month the schedule still counts must be posted first: the voucher expenses only what is
 // left, so a month posted after it would be expensed twice. Amounts come from the register and the posted lines, never from the client.
-async function disposalVoucherRequest(asset: AssetRow, ended: string, disposal: FixedAssetDisposal, postedTotal: string, postedMonths: number): Promise<JournalVoucherRequest> {
+async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended: string, disposal: FixedAssetDisposal, postedTotal: string, postedMonths: number): Promise<JournalVoucherRequest> {
   if (asset.kind !== 'fixed_asset' || asset.accumulated_account === null) {
     throw new DomainError('ASSET_NOT_DISPOSABLE', 422, 'Chỉ tài sản cố định mới có bút toán thanh lý; chi phí trả trước chỉ dừng phân bổ');
   }
@@ -202,6 +202,18 @@ async function disposalVoucherRequest(asset: AssetRow, ended: string, disposal: 
       { postedMonths, dueMonths: due },
     );
   }
+  // As the monthly depreciation does: an account the two circulars use for different things (211, ...) is not posted under the other chart than the one the asset was registered under; the accountant decides what it becomes.
+  const date = lastDay(monthOf(ended));
+  const books = await booksOn(ctx, asset.legal_entity_id, date);
+  const accounts = [asset.asset_account, asset.accumulated_account];
+  if (chartChangeRefused({ from: { regime: asset.regime, version: asset.chart_version }, to: books, accounts })) {
+    throw new DomainError(
+      'ASSET_BOOKS_CHANGED',
+      409,
+      `Chế độ kế toán của sổ đã đổi từ khi đăng ký tài sản; tài khoản ${accounts.join(', ')} được hiểu khác nhau giữa hai thông tư nên chưa lập được chứng từ thanh lý. Hãy nhờ kế toán xác nhận tài khoản của tài sản này theo chế độ mới`,
+      { assetId: asset.id },
+    );
+  }
   const accumulated = canonical(money(postedTotal));
   const remaining = remainingValue(asset.cost, [accumulated]);
   const label = disposal === 'disposed' ? 'Thanh lý' : 'Xóa sổ';
@@ -210,7 +222,7 @@ async function disposalVoucherRequest(asset: AssetRow, ended: string, disposal: 
   if (money(accumulated).greaterThan(0)) lines.push({ account: asset.accumulated_account, debit: accumulated, credit: '0', memo });
   if (money(remaining).greaterThan(0)) lines.push({ account: DISPOSAL_LOSS_ACCOUNT, debit: remaining, credit: '0', memo });
   lines.push({ account: asset.asset_account, debit: '0', credit: canonical(money(asset.cost)), memo });
-  return { date: lastDay(monthOf(ended)), description: memo, lines, legalEntityId: asset.legal_entity_id };
+  return { date, description: memo, lines, legalEntityId: asset.legal_entity_id };
 }
 
 export const endFixedAsset = defineCommand({
@@ -241,7 +253,7 @@ export const endFixedAsset = defineCommand({
       throw new DomainError('ASSET_END_BEFORE_POSTED', 409, `Tài sản đã khấu hao đến tháng ${monthLabel(monthOf(posted.last))}; hãy chọn tháng dừng từ tháng đó`);
     }
     // Disposed of or written off: the voucher is built from what the books hold now, before the asset is stopped, so a refusal leaves the asset as it was.
-    const disposal = input.disposal ? await disposalVoucherRequest(asset, ended, input.disposal, posted?.total ?? '0', Number(posted?.months ?? 0)) : null;
+    const disposal = input.disposal ? await disposalVoucherRequest(ctx, asset, ended, input.disposal, posted?.total ?? '0', Number(posted?.months ?? 0)) : null;
     await ctx.trx
       .updateTable('ludy_finance.fixed_asset')
       .set({ ended_month: ended, end_reason: input.reason, ended_by: ctx.actor.userId })
