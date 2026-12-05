@@ -39,6 +39,8 @@ export const AI_FEATURES = {
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
   'conversation.intent': 'conversation',
   'conversation.contact_rank': 'conversation',
+  // Dy's task title suggestion in "Tạo việc" from a conversation (CV3, #6577): reads bounded thread facts only, returns an editable tainted title.
+  'conversations.task_title_suggest': 'conversation',
   // The finance coworker's wording of a payment reminder (#2488): the lead-in and the closing only, never a fact of the books.
   'finance.payment_reminder': 'finance',
   // The meetings coworker's wording of a follow-up email after a meeting (L3, #2590): the lead-in and the closing only, told none of the meeting's content.
