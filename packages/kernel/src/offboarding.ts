@@ -656,6 +656,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   // Employee leave requests with L1 -> final approval trail (#4300).
   'hr.leave_request': { from: 'ludy_hr.leave_request', omit: [] },
   'hr.attendance_log': { from: 'ludy_hr.attendance_log', omit: [] },
+  'hr.attendance_import_batch': { from: 'ludy_hr.attendance_import_batch', omit: [] },
   'hr.attendance_correction_request': { from: 'ludy_hr.attendance_correction_request', omit: [] },
   'hr.comp_off_entry': { from: 'ludy_hr.comp_off_entry', omit: [] },
   'hr.onboarding_submission': {
@@ -672,6 +673,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },
+  'hr.employee_document': { from: 'ludy_hr.employee_document', omit: [] },
   'hr.employee_profile_change_request': { from: 'ludy_hr.employee_profile_change_request', omit: ['proposed_bank_account_sealed'] },
   'hr.employee_recognition_discipline': { from: 'ludy_hr.employee_recognition_discipline', omit: [] },
   'hr.employment_letter_request': { from: 'ludy_hr.employment_letter_request', omit: [] },

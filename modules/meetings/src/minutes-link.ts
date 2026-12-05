@@ -257,8 +257,8 @@ export const meetingMinutesLinkOrgList = defineQuery({
         createdByName: names.get(r.created_by) ?? null,
         createdAt: new Date(r.created_at).toISOString(),
         expiresAt: new Date(r.expires_at).toISOString(),
-        views: r.views,
-        firstViewedAt: r.first_viewed_at === null ? null : new Date(r.first_viewed_at).toISOString(),
+        views: readable ? r.views : null,
+        firstViewedAt: readable && r.first_viewed_at !== null ? new Date(r.first_viewed_at).toISOString() : null,
       };
     });
     return zOrgMinutesLinkList.parse({ items });

@@ -1616,6 +1616,19 @@ export type HrCompOffEntryTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_ATTENDANCE_IMPORT_VENDOR_FORMATS = ['ronald_jack', 'zkteco', 'misa', 'generic'] as const;
+export type HrAttendanceImportVendorFormat = (typeof HR_ATTENDANCE_IMPORT_VENDOR_FORMATS)[number];
+export const HR_ATTENDANCE_IMPORT_BATCH_STATUSES = ['preview', 'committed', 'rejected'] as const;
+export type HrAttendanceImportBatchStatus = (typeof HR_ATTENDANCE_IMPORT_BATCH_STATUSES)[number];
+export type HrAttendanceImportBatchTable = Refine<
+  G.HrAttendanceImportBatchTable,
+  {
+    vendor_format: ColumnType<HrAttendanceImportVendorFormat, HrAttendanceImportVendorFormat, never>;
+    status: Generated<HrAttendanceImportBatchStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrAttendanceLogTable = Refine<
   G.HrAttendanceLogTable,
   {
@@ -1796,6 +1809,26 @@ export type HrEmployeeCertificateTable = Refine<
   {
     category: Generated<HrCertificateCategory>;
     status: Generated<HrCertificateStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_DOCUMENT_KINDS = [
+  'cccd_id',
+  'degree_certificate',
+  'health_check',
+  'tax_commitment_08',
+  'prior_decision',
+  'other',
+] as const;
+export type HrDocumentKind = (typeof HR_DOCUMENT_KINDS)[number];
+export const HR_DOCUMENT_STATUSES = ['valid', 'pending_review', 'expired', 'revoked'] as const;
+export type HrDocumentStatus = (typeof HR_DOCUMENT_STATUSES)[number];
+export type HrEmployeeDocumentTable = Refine<
+  G.HrEmployeeDocumentTable,
+  {
+    document_kind: HrDocumentKind;
+    status: Generated<HrDocumentStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2721,6 +2754,7 @@ type Refined = Tables<{
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
+  'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
@@ -2734,6 +2768,7 @@ type Refined = Tables<{
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_document': HrEmployeeDocumentTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;

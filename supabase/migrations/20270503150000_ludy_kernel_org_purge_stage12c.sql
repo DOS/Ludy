@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- HR Stage 12C (#6672, S12-3):
--- Restate ludy_kernel.org_purge verbatim from 20270503120000_ludy_kernel_org_purge_wave13_slice1.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270503170000_ludy_kernel_org_purge_stage12d.sql
 -- deleting ludy_hr.candidate_email_delivery inside the ludy.org_purge GUC window ahead of
 -- ludy_hr.candidate and ludy_hr.job_opening.
 SET LOCAL lock_timeout = '2s';
@@ -168,6 +168,9 @@ BEGIN
   DELETE FROM ludy_hr.candidate_stage_transition cst WHERE cst.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.candidate_stage_transition', v_n);
+  DELETE FROM ludy_hr.attendance_import_batch aib WHERE aib.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.attendance_import_batch', v_n);
   DELETE FROM ludy_hr.employee_profile_change_request pcr WHERE pcr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_profile_change_request', v_n);
@@ -231,6 +234,9 @@ BEGIN
   DELETE FROM ludy_hr.employee_certificate ec WHERE ec.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_certificate', v_n);
+  DELETE FROM ludy_hr.employee_document ed WHERE ed.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_document', v_n);
   DELETE FROM ludy_hr.payroll_employment e WHERE e.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_employment', v_n);

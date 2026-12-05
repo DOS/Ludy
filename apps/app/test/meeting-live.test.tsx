@@ -15,7 +15,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   liveStatusCalls: [] as LiveStatusInput[],
-  liveStatusHandler: null as null | ((input: LiveStatusInput) => Promise<LiveStatus>),
+  liveStatusHandler: null as null | ((input: LiveStatusInput, options?: { signal?: AbortSignal }) => Promise<LiveStatus>),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -26,12 +26,12 @@ vi.mock('../src/lib/api.ts', async () => {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') return (opts?: { input?: Record<string, unknown> }) => ({ queryKey: opts?.input ? [...path, opts.input] : path, queryFn: () => Promise.reject(new Error('not fetched')) });
         if (prop === 'call') {
-          return async (input: unknown) => {
+          return async (input: unknown, options?: { signal?: AbortSignal }) => {
             if (path.join('.') === 'meetings.liveStatus') {
               const typed = input as LiveStatusInput;
               state.liveStatusCalls.push(typed);
               if (!state.liveStatusHandler) throw new Error('missing liveStatusHandler');
-              return state.liveStatusHandler(typed);
+              return state.liveStatusHandler(typed, options);
             }
             return null;
           };
@@ -349,5 +349,163 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
     });
     await waitUntil(() => state.liveStatusCalls.length === 3, 'third poll m3');
     expect(state.liveStatusCalls.at(-1)).toEqual({ meetingId: 'm3', afterSeq: 2 });
+  });
+
+  it('starts meeting B without afterSeq and does not merge meeting A lines on switch (#6661)', async () => {
+    state.client.clear();
+    state.liveStatusCalls = [];
+    const a0 = { id: 'a0', seq: 0, startSeconds: 0, endSeconds: 10, text: 'Dòng A0' };
+    const a1 = { id: 'a1', seq: 1, startSeconds: 10, endSeconds: 20, text: 'Dòng A1' };
+    const a2Late = { id: 'a2', seq: 2, startSeconds: 20, endSeconds: 30, text: 'Dòng A2 muộn' };
+    const b2 = { id: 'b2', seq: 2, startSeconds: 20, endSeconds: 30, text: 'Dòng B2' };
+
+    let aPoll = 0;
+    let releaseLateA: ((value: LiveStatus) => void) | null = null;
+    state.liveStatusHandler = async (input) => {
+      if (input.meetingId === 'meeting-b') {
+        return status({ meetingId: 'meeting-b', state: 'stopped', lines: [b2], nextAfterSeq: 2 });
+      }
+      aPoll += 1;
+      if (aPoll === 1) {
+        return status({ meetingId: 'meeting-a', state: 'stopped', lines: [a0, a1] });
+      }
+      return new Promise<LiveStatus>((resolve) => {
+        releaseLateA = resolve;
+      });
+    };
+
+    const body = domHarness.installScopedDom();
+    setActiveLocale('vi');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderMeeting = async (meetingId: string) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <I18nProvider>
+              <MeetingLive meetingId={meetingId} liveNotes={true} isRecorder={true} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+        await flushAsync();
+      });
+    };
+
+    await renderMeeting('meeting-a');
+    await waitUntil(() => container.textContent.includes('Dòng A1'), 'initial meeting-a lines');
+    expect(state.liveStatusCalls).toEqual([{ meetingId: 'meeting-a' }]);
+
+    // Start an in-flight incremental poll for meeting-a before switching.
+    await act(async () => {
+      void state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
+      await flushAsync();
+    });
+    await waitUntil(() => releaseLateA !== null, 'pending second poll for meeting-a');
+    expect(state.liveStatusCalls).toEqual([{ meetingId: 'meeting-a' }, { meetingId: 'meeting-a', afterSeq: 1 }]);
+
+    // Switch to meeting-b and resolve meeting-a's late poll after the switch.
+    await renderMeeting('meeting-b');
+    await act(async () => {
+      releaseLateA?.(status({ meetingId: 'meeting-a', state: 'stopped', lines: [a2Late] }));
+      await flushAsync();
+    });
+
+    await waitUntil(() => container.textContent.includes('Dòng B2'), 'meeting-b initial line');
+    const bCalls = state.liveStatusCalls.filter((call) => call.meetingId === 'meeting-b');
+    expect(bCalls).toEqual([{ meetingId: 'meeting-b' }]);
+    const renderedTexts = container.querySelectorAll('[data-testid="live-line"]').map((li) => li.querySelector('p')?.textContent);
+    expect(renderedTexts).toEqual(['Dòng B2']);
+    expect(container.textContent).not.toContain('Dòng A0');
+    expect(container.textContent).not.toContain('Dòng A1');
+    expect(container.textContent).not.toContain('Dòng A2 muộn');
+  });
+
+  it('ignores aborted earlier poll resolution so overlapping invalidation cannot regress cursorRef (#6661)', async () => {
+    state.client.clear();
+    state.liveStatusCalls = [];
+    const l0 = { id: 'l0', seq: 0, startSeconds: 0, endSeconds: 10, text: 'Dòng 0' };
+    const l1 = { id: 'l1', seq: 1, startSeconds: 10, endSeconds: 20, text: 'Dòng 1' };
+    const l2 = { id: 'l2', seq: 2, startSeconds: 20, endSeconds: 30, text: 'Dòng 2' };
+    const l3 = { id: 'l3', seq: 3, startSeconds: 30, endSeconds: 40, text: 'Dòng 3' };
+    const l4 = { id: 'l4', seq: 4, startSeconds: 40, endSeconds: 50, text: 'Dòng 4' };
+
+    let poll = 0;
+    let abortedSignal: AbortSignal | undefined;
+    let releaseAbortedPoll: ((value: LiveStatus) => void) | null = null;
+    state.liveStatusHandler = async (_input, options) => {
+      poll += 1;
+      if (poll === 1) {
+        return status({ meetingId: 'm4', state: 'stopped', lines: [l0, l1], nextAfterSeq: 1 });
+      }
+      if (poll === 2) {
+        abortedSignal = options?.signal;
+        return new Promise<LiveStatus>((resolve) => {
+          releaseAbortedPoll = resolve;
+        });
+      }
+      if (poll === 3) {
+        return status({ meetingId: 'm4', state: 'stopped', lines: [l2, l3], nextAfterSeq: 3 });
+      }
+      return status({ meetingId: 'm4', state: 'stopped', lines: [l4], nextAfterSeq: 4 });
+    };
+
+    const body = domHarness.installScopedDom();
+    setActiveLocale('vi');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <I18nProvider>
+            <MeetingLive meetingId="m4" liveNotes={true} isRecorder={true} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await flushAsync();
+    });
+    await waitUntil(() => container.textContent.includes('Dòng 1'), 'initial m4 lines');
+    expect(state.liveStatusCalls).toEqual([{ meetingId: 'm4' }]);
+
+    // Start poll 2 (remains in flight) and then trigger overlapping invalidation (poll 3).
+    await act(async () => {
+      void state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
+      await flushAsync();
+    });
+    await waitUntil(() => releaseAbortedPoll !== null, 'poll 2 started');
+    expect(abortedSignal).toBeDefined();
+    expect(abortedSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      await state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
+      await flushAsync();
+    });
+    await waitUntil(() => container.textContent.includes('Dòng 3'), 'replacement poll 3 rendered');
+    expect(abortedSignal?.aborted).toBe(true);
+
+    // Resolving the aborted poll 2 with a lower watermark must not overwrite cursorRef backwards.
+    await act(async () => {
+      releaseAbortedPoll?.(status({ meetingId: 'm4', state: 'stopped', lines: [], nextAfterSeq: 1 }));
+      await flushAsync();
+    });
+
+    await act(async () => {
+      await state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
+      await flushAsync();
+    });
+    await waitUntil(() => container.textContent.includes('Dòng 4'), 'poll 4 rendered');
+    expect(state.liveStatusCalls).toEqual([
+      { meetingId: 'm4' },
+      { meetingId: 'm4', afterSeq: 1 },
+      { meetingId: 'm4', afterSeq: 1 },
+      { meetingId: 'm4', afterSeq: 3 },
+    ]);
+    const texts = container.querySelectorAll('[data-testid="live-line"]').map((li) => li.querySelector('p')?.textContent);
+    expect(texts).toEqual(['Dòng 0', 'Dòng 1', 'Dòng 2', 'Dòng 3', 'Dòng 4']);
   });
 });

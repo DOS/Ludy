@@ -2562,6 +2562,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.salary_advance_summary');
     cover('hr.asset_clearance_summary');
     cover('hr.certificate_compliance_summary');
+    cover('hr.document_checklist_summary');
     cover('hr.recognition_discipline_summary');
     cover('hr.candidate_email_draft');
 
@@ -2930,6 +2931,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrEmployeeDocumentChecklistSummary: async () => ({
+          output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
         hrRecognitionDisciplineSummary: async () => ({
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
@@ -3143,6 +3148,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(certRes.ai.ok, `hrCertificateComplianceSummary ai.ok ${c.id}`).toBe(false);
       expect(certRes.summary, `hrCertificateComplianceSummary summary ${c.id}`).toBeNull();
       expect(certRes.checklist, `hrCertificateComplianceSummary checklist ${c.id}`).toEqual([]);
+
+      const docChecklistRes = await reader.hrEmployeeDocumentChecklistSummary({
+        language: c.language,
+        todayVn: '2026-12-05',
+        totalEmployees: 8,
+        completeEmployees: 5,
+        missingAnyEmployees: 3,
+        missingTax08Count: 2,
+        missingHealthCheckCount: 1,
+        missingCccdCount: 1,
+        missingDegreeCount: 1,
+        pendingReviewCount: 2,
+        expiring30dCount: 1,
+        expiring60dCount: 2,
+        expiredCount: 1,
+        kindBreakdown: [
+          { documentKind: 'cccd_id', validCount: 7, pendingReviewCount: 1, expiring30dCount: 0, expiring60dCount: 0, expiredCount: 0 },
+        ],
+        gapEmployees: [
+          { alias: 'E1', missingKinds: ['cccd_id'], expiredKinds: [], pendingReviewKinds: [] },
+        ],
+        dueItems: [
+          { alias: 'E1', documentKind: 'health_check', expiresOn: '2026-12-01', daysRemaining: -4, state: 'expired' },
+        ],
+      });
+      expect(docChecklistRes.ai.ok, `hrEmployeeDocumentChecklistSummary ai.ok ${c.id}`).toBe(false);
+      expect(docChecklistRes.summary, `hrEmployeeDocumentChecklistSummary summary ${c.id}`).toBeNull();
+      expect(docChecklistRes.checklist, `hrEmployeeDocumentChecklistSummary checklist ${c.id}`).toEqual([]);
 
       const recogRes = await reader.hrRecognitionDisciplineSummary({
         language: c.language,

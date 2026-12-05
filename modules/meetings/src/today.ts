@@ -14,7 +14,7 @@ import { ROLES, userOf } from './transcript.ts';
 const MINUTE_MS = 60_000;
 // The facts of at most this many events are read (each is several reads and a few CRM calls); a day with more shows the rest as events with nothing to say.
 const BRIEFS_MAX = 20;
-const NONE = zBriefFacts.parse({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true });
+const NONE = zBriefFacts.parse({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, sign: null, empty: true });
 
 /**
  * The minutes of the day the events occupy: events that overlap (or touch) count once, so two meetings at the same hour are one hour, not two. (A plain sum of the lengths made the "in all" line of the Today

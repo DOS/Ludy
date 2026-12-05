@@ -258,6 +258,8 @@ export const AI_FEATURES = {
   'hr.asset_clearance_summary': 'hr',
   // Ly's pseudonymized training & certificate compliance gap summary (#6408 Stage 10D S10-4): reads anonymized category counts and E1..En expiry flags only; zero PII or cert numbers.
   'hr.certificate_compliance_summary': 'hr',
+  // Ly's pseudonymized employee document vault & onboarding checklist gap summary (#6670 Stage 12A S12-1): reads anonymized document kinds, counts, and E1..En aliases only; zero PII, file names, or file contents.
+  'hr.document_checklist_summary': 'hr',
   // Ly's pseudonymized recognition note & Labor Code Arts. 122-126 procedural checklist helper (#6516 Stage 11D S11-4): reads alias P1 and factual counts/dates only; never recommends discipline punishment or bonus amounts.
   'hr.recognition_discipline_summary': 'hr',
   // Ly's placeholder-only candidate recruiting email draft (#6672 Stage 12C S12-3): generates VI/EN subject and body templates using {{candidate_name}}, {{role_title}}, {{company_name}}, and {{booking_link}} only (0 real candidate PII sent to LLM); human reviews and clicks Send.
