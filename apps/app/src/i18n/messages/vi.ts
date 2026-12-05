@@ -5804,6 +5804,7 @@ export const vi = {
     monthWaiting: 'Còn {count} dòng chưa có ngày giao',
     waitingDelivery: 'Chờ ngày giao hàng',
     waitingVatRate: 'Chờ thuế suất GTGT của {months}.',
+    reducedRateOutside: 'Thuế GTGT của {months} đang tách ở mức 8% cho ngày giao nằm ngoài thời gian giảm thuế. Kiểm tra các dòng thuế suất trước khi hạch toán.',
     setVatRate: 'Nhập thuế suất GTGT',
     askVatRate: 'Hãy nhờ chủ sở hữu hoặc quản trị viên nhập.',
     spansBooksSwitch: 'Tháng giao hàng qua ngày chuyển chế độ kế toán hoặc phiên bản hệ thống tài khoản: hãy tách kỳ đối soát qua ngày chuyển trước khi hạch toán.',
@@ -11578,6 +11579,9 @@ export const vi = {
       rate: 'Hãy nhập thuế suất từ 0 đến 100, tối đa hai chữ số thập phân.',
     },
     oneRateNote: 'Mỗi công ty một thuế suất. Hàng có thuế suất khác nhau chưa được tách ở đây; hãy trao đổi với kế toán.',
+    periodEnds: 'Thời gian giảm thuế GTGT 8% kết thúc ngày {endsOn}. Hãy thêm dòng từ {nextFrom} với thuế suất áp dụng sau đó, nếu không hàng giao sau ngày đó vẫn bị tách thuế ở mức 8%.',
+    periodEnded: 'Thời gian giảm thuế GTGT 8% đã kết thúc ngày {endsOn}. Hàng giao từ {nextFrom} vẫn bị tách thuế ở mức 8% vì chưa có dòng sau đó. Hãy thêm dòng từ {nextFrom} với thuế suất áp dụng.',
+    periodOutside: 'Dòng 8% mới nhất bắt đầu từ {nextFrom}, nằm ngoài thời gian giảm thuế, nên hàng giao từ ngày đó vẫn bị tách thuế ở mức 8%. Hãy thêm dòng với thuế suất áp dụng.',
   },
   marketplaceConnections: {
     pushHook: {

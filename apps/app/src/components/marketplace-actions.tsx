@@ -100,6 +100,8 @@ function SettlementRow({ s, open }: { s: MarketplaceSettlementToPost; open: bool
   const { slug } = useParams({ strict: false }) as { slug: string };
   // Its sales have a delivery day but no VAT rate row for it (#4303 S3b): nothing to ask for until the rate is entered in Settings.
   const waitingVat = s.months.length > 0 && s.waitingVatMonths.length > 0;
+  // The kept months have an 8% rate on a day outside the reduced-rate period (#6639); only sent for a settlement that can be asked for.
+  const reducedOutside = s.months.length > 0 && !waitingVat && (s.reducedRateOutsideMonths?.length ?? 0) > 0;
   // The rate is entered in Settings by an owner or admin: they get the link, everyone else is told whom to ask.
   const org = useQuery(orpc.org.get.queryOptions());
   const canSetRate = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -133,6 +135,19 @@ function SettlementRow({ s, open }: { s: MarketplaceSettlementToPost; open: bool
             pending={s.proposalId}
             ask={(idempotencyKey) => client.inbox.request({ command: 'finance.marketplace_settlement.record', idempotencyKey, input: { settlementId: s.id } })}
           />
+        )}
+        {/* An 8% rate on a day outside the reduced-rate period (#6639): a warning beside the offer, never blocking; the rate is entered or fixed in Settings by an owner or admin. */}
+        {reducedOutside && (
+          <p className="mt-1 text-sm text-subtle-foreground" data-testid="marketplace-reduced-rate-outside">
+            {t('reducedRateOutside', { months: s.reducedRateOutsideMonths?.join(', ') ?? '' })}{' '}
+            {canSetRate ? (
+              <Link to="/o/$slug/settings/accounting" params={{ slug }} className="inline-flex min-h-11 items-center font-medium text-foreground underline">
+                {t('setVatRate')}
+              </Link>
+            ) : (
+              <span>{t('askVatRate')}</span>
+            )}
+          </p>
         )}
       </TableCell>
     </TableRow>
