@@ -98,6 +98,10 @@ describe('the reply tool and the saved replies it names (#6609)', () => {
     const reply = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_conversation_reply');
     expect(reply?.description).toMatch(/savedReplyId/);
     expect(reply?.description).toMatch(/ludy_saved_replies/);
+    // A reply on a comment thread is public, and its limits are judged only at the approval (#6627).
+    expect(reply?.description).toMatch(/comment_thread/);
+    expect(reply?.description).toMatch(/PUBLIC/);
+    expect(reply?.description).toMatch(/stays pending/);
     expect(listed(grant(['ludy.read', 'ludy.engage.write'])).some((t) => t.name === 'ludy_saved_replies')).toBe(true);
     expect(listed(grant(['ludy.read', 'ludy.engage.write'], 'member')).some((t) => t.name === 'ludy_saved_replies')).toBe(false);
     for (const scopes of [['ludy.read'], ['ludy.read', 'ludy.ads.draft']]) expect(listed(grant(scopes)).some((t) => t.name === 'ludy_saved_replies')).toBe(false);

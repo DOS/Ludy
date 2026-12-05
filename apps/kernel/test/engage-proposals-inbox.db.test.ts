@@ -66,6 +66,28 @@ suite('the Hộp thư proposal twins (#3863)', () => {
     expect(await outgoing(conversation)).toBe(1);
   });
 
+  it('reply on a comment thread: a text over the channel limit, one that keeps the name placeholder and one written on an old read are refused at the approval, stay pending and send nothing; the fixed text then goes out once (#6627)', async () => {
+    const { conversation } = await comment('Shop ship tỉnh không?');
+    const { actor } = await h.grant();
+    const propose = (body: string, lastSeenSeq = 1) => h.propose(actor, 'kernel.conversation.reply_approved', { conversationId: conversation, body, lastSeenSeq });
+    // The proposals are accepted as they are: the limits are the original command's, judged at the approval on what stands then.
+    const tooLong = await propose('x'.repeat(2001));
+    const placeholder = await propose('Chào {tên}, shop có ship tỉnh ạ');
+    const stale = await propose('Dạ có ạ', 0);
+    for (const made of [tooLong, placeholder, stale]) expect((await h.proposal(made.proposalId)).status).toBe('pending');
+    await expect(h.approve(tooLong.proposalId)).rejects.toMatchObject({ code: 'REPLY_TOO_LONG' });
+    await expect(h.approve(placeholder.proposalId)).rejects.toMatchObject({ code: 'REPLY_PLACEHOLDER' });
+    await expect(h.approve(stale.proposalId)).rejects.toMatchObject({ code: 'CONVERSATION_MOVED' });
+    for (const made of [tooLong, placeholder, stale]) expect((await h.proposal(made.proposalId)).status).toBe('pending');
+    expect(await outgoing(conversation)).toBe(0);
+    // A person rejects what cannot be sent, and the corrected ask goes out once, on approval.
+    for (const made of [tooLong, placeholder, stale]) await h.reject(made.proposalId);
+    const fixed = await propose('Dạ shop có ship tỉnh ạ');
+    await h.approve(fixed.proposalId);
+    expect(await outgoing(conversation)).toBe(1);
+    expect(await h.executions('kernel.conversation.reply', fixed.proposalId)).toBe(1);
+  });
+
   it('reply: a rejected proposal is never sent, and an approval the agent claims counts for nothing', async () => {
     const { conversation } = await comment('Còn hàng không?');
     const { actor } = await h.grant();
