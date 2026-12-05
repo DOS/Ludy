@@ -177,8 +177,8 @@ const EMAIL_READS: readonly string[] = [
   'email.mcp.audiences:ludy.read',
   'email.mcp.campaigns:ludy.read',
   'email.mcp.campaign_results:ludy.read',
-  // `email.mcp.change_requests` (#6590, step 0): what a person asked to change on a campaign draft that this grant's own app wrote and a person sent back, so the coworker knows what to revise: for the drafts of origin
-  // ai from MCP made by this very grant that are sent back for changes, the campaign's id, name, subject and the reviewer's note (one plain line, cut at 2,000 characters) and the day it was written; never who
+  // `email.mcp.change_requests` (#6590, step 0): what a person asked to change on a campaign draft that this grant's own app wrote and a person sent back, so the coworker knows what to revise: for the drafts marked
+  // ai_drafted from MCP made by this very grant that are sent back for changes, the campaign's id, name, subject and the reviewer's note (one plain line, cut at 2,000 characters) and the day it was written; never who
   // decided, a checklist, an internal comment, a recipient, the blocks of another draft, a person's own draft, or a campaign that is not sent back. Its projection pins land under test/invariant/ with the query.
   'email.mcp.change_requests:ludy.read',
 ];
@@ -190,7 +190,7 @@ const EMAIL_READS: readonly string[] = [
 const WRITES = ['social.mcp.draft_create:ludy.social.draft', 'social.mcp.draft_revise:ludy.social.draft'];
 // The narrow revision of an AI campaign draft a person sent back (#6590, owner decision 2026-12-05, "Cho làm, phạm vi hẹp"; same shape as the Social revision above), step 0 of the landing: this list lets the name in before
 // the command exists, so the base copy of this test does not reject it in the next PR (it lets a name in and does not require it; the exact list, ENGAGE_WRITES plus this name, comes with the command). It runs under the
-// existing `ludy.engage.write` scope, no new one. The database then lets the sealed Email write context UPDATE the subject and blocks of a campaign draft that this very grant made (origin ai, bound to the grant
+// existing `ludy.engage.write` scope, no new one. The database then lets the sealed Email write context UPDATE the subject and blocks of a campaign draft that this very grant made (`ai_drafted`, bound to the grant
 // by `ai_grant_id` set only from the sealed context at insert) while it is sent back for changes, and nothing else: no audience, sender, schedule, status or approval, no person's draft, no delete. Every other check of
 // this test applies to the name: R1, internal, owners and admins, and none of permission, extension, agent, member-mode, bootstrap or sealed-input declarations.
 const EMAIL_WRITES: readonly string[] = ['email.mcp.campaign_revise:ludy.engage.write'];
