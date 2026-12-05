@@ -1027,7 +1027,7 @@ async function updateCampaignDraftRow(
 // rewritten in its subject and blocks by the same grant, once a person rejected it in review (`email.campaign.decide`), through the screen's own writer (`updateCampaignDraftRow`: the same [QC] label, lint
 // and content hash, a revision one up, so an approval never carries over). Only a draft this very grant made (`ai_grant_id`, set by the database from the sealed context; NULL for every older or person's draft),
 // only while it is sent back (its latest decision is a rejection of the revision before the current one), and only its subject and blocks: the audience, sender, language, name and schedule are not in the input
-// and stay as they are. The database says the same (`agent_write_guard`, migration 20270503020000). It never submits, so a person reviews and decides again.
+// and stay as they are. The database says the same (`agent_write_guard`, migration 20270503120000). It never submits, so a person reviews and decides again.
 export async function reviseSentBackCampaignDraftRow(
   ctx: CommandContext,
   input: { id: string; revision: number; subject: string; blocks: readonly EmailBlock[] },

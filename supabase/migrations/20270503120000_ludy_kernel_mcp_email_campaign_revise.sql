@@ -4,7 +4,7 @@
 -- person-grantor's grant made, while a person has sent it back (the person's latest decision on it is a rejection of the revision before the current one), through `email.mcp.campaign_revise`: the subject, the blocks,
 -- the content hash that an approval binds to, the revision (one up) and who changed it (the grantor), and nothing else. Never the audience, topic, sender, reply-to, language, name, status, schedule or any count, an
 -- approval, a person's draft or another grant's, never a delete or another table. The campaign guard (`b_campaign_guard`) still refuses any move of status from this context's statements: the statement here keeps `draft`.
--- Bound to the grant, not just its person: the insert branch writes the sealed grant's id into `campaign.ai_grant_id` (20270503010000), and the UPDATE block and the predicates require it, so another grant of the
+-- Bound to the grant, not just its person: the insert branch writes the sealed grant's id into `campaign.ai_grant_id` (20270503110000), and the UPDATE block and the predicates require it, so another grant of the
 -- same person, a person's own draft and an AI draft made before the column (NULL) cannot be rewritten. A rejection is a person's R2 decision (`email.campaign.decide`: a human user only), so the predicate trusts it.
 -- Once revised, the revision is one past the last decision again, so the draft is no longer "sent back" until a person submits and rejects it again: one revision per round.
 -- This file restates `ludy_kernel.agent_write_guard` whole from 20270429110000 with one new UPDATE block and one assignment in the insert path for the Email campaign, and adds the two read-only predicates the block
