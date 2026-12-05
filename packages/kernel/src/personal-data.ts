@@ -3271,9 +3271,10 @@ export const personalDataErase = defineCommand({
     // A booking linked to a contact this erasure reached also loses the guest's fields when its own email and phone do not match the probe: the link is the proof it is that contact's. The contacts are every
     // party the value matched (forgotten, or kept because a document of the books names it) and those found only through a contact point that were forgotten or are named by a document. The books keep a
     // party's name and tax code (Accounting Law 88/2015, Art. 41) on the party record and on their documents; a booking is not a document, so its guest name, email, phone and note are not kept with them.
-    // A contact the record keeps for another reason (a company found only by one contact point, a contact left with another live contact point) is not reached, so its bookings keep their guests.
+    // Only a party of kind person is a data subject (PDPL) and a company's bookings usually carry other people's details (its staff), so a company matched by the value keeps its bookings' guests (the booking's own email or phone still matches by the first two terms).
+    // A contact the record keeps for another reason (a contact left with another live contact point) is not reached either, so its bookings keep their guests.
     const linkedPartyIds = [...new Set([...partyIdList, ...forgottenCpPartyIds, ...documentedCpPartyIds])];
-    const bookingMatch = sql<boolean>`(${match('email', 'b.email') ?? never} OR ${match('phone', 'b.phone') ?? never}${linkedPartyIds.length > 0 ? sql` OR b.party_id = ANY(${linkedPartyIds}::uuid[])` : sql``})`;
+    const bookingMatch = sql<boolean>`(${match('email', 'b.email') ?? never} OR ${match('phone', 'b.phone') ?? never}${linkedPartyIds.length > 0 ? sql` OR b.party_id IN (SELECT lp.id FROM ludy_kernel.party lp WHERE lp.org_id = b.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person')` : sql``})`;
     const { rows: bookings } = await sql<{ id: string; visitor_name: boolean; email: boolean; phone: boolean; note: boolean; prep_summary: boolean; prep_points: boolean }>`
       UPDATE ludy_crm.booking b SET visitor_name = NULL, email = NULL, phone = NULL, note = NULL, prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN b.prep_state = 'ai' THEN 'plain' ELSE b.prep_state END
         FROM ludy_crm.booking o

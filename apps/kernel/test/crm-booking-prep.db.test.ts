@@ -482,6 +482,14 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     await erase(alt);
     expect(await guest(booking.id)).toEqual(NONE);
     expect((await rows<{ name: string }>('SELECT name FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, cpParty]))[0]?.name).toBe('Phạm Thị Hoa');
+    // A company matched by its tax code is not a data subject and its bookings carry its staff's details: they stay.
+    const companyCode = taxCode('010010913');
+    const companyBooking = await o.book();
+    const companyId = randomUUID();
+    await rows('INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code) VALUES ($1, $2, $3, $4, $5)', [o.orgId, companyId, 'organization', 'Công ty Hoa Lan', companyCode]);
+    await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Nhân viên đặt hộ', email = $4, phone = '0900000111', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, companyBooking.id, companyId, `other-${randomUUID().slice(0, 8)}@prep.test`]);
+    await erase(companyCode);
+    expect(await guest(companyBooking.id)).toEqual({ visitor_name: 'Nhân viên đặt hộ', email: expect.stringContaining('other-'), phone: '0900000111', note: 'Ghi chú riêng' });
     // A person a document names who keeps another live contact point is reached by neither: its booking keeps its guest.
     const keptBooking = await o.book();
     const keptParty = randomUUID();
