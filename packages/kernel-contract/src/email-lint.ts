@@ -294,6 +294,14 @@ function isImageOnlyBlocks(blocks: readonly EmailBlock[]): boolean {
   return hasImage;
 }
 
+function remoteImageHost(raw: string): string {
+  try {
+    return new URL(raw.trim().replace(/\{\{[a-z0-9_]+\}\}/g, 'x')).hostname || 'an outside server';
+  } catch {
+    return 'an outside server';
+  }
+}
+
 export function lintEmailContent(input: {
   kind: EmailTemplateKind;
   slot: EmailTemplateSlot | null;
@@ -418,6 +426,15 @@ export function lintEmailContent(input: {
           });
         } else {
           checkShortenerUrlField(block.url, `${prefix}.url`, issues);
+          // A campaign image loads from the address it names when a reader opens the mail, so that server learns who opened it and when (a tracking pixel is an image too): the author is told which server (#6481).
+          if (input.kind === 'campaign' && !/^\{\{[a-z0-9_]+\}\}$/.test(block.url.trim())) {
+            issues.push({
+              code: 'REMOTE_IMAGE',
+              severity: 'warning',
+              path: `${prefix}.url`,
+              detail: `This image loads from ${remoteImageHost(block.url)} when the mail is opened, so that server learns who opened it; use an image you host yourself`,
+            });
+          }
         }
         break;
       case 'divider':
