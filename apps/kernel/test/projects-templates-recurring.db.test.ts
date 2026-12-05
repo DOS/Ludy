@@ -1164,7 +1164,7 @@ suite('projects templates & recurring tasks on PostgreSQL (#2607)', () => {
     const hop2SecretTask = hop2Board.tasks.find((t) => t.title === SECRET_ACTION)!;
 
     // 3) Run the #6163 cleanup migration and verify results.
-    const cleanupSql = readFileSync(`${MIGRATIONS}/20270501170000_ludy_projects_template_meeting_title_cleanup.sql`, 'utf8');
+    const cleanupSql = readFileSync(`${MIGRATIONS}/20270502130000_ludy_projects_template_meeting_title_cleanup.sql`, 'utf8');
     await withAdmin(async (c) => {
       await c.query(cleanupSql);
     });
