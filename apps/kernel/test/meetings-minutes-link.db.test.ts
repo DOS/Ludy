@@ -404,6 +404,7 @@ suite('the minutes link for people outside the org (#4822)', () => {
     const adminSharedMeetingId = await seedPublished('Họp chia sẻ cho quản trị', 'attendees', 'Nội dung riêng cho admin');
     await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [org2, randomUUID(), adminSharedMeetingId, orgUsers.admin2]);
     const adminSharedLink = await exec2<MinutesLinkCreated>('rec2', 'meetings.minutes_link.create', { meetingId: adminSharedMeetingId });
+    await view(adminSharedLink.token);
 
     // 3) Org-wide meeting readable by both owner2 and admin2.
     const orgMeetingId = await seedPublished('Họp giao ban toàn công ty', 'org', 'Kế hoạch quý tới');
@@ -430,13 +431,17 @@ suite('the minutes link for people outside the org (#4822)', () => {
       meetingTitle: null,
       canOpenMeeting: false,
       createdByName: 'Cô Lan',
-      views: 1,
+      views: null,
+      firstViewedAt: null,
     });
-    expect(ownerPrivate?.firstViewedAt).not.toBeNull();
+    expect(typeof ownerPrivate?.createdAt).toBe('string');
+    expect(typeof ownerPrivate?.expiresAt).toBe('string');
     expect(ownerList.items.find((i) => i.id === adminSharedLink.linkId)).toMatchObject({
       meetingId: adminSharedMeetingId,
       meetingTitle: null,
       canOpenMeeting: false,
+      views: null,
+      firstViewedAt: null,
     });
     expect(ownerList.items.find((i) => i.id === orgWideLink.linkId)).toMatchObject({
       meetingId: orgMeetingId,
@@ -454,19 +459,26 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect(ownerSerialized).not.toContain(privateLink.token);
     expect(ownerSerialized).not.toContain(orgWideLink.token);
 
-    // Admin sees both org-wide and admin-shared titles, while privateMeetingId remains null.
+    // Admin sees both org-wide and admin-shared titles (with exact views/firstViewedAt), while privateMeetingId remains redacted.
     const adminList = await ask2<OrgMinutesLinkList>('admin2', 'meetings.minutes_link.org_list', {});
     expect(adminList.items.find((i) => i.id === privateLink.linkId)).toMatchObject({
       meetingTitle: null,
       canOpenMeeting: false,
+      views: null,
+      firstViewedAt: null,
     });
-    expect(adminList.items.find((i) => i.id === adminSharedLink.linkId)).toMatchObject({
+    const adminShared = adminList.items.find((i) => i.id === adminSharedLink.linkId);
+    expect(adminShared).toMatchObject({
       meetingTitle: 'Họp chia sẻ cho quản trị',
       canOpenMeeting: true,
+      views: 1,
     });
+    expect(adminShared?.firstViewedAt).not.toBeNull();
     expect(adminList.items.find((i) => i.id === orgWideLink.linkId)).toMatchObject({
       meetingTitle: 'Họp giao ban toàn công ty',
       canOpenMeeting: true,
+      views: 0,
+      firstViewedAt: null,
     });
     expect(JSON.stringify(adminList)).not.toContain('Họp lương bí mật');
 
@@ -488,12 +500,14 @@ suite('the minutes link for people outside the org (#4822)', () => {
     // Cross-org isolation: orgId links never appear in org2.
     expect(afterRevoke.items.every((i) => i.meetingId === orgMeetingId || i.meetingId === adminSharedMeetingId)).toBe(true);
 
-    // Past text retention date hides title and marks canOpenMeeting=false.
+    // Past text retention date hides title, views, and firstViewedAt and marks canOpenMeeting=false.
     await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2`, [org2, orgMeetingId]);
     const afterRetention = await ask2<OrgMinutesLinkList>('owner2', 'meetings.minutes_link.org_list', {});
     expect(afterRetention.items.find((i) => i.id === orgWideLink.linkId)).toMatchObject({
       meetingTitle: null,
       canOpenMeeting: false,
+      views: null,
+      firstViewedAt: null,
     });
 
     // Creator leaves the org: createdByName becomes null without exposing email.

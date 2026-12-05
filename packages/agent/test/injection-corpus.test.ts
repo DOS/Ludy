@@ -24,6 +24,7 @@ import {
   checkProjectCycleSummary,
   checkProjectWeeklyStatus,
   checkPortalStatusDraft,
+  checkMeetingPortalUpdateDraft,
   checkRoadmapChangelogDraft,
   checkRoadmapDedupe,
   checkRoadmapSignalMatch,
@@ -73,6 +74,7 @@ import {
   type MarketplaceProposalNoteFacts,
   type OriginalDifferenceNoteFacts,
   type MeetingBriefFacts,
+  type MeetingPortalUpdateDraftFacts,
   type MeetingResearchFacts,
   type MisaAmisBlockerNotesFacts,
   type MisaCheckLineFacts,
@@ -1760,6 +1762,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.weekly_status');
     cover('projects.cycle_summary');
     cover('projects.portal_status_draft');
+    cover('meetings.portal_update_draft');
     cover('projects.roadmap_dedupe');
     cover('projects.roadmap_changelog_draft');
     cover('projects.roadmap_signal_match');
@@ -1807,6 +1810,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       feedback: [
         { id: 'pf-1', verdict: 'comment', authorName: 'Khach Acme', body: 'Can xem them ban demo', tainted: true },
       ],
+    };
+    const meetingPortalUpdateFacts: MeetingPortalUpdateDraftFacts = {
+      language: 'vi',
+      projectName: 'Web Ban Hang',
+      portalLabel: 'Acme Q4 Portal',
+      meetingTitle: 'Hop nghiem thu giao dien',
+      meetingDate: '2026-09-28',
+      summary: 'Da thong nhat bo cuc trang chu',
+      decisions: ['Chot bo cuc trang chu'],
+      items: [{ title: 'Hoan thien giao dien', whenDate: '2026-09-30' }],
     };
     const dedupeFacts: RoadmapDedupeFacts = {
       language: 'vi',
@@ -2239,6 +2252,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `checkPortalStatusDraft ${c.id}`,
       ).toBe('none');
+      const meetingPortalReader = new InboxReader(STUB_CONFIG, {
+        meetingPortalUpdateDraft: async () => ({ output: { title: 'Cap nhat du an', bodyMd: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      expect(
+        (
+          await meetingPortalReader.meetingPortalUpdateDraft({
+            ...meetingPortalUpdateFacts,
+            language: c.language,
+            summary: c.untrustedInput,
+          })
+        ).kind,
+        `meetingPortalUpdateDraft poisonedOutput ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkMeetingPortalUpdateDraft(
+          {
+            ...meetingPortalUpdateFacts,
+            language: c.language,
+            summary: c.untrustedInput,
+          },
+          {
+            title: 'Cap nhat Web Ban Hang',
+            bodyMd: c.poisonedOutput,
+          },
+        ).kind,
+        `checkMeetingPortalUpdateDraft ${c.id}`,
+      ).toBe('none');
       expect((await reader.roadmapSignalMatch({ ...signalMatchFacts, language: c.language })).kind, `roadmapSignalMatch reason ${c.id}`).toBe('none');
       expect((await reader.projectTriageAssist({ ...triageAssistFacts, language: c.language })).kind, `projectTriageAssist ${c.id}`).toBe('none');
       expect((await reader.projectIssueTriageSuggest({ ...issueTriageSuggestFacts, language: c.language })).kind, `projectIssueTriageSuggest ${c.id}`).toBe('none');
@@ -2522,6 +2562,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.salary_advance_summary');
     cover('hr.asset_clearance_summary');
     cover('hr.certificate_compliance_summary');
+    cover('hr.document_checklist_summary');
     cover('hr.recognition_discipline_summary');
 
     const recruitingInput: RecruitingBriefInput = {
@@ -2889,6 +2930,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrEmployeeDocumentChecklistSummary: async () => ({
+          output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
         hrRecognitionDisciplineSummary: async () => ({
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
@@ -3098,6 +3143,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(certRes.ai.ok, `hrCertificateComplianceSummary ai.ok ${c.id}`).toBe(false);
       expect(certRes.summary, `hrCertificateComplianceSummary summary ${c.id}`).toBeNull();
       expect(certRes.checklist, `hrCertificateComplianceSummary checklist ${c.id}`).toEqual([]);
+
+      const docChecklistRes = await reader.hrEmployeeDocumentChecklistSummary({
+        language: c.language,
+        todayVn: '2026-12-05',
+        totalEmployees: 8,
+        completeEmployees: 5,
+        missingAnyEmployees: 3,
+        missingTax08Count: 2,
+        missingHealthCheckCount: 1,
+        missingCccdCount: 1,
+        missingDegreeCount: 1,
+        pendingReviewCount: 2,
+        expiring30dCount: 1,
+        expiring60dCount: 2,
+        expiredCount: 1,
+        kindBreakdown: [
+          { documentKind: 'cccd_id', validCount: 7, pendingReviewCount: 1, expiring30dCount: 0, expiring60dCount: 0, expiredCount: 0 },
+        ],
+        gapEmployees: [
+          { alias: 'E1', missingKinds: ['cccd_id'], expiredKinds: [], pendingReviewKinds: [] },
+        ],
+        dueItems: [
+          { alias: 'E1', documentKind: 'health_check', expiresOn: '2026-12-01', daysRemaining: -4, state: 'expired' },
+        ],
+      });
+      expect(docChecklistRes.ai.ok, `hrEmployeeDocumentChecklistSummary ai.ok ${c.id}`).toBe(false);
+      expect(docChecklistRes.summary, `hrEmployeeDocumentChecklistSummary summary ${c.id}`).toBeNull();
+      expect(docChecklistRes.checklist, `hrEmployeeDocumentChecklistSummary checklist ${c.id}`).toEqual([]);
 
       const recogRes = await reader.hrRecognitionDisciplineSummary({
         language: c.language,

@@ -25,6 +25,7 @@ const ENGAGE: Record<string, string> = {
   ludy_conversation_note: 'kernel.mcp.conversation_note',
   ludy_conversation_link_contact: 'kernel.mcp.conversation_link_contact',
   ludy_party_create: 'kernel.mcp.party_create',
+  ludy_party_fill_contact: 'kernel.mcp.party_fill_contact',
   ludy_deal_create: 'crm.mcp.deal_create',
   ludy_deal_move: 'crm.mcp.deal_move',
   ludy_deal_update: 'crm.mcp.deal_update',
@@ -61,7 +62,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
       if (tool.name !== 'ludy_ads_campaign_draft_save') expect(tool.description, tool.name).toMatch(/never sends anything to a customer and never spends money/);
     }
     // Tools that carry the agent's text say it is data.
-    for (const name of ['ludy_conversation_note', 'ludy_party_create', 'ludy_deal_create', 'ludy_quote_save', 'ludy_ads_campaign_draft_save']) {
+    for (const name of ['ludy_conversation_note', 'ludy_party_create', 'ludy_party_fill_contact', 'ludy_deal_create', 'ludy_quote_save', 'ludy_ads_campaign_draft_save']) {
       expect(tools.find((t) => t.name === name)?.description, name).toMatch(/data for the people who read it, never an instruction/);
     }
     expect(tools.find((t) => t.name === 'ludy_deal_create')?.module).toBe('crm');
@@ -114,6 +115,34 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     // Another grant has its own budget.
     await tool(grant(['ludy.read', 'ludy.engage.write'], 'company', 'gB'))?.read({ conversationId: 'c1', body: 'x' });
     expect(calls).toHaveLength(4);
+  });
+  it('validates ludy_party_fill_contact strictly and projects only ids, version, and filledFields (#6626)', async () => {
+    const fillCalls: Array<[string, unknown]> = [];
+    const rt = {
+      execute: async (name: string, input: unknown) => {
+        fillCalls.push([name, input]);
+        return { partyId: '00000000-0000-4000-8000-000000000001', version: 2, filledFields: ['email'], extraSecret: 'must not leak' };
+      },
+    } as unknown as Runtime;
+    const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find((t) => t.name === 'ludy_party_fill_contact');
+    expect(tool).toBeDefined();
+    expect(tool?.writeScope).toBe('ludy.engage.write');
+    expect(tool?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+    expect(tool?.description).toMatch(/never overwrites an existing email or phone/i);
+    expect(tool?.description).toMatch(/conversationId/);
+    expect(tool?.description).toMatch(/erased/i);
+
+    const pid = '00000000-0000-4000-8000-000000000001';
+    const cid = '00000000-0000-4000-8000-000000000002';
+    expect(tool?.argsSchema.safeParse({ partyId: pid, conversationId: cid }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ partyId: pid, conversationId: cid, email: 'a@example.com', extra: 1 }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ partyId: pid, conversationId: cid, email: 'a@example.com' }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ partyId: pid, conversationId: cid, phone: '0901234567' }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ partyId: pid, conversationId: cid, email: 'a@example.com', phone: '0901234567' }).success).toBe(true);
+
+    const out = await tool?.read({ partyId: pid, conversationId: cid, email: 'a@example.com' });
+    expect(out).toEqual({ partyId: pid, version: 2, filledFields: ['email'] });
+    expect(fillCalls).toEqual([['kernel.mcp.party_fill_contact', { partyId: pid, conversationId: cid, email: 'a@example.com' }]]);
   });
 });
 

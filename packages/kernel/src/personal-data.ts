@@ -30,6 +30,8 @@ import {
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
+  PROJECT_GOAL_DESCRIPTION_MAX,
+  PROJECT_GOAL_TITLE_MAX,
   PROJECT_ISSUE_TEMPLATE_BODY_MAX,
   PROJECT_ISSUE_TEMPLATE_NAME_MAX,
   PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX,
@@ -146,6 +148,8 @@ export const PERSONAL_DATA_COLUMNS = {
   // Dy's words before a booking (#6512): written from the contact's deals and quote, so they may name the contact or a deal of theirs.
   'ludy_crm.booking.prep_summary': { kind: 'other', handling: 'erase', reason: "Dy's summary before a booking, written from the contact's deals and quote, which may name them" },
   'ludy_crm.booking.prep_points': { kind: 'other', handling: 'erase', reason: "Dy's points to raise before a booking, written from the contact's deals and quote, which may name them" },
+  // The title of the calendar event a booking holds is "<event type>: <visitor name>" (modules/crm/src/bookings.ts); the erasure puts the event type's title back when it clears the booking.
+  'ludy_kernel.calendar_event.title': { kind: 'other', handling: 'erase', reason: "A booking's calendar event is titled with the event type and the visitor's name; the title goes back to the event type's alone when the booking's guest fields are cleared" },
   // Rows and filename of a contact import waiting for the member's go-ahead (#2229, #2256): the contact as read from the file.
   // Rows are deleted and the batch filename is cleared on commit, on cancel and once the batch is 7 days old (on the next import
   // command of the org, or by the daily sweep); the erasure removes matching staged rows and clears matching filenames sooner.
@@ -806,6 +810,9 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.employee_certificate.certificate_no': { kind: 'other', handling: 'erase', reason: "Certificate or license reference number linked to an employee; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_certificate.note': { kind: 'other', handling: 'erase', reason: "Free-text remark on an employee training/certificate row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_certificate.revoke_reason': { kind: 'other', handling: 'erase', reason: "Optional revocation note on an employee certificate; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_document.title': { kind: 'other', handling: 'erase', reason: "Document title in an employee's HR vault (#6670); hr.payroll.employee.erase redacts it to '[Đã xóa PDPL]' once the retention after the last day of work has passed" },
+  'ludy_hr.employee_document.issuer': { kind: 'other', handling: 'erase', reason: "Issuing organization name on an employee vault document (#6670); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_document.notes': { kind: 'other', handling: 'erase', reason: "Free-text review or filing note on an employee vault document (#6670); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_profile_change_request.proposed_bank_code': { kind: 'other', handling: 'erase', reason: "Proposed bank code on a self-service profile change request (#6515); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_profile_change_request.proposed_bank_name': { kind: 'other', handling: 'erase', reason: "Proposed bank name on a self-service profile change request (#6515); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_profile_change_request.proposed_bank_account_masked': { kind: 'other', handling: 'erase', reason: "Masked last-4 bank account hint on a self-service profile change request (#6515); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -893,6 +900,16 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project milestone's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_goal.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project goal's title, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_goal.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project goal's description, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_saved_view.name': {
     kind: 'free_text',
@@ -2446,6 +2463,34 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // Bookings linked to a person the value matches (#6556; a company's are not cleared by the link, so not listed): the erasure clears their guest fields and Dy's words by the link (the booking's own email and phone need not match), so the finder shows them too,
+  // like the deal signals above. Only the parties the value matches directly are known here; one found only through a contact point is decided by the erasure itself (a person is forgotten, a company is kept).
+  // A booking already listed by its own email or phone is not listed twice, and one with nothing left to clear is not listed (the finder after an erasure must not show a cleared booking).
+  const seenBookingIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.booking.') && m.rowId !== null).map((m) => m.rowId!));
+  const bookingEntry = PERSONAL_DATA_COLUMNS['ludy_crm.booking.visitor_name'];
+  const linkedBookings = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT b.id,
+           pg_catalog.jsonb_build_object('id', b.id, 'party_id', b.party_id, 'event_type_id', b.event_type_id, 'starts_at', b.starts_at, 'status', b.status,
+             'visitor_name', b.visitor_name, 'email', b.email, 'phone', b.phone, 'note', b.note, 'prep_summary', b.prep_summary, 'prep_points', b.prep_points) AS row
+      FROM ludy_crm.booking b
+      JOIN ludy_kernel.party p ON p.org_id = b.org_id AND p.id = b.party_id
+     WHERE b.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND (b.visitor_name IS NOT NULL OR b.email IS NOT NULL OR b.phone IS NOT NULL OR b.note IS NOT NULL OR b.prep_summary IS NOT NULL OR b.prep_points IS NOT NULL)
+     ORDER BY b.created_at DESC, b.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedBookings.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedBookings.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenBookingIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.booking.visitor_name',
+      handling: bookingEntry.handling,
+      reason: "A booking linked to a contact the value matches: its guest's name, email, phone and note and Dy's words are cleared with the contact, by the link",
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // Meeting text the owner cannot read (an attendees-only meeting, a draft that is not theirs): counted per recorder, never listed (#2594, ADR-0047 points 2 and 7).
   let meetingText: PersonalDataResult['meetingText'] = null;
   if (privateCounts) {
@@ -2616,6 +2661,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_label.description',
   'ludy_projects.project_milestone.name',
   'ludy_projects.project_milestone.description',
+  'ludy_projects.project_goal.title',
+  'ludy_projects.project_goal.description',
   'ludy_projects.project_saved_view.name',
   'ludy_projects.project_saved_view.filters',
   'ludy_projects.project_issue_template.name',
@@ -2861,6 +2908,8 @@ export const personalDataErase = defineCommand({
     const forgottenPartyIds: string[] = [];
     // Parties matched only by a contact point whose name this erasure replaced (the person-party with nothing else the books or the record keep).
     const forgottenCpPartyIds: string[] = [];
+    // Persons matched only by a contact point that a document of the books names and that have nothing else left (as for a forgotten one): kept (the books keep their name), but their bookings' guest fields are not the books' to keep.
+    const documentedCpPartyIds: string[] = [];
     const documentedPartyIds: string[] = [];
     const parties: MatchedPartyRow[] = [];
     const partyIdList: string[] = [];
@@ -2881,6 +2930,7 @@ export const personalDataErase = defineCommand({
             // The company a person works at (#2438) is a fact about the person, not a line of the books: it goes with the contact details, for a party the books name
             // (which keeps its name and tax code) as for one they do not (which loses its name too).
             company_id: null,
+            erased_at: ctx.now,
             ...(forget ? { tax_code: null, name: ERASED_PARTY_NAME } : {}),
             version: eb('version', '+', 1),
             updated_at: ctx.now,
@@ -3139,7 +3189,7 @@ export const personalDataErase = defineCommand({
       if (extraCpPartyIds.length > 0) {
         const { rows: erasedCpParties } = await sql<{ id: string }>`
           UPDATE ludy_kernel.party p
-             SET name = ${ERASED_PARTY_NAME}, updated_at = ${ctx.now}
+             SET name = ${ERASED_PARTY_NAME}, erased_at = ${ctx.now}, updated_at = ${ctx.now}
            WHERE p.org_id = ${ctx.orgId}::uuid
              AND p.id = ANY(${extraCpPartyIds}::uuid[])
              AND p.kind = 'person'
@@ -3160,6 +3210,25 @@ export const personalDataErase = defineCommand({
            RETURNING p.id`.execute(ctx.trx);
         add('ludy_kernel.party.name', erasedCpParties.length);
         forgottenCpPartyIds.push(...erasedCpParties.map((p) => p.id));
+        const { rows: namedCpParties } = await sql<{ id: string }>`
+          SELECT p.id FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${extraCpPartyIds}::uuid[])
+             AND p.kind = 'person'
+             AND p.email IS NULL
+             AND p.phone IS NULL
+             AND p.address IS NULL
+             AND p.tax_code IS NULL
+             AND p.job_title IS NULL
+             AND p.website IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM ludy_kernel.contact_point cp
+                WHERE cp.org_id = p.org_id AND cp.party_id = p.id AND cp.erased_at IS NULL
+             )
+             AND (EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = p.org_id AND d.party_id = p.id)
+                  OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
+                  OR EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = p.org_id AND l.party_id = p.id))`.execute(ctx.trx);
+        documentedCpPartyIds.push(...namedCpParties.map((p) => p.id));
       }
     }
     const clearedMentionCount = shortNumber
@@ -3175,19 +3244,21 @@ export const personalDataErase = defineCommand({
           ).numAffectedRows ?? 0,
         );
     add('ludy_email.subscription.operator_note', clearedEmailSubNotes + clearedMentionCount);
-    if (forgottenPartyIds.length > 0) {
+    // A deal signal's account label names the contact of its deal: it goes with a contact forgotten through its contact point too (its name is replaced there as well).
+    const forgottenSignalPartyIds = [...new Set([...forgottenPartyIds, ...forgottenCpPartyIds])];
+    if (forgottenSignalPartyIds.length > 0) {
       const { rows: clearedDealSignals } = await sql<{ id: string; had_label: boolean }>`
         UPDATE ludy_projects.roadmap_signal s
            SET account_label = NULL,
-               source_party_id = CASE WHEN s.source_party_id = ANY(${forgottenPartyIds}::uuid[]) THEN NULL ELSE s.source_party_id END,
+               source_party_id = CASE WHEN s.source_party_id = ANY(${forgottenSignalPartyIds}::uuid[]) THEN NULL ELSE s.source_party_id END,
                updated_at = ${ctx.now}
           FROM ludy_projects.roadmap_signal o
          WHERE o.org_id = s.org_id
            AND o.id = s.id
            AND s.org_id = ${ctx.orgId}::uuid
-           AND (s.account_label IS NOT NULL OR s.source_party_id = ANY(${forgottenPartyIds}::uuid[]))
+           AND (s.account_label IS NOT NULL OR s.source_party_id = ANY(${forgottenSignalPartyIds}::uuid[]))
            AND (
-             s.source_party_id = ANY(${forgottenPartyIds}::uuid[])
+             s.source_party_id = ANY(${forgottenSignalPartyIds}::uuid[])
              OR (
                s.source_type = 'crm.deal'
                AND EXISTS (
@@ -3195,7 +3266,7 @@ export const personalDataErase = defineCommand({
                    FROM ludy_crm.deal d
                   WHERE d.org_id = s.org_id
                     AND d.id = s.source_id
-                    AND d.party_id = ANY(${forgottenPartyIds}::uuid[])
+                    AND d.party_id = ANY(${forgottenSignalPartyIds}::uuid[])
                )
              )
            )
@@ -3216,16 +3287,18 @@ export const personalDataErase = defineCommand({
 
     // Bookings the visitor made on a public booking page (#1318), matched by their email or phone: the visitor's name,
     // email, phone and note all go (the booking keeps its time and its link to the calendar event).
-    // A booking linked to a contact this erasure forgot (its name replaced, so the books keep nothing of it) also loses the guest's fields when its own email and phone do not match the probe: the link
-    // is the proof it is that contact's. This holds for any forgotten contact, a matched company no document names included (its name is replaced too). A contact the books or the record keep (a party a document
-    // names, a contact left with another live contact point, a company found only by one contact point) is not forgotten, so its bookings keep their guests.
-    const forgottenLinked = [...new Set([...forgottenPartyIds, ...forgottenCpPartyIds])];
-    const bookingMatch = sql<boolean>`(${match('email', 'b.email') ?? never} OR ${match('phone', 'b.phone') ?? never}${forgottenLinked.length > 0 ? sql` OR b.party_id = ANY(${forgottenLinked}::uuid[])` : sql``})`;
-    const { rows: bookings } = await sql<{ visitor_name: boolean; email: boolean; phone: boolean; note: boolean; prep_summary: boolean; prep_points: boolean }>`
+    // A booking linked to a contact this erasure reached also loses the guest's fields when its own email and phone do not match the probe: the link is the proof it is that contact's. The contacts are every
+    // party the value matched (forgotten, or kept because a document of the books names it) and those found only through a contact point that were forgotten or are named by a document. The books keep a
+    // party's name and tax code (Accounting Law 88/2015, Art. 41) on the party record and on their documents; a booking is not a document, so its guest name, email, phone and note are not kept with them.
+    // Only a party of kind person is a data subject (PDPL) and a company's bookings usually carry other people's details (its staff), so a company matched by the value keeps its bookings' guests (the booking's own email or phone still matches by the first two terms).
+    // A contact the record keeps for another reason (a contact left with another live contact point) is not reached either, so its bookings keep their guests.
+    const linkedPartyIds = [...new Set([...partyIdList, ...forgottenCpPartyIds, ...documentedCpPartyIds])];
+    const bookingMatch = sql<boolean>`(${match('email', 'b.email') ?? never} OR ${match('phone', 'b.phone') ?? never}${linkedPartyIds.length > 0 ? sql` OR b.party_id IN (SELECT lp.id FROM ludy_kernel.party lp WHERE lp.org_id = b.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person')` : sql``})`;
+    const { rows: bookings } = await sql<{ id: string; visitor_name: boolean; email: boolean; phone: boolean; note: boolean; prep_summary: boolean; prep_points: boolean }>`
       UPDATE ludy_crm.booking b SET visitor_name = NULL, email = NULL, phone = NULL, note = NULL, prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN b.prep_state = 'ai' THEN 'plain' ELSE b.prep_state END
         FROM ludy_crm.booking o
        WHERE o.org_id = b.org_id AND o.id = b.id AND b.org_id = ${ctx.orgId}::uuid AND ${bookingMatch}
-       RETURNING o.visitor_name IS NOT NULL AS visitor_name, o.email IS NOT NULL AS email, o.phone IS NOT NULL AS phone,
+       RETURNING b.id, o.visitor_name IS NOT NULL AS visitor_name, o.email IS NOT NULL AS email, o.phone IS NOT NULL AS phone,
                  o.note IS NOT NULL AS note, o.prep_summary IS NOT NULL AS prep_summary, o.prep_points IS NOT NULL AS prep_points`.execute(ctx.trx);
     for (const b of bookings) {
       add('ludy_crm.booking.visitor_name', Number(b.visitor_name));
@@ -3234,6 +3307,19 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.booking.note', Number(b.note));
       add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
       add('ludy_crm.booking.prep_points', Number(b.prep_points));
+    }
+    // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
+    // cleared booking's events are looked at, not only those that held a name just now).
+    if (bookings.length > 0) {
+      const { rows: retitled } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.calendar_event ev SET title = pg_catalog.left(et.title, 200)
+          FROM ludy_crm.booking b
+          JOIN ludy_crm.event_type et ON et.org_id = b.org_id AND et.id = b.event_type_id
+         WHERE ev.org_id = ${ctx.orgId}::uuid AND b.org_id = ev.org_id AND b.id = ANY(${bookings.map((b) => b.id)}::uuid[])
+           AND (ev.id = b.calendar_event_id OR ev.id = ANY(b.hold_event_ids))
+           AND ev.kind = 'booking' AND ev.title IS DISTINCT FROM pg_catalog.left(et.title, 200)
+        RETURNING ev.id`.execute(ctx.trx);
+      add('ludy_kernel.calendar_event.title', retitled.length);
     }
     // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking, of its own record or of one of its contact points: the words go with
     // a forgotten contact too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).
@@ -4410,6 +4496,42 @@ export const personalDataErase = defineCommand({
          RETURNING d.name_matched AS name, d.description_matched AS description`.execute(ctx.trx);
       add('ludy_projects.project_milestone.name', projectMilestones.filter((m) => m.name).length);
       add('ludy_projects.project_milestone.description', projectMilestones.filter((m) => m.description).length);
+
+      const goalTitleMatch = freeTextMatch(probe, sql.ref('pg.title'));
+      const goalDescriptionMatch = freeTextMatch(probe, sql.ref('pg.description'));
+      const { rows: projectGoals } = await sql<{ title: boolean; description: boolean }>`
+        WITH matched AS (
+          SELECT pg.org_id,
+                 pg.id,
+                 ${goalTitleMatch} AS title_matched,
+                 coalesce(${goalDescriptionMatch}, false) AS description_matched,
+                 CASE
+                   WHEN ${goalTitleMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pg.title'), REDACTED_MARK)}, ${PROJECT_GOAL_TITLE_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pg.title
+                 END AS next_title,
+                 CASE
+                   WHEN pg.description IS NOT NULL AND ${goalDescriptionMatch}
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pg.description'), REDACTED_MARK)}, ${PROJECT_GOAL_DESCRIPTION_MAX}::int)
+                   ELSE pg.description
+                 END AS next_description
+            FROM ludy_projects.project_goal pg
+           WHERE pg.org_id = ${ctx.orgId}::uuid
+             AND (${goalTitleMatch} OR coalesce(${goalDescriptionMatch}, false))
+        )
+        UPDATE ludy_projects.project_goal pg
+           SET title = m.next_title,
+               description = m.next_description,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE pg.org_id = m.org_id
+           AND pg.id = m.id
+         RETURNING m.title_matched AS title, m.description_matched AS description`.execute(ctx.trx);
+      add('ludy_projects.project_goal.title', projectGoals.filter((g) => g.title).length);
+      add('ludy_projects.project_goal.description', projectGoals.filter((g) => g.description).length);
 
       const { rows: anyProjectSavedView } = await sql<{ id: string }>`
         SELECT psv.id

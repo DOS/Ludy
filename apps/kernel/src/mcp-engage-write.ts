@@ -15,7 +15,7 @@
 // `kernel.conversation.follow_up` has no R1 tool: its task is an event and wakes the assignee's agent, which the sealed write context does not allow; `ludy_conversation_follow_up` asks for it as a proposal (E4, #4148).
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpPartyCreate } from '@ludy/kernel';
+import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
 import type { McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
@@ -154,6 +154,26 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       command: mcpPartyCreate,
       outputSchema: { type: 'object', properties: { partyId: ID, version: { type: 'integer' } }, required: ['partyId', 'version'] },
       project: (v) => pick(v, ['partyId', 'version']),
+    }),
+    tool({
+      name: 'ludy_party_fill_contact',
+      scope: ENGAGE,
+      title: 'Fill a contact email or phone from a conversation',
+      description: `Fills a missing email and/or phone number on ONE existing contact (partyId) using details from an Inbox conversation (conversationId from ludy_conversations_list; the thread must be unlinked or already linked to that same contact). Never overwrites an existing email or phone (returns an error if the field is already filled), validates email and phone format deterministically, and refuses erased (forgotten) or merged duplicate contacts. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpPartyFillContact,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          partyId: ID,
+          version: { type: 'integer' },
+          filledFields: { type: 'array', items: { enum: ['email', 'phone'] } },
+        },
+        required: ['partyId', 'version', 'filledFields'],
+      },
+      project: (v) => ({
+        ...pick(v, ['partyId', 'version']),
+        filledFields: Array.isArray(v.filledFields) ? v.filledFields : [],
+      }),
     }),
     tool({
       name: 'ludy_deal_create',

@@ -186,6 +186,8 @@ export const AI_FEATURES = {
   'meetings.speaker_guess': 'meetings',
   // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337): one foreground call, counts only stored, through the member's own meter.
   'meetings.quote_check': 'meetings',
+  // Vy rewriting published meeting minutes into a polite client-safe portal status update draft (#6674): zero tools, nonce-fenced data, human reviews and saves as draft only.
+  'meetings.portal_update_draft': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
   'projects.weekly_status': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
@@ -256,6 +258,8 @@ export const AI_FEATURES = {
   'hr.asset_clearance_summary': 'hr',
   // Ly's pseudonymized training & certificate compliance gap summary (#6408 Stage 10D S10-4): reads anonymized category counts and E1..En expiry flags only; zero PII or cert numbers.
   'hr.certificate_compliance_summary': 'hr',
+  // Ly's pseudonymized employee document vault & onboarding checklist gap summary (#6670 Stage 12A S12-1): reads anonymized document kinds, counts, and E1..En aliases only; zero PII, file names, or file contents.
+  'hr.document_checklist_summary': 'hr',
   // Ly's pseudonymized recognition note & Labor Code Arts. 122-126 procedural checklist helper (#6516 Stage 11D S11-4): reads alias P1 and factual counts/dates only; never recommends discipline punishment or bonus amounts.
   'hr.recognition_discipline_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.

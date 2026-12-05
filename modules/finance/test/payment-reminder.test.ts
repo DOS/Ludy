@@ -241,6 +241,21 @@ describe('renderPaymentReminderMail', () => {
     expect(mail.replyTo).toBe('in@example.test');
   });
 
+  it('prints the transfer note after the account in the text and the html, and only with an account (#6709)', () => {
+    const mail = renderPaymentReminderMail({ ...base, memo: 'LNABCD2345' }, { replyTo: null });
+    expect(mail.text).toContain('Nội dung chuyển khoản: LNABCD2345');
+    expect(mail.text.indexOf('Số tài khoản: 0011223344')).toBeLessThan(mail.text.indexOf('Nội dung chuyển khoản'));
+    expect(mail.html).toContain('Nội dung chuyển khoản: LNABCD2345');
+    const en = renderPaymentReminderMail({ ...base, lang: 'en', memo: 'LNABCD2345' }, { replyTo: null });
+    expect(en.text).toContain('Transfer note: LNABCD2345');
+    // Without an account the note has nothing to go with; a mail made before the note existed has none.
+    expect(renderPaymentReminderMail({ ...base, payTo: null, memo: 'LNABCD2345' }, { replyTo: null }).text).not.toContain('LNABCD2345');
+    expect(renderPaymentReminderMail(base, { replyTo: null }).text).not.toContain('Nội dung chuyển khoản');
+    // A stored note is checked: a value outside the shape is refused, not printed.
+    expect(() => renderPaymentReminderMail({ ...base, memo: 'LN<script>' }, { replyTo: null })).toThrow();
+    expect(() => renderPaymentReminderMail({ ...base, memo: 'LNAB0D2345' }, { replyTo: null })).toThrow();
+  });
+
   it('escapes the words in the html', () => {
     const mail = renderPaymentReminderMail(base, { replyTo: null });
     expect(mail.html).toContain('&lt;b&gt;Lan&lt;/b&gt;');

@@ -21,6 +21,7 @@ import {
   type ProjectMilestonesListResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { loadProjectAlignedGoalsSummary } from './goals.ts';
 import { projectsManifest } from './manifest.ts';
 import { READERS, WRITERS, assertCanManage, assertNotArchived, descriptionOf, loadProject, userOf, type Trx } from './shared.ts';
 
@@ -171,7 +172,13 @@ export const projectMilestoneList = defineQuery({
   handler: async (ctx, input): Promise<ProjectMilestonesListResult> => {
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
-    const milestones = await loadProjectMilestones(ctx.trx, ctx.orgId, project.id, input.includeArchived ?? false);
+    const [rawMilestones, goalSummary] = await Promise.all([
+      loadProjectMilestones(ctx.trx, ctx.orgId, project.id, input.includeArchived ?? false),
+      loadProjectAlignedGoalsSummary(ctx, project.id),
+    ]);
+    const milestones = goalSummary.goalsEnabled
+      ? rawMilestones.map((m) => ({ ...m, goals: goalSummary.milestoneGoals.get(m.id) ?? [] }))
+      : rawMilestones;
     return { projectId: project.id, milestones };
   },
 });

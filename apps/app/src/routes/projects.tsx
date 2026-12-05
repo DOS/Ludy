@@ -46,6 +46,11 @@ import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
 import { ProjectDeliveryAnalyticsPanel } from '../components/project-delivery-analytics-panel.tsx';
 import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
 import {
+  ProjectGoalsPanel,
+  ProjectHeaderGoalAlignment,
+  ProjectsGoalsToggleControl,
+} from '../components/project-goals-panel.tsx';
+import {
   CreateProjectTaskWithTemplateDialog,
   ProjectIssueTemplatesDialog,
 } from '../components/project-issue-templates-dialog.tsx';
@@ -209,10 +214,10 @@ export function ProjectsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const t = useTranslations('projects');
-  const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'workload' | 'triage' | 'roadmap'>(() => {
+  const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'goals' | 'workload' | 'triage' | 'roadmap'>(() => {
     if (typeof window === 'undefined') return 'projects';
     const tab = new URLSearchParams(window.location.search).get('tab');
-    return tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
+    return tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [search, setSearch] = useState('');
@@ -226,6 +231,9 @@ export function ProjectsPage() {
 
   const statuses = statusFilterParam(statusFilter);
   const query = useQuery(orpc.projects.list.queryOptions({ input: statuses ? { status: statuses } : {} }));
+  const goalsSettingsQuery = useQuery(orpc.projects.settings.get.queryOptions({ input: {} }));
+  const goalsEnabled = goalsSettingsQuery.data?.goalsEnabled ?? query.data?.goalsEnabled === true;
+  const canToggleGoals = goalsSettingsQuery.data?.canToggle ?? false;
 
   const canWrite = query.data?.canWrite ?? false;
   const projects = filterProjects(query.data?.projects ?? [], search);
@@ -252,15 +260,30 @@ export function ProjectsPage() {
         }
       />
 
+      <ProjectsGoalsToggleControl
+        goalsEnabled={goalsEnabled}
+        canToggle={canToggleGoals}
+        onToggled={(nextEnabled) => {
+          if (!nextEnabled && workspaceTab === 'goals') {
+            setWorkspaceTab('projects');
+          }
+        }}
+      />
+
       <Tabs
         value={workspaceTab}
-        onValueChange={(next) => setWorkspaceTab(next as 'projects' | 'workload' | 'triage' | 'roadmap')}
+        onValueChange={(next) => setWorkspaceTab(next as 'projects' | 'goals' | 'workload' | 'triage' | 'roadmap')}
         data-testid="projects-workspace-tabs"
       >
         <TabsList aria-label={t('workspaceTabs.label')} className="flex h-auto max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto">
           <TabsTrigger value="projects" className="min-h-11">
             {t('workspaceTabs.projects')}
           </TabsTrigger>
+          {goalsEnabled && (
+            <TabsTrigger value="goals" className="min-h-11" data-testid="projects-goals-tab">
+              {t('workspaceTabs.goals')}
+            </TabsTrigger>
+          )}
           <TabsTrigger value="workload" className="min-h-11" data-testid="projects-workload-tab">
             {t('workspaceTabs.workload')}
           </TabsTrigger>
@@ -278,7 +301,9 @@ export function ProjectsPage() {
         </TabsList>
       </Tabs>
 
-      {workspaceTab === 'workload' ? (
+      {workspaceTab === 'goals' ? (
+        <ProjectGoalsPanel />
+      ) : workspaceTab === 'workload' ? (
         <ProjectWorkloadPanel orgSlug={slug} />
       ) : workspaceTab === 'triage' ? (
         <ProjectTriagePanel orgSlug={slug} />
@@ -1171,6 +1196,12 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
             })}
           </span>
         </div>
+        <ProjectHeaderGoalAlignment
+          projectId={project.id}
+          alignedGoals={project.goals ?? []}
+          goalsEnabled={board.goalsEnabled === true}
+          canManage={project.canManage && project.status !== 'archived'}
+        />
       </div>
 
       <ProjectWeeklyStatus
@@ -1798,6 +1829,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         projectId={project.id}
         activeMilestones={board.milestones ?? []}
         canManage={project.canManage && project.status !== 'archived'}
+        goalsEnabled={board.goalsEnabled === true}
         selectedMilestoneId={milestoneFilter}
         onFilterMilestone={(nextMilestoneId) => {
           setMilestoneFilter(nextMilestoneId);
