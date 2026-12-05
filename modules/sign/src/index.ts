@@ -381,14 +381,18 @@ export {
 } from './branding.ts';
 export {
   DEFAULT_SIGN_REMINDER_SETTINGS,
+  envelopeCadenceColumnsOf,
+  envelopeExtendExpiry,
   envelopeReminderScheduleSet,
   normalizeSignReminderText,
   readOrgReminderDefaults,
+  resolveDefaultEnvelopeExpiry,
   signReminderCommands,
   signReminderQueries,
   signReminderSettingsGet,
   signReminderSettingsReset,
   signReminderSettingsSave,
   type EnvelopeReminderCadenceDefaults,
+  type OrgReminderDefaults,
 } from './reminders.ts';
 export type { SignInviteDraftSource } from './queries.ts';

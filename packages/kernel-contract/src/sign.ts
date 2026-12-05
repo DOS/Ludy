@@ -1477,6 +1477,8 @@ export const SIGN_REMINDER_REPEAT_DAYS_MIN = 1;
 export const SIGN_REMINDER_REPEAT_DAYS_MAX = 30;
 export const SIGN_REMINDER_MAX_COUNT_MIN = 1;
 export const SIGN_REMINDER_MAX_COUNT_MAX = 10;
+export const SIGN_DEFAULT_EXPIRY_DAYS_MIN = 1;
+export const SIGN_DEFAULT_EXPIRY_DAYS_MAX = 30;
 export const SIGN_REMINDER_NOTE_MAX = 1000;
 export const SIGN_REMIND_SUBJECT_MAX = 200;
 export const SIGN_REMIND_MESSAGE_MAX = 1000;
@@ -4322,13 +4324,16 @@ export const zSignInviteDraftResult = z.strictObject({
 });
 export type SignInviteDraftResult = z.infer<typeof zSignInviteDraftResult>;
 
-// Custom org auto-reminder cadence settings & per-envelope schedule (Slice 11a, #6519).
+// Custom org auto-reminder cadence settings & per-envelope schedule (Slice 11a, #6519; Slice 11B-a, #6592).
 export const zSignReminderSettings = z.strictObject({
   autoRemindEnabled: z.boolean(),
   firstReminderDays: z.number().int().min(SIGN_REMINDER_FIRST_DAYS_MIN).max(SIGN_REMINDER_FIRST_DAYS_MAX),
   repeatEveryDays: z.number().int().min(SIGN_REMINDER_REPEAT_DAYS_MIN).max(SIGN_REMINDER_REPEAT_DAYS_MAX),
   maxReminders: z.number().int().min(SIGN_REMINDER_MAX_COUNT_MIN).max(SIGN_REMINDER_MAX_COUNT_MAX),
   defaultReminderNote: z.string().nullable(),
+  defaultExpiryDays: z.number().int().min(SIGN_DEFAULT_EXPIRY_DAYS_MIN).max(SIGN_DEFAULT_EXPIRY_DAYS_MAX).nullable(),
+  autoRemindBeforeExpiryDefault: z.boolean(),
+  zaloRemindEnabled: z.boolean(),
   version: z.number().int(),
   updatedAt: z.string().nullable(),
 });
@@ -4346,6 +4351,15 @@ export const zSignReminderSettingsSaveInput = z.strictObject({
   repeatEveryDays: z.number().int().min(SIGN_REMINDER_REPEAT_DAYS_MIN).max(SIGN_REMINDER_REPEAT_DAYS_MAX),
   maxReminders: z.number().int().min(SIGN_REMINDER_MAX_COUNT_MIN).max(SIGN_REMINDER_MAX_COUNT_MAX),
   defaultReminderNote: z.string().max(SIGN_REMINDER_NOTE_MAX * 2).nullable().optional(),
+  defaultExpiryDays: z
+    .number()
+    .int()
+    .min(SIGN_DEFAULT_EXPIRY_DAYS_MIN)
+    .max(SIGN_DEFAULT_EXPIRY_DAYS_MAX)
+    .nullable()
+    .optional(),
+  autoRemindBeforeExpiryDefault: z.boolean().optional(),
+  zaloRemindEnabled: z.boolean().optional(),
   idempotencyKey: zId.optional(),
 });
 export type SignReminderSettingsSaveInput = z.infer<typeof zSignReminderSettingsSaveInput>;
@@ -4390,3 +4404,23 @@ export const zSignEnvelopeReminderScheduleSetResult = z.strictObject({
   version: z.number().int(),
 });
 export type SignEnvelopeReminderScheduleSetResult = z.infer<typeof zSignEnvelopeReminderScheduleSetResult>;
+
+// Active envelope expiry extension (Slice 11B-a, #6592).
+export const zSignEnvelopeExtendExpiryInput = z.strictObject({
+  envelopeId: zId,
+  expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  addDays: z.number().int().min(SIGN_DEFAULT_EXPIRY_DAYS_MIN).max(SIGN_DEFAULT_EXPIRY_DAYS_MAX).optional(),
+  autoRemindBeforeExpiry: z.boolean().optional(),
+  expectedVersion: z.number().int().positive().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeExtendExpiryInput = z.infer<typeof zSignEnvelopeExtendExpiryInput>;
+
+export const zSignEnvelopeExtendExpiryResult = z.strictObject({
+  envelopeId: zId,
+  version: z.number().int(),
+  expiresAt: z.string().nullable(),
+  autoRemindBeforeExpiry: z.boolean(),
+  previousExpiresAt: z.string().nullable(),
+});
+export type SignEnvelopeExtendExpiryResult = z.infer<typeof zSignEnvelopeExtendExpiryResult>;
