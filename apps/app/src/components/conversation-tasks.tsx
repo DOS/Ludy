@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// "Create task" in the Inbox's contact panel (CV3, #3295, plan docs/plan/conversations.md section 4 point 2): follow-up work is an ordinary task of the org's task
-// list that links back to the thread, and the thread lists its open tasks here. The conversation keeps its own status; a person types the title (a task is read
-// by every member, so the customer's words are not copied in) and picks the seat and the day. Nothing here needs an AI coworker; a task an AI coworker asked for and a person approved (#4148)
-// is listed too, marked as AI-written like on the task board.
+// "Create task" in the Inbox's contact panel (CV3, #3295, #6577, plan docs/plan/conversations.md section 4 point 2): follow-up work is an ordinary task of the org's task
+// list that links back to the thread, and the thread lists its open tasks here. When AI is on, Dy suggests an editable tainted title from the thread's facts while the
+// person has not typed yet; with AI off, stopped, or budget spent, the field stays empty. Nothing is saved until the person clicks Save.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { useCustomerAiState } from './conversation-intent.tsx';
 import { DateInput } from './date-input.tsx';
 import { SendToTriageDialog } from './send-to-triage-dialog.tsx';
 import { ErrorText } from './ui.tsx';
@@ -32,13 +32,11 @@ const refresh = () => {
 
 function NewTask({
   conversationId,
-  channelName,
   onDone,
   paused = false,
   titleInputRef,
 }: {
   conversationId: string;
-  channelName: string;
   onDone: () => void;
   paused?: boolean;
   titleInputRef?: RefObject<HTMLInputElement | null>;
@@ -51,8 +49,23 @@ function NewTask({
     refetchOnWindowFocus: !paused,
     refetchOnReconnect: !paused,
   });
-  // A fixed default (the org's own channel name, never a word of the customer's), so two clicks make a task; a person can change it.
-  const [title, setTitle] = useState(() => t('defaultTitle', { channel: channelName }));
+  const aiState = useCustomerAiState(!paused, conversationId);
+  const suggestOpts = orpc.conversations?.suggestTaskTitle?.queryOptions?.({ input: { conversationId } });
+  const suggest = useQuery({
+    ...(suggestOpts ?? {
+      queryKey: ['conversations', 'suggestTaskTitle', { conversationId }] as const,
+      queryFn: () => Promise.resolve({ ai: 'off' as const, title: null, tainted: true as const }),
+    }),
+    enabled: !paused && aiState === 'on' && Boolean(suggestOpts),
+    staleTime: 5 * 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+
+  // Starts empty; Dy pre-fills an editable suggestion only if AI is on and the person has not typed yet.
+  const [title, setTitle] = useState('');
+  const [suggestedApplied, setSuggestedApplied] = useState(false);
+  const userEditedTitleRef = useRef(false);
   const [assignee, setAssignee] = useState('');
   const [dueOn, setDueOn] = useState('');
   // One key per version of the form, so a second click on a slow connection makes one task, not two, and an edit after a failure is a new request.
@@ -61,6 +74,18 @@ function NewTask({
     set(value);
     setKey(crypto.randomUUID());
   };
+
+  const suggestedTitle =
+    suggest.data?.ai === 'ok' && typeof suggest.data.title === 'string' && suggest.data.title.trim() !== ''
+      ? suggest.data.title
+      : null;
+
+  useEffect(() => {
+    if (suggestedTitle === null || userEditedTitleRef.current) return;
+    setTitle(suggestedTitle);
+    setSuggestedApplied(true);
+  }, [suggestedTitle]);
+
   const create = useMutation({
     ...orpc.conversations.followUp.mutationOptions(),
     onSuccess: () => {
@@ -75,13 +100,41 @@ function NewTask({
     const due = taskDueFromDay(dueOn, browserTimeZone());
     create.mutate({ conversationId, title: title.trim(), assigneePositionId: assignee || null, ...(due ? { due } : {}), idempotencyKey: key });
   };
+  const titleId = `task-title-${conversationId}`;
+  const titleHintId = `task-title-hint-${conversationId}`;
+
   return (
     <form onSubmit={submit} onKeyDown={(e) => handleInlineEscape(e, onDone, create.isPending)} className="space-y-2" data-testid="conversation-task-form">
-      <label className="block text-xs font-medium text-muted-foreground" htmlFor={`task-title-${conversationId}`}>
-        {t('titleLabel')}
-      </label>
-      <Input ref={titleInputRef} id={`task-title-${conversationId}`} required maxLength={300} value={title} onChange={(e) => edited(setTitle)(e.target.value)} />
-      <p className="text-xs text-muted-foreground">{t('titleHint')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <label className="block text-xs font-medium text-muted-foreground" htmlFor={titleId}>
+          {t('titleLabel')}
+        </label>
+        {suggestedApplied && (
+          <Badge variant="proposal" data-testid="conversation-task-suggested-badge">
+            {t('suggestedBadge')}
+          </Badge>
+        )}
+      </div>
+      <Input
+        ref={titleInputRef}
+        id={titleId}
+        aria-describedby={titleHintId}
+        required
+        maxLength={300}
+        value={title}
+        onChange={(e) => {
+          userEditedTitleRef.current = true;
+          edited(setTitle)(e.target.value);
+        }}
+      />
+      {aiState === 'on' && !paused && suggest.isFetching && !userEditedTitleRef.current && title === '' && (
+        <p className="text-xs text-muted-foreground" data-testid="conversation-task-suggesting">
+          {t('suggesting')}
+        </p>
+      )}
+      <p id={titleHintId} className="text-xs text-muted-foreground" data-testid={suggestedApplied ? 'conversation-task-tainted-hint' : 'conversation-task-title-hint'}>
+        {suggestedApplied ? t('suggestedTaintedHint') : t('titleHint')}
+      </p>
       <label className="block text-xs font-medium text-muted-foreground">
         {tt('assignTo')}
         <NativeSelect className="mt-1 w-full" value={assignee} onChange={(e) => edited(setAssignee)(e.target.value)}>
@@ -156,7 +209,7 @@ export function ConversationTasks({ conversationId, channelName, canWrite, pause
       )}
       {canWrite &&
         (adding ? (
-          <NewTask conversationId={conversationId} channelName={channelName} onDone={() => setAdding(false)} paused={paused} titleInputRef={titleInputRef} />
+          <NewTask conversationId={conversationId} onDone={() => setAdding(false)} paused={paused} titleInputRef={titleInputRef} />
         ) : (
           <div className="flex flex-wrap items-center gap-2">
             <Button ref={addTriggerRef} type="button" size="sm" className={TOUCH_BUTTON} variant="outline" data-testid="conversation-task-add" onClick={() => setAdding(true)}>

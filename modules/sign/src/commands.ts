@@ -19,6 +19,8 @@ import {
   SIGN_FOLLOWUP_RELATIONSHIP_KINDS,
   SIGN_MAX_PAGES,
   SIGN_PAGE_PATH,
+  SIGN_REMIND_MESSAGE_MAX,
+  SIGN_REMIND_SUBJECT_MAX,
   SIGN_SHA256_HEX_PATTERN,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
   tableWrite,
@@ -104,8 +106,15 @@ import { signKycCommands } from './kyc.ts';
 import { resolveSealedContractValueFromFields, signObligationCommands } from './obligations.ts';
 import { signPlaybookCommands } from './playbook.ts';
 import { signProfileCommands } from './profiles.ts';
+import {
+  envelopeCadenceColumnsOf,
+  normalizeSignReminderText,
+  readOrgReminderDefaults,
+  resolveDefaultEnvelopeExpiry,
+  signReminderCommands,
+} from './reminders.ts';
 import { signTemplateCommands } from './templates.ts';
-import { envelopePreExpiryRemindSweep } from './today-and-reminders.ts';
+import { envelopeCadenceRemindSweep, envelopePreExpiryRemindSweep } from './today-and-reminders.ts';
 import { enqueueSignWebhookEvent, signWebhookCommands } from './webhooks.ts';
 
 export type { IssuedSigningLink };
@@ -240,6 +249,11 @@ export const envelopeCreate = defineCommand({
       'inspect_status',
       'expires_at',
       'auto_remind_before_expiry',
+      'auto_remind_cadence_enabled',
+      'reminder_first_days',
+      'reminder_repeat_days',
+      'reminder_max_count',
+      'reminder_custom_note',
       'created_by',
       'created_at',
       'updated_at',
@@ -256,7 +270,8 @@ export const envelopeCreate = defineCommand({
       throw new DomainError('SIGN_INVALID_SOURCE', 422, 'Linked envelopes require sourceId');
     }
     assertCanCreateEnvelopeForSource(ctx, input.sourceKind);
-    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
+    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
+    const expiresAt = resolveDefaultEnvelopeExpiry(input.expiresAt, reminderDefaults.default_expiry_days, ctx.now);
     assertValidEnvelopeExpiry(expiresAt, ctx.now);
     await assertCanCreateMeetingMinutesEnvelope(ctx, input.sourceKind, sourceId);
     await assertCanUseProjectAcceptanceSource(ctx, input.sourceKind, sourceId);
@@ -294,7 +309,8 @@ export const envelopeCreate = defineCommand({
           source_sha256: file.sha256,
           inspect_status: 'pending',
           expires_at: expiresAt,
-          auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? true,
+          auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? reminderDefaults.auto_remind_before_expiry_default,
+          ...envelopeCadenceColumnsOf(reminderDefaults),
           created_by: userId,
           created_at: ctx.now,
           updated_at: ctx.now,
@@ -375,6 +391,11 @@ export const envelopeCreateFollowup = defineCommand({
       'inspect_status',
       'expires_at',
       'auto_remind_before_expiry',
+      'auto_remind_cadence_enabled',
+      'reminder_first_days',
+      'reminder_repeat_days',
+      'reminder_max_count',
+      'reminder_custom_note',
       'created_by',
       'created_at',
       'updated_at',
@@ -441,7 +462,8 @@ export const envelopeCreateFollowup = defineCommand({
     const childSourceId = parent.source_kind === 'hr_contract' ? parent.source_id : null;
     assertCanCreateEnvelopeForSource(ctx, childSourceKind);
 
-    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
+    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
+    const expiresAt = resolveDefaultEnvelopeExpiry(input.expiresAt, reminderDefaults.default_expiry_days, ctx.now);
     assertValidEnvelopeExpiry(expiresAt, ctx.now);
 
     const file = await requireSignSourceFile(ctx, input.sourceFileId);
@@ -481,7 +503,8 @@ export const envelopeCreateFollowup = defineCommand({
         source_sha256: file.sha256,
         inspect_status: 'pending',
         expires_at: expiresAt,
-        auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? true,
+        auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? reminderDefaults.auto_remind_before_expiry_default,
+        ...envelopeCadenceColumnsOf(reminderDefaults),
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -2047,6 +2070,8 @@ export const envelopeRemind = defineCommand({
   input: z.strictObject({
     envelopeId: zId,
     signerId: zId.optional(),
+    subject: z.string().max(SIGN_REMIND_SUBJECT_MAX * 2).nullable().optional(),
+    message: z.string().max(SIGN_REMIND_MESSAGE_MAX * 2).nullable().optional(),
   }),
   risk: 'R2',
   sideEffect: 'external',
@@ -2063,6 +2088,8 @@ export const envelopeRemind = defineCommand({
     if (row.expires_at !== null && new Date(row.expires_at).getTime() <= ctx.now.getTime()) {
       throw new DomainError('SIGN_ENVELOPE_EXPIRED', 409, 'Envelope has expired');
     }
+    const customSubject = normalizeSignReminderText(input.subject, SIGN_REMIND_SUBJECT_MAX, 'Reminder subject');
+    const customMessage = normalizeSignReminderText(input.message, SIGN_REMIND_MESSAGE_MAX, 'Reminder message');
 
     let query = ctx.trx
       .selectFrom('ludy_sign.signer')
@@ -2099,6 +2126,7 @@ export const envelopeRemind = defineCommand({
       .where('id', 'in', remindedSignerIds)
       .execute();
 
+    const effectiveReminderNote = customMessage ?? row.reminder_custom_note ?? null;
     let remindOrgName: string | null = null;
     for (const s of eligible) {
       if (s.delivery_mode === 'email' && s.email) {
@@ -2121,10 +2149,14 @@ export const envelopeRemind = defineCommand({
           docTitle: row.title,
           roleLabel: s.role_label,
           expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : null,
+          ...(customSubject ? { subject: customSubject } : {}),
+          ...(effectiveReminderNote ? { reminderNote: effectiveReminderNote } : {}),
         });
       }
     }
 
+    const hasCustomSubject = customSubject !== null;
+    const hasCustomMessage = customMessage !== null;
     await appendSigningEvent(ctx.trx, {
       orgId: ctx.orgId,
       envelopeId: row.id,
@@ -2134,10 +2166,20 @@ export const envelopeRemind = defineCommand({
       actorId: userId,
       actorLabel: actorLabelOf(ctx),
       documentSha256: row.source_sha256,
-      payloadJson: { signerIds: remindedSignerIds },
+      payloadJson: {
+        signerIds: remindedSignerIds,
+        ...(hasCustomSubject ? { hasCustomSubject } : {}),
+        ...(hasCustomMessage ? { hasCustomMessage } : {}),
+      },
       occurredAt: ctx.now,
     });
-    ctx.audit({ envelopeId: row.id, remindedCount: remindedSignerIds.length, signerIds: remindedSignerIds });
+    ctx.audit({
+      envelopeId: row.id,
+      remindedCount: remindedSignerIds.length,
+      signerIds: remindedSignerIds,
+      hasCustomSubject,
+      hasCustomMessage,
+    });
     return { envelopeId: row.id, remindedSignerIds };
   },
 });
@@ -2822,6 +2864,7 @@ export const signCommands = [
   envelopeSealComplete,
   envelopeExpireSweep,
   envelopePreExpiryRemindSweep,
+  envelopeCadenceRemindSweep,
   orgCleanup,
   ...signPublicCommands,
   ...signDirectPublicCommands,
@@ -2843,5 +2886,6 @@ export const signCommands = [
   ...signBulkCommands,
   ...signApprovalCommands,
   ...signBrandingCommands,
+  ...signReminderCommands,
   ...signNotificationCommands,
 ];

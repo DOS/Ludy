@@ -65,6 +65,14 @@ export const zEngageWakeCrm = z.strictObject({
 export type EngageWakeCrm = z.infer<typeof zEngageWakeCrm>;
 export const zEngageWakeCrmInput = z.strictObject({ offset: z.number().int().min(0).max(ENGAGE_WAKE_PAGES_MAX * ENGAGE_WAKE_ROWS_MAX).default(0) });
 
+// What the Email read answers for the wake rules (the existing `email.mcp.campaigns`, called for the sent campaigns): only the fields the rules need, never a name, a subject or a recipient, which the strict
+// shape of the event could not carry anyway. A campaign counts as finished when its status is `sent`, at `sentAt`; the org's marketing guard is paused since `guard.pausedAt`.
+export const zEngageWakeEmail = z.object({
+  campaigns: z.array(z.object({ id: zId, status: z.string(), sentAt: zInstant.nullable() })).max(ENGAGE_WAKE_ROWS_MAX),
+  guard: z.object({ paused: z.boolean(), pausedAt: zInstant.nullable() }),
+});
+export type EngageWakeEmail = z.infer<typeof zEngageWakeEmail>;
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -76,6 +84,8 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.reply_window_closing', scope: 'ludy.engage.write' },
   { type: 'engage.quote_unanswered', scope: 'ludy.engage.write' },
   { type: 'engage.booking_tomorrow', scope: 'ludy.engage.write' },
+  { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
+  { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'ads.pace_over', scope: 'ludy.ads.draft' },
   { type: 'ads.daily_cap_over', scope: 'ludy.ads.draft' },

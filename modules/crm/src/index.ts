@@ -22,7 +22,7 @@ import { dealMeetingUpdateCommands } from './deal-meeting-update.ts';
 import { dealCommands, dealQueries } from './deals.ts';
 import { boardQueries, stageCommands } from './stages.ts';
 import { crmEngageProposalCommands } from './engage-proposals.ts';
-export { crmEngageProposalCommands, bookingCancelApproved, bookingMoveApproved, quoteSendApproved } from './engage-proposals.ts';
+export { crmEngageProposalCommands, bookingCancelApproved, bookingCreateApproved, bookingMoveApproved, quoteSendApproved } from './engage-proposals.ts';
 import { eventTypeCommands, eventTypeQueries } from './event-types.ts';
 import { importCommands, importQueries } from './import.ts';
 import { mcpCrmQueries } from './mcp.ts';
@@ -31,6 +31,7 @@ import { nextStepCommands, nextStepQueries } from './next-steps.ts';
 import { attentionCommands, attentionQueries } from './attention.ts';
 import { followupQueries } from './followup-source.ts';
 import { meetingBriefQueries } from './meeting-brief.ts';
+import { bookingPrepCommands, bookingPrepQueries } from './booking-prep.ts';
 import { meetingFactsCommands, meetingFactsQueries } from './meeting-facts.ts';
 import { quoteCommands, quoteQueries } from './quotes.ts';
 import { quotePdfCommands, quotePdfQueries } from './quote-pdf.ts';
@@ -43,7 +44,7 @@ import { crmToday } from './today.ts';
 import { crmWakeQueries } from './wake.ts';
 
 export { dealMeetingUpdateApply, dealMeetingUpdateCommands } from './deal-meeting-update.ts';
-export { dealCommands, dealConversations, dealCreate, dealDelete, dealGet, dealList, dealMove, dealQueries, dealUpdate, partyConversations, partyDeals, partySearch, pipelineSetup, pipelineStages } from './deals.ts';
+export { dealCommands, dealConversations, dealCreate, dealDelete, dealGet, dealList, dealMove, dealQueries, dealTitles, dealUpdate, partyConversations, partyDeals, partySearch, pipelineSetup, pipelineStages } from './deals.ts';
 export { boardQueries, dealBoard, stageAdd, stageCommands, stageRemove, stageRename, stageReorder } from './stages.ts';
 export * from './event-types.ts';
 export * from './bookings.ts';
@@ -67,12 +68,13 @@ export { quoteSuggestSource, type QuoteSuggestSource } from './quote-suggest.ts'
 export { attentionCommands, attentionQueries, crmAttentionSignals, partyAttention, partyAttentionSeen } from './attention.ts';
 export { followupQueries, followupSource, type FollowupSource } from './followup-source.ts';
 export { meetingBriefQueries, meetingBriefSourceQuery, type MeetingBriefSource } from './meeting-brief.ts';
+export { BOOKING_PREP_LEAD_HOURS, BOOKING_PREP_MIN_MINUTES, BOOKING_PREP_PER_ORG, bookingPrepCommands, bookingPrepDue, bookingPrepGet, bookingPrepQueries, bookingPrepSetEnabled, bookingPrepSettings, bookingPrepSource, bookingPrepStore, type BookingPrepDue, type BookingPrepSource } from './booking-prep.ts';
 export { quoteReport } from './quote-report.ts';
 
 export { dealSalesOrders, quoteAccept, quoteDecline, salesOrderCancel, salesOrderCommands, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver } from './sales-orders.ts';
 
 export { crmToday } from './today.ts';
 
-export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands];
-export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries];
+export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands];
+export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...bookingPrepQueries];
 export { crmManifest } from './manifest.ts';

@@ -19,8 +19,8 @@ export const SCHEDULER_TEMPLATE = 'crm.scheduler';
 const TASKS_PER_RUN = 20;
 // Slots one comment proposes, and how far ahead it looks for them.
 const SLOTS_PROPOSED = 3;
-const LOOKAHEAD_DAYS = 14;
-const DAY_MS = 86_400_000;
+export const LOOKAHEAD_DAYS = 14;
+export const DAY_MS = 86_400_000;
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const HOST_ROLES = new Set(['owner', 'admin', 'member']);
 
@@ -67,13 +67,60 @@ type Reader = Pick<QueryContext, 'trx' | 'orgId'>;
 const eventTypeRow = (ctx: Reader, id: string) => ctx.trx.selectFrom('ludy_crm.event_type').selectAll().where('org_id', '=', ctx.orgId).where('id', '=', id).executeTakeFirst();
 type EventTypeRow = NonNullable<Awaited<ReturnType<typeof eventTypeRow>>>;
 
+// The reads of one call that name hosts (#6556): each host's role, working hours and busy time are read once for the whole call, not once per event type, so a call over several types asks the
+// database for each host once. `window` is the busy window every host's busy time is read for (the widest the call needs); a read outside it is made as asked.
+export interface SlotReadLoaders {
+  roles: (ids: readonly string[]) => Promise<Array<{ user_id: string; role: string }>>;
+  hours: (userId: string) => Promise<{ hours: WorkingHours }>;
+  busy: (userId: string, from: Date, to: Date) => Promise<Interval[]>;
+}
+export function slotReads(ctx: Reader, window?: { from: number; to: number }, loaders?: SlotReadLoaders) {
+  const load: SlotReadLoaders = loaders ?? {
+    roles: (ids) => ctx.trx.selectFrom('ludy_kernel.tenant_member').select(['user_id', 'role']).where('org_id', '=', ctx.orgId).where('user_id', 'in', [...ids]).execute(),
+    hours: (userId) => workingHoursOf(ctx, userId),
+    busy: (userId, from, to) => busyOf(ctx, userId, from, to),
+  };
+  const roles = new Map<string, string | null>();
+  const hours = new Map<string, Promise<{ hours: WorkingHours }>>();
+  const busy = new Map<string, { from: number; to: number; rows: Interval[] }>();
+  return {
+    // The role of each of these users in the org (null for one who is no member), one read for the ones not read yet.
+    async rolesOf(ids: readonly string[]): Promise<Map<string, string | null>> {
+      const missing = [...new Set(ids)].filter((id) => !roles.has(id));
+      if (missing.length > 0) {
+        const found = await load.roles(missing);
+        for (const id of missing) roles.set(id, null);
+        for (const m of found) roles.set(m.user_id, m.role);
+      }
+      return roles;
+    },
+    hoursOf(userId: string): Promise<{ hours: WorkingHours }> {
+      let p = hours.get(userId);
+      if (!p) {
+        p = load.hours(userId);
+        hours.set(userId, p);
+      }
+      return p;
+    },
+    async busyOf(userId: string, from: Date, to: Date): Promise<Interval[]> {
+      const cached = busy.get(userId);
+      if (cached && cached.from <= from.getTime() && cached.to >= to.getTime()) return cached.rows;
+      const wide = window && window.from <= from.getTime() && window.to >= to.getTime() ? { from: window.from, to: window.to } : { from: from.getTime(), to: to.getTime() };
+      const rows = await load.busy(userId, new Date(wide.from), new Date(wide.to));
+      busy.set(userId, { ...wide, rows });
+      return rows;
+    },
+  };
+}
+export type SlotReads = ReturnType<typeof slotReads>;
+
 // The free slots the type's booking page offers between from and to: each host's free slots (the type's daily limit
 // counted per local day of that host), then the team's (one host for a round-robin type, every host for a collective
 // one), as bookingView() computes them; with the lead host's zone. None for an archived type.
-async function typeSlots(ctx: Reader, type: EventTypeRow, from: number, to: number, now: number): Promise<{ timeZone: string; slots: Interval[] }> {
+export async function typeSlots(ctx: Reader, type: EventTypeRow, from: number, to: number, now: number, reads: SlotReads = slotReads(ctx)): Promise<{ timeZone: string; slots: Interval[] }> {
   const ids = type.assignment === 'single' ? [type.host_user_id] : [type.host_user_id, ...type.co_host_user_ids];
-  const members = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select(['user_id', 'role']).where('org_id', '=', ctx.orgId).where('user_id', 'in', ids).execute();
-  const able = new Set(members.filter((m) => HOST_ROLES.has(m.role)).map((m) => m.user_id));
+  const roles = await reads.rolesOf(ids);
+  const able = new Set(ids.filter((id) => HOST_ROLES.has(roles.get(id) ?? '')));
   const hosts = type.active ? ids.filter((id) => able.has(id)) : [];
   const booked = await ctx.trx
     .selectFrom('ludy_crm.booking')
@@ -85,10 +132,10 @@ async function typeSlots(ctx: Reader, type: EventTypeRow, from: number, to: numb
     .where('starts_at', '<', new Date(to + DAY_MS))
     .execute();
   // The lead host's zone names the times, whether or not the lead may still host (never a co-host's).
-  const lead: WorkingHours = (await workingHoursOf(ctx, type.host_user_id)).hours;
+  const lead: WorkingHours = (await reads.hoursOf(type.host_user_id)).hours;
   const perHost: Interval[][] = [];
   for (const userId of hosts) {
-    const { hours } = await workingHoursOf(ctx, userId);
+    const { hours } = await reads.hoursOf(userId);
     const bookedPerDay = new Map<string, number>();
     for (const b of booked) {
       const day = zonedDate(hours.timeZone, new Date(b.starts_at).getTime());
@@ -97,7 +144,7 @@ async function typeSlots(ctx: Reader, type: EventTypeRow, from: number, to: numb
     perHost.push(
       freeSlots({
         hours,
-        busy: await busyOf(ctx, userId, new Date(from - DAY_MS), new Date(to + DAY_MS)),
+        busy: await reads.busyOf(userId, new Date(from - DAY_MS), new Date(to + DAY_MS)),
         skipVietnamHolidays: true,
         rules: {
           durationMin: type.duration_min,
@@ -117,7 +164,7 @@ async function typeSlots(ctx: Reader, type: EventTypeRow, from: number, to: numb
   return { timeZone: lead.timeZone, slots: teamSlots(type.assignment === 'collective' ? 'all' : 'any', perHost) };
 }
 
-const isoSlot = (s: Interval) => ({ start: new Date(s.start).toISOString(), end: new Date(s.end).toISOString() });
+export const isoSlot = (s: Interval) => ({ start: new Date(s.start).toISOString(), end: new Date(s.end).toISOString() });
 
 // The slots to propose: the earliest of each day first, so a client gets a choice of days rather than three slots of
 // one morning, then the earliest of the rest when there are fewer days; in time order.

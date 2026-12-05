@@ -38,7 +38,7 @@
 
         <div>
           <label for="join-url-input">Liên kết tham gia cuộc họp (tùy chọn)</label>
-          <input id="join-url-input" name="joinUrl" type="url" placeholder="https://meet.google.com/... hoặc zoom.us/j/..." />
+          <input id="join-url-input" name="joinUrl" type="url" placeholder="https://meet.google.com/... hoặc https://zoom.us/j/..." />
           <p class="hint">Zalo PC và Slack huddle không có liên kết chuẩn: có thể bỏ trống, hệ thống vẫn kiểm tra trùng theo phiên họp.</p>
         </div>
 
@@ -54,7 +54,7 @@
 
         <div class="notice-box">
           <div class="notice-header">
-            <span class="field-label">Thông báo đọc / dán vào chat (bản nháp chờ luật sư #2585)</span>
+            <span class="field-label">Thông báo mẫu để đọc hoặc dán vào khung chat</span>
             <div class="notice-actions">
               <button type="button" id="lang-toggle">English</button>
               <button type="button" id="copy-notice">Sao chép thông báo</button>
@@ -74,15 +74,15 @@
           <span>Gửi đoạn âm thanh trực tiếp 15 giây (Ghi chú trực tiếp)</span>
         </label>
 
-        <div id="fallback-box" class="warning-box hidden" role="alert">
-          <span id="fallback-text"></span>
+        <div id="fallback-box" class="warning-box hidden">
+          <span id="fallback-text" role="alert"></span>
           <label class="check-row" for="fallback-confirm">
             <input id="fallback-confirm" type="checkbox" />
             <span>Tôi hiểu và đồng ý ghi toàn bộ âm thanh phát ra trên máy tính này.</span>
           </label>
         </div>
 
-        <div id="error-box" class="alert hidden" role="alert" aria-live="polite"></div>
+        <div id="error-box" class="alert hidden" role="alert"></div>
 
         <div class="actions">
           <button type="button" id="refresh-btn">Làm mới</button>

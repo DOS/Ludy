@@ -29,6 +29,7 @@ export interface VyInviteComposerProps {
   recipientName?: string | undefined;
   disabled?: boolean | undefined;
   showReminderToggle?: boolean | undefined;
+  defaultIsReminder?: boolean | undefined;
   triggerTestId?: string | undefined;
   testIdPrefix?: string | undefined;
   onApply: (draft: { subject: string; message: string }) => void;
@@ -43,6 +44,7 @@ export function VyInviteComposer({
   recipientName,
   disabled = false,
   showReminderToggle = true,
+  defaultIsReminder = false,
   triggerTestId = 'sign-vy-invite-btn',
   testIdPrefix = 'sign-vy-invite',
   onApply,
@@ -55,7 +57,7 @@ export function VyInviteComposer({
 
   const [tone, setTone] = useState<SignInviteDraftTone>('formal');
   const [language, setLanguage] = useState<'vi' | 'en'>(locale);
-  const [isReminder, setIsReminder] = useState(false);
+  const [isReminder, setIsReminder] = useState(defaultIsReminder);
   const [result, setResult] = useState<SignInviteDraftResult | null>(initialResult);
   const [dismissed, setDismissed] = useState(false);
 

@@ -108,6 +108,18 @@ function createStubRuntime() {
         text = JSON.stringify({ labels: ['Ke hoach ban hang'] });
       } else if (feature === 'meetings.word_lookalikes') {
         text = JSON.stringify({ tokens: ['Cơ rốp'] });
+      } else if (feature === 'meetings.speaker_guess') {
+        text = JSON.stringify({
+          guesses: [
+            {
+              label: 'Người nói 1',
+              suggestedName: 'Anh Minh',
+              confidence: 'high',
+              seconds: 2,
+              reason: 'Người nói tự giới thiệu tên Minh ở đầu cuộc họp.',
+            },
+          ],
+        });
       } else if (feature === 'meetings.open_points') {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
       } else if (feature === 'meetings.decision_conflict') {
@@ -321,6 +333,10 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    taskTitle: async () => ({
+      output: { title: 'Gửi báo giá gói dịch vụ tháng cho khách' },
+      usage: zeroUsage,
+    }),
     intents: async () => ({ output: { items: [{ n: 1, intent: 'question' }] }, usage: zeroUsage }),
     rank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     followup: async () => ({ output: { lead: 'Cam on quy khach da tham du cuoc hop.', closing: 'Tran trong.' }, usage: zeroUsage }),
@@ -418,6 +434,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectDeliveryInsights: async () => ({
+      output: {
+        summary: 'Du an Web Ban Hang trong chu ky 3 da hoan thanh 3 tren 5 viec (6/10 diem) voi do on dinh 80%.',
+        risks: ['Co 1 viec qua han can xu ly som.'],
+        bottlenecks: ['Co 1 viec bi chan va 1 PR #42 dang cho 9 ngay.'],
+        retroSummary: 'Thoi gian hoan thanh trung vi 12h, moc cham nhat dat 24h va co 1 viec them giua chu ky.',
+        suggestedNoteTitle: 'Tong ket tien do Web Ban Hang',
+        suggestedNoteBody: '- Hoan thanh 3/5 viec (6/10 diem).\n- Do on dinh trung binh 80%, trung vi 12h.\n- Theo doi 1 viec qua han.',
+      },
+      usage: zeroUsage,
+    }),
     recruitingBrief: async () => ({
       output: {
         summary: 'Ung vien C1 co 3 nam kinh nghiem ke toan va khop 1 trong 2 ky nang yeu cau.',
@@ -479,6 +506,11 @@ function createStubRuntime() {
         amount: null,
         installmentMonths: null,
         advanceReasonKind: null,
+        profileChangeKind: null,
+        proposedBankName: null,
+        letterKind: null,
+        includeSalary: null,
+        purpose: null,
         reason: 'Nghi phep chieu thu 6.',
       },
       usage: zeroUsage,
@@ -669,6 +701,17 @@ function createStubRuntime() {
         checklist: [
           'Ưu tiên gia hạn chứng chỉ An toàn lao động nhóm 3 của E1 đã hết hạn ngày 2026-12-01.',
           'Lên lịch huấn luyện bổ sung cho 2 chứng chỉ sắp hết hạn trong 30 ngày.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrRecognitionDisciplineSummary: async () => ({
+      output: {
+        summary:
+          'Nhân sự P1 có 1 ghi nhận khen thưởng, 2 lời khen kudos và 1 quyết định khiển trách ban hành ngày 2026-10-01.',
+        checklist: [
+          'Đã ghi nhận ngày họp xử lý kỷ luật lao động theo Điều 122.',
+          'Kiểm tra mốc xóa kỷ luật 3 tháng vào ngày 2027-01-01 theo Điều 126.',
         ],
       },
       usage: zeroUsage,

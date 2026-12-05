@@ -156,12 +156,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #6513..#6516 (HR Stage 11, Step 0 for Batch 8): holiday overrides, leave carryover, ESS profile/bank change & verification letter requests, and recognition/discipline ledger.
-  'ludy_hr.employee_profile_change_request',
-  'ludy_hr.employee_recognition_discipline',
-  'ludy_hr.employment_letter_request',
-  'ludy_hr.leave_carryover_entry',
-  'ludy_hr.org_holiday_override',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -169,8 +163,6 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #6519 (eSign Slice 11a, Step 0 for Batch 8): per-org custom auto-reminder cadence settings.
-  'ludy_sign.reminder_settings',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a

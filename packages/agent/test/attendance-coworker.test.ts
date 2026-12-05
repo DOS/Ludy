@@ -235,4 +235,76 @@ describe('HR Stage 5C attendance coworker Ly (#4447)', () => {
     expect(aiOut.highlights.join('\n')).toContain('Nguyễn Thị Lan');
     expect(aiOut.highlights.join('\n')).toContain('Trần Văn Minh');
   });
+
+  it('narrates annual YTD OT cap alerts and compensatory workday overlaps with strict P1 pseudonymization (#6513)', async () => {
+    const ytdOvertimeAlerts = [
+      {
+        employeeId: '00000000-0000-7000-8000-000000000301',
+        employeeName: 'Phạm Quốc Bảo',
+        ytdHours: '175',
+        annualCapHours: 200 as const,
+        percentOfCap: 87.5,
+        level: 'near_cap' as const,
+      },
+    ];
+    const compensatoryWorkdayOverlaps = [
+      {
+        employeeId: '00000000-0000-7000-8000-000000000302',
+        employeeName: 'Hoàng Ngọc Diệp',
+        workDate: '2026-11-22',
+        label: 'Làm bù lễ',
+        source: 'leave_request' as const,
+      },
+    ];
+
+    const fallback = await reviewAttendanceAnomalies(
+      {
+        month: '2026-11',
+        language: 'vi',
+        anomalies: [],
+        annualCapHours: 200,
+        ytdOvertimeAlerts,
+        compensatoryWorkdayOverlaps,
+      },
+      { generate: null, aiDisabledReason: 'off' },
+    );
+    expect(fallback.ai).toEqual({ ok: false, reason: 'off' });
+    expect(fallback.summary).toContain('200h');
+    expect(fallback.highlights.join('\n')).toContain('Phạm Quốc Bảo');
+    expect(fallback.highlights.join('\n')).toContain('Hoàng Ngọc Diệp');
+
+    let capturedPrompt = '';
+    const aiOut = await reviewAttendanceAnomalies(
+      {
+        month: '2026-11',
+        language: 'en',
+        anomalies: [],
+        annualCapHours: 200,
+        ytdOvertimeAlerts,
+        compensatoryWorkdayOverlaps,
+      },
+      {
+        generate: async ({ prompt }) => {
+          capturedPrompt = prompt;
+          return {
+            output: {
+              summary: '1 employee at 87.5% of 200h annual OT cap and 1 compensatory workday overlap on 2026-11-22.',
+              highlights: [
+                'E1 YTD overtime reached 175h/200h (87.5%).',
+                'E2 has a leave overlap on 2026-11-22.',
+              ],
+            },
+          };
+        },
+      },
+    );
+    expect(capturedPrompt).not.toContain('Phạm Quốc Bảo');
+    expect(capturedPrompt).not.toContain('Hoàng Ngọc Diệp');
+    expect(capturedPrompt).toContain('"annualCapHours":200');
+    expect(aiOut.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(aiOut.highlights.join('\n')).not.toContain('E1');
+    expect(aiOut.highlights.join('\n')).not.toContain('E2');
+    expect(aiOut.highlights.join('\n')).toContain('Phạm Quốc Bảo');
+    expect(aiOut.highlights.join('\n')).toContain('Hoàng Ngọc Diệp');
+  });
 });

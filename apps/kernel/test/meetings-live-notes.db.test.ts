@@ -137,7 +137,8 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
   const agentOf = async (who: string) => (await sql<{ id: string }>(`SELECT id FROM ludy_kernel.agent WHERE org_id = $1 AND member_user_id = $2 AND kind = 'member_vy'`, [orgId, users[who]])).rows[0]?.id as string;
   const start = (who: string, meetingId: string) => app.execute<{ runId: string }>('meetings.live.start', { meetingId }, { actor: asUser(who), orgId });
   const tick = (who: string, meetingId: string) => app.execute<LiveTicked>('meetings.live.tick', { meetingId }, { actor: asUser(who), orgId });
-  const status = (who: string, meetingId: string) => app.query<LiveStatus>('meetings.live.status', { meetingId }, { actor: asUser(who), orgId });
+  const status = (who: string, meetingId: string, afterSeq?: number) =>
+    app.query<LiveStatus>('meetings.live.status', afterSeq === undefined ? { meetingId } : { meetingId, afterSeq }, { actor: asUser(who), orgId });
   // The job the worker would run for a window: the ids come from the event the start wrote (afterSeq and the window's size).
   async function runWindow(who: string, meetingId: string, runId: string, afterSeq = -1) {
     const out = await runMeetingsLiveNotes(deps(), { orgId, meetingId, runId, agentId: await agentOf(who), afterSeq, pieces: 20 });
@@ -717,6 +718,51 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(settled.slice(2).sort()).toEqual([null, 'LIVE_NOTES_ALREADY_COPIED'].sort());
       expect(await count('SELECT 1 FROM ludy_meetings.live_line WHERE meeting_id = $1 AND source_run_id = $2', [meetingId, runId])).toBe(2);
       expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [meetingId])).toBe(1);
+    });
+
+    it('meetings.live.status with afterSeq returns only lines with seq > afterSeq and anchors nextAfterSeq before silent lines (#6566)', async () => {
+      const meetingId = await seedMeeting('recorder', { pieces: 3 });
+      const { runId } = await start('recorder', meetingId);
+      await sql(
+        `INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES
+         ($1, $2, $3, 0, 0, 15, 'a'),
+         ($1, $4, $3, 1, 15, 30, ''),
+         ($1, $5, $3, 2, 30, 45, 'b')`,
+        [orgId, randomUUID(), meetingId, randomUUID(), randomUUID()],
+      );
+
+      const full = await status('recorder', meetingId);
+      expect(full.lines.map((l) => [l.seq, l.text])).toEqual([
+        [0, 'a'],
+        [2, 'b'],
+      ]);
+      expect(full.nextAfterSeq).toBe(0);
+      expect(full.state).toBe('running');
+      expect(full.runId).toBe(runId);
+
+      // Polling with nextAfterSeq (0) while seq 1 is still silent keeps nextAfterSeq at 0.
+      const beforeFill = await status('recorder', meetingId, full.nextAfterSeq ?? undefined);
+      expect(beforeFill.lines.map((l) => l.seq)).toEqual([2]);
+      expect(beforeFill.nextAfterSeq).toBe(0);
+      expect(beforeFill.assemble).toEqual(full.assemble);
+
+      // Once seq 1 receives text, polling with nextAfterSeq = 0 returns [1: 'mid', 2: 'b'] and advances nextAfterSeq to 2.
+      await sql(`UPDATE ludy_meetings.live_line SET text = 'mid' WHERE org_id = $1 AND meeting_id = $2 AND seq = 1`, [orgId, meetingId]);
+      const afterFill = await status('recorder', meetingId, beforeFill.nextAfterSeq ?? undefined);
+      expect(afterFill.lines.map((l) => [l.seq, l.text])).toEqual([
+        [1, 'mid'],
+        [2, 'b'],
+      ]);
+      expect(afterFill.nextAfterSeq).toBe(2);
+
+      // Polling with afterSeq = 2 returns no lines and keeps nextAfterSeq at 2.
+      const afterTwo = await status('recorder', meetingId, 2);
+      expect(afterTwo.lines).toEqual([]);
+      expect(afterTwo.nextAfterSeq).toBe(2);
+      expect(afterTwo.state).toBe('running');
+      expect(afterTwo.runId).toBe(runId);
+
+      await app.execute('meetings.live.stop', { meetingId }, { actor: asUser('recorder'), orgId });
     });
   });
 });

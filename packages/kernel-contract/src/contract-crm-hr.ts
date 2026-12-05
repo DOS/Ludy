@@ -65,6 +65,7 @@ import {
   zPartyAttentionSeen,
 } from './crm-attention.ts';
 import { zFollowupDraftInput, zFollowupDrafted } from './crm-followup.ts';
+import { zBookingPrep, zBookingPrepInput, zBookingPrepSettings, zBookingPrepSettingsInput } from './crm-booking-prep.ts';
 import { zMeetingBrief, zMeetingBriefInput } from './crm-meeting-brief.ts';
 import {
   zDealQuotesQuery,
@@ -265,8 +266,43 @@ import {
   zHrPayslipEmailSendResult,
 } from './hr-stage10a.ts';
 import {
+  zHrEmploymentLetterActionResult,
+  zHrEmploymentLetterAttachEnvelope,
+  zHrEmploymentLetterDecide,
+  zHrEmploymentLetterList,
+  zHrEmploymentLetterPdfAsk,
+  zHrEmploymentLetterPdfResult,
+  zHrEmploymentLetterRef,
+  zHrEmploymentLetterSubmitResult,
+  zHrEmploymentLetterView,
+  zHrProfileChangeActionResult,
+  zHrProfileChangeDecide,
+  zHrProfileChangeList,
+  zHrProfileChangeRef,
+  zHrProfileChangeSubmitResult,
+  zHrProfileChangeView,
+  zHrSelfEmploymentLetterList,
+  zHrSelfEmploymentLetterSubmit,
+  zHrSelfProfileChangeSubmit,
+  zHrSelfProfileChangesGetAsk,
+  zHrSelfProfileChangesState,
+} from './hr-stage11c.ts';
+import {
   zHrLeaveBalanceAsk,
   zHrLeaveBalanceResult,
+  zHrLeaveCarryoverCancel,
+  zHrLeaveCarryoverCancelResult,
+  zHrLeaveCarryoverCommit,
+  zHrLeaveCarryoverCommitResult,
+  zHrLeaveCarryoverExpire,
+  zHrLeaveCarryoverExpireResult,
+  zHrLeaveCarryoverList,
+  zHrLeaveCarryoverListResult,
+  zHrLeaveCarryoverPreview,
+  zHrLeaveCarryoverPreviewResult,
+  zHrLeaveCarryoverSettle,
+  zHrLeaveCarryoverSettleOffboarding,
+  zHrLeaveCarryoverSettleResult,
   zHrLeaveDelete,
   zHrLeaveRequestActionResult,
   zHrLeaveRequestDecide,
@@ -307,6 +343,12 @@ import {
   zHrCompOffEntryView,
   zHrCompOffList,
   zHrCompOffListResult,
+  zHrOrgHolidayDelete,
+  zHrOrgHolidayDeleteResult,
+  zHrOrgHolidayListAsk,
+  zHrOrgHolidayListResult,
+  zHrOrgHolidayOverrideView,
+  zHrOrgHolidayUpsert,
   zHrSelfAttendanceCheckIn,
   zHrSelfAttendanceCheckOut,
   zHrSelfAttendanceCorrectionList,
@@ -316,6 +358,8 @@ import {
   zHrSelfAttendanceListResult,
   zHrSelfCompOffBalanceAsk,
   zHrSelfCompOffBalanceResult,
+  zHrSelfHolidayListAsk,
+  zHrSelfHolidayListResult,
   zHrWorkplaceGeofenceCreate,
   zHrWorkplaceGeofenceList,
   zHrWorkplaceGeofenceListResult,
@@ -344,8 +388,12 @@ import {
   zHrOvertimeSettings,
   zHrOvertimeSettingsGet,
   zHrOvertimeSettingsSet,
+  zHrOvertimeYtdSummaryAsk,
+  zHrOvertimeYtdSummaryResult,
   zHrSelfOvertimeList,
   zHrSelfOvertimeListResult,
+  zHrSelfOvertimePreview,
+  zHrSelfOvertimePreviewResult,
   zHrSelfOvertimeSubmit,
   zHrSelfOvertimeSubmitResult,
 } from './hr-overtime.ts';
@@ -474,6 +522,20 @@ import {
   zHrSelfCertificateListAsk,
   zHrSelfCertificateListResult,
 } from './hr-certificates.ts';
+import {
+  zHrDisciplineExpunge,
+  zHrRecognitionDisciplineCreate,
+  zHrRecognitionDisciplineLinkBonus,
+  zHrRecognitionDisciplineList,
+  zHrRecognitionDisciplineListResult,
+  zHrRecognitionDisciplineRevoke,
+  zHrRecognitionDisciplineSummaryAsk,
+  zHrRecognitionDisciplineSummaryResult,
+  zHrRecognitionDisciplineWriteResult,
+  zHrSelfKudosSubmit,
+  zHrSelfRecognitionDisciplineAsk,
+  zHrSelfRecognitionDisciplineResult,
+} from './hr-recognition-discipline.ts';
 import {
   zHrOkrDraftCheckinAsk,
   zHrOkrDraftCheckinResult,
@@ -656,6 +718,11 @@ export const crmContract = {
     suggest: oc.input(zBookingSuggestInput).output(zBookingSuggestion),
     // Dy's brief before a confirmed, upcoming booking linked to a deal (#3115): the facts by code and, when the model is on, a summary and 2 to 3 points; computed when read, nothing stored or sent.
     meetingBrief: oc.input(zMeetingBriefInput).output(zMeetingBrief),
+    // Dy's prepared brief before a booking with a known contact (#6512): the facts read live under the reader's own rules, Dy's stored words when the org turned it on; nothing is sent to the customer.
+    prep: oc.input(zBookingPrepInput).output(zBookingPrep),
+    // The org's switch for it (#6512): every role reads it, an owner or an admin sets it; off by default.
+    prepSettings: oc.input(z.strictObject({})).output(zBookingPrepSettings),
+    setPrepSettings: oc.input(zBookingPrepSettingsInput).output(zBookingPrepSettings),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
@@ -846,8 +913,12 @@ export const hrContract = {
     },
     overtime: {
       list: oc.input(zHrSelfOvertimeList).output(zHrSelfOvertimeListResult),
+      preview: oc.input(zHrSelfOvertimePreview).output(zHrSelfOvertimePreviewResult),
       submit: oc.input(zHrSelfOvertimeSubmit).output(zHrSelfOvertimeSubmitResult),
       cancel: oc.input(zHrOvertimeRef).output(zHrOvertimeActionResult),
+    },
+    holidays: {
+      list: oc.input(zHrSelfHolidayListAsk).output(zHrSelfHolidayListResult),
     },
     salaryAdvance: {
       list: oc.input(zHrSelfAdvanceList).output(zHrSelfAdvanceListResult),
@@ -880,6 +951,10 @@ export const hrContract = {
     certificates: {
       list: oc.input(zHrSelfCertificateListAsk).output(zHrSelfCertificateListResult),
     },
+    recognitionDiscipline: {
+      list: oc.input(zHrSelfRecognitionDisciplineAsk).output(zHrSelfRecognitionDisciplineResult),
+      submitKudos: oc.input(zHrSelfKudosSubmit).output(zHrRecognitionDisciplineWriteResult),
+    },
     shifts: {
       list: oc.input(zHrSelfShiftsList).output(zHrSelfShiftsResult),
       swapSubmit: oc.input(zHrSelfShiftSwapSubmit).output(zHrShiftSwapView),
@@ -892,6 +967,17 @@ export const hrContract = {
       list: oc.input(z.strictObject({})).output(z.array(zHrSelfPulseSurveyView)),
       submit: oc.input(zHrSelfPulseSubmit).output(zHrSelfPulseSubmitResult),
       results: oc.input(zHrPulseSurveyResultsAsk).output(zHrPulseAggregateView),
+    },
+    profileChanges: {
+      get: oc.input(zHrSelfProfileChangesGetAsk).output(zHrSelfProfileChangesState),
+      submit: oc.input(zHrSelfProfileChangeSubmit).output(zHrProfileChangeSubmitResult),
+      cancel: oc.input(zHrProfileChangeRef).output(zHrProfileChangeActionResult),
+    },
+    letters: {
+      list: oc.input(zHrSelfEmploymentLetterList).output(z.array(zHrEmploymentLetterView)),
+      submit: oc.input(zHrSelfEmploymentLetterSubmit).output(zHrEmploymentLetterSubmitResult),
+      cancel: oc.input(zHrEmploymentLetterRef).output(zHrEmploymentLetterActionResult),
+      pdf: oc.input(zHrEmploymentLetterPdfAsk).output(zHrEmploymentLetterPdfResult),
     },
   },
   shifts: {
@@ -950,6 +1036,11 @@ export const hrContract = {
     },
     anomaliesBrief: oc.input(zHrAttendanceAnomaliesAsk).output(zHrAttendanceAnomaliesBrief),
     rollupToPayroll: oc.input(zHrAttendanceRollupToPayroll).output(zHrAttendanceRollupResult),
+    holidays: {
+      list: oc.input(zHrOrgHolidayListAsk).output(zHrOrgHolidayListResult),
+      upsert: oc.input(zHrOrgHolidayUpsert).output(zHrOrgHolidayOverrideView),
+      delete: oc.input(zHrOrgHolidayDelete).output(zHrOrgHolidayDeleteResult),
+    },
   },
   onboarding: {
     list: oc.input(zHrOnboardingList).output(z.array(zHrOnboardingSubmissionView)),
@@ -966,6 +1057,7 @@ export const hrContract = {
       get: oc.input(zHrOvertimeSettingsGet).output(zHrOvertimeSettings),
       set: oc.input(zHrOvertimeSettingsSet).output(zHrOvertimeSettings),
     },
+    ytdSummary: oc.input(zHrOvertimeYtdSummaryAsk).output(zHrOvertimeYtdSummaryResult),
   },
   salaryAdvances: {
     list: oc.input(zHrAdvanceList).output(z.array(zHrAdvanceRequestView)),
@@ -1023,6 +1115,16 @@ export const hrContract = {
     complianceSummary: oc
       .input(zHrCertificateComplianceSummaryAsk)
       .output(zHrCertificateComplianceSummaryResult),
+  },
+  recognitionDiscipline: {
+    list: oc.input(zHrRecognitionDisciplineList).output(zHrRecognitionDisciplineListResult),
+    create: oc.input(zHrRecognitionDisciplineCreate).output(zHrRecognitionDisciplineWriteResult),
+    linkBonus: oc.input(zHrRecognitionDisciplineLinkBonus).output(zHrRecognitionDisciplineWriteResult),
+    expunge: oc.input(zHrDisciplineExpunge).output(zHrRecognitionDisciplineWriteResult),
+    revoke: oc.input(zHrRecognitionDisciplineRevoke).output(zHrRecognitionDisciplineWriteResult),
+    summary: oc
+      .input(zHrRecognitionDisciplineSummaryAsk)
+      .output(zHrRecognitionDisciplineSummaryResult),
   },
   okr: {
     tree: oc.input(zHrOkrTreeAsk).output(zHrOkrTreeResult),
@@ -1125,11 +1227,20 @@ export const hrContract = {
       reject: oc.input(zHrAdjustmentDecide).output(zHrAdjustmentActionResult),
       cancel: oc.input(zHrAdjustmentRef).output(zHrAdjustmentActionResult),
     },
-    // Annual leave ledger and statutory leave balance (#3394, #2540 slice 1c-2): owners and admins only, sensitive query for balance.
+    // Annual leave ledger and statutory leave balance (#3394, #2540 slice 1c-2, #6514 Stage 11B): owners and admins only, sensitive query for balance and carry-over list.
     leave: {
       balance: oc.input(zHrLeaveBalanceAsk).output(zHrLeaveBalanceResult),
       set: oc.input(zHrLeaveSet).output(zHrLeaveWritten),
       delete: oc.input(zHrLeaveDelete).output(zHrLeaveWritten),
+      carryover: {
+        list: oc.input(zHrLeaveCarryoverList).output(zHrLeaveCarryoverListResult),
+        preview: oc.input(zHrLeaveCarryoverPreview).output(zHrLeaveCarryoverPreviewResult),
+        commit: oc.input(zHrLeaveCarryoverCommit).output(zHrLeaveCarryoverCommitResult),
+        expire: oc.input(zHrLeaveCarryoverExpire).output(zHrLeaveCarryoverExpireResult),
+        settle: oc.input(zHrLeaveCarryoverSettle).output(zHrLeaveCarryoverSettleResult),
+        settleOffboarding: oc.input(zHrLeaveCarryoverSettleOffboarding).output(zHrLeaveCarryoverSettleResult),
+        cancel: oc.input(zHrLeaveCarryoverCancel).output(zHrLeaveCarryoverCancelResult),
+      },
     },
     // Where the posting and the payments of an approved month stand, for its card (#2532): from the books and the open proposals, no person and no amount; owners and admins.
     settlement: oc.input(zPayrollSettlementRef).output(zPayrollSettlement),
@@ -1238,5 +1349,16 @@ export const hrContract = {
     list: oc.input(zHrMinutesCopyListInput).output(zHrMinutesCopyListResult),
     get: oc.input(zHrMinutesCopyGetInput).output(zHrMinutesCopyView),
     delete: oc.input(zHrMinutesCopyDeleteInput).output(zHrMinutesCopyDeleteResult),
+  },
+  // Stage 11C (S11-3, #6515): ESS profile/bank-change requests & employment/income verification letters -> PDF / eSign.
+  profileChanges: {
+    list: oc.input(zHrProfileChangeList).output(z.array(zHrProfileChangeView)),
+    decide: oc.input(zHrProfileChangeDecide).output(zHrProfileChangeActionResult),
+  },
+  employmentLetters: {
+    list: oc.input(zHrEmploymentLetterList).output(z.array(zHrEmploymentLetterView)),
+    decide: oc.input(zHrEmploymentLetterDecide).output(zHrEmploymentLetterActionResult),
+    attachEnvelope: oc.input(zHrEmploymentLetterAttachEnvelope).output(zHrEmploymentLetterActionResult),
+    pdf: oc.input(zHrEmploymentLetterPdfAsk).output(zHrEmploymentLetterPdfResult),
   },
 };

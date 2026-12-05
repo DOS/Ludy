@@ -180,7 +180,13 @@ export async function submitQuickAdd(
       if (error.status === 429) {
         return { ok: false, error: 'Bạn gửi quá nhanh, hãy đợi một chút rồi thử lại.' };
       }
-      return { ok: false, error: error.message || `Lỗi máy chủ (${error.status})` };
+      if (error.status === 400 || error.status === 422) {
+        return { ok: false, error: 'Dữ liệu chưa hợp lệ, hãy kiểm tra lại tiêu đề, nội dung hoặc ngày giờ.' };
+      }
+      if (error.status >= 500) {
+        return { ok: false, error: 'Máy chủ Ludy đang bận hoặc gặp sự cố, hãy thử lại sau.' };
+      }
+      return { ok: false, error: 'Không lưu được vào Ludy, hãy thử lại sau.' };
     }
     return { ok: false, error: 'Không kết nối được máy chủ Ludy. Kiểm tra mạng rồi thử lại.' };
   }

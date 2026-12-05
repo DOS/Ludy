@@ -27,11 +27,16 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
+import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
 import {
   HrAttendanceCorrectionsQueuePanel,
   HrCompOffLedgerPanel,
 } from '../components/hr-stage9a-attendance-panels.tsx';
+import {
+  HrAnnualOvertimeCapPanel,
+  HrHolidayCalendarPanel,
+} from '../components/hr-stage11a-holiday-ot-panels.tsx';
 import { DataTable, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -721,6 +726,36 @@ export function HrAttendancePage() {
                 ))}
               </ul>
             )}
+            {(lyBrief.ytdOvertimeAlerts?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1" data-testid="hr-attendance-ly-ytd-ot-alerts">
+                {lyBrief.ytdOvertimeAlerts?.map((alert) => (
+                  <Badge
+                    key={alert.employeeId}
+                    variant={alert.level === 'exceeded' ? 'destructive' : 'warning'}
+                  >
+                    {t('lyYtdOvertimeBadge', {
+                      name: alert.employeeName,
+                      hours: alert.ytdHours,
+                      cap: String(alert.annualCapHours),
+                      percent: String(alert.percentOfCap),
+                    })}
+                  </Badge>
+                ))}
+              </div>
+            )}
+            {(lyBrief.compensatoryWorkdayOverlaps?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1" data-testid="hr-attendance-ly-comp-overlaps">
+                {lyBrief.compensatoryWorkdayOverlaps?.map((ov) => (
+                  <Badge key={`${ov.employeeId}:${ov.workDate}:${ov.source}`} variant="warning">
+                    {t('lyCompOverlapBadge', {
+                      name: ov.employeeName,
+                      date: ov.workDate,
+                      label: ov.label,
+                    })}
+                  </Badge>
+                ))}
+              </div>
+            )}
             {!lyBrief.ai.ok && <p className="text-xs text-muted-foreground">{t('anomaliesAiOff')}</p>}
           </div>
         )}
@@ -736,6 +771,23 @@ export function HrAttendancePage() {
         legalEntityId={activeEntityId}
         employees={scopedEmployees}
       />
+
+      {/* Stage 11A: Org Holiday & Compensatory Calendar + Annual 200h/300h Overtime Cap Tracker */}
+      <HrHolidayCalendarPanel
+        key={`holiday:${activeEntityId || 'default'}`}
+        legalEntityId={activeEntityId}
+        year={Number(month.slice(0, 4))}
+        onChanged={refreshAttendance}
+      />
+      <HrAnnualOvertimeCapPanel
+        key={`otcap:${activeEntityId || 'default'}`}
+        legalEntityId={activeEntityId}
+        year={Number(month.slice(0, 4))}
+        onChanged={refreshAttendance}
+      />
+
+      {/* Year-End Leave Carry-Over, Q1 Expiry & Payout Settlement (Stage 11B) */}
+      <HrLeaveCarryoverPanel legalEntityId={activeEntityId || undefined} />
 
       {/* Monthly Rollup to Draft Payroll */}
       <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-rollup-card">

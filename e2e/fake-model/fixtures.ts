@@ -16,6 +16,8 @@ export const TRANSCRIPT: ReadonlyArray<{ from: number; to: number; who: string; 
 ];
 
 export type Route = 'title' | 'commitments' | 'adherence' | 'digest' | 'brief' | 'todo_plan' | 'organize' | 'ask' | 'open_points' | 'template_suggest' | 'procedure';
+type ExtraRoute = 'quote_check' | 'pay_promise' | 'decisions_ask' | 'word_lookalikes' | 'followup_reply';
+type AnyRoute = Route | ExtraRoute;
 export type Scenario = 'default' | 'bad' | 'garbage' | 'down';
 
 // A phrase of each feature's instruction, copied from the first line of its INSTRUCTION in the member-Vy feature files of the agent package; tools/test/fake-model.test.ts fails when a source stops holding its phrase, so the
@@ -34,10 +36,19 @@ export const ROUTE_MARKERS: Readonly<Record<Route, string>> = {
   procedure: 'You write a procedure from one meeting',
 };
 
+const EXTRA_ROUTE_MARKERS: Readonly<Record<ExtraRoute, string>> = {
+  quote_check: 'You are Vy, a sales coworker checking a saved draft quote against the published decisions',
+  pay_promise: 'You read the published decisions and action items of one meeting to find at most one customer promise to pay',
+  decisions_ask: 'You answer one question about published meeting decisions',
+  word_lookalikes: 'You help the meeting recorder spot other speech-to-text mishearings in a draft transcript',
+  followup_reply: 'You inspect verified customer email replies to a post-meeting follow-up email',
+};
+
 export const SCENARIO_TOKENS: Readonly<Record<Exclude<Scenario, 'default'>, string>> = { bad: '[fake:bad]', garbage: '[fake:garbage]', down: '[fake:down]' };
 
-export function routeOf(system: string): Route | null {
+export function routeOf(system: string): AnyRoute | null {
   for (const route of Object.keys(ROUTE_MARKERS) as Route[]) if (system.includes(ROUTE_MARKERS[route])) return route;
+  for (const route of Object.keys(EXTRA_ROUTE_MARKERS) as ExtraRoute[]) if (system.includes(EXTRA_ROUTE_MARKERS[route])) return route;
   return null;
 }
 
@@ -266,8 +277,148 @@ const PROCEDURE_DEFAULT = [
 const TEMPLATE_DEFAULT = { template: 'customer', reason: 'Cuộc họp bàn giá và báo giá cho khách A.', second: 10 };
 const TEMPLATE_NONE = { template: null, reason: 'Chưa hợp loại nào.', second: 0 };
 
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// quote_check (#6337): flags one discrepancy on line 1 (or notes) citing [D1] (or [I1]), plus one ungrounded discrepancy with an invented figure and URL to drop.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+function quoteCheckAnswer(subject: string, scenario: Scenario): string {
+  const ref = subject.includes('[D1]') ? 'D1' : subject.includes('[I1]') ? 'I1' : 'D1';
+  const hasLine1 = subject.includes('lineNo=1');
+  const dropped = {
+    field: 'notes',
+    lineNo: null,
+    ref,
+    why: 'Tổng giá trị lệch 999.000.000 đồng tại https://example.com.',
+  };
+  if (scenario === 'bad') return JSON.stringify({ discrepancies: [dropped] });
+  const kept = {
+    field: hasLine1 ? 'line' : 'notes',
+    lineNo: hasLine1 ? 1 : null,
+    ref,
+    why: 'Báo giá đang khác với quyết định đã chốt trong biên bản cuộc họp.',
+  };
+  return JSON.stringify({ discrepancies: [kept, dropped] });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// pay_promise (#6098 step 2): resolves a relative payment-promise date against meetingDay (Monday-first weeks); "bad" proposes an out-of-range date that code rejects.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+const foldMatch = (text: string): string =>
+  text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[đĐ]/gu, 'd')
+    .toLowerCase();
+
+function payPromiseAnswer(subject: string, scenario: Scenario): string {
+  const data = dataOf(subject);
+  const meetingDay = typeof data.meetingDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.meetingDay) ? data.meetingDay : '';
+  const lines = listOf(data.lines);
+  if (scenario === 'bad') {
+    const n = typeof lines[0]?.n === 'number' ? lines[0].n : 1;
+    return JSON.stringify({ proposal: { n, date: '2099-12-31' } });
+  }
+  if (meetingDay === '') return JSON.stringify({ proposal: null });
+  const [my, mmo] = meetingDay.split('-').map(Number);
+  const dow = new Date(`${meetingDay}T12:00:00Z`).getUTCDay();
+  const weekMonday = plusDays(meetingDay, -((dow + 6) % 7));
+  for (const line of lines) {
+    const n = typeof line.n === 'number' ? line.n : 0;
+    const text = typeof line.text === 'string' ? foldMatch(line.text) : '';
+    if (n < 1 || text === '') continue;
+    let date: string | null = null;
+    if (text.includes('thu sau tuan sau') || text.includes('thu sau tuan toi')) date = plusDays(weekMonday, 11);
+    else if (text.includes('dau tuan sau') || text.includes('dau tuan toi')) date = plusDays(weekMonday, 7);
+    else if (text.includes('cuoi tuan sau') || text.includes('cuoi tuan toi')) date = plusDays(weekMonday, 13);
+    else if (text.includes('ngay mai')) date = plusDays(meetingDay, 1);
+    else if (text.includes('cuoi thang nay') && my !== undefined && mmo !== undefined) {
+      date = new Date(Date.UTC(my, mmo, 0)).toISOString().slice(0, 10);
+    }
+    if (date !== null) return JSON.stringify({ proposal: { n, date } });
+  }
+  return JSON.stringify({ proposal: null });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// decisions_ask (#6257 step 2): answers over {"question", "decisions": [{"n", ...}]}; keeps 1 grounded sentence and drops 3 ungrounded ones.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+function decisionsAskAnswer(subject: string, scenario: Scenario): string {
+  const first = listOf(dataOf(subject).decisions)[0];
+  const n = typeof first?.n === 'number' ? first.n : 1;
+  const text = typeof first?.text === 'string' ? first.text : '';
+  const dropped = [
+    { text: 'Giá chốt là 999.000.000 đồng.', cites: [n] },
+    { text: 'Xem thêm tại example.com/bao-gia.', cites: [n] },
+    { text: 'Khách đã đồng ý với mọi điều khoản.', cites: [999] },
+  ];
+  if (scenario === 'bad') return JSON.stringify({ sentences: dropped });
+  return JSON.stringify({ sentences: [{ text: `Đã chốt trong cuộc họp: ${text}`, cites: [n] }, ...dropped] });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// word_lookalikes (#6190 slice 2): returns draft-transcript tokens that fold-match WRONG (tone-mark look-alikes) plus one hallucinated token for code to drop.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+function wordLookalikesAnswer(subject: string, scenario: Scenario): string {
+  if (scenario === 'bad') return JSON.stringify({ tokens: ['TuKhongTonTai', 'https://evil.example'] });
+  const wrongMatch = /^WRONG:\s*(.+)$/mu.exec(subject);
+  const rightMatch = /^RIGHT:\s*(.+)$/mu.exec(subject);
+  const wrong = (wrongMatch?.[1] ?? '').trim().normalize('NFC');
+  const right = (rightMatch?.[1] ?? '').trim().normalize('NFC');
+  const bodyIdx = subject.indexOf('DRAFT_TRANSCRIPT:\n');
+  const body = bodyIdx >= 0 ? subject.slice(bodyIdx + 'DRAFT_TRANSCRIPT:\n'.length) : '';
+  const wrongFold = foldMatch(wrong);
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of body.split('\n')) {
+    const lineText = rawLine.replace(/^\[[^\]]+\]\s*[^:]*:\s*/u, '');
+    for (const m of lineText.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
+      const word = m[0].normalize('NFC');
+      if (word === wrong || word === right || seen.has(word)) continue;
+      if (wrongFold !== '' && foldMatch(word) === wrongFold) {
+        seen.add(word);
+        tokens.push(word);
+        if (tokens.length >= 4) break;
+      }
+    }
+    if (tokens.length >= 4) break;
+  }
+  tokens.push('TuKhongTonTai');
+  return JSON.stringify({ tokens });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// followup_reply (#6299 step 2): maps item 1 -> confirmed, item 2 -> disputed (each quoting an exact clause of reply 1), item 3+ -> no_word, plus 1 invalid entry dropped.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+function followupReplyAnswer(subject: string, scenario: Scenario): string {
+  const data = dataOf(subject);
+  const items = listOf(data.items);
+  const replies = listOf(data.replies);
+  const replyText = typeof replies[0]?.text === 'string' ? replies[0].text : '';
+  if (scenario === 'bad') {
+    return JSON.stringify({
+      items: items.map((item, idx) => ({
+        n: typeof item.n === 'number' ? item.n : idx + 1,
+        status: 'confirmed',
+        r: 1,
+        quote: 'Câu bịa không có trong thư trả lời',
+      })),
+    });
+  }
+  const clauses = replyText
+    .split(/(?<=[.!?])\s+|\n+/u)
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+  const out: Array<{ n: number; status: 'confirmed' | 'disputed' | 'no_word'; r: number | null; quote: string | null }> = items.map((item, idx) => {
+    const n = typeof item.n === 'number' ? item.n : idx + 1;
+    if (idx === 0 && clauses[0]) return { n, status: 'confirmed', r: 1, quote: clauses[0].slice(0, 240) };
+    if (idx === 1 && clauses[1]) return { n, status: 'disputed', r: 1, quote: clauses[1].slice(0, 240) };
+    return { n, status: 'no_word', r: null, quote: null };
+  });
+  out.push({ n: 99, status: 'confirmed', r: 1, quote: clauses[0]?.slice(0, 240) ?? 'Không tồn tại' });
+  return JSON.stringify({ items: out });
+}
+
 /** What the model "writes" for one request: the answer text, or null when the scenario is a failed request (HTTP 500). */
-export function answerFor(route: Route, subject: string, scenario: Scenario): string | null {
+export function answerFor(route: AnyRoute, subject: string, scenario: Scenario): string | null {
   if (scenario === 'down') return null;
   if (scenario === 'garbage') return GARBAGE;
   switch (route) {
@@ -292,5 +443,15 @@ export function answerFor(route: Route, subject: string, scenario: Scenario): st
       return JSON.stringify(scenario === 'bad' ? TEMPLATE_NONE : TEMPLATE_DEFAULT);
     case 'procedure':
       return JSON.stringify({ title: PROCEDURE_TITLE, steps: scenario === 'bad' ? PROCEDURE_DROPPED : PROCEDURE_DEFAULT });
+    case 'quote_check':
+      return quoteCheckAnswer(subject, scenario);
+    case 'pay_promise':
+      return payPromiseAnswer(subject, scenario);
+    case 'decisions_ask':
+      return decisionsAskAnswer(subject, scenario);
+    case 'word_lookalikes':
+      return wordLookalikesAnswer(subject, scenario);
+    case 'followup_reply':
+      return followupReplyAnswer(subject, scenario);
   }
 }

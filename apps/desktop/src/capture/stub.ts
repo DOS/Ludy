@@ -13,6 +13,9 @@ export class CaptureNotAvailableError extends Error {
 }
 
 export const captureStub: CaptureModule = {
+  probe(_source: CaptureSource, _meetingKey: string): Promise<void> {
+    return Promise.reject(new CaptureNotAvailableError());
+  },
   start(_source: CaptureSource, _meetingKey: string): Promise<void> {
     return Promise.reject(new CaptureNotAvailableError());
   },

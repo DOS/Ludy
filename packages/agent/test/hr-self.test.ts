@@ -176,6 +176,11 @@ describe('HR Stage 6A self-service request drafting (hr.request_draft, #4526)', 
             amount: null,
             installmentMonths: null,
             advanceReasonKind: null,
+            profileChangeKind: null,
+            proposedBankName: null,
+            letterKind: null,
+            includeSalary: null,
+            purpose: null,
             reason: 'Nghi phep',
           },
         }),
@@ -211,6 +216,11 @@ describe('HR Stage 6A self-service request drafting (hr.request_draft, #4526)', 
             amount: null,
             installmentMonths: null,
             advanceReasonKind: null,
+            profileChangeKind: null,
+            proposedBankName: null,
+            letterKind: null,
+            includeSalary: null,
+            purpose: null,
             reason: 'Hijacked leave',
           },
         }),
@@ -277,6 +287,11 @@ describe('HR Stage 6A self-service request drafting (hr.request_draft, #4526)', 
             amount: null,
             installmentMonths: null,
             advanceReasonKind: null,
+            profileChangeKind: null,
+            proposedBankName: null,
+            letterKind: null,
+            includeSalary: null,
+            purpose: null,
             reason: 'Nghỉ phép năm',
           },
           usage: { inputTokens: 80, outputTokens: 25 },
@@ -514,6 +529,11 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
               amount: null,
               installmentMonths: null,
               advanceReasonKind: null,
+              profileChangeKind: null,
+              proposedBankName: null,
+              letterKind: null,
+              includeSalary: null,
+              purpose: null,
               reason: `ab\u200Bcd`,
             },
           }),
@@ -670,6 +690,11 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
             amount: null,
             installmentMonths: null,
             advanceReasonKind: null,
+            profileChangeKind: null,
+            proposedBankName: null,
+            letterKind: null,
+            includeSalary: null,
+            purpose: null,
             reason: 'annual leave',
           },
         }),
@@ -720,6 +745,11 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
             amount: null,
             installmentMonths: null,
             advanceReasonKind: null,
+            profileChangeKind: null,
+            proposedBankName: null,
+            letterKind: null,
+            includeSalary: null,
+            purpose: null,
             reason: 'annual leave',
           },
         }),
@@ -855,6 +885,11 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
             amount: null,
             installmentMonths: null,
             advanceReasonKind: null,
+            profileChangeKind: null,
+            proposedBankName: null,
+            letterKind: null,
+            includeSalary: null,
+            purpose: null,
             reason: 'Forgot to clock in',
           },
         }),
@@ -924,6 +959,11 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
             amount: '2500000',
             installmentMonths: 2,
             advanceReasonKind: 'general',
+            profileChangeKind: null,
+            proposedBankName: null,
+            letterKind: null,
+            includeSalary: null,
+            purpose: null,
             destination: null,
             reason: 'Tạm ứng lương tháng 2026-06',
           },
@@ -937,6 +977,217 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
       amount: '2500000',
       installmentMonths: 2,
       advanceReasonKind: 'general',
+    });
+  });
+
+  it('deterministically parses VN/EN Stage 11C profile_change and employment_letter drafts without auto-submit (#6515)', async () => {
+    const bankReq = parseSelfHrRequestDeterministic({
+      text: 'tôi muốn đổi tài khoản lương sang Techcombank từ tháng sau',
+      language: 'vi',
+      referenceDate: '2026-12-05',
+    });
+    expect(bankReq).toMatchObject({
+      kind: 'profile_change',
+      requestKind: 'bank_account',
+      proposedBankName: 'Techcombank',
+    });
+
+    const addressReq = parseSelfHrRequestDeterministic({
+      text: 'cập nhật địa chỉ nhà mới tại Quận 1 TP HCM',
+      language: 'vi',
+      referenceDate: '2026-12-05',
+    });
+    expect(addressReq).toMatchObject({
+      kind: 'profile_change',
+      requestKind: 'address',
+    });
+
+    const phoneReq = parseSelfHrRequestDeterministic({
+      text: 'cap nhat so dien thoai lien he moi',
+      language: 'vi',
+      referenceDate: '2026-12-05',
+    });
+    expect(phoneReq).toMatchObject({
+      kind: 'profile_change',
+      requestKind: 'contact',
+    });
+
+    const emergencyReq = parseSelfHrRequestDeterministic({
+      text: 'cập nhật người liên hệ khẩn cấp khi cần',
+      language: 'vi',
+      referenceDate: '2026-12-05',
+    });
+    expect(emergencyReq).toMatchObject({
+      kind: 'profile_change',
+      requestKind: 'emergency_contact',
+    });
+
+    // Ensure "xin giay xac nhan cong tac" parses as employment_letter, NOT business_trip_unsupported ("cong tac").
+    const empLetter = parseSelfHrRequestDeterministic({
+      text: 'xin giấy xác nhận công tác để nộp hồ sơ visa',
+      language: 'vi',
+      referenceDate: '2026-12-05',
+    });
+    expect(empLetter).toMatchObject({
+      kind: 'employment_letter',
+      letterKind: 'employment_verification',
+      includeSalary: false,
+    });
+
+    const incomeLetter = parseSelfHrRequestDeterministic({
+      text: 'xin giấy xác nhận thu nhập để vay ngân hàng',
+      language: 'vi',
+      referenceDate: '2026-12-05',
+    });
+    expect(incomeLetter).toMatchObject({
+      kind: 'employment_letter',
+      letterKind: 'income_verification',
+      includeSalary: true,
+    });
+
+    const aiLetter = await draftSelfHrRequestWithLy(
+      {
+        text: 'xin giay xac nhan thu nhap bo sung ho so vay von',
+        language: 'vi',
+        referenceDate: '2026-12-05',
+      },
+      {
+        generate: async () => ({
+          output: {
+            kind: 'employment_letter',
+            startOn: null,
+            endOn: null,
+            leaveKind: null,
+            days: null,
+            halfDaySession: null,
+            workDate: null,
+            hours: null,
+            dayType: null,
+            isNight: null,
+            creditToCompOff: null,
+            correctionKind: null,
+            attendanceDate: null,
+            requestedCheckInTime: null,
+            requestedCheckOutTime: null,
+            month: null,
+            amount: null,
+            installmentMonths: null,
+            advanceReasonKind: null,
+            profileChangeKind: null,
+            proposedBankName: null,
+            letterKind: 'income_verification',
+            includeSalary: true,
+            purpose: 'Bổ sung hồ sơ vay vốn',
+            destination: null,
+            reason: 'Xin giấy xác nhận thu nhập vay vốn',
+          },
+        }),
+      },
+    );
+    expect(aiLetter).toMatchObject({
+      aiStatus: 'used',
+      source: 'ai',
+      tainted: true,
+      draft: {
+        kind: 'employment_letter',
+        letterKind: 'income_verification',
+        includeSalary: true,
+        purpose: 'Bổ sung hồ sơ vay vốn',
+      },
+    });
+
+    // Ensure raw bank digits are redacted before leaving to LLM prompt and in deterministic/AI reason drafts.
+    const capturedPrompts: string[] = [];
+    const maskedBankOut = await draftSelfHrRequestWithLy(
+      {
+        text: 'đổi tài khoản lương sang Techcombank 19039988776655 giúp tôi',
+        language: 'vi',
+        referenceDate: '2026-12-05',
+      },
+      {
+        generate: async ({ prompt }) => {
+          capturedPrompts.push(prompt);
+          return {
+            output: {
+              kind: 'profile_change',
+              startOn: null,
+              endOn: null,
+              leaveKind: null,
+              days: null,
+              halfDaySession: null,
+              workDate: null,
+              hours: null,
+              dayType: null,
+              isNight: null,
+              creditToCompOff: null,
+              correctionKind: null,
+              attendanceDate: null,
+              requestedCheckInTime: null,
+              requestedCheckOutTime: null,
+              month: null,
+              amount: null,
+              installmentMonths: null,
+              advanceReasonKind: null,
+              profileChangeKind: 'bank_account',
+              proposedBankName: 'Techcombank',
+              letterKind: null,
+              includeSalary: null,
+              purpose: null,
+              destination: null,
+              reason: 'Đổi tài khoản lương sang Techcombank',
+            },
+          };
+        },
+      },
+    );
+    expect(capturedPrompts[0]).toContain('[redacted]');
+    expect(capturedPrompts[0]).not.toContain('19039988776655');
+    expect(maskedBankOut.draft.reason).not.toContain('19039988776655');
+
+    const detMasked = parseSelfHrRequestDeterministic({
+      text: 'đổi tài khoản lương sang Techcombank 19039988776655',
+      language: 'vi',
+      referenceDate: '2026-12-05',
+    });
+    expect(detMasked.kind).toBe('profile_change');
+    expect(detMasked.reason).toContain('[redacted]');
+    expect(detMasked.reason).not.toContain('19039988776655');
+  });
+
+  it('applies org compensatory workday, holiday leave exclusion, and YTD OT cap warnings (#6513)', () => {
+    // 2026-11-22 is a Sunday marked as compensatory workday -> OT stays weekday + warns
+    const otComp = parseSelfHrRequestDeterministic({
+      text: 'OT ngày 2026-11-22 3 giờ xử lý sự cố',
+      language: 'vi',
+      referenceDate: '2026-11-20',
+      isCompensatoryWorkday: (d) => d === '2026-11-22',
+      ytdOvertimeHours: '199',
+      annualCapHours: 200,
+    });
+    expect(otComp).toMatchObject({
+      kind: 'overtime',
+      workDate: '2026-11-22',
+      dayType: 'weekday',
+      capStatus: 'exceeded',
+      compensatoryOverlap: true,
+    });
+    if (otComp.kind === 'overtime') {
+      expect(otComp.warnings?.length).toBeGreaterThanOrEqual(2);
+    }
+
+    // Leave spanning org holiday on 2026-11-18 excludes holiday from workday count
+    const leaveSpan = parseSelfHrRequestDeterministic({
+      text: 'annual leave 2026-11-18 to 2026-11-20',
+      language: 'en',
+      referenceDate: '2026-11-15',
+      isHoliday: (d) => d === '2026-11-18',
+    });
+    expect(leaveSpan).toMatchObject({
+      kind: 'leave',
+      startOn: '2026-11-18',
+      endOn: '2026-11-20',
+      days: '2',
+      excludedHolidayCount: 1,
     });
   });
 });

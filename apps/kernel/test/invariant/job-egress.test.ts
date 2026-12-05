@@ -152,7 +152,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('startWorker', QUEUES.meetingsBriefDaily)]: {
     reason: 'daily cron tick for opted-in member-Vy morning brief prep lines (#5073): gated per member by vy.use, meetings.morning.set vyLines opt-in, kill switches, and AI budget meter; meetings.morning.notice (R2 external) sends the briefing',
   },
-  // - crm-booking-prep: the 15-minute cron tick of Dy's brief before a customer booking (#6512, listed first as pending). The sweep reads only orgs an owner or admin turned it on for (crm.booking_prep.set_enabled), asks the AI endpoint
+  // - crm-booking-prep: the 15-minute cron tick of Dy's brief before a customer booking (#6512). The sweep reads only orgs an owner or admin turned it on for (crm.booking_prep.set_enabled), asks the AI endpoint
   //   for words from a contact's deal facts (no customer message, email or phone), and writes through the system-only crm.booking_prep.store, outside any outbox event; metered by the AI budget, and nothing is sent to anyone.
   [otherSendKey('startWorker', 'crm-booking-prep')]: {
     reason: 'cron tick of the booking brief sweep (#6512): only orgs that turned it on (crm.booking_prep.set_enabled, owner or admin), words from deal facts through the AI budget meter, written by a system-only command, nothing sent to anyone',
@@ -212,9 +212,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  [otherSendKey('startWorker', 'crm-booking-prep')]: '#6512',
-};
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {

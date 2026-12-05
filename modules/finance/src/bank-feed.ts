@@ -14,7 +14,8 @@
 // - finance.bank_feed.prune_listed: clears the last-listed accounts once a connection is revoked or expired (#2086).
 // The worker's sync (#2044 part 2b, apps/kernel/src/bank-feed-sync.ts) runs two system commands:
 // - finance.bank_feed.record_accounts: the accounts the provider lists for a connection, replacing the last listing;
-// - finance.bank_feed.record_outcome: why a pull stopped (a closed kind, #4244), on the mapped account or on every mapped account of the connection;
+// - finance.bank_feed.record_outcome: why a pull stopped (a closed kind, #4244), on the mapped account or on every mapped account of the connection; it emits `finance.bank_feed.stopped` when an
+//   account turns from fine to bad (#6549, domain/bank-feed-stop.ts), which finance's dispatch turns into a notice for the owners and admins;
 // - finance.bank_feed.record_pull: one page of a mapped account's transactions, stored as the entity's bank lines
 //   through the import's path (ingestFeedLines), and the cursor and sync time moved in the same transaction.
 import { createHash, randomBytes } from 'node:crypto';
@@ -25,6 +26,7 @@ import { acquireAdvisoryXactLock, advisoryLockKey } from '@ludy/kernel';
 import { BANK_FEED_FIRST_PULL_DAYS, isBankFeedProviderId, vietnamToday, zBankFeedDisconnect, zBankFeedPullOutcome, zBankFeedHookSet, zBankFeedMap, zBankFeedRecordAccounts, zBankFeedRecordOutcome, zBankFeedRecordPull, zId, type BankFeedAccountView, type BankFeedConnectionView, type BankFeedHookCreated, type BankFeedHookStatus, type BankFeedListedAccount, type BankImportResult } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { feedAccountNumber, listedAccountNumber } from './account-number.ts';
+import { bankFeedTurnedBad } from './domain/bank-feed-stop.ts';
 import { bankAccount, ingestFeedLines } from './bank.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -410,17 +412,18 @@ export const bankFeedRecordOutcome = defineCommand({
       .executeTakeFirst();
     if (!connection || !isBankFeedProviderId(connection.provider)) throw new DomainError('BANK_FEED_NOT_FOUND', 404, 'Không tìm thấy kết nối nguồn giao dịch ngân hàng');
     if (connection.status !== 'active') return { recorded: 0 };
-    let update = ctx.trx
-      .updateTable('ludy_finance.bank_feed_account')
-      .set({ last_pull_outcome: input.kind, last_pull_outcome_at: ctx.now, last_pull_item: input.item ?? null })
+    // The accounts this record reaches, locked, with how their last pull ended before it: the turn from fine to bad is decided from that (#6549), so two records at once cannot both see "fine".
+    let reached = ctx.trx
+      .selectFrom('ludy_finance.bank_feed_account')
+      .select(['id', 'last_pull_outcome', 'last_pull_outcome_at', 'last_synced_at', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', input.connectionId);
     if (input.feedAccountId !== undefined) {
-      update = update.where('id', '=', input.feedAccountId);
-      if (input.fromCursor !== undefined) update = input.fromCursor === null ? update.where('cursor', 'is', null) : update.where('cursor', '=', input.fromCursor);
+      reached = reached.where('id', '=', input.feedAccountId);
+      if (input.fromCursor !== undefined) reached = input.fromCursor === null ? reached.where('cursor', 'is', null) : reached.where('cursor', '=', input.fromCursor);
     } else {
       // A connection-wide record reaches the accounts the connection still lists: one it no longer lists is never pulled again, so nothing would clear its reason.
-      update = update.where(
+      reached = reached.where(
         'external_account_id',
         'in',
         ctx.trx
@@ -430,8 +433,33 @@ export const bankFeedRecordOutcome = defineCommand({
           .where('channel_connection_id', '=', input.connectionId),
       );
     }
-    const recorded = (await update.returning('id').execute()).length;
+    const before = await reached.forUpdate().execute();
+    if (before.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_finance.bank_feed_account')
+        .set({ last_pull_outcome: input.kind, last_pull_outcome_at: ctx.now, last_pull_item: input.item ?? null })
+        .where('org_id', '=', ctx.orgId)
+        .where(
+          'id',
+          'in',
+          before.map((r) => r.id),
+        )
+        .execute();
+    }
+    const recorded = before.length;
     ctx.audit({ connectionId: input.connectionId, kind: input.kind, accounts: recorded });
+    // Told when an account of the connection turns from fine to bad (#6549): a refused credential, clock, config or page at once, a rate limit or an upstream failure once the pull before it
+    // failed the same way 6 hours or more earlier, or there has been no good pull for 2 days (domain/bank-feed-stop.ts). The event holds ids and the closed kind only; finance's dispatch writes the notice for the owners and admins,
+    // once per trouble however many events it emits.
+    const after = { outcome: input.kind, outcomeAt: ctx.now };
+    const turned = before.some((r) =>
+      bankFeedTurnedBad(
+        { outcome: r.last_pull_outcome, outcomeAt: r.last_pull_outcome_at === null ? null : new Date(r.last_pull_outcome_at) },
+        after,
+        new Date(r.last_synced_at ?? r.created_at),
+      ),
+    );
+    if (turned) await ctx.emit('finance.bank_feed.stopped', { connectionId: input.connectionId, provider: connection.provider, kind: input.kind });
     return { recorded };
   },
 });

@@ -184,6 +184,10 @@ import {
   PROJECT_ISSUE_TRIAGE_SUGGEST_SOURCE_ISSUE,
   zProjectIssueTriageSuggestFields,
   zProjectIssueTriageSuggestResult,
+  zProjectDeliveryAnalyticsInput,
+  zProjectDeliveryAnalytics,
+  zProjectDeliveryInsightsInput,
+  zProjectDeliveryInsightsResult,
   zProjectTaskListSubIssuesInput,
   zProjectTaskListSubIssuesResult,
   zProjectTaskCreateSubIssueInput,
@@ -304,6 +308,8 @@ import {
   zGithubPrSummaryRpcResult,
   zGithubIssueMatchRpcInput,
   zGithubIssueMatchRpcResult,
+  zGithubCreateIssueRpcInput,
+  zGithubCreateIssueResult,
   zGithubTaskLinkAddRpcInput,
   zGithubTaskLinkAddRpcResult,
   zGithubTaskLinkRemoveInput,
@@ -510,6 +516,8 @@ import {
   zSignEnvelopeListResult,
   zSignEnvelopeRemindInput,
   zSignEnvelopeRemindResult,
+  zSignEnvelopeReminderScheduleSetInput,
+  zSignEnvelopeReminderScheduleSetResult,
   zSignEnvelopeSendInput,
   zSignEnvelopeSendResult,
   zSignEnvelopeSharedSummarySetInput,
@@ -643,6 +651,13 @@ import {
   zSignBrandingSaveResult,
   zSignInviteDraftInput,
   zSignInviteDraftResult,
+  zSignEnvelopeExtendExpiryInput,
+  zSignEnvelopeExtendExpiryResult,
+  zSignReminderSettingsGetResult,
+  zSignReminderSettingsResetInput,
+  zSignReminderSettingsResetResult,
+  zSignReminderSettingsSaveInput,
+  zSignReminderSettingsSaveResult,
 } from './sign.ts';
 import {
   zSignBulkCancelInput,
@@ -1104,6 +1119,7 @@ export const projectsContract = {
     syncLog: oc.input(zGithubSyncLogQueryInput).output(zGithubSyncLogQueryResult),
     aiPrSummary: oc.input(zGithubPrSummaryRpcInput).output(zGithubPrSummaryRpcResult),
     aiIssueMatch: oc.input(zGithubIssueMatchRpcInput).output(zGithubIssueMatchRpcResult),
+    createIssue: oc.input(zGithubCreateIssueRpcInput).output(zGithubCreateIssueResult),
   },
   portal: {
     linkList: oc.input(zProjectPortalLinkListInput).output(zProjectPortalLinkListResult),
@@ -1150,6 +1166,10 @@ export const projectsContract = {
       .input(zProjectPortalUpdateDraftWithVyInput)
       .output(zProjectPortalUpdateDraftWithVyResult),
   },
+  deliveryAnalytics: oc.input(zProjectDeliveryAnalyticsInput).output(zProjectDeliveryAnalytics),
+  delivery: {
+    insights: oc.input(zProjectDeliveryInsightsInput).output(zProjectDeliveryInsightsResult),
+  },
 };
 
   // Electronic signatures (docs/plan/esign.md, #3325). Off-switchable via LUDY_MODULES and org_app_on.
@@ -1168,6 +1188,8 @@ export const signContract = {
     shared_summary_set: oc.input(zSignEnvelopeSharedSummarySetInput).output(zSignEnvelopeSharedSummarySetResult),
     send: oc.input(zSignEnvelopeSendInput).output(zSignEnvelopeSendResult),
     remind: oc.input(zSignEnvelopeRemindInput).output(zSignEnvelopeRemindResult),
+    reminder_schedule_set: oc.input(zSignEnvelopeReminderScheduleSetInput).output(zSignEnvelopeReminderScheduleSetResult),
+    extendExpiry: oc.input(zSignEnvelopeExtendExpiryInput).output(zSignEnvelopeExtendExpiryResult),
     void: oc.input(zSignEnvelopeVoidInput).output(zSignEnvelopeVoidResult),
     acknowledge_decline: oc.input(zSignEnvelopeAcknowledgeDeclineInput).output(zSignEnvelopeAcknowledgeDeclineResult),
     document: {
@@ -1308,6 +1330,11 @@ export const signContract = {
     get: oc.output(zSignBrandingGetResult),
     save: oc.input(zSignBrandingSaveInput).output(zSignBrandingSaveResult),
     reset: oc.input(zSignBrandingResetInput).output(zSignBrandingResetResult),
+  },
+  reminderSettings: {
+    get: oc.output(zSignReminderSettingsGetResult),
+    save: oc.input(zSignReminderSettingsSaveInput).output(zSignReminderSettingsSaveResult),
+    reset: oc.input(zSignReminderSettingsResetInput).output(zSignReminderSettingsResetResult),
   },
   deposit: {
     set: oc.input(zSignEnvelopeDepositSetInput).output(zSignEnvelopeDepositRecord),

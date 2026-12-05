@@ -3,6 +3,7 @@
 
 export interface SettingsViewState {
   orgSlug: string | null;
+  serverHost?: string | null;
   notificationsAvailable: boolean;
   notesAvailable: boolean;
   reconnectNeeded: boolean;
@@ -27,7 +28,38 @@ interface SettingsBridge {
   onSettingsState(cb: (state: SettingsViewState) => void): () => void;
 }
 
-function keyFromKeyboardEvent(event: KeyboardEvent): string | null {
+const RESERVED_SINGLE_MOD_KEYS = new Set(['A', 'C', 'V', 'X', 'Z', 'W', 'Q']);
+
+export function formatAcceleratorLabel(accelerator: string, platform = 'win32'): string {
+  const isMac = platform === 'darwin';
+  return accelerator
+    .split('+')
+    .map((part) => {
+      const trimmed = part.trim();
+      const lower = trimmed.toLowerCase();
+      if (lower === 'commandorcontrol' || lower === 'cmdorctrl') return isMac ? 'Cmd' : 'Ctrl';
+      if (lower === 'command' || lower === 'cmd') return 'Cmd';
+      if (lower === 'control' || lower === 'ctrl') return 'Ctrl';
+      if (lower === 'alt' || lower === 'option') return isMac ? 'Option' : 'Alt';
+      return trimmed;
+    })
+    .join('+');
+}
+
+export function isReservedSingleModifierShortcut(accelerator: string): boolean {
+  const parts = accelerator
+    .split('+')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length !== 2) return false;
+  const mod = parts[0]!.toLowerCase();
+  const key = parts[1]!.toUpperCase();
+  const isPrimaryMod =
+    mod === 'commandorcontrol' || mod === 'cmdorctrl' || mod === 'command' || mod === 'cmd' || mod === 'control' || mod === 'ctrl';
+  return isPrimaryMod && RESERVED_SINGLE_MOD_KEYS.has(key);
+}
+
+export function keyFromKeyboardEvent(event: KeyboardEvent): string | null {
   const mods: string[] = [];
   if (event.ctrlKey || event.metaKey) mods.push('CommandOrControl');
   if (event.altKey) mods.push('Alt');
@@ -40,7 +72,16 @@ function keyFromKeyboardEvent(event: KeyboardEvent): string | null {
   if (/^[A-Za-z0-9]$/.test(raw)) main = raw.toUpperCase();
   else if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(raw)) main = raw.toUpperCase();
   else if (raw === ' ') main = 'Space';
+  else if (typeof event.code === 'string') {
+    const keyMatch = /^Key([A-Z])$/.exec(event.code);
+    const digitMatch = /^Digit([0-9])$/.exec(event.code);
+    if (keyMatch) main = keyMatch[1]!;
+    else if (digitMatch) main = digitMatch[1]!;
+  }
   if (!main) return null;
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && RESERVED_SINGLE_MOD_KEYS.has(main)) {
+    return null;
+  }
   return `${mods.join('+')}+${main}`;
 }
 
@@ -49,11 +90,15 @@ export function bootSettingsUi(): void {
   if (!bridge) return;
 
   let defaultAcc = 'CommandOrControl+Shift+L';
+  let currentPlatform = 'win32';
+  let lastCanonicalAcc = defaultAcc;
+  let lastDisplayedAcc = formatAcceleratorLabel(defaultAcc, currentPlatform);
   let busy = false;
   let signedIn = false;
 
   const headingEl = document.getElementById('settings-heading') as HTMLHeadingElement;
   const accountEl = document.getElementById('settings-account')!;
+  const signedOutBox = document.getElementById('settings-signed-out');
   const reconnectBox = document.getElementById('settings-reconnect-box')!;
   const reconnectBtn = document.getElementById('settings-reconnect-btn') as HTMLButtonElement;
   const form = document.getElementById('settings-form') as HTMLFormElement;
@@ -80,15 +125,22 @@ export function bootSettingsUi(): void {
   };
 
   const renderState = (state: SettingsViewState) => {
+    currentPlatform = state.platform;
     defaultAcc = state.defaultAccelerator;
     signedIn = Boolean(state.orgSlug);
     const osName = state.platform === 'darwin' ? 'macOS' : 'Windows';
-    accountEl.textContent = state.orgSlug
-      ? `Tổ chức: ${state.orgSlug} · Hệ điều hành: ${osName}`
-      : 'Chưa đăng nhập vào Ludy';
-
-    if (state.reconnectNeeded) reconnectBox.classList.remove('hidden');
-    else reconnectBox.classList.add('hidden');
+    if (state.orgSlug) {
+      const parts = [`Tổ chức: ${state.orgSlug}`, `Hệ điều hành: ${osName}`];
+      if (state.serverHost) parts.push(`Máy chủ: ${state.serverHost}`);
+      accountEl.textContent = parts.join(' · ');
+      signedOutBox?.classList.add('hidden');
+      if (state.reconnectNeeded) reconnectBox.classList.remove('hidden');
+      else reconnectBox.classList.add('hidden');
+    } else {
+      accountEl.textContent = state.serverHost ? `Chưa đăng nhập vào Ludy · Máy chủ: ${state.serverHost}` : 'Chưa đăng nhập vào Ludy';
+      signedOutBox?.classList.remove('hidden');
+      reconnectBox.classList.add('hidden');
+    }
 
     notifyToggle.checked = state.notificationsEnabled;
     notifyToggle.disabled = !state.orgSlug || !state.notificationsAvailable;
@@ -96,7 +148,9 @@ export function bootSettingsUi(): void {
 
     quickAddToggle.checked = state.quickAddEnabled;
     quickAddToggle.disabled = !state.orgSlug || !state.notesAvailable;
-    shortcutInput.value = state.quickAddAccelerator;
+    lastCanonicalAcc = state.quickAddAccelerator;
+    lastDisplayedAcc = formatAcceleratorLabel(state.quickAddAccelerator, currentPlatform);
+    shortcutInput.value = lastDisplayedAcc;
     shortcutInput.disabled = !state.orgSlug;
     shortcutResetBtn.disabled = !state.orgSlug;
     saveBtn.disabled = busy || !state.orgSlug;
@@ -116,12 +170,22 @@ export function bootSettingsUi(): void {
     const captured = keyFromKeyboardEvent(event);
     if (captured) {
       event.preventDefault();
-      shortcutInput.value = captured;
+      lastCanonicalAcc = captured;
+      lastDisplayedAcc = formatAcceleratorLabel(captured, currentPlatform);
+      shortcutInput.value = lastDisplayedAcc;
+      shortcutInput.removeAttribute?.('aria-invalid');
     }
   });
 
+  shortcutInput.addEventListener('input', () => {
+    shortcutInput.removeAttribute?.('aria-invalid');
+  });
+
   shortcutResetBtn.addEventListener('click', () => {
-    shortcutInput.value = defaultAcc;
+    lastCanonicalAcc = defaultAcc;
+    lastDisplayedAcc = formatAcceleratorLabel(defaultAcc, currentPlatform);
+    shortcutInput.value = lastDisplayedAcc;
+    shortcutInput.removeAttribute?.('aria-invalid');
   });
 
   openWebNotifyBtn.addEventListener('click', () => void bridge.settingsOpenWebNotifications());
@@ -138,19 +202,39 @@ export function bootSettingsUi(): void {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (busy) return;
+    shortcutInput.removeAttribute?.('aria-invalid');
     setError(null);
     statusBox.classList.add('hidden');
+
+    if (!signedIn) {
+      setError('Bạn chưa đăng nhập vào Ludy.');
+      return;
+    }
+
+    const acceleratorToSave = shortcutInput.value === lastDisplayedAcc ? lastCanonicalAcc : shortcutInput.value.trim();
+    if (isReservedSingleModifierShortcut(acceleratorToSave)) {
+      shortcutInput.setAttribute?.('aria-invalid', 'true');
+      setError('Không dùng phím tắt hệ thống phổ biến (Ctrl/Cmd + A, C, V, X, Z, W, Q). Hãy thêm Shift hoặc Alt.');
+      shortcutInput.focus?.();
+      return;
+    }
+
     busy = true;
     saveBtn.disabled = true;
     try {
       const res = await bridge.settingsSave({
         notificationsEnabled: notifyToggle.checked,
         quickAddEnabled: quickAddToggle.checked,
-        quickAddAccelerator: shortcutInput.value,
+        quickAddAccelerator: acceleratorToSave,
       });
       if (!res.ok) {
         if (res.state) renderState(res.state);
-        setError(res.error ?? 'Không lưu được cài đặt.');
+        const msg = res.error ?? 'Không lưu được cài đặt.';
+        if (/phím tắt|phím /i.test(msg)) {
+          shortcutInput.setAttribute?.('aria-invalid', 'true');
+          shortcutInput.focus?.();
+        }
+        setError(msg);
         return;
       }
       if (res.state) renderState(res.state);
@@ -172,6 +256,8 @@ export function bootSettingsUi(): void {
       notifyToggle.focus();
     } else if (!reconnectBox.classList.contains('hidden') && !reconnectBtn.disabled) {
       reconnectBtn.focus();
+    } else if (!signedIn) {
+      closeBtn.focus();
     } else {
       headingEl.focus();
     }

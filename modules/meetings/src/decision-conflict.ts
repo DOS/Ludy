@@ -47,6 +47,8 @@ export const decisionConflictFacts = defineQuery({
   name: 'meetings.decision_conflict.facts',
   input: zSummaryRef,
   access: ROLES,
+  sensitive: true,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<DecisionConflictFacts> => {
     const userId = userOf(ctx.actor);
     await readerOfDraft(ctx.trx, ctx.orgId, input.meetingId, userId);

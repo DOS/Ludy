@@ -475,4 +475,58 @@ describe('shell update checks', () => {
     expect(t.shell.currentSession()?.userId).toBe('uid-1');
     t.shell.stop();
   });
+
+  it('preserves signed-in auth state if loopback listener fails during reconnectForCapture (#6597)', async () => {
+    let failLoopback = false;
+    const files = new Map<string, Uint8Array>();
+    const io: FileIO = { read: async (p) => files.get(p) ?? null, write: async (p, d) => void files.set(p, d), remove: async (p) => void files.delete(p) };
+    const box: SecretBox = {
+      isAvailable: () => true,
+      encrypt: (plain) => Buffer.from(plain),
+      decrypt: (blob) => Buffer.from(blob).toString('utf8'),
+    };
+    const store = createSessionStore({ file: 's.bin', box, io });
+    let answer: (value: Awaited<LoopbackListener['result']>) => void = () => {};
+    const updater = createUpdater({
+      updater: { setFeedURL: () => undefined, checkForUpdates: () => undefined, quitAndInstall: () => undefined, subscribe: () => undefined },
+      feedUrl: null,
+      supported: false,
+    });
+    const shell = createShell({
+      config: { ludyUrl: LUDY, updateUrl: null, problems: [] },
+      store,
+      updater,
+      fetch: async (url) => {
+        if (String(url).endsWith('/api/config')) return json(200, { desktopSignIn: true, meetingsDesktopCapture: true, uploads: 'direct', modules: ['meetings'] });
+        if (String(url).endsWith('/api/extension/token')) return json(200, { token: TOKEN, tokenId: 'tid', orgId: 'oid', scopes: [], expiresAt: '2027-02-01T00:00:00.000Z' });
+        return json(200, { client: 'desktop', scopes: [], features: { meetings: true, agenda: false, notes: false } });
+      },
+      openExternal: async () => undefined,
+      deviceName: 'Ludy Desktop, Windows, PC',
+      startLoopback: async () => {
+        if (failLoopback) throw new Error('EADDRINUSE');
+        return {
+          redirectUri: 'http://127.0.0.1:5555/ludy-desktop/callback',
+          result: new Promise((resolve) => (answer = resolve)),
+          close: () => answer({ error: 'closed' }),
+        };
+      },
+      newPkce: () => ({ verifier: 'v'.repeat(43), challenge: 'c'.repeat(43), state: 'state-x' }),
+      setInterval: () => 0,
+      clearInterval: () => undefined,
+    });
+
+    const pending = shell.signIn();
+    await flush();
+    answer({ code: CODE, org: 'acme' });
+    await pending;
+    expect(shell.model().auth).toEqual({ kind: 'signed-in', orgSlug: 'acme', online: true, persisted: true });
+
+    failLoopback = true;
+    await shell.reconnectForCapture();
+    expect(shell.model().auth).toEqual({ kind: 'signed-in', orgSlug: 'acme', online: true, persisted: true });
+    expect(shell.model().notice).toContain('Máy chủ Ludy trả lời không như mong đợi');
+    expect(shell.currentSession()).not.toBeNull();
+    shell.stop();
+  });
 });
