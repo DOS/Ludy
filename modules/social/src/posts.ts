@@ -381,6 +381,85 @@ export const mcpDraftCreate = defineCommand({
   },
 });
 
+// The revision of an AI draft that a person sent back for changes (#6510, owner decision 2026-12-04, "Cho sửa, phạm vi hẹp"; plan section 3.8): the one other write an MCP grant has in Social. The AI app that made
+// a draft reads the reviewer's note (`social.mcp.change_requests`) and sends a new text for the same draft, which this command writes as the person's own edit would: the post's text and title, or a channel's
+// own text and title, each changed channel with a new revision and content hash (an approval binds to the hash, so none carries over) and back in draft. It touches only the text: no schedule, channel, media, link,
+// setting, label or approval, and it does not send the draft back to review (a person does: `social.post.submit` is R2 and alerts the team) or publish anything. It works only on a post the same grant's person made
+// through MCP (origin ai, from MCP, tainted, authored by the grantor) while every live channel of it is sent back; any other post, a draft in any other state or a mixed post is refused here and, as the
+// last line, by the database (the sealed write context may update exactly that: `agent_write_guard`, migration 20270425170000). The post is written before its channels, while they are still sent back, because
+// the database reads the channels' states. The endpoint takes the drafts budget and the daily draft charge before it runs, as for a new draft. A revision appends no saved version (the sealed context may not
+// write the versions table); the review panel's diff reads the last decision's snapshot, which is what the reviewer saw.
+const zMcpReviseText = z.string().max(100_000).refine((v) => v.trim().length > 0, 'text must not be blank');
+const zMcpReviseChannel = z.strictObject({ variantId: zId, body: zMcpReviseText.optional(), title: zTitle.optional() });
+export const zMcpDraftRevise = z
+  .strictObject({
+    postId: zId,
+    // The revision the AI app read, so a draft a person edited meanwhile is answered 409 STALE_REVISION instead of being overwritten.
+    revision: z.number().int().positive(),
+    body: zMcpReviseText.optional(),
+    title: zTitle.optional(),
+    channels: z.array(zMcpReviseChannel).min(1).max(MAX_CHANNELS_PER_POST).optional(),
+  })
+  .refine((v) => v.body !== undefined || v.title !== undefined || v.channels !== undefined, 'nothing to revise');
+export const mcpDraftRevise = defineCommand({
+  name: 'social.mcp.draft_revise',
+  input: zMcpDraftRevise,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ['owner', 'admin'],
+  mcp: { scope: 'ludy.social.draft' },
+  target: (input) => ({ type: 'social.post', id: input.postId }),
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được lệnh này');
+    const grantor = ctx.actor.userId;
+    const post = await lockPost(ctx.trx, ctx.orgId, input.postId);
+    const meta = await ctx.trx.selectFrom('ludy_social.post').select(['origin', 'actor_origin', 'tainted', 'author_user_id']).where('org_id', '=', ctx.orgId).where('id', '=', post.id).executeTakeFirstOrThrow();
+    if (meta.origin !== 'ai' || meta.actor_origin !== 'mcp' || meta.tainted !== true || meta.author_user_id !== grantor || post.archived_at !== null) {
+      throw new DomainError('DRAFT_NOT_REVISABLE', 403, 'Chỉ sửa được bản nháp do chính kết nối này tạo', { postId: post.id });
+    }
+    if (post.revision !== input.revision) throw new DomainError('STALE_REVISION', 409, 'Bài đăng đã được sửa ở nơi khác, hãy đọc lại yêu cầu sửa', { revision: post.revision });
+    const variants = await lockVariants(ctx.trx, ctx.orgId, post.id);
+    const live = variants.filter((v) => v.status !== 'cancelled');
+    if (live.length === 0 || live.some((v) => v.status !== 'changes_requested')) {
+      throw new DomainError('DRAFT_NOT_SENT_BACK', 409, 'Bản nháp chưa được người duyệt gửi lại để sửa ở mọi kênh', { postId: post.id, states: live.map((v) => v.status) });
+    }
+    const own = new Map((input.channels ?? []).map((c) => [c.variantId, c]));
+    if (own.size !== (input.channels ?? []).length) throw new DomainError('CHANNEL_REPEATED', 422, 'Một kênh chỉ được nêu một lần');
+    for (const id of own.keys()) if (!live.some((v) => v.id === id)) throw new DomainError('VARIANT_NOT_FOUND', 404, 'Không tìm thấy kênh này trong bài', { variantId: id });
+    const next: PostRow = { ...post, body: input.body ?? post.body, title: input.title === undefined ? post.title : input.title === '' ? null : input.title };
+    const baseChanged = next.body !== post.body || next.title !== post.title;
+    // The channels whose effective content changes: the ones that inherit the changed post text, and the ones named with a text of their own.
+    const changed: Array<{ v: VariantRow; values: Record<string, unknown> }> = [];
+    for (const v of live) {
+      const edit = own.get(v.id);
+      const nextV: VariantRow = {
+        ...v,
+        body: edit?.body === undefined ? v.body : edit.body,
+        title: edit?.title === undefined ? v.title : edit.title === '' ? null : edit.title,
+      };
+      const hash = hashOf(base(next), nextV);
+      if (hash === v.content_hash) continue;
+      changed.push({ v, values: { body: nextV.body, title: nextV.title, content_hash: hash, revision: v.revision + 1, status: step(v, { type: 'edit' }) } });
+    }
+    if (!baseChanged && changed.length === 0) throw new DomainError('NOTHING_TO_REVISE', 422, 'Nội dung mới giống nội dung hiện có, không có gì để sửa');
+    if (baseChanged) {
+      await ctx.trx
+        .updateTable('ludy_social.post')
+        .set({ body: next.body, title: next.title, revision: post.revision + 1, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', post.id)
+        .execute();
+    }
+    for (const { v, values } of changed) await setVariant(ctx, v.id, values);
+    ctx.audit({ post_id: post.id, variants: changed.map((c) => c.v.id), base_changed: baseChanged, origin: 'ai', actor_origin: 'mcp' });
+    return {
+      postId: post.id,
+      revision: baseChanged ? post.revision + 1 : post.revision,
+      variants: changed.map(({ v, values }) => ({ variantId: v.id, connectionId: v.channel_connection_id, revision: values.revision as number, status: 'draft' as const })),
+    };
+  },
+});
+
 // Many drafts at once from a sheet (#586): each row a post for its channels. With submit, the channels that fit their
 // rules go to review; nothing is published without one.
 // A row may carry (#1258) up to IMPORT_MEDIA_MAX library files with their alt texts (the app finds files by name with
@@ -2046,6 +2125,7 @@ export const socialCommands = [
   variantScheduleApproved,
   postCreate,
   mcpDraftCreate,
+  mcpDraftRevise,
   postImport,
   postAddChannels,
   postUpdate,

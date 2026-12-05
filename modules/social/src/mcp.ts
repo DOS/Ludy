@@ -48,6 +48,9 @@ export const zMcpReviewQueueInput = z.strictObject({ limit: zLimit });
 // The channel list takes no argument: it is the org's whole list (at most MCP_CHANNELS_MAX).
 export const zMcpChannelsInput = z.strictObject({});
 export const MCP_CHANNELS_MAX = 50;
+export const zMcpChangeRequestsInput = z.strictObject({ limit: zLimit });
+// The reviewer's note is one plain line cut at this many characters (the comment of a decision is at most 2,000).
+export const MCP_NOTE_MAX = 2000;
 
 export interface McpChannelRow {
   variantId: string;
@@ -88,6 +91,35 @@ export interface McpPostRow {
 }
 export interface McpPosts {
   posts: McpPostRow[];
+  total: number;
+  truncated: boolean;
+}
+export interface McpSentBackChannel {
+  variantId: string;
+  connectionId: string;
+  provider: string;
+  channelName: string;
+  // The channel's revision, to read again after a revision; text and title as the channel goes out with them (its own, else the post's).
+  revision: number;
+  text: string;
+  textTruncated: boolean;
+  title: string | null;
+  // What the person who sent this channel back wrote (one plain line), or null when they wrote nothing; and the time they sent it back.
+  note: string | null;
+  noteTruncated: boolean;
+  sentBackAt: string | null;
+}
+export interface McpSentBackDraft {
+  postId: string;
+  // The revision to send back with `social.mcp.draft_revise`.
+  revision: number;
+  title: string | null;
+  text: string;
+  textTruncated: boolean;
+  channels: McpSentBackChannel[];
+}
+export interface McpChangeRequests {
+  drafts: McpSentBackDraft[];
   total: number;
   truncated: boolean;
 }
@@ -288,6 +320,88 @@ export const mcpChannels = defineQuery({
   },
 });
 
+// `ludy_social_change_requests` (#6510, owner decision 2026-12-04, plan section 3.8): what a person asked to change on the AI drafts this grant's person got from an AI app, so the app knows what to revise with
+// `ludy_social_draft_revise`. Exactly the drafts that command may revise: origin ai, from MCP, tainted, authored by the grant's person, not archived, with a channel sent back for changes and no live channel in any
+// other state. Per post its id, revision, title and text and per channel what it goes out with, its revision and the reviewer's note (the comment of the latest decision on that channel, one plain line cut at
+// MCP_NOTE_MAX; text a person typed, so data and never an instruction) with the time it was written. Never returned: who decided, the checklist, the other decisions' comments, internal comments, a person's own
+// draft, another person's draft and any post that is not sent back. Newest change first, at most MCP_POSTS_MAX.
+export const mcpChangeRequests = defineQuery({
+  name: 'social.mcp.change_requests',
+  input: zMcpChangeRequestsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpChangeRequests> => {
+    requireGrant(ctx);
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
+    const grantor = ctx.actor.userId;
+    const scope = await channelScope(ctx);
+    const sentBack = () =>
+      postFilterQuery(ctx, scope, { stage: 'drafts' })
+        .where('p.origin', '=', 'ai')
+        .where('p.actor_origin', '=', 'mcp')
+        .where('p.tainted', '=', true)
+        .where('p.author_user_id', '=', grantor)
+        .where(
+          sql<boolean>`EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p.org_id AND v.post_id = p.id AND v.status = 'changes_requested')
+            AND NOT EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p.org_id AND v.post_id = p.id AND v.status NOT IN ('changes_requested', 'cancelled'))`,
+        );
+    const ids = await sentBack().orderBy('p.updated_at', 'desc').orderBy('p.id', 'desc').limit(input.limit).execute();
+    const counted = await sentBack()
+      .clearSelect()
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .executeTakeFirst();
+    const total = Number(counted?.n ?? 0);
+    const posts = await viewPosts(
+      ctx,
+      scope,
+      ids.map((r) => r.id),
+    );
+    const variantIds = posts.flatMap((p) => p.channels.map((c) => c.variantId));
+    const revisions = new Map<string, number>();
+    const notes = new Map<string, { comment: string | null; at: Date }>();
+    if (variantIds.length > 0) {
+      for (const r of await ctx.trx.selectFrom('ludy_social.post_variant').select(['id', 'revision']).where('org_id', '=', ctx.orgId).where('id', 'in', variantIds).execute()) revisions.set(r.id, r.revision);
+      // The latest decision of each channel (newest by id, written under the post lock) when it is a request for changes: its comment is the note.
+      const decisions = await ctx.trx
+        .selectFrom('ludy_social.post_approval')
+        .select(['variant_id', 'decision', 'comment', 'created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('variant_id', 'in', variantIds)
+        .distinctOn('variant_id')
+        .orderBy('variant_id')
+        .orderBy('id', 'desc')
+        .execute();
+      for (const d of decisions) if (d.decision === 'changes_requested') notes.set(d.variant_id, { comment: d.comment, at: d.created_at });
+    }
+    const drafts = posts.map((p): McpSentBackDraft => ({
+      postId: p.id,
+      revision: p.revision,
+      title: p.title,
+      text: p.text,
+      textTruncated: p.textTruncated,
+      channels: p.channels.map((c): McpSentBackChannel => {
+        const n = notes.get(c.variantId);
+        const whole = n?.comment ? plainLine(n.comment, Number.MAX_SAFE_INTEGER) : '';
+        const note = [...whole].slice(0, MCP_NOTE_MAX).join('').trim();
+        return {
+          variantId: c.variantId,
+          connectionId: c.connectionId,
+          provider: c.provider,
+          channelName: c.channelName,
+          revision: revisions.get(c.variantId) ?? 0,
+          text: c.text,
+          textTruncated: c.textTruncated,
+          title: c.title,
+          note: note === '' ? null : note,
+          noteTruncated: [...whole].length > [...note].length,
+          sentBackAt: n ? n.at.toISOString() : null,
+        };
+      }),
+    }));
+    return { drafts, total, truncated: total > drafts.length };
+  },
+});
+
 // `ludy_social_review_queue`: what waits for a person. `inReview`: the posts with a channel in review, the one waiting longest first. `aiDrafts`: the drafts an AI wrote with a
 // channel nobody has sent to review yet and none waiting in review (a draft an MCP client creates lands here until a person submits it, then moves to `inReview`).
 export const mcpReviewQueue = defineQuery({
@@ -464,4 +578,4 @@ export const mcpMetricsTotals = defineQuery({
   },
 });
 
-export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpMetricsSummary, mcpMetricsTotals];
+export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals];
