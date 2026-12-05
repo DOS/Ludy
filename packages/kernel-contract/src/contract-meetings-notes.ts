@@ -158,6 +158,7 @@ import {
   zLiveStart,
   zLiveStarted,
   zLiveStatus,
+  zLiveStatusInput,
   zLiveStopped,
   zLiveTick,
   zLiveTicked,
@@ -178,6 +179,8 @@ import {
   zTranscript,
   zTranscriptCorrect,
   zTranscriptCorrected,
+  zTranscriptMergeLines,
+  zTranscriptMergedLines,
   zTranscriptReplaceWordCall,
   zTranscriptWordLookalikesAnswer,
   zTranscriptWordLookalikesInput,
@@ -522,7 +525,7 @@ export const meetingsContract = {
   ownerList: oc.input(zMeetingOwnerListInput).output(zMeetingOwnerList),
   // Live notes of a meeting being recorded (L4a-2, #3110, ADR-0052): the recorder's own pane. `liveStatus` is the poll, `liveTick` copies a finished window
   // and starts the next one, and the pair of buttons starts and stops them. Only the recorder of a meeting that opted in at its consent step sees anything.
-  liveStatus: oc.input(zLiveRef).output(zLiveStatus),
+  liveStatus: oc.input(zLiveStatusInput).output(zLiveStatus),
   liveStart: oc.input(zLiveStart).output(zLiveStarted),
   liveTick: oc.input(zLiveTick).output(zLiveTicked),
   liveStop: oc.input(zLiveRef).output(zLiveStopped),
@@ -853,6 +856,7 @@ export const meetingsContract = {
     download: oc.input(zTranscriptExportInput).output(zTranscriptExport),
     draftStore: oc.input(zTranscriptDraftStore).output(zTranscriptDraftStored),
     correct: oc.input(zTranscriptCorrect).output(zTranscriptCorrected),
+    mergeLines: oc.input(zTranscriptMergeLines).output(zTranscriptMergedLines),
     wordMatches: oc.input(zTranscriptWordMatchesInput).output(zTranscriptWordMatches),
     replaceWord: oc.input(zTranscriptReplaceWordCall).output(zTranscriptWordReplaced),
     wordLookalikesStatus: oc.input(zTranscriptWordLookalikesStatusInput).output(zTranscriptWordLookalikesStatus),

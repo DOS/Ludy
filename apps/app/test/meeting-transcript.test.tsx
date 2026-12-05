@@ -16,6 +16,8 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const client = vi.hoisted(() => ({
   current: null as unknown as import('@tanstack/react-query').QueryClient,
   correctCalls: [] as unknown[],
+  nameSpeakerCalls: [] as unknown[],
+  mergeLinesCalls: [] as unknown[],
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -24,12 +26,30 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') {
+          return () => ({
+            queryKey: path,
+            queryFn: () => {
+              const cached = client.current.getQueryData(path);
+              return cached !== undefined ? Promise.resolve(cached) : Promise.reject(new Error('not fetched'));
+            },
+          });
+        }
         if (prop === 'call') {
           return async (input?: unknown) => {
-            if (path.join('.') === 'meetings.transcript.correct') {
+            const key = path.join('.');
+            if (key === 'meetings.transcript.correct') {
               client.correctCalls.push(input);
               return {};
+            }
+            if (key === 'meetings.results.nameSpeaker') {
+              client.nameSpeakerCalls.push(input);
+              const payload = input as { label: string; name: string };
+              return { meetingId: 'm1', label: payload.label, name: payload.name, lines: 1 };
+            }
+            if (key === 'meetings.transcript.mergeLines') {
+              client.mergeLinesCalls.push(input);
+              return { meetingId: 'm1', mergedSegmentId: 'merged-1', removedSegmentIds: ['s1', 's2'], startSeconds: 0, endSeconds: 15, speakerLabel: 'Lan', text: 'Merged' };
             }
             return {};
           };
@@ -283,6 +303,7 @@ describe('MeetingTranscript row memoization and hoisted edit mutation (#6546)', 
       ],
     });
     client.current.setQueryData(['meetings', 'transcript', 'status'], { meetingId: 'm1', enabled: false, state: 'none', runId: null, errorCode: null });
+    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates'], { candidates: [], truncated: false });
     client.current.setQueryData(['meetings', 'highlight', 'list'], { highlights: [] });
     client.current.setQueryData(['meetings', 'translation', 'transcriptStatus'], { enabled: false, state: 'none', to: 'en', done: 0, total: 0, remaining: 0, errorCode: null });
     client.current.setQueryData(['meetings', 'translation', 'transcriptGet'], { meetingId: 'm1', to: 'en', parts: [] });
@@ -325,5 +346,179 @@ describe('MeetingTranscript row memoization and hoisted edit mutation (#6546)', 
     });
 
     expect(client.correctCalls).toEqual([{ segmentId: 's1', text: 'Xin chào Ludy' }]);
+  });
+});
+
+describe('SpeakerMergeBar and adjacent line merge UI (#6565 Slice 1)', () => {
+  const domHarness = createScopedDomHarness(() => {
+    client.correctCalls.length = 0;
+    client.nameSpeakerCalls.length = 0;
+    client.mergeLinesCalls.length = 0;
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  it('renders SpeakerMergeBar and Merge with above on draft transcripts only, with mobile touch targets', () => {
+    client.current.setQueryData(['meetings', 'get'], {
+      id: 'm1',
+      recorderUserId: 'u1',
+      readers: ['u2'],
+    });
+    client.current.setQueryData(['org', 'get'], {
+      members: [
+        { userId: 'u1', displayName: 'Hoàng Văn Ghi', email: 'ghi@example.com' },
+        { userId: 'u2', displayName: 'Trần Thị Lan', email: 'lan@example.com' },
+      ],
+    });
+    client.current.setQueryData(['meetings', 'links', 'list'], [
+      { id: 'l1', meetingId: 'm1', kind: 'party', targetId: 'p1', label: 'Chị Hương (Khách)', createdBy: 'u1', createdAt: '2026-12-01T00:00:00Z' },
+    ]);
+
+    const draft: Transcript = {
+      meetingId: 'm1',
+      isRecorder: true,
+      stage: 'draft',
+      segments: [
+        segment('s1', 0, 'Xin chào', { speakerLabel: 'Người nói 1' }),
+        segment('s2', 5, 'mọi người', { speakerLabel: 'Người nói 1' }),
+        segment('s3', 10, 'bên em gửi báo giá', { speakerLabel: 'Người nói 2' }),
+      ],
+    };
+
+    const htmlVi = render(draft, 'vi');
+    expect(htmlVi).toContain('data-testid="speaker-merge-bar"');
+    expect(htmlVi.replace(/&amp;/g, '&')).toContain(viMessages.meetings.transcript.speakers.title);
+    expect(htmlVi).toContain('Chị Hương (Khách)');
+    expect(htmlVi).toContain('Trần Thị Lan');
+    expect(htmlVi.match(/data-testid="transcript-merge-up"/g)).toHaveLength(2);
+    expect(htmlVi).toContain(viMessages.meetings.transcript.mergeUp);
+    expect(htmlVi).toContain('max-md:min-h-11');
+
+    const htmlEn = render(draft, 'en');
+    expect(htmlEn.replace(/&amp;/g, '&')).toContain(en.meetings.transcript.speakers.title);
+    expect(htmlEn).toContain(en.meetings.transcript.mergeUp);
+
+    // Non-recorder / published transcripts must not render speaker rename or merge controls.
+    const publishedReader = render({
+      meetingId: 'm1',
+      isRecorder: false,
+      stage: 'published',
+      segments: [
+        segment('p1', 0, 'Dòng một', { stage: 'published' }),
+        segment('p2', 5, 'Dòng hai', { stage: 'published' }),
+      ],
+    }, 'vi');
+    expect(publishedReader).not.toContain('data-testid="speaker-merge-bar"');
+    expect(publishedReader).not.toContain('data-testid="transcript-merge-up"');
+  });
+
+  it('supports 1-click contact/guest rename, confirmMerge prompt, and 1-click or confirmed merge up', async () => {
+    client.current.clear();
+    client.nameSpeakerCalls.length = 0;
+    client.mergeLinesCalls.length = 0;
+    client.current.setQueryData(['meetings', 'transcript', 'get'], {
+      meetingId: 'm1',
+      isRecorder: true,
+      stage: 'draft',
+      segments: [
+        segment('s1', 0, 'Chào anh,', { speakerLabel: 'Anh Minh' }),
+        segment('s2', 4, 'em gửi báo giá.', { speakerLabel: 'Anh Minh' }),
+        segment('s3', 10, 'Cảm ơn Minh.', { speakerLabel: 'Người nói 2' }),
+      ],
+    });
+    client.current.setQueryData(['meetings', 'get'], { id: 'm1', recorderUserId: 'u1', readers: [] });
+    client.current.setQueryData(['org', 'get'], { members: [{ userId: 'u1', displayName: 'Anh Minh', email: 'minh@example.com' }] });
+    client.current.setQueryData(['meetings', 'links', 'list'], [
+      { id: 'l1', meetingId: 'm1', kind: 'party', targetId: 'p1', label: 'Chị Hương', createdBy: 'u1', createdAt: '2026-12-01T00:00:00Z' },
+    ]);
+    client.current.setQueryData(['meetings', 'transcript', 'status'], { meetingId: 'm1', enabled: false, state: 'none', runId: null, errorCode: null });
+    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates'], { candidates: [], truncated: false });
+    client.current.setQueryData(['meetings', 'highlight', 'list'], { highlights: [] });
+    client.current.setQueryData(['meetings', 'translation', 'transcriptStatus'], { enabled: false, state: 'none', to: 'en', done: 0, total: 0, remaining: 0, errorCode: null });
+    client.current.setQueryData(['meetings', 'translation', 'transcriptGet'], { meetingId: 'm1', to: 'en', parts: [] });
+
+    const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/o/acme/meetings/m1', search: '' };
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client.current}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <MeetingTranscript meetingId="m1" />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    // Default selected speaker is Người nói 2. Clicking an existing speaker label (Anh Minh) opens merge confirmation first without calling RPC.
+    const attendeePick = container.querySelector('[data-testid="speaker-pick-attendee"]');
+    expect(attendeePick).not.toBeNull();
+    await act(async () => {
+      attendeePick?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(client.nameSpeakerCalls).toEqual([]);
+    const confirmYes = container.querySelector('[data-testid="speaker-merge-confirm-yes"]');
+    expect(confirmYes).not.toBeNull();
+    await act(async () => {
+      confirmYes?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(client.nameSpeakerCalls).toEqual([{ meetingId: 'm1', label: 'Người nói 2', name: 'Anh Minh', confirmMerge: true }]);
+
+    // Clicking linked CRM contact renames immediately in 1 click.
+    const contactPick = container.querySelector('[data-testid="speaker-pick-contact"]');
+    expect(contactPick).not.toBeNull();
+    await act(async () => {
+      contactPick?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(client.nameSpeakerCalls).toHaveLength(2);
+    expect(client.nameSpeakerCalls[1]).toEqual({ meetingId: 'm1', label: 'Người nói 2', name: 'Chị Hương' });
+
+    // Typing a custom guest name and submitting renames immediately without confirmMerge.
+    const guestInput = container.querySelector(`input[placeholder="${viMessages.meetings.transcript.speakers.guestPlaceholder}"]`);
+    expect(guestInput).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+    await act(async () => {
+      if (guestInput && guestInput.type === '') guestInput.type = 'text';
+      setter?.call(guestInput, 'Khách mời Tuấn');
+      guestInput?.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+    });
+    const form = guestInput?.closest('form');
+    await act(async () => {
+      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    expect(client.nameSpeakerCalls).toHaveLength(3);
+    expect(client.nameSpeakerCalls[2]).toEqual({ meetingId: 'm1', label: 'Người nói 2', name: 'Khách mời Tuấn' });
+
+    // Same-speaker merge up (s2 -> s1) runs in 1 click; different-speaker merge up (s3 -> s2) asks confirmation first.
+    const mergeButtons = container.querySelectorAll('[data-testid="transcript-merge-up"]');
+    expect(mergeButtons).toHaveLength(2);
+    await act(async () => {
+      mergeButtons[0]?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(client.mergeLinesCalls).toEqual([{ meetingId: 'm1', firstSegmentId: 's1', secondSegmentId: 's2' }]);
+
+    await act(async () => {
+      mergeButtons[1]?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(client.mergeLinesCalls).toHaveLength(1);
+    const diffConfirm = container.querySelector('[data-testid="transcript-merge-up-confirm"]');
+    expect(diffConfirm).not.toBeNull();
+    const diffConfirmBtn = diffConfirm?.querySelector('button');
+    await act(async () => {
+      diffConfirmBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(client.mergeLinesCalls).toHaveLength(2);
+    expect(client.mergeLinesCalls[1]).toEqual({
+      meetingId: 'm1',
+      firstSegmentId: 's2',
+      secondSegmentId: 's3',
+      confirmDifferentSpeaker: true,
+    });
   });
 });

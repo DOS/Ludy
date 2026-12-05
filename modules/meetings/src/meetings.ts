@@ -6,7 +6,7 @@ import { CONSENT_NOTICE_VERSION, MEETING } from './manifest.ts';
 import { decisionRegisterQueries } from './decisions.ts';
 import { meetingSearch } from './search.ts';
 import { labelsOfMeetings } from './labels.ts';
-import { transcriptCorrect, transcriptDraftStore, transcriptGet } from './transcript.ts';
+import { transcriptCorrect, transcriptDraftStore, transcriptGet, transcriptMergeLines } from './transcript.ts';
 import {
   transcriptReplaceWord,
   transcriptWordLookalikesStart,
@@ -1244,6 +1244,7 @@ export const meetingsCommands = [
   meetingMediaDiscard,
   transcriptDraftStore,
   transcriptCorrect,
+  transcriptMergeLines,
   transcriptReplaceWord,
   transcriptWordLookalikesStart,
   ...createRedactCommands(dropDraftTranslationsForMember),

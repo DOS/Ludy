@@ -144,6 +144,7 @@ async function queryDecisionRows(
     CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(r.decisions) WITH ORDINALITY AS d(value, ord)
     WHERE r.org_id = ${ctx.orgId}::uuid
       AND r.stage = 'published'
+      AND pg_catalog.jsonb_array_length(r.decisions) > 0
       AND pg_catalog.jsonb_typeof(d.value) = 'string'
       AND (d.value #>> '{}') !~ '^[[:space:]]*$'
       AND ${live}
@@ -188,6 +189,31 @@ export const decisionRegisterList = defineQuery({
     const deals = await linkedTargets(ctx, 'deal_id', live);
     const projects = await linkedTargets(ctx, 'project_id', live);
 
+    // Resolve deal and project display titles in one batched query per module under the caller's own RLS; missing, deleted, private, or off-module targets are omitted.
+    let dealOptions: Array<{ id: string; name: string }> = [];
+    if (deals.length > 0) {
+      const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: deals });
+      if (resolved.status === 'ok') {
+        const byId = new Map(resolved.value.map((d) => [d.id, d]));
+        dealOptions = deals.flatMap((id) => {
+          const deal = byId.get(id);
+          return deal ? [{ id, name: `${deal.title} (${deal.partyName})` }] : [];
+        });
+      }
+    }
+
+    let projectOptions: Array<{ id: string; name: string }> = [];
+    if (projects.length > 0) {
+      const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: projects });
+      if (resolved.status === 'ok') {
+        const byId = new Map(resolved.value.map((p) => [p.id, p]));
+        projectOptions = projects.flatMap((id) => {
+          const project = byId.get(id);
+          return project ? [{ id, name: project.name }] : [];
+        });
+      }
+    }
+
     return zDecisionRegister.parse({
       rows: pageRows,
       // A page past the offset cap cannot be asked for, so the last reachable page says there is no next one.
@@ -195,6 +221,8 @@ export const decisionRegisterList = defineQuery({
       series: series.rows.map((s) => ({ seriesId: s.series_id, title: s.title, meetings: Number(s.meetings) })),
       deals,
       projects,
+      dealOptions,
+      projectOptions,
     });
   },
 });
@@ -294,6 +322,7 @@ export const decisionAskLines = defineQuery({
         JOIN ludy_meetings.meeting m ON m.org_id = r.org_id AND m.id = r.meeting_id
         WHERE r.org_id = ${ctx.orgId}::uuid
           AND r.stage = 'published'
+          AND pg_catalog.jsonb_array_length(r.decisions) > 0
           AND ${live}
           ${scopeSql}
           AND EXISTS (

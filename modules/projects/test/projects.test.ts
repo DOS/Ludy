@@ -275,6 +275,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.delivery_insights_source',
       'projects.project.get',
       'projects.project.list',
+      'projects.project.titles',
       'projects.roadmap.ai_changelog_source',
       'projects.roadmap.ai_dedupe_source',
       'projects.roadmap.ai_signal_match_source',
