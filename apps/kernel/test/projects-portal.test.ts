@@ -144,7 +144,7 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
     expect(openWithExtraField.success).toBe(false);
   });
 
-  it('serves /-/portal/:token SPA shell with signCsp, no-store, no-referrer, nosniff, and noindex', async () => {
+  it('serves /-/portal/:token and /-/portal (#<token>) SPA shells with signCsp, no-store, no-referrer, nosniff, and noindex', async () => {
     const webDist = mkdtempSync(join(tmpdir(), 'ludy-portal-spa-'));
     try {
       writeFileSync(join(webDist, 'index.html'), '<!doctype html><title>Ludy</title>');
@@ -174,13 +174,15 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
         aiEnabled: false,
       });
 
-      const portalRes = await app.request(`${PROJECT_PORTAL_PAGE_PREFIX}/${VALID_TOKEN}`);
-      expect(portalRes.status).toBe(200);
-      expect(portalRes.headers.get('cache-control')).toBe('no-store');
-      expect(portalRes.headers.get('referrer-policy')).toBe('no-referrer');
-      expect(portalRes.headers.get('x-content-type-options')).toBe('nosniff');
-      expect(portalRes.headers.get('x-robots-tag')).toBe('noindex, nofollow');
-      expect(portalRes.headers.get('content-security-policy')).not.toContain('challenges.cloudflare.com');
+      for (const path of [`${PROJECT_PORTAL_PAGE_PREFIX}/${VALID_TOKEN}`, PROJECT_PORTAL_PAGE_PREFIX]) {
+        const portalRes = await app.request(path);
+        expect(portalRes.status, path).toBe(200);
+        expect(portalRes.headers.get('cache-control'), path).toBe('no-store');
+        expect(portalRes.headers.get('referrer-policy'), path).toBe('no-referrer');
+        expect(portalRes.headers.get('x-content-type-options'), path).toBe('nosniff');
+        expect(portalRes.headers.get('x-robots-tag'), path).toBe('noindex, nofollow');
+        expect(portalRes.headers.get('content-security-policy'), path).not.toContain('challenges.cloudflare.com');
+      }
 
       const rootRes = await app.request('/');
       expect(rootRes.status).toBe(200);
@@ -370,6 +372,128 @@ describe('Projects Client Portals Slice 1 contracts & edge guard (#5893)', () =>
         body: JSON.stringify({ token: VALID_TOKEN, email: `${'a'.repeat(3000)}@acme.test` }),
       });
       expect(oversizedRes.status).toBe(413);
+      expect(oversizedRes.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(oversizedRes.headers.get('cache-control')).toBe('no-store');
+      expect(oversizedRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(oversizedRes.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+      expect(oversizedRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+
+      // roadmapBodyLimit 413 also emits x-robots-tag: noindex, nofollow alongside no-referrer/no-store/nosniff (#6284).
+      const roadmapOversizedRes = await app.request('/api/projects/public-roadmap/acme/main/otp/request', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'client@acme.test', pad: 'x'.repeat(3000) }),
+      });
+      expect(roadmapOversizedRes.status).toBe(413);
+      expect(roadmapOversizedRes.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(roadmapOversizedRes.headers.get('cache-control')).toBe('no-store');
+      expect(roadmapOversizedRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(roadmapOversizedRes.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+
+      // Cookie Secure flag derives from configured PUBLIC_URL rather than client-spoofed x-forwarded-proto (#6284).
+      const makeCookieRuntime = () => {
+        let calls = 0;
+        return {
+          installed: () => true,
+          modules: () => ['kernel', 'projects'],
+          orgless: async () => {
+            calls += 1;
+            if (calls % 2 === 1) return VALID_UUID;
+            return {
+              orgId: VALID_UUID,
+              portalLinkId: VALID_UUID,
+              verified: true,
+              emailHash,
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            };
+          },
+          appEntitled: async () => true,
+        } as unknown as Runtime;
+      };
+      const httpAppForCookie = createHttpApp({
+        config,
+        runtime: makeCookieRuntime(),
+        store: {} as BlobStore,
+        authenticate: async () => {
+          throw new Error('unused');
+        },
+        pool: {} as pg.Pool,
+        aiEnabled: false,
+      });
+      const spoofedHttpsCookieRes = await httpAppForCookie.request('/api/projects/portal/otp/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
+        body: JSON.stringify({ token: VALID_TOKEN, email: 'client@acme.test', code: '123456' }),
+      });
+      expect(spoofedHttpsCookieRes.status).toBe(200);
+      const httpSetCookie = spoofedHttpsCookieRes.headers.get('set-cookie') ?? '';
+      expect(httpSetCookie).toContain(`${PORTAL_SESSION_COOKIE_NAME}=`);
+      expect(httpSetCookie).toContain('HttpOnly');
+      expect(httpSetCookie).not.toContain('Secure');
+
+      const httpsConfig = loadConfig({
+        DATABASE_URL: 'postgres://localhost/x',
+        AUTH_JWT_SECRET: 'x'.repeat(32),
+        AUTH_ISSUER: 'ludy-auth',
+        AUTH_SESSION_CHECK: 'off',
+        PUBLIC_URL: 'https://localhost:8443/',
+        STATUS_FILE: join(webDist, 'status.json').replace(/^[A-Za-z]:[\\/]/, '/').replace(/\\/g, '/'),
+        WEB_DIST: webDist,
+      });
+      const httpsAppForCookie = createHttpApp({
+        config: httpsConfig,
+        runtime: makeCookieRuntime(),
+        store: {} as BlobStore,
+        authenticate: async () => {
+          throw new Error('unused');
+        },
+        pool: {} as pg.Pool,
+        aiEnabled: false,
+      });
+      const spoofedHttpVerifyRes = await httpsAppForCookie.request('/api/projects/portal/otp/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'http' },
+        body: JSON.stringify({ token: VALID_TOKEN, email: 'client@acme.test', code: '123456' }),
+      });
+      expect(spoofedHttpVerifyRes.status).toBe(200);
+      const httpsSetCookie = spoofedHttpVerifyRes.headers.get('set-cookie') ?? '';
+      expect(httpsSetCookie).toContain('; Secure');
+      const httpsCookiePair = httpsSetCookie.split(';')[0] ?? '';
+      expect(httpsCookiePair).toContain(`${PORTAL_SESSION_COOKIE_NAME}=`);
+
+      // Clearing a stale session cookie on an HTTPS deployment also keeps Secure despite x-forwarded-proto: http.
+      let clearCalls = 0;
+      const httpsClearApp = createHttpApp({
+        config: httpsConfig,
+        runtime: {
+          installed: () => true,
+          modules: () => ['kernel', 'projects'],
+          orgless: async () => {
+            clearCalls += 1;
+            return clearCalls === 1 ? VALID_UUID : null;
+          },
+          appEntitled: async () => true,
+        } as unknown as Runtime,
+        store: {} as BlobStore,
+        authenticate: async () => {
+          throw new Error('unused');
+        },
+        pool: {} as pg.Pool,
+        aiEnabled: false,
+      });
+      const clearVerifyRes = await httpsClearApp.request('/api/projects/portal/view', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-proto': 'http',
+          cookie: httpsCookiePair,
+        },
+        body: JSON.stringify({ token: VALID_TOKEN }),
+      });
+      expect(clearVerifyRes.status).toBe(404);
+      const clearedCookie = clearVerifyRes.headers.get('set-cookie') ?? '';
+      expect(clearedCookie).toContain('Max-Age=0');
+      expect(clearedCookie).toContain('; Secure');
 
       const badRes1 = await app.request('/api/projects/portal/otp/request', {
         method: 'POST',

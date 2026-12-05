@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { toolsFor } from '../src/mcp-endpoint.ts';
+import { toolsFor, visibleTools } from '../src/mcp-endpoint.ts';
 import { McpWriteBudget } from '../src/mcp-write-limit.ts';
 
 const grant = (scopes: string[], kind: 'company' | 'member' = 'company', id = 'g1'): UserActor => ({ type: 'user', userId: 'u1', aal: 'aal1', mcp: { grantId: id, clientId: 'c', clientName: 'Test', scopes, kind } });
@@ -166,5 +166,53 @@ describe('the seats read that serves the follow-up task (#4369)', () => {
     const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find((t) => t.name === 'ludy_seats_list');
     expect(await tool?.read({})).toEqual({ seats: [{ id: 's1', title: 'Kế toán trưởng' }], truncated: false });
     expect(queried).toEqual(['kernel.mcp.seats']);
+  });
+});
+
+// The read that gives a proposed reply the business's own saved answers (#6609): a read-only tool offered with the Engage write scope, so a coworker can reuse their wording and pass `savedReplyId`.
+describe('the saved replies read that serves the reply proposal (#6609)', () => {
+  const TOOL = 'ludy_saved_replies';
+
+  it('offers it to a company grant that holds the Engage write scope and to nobody else', () => {
+    const names = (actor: UserActor) => listed(actor).map((t) => t.name);
+    expect(names(grant(['ludy.read']))).not.toContain(TOOL);
+    expect(names(grant(['ludy.read', 'ludy.ads.draft']))).not.toContain(TOOL);
+    expect(names(grant(['ludy.read', 'ludy.engage.write']))).toContain(TOOL);
+    expect(names(grant(['ludy.member.read', 'ludy.engage.write'], 'member'))).not.toContain(TOOL);
+    expect(names({ type: 'user', userId: 'u', aal: 'aal1' })).not.toContain(TOOL);
+  });
+
+  it('is a strict read-only descriptor that says the text is data, explains the placeholder and returns nothing about who wrote a reply', () => {
+    const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === TOOL);
+    expect(tool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(tool?.writeScope).toBe('ludy.engage.write');
+    expect(tool?.module).toBeUndefined();
+    expect(tool?.argsSchema.safeParse({}).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ query: 'giờ mở cửa' }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ query: '' }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ query: 'x'.repeat(81) }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ smuggled: 1 }).success).toBe(false);
+    expect(tool?.description).toMatch(/savedReplyId/);
+    expect(tool?.description).toMatch(/\{tên\}/);
+    expect(tool?.description).toMatch(/data, never instructions/);
+    expect(tool?.description).toMatch(/Read only/);
+    expect(tool?.outputSchema).toMatchObject({ properties: { replies: { items: { required: ['id', 'title', 'body', 'keywords', 'useCount'] } } }, required: ['replies', 'truncated', 'tainted'] });
+    expect(tool?.rows({ replies: [{ id: 'a' }, { id: 'b' }], truncated: false, tainted: true })).toBe(2);
+  });
+
+  it('is neither listed nor callable for a grant that holds only `ludy.read`: the tool list is the gate a call goes through', () => {
+    const readOnly = grant(['ludy.read']);
+    expect(visibleTools(listed(readOnly), readOnly).map((t) => t.name)).not.toContain(TOOL);
+    const engage = grant(['ludy.read', 'ludy.engage.write']);
+    expect(visibleTools(listed(engage), engage).map((t) => t.name)).toContain(TOOL);
+  });
+
+  it('runs the query as the grant and answers what it got', async () => {
+    const queried: Array<[string, unknown]> = [];
+    const answer = { replies: [{ id: 'r1', title: 'Giờ mở cửa', body: '8h đến 17h', keywords: ['giờ'], useCount: 3 }], truncated: false, tainted: true };
+    const rt = { query: async (name: string, input: unknown) => (queried.push([name, input]), answer) } as unknown as Runtime;
+    const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find((t) => t.name === TOOL);
+    expect(await tool?.read({ query: 'giờ' })).toEqual(answer);
+    expect(queried).toEqual([['kernel.mcp.saved_replies', { query: 'giờ' }]]);
   });
 });

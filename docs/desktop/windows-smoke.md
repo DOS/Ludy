@@ -12,7 +12,7 @@ Job: `windows-install-smoke` in [desktop-build.yml](../../.github/workflows/desk
 | Step | What it proves |
 |---|---|
 | `feed-and-installers-present` | both builds have `LudyDesktop-Setup.exe`, `RELEASES`, `release-manifest.json`, and a full `.nupkg` (plus `Valid` timestamped Authenticode on `LudyDesktop-Setup.exe` when `--expect-signed` is passed) |
-| `install-version-a-unsigned-silent` | `LudyDesktop-Setup.exe --silent` installs for the user (no admin) under `%LOCALAPPDATA%\LudyDesktop` and writes its "Apps and features" entry |
+| `install-version-a-unsigned-silent` (`install-version-a-signed-silent` with `--expect-signed`) | `LudyDesktop-Setup.exe --silent` installs for the user (no admin) under `%LOCALAPPDATA%\LudyDesktop` and writes its "Apps and features" entry |
 | `shortcut-made-by-the-squirrel-install-hook` | the `--squirrel-install` startup hook ran `Update.exe --createShortcut` |
 | `first-start-reports-version-a` | the installed app starts, says it is packaged and Squirrel-installed (`squirrelInstalled`), checks the feed without finding a newer version, and (with `--expect-signed`) verifies Authenticode on `Update.exe`, `ludy-desktop.exe`, and `ludy-wasapi-loopback.exe` |
 | `tray-process-and-menu` | the tray was created with the signed-out menu; exactly one main process |

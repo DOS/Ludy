@@ -1243,6 +1243,11 @@ export const vi = {
           done: 'Tờ khai thuế GTGT của kỳ này đã được đánh dấu là đã nộp',
           link: 'Mở Tờ khai GTGT',
         },
+        depreciation: {
+          open: 'Chưa ghi khấu hao tài sản cố định và phân bổ chi phí trả trước của tháng này',
+          done: 'Đã ghi khấu hao tài sản cố định và phân bổ chi phí trả trước của tháng này',
+          link: 'Mở Tài sản cố định',
+        },
         lock: {
           open: 'Khóa sổ chưa bao phủ tháng này',
           done: 'Khóa sổ đã bao phủ tháng này',
@@ -10971,6 +10976,27 @@ export const vi = {
     keep: 'Giữ nguyên',
     move: 'Đổi giờ',
     movePick: 'Chọn giờ mới:',
+    create: {
+      open: 'Tạo lịch hẹn',
+      title: 'Tạo lịch hẹn',
+      description: 'Đặt lịch hẹn thay cho khách đã có trong danh bạ và gửi thư xác nhận.',
+      submit: 'Tạo lịch hẹn',
+      typeLabel: 'Loại lịch hẹn',
+      noTypes: 'Chưa có loại lịch hẹn nào đang mở để đặt lịch.',
+      noTypesMember: 'Bạn chỉ tạo được lịch hẹn cho loại lịch hẹn do chính mình chủ trì.',
+      noTypesLink: 'Mở cài đặt lịch hẹn',
+      contactLabel: 'Khách hàng',
+      contactSearchPlaceholder: 'Tìm theo tên, email hoặc số điện thoại…',
+      contactLoading: 'Đang tìm liên hệ…',
+      contactEmpty: 'Không tìm thấy liên hệ phù hợp.',
+      contactNoEmailShort: 'Chưa có email',
+      contactNoEmailHint: 'Liên hệ này chưa có email hợp lệ. Hãy cập nhật email trong Danh bạ trước khi đặt lịch để gửi thư xác nhận.',
+      contactChange: 'Đổi liên hệ',
+      slotLabel: 'Giờ hẹn',
+      slotChange: 'Chọn giờ khác',
+      noteLabel: 'Ghi chú (không bắt buộc)',
+      notePlaceholder: 'Nội dung trao đổi hoặc lưu ý cho buổi hẹn',
+    },
     // Lịch hẹn gắn với cơ hội (#3103): trên một cơ hội, và trên từng lịch hẹn của màn này.
     // Dy chuẩn bị trước lịch hẹn với khách (#6512): bản Dy chuẩn bị, và các dữ kiện dạng số đếm kèm liên kết.
     prepSetting: {
@@ -11021,6 +11047,13 @@ export const vi = {
       match: { contact: 'cùng liên hệ', email: 'cùng email', phone: 'cùng số điện thoại' },
       link: 'Liên kết',
       linkOf: 'Liên kết lịch hẹn này với cơ hội "{title}"',
+      pickOpen: 'Liên kết cơ hội',
+      pickOpenOf: 'Liên kết cơ hội cho lịch hẹn {when}',
+      pickSearch: 'Tìm cơ hội',
+      pickSearchPlaceholder: 'Tìm theo tên cơ hội hoặc khách hàng…',
+      pickCancel: 'Đóng',
+      pickLoading: 'Đang tải cơ hội…',
+      pickEmpty: 'Không tìm thấy cơ hội nào.',
       brief: {
         button: 'Chuẩn bị cuộc hẹn',
         buttonOf: 'Chuẩn bị cuộc hẹn {when}',
@@ -15704,6 +15737,7 @@ export const vi = {
       campaignState: 'Trạng thái chiến dịch hiện tại',
       campaignAudience: 'Gửi tới (tệp khách hàng)',
       campaignTopic: 'Chủ đề',
+      campaignRevision: 'Bản hiện tại của chiến dịch',
       campaignAi: 'Do AI soạn',
     },
     engageAboutValue: {
@@ -15820,7 +15854,7 @@ export const vi = {
       assigneePositionId: 'Vị trí nhận công việc (mã)',
       rootSeat: 'Không nêu vị trí: chủ sở hữu ở gốc sơ đồ tổ chức',
       due: 'Hạn',
-      id: 'Mã chiến dịch',
+      campaignId: 'Mã chiến dịch',
       sendAt: 'Gửi lúc',
     },
     issueCard: 'Hóa đơn sẽ được phát hành',
@@ -26323,6 +26357,7 @@ export const vi = {
         conversation: 'Cho ứng dụng AI xem một cuộc trò chuyện trong Hộp thư cùng các tin nhắn',
         conversations: 'Cho ứng dụng AI xem danh sách cuộc trò chuyện trong Hộp thư',
         seats: 'Cho ứng dụng AI xem các vị trí đang hoạt động trong sơ đồ tổ chức, theo mã và tên',
+        saved_replies: 'Cho ứng dụng AI xem các câu trả lời mẫu của hộp thư',
         about: 'Cho ứng dụng AI xem tên tổ chức và quyền kết nối của nó',
         engage_reads_notify: 'Báo một lần cho người đã kết nối ứng dụng AI từ trước rằng ứng dụng đó nay còn đọc được Hộp thư, lịch hẹn và quảng cáo',
         grant: {

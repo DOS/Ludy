@@ -1241,6 +1241,11 @@ export const en = {
           done: 'The VAT return of this period is marked as filed',
           link: 'Open VAT return',
         },
+        depreciation: {
+          open: 'The depreciation and prepaid cost allocation of this month are not posted',
+          done: 'The depreciation and prepaid cost allocation of this month are posted',
+          link: 'Open Fixed assets',
+        },
         lock: {
           open: 'The period lock does not cover this month',
           done: 'The period lock covers this month',
@@ -10970,6 +10975,27 @@ export const en = {
     keep: 'Keep it',
     move: 'Change time',
     movePick: 'Pick a new time:',
+    create: {
+      open: 'Create booking',
+      title: 'Create booking',
+      description: 'Book a meeting on behalf of an existing contact and send a confirmation mail.',
+      submit: 'Create booking',
+      typeLabel: 'Event type',
+      noTypes: 'No open event type yet.',
+      noTypesMember: 'You can only create bookings for event types you host.',
+      noTypesLink: 'Open booking settings',
+      contactLabel: 'Contact',
+      contactSearchPlaceholder: 'Search by name, email or phone…',
+      contactLoading: 'Searching contacts…',
+      contactEmpty: 'No matching contact found.',
+      contactNoEmailShort: 'No email',
+      contactNoEmailHint: 'This contact has no valid email address yet. Add an email in Contacts before booking so the confirmation mail can be sent.',
+      contactChange: 'Change contact',
+      slotLabel: 'Time slot',
+      slotChange: 'Choose another time',
+      noteLabel: 'Note (optional)',
+      notePlaceholder: 'Agenda or notes for the meeting',
+    },
     // Bookings linked to a deal (#3103): on a deal, and on each booking of this screen.
     // Dy's brief before a customer booking (#6512): what Dy prepared, and the facts as counts with links.
     prepSetting: {
@@ -11020,6 +11046,13 @@ export const en = {
       match: { contact: 'same contact', email: 'same email', phone: 'same phone number' },
       link: 'Link',
       linkOf: 'Link this booking to the deal "{title}"',
+      pickOpen: 'Link a deal',
+      pickOpenOf: 'Link a deal to the booking {when}',
+      pickSearch: 'Search deals',
+      pickSearchPlaceholder: 'Search by deal title or contact…',
+      pickCancel: 'Close',
+      pickLoading: 'Loading deals…',
+      pickEmpty: 'No deals found.',
       brief: {
         button: 'Prepare for the meeting',
         buttonOf: 'Prepare for the meeting {when}',
@@ -15705,6 +15738,7 @@ export const en = {
       campaignState: 'Campaign status now',
       campaignAudience: 'Goes to (audience)',
       campaignTopic: 'Topic',
+      campaignRevision: 'Revision as it stands now',
       campaignAi: 'Written by AI',
     },
     engageAboutValue: {
@@ -15821,7 +15855,7 @@ export const en = {
       assigneePositionId: 'Seat that gets the task (reference)',
       rootSeat: 'No seat named: the owner at the root of the chart',
       due: 'Due',
-      id: 'Campaign id',
+      campaignId: 'Campaign id',
       sendAt: 'Send at',
     },
     issueCard: 'The invoice to be issued',
@@ -26319,6 +26353,7 @@ export const en = {
         conversation: 'Let an AI app read one inbox conversation with its messages',
         conversations: 'Let an AI app list the inbox conversations',
         seats: 'Let an AI app read the org chart\'s active seats, by id and title',
+        saved_replies: 'Let an AI app read the saved replies of the inbox',
         about: 'Show an AI app the organization name and its own connection',
         engage_reads_notify: 'Tell, once, a person who connected an AI app earlier that it now also reads the Inbox, bookings and ads',
         grant: {

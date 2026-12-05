@@ -12,6 +12,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { BookingCreateDialog } from '../components/booking-create-dialog.tsx';
 import { BookingDeal } from '../components/booking-deal.tsx';
 import { BookingPrepCard } from '../components/booking-prep.tsx';
 import { BookingFeedCard } from '../components/booking-feed.tsx';
@@ -132,7 +133,7 @@ function BookingRow({
           )}
           {b.status === 'confirmed' && b.meeting.state === 'pending' && <p className="text-xs text-muted-foreground">{t('meet.pending')}</p>}
           {/* The deal of the booking, or Dy's suggestion of one (#3103): a person links it with a click. */}
-          <BookingDeal booking={b} />
+          <BookingDeal booking={b} canEdit={editor} />
           {/* Dy's brief before a booking with a known contact (#6512), when the org turned it on: the words Dy wrote and the facts this person may read. */}
           {editor && <BookingPrepCard booking={b} slug={slug} />}
           {b.status === 'confirmed' && (
@@ -209,6 +210,8 @@ export function BookingsPage() {
   const [zone] = useState(visitorTimeZone);
   const [period, setPeriod] = useState<Period>('upcoming');
   const [scope, setScope] = useState<Scope>('mine');
+  const [createOpen, setCreateOpen] = useState(false);
+  const { userId } = useMe();
   const org = useQuery(orpc.org.get.queryOptions());
   const manager = org.data?.role === 'owner' || org.data?.role === 'admin';
   const bookings = useQuery({
@@ -224,6 +227,8 @@ export function BookingsPage() {
   // A viewer changes no bookings and no event types: no link, no settings.
   const editor = org.data !== undefined && org.data.role !== 'viewer';
   const link = useBookingLink(slug, editor);
+  // Owners and admins can create bookings for any active event type; members only for active types they host.
+  const selectableTypes = manager ? link.types : link.types.filter((e) => e.hostUserId === userId);
   // The link sits above the list unless the empty state of the upcoming tab carries it as its own action.
   const emptyCarriesLink = editor && period === 'upcoming' && link.loaded && bookings.data?.length === 0;
   const settingsLink = 'text-link underline-offset-4 hover:underline';
@@ -235,12 +240,27 @@ export function BookingsPage() {
         subtitle={t('subtitle')}
         actions={
           editor && (
-            <BookingSettingsLink slug={slug} className={buttonVariants({ size: 'sm', variant: 'outline' })}>
-              {t('settingsLink')}
-            </BookingSettingsLink>
+            <>
+              <Button size="sm" onClick={() => setCreateOpen(true)} data-testid="booking-create-open">
+                {t('create.open')}
+              </Button>
+              <BookingSettingsLink slug={slug} className={buttonVariants({ size: 'sm', variant: 'outline' })}>
+                {t('settingsLink')}
+              </BookingSettingsLink>
+            </>
           )
         }
       />
+      {editor && createOpen && (
+        <BookingCreateDialog
+          slug={slug}
+          zone={zone}
+          eventTypes={selectableTypes}
+          typesLoaded={link.loaded}
+          manager={manager}
+          onClose={() => setCreateOpen(false)}
+        />
+      )}
       {/* The link the owner sends to clients (#3643); with no booking yet it is the empty state's own action, below. */}
       {editor && link.chosen && bookings.data !== undefined && !emptyCarriesLink && (
         <Card role="region" className="mb-4 block space-y-2 p-4" aria-labelledby="booking-link-title">

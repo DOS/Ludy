@@ -13,6 +13,7 @@ import { createOrg, DEFAULT_MESSAGE_ID_DOMAIN, kernelCommands, kernelQueries, up
 import {
   PORTAL_SESSION_HEADER,
   PROJECT_PORTAL_PAGE_PREFIX,
+  type ProjectCreateFromTemplateResult,
   type ProjectPortalFeedbackListResult,
   type ProjectPortalFeedbackReplyResult,
   type ProjectPortalLinkCreateResult,
@@ -782,6 +783,120 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(await stamp()).toBe(before);
   });
 
+  it('enforces Client Portal meeting title rule on pre-#6121 template tasks stamped by #6163 cleanup and excludes scrubbed steps from post-cleanup instantiation (#6163)', async () => {
+    const SECRET_TPL_MEETING = 'TIÊU ĐỀ MẪU CŨ TỪ CUỘC HỌP 99000000';
+    const PLAIN_TPL_TASK = 'Hạng mục thiết kế từ mẫu sạch';
+    const { projectId: srcProjId } = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án gốc cho mẫu #6163',
+    });
+    const meetTaskId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id, legal_entity_id)
+         VALUES ($1, $2, 'human', $3::jsonb, 'user', $4, $5) RETURNING id`,
+        [orgId, SECRET_TPL_MEETING, JSON.stringify({ type: 'meetings.action_item', id: randomUUID() }), users.member, leAId],
+      )
+    ).rows[0]!.id;
+    const plainTaskId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, created_by_id, legal_entity_id)
+         VALUES ($1, $2, 'human', 'user', $3, $4) RETURNING id`,
+        [orgId, PLAIN_TPL_TASK, users.member, leAId],
+      )
+    ).rows[0]!.id;
+    await exec('member', 'projects.task.add', { projectId: srcProjId, taskId: meetTaskId });
+    await exec('member', 'projects.task.add', { projectId: srcProjId, taskId: plainTaskId });
+
+    const { templateId } = await exec<{ templateId: string }>('member', 'projects.template.create', {
+      name: 'Mẫu cổng khách hàng #6163',
+      sourceProjectId: srcProjId,
+    });
+    await sqlAdmin(`UPDATE ludy_projects.project SET template_tasks = $3::jsonb WHERE org_id = $1 AND id = $2`, [
+      orgId,
+      templateId,
+      JSON.stringify([{ title: SECRET_TPL_MEETING }, { title: PLAIN_TPL_TASK }]),
+    ]);
+
+    // Instantiate before #6163 cleanup: task carries {type: 'projects.project', id: templateId} without `via`.
+    const preProj = await exec<ProjectCreateFromTemplateResult>('member', 'projects.project.create_from_template', {
+      templateId,
+      name: 'Dự án trước dọn cổng #6163',
+    });
+    const preTasks = await sqlAdmin<{ id: string; title: string }>(
+      `SELECT t.id, t.title
+       FROM ludy_projects.project_task pt
+       JOIN ludy_kernel.task t ON t.org_id = pt.org_id AND t.id = pt.task_id
+       WHERE pt.org_id = $1 AND pt.project_id = $2`,
+      [orgId, preProj.projectId],
+    );
+    const preSecretTaskId = preTasks.rows.find((r) => r.title === SECRET_TPL_MEETING)!.id;
+    const prePlainTaskId = preTasks.rows.find((r) => r.title === PLAIN_TPL_TASK)!.id;
+
+    // Run #6163 cleanup migration.
+    const cleanupSql = readFileSync(`${MIGRATIONS}/20270502130000_ludy_projects_template_meeting_title_cleanup.sql`, 'utf8');
+    await sqlAdmin(cleanupSql);
+
+    // Pre-cleanup template-instantiated meeting task now requires clientTitle across list, add, public view, and Vy draft source.
+    const link = await createLink('member', { projectId: preProj.projectId, label: 'Cổng dự án từ mẫu #6163', expiresInDays: 30 });
+    const linkList = await ask<ProjectPortalLinkListResult>('member', 'projects.portal.link.list', { projectId: preProj.projectId });
+    expect(linkList.clientTitleRequiredTaskIds).toContain(preSecretTaskId);
+    expect(linkList.clientTitleRequiredTaskIds).not.toContain(prePlainTaskId);
+
+    const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+    expect(await refuses(exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: preSecretTaskId }))).toBe(
+      'PORTAL_CLIENT_TITLE_REQUIRED',
+    );
+    await exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: prePlainTaskId });
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.portal_task (org_id, portal_link_id, project_id, task_id, sort_order, added_by)
+       VALUES ($1, $2, $3, $4, 9, $5)`,
+      [orgId, link.link.id, preProj.projectId, preSecretTaskId, users.member],
+    );
+
+    const viewHidden = (await portalView(runtime, { token: link.token })) as Extract<
+      ProjectPortalPublicView,
+      { requiresEmailOtp: false }
+    >;
+    expect(viewHidden.tasks.map((t) => t.title)).toEqual([PLAIN_TPL_TASK]);
+    expect(JSON.stringify(viewHidden)).not.toContain('99000000');
+
+    const aiSrcHidden = await ask<ProjectPortalStatusDraftSource>('member', 'projects.portal.status_draft_source', {
+      portalLinkId: link.link.id,
+    });
+    expect(aiSrcHidden.tasks.map((t) => t.title)).toEqual([PLAIN_TPL_TASK]);
+    expect(JSON.stringify(aiSrcHidden)).not.toContain('99000000');
+
+    // Setting an explicit clientTitle exposes it only under the client-friendly title.
+    const ptRow = await sqlAdmin<{ id: string }>(
+      `SELECT id FROM ludy_projects.portal_task WHERE org_id = $1 AND portal_link_id = $2 AND task_id = $3`,
+      [orgId, link.link.id, preSecretTaskId],
+    );
+    await exec('member', 'projects.portal.task.update', {
+      portalTaskId: ptRow.rows[0]!.id,
+      clientTitle: 'Hạng mục bàn giao đã biên tập',
+    });
+    const viewShown = (await portalView(runtime, { token: link.token })) as Extract<
+      ProjectPortalPublicView,
+      { requiresEmailOtp: false }
+    >;
+    expect(viewShown.tasks.map((t) => t.title)).toEqual([PLAIN_TPL_TASK, 'Hạng mục bàn giao đã biên tập']);
+    expect(JSON.stringify(viewShown)).not.toContain('99000000');
+
+    // Post-cleanup instantiation from the scrubbed template creates only the plain task and shares safely on its own Client Portal.
+    const postProj = await exec<ProjectCreateFromTemplateResult>('member', 'projects.project.create_from_template', {
+      templateId,
+      name: 'Dự án sau dọn cổng #6163',
+    });
+    expect(postProj.taskIds).toHaveLength(1);
+    const postLink = await createLink('member', { projectId: postProj.projectId, label: 'Cổng sau dọn #6163', expiresInDays: 30 });
+    await exec('member', 'projects.portal.task.add', { portalLinkId: postLink.link.id, taskId: postProj.taskIds[0]! });
+    const postView = (await portalView(runtime, { token: postLink.token })) as Extract<
+      ProjectPortalPublicView,
+      { requiresEmailOtp: false }
+    >;
+    expect(postView.tasks.map((t) => t.title)).toEqual([PLAIN_TPL_TASK]);
+    expect(JSON.stringify(postView)).not.toContain('99000000');
+  });
+
   it('enforces RBAC, LE scope, creator removal fail-closed, and app/entitlement gates over HTTP', async () => {
     const linkByGone = await createLink('goneMember', {
       projectId,
@@ -851,7 +966,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       AUTH_SESSION_CHECK: 'off',
       MIGRATIONS_DIR: MIGRATIONS,
       WEB_DIST: '/nonexistent',
-      PUBLIC_URL: 'http://localhost:8080/',
+      PUBLIC_URL: 'https://localhost:8443/',
     });
     const registry = {
       commands: [...kernelCommands, ...projectsCommands],
@@ -977,7 +1092,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       AUTH_SESSION_CHECK: 'off',
       MIGRATIONS_DIR: MIGRATIONS,
       WEB_DIST: '/nonexistent',
-      PUBLIC_URL: 'http://localhost:8080/',
+      PUBLIC_URL: 'https://localhost:8443/',
     });
     const edgeApp = createHttpApp({
       config,
@@ -1002,12 +1117,12 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const postPortal = async (
       path: string,
       body: unknown,
-      opts: { cookie?: string; sessionHeader?: string; https?: boolean } = {},
+      opts: { cookie?: string; sessionHeader?: string; spoofProto?: 'http' | 'https' } = {},
     ) => {
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       if (opts.cookie) headers.cookie = opts.cookie;
       if (opts.sessionHeader) headers[PORTAL_SESSION_HEADER] = opts.sessionHeader;
-      if (opts.https) headers['x-forwarded-proto'] = 'https';
+      if (opts.spoofProto) headers['x-forwarded-proto'] = opts.spoofProto;
       return edgeApp.request(`/api/projects/portal${path}`, {
         method: 'POST',
         headers,
@@ -1141,7 +1256,8 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(postLockReal.headers.get('set-cookie')).toBeNull();
     expect(await postLockReal.text()).toBe(unlistedVerifyText);
 
-    // Issue fresh OTP, verify over HTTPS, receive HttpOnly Secure SameSite=Lax cookie AND split-origin sessionToken.
+    // Issue fresh OTP, verify with PUBLIC_URL=https:// even under spoofed x-forwarded-proto: http (#6284),
+    // and receive HttpOnly Secure SameSite=Lax cookie AND split-origin sessionToken.
     expect((await postPortal('/otp/request', { token: otpLink.token, email: allowedEmail })).status).toBe(200);
     await drainMails();
     expect(sentMails).toHaveLength(2);
@@ -1151,7 +1267,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const okVerify = await postPortal(
       '/otp/verify',
       { token: otpLink.token, email: allowedEmail, code: code2 },
-      { https: true },
+      { spoofProto: 'http' },
     );
     expect(okVerify.status).toBe(200);
     const okVerifyJson = (await okVerify.json()) as { verified: boolean; sessionToken?: string };
@@ -1492,22 +1608,346 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(fb201.status).toBe(429);
     expect(await fb201.json()).toMatchObject({ code: 'PORTAL_FEEDBACK_LIMIT' });
 
-    // Nightly keeping cleanup prunes old (>24h) portal_otp rows even when `projects` is toggled off.
+    // Nightly keeping cleanup prunes old (>24h) expired AND invalidated-only portal_otp rows using the dedicated
+    // sweep indexes (#6284) even when `projects` is toggled off, while keeping active fresh OTP rows untouched.
+    const idxRows = await sqlAdmin<{ idx: string; is_partial: boolean; valid: boolean }>(
+      `SELECT c.relname AS idx, i.indpred IS NOT NULL AS is_partial, i.indisvalid AS valid
+       FROM pg_catalog.pg_index i
+       JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+       JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+       WHERE n.nspname = 'ludy_projects'
+         AND t.relname = 'portal_otp'
+         AND c.relname IN ('portal_otp_expires_cleanup_idx', 'portal_otp_invalidated_cleanup_idx')
+       ORDER BY c.relname ASC`,
+    );
+    expect(idxRows.rows).toEqual([
+      { idx: 'portal_otp_expires_cleanup_idx', is_partial: false, valid: true },
+      { idx: 'portal_otp_invalidated_cleanup_idx', is_partial: true, valid: true },
+    ]);
+
     await sqlAdmin(
       `UPDATE ludy_projects.portal_otp SET created_at = now() - interval '3 days', expires_at = now() - interval '2 days'
        WHERE org_id = $1 AND portal_link_id = $2`,
       [orgId, otpLink.link.id],
     );
+    // Insert one invalidated-only due row (future expires_at, past invalidated_at) and one fresh active row.
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.portal_otp (org_id, portal_link_id, email, email_hash, ip_hash, otp_sha256, expires_at, invalidated_at, created_at)
+       VALUES
+         ($1, $2, 'invalidated-old@acme.test', $3, $4, NULL, now() + interval '1 day', now() - interval '2 days', now() - interval '2 days'),
+         ($1, $2, 'active-fresh@acme.test', $5, $4, NULL, now() + interval '10 minutes', NULL, now())`,
+      [
+        orgId,
+        otpLink.link.id,
+        sha256Hex('invalidated-old@acme.test'),
+        sha256Hex('127.0.0.1'),
+        sha256Hex('active-fresh@acme.test'),
+      ],
+    );
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['projects']::text[] WHERE org_id = $1`, [orgId]);
     try {
       const cleanupRes = await sweepPortalOtpCleanup({ workerDb, runtime: workerRuntime });
-      expect(cleanupRes.deleted).toBeGreaterThanOrEqual(2);
+      expect(cleanupRes.deleted).toBeGreaterThanOrEqual(3);
+      const remainingOtp = await sqlAdmin<{ email: string }>(
+        `SELECT email FROM ludy_projects.portal_otp WHERE org_id = $1 AND portal_link_id = $2`,
+        [orgId, otpLink.link.id],
+      );
+      expect(remainingOtp.rows.map((r) => r.email)).toEqual(['active-fresh@acme.test']);
     } finally {
       await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`, [orgId]);
     }
 
     await exec('member', 'projects.portal.link.revoke', { portalLinkId: otpLink.link.id });
     await exec('member', 'projects.portal.link.revoke', { portalLinkId: capLink.link.id });
+  });
+
+  it('excludes disabled user accounts (disabled_at IS NULL) across public_page_org, portal_link_view, portal_link_open, OTP, and feedback (#6126)', async () => {
+    const disabledCreatorId = await upsertIdentity(db, {
+      issuer: 'proj-portal',
+      subject: `disabled-creator-${randomUUID()}`,
+      email: `disabled-creator-${randomUUID().slice(0, 8)}@portal.test`,
+      name: 'Disabled Portal Creator',
+    });
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [orgId, disabledCreatorId],
+    );
+    const asDisabledCreator = { type: 'user' as const, userId: disabledCreatorId, aal: 'aal1' as const };
+    const createForCreator = async (
+      actor: typeof asDisabledCreator,
+      input: { label: string; allowedEmails?: string[]; allowClientFeedback?: boolean },
+    ): Promise<ProjectPortalLinkCreateResult> => {
+      const token = randomBytes(32).toString('base64url');
+      const res = await runtime.execute<ProjectPortalLinkMutateResult>(
+        'projects.portal.link.create',
+        { projectId, ...input, tokenHash: tokenSha256(token) },
+        { actor, orgId, idempotencyKey: randomUUID() },
+      );
+      return { link: res.link, token, portalPath: `${PROJECT_PORTAL_PAGE_PREFIX}/${token}` };
+    };
+
+    const openLink = await createForCreator(asDisabledCreator, {
+      label: 'Cổng công khai của tài khoản sắp khóa',
+      allowClientFeedback: true,
+    });
+    const otpEmail = 'disabled-check@acme.test';
+    const otpEmailHash = sha256Hex(otpEmail);
+    const otpLink = await createForCreator(asDisabledCreator, {
+      label: 'Cổng OTP của tài khoản sắp khóa',
+      allowedEmails: [otpEmail],
+      allowClientFeedback: true,
+    });
+    const activeLink = await createLink('member', {
+      projectId,
+      label: 'Cổng đối chứng tài khoản hoạt động',
+      allowClientFeedback: true,
+    });
+
+    await runtime.execute(
+      'projects.portal.task.add',
+      { portalLinkId: openLink.link.id, taskId: taskAId, clientTitle: 'Hạng mục công khai' },
+      { actor: asDisabledCreator, orgId, idempotencyKey: randomUUID() },
+    );
+    await runtime.execute(
+      'projects.portal.task.add',
+      { portalLinkId: otpLink.link.id, taskId: taskAId, clientTitle: 'Hạng mục OTP' },
+      { actor: asDisabledCreator, orgId, idempotencyKey: randomUUID() },
+    );
+    await exec('member', 'projects.portal.task.add', {
+      portalLinkId: activeLink.link.id,
+      taskId: taskAId,
+      clientTitle: 'Hạng mục tài khoản hoạt động',
+    });
+
+    const config = loadConfig({
+      DATABASE_URL: adminUrl,
+      AUTH_JWT_SECRET: 'test-portal-disabled-jwt-secret-0123456789',
+      AUTH_ISSUER: 'ludy-auth',
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
+      PUBLIC_URL: 'http://localhost:8080/',
+    });
+    const edgeApp = createHttpApp({
+      config,
+      runtime: new Runtime(db, { manifests: TEST_MANIFESTS, entitlements: async () => ['projects'] }).register({
+        commands: [...kernelCommands, ...projectsCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+      }),
+      store,
+      authenticate: createAuthenticator(config, db),
+      pool: appPool,
+      aiEnabled: false,
+      portalLimits: {
+        views: new RateLimiter({ perMinute: 100 }),
+        otpRequest: new RateLimiter({ perMinute: 100 }),
+        emailOtpRequest: new RateLimiter({ perMinute: 100 }),
+        otpVerify: new RateLimiter({ perMinute: 100 }),
+        emailOtpVerify: new RateLimiter({ perMinute: 100 }),
+        feedback: new RateLimiter({ perMinute: 100 }),
+      },
+    });
+    const postPortal = (path: string, body: unknown, opts: { cookie?: string; sessionHeader?: string } = {}) => {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (opts.cookie) headers.cookie = opts.cookie;
+      if (opts.sessionHeader) headers[PORTAL_SESSION_HEADER] = opts.sessionHeader;
+      return edgeApp.request(`/api/projects/portal${path}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+    };
+
+    const sentMails: OutboundMail[] = [];
+    const mailer: MailProvider = {
+      name: 'test_portal_disabled_smtp',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      async send(mail) {
+        sentMails.push(mail);
+        return { status: 'accepted', providerMessageId: randomUUID() };
+      },
+      parseWebhook: () => [],
+    };
+    const drainOtpMail = async (otpId: string) => {
+      const queued = await sqlAdmin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message
+         WHERE org_id = $1 AND source = 'projects.portal.otp_request' AND source_id = $2 AND status = 'queued'`,
+        [orgId, otpId],
+      );
+      for (const row of queued.rows) {
+        await runMailJob(
+          {
+            workerDb,
+            runtime: workerRuntime,
+            mailer,
+            templates: MAIL_TEMPLATES,
+            store,
+            publicUrl: 'https://portal.example.test',
+            bounceDomain: DEFAULT_MESSAGE_ID_DOMAIN,
+          },
+          { orgId, messageId: row.id },
+        );
+      }
+    };
+
+    const openTokenHash = tokenSha256(openLink.token);
+    const otpTokenHash = tokenSha256(otpLink.token);
+    const activeTokenHash = tokenSha256(activeLink.token);
+    const ipHash = sha256Hex('127.0.0.1');
+
+    // Issue and verify an OTP session BEFORE disabling the creator so we verify previously valid sessions fail closed too.
+    expect((await postPortal('/otp/request', { token: otpLink.token, email: otpEmail })).status).toBe(200);
+    const otp1Row = await sqlAdmin<{ id: string }>(
+      `SELECT id FROM ludy_projects.portal_otp WHERE org_id = $1 AND portal_link_id = $2 ORDER BY created_at DESC LIMIT 1`,
+      [orgId, otpLink.link.id],
+    );
+    await drainOtpMail(otp1Row.rows[0]!.id);
+    expect(sentMails).toHaveLength(1);
+    const code1 = /\b(\d{6})\b/.exec(sentMails[0]!.text)![1]!;
+    const verifyOk = await postPortal('/otp/verify', { token: otpLink.token, email: otpEmail, code: code1 });
+    expect(verifyOk.status).toBe(200);
+    const verifyJson = (await verifyOk.json()) as { verified: boolean; sessionToken?: string };
+    expect(verifyJson.verified).toBe(true);
+    const sessionToken = verifyJson.sessionToken!;
+    const cookiePair = (verifyOk.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+    // Queue a second OTP BEFORE disabling so we can also test worker portal_otp_issue while disabled.
+    expect((await postPortal('/otp/request', { token: otpLink.token, email: otpEmail })).status).toBe(200);
+    const otp2Row = await sqlAdmin<{ id: string }>(
+      `SELECT id FROM ludy_projects.portal_otp WHERE org_id = $1 AND portal_link_id = $2 ORDER BY created_at DESC LIMIT 1`,
+      [orgId, otpLink.link.id],
+    );
+    const otp2Id = otp2Row.rows[0]!.id;
+
+    // Baseline while creator is active (disabled_at IS NULL): SQL definers & HTTP resolve normally.
+    expect(
+      (await appPool.query<{ org_id: string | null }>(`SELECT ludy_projects.public_page_org('portal_link', $1) AS org_id`, [openLink.token])).rows[0]?.org_id,
+    ).toBe(orgId);
+    expect(
+      (await appPool.query<{ page: unknown }>(`SELECT page FROM ludy_projects.portal_link_view($1)`, [openTokenHash])).rows,
+    ).toHaveLength(1);
+    expect(
+      (await appPool.query<{ page: unknown }>(`SELECT page FROM ludy_projects.portal_link_open($1, $2)`, [otpTokenHash, otpEmailHash])).rows,
+    ).toHaveLength(1);
+    expect((await postPortal('/view', { token: openLink.token })).status).toBe(200);
+
+    try {
+      // Disable user_account while leaving ludy_kernel.tenant_member intact.
+      await sqlAdmin(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [disabledCreatorId]);
+
+      // All ludy_projects public SQL definers return NULL / 0 rows for the disabled creator's links.
+      expect(
+        (await appPool.query<{ org_id: string | null }>(`SELECT ludy_projects.public_page_org('portal_link', $1) AS org_id`, [openLink.token])).rows[0]?.org_id,
+      ).toBeNull();
+      expect(
+        (await appPool.query<{ org_id: string | null }>(`SELECT ludy_projects.public_page_org('portal_link', $1) AS org_id`, [otpLink.token])).rows[0]?.org_id,
+      ).toBeNull();
+      expect(
+        (await appPool.query<{ page: unknown }>(`SELECT page FROM ludy_projects.portal_link_view($1)`, [openTokenHash])).rows,
+      ).toHaveLength(0);
+      expect(
+        (await appPool.query<{ page: unknown }>(`SELECT page FROM ludy_projects.portal_link_open($1, NULL::text)`, [openTokenHash])).rows,
+      ).toHaveLength(0);
+      expect(
+        (await appPool.query<{ page: unknown }>(`SELECT page FROM ludy_projects.portal_link_open($1, $2)`, [otpTokenHash, otpEmailHash])).rows,
+      ).toHaveLength(0);
+      expect(
+        (
+          await appPool.query<{ res: unknown }>(
+            `SELECT ludy_projects.portal_otp_request($1, $2, $3, $4, $5) AS res`,
+            [otpTokenHash, otpEmail, otpEmailHash, ipHash, DEFAULT_MESSAGE_ID_DOMAIN],
+          )
+        ).rows[0]?.res,
+      ).toBeNull();
+      expect(
+        (
+          await appPool.query<{ res: unknown }>(
+            `SELECT ludy_projects.portal_otp_verify($1, $2, $3, $4) AS res`,
+            [otpTokenHash, otpEmailHash, ipHash, code1],
+          )
+        ).rows[0]?.res,
+      ).toBeNull();
+      expect(
+        (
+          await appPool.query<{ res: unknown }>(
+            `SELECT ludy_projects.portal_feedback_submit($1, NULL::uuid, 'approved', 'Client', NULL::text, NULL::text, NULL::text) AS res`,
+            [openTokenHash],
+          )
+        ).rows[0]?.res,
+      ).toBeNull();
+
+      // Worker OTP issuer (portal_otp_issue) also refuses when creator is disabled.
+      const blockedIssue = await workerRuntime.execute<unknown>(
+        'projects.portal.otp_mail_data',
+        { otpId: otp2Id, wrapKey: 'a'.repeat(64) },
+        { actor: { type: 'system', component: 'test.portal' }, orgId, idempotencyKey: randomUUID() },
+      );
+      expect(blockedIssue).toBeNull();
+
+      // HTTP public routes all fail closed with uniform 404 PORTAL_LINK_INVALID, even with an existing OTP session.
+      const expected404 = {
+        code: 'PORTAL_LINK_INVALID',
+        message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+      };
+      for (const res of [
+        await postPortal('/view', { token: openLink.token }),
+        await postPortal('/view', { token: otpLink.token }, { cookie: cookiePair }),
+        await postPortal('/view', { token: otpLink.token }, { sessionHeader: sessionToken }),
+        await postPortal('/otp/request', { token: otpLink.token, email: otpEmail }),
+        await postPortal('/otp/verify', { token: otpLink.token, email: otpEmail, code: code1 }),
+        await postPortal('/feedback', { token: openLink.token, verdict: 'approved', authorName: 'Client' }),
+        await postPortal(
+          '/feedback',
+          { token: otpLink.token, verdict: 'approved', authorName: 'Client' },
+          { cookie: cookiePair },
+        ),
+      ]) {
+        expect(res.status).toBe(404);
+        expect(await res.json()).toEqual(expected404);
+      }
+
+      // Active member links continue resolving normally.
+      expect(
+        (await appPool.query<{ org_id: string | null }>(`SELECT ludy_projects.public_page_org('portal_link', $1) AS org_id`, [activeLink.token])).rows[0]?.org_id,
+      ).toBe(orgId);
+      const activePageRows = await appPool.query<{ page: ProjectPortalPublicView }>(
+        `SELECT page FROM ludy_projects.portal_link_view($1)`,
+        [activeTokenHash],
+      );
+      expect(activePageRows.rows).toHaveLength(1);
+      expect(activePageRows.rows[0]?.page).toMatchObject({
+        requiresEmailOtp: false,
+        portalLabel: 'Cổng đối chứng tài khoản hoạt động',
+      });
+      expect((await postPortal('/view', { token: activeLink.token })).status).toBe(200);
+
+      // Re-enabling the user restores portal access.
+      await sqlAdmin(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [disabledCreatorId]);
+      expect(
+        (await appPool.query<{ org_id: string | null }>(`SELECT ludy_projects.public_page_org('portal_link', $1) AS org_id`, [openLink.token])).rows[0]?.org_id,
+      ).toBe(orgId);
+      expect(
+        (await appPool.query<{ page: unknown }>(`SELECT page FROM ludy_projects.portal_link_view($1)`, [openTokenHash])).rows,
+      ).toHaveLength(1);
+      expect((await postPortal('/view', { token: openLink.token })).status).toBe(200);
+      await drainOtpMail(otp2Id);
+      expect(sentMails).toHaveLength(2);
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [disabledCreatorId]);
+      await runtime.execute(
+        'projects.portal.link.revoke',
+        { portalLinkId: openLink.link.id },
+        { actor: asUser('owner'), orgId, idempotencyKey: randomUUID() },
+      );
+      await runtime.execute(
+        'projects.portal.link.revoke',
+        { portalLinkId: otpLink.link.id },
+        { actor: asUser('owner'), orgId, idempotencyKey: randomUUID() },
+      );
+      await exec('member', 'projects.portal.link.revoke', { portalLinkId: activeLink.link.id });
+    }
   });
 
   it('pins public definer grants to ludy_app, omits token_hash in offboarding export, erases PDPL PII, and runs org_purge cleanly', async () => {
