@@ -38,10 +38,9 @@ function isoOrNull(value: Date | string | null | undefined): string | null {
   return new Date(value).toISOString();
 }
 
-function dateOrNull(value: Date | string | null | undefined): string | null {
+function dateOrNull(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
-  const trimmed = String(value).trim().slice(0, 10);
+  const trimmed = value.trim().slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) && isValidCalendarDate(trimmed) ? trimmed : null;
 }
 
@@ -128,10 +127,10 @@ function visiblePartyEnvelopesQuery(
           SELECT 1
             FROM ludy_sign.signer s
             JOIN ludy_kernel.party p
-              ON p.org_id = ${eb.ref('org_id')}
+              ON p.org_id = ${eb.ref('ludy_sign.envelope.org_id')}
              AND (p.id = ${keptId}::uuid OR p.duplicate_of = ${keptId}::uuid)
-           WHERE s.org_id = ${eb.ref('org_id')}
-             AND s.envelope_id = ${eb.ref('id')}
+           WHERE s.org_id = ${eb.ref('ludy_sign.envelope.org_id')}
+             AND s.envelope_id = ${eb.ref('ludy_sign.envelope.id')}
              AND s.email IS NOT NULL
              AND pg_catalog.btrim(s.email) <> ''
              AND p.email IS NOT NULL
@@ -142,10 +141,10 @@ function visiblePartyEnvelopesQuery(
           SELECT 1
             FROM ludy_sign.bulk_send_recipient bsr
             JOIN ludy_kernel.party p
-              ON p.org_id = ${eb.ref('org_id')}
+              ON p.org_id = ${eb.ref('ludy_sign.envelope.org_id')}
              AND p.id = bsr.crm_party_id
-           WHERE bsr.org_id = ${eb.ref('org_id')}
-             AND bsr.envelope_id = ${eb.ref('id')}
+           WHERE bsr.org_id = ${eb.ref('ludy_sign.envelope.org_id')}
+             AND bsr.envelope_id = ${eb.ref('ludy_sign.envelope.id')}
              AND (p.id = ${keptId}::uuid OR p.duplicate_of = ${keptId}::uuid)
         )`,
       ]),

@@ -298,7 +298,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
                     {t(`signStatus.${contract.status}`)}
                   </Badge>
                   <span className="text-xs text-muted-foreground">
-                    {t('signProgress', { signed: contract.signedCount, total: contract.signerCount })}
+                    {t('signProgress', { signed: String(contract.signedCount), total: String(contract.signerCount) })}
                   </span>
                   {contract.expiresAt !== null && contract.status !== 'completed' && (
                     <span className="text-xs text-muted-foreground">
@@ -342,7 +342,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
                   {obl.pendingCount > 0 && (
                     <Badge variant={obl.overdueCount > 0 ? 'warning' : 'outline'} data-testid="brief-sign-obligation-pending">
                       {t('signObligationPending', { count: obl.pendingCount })}
-                      {obl.overdueCount > 0 ? ` (${t('signObligationOverdue', { count: obl.overdueCount })})` : ''}
+                      {obl.overdueCount > 0 ? ` (${t('signObligationOverdue', { count: String(obl.overdueCount) })})` : ''}
                     </Badge>
                   )}
                   {obl.pendingItems.map((item) => (
