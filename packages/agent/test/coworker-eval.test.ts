@@ -673,6 +673,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrRecognitionDisciplineSummary: async () => ({
+      output: {
+        summary:
+          'Nhân sự P1 có 1 ghi nhận khen thưởng, 2 lời khen kudos và 1 quyết định khiển trách ban hành ngày 2026-10-01.',
+        checklist: [
+          'Đã ghi nhận ngày họp xử lý kỷ luật lao động theo Điều 122.',
+          'Kiểm tra mốc xóa kỷ luật 3 tháng vào ngày 2027-01-01 theo Điều 126.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

@@ -221,6 +221,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
   ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
+  ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR (#6516): closed to agent and sealed contexts; peer kudos & own reads run only in a user context.
   ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
@@ -414,6 +415,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.dependent_request', 'false'],
   ['ludy_hr.employee_asset_handover', 'false'],
   ['ludy_hr.employee_certificate', 'false'],
+  ['ludy_hr.employee_recognition_discipline', 'false'],
   ['ludy_hr.interview_booking_link', 'false'],
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
@@ -3289,6 +3291,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           title: 'RLS matrix safety certificate',
           issued_on: '2026-11-01',
           status: 'valid',
+        },
+      };
+    },
+  },
+  // #6516 (Stage 11D, S11-4): employee recognition, peer kudos & Labor Code Arts. 122-126 discipline ledger (owner/admin management, peer kudos submit/read, and linked employee self-read in a user context; mcp_*, member_vy, and agent contexts read and write none).
+  'ludy_hr.employee_recognition_discipline': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          entry_kind: 'recognition',
+          title: 'RLS matrix recognition',
+          issued_on: '2026-11-01',
+          status: 'active',
         },
       };
     },
