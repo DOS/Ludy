@@ -324,7 +324,7 @@ export function HrApprovalHubPanel({
           </p>
         ) : (
           <DataTable
-            headers={[
+            head={[
               t('colSelect'),
               t('colEmployee'),
               t('colKind'),
@@ -611,7 +611,7 @@ export function HrApprovalHubPanel({
           </p>
         ) : (
           <DataTable
-            headers={[
+            head={[
               t('colDelegator'),
               t('colDelegate'),
               t('colWindow'),
