@@ -344,8 +344,8 @@ suite("Vy's brief before a meeting (#3543)", () => {
       commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...meetingsCommands, ...signCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries, ...meetingsQueries, ...signQueries],
     });
-    // A deployment without the CRM or Finance module: their queries answer "not installed", and a party is shown with no deals or supplier bills.
-    noCrm = new Runtime(db, { manifests: TEST_MANIFESTS, absentModules: ['crm', 'finance'] }).register({
+    // A deployment without the CRM, Finance, or Sign module: their queries answer "not installed", and a party is shown with no deals, billing, or eSign facts.
+    noCrm = new Runtime(db, { manifests: TEST_MANIFESTS, absentModules: ['crm', 'finance', 'sign'] }).register({
       commands: [...kernelCommands, ...meetingsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
     });
