@@ -278,7 +278,7 @@ async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: b
         AND d.party_id = ANY(${kept.map((k) => k.partyId)}::uuid[]) AND d.invoice_date <= ${line.date}::date AND d.total > 0
         AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void x WHERE x.org_id = d.org_id AND x.document_id = d.id)
     ) t
-    JOIN pg_catalog.unnest(${kept.map((k) => k.partyId)}::uuid[], ${kept.map((k) => k.balance)}::numeric[]) AS h(party_id, balance) ON h.party_id = t.party_id
+    JOIN (VALUES ${sql.join(kept.map((k) => sql`(${k.partyId}::uuid, ${k.balance}::numeric)`))}) AS h(party_id, balance) ON h.party_id = t.party_id
     WHERE t.running <= h.balance
     ORDER BY t.party_id, t.running DESC
     LIMIT ${OPEN_INVOICE_ROWS + 1}`.execute(ctx.trx);
