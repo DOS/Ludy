@@ -2486,7 +2486,7 @@ export interface HrApprovalDelegationTable {
   starts_on: ColumnType<string, string, NotGranted>;
   ends_on: ColumnType<string, string, NotGranted>;
   scope: ColumnType<string, string | undefined, NotGranted>;
-  note: ColumnType<string | null, string | null, NotGranted>;
+  note: string | null;
   status: Generated<string>;
   revoked_by: string | null;
   revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
