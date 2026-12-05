@@ -1,8 +1,8 @@
 # Projects Pro (Wave 13): Unified Goals/OKR Bridge, Project Custom Fields, and 2-Tier AI-Friendly Automation
 
-> **Status: Proposed** - Awaiting owner (JOY) sign-off on decisions `D-1`, `D-2`, and `D-3` in [ADR-0066](../adr/0066-projects-goals-custom-fields-automations.md). No implementation issues or code edits are started until approved.
+> **Status: Accepted** - Owner (JOY) approved `Option A` on `D-1`, `D-2`, and `D-3` on `2026-12-05 18:38+07:00` ([decision log #1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7437356627)) in [ADR-0066](../adr/0066-projects-goals-custom-fields-automations.md).
 >
-> Target milestone: `M3 Paid pilot` | Line: `line:projects` | Priority: `priority:P1` | Language summary: [projects-pro-goals-fields-automations.vi.md](projects-pro-goals-fields-automations.vi.md)
+> Target milestone: `M3 Paid pilot` | Line: `line:projects` | Priority: `priority:P1` | Epic: [#6617](https://github.com/DOS/Ludy/issues/6617) (`Step 0` [#6618](https://github.com/DOS/Ludy/issues/6618), `Slice 1` [#6619](https://github.com/DOS/Ludy/issues/6619), `Slice 2` [#6620](https://github.com/DOS/Ludy/issues/6620), `Slice 3` [#6621](https://github.com/DOS/Ludy/issues/6621)) | Language summary: [projects-pro-goals-fields-automations.vi.md](projects-pro-goals-fields-automations.vi.md)
 > Builds on: [projects.md](projects.md), [projects-v2.md](projects-v2.md), [projects-software-core.md](projects-software-core.md), [projects-delivery-pro.md](projects-delivery-pro.md), [projects-signals-triage.md](projects-signals-triage.md), [projects-github-integration.md](projects-github-integration.md), and [projects-client-portal.md](projects-client-portal.md).
 
 ---
@@ -147,9 +147,9 @@ Inspired by **Linear (Triage Intelligence + Loops)**, **Plane (assignable/`@ment
 
 ---
 
-## 4. Phased Implementation Plan (Awaiting Owner Approval)
+## 4. Phased Implementation Plan (Approved 2026-12-05)
 
-1. **Step 0 (Security & Invariant Baseline):** Pre-register all 7 new `ludy_projects.*` tables in `rls-matrix.db.test.ts` (`PENDING_TABLES`, `ROW_FACTORIES`, `MEMBER_VY_READS`) and `member-vy-background.db.test.ts` (`PENDING_BRIEFING_SEALED_CLOSED_POLICIES`).
-2. **Slice 1 (Unified Goals / OKR Bridge & Org Toggle):** `projects_goals_enabled` setting, `project_goal` + `project_goal_link` schema/commands, contract-based `hr.okr.*` alignment lookup, progress rollups, Goals management UI, and DB/E2E tests.
-3. **Slice 2 (Project Custom Fields):** `project_custom_field` + `project_task_field_value` schema/commands, typed validation (`money` decimal strings, safe URLs), Task Detail/Card/List UI, Saved View + Bulk Update integration, opt-in Client Portal `show_in_portal` exposure, and DB/E2E tests.
-4. **Slice 3 (2-Tier Automation Engine):** Deterministic `project_automation_rule` + `project_automation_run` (max 25 rules, recursion guard `depth <= 2`, lock-respecting), `Vy` natural-language rule drafter (`projects.automation.draft_rule`), `@Vy` metered suggestion steps + `project_automation_proposal` human-approval queue, ID-only MCP agent wake hook, UI builder + run audit log, and DB/E2E tests.
+1. **Step 0 ([#6618](https://github.com/DOS/Ludy/issues/6618), Security & Invariant Baseline):** Pre-register all 7 new `ludy_projects.*` tables in `rls-matrix.db.test.ts` (`PENDING_TABLES`, `ROW_FACTORIES`, `MEMBER_VY_READS`) and `member-vy-background.db.test.ts` (`PENDING_BRIEFING_SEALED_CLOSED_POLICIES`).
+2. **Slice 1 ([#6619](https://github.com/DOS/Ludy/issues/6619), Unified Goals / OKR Bridge & Org Toggle):** `projects_goals_enabled` setting, `project_goal` + `project_goal_link` schema/commands, contract-based `hr.okr.*` alignment lookup, progress rollups, Goals management UI, and DB/E2E tests.
+3. **Slice 2 ([#6620](https://github.com/DOS/Ludy/issues/6620), Project Custom Fields):** `project_custom_field` + `project_task_field_value` schema/commands, typed validation (`money` decimal strings, safe URLs), Task Detail/Card/List UI, Saved View + Bulk Update integration, opt-in Client Portal `show_in_portal` exposure, and DB/E2E tests.
+4. **Slice 3 ([#6621](https://github.com/DOS/Ludy/issues/6621), 2-Tier Automation Engine):** Deterministic `project_automation_rule` + `project_automation_run` (max 25 rules, recursion guard `depth <= 2`, lock-respecting), `Vy` natural-language rule drafter (`projects.automation.draft_rule`), `@Vy` metered suggestion steps + `project_automation_proposal` human-approval queue, ID-only MCP agent wake hook, UI builder + run audit log, and DB/E2E tests.

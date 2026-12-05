@@ -1,8 +1,8 @@
 # Projects Pro (Đợt 13): Hệ thống Mục tiêu (Goals/OKR), Trường tùy chỉnh (Custom Fields) và Tự động hóa 2 tầng thân thiện AI
 
-> **Trạng thái: Đang đề xuất (Proposed)** - Chờ anh JOY chốt 3 quyết định `D-1`, `D-2`, `D-3` trong [ADR-0066](../adr/0066-projects-goals-custom-fields-automations.md). Chưa mở issue triển khai hay sửa code cho đến khi anh duyệt.
+> **Trạng thái: Đã chốt (Accepted)** - anh JOY đã phê duyệt phương án đề xuất (`Option A`) cho cả 3 quyết định `D-1`, `D-2`, `D-3` vào `2026-12-05 18:38+07:00` ([bình luận #1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7437356627)) trong [ADR-0066](../adr/0066-projects-goals-custom-fields-automations.md).
 >
-> Mốc mục tiêu: `M3 Paid pilot` | Line: `line:projects` | Mức ưu tiên: `priority:P1`
+> Mốc mục tiêu: `M3 Paid pilot` | Line: `line:projects` | Mức ưu tiên: `priority:P1` | Issue gốc: [#6617](https://github.com/DOS/Ludy/issues/6617) (`Bước 0` [#6618](https://github.com/DOS/Ludy/issues/6618), `Gói 1` [#6619](https://github.com/DOS/Ludy/issues/6619), `Gói 2` [#6620](https://github.com/DOS/Ludy/issues/6620), `Gói 3` [#6621](https://github.com/DOS/Ludy/issues/6621))
 > Bản kế hoạch kỹ thuật tiếng Anh: [projects-pro-goals-fields-automations.md](projects-pro-goals-fields-automations.md). Kiến trúc chi tiết: [ADR-0066](../adr/0066-projects-goals-custom-fields-automations.md).
 
 Giải thích nhanh thuật ngữ kỹ thuật (lần đầu sử dụng):
@@ -46,8 +46,8 @@ Kết hợp ưu điểm **Triage Intelligence / Loops** (Linear), **Agent như �
 ## 2. Mặc định gọn cho người dùng một mình (OPC) và lộ trình chia gói
 
 - **Mặc định zero-setup:** Không bật OKR sẵn (`false`), 0 custom field, 0 automation khi tạo dự án mới; tắt AI hoàn toàn thì Goals, Custom Fields và toàn bộ Luật cố định Tầng 1 vẫn chạy bình thường 100%.
-- **Dự kiến chia 4 bước triển khai sau khi anh JOY duyệt kế hoạch:**
-  1. **Bước 0:** Bổ sung kiểm thử bất biến RLS và quyền riêng tư cho 7 bảng dữ liệu mới.
-  2. **Gói 1 (`Goals / OKR Bridge`):** Công tắc Bật/Tắt toàn tổ chức, bảng Mục tiêu & liên kết Dự án/Cột mốc, nối hợp đồng OKR Nhân sự, giao diện & kiểm thử.
-  3. **Gói 2 (`Custom Fields`):** Định nghĩa trường tùy chỉnh & giá trị theo từng kiểu dữ liệu, tích hợp Thẻ việc/Danh sách/Saved View/Sửa hàng loạt/Client Portal.
-  4. **Gói 3 (`Automation 2 tầng`):** Bộ máy luật cố định + nhật ký + chống lặp, trợ lý `Vy` dịch câu tiếng Việt thành luật nháp, bước `@Vy` & hàng đợi Đề xuất duyệt 1 chạm, và tín hiệu đánh thức AI Agent qua MCP.
+- **Lộ trình 4 bước triển khai sau khi anh JOY đã duyệt kế hoạch:**
+  1. **Bước 0 ([#6618](https://github.com/DOS/Ludy/issues/6618)):** Bổ sung kiểm thử bất biến RLS và quyền riêng tư cho 7 bảng dữ liệu mới.
+  2. **Gói 1 ([#6619](https://github.com/DOS/Ludy/issues/6619), `Goals / OKR Bridge`):** Công tắc Bật/Tắt toàn tổ chức, bảng Mục tiêu & liên kết Dự án/Cột mốc, nối hợp đồng OKR Nhân sự, giao diện & kiểm thử.
+  3. **Gói 2 ([#6620](https://github.com/DOS/Ludy/issues/6620), `Custom Fields`):** Định nghĩa trường tùy chỉnh & giá trị theo từng kiểu dữ liệu, tích hợp Thẻ việc/Danh sách/Saved View/Sửa hàng loạt/Client Portal.
+  4. **Gói 3 ([#6621](https://github.com/DOS/Ludy/issues/6621), `Automation 2 tầng`):** Bộ máy luật cố định + nhật ký + chống lặp, trợ lý `Vy` dịch câu tiếng Việt thành luật nháp, bước `@Vy` & hàng đợi Đề xuất duyệt 1 chạm, và tín hiệu đánh thức AI Agent qua MCP.
