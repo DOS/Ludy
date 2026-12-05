@@ -211,7 +211,8 @@ async function loadCarryoverViews(
       const takenQ1 = takenBeforeExpiry.get(r.id) ?? '0';
       usedCarried = money(computeCarryoverQ1Expiry({ carriedDays: r.carried_days, takenAnnualDaysBeforeExpiry: takenQ1 }).usedCarriedDays);
     }
-    const remaining = carried.minus(usedCarried);
+    const isTerminal = r.status === 'expired' || r.status === 'settled' || r.status === 'cancelled';
+    const remaining = isTerminal ? money('0') : carried.minus(usedCarried);
     const remainingPositive = remaining.gt(0) ? remaining : money('0');
     return {
       id: r.id,
@@ -654,29 +655,44 @@ export const leaveCarryoverCommit = defineCommand({
 
       const carried = money(row.carried_days);
       if (carried.gt(0)) {
-        const storedDays = carried.toDecimalPlaces(2).toFixed();
-        await ctx.trx
-          .insertInto('ludy_hr.payroll_leave_entry')
-          .values({
-            org_id: ctx.orgId,
-            legal_entity_id: row.legal_entity_id,
-            employee_id: row.employee_id,
-            month: targetMonth,
-            kind: 'opening_balance',
-            days: storedDays,
-            approved: true,
-            created_by: userId,
-            created_at: ctx.now,
-            updated_at: ctx.now,
-          })
-          .onConflict((oc) =>
-            oc.columns(['org_id', 'employee_id', 'month', 'kind']).doUpdateSet({
-              days: storedDays,
+        const existingOpening = await ctx.trx
+          .selectFrom('ludy_hr.payroll_leave_entry')
+          .select(['id', 'days'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', '=', row.employee_id)
+          .where('month', '=', targetMonth)
+          .where('kind', '=', 'opening_balance')
+          .executeTakeFirst();
+
+        if (existingOpening) {
+          const mergedDays = money(existingOpening.days).plus(carried).toDecimalPlaces(2).toFixed();
+          await ctx.trx
+            .updateTable('ludy_hr.payroll_leave_entry')
+            .set({
+              days: mergedDays,
               approved: true,
               updated_at: ctx.now,
-            }),
-          )
-          .execute();
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existingOpening.id)
+            .execute();
+        } else {
+          await ctx.trx
+            .insertInto('ludy_hr.payroll_leave_entry')
+            .values({
+              org_id: ctx.orgId,
+              legal_entity_id: row.legal_entity_id,
+              employee_id: row.employee_id,
+              month: targetMonth,
+              kind: 'opening_balance',
+              days: carried.toDecimalPlaces(2).toFixed(),
+              approved: true,
+              created_by: userId,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .execute();
+        }
         openingBalanceUpdatedCount += 1;
       }
     }
@@ -1186,6 +1202,29 @@ export const leaveCarryoverSettleOffboarding = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+
+    const priorCommittedCarryovers = await ctx.trx
+      .selectFrom('ludy_hr.leave_carryover_entry')
+      .select(['id', 'carried_days'])
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', emp.id)
+      .where('to_year', '=', year)
+      .where('status', '=', 'committed')
+      .execute();
+
+    for (const prior of priorCommittedCarryovers) {
+      await ctx.trx
+        .updateTable('ludy_hr.leave_carryover_entry')
+        .set({
+          used_carried_days: money(prior.carried_days).toDecimalPlaces(2).toFixed(),
+          status: 'expired',
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', prior.id)
+        .where('status', '=', 'committed')
+        .execute();
+    }
 
     const saved = await ctx.trx
       .insertInto('ludy_hr.leave_carryover_entry')

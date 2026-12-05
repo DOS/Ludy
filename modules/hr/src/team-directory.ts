@@ -782,7 +782,8 @@ export const teamAbsenceCoverageRead = defineQuery({
                 .usedCarriedDays,
             );
           }
-          const rem = carried.minus(used);
+          const isTerminal = r.status === 'expired' || r.status === 'settled' || r.status === 'cancelled';
+          const rem = isTerminal ? money('0') : carried.minus(used);
           const remPos = rem.gt(0) ? rem : money('0');
           const expIso = isoDate(r.expires_on);
           if (r.status === 'committed') {

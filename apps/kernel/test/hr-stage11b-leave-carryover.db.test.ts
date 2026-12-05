@@ -32,7 +32,10 @@ import {
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
+  contentGeneration,
   parseVaultKey,
+  sha256Hex,
+  type BlobStore,
 } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -41,12 +44,30 @@ import {
   type AbsenceCoverageAi,
   type AbsenceCoveragePorts,
 } from '../src/hr-absence-ai.ts';
-import { purgeOrg } from '../src/org-purge.ts';
+import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+
+function makeMemoryBlobStore(): BlobStore {
+  const map = new Map<string, Uint8Array>();
+  return {
+    put: async (key, bytes) => {
+      map.set(key, bytes);
+      return contentGeneration(sha256Hex(bytes));
+    },
+    get: async (key) => {
+      const got = map.get(key);
+      if (!got) throw new Error(`missing blob ${key}`);
+      return got;
+    },
+    delete: async (key) => {
+      map.delete(key);
+    },
+  };
+}
 
 function addDaysIso(baseIso: string, deltaDays: number): string {
   const [y, m, d] = baseIso.split('-').map(Number);
@@ -62,6 +83,7 @@ suite('HR Stage 11B leave carry-over, Q1 expiry, and payout settlement on Postgr
   let workerPool: pg.Pool;
   let rt: Runtime;
   let workerRt: Runtime;
+  const store = makeMemoryBlobStore();
 
   const root = parseVaultKey(randomBytes(32).toString('base64'));
   const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
@@ -144,7 +166,7 @@ suite('HR Stage 11B leave carry-over, Q1 expiry, and payout settlement on Postgr
       subjectVault,
       readAuditKey: randomBytes(32),
     }).register({
-      commands: [...kernelCommands, ...hrCommands],
+      commands: [...kernelCommands, ...hrCommands, orgPurgeCommand({ store })],
       queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
     });
   }, 120_000);
@@ -283,6 +305,7 @@ suite('HR Stage 11B leave carry-over, Q1 expiry, and payout settlement on Postgr
     });
     expect(expired.expiredCount).toBe(1);
     expect(expired.totalForfeitedDays).toBe('2');
+    expect(expired.entries[0]?.remainingCarriedDays).toBe('0');
 
     const emp2BalAfterExpiry = await o.query<HrLeaveBalanceResult>(o.admin, 'hr.payroll.leave.balance', {
       employeeId: emp2.employeeId,
@@ -425,5 +448,76 @@ suite('HR Stage 11B leave carry-over, Q1 expiry, and payout settlement on Postgr
       [o.orgId],
     );
     expect(leftRow?.cnt).toBe(0);
+  });
+
+  it('accumulates existing opening_balance on commit and closes prior committed carry-over on offboarding settlement', async () => {
+    const o = await setupOrg();
+    const emp = await o.exec<{ employeeId: string; legalEntityId: string }>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Lê Hoàng Nam',
+      baseWage: '26000000',
+      payBasis: 'monthly',
+      effectiveFrom: '2026-01-01',
+    });
+
+    // Seed an existing 2027-01 opening_balance before committing 2026 -> 2027 carry-over.
+    await o.exec<HrWritten>(o.admin, 'hr.payroll.leave.set', {
+      employeeId: emp.employeeId,
+      month: '2027-01',
+      kind: 'opening_balance',
+      days: '2',
+      approved: true,
+    });
+
+    const previewed = await o.exec<HrLeaveCarryoverPreviewResult>(o.admin, 'hr.payroll.leave.carryover.preview', {
+      fromYear: 2026,
+      toYear: 2027,
+      payoutMode: 'none',
+    });
+    expect(previewed.createdOrUpdatedCount).toBe(1);
+    const entryId = previewed.entries[0]!.id;
+
+    const committed = await o.exec<HrLeaveCarryoverCommitResult>(o.admin, 'hr.payroll.leave.carryover.commit', {
+      fromYear: 2026,
+      toYear: 2027,
+    });
+    expect(committed.committedCount).toBe(1);
+
+    // 2 (pre-existing) + 5 (committed) = 7 openingDays in 2027.
+    const bal2027 = await o.query<HrLeaveBalanceResult>(o.admin, 'hr.payroll.leave.balance', {
+      employeeId: emp.employeeId,
+      year: '2027',
+    });
+    expect(bal2027.balance.openingDays).toBe('7');
+
+    // Offboarding settlement closes the committed 2026->2027 carry-over row so it cannot be settled twice.
+    const todayVn = vietnamToday(new Date());
+    const offMonth = todayVn.slice(0, 7);
+    const offSettled = await o.exec<HrLeaveCarryoverSettleResult>(
+      o.admin,
+      'hr.payroll.leave.carryover.settle_offboarding',
+      {
+        employeeId: emp.employeeId,
+        endedOn: '2027-03-31',
+        adjustmentMonth: offMonth,
+      },
+    );
+    expect(offSettled.payoutDays).toBe('10');
+
+    const listedAfter = await o.query<HrLeaveCarryoverListResult>(o.admin, 'hr.payroll.leave.carryover.list', {
+      employeeId: emp.employeeId,
+      fromYear: 2026,
+      toYear: 2027,
+    });
+    expect(listedAfter.items[0]?.id).toBe(entryId);
+    expect(listedAfter.items[0]?.status).toBe('expired');
+    expect(listedAfter.items[0]?.remainingCarriedDays).toBe('0');
+
+    await expect(
+      o.exec(o.admin, 'hr.payroll.leave.carryover.settle', {
+        entryId,
+        adjustmentMonth: offMonth,
+        settleRemainingCarried: true,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'HR_CARRYOVER_ZERO_PAYOUT' });
   });
 });
