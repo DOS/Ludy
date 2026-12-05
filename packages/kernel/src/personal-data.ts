@@ -30,6 +30,8 @@ import {
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
+  PROJECT_GOAL_DESCRIPTION_MAX,
+  PROJECT_GOAL_TITLE_MAX,
   PROJECT_ISSUE_TEMPLATE_BODY_MAX,
   PROJECT_ISSUE_TEMPLATE_NAME_MAX,
   PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX,
@@ -900,6 +902,16 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project milestone's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_goal.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project goal's title, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_goal.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project goal's description, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_saved_view.name': {
     kind: 'free_text',
@@ -2651,6 +2663,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_label.description',
   'ludy_projects.project_milestone.name',
   'ludy_projects.project_milestone.description',
+  'ludy_projects.project_goal.title',
+  'ludy_projects.project_goal.description',
   'ludy_projects.project_saved_view.name',
   'ludy_projects.project_saved_view.filters',
   'ludy_projects.project_issue_template.name',
@@ -4484,6 +4498,42 @@ export const personalDataErase = defineCommand({
          RETURNING d.name_matched AS name, d.description_matched AS description`.execute(ctx.trx);
       add('ludy_projects.project_milestone.name', projectMilestones.filter((m) => m.name).length);
       add('ludy_projects.project_milestone.description', projectMilestones.filter((m) => m.description).length);
+
+      const goalTitleMatch = freeTextMatch(probe, sql.ref('pg.title'));
+      const goalDescriptionMatch = freeTextMatch(probe, sql.ref('pg.description'));
+      const { rows: projectGoals } = await sql<{ title: boolean; description: boolean }>`
+        WITH matched AS (
+          SELECT pg.org_id,
+                 pg.id,
+                 ${goalTitleMatch} AS title_matched,
+                 coalesce(${goalDescriptionMatch}, false) AS description_matched,
+                 CASE
+                   WHEN ${goalTitleMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pg.title'), REDACTED_MARK)}, ${PROJECT_GOAL_TITLE_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pg.title
+                 END AS next_title,
+                 CASE
+                   WHEN pg.description IS NOT NULL AND ${goalDescriptionMatch}
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pg.description'), REDACTED_MARK)}, ${PROJECT_GOAL_DESCRIPTION_MAX}::int)
+                   ELSE pg.description
+                 END AS next_description
+            FROM ludy_projects.project_goal pg
+           WHERE pg.org_id = ${ctx.orgId}::uuid
+             AND (${goalTitleMatch} OR coalesce(${goalDescriptionMatch}, false))
+        )
+        UPDATE ludy_projects.project_goal pg
+           SET title = m.next_title,
+               description = m.next_description,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE pg.org_id = m.org_id
+           AND pg.id = m.id
+         RETURNING m.title_matched AS title, m.description_matched AS description`.execute(ctx.trx);
+      add('ludy_projects.project_goal.title', projectGoals.filter((g) => g.title).length);
+      add('ludy_projects.project_goal.description', projectGoals.filter((g) => g.description).length);
 
       const { rows: anyProjectSavedView } = await sql<{ id: string }>`
         SELECT psv.id
