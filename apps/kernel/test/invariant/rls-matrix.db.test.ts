@@ -153,6 +153,12 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // Stage 11 HR (#6513, #6514, #6515, #6516, Step 0): org holiday/compensatory overrides, annual leave carryover entries, ESS profile/bank change requests, employment/income letter requests, and recognition/discipline records (org_id, le_scope, apply_tenant_rls).
+  'ludy_hr.employee_profile_change_request',
+  'ludy_hr.employee_recognition_discipline',
+  'ludy_hr.employment_letter_request',
+  'ludy_hr.leave_carryover_entry',
+  'ludy_hr.org_holiday_override',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -221,17 +227,22 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
   ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
+  ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
+  ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR, as above (#6516, closed by member_vy_sealed_closed).
+  ['ludy_hr.employment_letter_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
   ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
   ['ludy_hr.job_opening', () => 'false'], // HR, as above.
   ['ludy_hr.kpi_commission_entry', () => 'false'], // HR, as above.
+  ['ludy_hr.leave_carryover_entry', () => 'false'], // HR, as above.
   ['ludy_hr.leave_request', () => 'false'], // HR, as above.
   ['ludy_hr.offboarding_task', () => 'false'], // HR, as above.
   ['ludy_hr.okr_key_result', () => 'false'], // HR, as above.
   ['ludy_hr.okr_objective', () => 'false'], // HR, as above.
   ['ludy_hr.onboarding_submission', () => 'false'], // HR, as above.
   ['ludy_hr.one_on_one_note', () => 'false'], // HR, as above.
+  ['ludy_hr.org_holiday_override', () => 'false'], // HR, as above.
   ['ludy_hr.overtime_request', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
@@ -414,17 +425,22 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.dependent_request', 'false'],
   ['ludy_hr.employee_asset_handover', 'false'],
   ['ludy_hr.employee_certificate', 'false'],
+  ['ludy_hr.employee_profile_change_request', 'false'],
+  ['ludy_hr.employee_recognition_discipline', 'false'],
+  ['ludy_hr.employment_letter_request', 'false'],
   ['ludy_hr.interview_booking_link', 'false'],
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
   ['ludy_hr.job_opening', 'false'],
   ['ludy_hr.kpi_commission_entry', 'false'],
+  ['ludy_hr.leave_carryover_entry', 'false'],
   ['ludy_hr.leave_request', 'false'],
   ['ludy_hr.offboarding_task', 'false'],
   ['ludy_hr.okr_key_result', 'false'],
   ['ludy_hr.okr_objective', 'false'],
   ['ludy_hr.onboarding_submission', 'false'],
   ['ludy_hr.one_on_one_note', 'false'],
+  ['ludy_hr.org_holiday_override', 'false'],
   ['ludy_hr.overtime_request', 'false'],
   ['ludy_hr.payroll_adjustment_item', 'false'],
   // The bank bulk-salary layout an org sets once (#2532): owners and admins alone, like the pay it exports.
@@ -3293,6 +3309,55 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6515 (Stage 11C, Step 0): employee self-service profile/bank-change request (owner/admin and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_profile_change_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          status: 'pending',
+        },
+      };
+    },
+  },
+  // #6516 (Stage 11D, Step 0): employee recognition, kudos, and labor discipline record (owner/admin and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_recognition_discipline': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          entry_kind: 'recognition',
+          issued_on: '2026-11-01',
+        },
+      };
+    },
+  },
+  // #6515 (Stage 11C, Step 0): employee employment/income verification letter request (owner/admin and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employment_letter_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          status: 'pending',
+        },
+      };
+    },
+  },
   // #6012 (Stage 9D): 1-time time-limited candidate interview slot-picker capability link storing only SHA-256 token_hash
   // (owners and admins in a user context for creation, listing and cancellation; public candidate slot lookup and atomic single-use consume run through narrow SECURITY DEFINER RPCs; system and agent contexts read and write none).
   'ludy_hr.interview_booking_link': {
@@ -3364,6 +3429,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, period_month: payrollMonth(), kind: 'commission', amount: '1000000', status: 'draft' },
+      };
+    },
+  },
+  // #6514 (Stage 11B, Step 0): annual leave year-end carry-over and unused-leave payout settlement entry (owner/admin management and linked self-employee read in a user context; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.leave_carryover_entry': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          from_year: 2025,
+          to_year: 2026,
+          carried_days: '3',
+          expires_on: '2026-03-31',
+          status: 'preview',
+        },
       };
     },
   },
@@ -3466,6 +3551,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, manager_member_id: o.owner, note_date: `${payrollMonth()}-02`, summary: 'RLS matrix' },
       };
     },
+  },
+  // #6513 (Stage 11A, Step 0): per-org and legal-entity holiday or compensatory workday override (owner/admin write and linked self-employee read in a user context; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.org_holiday_override': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        override_date: hrShiftDate(),
+        kind: 'holiday',
+        label: 'RLS matrix holiday',
+      },
+    }),
   },
   // #4448: employee overtime request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
   'ludy_hr.overtime_request': {
