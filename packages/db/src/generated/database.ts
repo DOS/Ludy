@@ -343,6 +343,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_goal': ProjectsProjectGoalTable;
+  'ludy_projects.project_goal_link': ProjectsProjectGoalLinkTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
@@ -4890,6 +4892,7 @@ export interface KernelTenantTable {
   hr_advance_cap_percent: Generated<string>;
   hr_advance_cap_mode: Generated<string>;
   hr_overtime_annual_cap_hours: Generated<number>;
+  projects_goals_enabled: Generated<boolean>;
 }
 
 /** ludy_kernel.today_mail */
@@ -5711,6 +5714,36 @@ export interface ProjectsProjectCycleTaskHistoryTable {
   joined_at: ColumnType<Date, Date | string | undefined, Date | string>;
   left_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   left_reason: string | null;
+}
+
+/** ludy_projects.project_goal_link */
+export interface ProjectsProjectGoalLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  goal_id: ColumnType<string, string, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  milestone_id: ColumnType<string | null, string | null, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_projects.project_goal */
+export interface ProjectsProjectGoalTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  title: string;
+  description: string | null;
+  quarter: string | null;
+  target_date: string | null;
+  status: Generated<string>;
+  progress_mode: Generated<string>;
+  manual_progress_pct: Generated<string>;
+  owner_user_id: string | null;
+  hr_okr_objective_id: string | null;
+  hr_okr_key_result_id: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_issue_template */

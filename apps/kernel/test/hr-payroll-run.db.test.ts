@@ -1338,6 +1338,7 @@ suite('HR monthly pay run on PostgreSQL (#2531)', () => {
 
   it('(#2720 N2) pins expected runtime grants across all ludy_hr tables so accidental DELETE or table UPDATE grants fail', async () => {
     const EXPECTED_HR_TABLE_GRANTS: Record<string, readonly string[]> = {
+      approval_delegation: ['INSERT', 'SELECT'],
       attendance_correction_request: ['INSERT', 'SELECT'],
       attendance_log: ['INSERT', 'SELECT'],
       attendance_qr_config: ['INSERT', 'SELECT'],
