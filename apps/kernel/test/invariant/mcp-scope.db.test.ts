@@ -99,6 +99,9 @@ const REACHABLE = [
   'crm.mcp.quotes:ludy.read',
   'crm.mcp.quote:ludy.read',
   'crm.mcp.bookings:ludy.read',
+  // The free times of the booking event types (#6490), for a company grant's owner or admin only: per active type its id, slug, title, duration, assignment, location kind, the lead host's zone and at most three
+  // free slots, the slots the public booking page offers; never a host or co-host id, a location value, a description, a booking, a guest or a busy event. Pinned in engage-mcp-crm.db.test.ts.
+  'crm.mcp.booking_slots:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -171,14 +174,6 @@ const EMAIL_READS: readonly string[] = [
   'email.mcp.campaigns:ludy.read',
   'email.mcp.campaign_results:ludy.read',
 ];
-
-// The CRM read of the free times of the booking event types (#6490, epic #3857; ADR-0051; Dy reads when a meeting can be held and proposes a move or a reply with a time that is really free), step 0 of the
-// landing: this list lets the name in before its query exists, so the base copy of this test does not reject it in the next PR (it lets a name in and does not require it). For a company grant's owner or
-// admin only, as every Engage read. `crm.mcp.booking_slots`: per active event type its id, slug, title, duration, assignment, location kind, the lead host's zone and at most three free slots, the very
-// slots the public booking page offers; never a host or co-host id, a fixed video link or other location value, a description, a booking, a guest or a busy event. Its projection pins land in apps/kernel/test/engage-mcp-crm.db.test.ts
-// with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR). It graduates into REACHABLE once its query is registered, when a missing
-// name starts to fail.
-const CRM_READS: readonly string[] = ['crm.mcp.booking_slots:ludy.read'];
 
 // The one command an MCP grant may run (#3227, step 3, owner decision 2026-11-14: one new write scope and exactly one command, "create a draft post for a person to review"). Exactly this one,
 // with exactly this scope: a second command that carries `mcp`, or this one with another scope, fails, and so does its absence.
@@ -275,7 +270,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !CRM_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);
