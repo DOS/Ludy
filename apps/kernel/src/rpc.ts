@@ -86,7 +86,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -209,6 +209,7 @@ import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
+import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import {
   analyzeSignAuditReadiness,
@@ -1088,6 +1089,12 @@ export function createRpcHandler(
   const projectWorkloadCoworker = projectWorkloadAi(
     conversationReader?.projectWorkloadRebalanceAssist
       ? { projectWorkloadRebalanceAssist: conversationReader.projectWorkloadRebalanceAssist.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const projectDeliveryInsightsCoworker = projectDeliveryInsightsAi(
+    conversationReader?.projectDeliveryInsights
+      ? { projectDeliveryInsights: conversationReader.projectDeliveryInsights.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -2405,6 +2412,17 @@ export function createRpcHandler(
           balance: os.hr.payroll.leave.balance.handler(hrQuery('hr.payroll.leave.balance')),
           set: os.hr.payroll.leave.set.handler(hrCommand('hr.payroll.leave.set')),
           delete: os.hr.payroll.leave.delete.handler(hrCommand('hr.payroll.leave.delete')),
+          carryover: {
+            list: os.hr.payroll.leave.carryover.list.handler(hrQuery('hr.payroll.leave.carryover.list')),
+            preview: os.hr.payroll.leave.carryover.preview.handler(hrCommand('hr.payroll.leave.carryover.preview')),
+            commit: os.hr.payroll.leave.carryover.commit.handler(hrCommand('hr.payroll.leave.carryover.commit')),
+            expire: os.hr.payroll.leave.carryover.expire.handler(hrCommand('hr.payroll.leave.carryover.expire')),
+            settle: os.hr.payroll.leave.carryover.settle.handler(hrCommand('hr.payroll.leave.carryover.settle')),
+            settleOffboarding: os.hr.payroll.leave.carryover.settleOffboarding.handler(
+              hrCommand('hr.payroll.leave.carryover.settle_offboarding'),
+            ),
+            cancel: os.hr.payroll.leave.carryover.cancel.handler(hrCommand('hr.payroll.leave.carryover.cancel')),
+          },
         },
         // Where the posting and the payments of an approved month stand (#2532): finance reads its own books and the open proposals; owners and admins.
         settlement: os.hr.payroll.settlement.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.payroll.settlement', input, { actor, orgId }))),
@@ -7917,6 +7935,12 @@ export function createRpcHandler(
             );
           }),
         ),
+        createIssue: os.projects.github.createIssue.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('projects.github.create_issue', rest, { actor, orgId, idempotencyKey });
+          }),
+        ),
       },
       portal: {
         linkList: os.projects.portal.linkList.handler(projectsQuery('projects.portal.link.list')),
@@ -7970,6 +7994,29 @@ export function createRpcHandler(
               source,
               input.language ?? 'vi',
               input.periodLabel,
+            );
+          }),
+        ),
+      },
+      deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
+      delivery: {
+        insights: os.projects.delivery.insights.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectDeliveryInsightsSource>(
+              'projects.project.delivery_insights_source',
+              {
+                projectId: input.projectId,
+                ...(input.cycleId === undefined ? {} : { cycleId: input.cycleId }),
+                ...(input.windowCycles === undefined ? {} : { windowCycles: input.windowCycles }),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectDeliveryInsights(
+              projectDeliveryInsightsCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
             );
           }),
         ),

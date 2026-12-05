@@ -89,6 +89,7 @@ export function HrAbsenceCoverageCard({
   lang: 'vi' | 'en';
 }) {
   const t = useTranslations('hrTeam.absences');
+  const f = useFormat();
   const [brief, setBrief] = useState<HrAbsenceCoverageBrief | null>(null);
 
   const runCoverage = useMutation({
@@ -145,6 +146,18 @@ export function HrAbsenceCoverageCard({
                 <li key={`${idx}:${h}`}>{h}</li>
               ))}
             </ul>
+          )}
+          {brief.carryoverSummary && brief.carryoverSummary.totalEntries > 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="hr-absence-coverage-carryover">
+              {t('carryoverLiability', {
+                year: String(brief.carryoverSummary.toYear),
+                remaining: brief.carryoverSummary.totalRemainingCarriedDays,
+                carried: brief.carryoverSummary.totalCarriedDays,
+                expiring: String(brief.carryoverSummary.expiringSoonEntries),
+                payoutDays: brief.carryoverSummary.totalPayoutDays,
+                payoutAmount: f.money(brief.carryoverSummary.totalPayoutAmount, 'VND'),
+              })}
+            </p>
           )}
         </div>
       )}

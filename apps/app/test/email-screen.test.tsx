@@ -91,6 +91,7 @@ describe('Email E4 UI panels (#541)', () => {
           blocks: [{ type: 'text', text: 'Nội dung {{org_name}}' }],
           publishedVersion: 2,
           archivedAt: null,
+          aiDrafted: false,
           createdAt: '2026-10-20T00:00:00.000Z',
           updatedAt: '2026-10-20T00:00:00.000Z',
           lintIssues: [],

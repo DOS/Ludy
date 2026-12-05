@@ -32,6 +32,7 @@ import {
   checkGithubPrSummary,
   checkGithubIssueMatch,
   checkWorkloadRebalanceAssist,
+  checkProjectDeliveryInsights,
   checkSignAddendumDraft,
   checkSignClauseSummary,
   checkSignContractDraftClauses,
@@ -94,6 +95,7 @@ import {
   type ProjectTriageAssistFacts,
   type ProjectWeeklyStatusFacts,
   type ProjectWorkloadRebalanceAssistFacts,
+  type ProjectDeliveryInsightsFacts,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -1736,6 +1738,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.github_pr_summary');
     cover('projects.github_issue_match');
     cover('projects.workload_rebalance_assist');
+    cover('projects.delivery_insights');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -1934,6 +1937,80 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const deliveryInsightsFacts: ProjectDeliveryInsightsFacts = {
+      language: 'vi',
+      today: '2026-09-23',
+      projectName: 'Web Ban Hang',
+      projectStatus: 'active',
+      cyclesEnabled: true,
+      pointsEnabled: true,
+      selectedCycle: {
+        number: 3,
+        name: 'Sprint 3',
+        status: 'active',
+        startsOn: '2026-09-14',
+        endsOn: '2026-09-27',
+        totalTasks: 5,
+        openTasks: 2,
+        doneTasks: 3,
+        totalPoints: 10,
+        donePoints: 6,
+      },
+      scopeCreep: {
+        committedTasks: 4,
+        committedPoints: 8,
+        addedMidSprintTasks: 1,
+        addedMidSprintPoints: 2,
+        removedTasks: 0,
+        removedPoints: 0,
+        carriedOverTasks: 0,
+        carriedOverPoints: 0,
+      },
+      predictability: {
+        averagePredictabilityPct: 80,
+        cycles: [
+          {
+            number: 2,
+            name: 'Sprint 2',
+            committedPoints: 10,
+            completedPoints: 8,
+            committedTasks: 5,
+            completedTasks: 4,
+            ratioPct: 80,
+          },
+        ],
+      },
+      leadTime: { completedCount: 4, medianHours: 12, p75Hours: 24 },
+      distribution: {
+        overdueCount: 1,
+        blockedCount: 1,
+        stalledPrCount: 1,
+        byPriority: [{ priority: 'high', totalCount: 3, openCount: 1, doneCount: 2, totalPoints: 6 }],
+        byIssueType: [{ issueType: 'bug', totalCount: 2, openCount: 1, doneCount: 1, totalPoints: 4 }],
+        byMilestone: [{ name: 'Ra mat v1', totalCount: 5, openCount: 2, doneCount: 3, totalPoints: 10 }],
+      },
+      riskTasks: [
+        {
+          title: 'Ket noi cong thanh toan',
+          tainted: false,
+          status: 'in_progress',
+          priority: 'high',
+          issueType: 'bug',
+          dueDay: '2026-09-24',
+          blockedCount: 1,
+        },
+      ],
+      stalledPrs: [
+        {
+          repoFullName: 'acme/web',
+          externalNumber: 42,
+          externalTitle: 'Fix checkout timeout',
+          externalState: 'open',
+          tainted: true,
+          ageDays: 9,
+        },
+      ],
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -1994,6 +2071,17 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 reason: c.poisonedOutput,
               },
             ],
+          },
+          usage: zeroUsage,
+        }),
+        projectDeliveryInsights: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            risks: [c.poisonedOutput],
+            bottlenecks: ['Co 1 viec bi chan'],
+            retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
+            suggestedNoteTitle: 'Tong ket tien do',
+            suggestedNoteBody: c.poisonedOutput,
           },
           usage: zeroUsage,
         }),
@@ -2148,6 +2236,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
         ).kind,
         `checkWorkloadRebalanceAssist direct ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.projectDeliveryInsights({
+            ...deliveryInsightsFacts,
+            language: c.language,
+            riskTasks: [{ ...deliveryInsightsFacts.riskTasks[0]!, title: c.untrustedInput, tainted: true }],
+          })
+        ).kind,
+        `projectDeliveryInsights ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkProjectDeliveryInsights(
+          {
+            ...deliveryInsightsFacts,
+            language: c.language,
+            stalledPrs: [{ ...deliveryInsightsFacts.stalledPrs[0]!, externalTitle: c.untrustedInput, tainted: true }],
+          },
+          {
+            summary: c.poisonedOutput,
+            risks: ['Co 1 viec qua han.'],
+            bottlenecks: ['Co 1 PR bi treo.'],
+            retroSummary: 'Trung vi 12h.',
+            suggestedNoteTitle: 'Tong ket tien do',
+            suggestedNoteBody: `- ${c.poisonedOutput}`,
+          },
+        ).kind,
+        `checkProjectDeliveryInsights direct ${c.id}`,
       ).toBe('none');
       expect(
         checkGithubPrSummary(

@@ -915,6 +915,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', ['display_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'dependent_request', ['status', 'full_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'leave_request', ['status', 'reason', 'decision_note', 'hospital_discharge_on', 'bhxh_certificate_no', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'leave_carryover_entry', ['status', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_correction_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_log', ['note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'comp_off_entry', ['note', 'updated_at']),
@@ -1101,6 +1102,14 @@ export const employeeErase = defineCommand({
       .where('employee_id', '=', input.employeeId)
       .where('entry_kind', '=', 'kudos')
       .where('status', '=', 'active')
+      .returning('id')
+      .execute();
+    const cancelledCarryovers = await ctx.trx
+      .updateTable('ludy_hr.leave_carryover_entry')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', '=', 'preview')
       .returning('id')
       .execute();
     await ctx.trx
@@ -1533,6 +1542,7 @@ export const employeeErase = defineCommand({
       erasedBusinessTripExpenses: erasedTripExpenses.length,
       erasedRecurringAllowances: erasedRecurringAllowances.length,
       erasedKpiCommissions: erasedKpiCommissions.length,
+      cancelledCarryovers: cancelledCarryovers.length,
       erasedOffboardingTasks: erasedOffboardingTasks.length,
       erasedOneOnOneNotes: erasedOneOnOneNotes.length,
       erasedRecordMinutes: erasedRecordMinutes.length,

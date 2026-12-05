@@ -18,6 +18,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { buildMinutes, type MinutesModel } from '../lib/minutes.ts';
 import { usePrintInLight } from '../lib/print.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // Reading the results is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -197,7 +198,7 @@ export function MeetingMinutesPage() {
   });
   const org = useQuery(orpc.org.get.queryOptions());
   const back = (
-    <Link to="/o/$slug/meetings/$id" params={{ slug, id }} className="text-sm text-link underline">
+    <Link to="/o/$slug/meetings/$id" params={{ slug, id }} className={`text-sm text-link underline max-md:gap-1 ${PHONE_TARGET}`}>
       <span aria-hidden="true">&larr;</span> {t('minutes.back')}
     </Link>
   );

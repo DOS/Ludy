@@ -77,7 +77,8 @@ describe('MeetingRecordPage before recording', () => {
     expect(html).toContain(RECORDING_NOTICE.text.vi);
     expect(html).toContain(en.meetings.form.noticeCopy);
     expect(html).toContain(en.meetings.form.noticeShowEn);
-    expect(html).toContain('#2585');
+    expect(html).toContain(en.meetings.form.noticeDraft);
+    expect(html).not.toContain('#2585');
     expect(html).toContain(en.meetings.form.inCallChat);
   });
 
