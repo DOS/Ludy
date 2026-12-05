@@ -103,7 +103,8 @@ suite('Projects Wave 13 Slice 1: Real HR OKR Contract Bridge & Toggle-Off Fallba
       [orgId, techStaff, salesStaff],
     );
 
-    const exec = <O>(uid: string, cmd: string, input: unknown, actor = asUser(uid)) =>
+    type TestActor = ReturnType<typeof asUser> | ReturnType<typeof asMfa>;
+    const exec = <O>(uid: string, cmd: string, input: unknown, actor: TestActor = asUser(uid)) =>
       rt.execute<O>(cmd, input, { actor, orgId, idempotencyKey: randomUUID() });
     const query = <O>(uid: string, q: string, input: unknown = {}) =>
       rt.query<O>(q, input, { actor: asUser(uid), orgId });
