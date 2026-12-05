@@ -28,6 +28,15 @@ import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 // Sensitive read that writes an audit row: avoid refetching on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 
+// Guard against SSR unit renders (e.g. meeting-redaction.test.tsx) where runtime config is not loaded yet.
+function projectsInstalled(): boolean {
+  try {
+    return installedModules().includes('projects');
+  } catch {
+    return false;
+  }
+}
+
 export function MeetingPortalUpdate({
   meetingId,
   slug,
@@ -36,7 +45,7 @@ export function MeetingPortalUpdate({
   slug?: string | undefined;
 }) {
   useModulesVersion();
-  const projectsOn = installedModules().includes('projects');
+  const projectsOn = projectsInstalled();
   const sourceQuery = useQuery({
     ...orpc.meetings.portalUpdate.source.queryOptions({ input: { meetingId } }),
     ...READ_ONCE,
