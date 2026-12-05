@@ -690,7 +690,7 @@ export async function proposeSignContractDraftClauses(
 
 export interface PrefillSignStarterFromBriefParams {
   ai: SignAi;
-  runtime: SignAiRuntime;
+  runtime: Pick<Runtime, 'query'> & Partial<Pick<Runtime, 'installed' | 'appOn'>>;
   orgId: string;
   actor: UserActor;
   input: SignDrafterPrefillFromBriefInput;
@@ -698,11 +698,17 @@ export interface PrefillSignStarterFromBriefParams {
   meterOptions?: MeterOptions;
 }
 
+interface OrgMemberSummaryForStarter {
+  userId: string;
+  displayName: string | null;
+  role: string;
+}
+
 interface OrgProfileForStarter {
   name: string;
   taxCode: string | null;
   address: string | null;
-  members?: Array<{ userId: string; displayName: string | null; role: string }>;
+  members?: OrgMemberSummaryForStarter[];
 }
 
 function buildStarterPrefillSummary(
@@ -764,8 +770,8 @@ export async function prefillSignStarterFromBrief(
   // Enforce SIGN_WRITERS access and read AI kill-switch before touching org/CRM data.
   const aiSource = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
   const org = await runtime.query<OrgProfileForStarter>('kernel.org.get', {}, { actor, orgId });
-  const callerMember = org.members?.find((m) => m.userId === actor.userId);
-  const ownerMember = org.members?.find((m) => m.role === 'owner');
+  const callerMember = org.members?.find((m: OrgMemberSummaryForStarter) => m.userId === actor.userId);
+  const ownerMember = org.members?.find((m: OrgMemberSummaryForStarter) => m.role === 'owner');
   const orgRepresentative = callerMember?.displayName ?? ownerMember?.displayName ?? null;
 
   let crmContact: {

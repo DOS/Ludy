@@ -8333,7 +8333,7 @@ export function createRpcHandler(
               throw new DomainError('SIGN_FORBIDDEN', 403, 'Chỉ thành viên có quyền ghi mới cài đặt được mẫu hợp đồng');
             }
             if (!store) {
-              throw new DomainError('SIGN_STORAGE_NOT_CONFIGURED', 503, 'Chưa cấu hình kho lưu trữ tệp cho mẫu hợp đồng');
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Chưa cấu hình kho lưu trữ tệp cho mẫu hợp đồng');
             }
 
             const callerMember = org.members?.find((m) => m.userId === actor.userId);
