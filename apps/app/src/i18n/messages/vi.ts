@@ -26373,6 +26373,7 @@ export const vi = {
         conversations: 'Cho ứng dụng AI xem danh sách cuộc trò chuyện trong Hộp thư',
         seats: 'Cho ứng dụng AI xem các vị trí đang hoạt động trong sơ đồ tổ chức, theo mã và tên',
         saved_replies: 'Cho ứng dụng AI xem các câu trả lời mẫu của hộp thư',
+        party_timeline: 'Cho ứng dụng AI xem dòng thời gian hoạt động của một liên hệ',
         about: 'Cho ứng dụng AI xem tên tổ chức và quyền kết nối của nó',
         engage_reads_notify: 'Báo một lần cho người đã kết nối ứng dụng AI từ trước rằng ứng dụng đó nay còn đọc được Hộp thư, lịch hẹn và quảng cáo',
         grant: {

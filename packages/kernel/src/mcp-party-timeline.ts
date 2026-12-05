@@ -5,7 +5,7 @@
 // Privacy review. What leaves: for one party in the grant's org, at most `limit` (default 20, max 50) activity rows from `ludy_kernel.activity` matching `PARTY_TIMELINE_MCP_KINDS`,
 // ordered oldest-first among the newest matching events, with `partyId`, `items`, `truncated` and `tainted: true`. Each item carries only `id`, `at` (ISO timestamp), `kind`,
 // `summary` (scrubbed with `plainLine` at most 240 characters), `actorType` (`user` | `agent` | `system`) and `actorOrigin` (`ui` | `mcp`). Never returned: unlisted or custom/sensitive
-// activity kinds, private notes or `ludy_notes.note` bodies, `member_profiles()` / member names or emails, raw `actor_id` / `agent_id`, `recordType`, or another org's records.
+// activity kinds, private notes or Notes module note bodies, `member_profiles()` / member names or emails, raw `actor_id` / `agent_id`, `recordType`, or another org's records.
 // Row-level security (`org_id` and `le_scope`) and the explicit `org_id` filter keep other orgs and out-of-scope rows out. The read writes nothing, calls no model and moves no money.
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';

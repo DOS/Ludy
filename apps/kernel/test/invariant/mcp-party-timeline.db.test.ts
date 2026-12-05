@@ -43,8 +43,9 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
   let runtime: Runtime;
   let orgA = '';
   let orgB = '';
-  const users: Record<string, string> = {};
-  const parties: Record<string, string> = {};
+  const users = { owner: '', admin: '', member: '', viewer: '', foreign: '' };
+  type RoleKey = keyof typeof users;
+  const parties = { a: '', many: '', empty: '', b: '' };
   let agentA = '';
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
@@ -64,7 +65,7 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
     userId: string,
     kind: 'company' | 'member',
     scopes: readonly string[] = ['ludy.read', 'ludy.engage.write'],
-    dbScopes: readonly string[] = kind === 'member' || scopes.length === 0 ? ['ludy.read'] : scopes,
+    dbScopes: readonly string[] = kind === 'member' || !scopes.includes('ludy.read') ? ['ludy.read'] : scopes,
   ): Promise<UserActor> {
     const id = randomUUID();
     counter += 1;
@@ -76,12 +77,12 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
     return { type: 'user', userId, aal: 'aal1', mcp: { grantId: id, clientId: `client-${counter}`, clientName: 'Test client', scopes, kind } };
   }
 
-  const asEngage = async (who: string, kind: 'company' | 'member' = 'company', org = orgA, scopes: readonly string[] = ['ludy.read', 'ludy.engage.write']) => ({
-    actor: await grant(org, users[who] as string, kind, scopes),
+  const asEngage = async (who: RoleKey, kind: 'company' | 'member' = 'company', org = orgA, scopes: readonly string[] = ['ludy.read', 'ludy.engage.write']) => ({
+    actor: await grant(org, users[who], kind, scopes),
     orgId: org,
   });
-  const browser = (who: string, org = orgA) => ({ actor: { type: 'user', userId: users[who] as string, aal: 'aal1' } as UserActor, orgId: org });
-  const readTimeline = async (input: unknown, who = 'owner', org = orgA, kind: 'company' | 'member' = 'company', scopes: readonly string[] = ['ludy.read', 'ludy.engage.write']) =>
+  const browser = (who: RoleKey, org = orgA) => ({ actor: { type: 'user', userId: users[who], aal: 'aal1' } as UserActor, orgId: org });
+  const readTimeline = async (input: unknown, who: RoleKey = 'owner', org = orgA, kind: 'company' | 'member' = 'company', scopes: readonly string[] = ['ludy.read', 'ludy.engage.write']) =>
     runtime.query<McpPartyTimeline>('kernel.mcp.party_timeline', input, await asEngage(who, kind, org, scopes));
 
   async function refusal(promise: Promise<unknown>): Promise<DomainError> {
@@ -102,12 +103,12 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
 
   async function insertActivity(opts: {
     org: string;
-    recordType?: string;
+    recordType?: string | undefined;
     recordId: string;
     kind: string;
     summary: string;
-    actorId?: string | null;
-    agentId?: string | null;
+    actorId?: string | null | undefined;
+    agentId?: string | null | undefined;
     occurredAt: string;
   }): Promise<string> {
     const id = randomUUID();
@@ -141,7 +142,7 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
       commands: kernelCommands,
       queries: kernelQueries({ inboundDomain: null }),
     });
-    for (const key of ['owner', 'admin', 'member', 'viewer', 'foreign']) {
+    for (const key of ['owner', 'admin', 'member', 'viewer', 'foreign'] as const) {
       users[key] = await upsertIdentity(db, {
         issuer: 'mcp-party-timeline',
         subject: key,
@@ -149,7 +150,7 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
         name: `Secret Name ${key}`,
       });
     }
-    const asUser = (who: string): UserActor => ({ type: 'user', userId: users[who] as string, aal: 'aal1' });
+    const asUser = (who: RoleKey): UserActor => ({ type: 'user', userId: users[who], aal: 'aal1' });
     orgA = (await createOrg(runtime, asUser('owner'), 'Org A')).orgId;
     orgB = (await createOrg(runtime, asUser('foreign'), 'Org B')).orgId;
     await sqlAdmin(
@@ -385,13 +386,18 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
     expect(readOnly.status).toBe(403);
     expect(readOnly.code).toBe('FORBIDDEN');
 
+    // Grant holding only `ludy.engage.write` without `ludy.read` -> 403 mcp_scope.
+    const writeWithoutRead = await refusal(readTimeline({ partyId: parties.a }, 'owner', orgA, 'company', ['ludy.engage.write']));
+    expect(writeWithoutRead.status).toBe(403);
+    expect(writeWithoutRead.details).toMatchObject({ rule: 'mcp_scope' });
+
     // No scope -> 403 mcp_scope.
     const noScope = await refusal(readTimeline({ partyId: parties.a }, 'owner', orgA, 'company', []));
     expect(noScope.status).toBe(403);
     expect(noScope.details).toMatchObject({ rule: 'mcp_scope' });
 
     // Member-bound grant -> 403 FORBIDDEN even for owner/admin holding `ludy.engage.write`.
-    for (const who of ['owner', 'admin', 'member', 'viewer']) {
+    for (const who of ['owner', 'admin', 'member', 'viewer'] as const) {
       const err = await refusal(readTimeline({ partyId: parties.a }, who, orgA, 'member'));
       expect(err.status, `member-bound ${who}`).toBe(403);
       expect(err.code, `member-bound ${who}`).toBe('FORBIDDEN');
@@ -403,7 +409,7 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
     expect(nonMcp.code).toBe('FORBIDDEN');
 
     // Non-owner/admin company grant -> refused (401 or 403).
-    for (const who of ['member', 'viewer']) {
+    for (const who of ['member', 'viewer'] as const) {
       expect([401, 403], `company ${who}`).toContain((await refusal(readTimeline({ partyId: parties.a }, who))).status);
     }
   });
