@@ -106,7 +106,13 @@ import { signKycCommands } from './kyc.ts';
 import { resolveSealedContractValueFromFields, signObligationCommands } from './obligations.ts';
 import { signPlaybookCommands } from './playbook.ts';
 import { signProfileCommands } from './profiles.ts';
-import { normalizeSignReminderText, readOrgReminderDefaults, signReminderCommands } from './reminders.ts';
+import {
+  envelopeCadenceColumnsOf,
+  normalizeSignReminderText,
+  readOrgReminderDefaults,
+  resolveDefaultEnvelopeExpiry,
+  signReminderCommands,
+} from './reminders.ts';
 import { signTemplateCommands } from './templates.ts';
 import { envelopeCadenceRemindSweep, envelopePreExpiryRemindSweep } from './today-and-reminders.ts';
 import { enqueueSignWebhookEvent, signWebhookCommands } from './webhooks.ts';
@@ -264,7 +270,8 @@ export const envelopeCreate = defineCommand({
       throw new DomainError('SIGN_INVALID_SOURCE', 422, 'Linked envelopes require sourceId');
     }
     assertCanCreateEnvelopeForSource(ctx, input.sourceKind);
-    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
+    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
+    const expiresAt = resolveDefaultEnvelopeExpiry(input.expiresAt, reminderDefaults.default_expiry_days, ctx.now);
     assertValidEnvelopeExpiry(expiresAt, ctx.now);
     await assertCanCreateMeetingMinutesEnvelope(ctx, input.sourceKind, sourceId);
     await assertCanUseProjectAcceptanceSource(ctx, input.sourceKind, sourceId);
@@ -282,8 +289,6 @@ export const envelopeCreate = defineCommand({
     if (input.sourceDocxSha256) {
       await verifySourceDocxProvenance(ctx, input.sourceDocxSha256, file.sha256);
     }
-
-    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
 
     const row = await insertEnvelopeGuardingProjectAcceptance(input.sourceKind, () =>
       ctx.trx
@@ -304,8 +309,8 @@ export const envelopeCreate = defineCommand({
           source_sha256: file.sha256,
           inspect_status: 'pending',
           expires_at: expiresAt,
-          auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? true,
-          ...reminderDefaults,
+          auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? reminderDefaults.auto_remind_before_expiry_default,
+          ...envelopeCadenceColumnsOf(reminderDefaults),
           created_by: userId,
           created_at: ctx.now,
           updated_at: ctx.now,
@@ -457,7 +462,8 @@ export const envelopeCreateFollowup = defineCommand({
     const childSourceId = parent.source_kind === 'hr_contract' ? parent.source_id : null;
     assertCanCreateEnvelopeForSource(ctx, childSourceKind);
 
-    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
+    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
+    const expiresAt = resolveDefaultEnvelopeExpiry(input.expiresAt, reminderDefaults.default_expiry_days, ctx.now);
     assertValidEnvelopeExpiry(expiresAt, ctx.now);
 
     const file = await requireSignSourceFile(ctx, input.sourceFileId);
@@ -497,7 +503,8 @@ export const envelopeCreateFollowup = defineCommand({
         source_sha256: file.sha256,
         inspect_status: 'pending',
         expires_at: expiresAt,
-        auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? true,
+        auto_remind_before_expiry: input.autoRemindBeforeExpiry ?? reminderDefaults.auto_remind_before_expiry_default,
+        ...envelopeCadenceColumnsOf(reminderDefaults),
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
