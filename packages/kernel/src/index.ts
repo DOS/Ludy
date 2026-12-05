@@ -54,7 +54,7 @@ export { zMcpPartiesInput } from './mcp.ts';
 export { zMcpConversationsInput, zMcpConversationInput } from './mcp-conversations.ts';
 export { zMcpSavedRepliesInput } from './mcp-saved-replies.ts';
 export { zMcpSeatsInput } from './mcp-seats.ts';
-export { mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpPartyCreate } from './mcp-write.ts';
+export { mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpPartyCreate, mcpPartyFillContact } from './mcp-write.ts';
 export { MCP_PROPOSAL_NOTICE_SWEEP_MS, sweepMcpProposalNotices } from './mcp-proposal-notice.ts';
 export { MCP_ENGAGE_READS_NOTICE_SWEEP_MS, sweepMcpEngageReadsNotices } from './mcp-engage-reads-notice.ts';
 export { MCP_WAKE_PROVIDER, type McpWakeCredential, type McpWakeDeliveryRow, type McpWakeLinePlan, type McpWakeMinutesTargets, type McpWakeTargetRow } from './mcp-wake.ts';

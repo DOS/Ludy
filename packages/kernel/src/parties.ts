@@ -17,12 +17,14 @@ import {
   normalizeTaxCode,
   zId,
   zPartyCreate,
+  zPartyFillContact,
   zPartyKind,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { kernelManifest } from './manifest.ts';
 import { seesEveryEntity } from './file-status.ts';
 import { normalizeAddress } from './org-address.ts';
+import { ERASED_PARTY_NAME } from './personal-data.ts';
 
 const PARTY = kernelManifest.tables.ludy_kernel.party;
 
@@ -316,6 +318,98 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
   });
   await ctx.activity('kernel.party', created.id, 'party.created', 'Thêm liên hệ');
   return { partyId: created.id, version: created.version };
+}
+
+// Fills a missing email and/or phone on an existing party from an Inbox conversation (#6626): validates format deterministically,
+// verifies the conversation exists in the org and belongs to this party (or is unlinked), refuses merged duplicates and erased
+// contacts, and refuses completely without writing if any requested field already has a value on file. Audit and timeline stay PII-free.
+export async function fillPartyContactFromConversation(
+  ctx: CommandContext,
+  input: z.infer<typeof zPartyFillContact>,
+): Promise<{ partyId: string; version: number; filledFields: Array<'email' | 'phone'> }> {
+  let email: string | undefined;
+  if (input.email !== undefined) {
+    const normalized = normalizeEmail(input.email);
+    if (!normalized) throw new DomainError('INVALID_EMAIL', 422, 'Email không hợp lệ');
+    email = normalized;
+  }
+  let phone: string | undefined;
+  if (input.phone !== undefined) {
+    const normalized = normalizePhone(input.phone);
+    if (!normalized) {
+      throw new DomainError('INVALID_PHONE', 422, 'Số điện thoại không hợp lệ: chữ số, dấu cách, dấu +, -, . và ngoặc, tối đa 30 ký tự');
+    }
+    phone = normalized;
+  }
+  if (email === undefined && phone === undefined) {
+    throw new DomainError('INVALID_CONTACT_INPUT', 422, 'Cần cung cấp ít nhất email hoặc số điện thoại');
+  }
+
+  const partyId = input.partyId.toLowerCase();
+  const conversationId = input.conversationId.toLowerCase();
+
+  const conversation = await ctx.trx
+    .selectFrom('ludy_kernel.conversation')
+    .select(['id', 'party_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', conversationId)
+    .executeTakeFirst();
+  if (!conversation) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
+  if (conversation.party_id !== null && conversation.party_id.toLowerCase() !== partyId) {
+    throw new DomainError('CONVERSATION_PARTY_MISMATCH', 409, 'Hội thoại này đang gắn với một liên hệ khác');
+  }
+
+  const party = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', 'name', 'email', 'phone', 'duplicate_of', 'version'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', partyId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
+  if (party.duplicate_of !== null) {
+    throw new DomainError('PARTY_IS_DUPLICATE', 409, 'Liên hệ này đã được gộp vào một liên hệ khác; hãy cập nhật liên hệ được giữ lại', {
+      keepId: party.duplicate_of,
+    });
+  }
+  const erasedContactPoint = await ctx.trx
+    .selectFrom('ludy_kernel.contact_point')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('party_id', '=', party.id)
+    .where('erased_at', 'is not', null)
+    .limit(1)
+    .executeTakeFirst();
+  if (party.name === ERASED_PARTY_NAME || erasedContactPoint !== undefined) {
+    throw new DomainError('PARTY_ERASED', 409, 'Liên hệ này đã bị xóa dữ liệu cá nhân theo yêu cầu nên không thể bổ sung thông tin');
+  }
+
+  if ((email !== undefined && party.email !== null) || (phone !== undefined && party.phone !== null)) {
+    throw new DomainError('PARTY_FIELD_EXISTS', 409, 'Liên hệ này đã có thông tin liên hệ; không thể ghi đè giá trị hiện có');
+  }
+
+  const patch: { email?: string; phone?: string } = {};
+  const filledFields: Array<'email' | 'phone'> = [];
+  if (email !== undefined) {
+    patch.email = email;
+    filledFields.push('email');
+  }
+  if (phone !== undefined) {
+    patch.phone = phone;
+    filledFields.push('phone');
+  }
+
+  const updated = await ctx.trx
+    .updateTable('ludy_kernel.party')
+    .set({ ...patch, version: party.version + 1, updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', party.id)
+    .returning('version')
+    .executeTakeFirstOrThrow();
+
+  await ctx.activity('kernel.party', party.id, 'party.updated', 'Bổ sung thông tin liên hệ');
+  ctx.audit({ partyId: party.id, conversationId: conversation.id, filledFields });
+  return { partyId: party.id, version: updated.version, filledFields };
 }
 
 async function syncPartyEmailContactPoint(ctx: CommandContext, partyId: string, rawEmail: string): Promise<void> {

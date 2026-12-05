@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Database and runtime invariants for filling a missing contact email or phone from an Inbox conversation (#6626, epic #3857, ADR-0051):
+// - ludy_kernel.mcp_write_row_ok allows narrow null-fill UPDATEs on ludy_kernel.party only with version = old.version + 1, unmerged (duplicate_of IS NULL),
+//   not forgotten (name <> 'Đã xóa theo yêu cầu'), never overwriting a non-null email/phone, never clearing a field, and touching no other column;
+// - in the live sealed mcp_engage_write context, agent_write_guard enforces the same bounds row by row;
+// - kernel.mcp.party_fill_contact validates email/phone deterministically, verifies the conversation under RLS, honours erasure (both ERASED_PARTY_NAME and
+//   erased contact_point rows), refuses merged duplicates and overwrites with zero write, refuses read-only and member-bound grants, and keeps raw PII out
+//   of audit_event and activity.summary.
+// Part of the invariant suite; imports only package code under test and ./fixtures/*. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { ERASED_PARTY_NAME, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const ENGAGE = 'ludy.engage.write';
+const REFUSED = /AGENT_FORBIDDEN|[A-Z_]+_FORBIDDEN|permission denied|row-level security|violates|NO_ROW/;
+
+suite('filling missing contact details via MCP (#6626)', () => {
+  const dbName = `ludy_test_mcp_party_fill_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let runtime: Runtime;
+  let orgA = '';
+  let orgB = '';
+  const users = { ownerA: '', adminA: '', memberA: '', ownerB: '' };
+  let channelA = '';
+  let channelB = '';
+  let identA = '';
+  let identB = '';
+  let convUnlinkedA = '';
+  let convLinkedA = '';
+  let convOtherPartyA = '';
+  let convB = '';
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const q = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+  const asApp = async () => {
+    const url = new URL(adminUrl);
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    url.password = 'test-app-pw';
+    const c = createDbClient({ connectionString: url.toString() }, dbIds);
+    await c.connect();
+    return c;
+  };
+  async function grant(org: string, user: string, scopes: string[] = ['ludy.read', ENGAGE], kind: 'company' | 'member' = 'company') {
+    const id = randomUUID();
+    await q(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $5, 'Dy test client', 'client.example.com', $6::text[], $4, now(), now() + interval '30 days', $3, $7, $8)`,
+      [org, id, user, `oauth-${id}`, `client-${id}`, scopes, kind, kind === 'member' ? user : null],
+    );
+    return id;
+  }
+  const mcpActor = (userId: string, grantId: string, scopes: string[] = ['ludy.read', ENGAGE], kind: 'company' | 'member' = 'company'): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal1',
+    mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Dy test client', scopes, kind },
+  });
+  async function refusal(promise: Promise<unknown>): Promise<DomainError> {
+    try {
+      await promise;
+    } catch (error) {
+      expect(error).toBeInstanceOf(DomainError);
+      return error as DomainError;
+    }
+    throw new Error('expected a refusal');
+  }
+  async function inWrite<T>(grantId: string, fn: (attempt: (sql: string, params?: unknown[]) => Promise<string | null>, c: pg.Client) => Promise<T>): Promise<T> {
+    const c = await asApp();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)`, [orgA, grantId, ENGAGE]);
+      let n = 0;
+      const attempt = async (sqlText: string, params: unknown[] = []) => {
+        const sp = `sp_${n++}`;
+        await c.query(`SAVEPOINT ${sp}`);
+        try {
+          const done = await c.query(sqlText, params);
+          await c.query(`RELEASE SAVEPOINT ${sp}`);
+          return /^\s*(UPDATE|DELETE)/i.test(sqlText) && done.rowCount === 0 ? 'NO_ROW' : null;
+        } catch (error) {
+          await c.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+          return (error as Error).message;
+        }
+      };
+      return await fn(attempt, c);
+    } finally {
+      await c.query('ROLLBACK').catch(() => {});
+      await c.end();
+    }
+  }
+  async function createParty(org: string, fields: { name?: string; email?: string | null; phone?: string | null; duplicateOf?: string | null } = {}) {
+    const id = randomUUID();
+    await q(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone, duplicate_of, source_trust)
+       VALUES ($1, $2, 'person', $3, $4, $5, $6, 'user')`,
+      [org, id, fields.name ?? 'Khách hàng', fields.email ?? null, fields.phone ?? null, fields.duplicateOf ?? null],
+    );
+    return id;
+  }
+
+  beforeAll(async () => {
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    const url = new URL(adminUrl);
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    url.password = 'test-app-pw';
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
+    pools.push(pool);
+    const db = createDb(pool);
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: 'in.test' })],
+    });
+    for (const key of Object.keys(users) as Array<keyof typeof users>) {
+      users[key] = await upsertIdentity(db, { issuer: 'mcp-party-fill', subject: key, email: `${key}@mcp-party-fill.test`, name: null });
+    }
+    orgA = (await createOrg(runtime, { type: 'user', userId: users.ownerA, aal: 'aal1' }, 'Org A')).orgId;
+    orgB = (await createOrg(runtime, { type: 'user', userId: users.ownerB, aal: 'aal1' }, 'Org B')).orgId;
+    await q(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [orgA, users.adminA, users.memberA]);
+
+    channelA = randomUUID();
+    channelB = randomUUID();
+    identA = randomUUID();
+    identB = randomUUID();
+    convUnlinkedA = randomUUID();
+    convLinkedA = randomUUID();
+    convOtherPartyA = randomUUID();
+    convB = randomUUID();
+    const otherPartyA = await createParty(orgA, { name: 'Khách khác' });
+
+    await q(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'facebook_page', 'ext-a', 'Trang A', $3), ($4, $5, 'facebook_page', 'ext-b', 'Trang B', $6)`,
+      [orgA, channelA, users.ownerA, orgB, channelB, users.ownerB],
+    );
+    await q(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name)
+       VALUES ($1, $2, 'facebook', 'u-a-1', 'Khách A'), ($3, $4, 'facebook', 'u-b-1', 'Khách B')`,
+      [orgA, identA, orgB, identB],
+    );
+    await q(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, last_seq, last_message_at, last_inbound_at)
+       VALUES
+         ($1, $2, $3, 'direct', 't-unlinked', $4, NULL, 1, now(), now()),
+         ($1, $5, $3, 'direct', 't-linked', $4, NULL, 1, now(), now()),
+         ($1, $6, $3, 'direct', 't-other', $4, $7, 1, now(), now()),
+         ($8, $9, $10, 'direct', 't-b', $11, NULL, 1, now(), now())`,
+      [orgA, convUnlinkedA, channelA, identA, convLinkedA, convOtherPartyA, otherPartyA, orgB, convB, channelB, identB],
+    );
+  }, 240_000);
+
+  afterAll(async () => {
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('pins mcp_write_row_ok and live agent_write_guard bounds on ludy_kernel.party', async () => {
+    const ok = async (kind: string, op: string, oldRow: object | null, newRow: object | null): Promise<boolean> => {
+      const { rows } = await q<{ ok: boolean }>(
+        `SELECT ludy_kernel.mcp_write_row_ok($1, 'ludy_kernel.party', $2, $3::jsonb, $4::jsonb, $5::uuid) AS ok`,
+        [kind, op, oldRow && JSON.stringify(oldRow), newRow && JSON.stringify(newRow), users.ownerA],
+      );
+      return rows[0]?.ok === true;
+    };
+    const base = { name: 'Khách A', email: null, phone: null, duplicate_of: null, version: 1, updated_at: '2026-12-05T00:00:00Z' };
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 2, updated_at: '2026-12-05T00:01:00Z' })).toBe(true);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, phone: '0901234567', version: 2 })).toBe(true);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', phone: '0901234567', version: 2 })).toBe(true);
+    // Refuses missing version bump, overwrites, clearing, other columns, merged duplicates, erased parties, no-ops, and other contexts.
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 1 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 3 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, email: 'old@example.com' }, { ...base, email: 'new@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, phone: '0901111111' }, { ...base, phone: '0902222222', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, email: 'old@example.com' }, { ...base, email: null, version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, name: 'Đổi tên', email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, tax_code: '0101234564', email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, source_trust: 'user', email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, duplicate_of: randomUUID() }, { ...base, duplicate_of: randomUUID(), email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, name: ERASED_PARTY_NAME }, { ...base, name: ERASED_PARTY_NAME, email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, version: 2 })).toBe(false);
+    expect(await ok('mcp_ads_draft', 'UPDATE', base, { ...base, email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'DELETE', base, null)).toBe(false);
+
+    // Live SQL guard inside enter_mcp_company_write_context.
+    const g = await grant(orgA, users.ownerA);
+    const keepId = await createParty(orgA, { name: 'Giữ lại' });
+    const partyId = await createParty(orgA, { name: 'Khách thật', email: 'co@example.com' });
+    const dupId = await createParty(orgA, { name: 'Khách trùng', duplicateOf: keepId });
+    const erasedId = await createParty(orgA, { name: ERASED_PARTY_NAME });
+    await inWrite(g, async (attempt) => {
+      expect(await attempt(`UPDATE ludy_kernel.party SET phone = '0901234567', version = version + 1, updated_at = now() WHERE org_id = $1 AND id = $2`, [orgA, partyId])).toBeNull();
+      for (const [label, sqlText, params] of [
+        ['without version bump', `UPDATE ludy_kernel.party SET email = 'doi@example.com' WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
+        ['overwriting existing email', `UPDATE ludy_kernel.party SET email = 'khac@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, partyId]],
+        ['changing name', `UPDATE ludy_kernel.party SET name = 'Đổi tên', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
+        ['changing tax_code', `UPDATE ludy_kernel.party SET tax_code = '0312345678', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
+        ['changing source_trust', `UPDATE ludy_kernel.party SET source_trust = 'external', email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
+        ['changing duplicate_of', `UPDATE ludy_kernel.party SET duplicate_of = $3, email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId, partyId]],
+        ['updating merged duplicate', `UPDATE ludy_kernel.party SET email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, dupId]],
+        ['updating erased contact', `UPDATE ludy_kernel.party SET email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, erasedId]],
+      ] as const) {
+        const res = await attempt(sqlText, params as unknown[]);
+        expect(res, label).not.toBeNull();
+        expect(res as string, label).toMatch(REFUSED);
+      }
+    });
+  });
+
+  it('fills missing phone, email, or both via kernel.mcp.party_fill_contact and keeps raw PII out of audit and activity', async () => {
+    const g = await grant(orgA, users.ownerA);
+    const actor = mcpActor(users.ownerA, g);
+
+    const partyOne = await createParty(orgA, { name: 'Chị Lan' });
+    await q(`UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2`, [orgA, convLinkedA, partyOne]);
+    const phoneInput = ' 090 123 4567 ';
+    const r1 = await runtime.execute<{ partyId: string; version: number; filledFields: string[] }>(
+      'kernel.mcp.party_fill_contact',
+      { partyId: partyOne, conversationId: convLinkedA, phone: phoneInput },
+      { actor, orgId: orgA },
+    );
+    expect(r1).toEqual({ partyId: partyOne, version: 2, filledFields: ['phone'] });
+
+    const emailInput = ' lan.nguyen@example.com ';
+    const r2 = await runtime.execute<{ partyId: string; version: number; filledFields: string[] }>(
+      'kernel.mcp.party_fill_contact',
+      { partyId: partyOne, conversationId: convLinkedA, email: emailInput },
+      { actor, orgId: orgA },
+    );
+    expect(r2).toEqual({ partyId: partyOne, version: 3, filledFields: ['email'] });
+
+    const rowOne = (await q<{ email: string; phone: string; version: number }>(`SELECT email, phone, version FROM ludy_kernel.party WHERE id = $1`, [partyOne])).rows[0];
+    expect(rowOne).toEqual({ email: 'lan.nguyen@example.com', phone: '090 123 4567', version: 3 });
+
+    // Filling both at once from an unlinked conversation of the same org.
+    const partyTwo = await createParty(orgA, { name: 'Anh Minh' });
+    const bothEmail = 'minh.tran@example.com';
+    const bothPhone = '+84 912 345 678';
+    const r3 = await runtime.execute<{ partyId: string; version: number; filledFields: string[] }>(
+      'kernel.mcp.party_fill_contact',
+      { partyId: partyTwo, conversationId: convUnlinkedA, email: bothEmail, phone: bothPhone },
+      { actor, orgId: orgA },
+    );
+    expect(r3).toEqual({ partyId: partyTwo, version: 2, filledFields: ['email', 'phone'] });
+
+    // Audit & timeline carry ids and field names only, zero raw email or phone.
+    const audits = (
+      await q<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.mcp.party_fill_contact' AND outcome = 'ok' ORDER BY id`,
+        [orgA],
+      )
+    ).rows;
+    expect(audits).toHaveLength(3);
+    expect(audits[0]?.detail).toMatchObject({ mcpCall: true, mcpGrant: g, partyId: partyOne, conversationId: convLinkedA, filledFields: ['phone'] });
+    expect(audits[2]?.detail).toMatchObject({ mcpCall: true, mcpGrant: g, partyId: partyTwo, conversationId: convUnlinkedA, filledFields: ['email', 'phone'] });
+    const auditBlob = JSON.stringify(audits);
+    for (const pii of ['090 123 4567', 'lan.nguyen@example.com', 'minh.tran@example.com', '+84 912 345 678']) {
+      expect(auditBlob).not.toContain(pii);
+    }
+    const activities = (
+      await q<{ summary: string; actor_id: string | null; agent_id: string | null; actor_origin: string }>(
+        `SELECT summary, actor_id, agent_id, actor_origin FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = ANY($2::uuid[]) ORDER BY occurred_at`,
+        [orgA, [partyOne, partyTwo]],
+      )
+    ).rows;
+    expect(activities.length).toBe(3);
+    for (const act of activities) {
+      expect(act.summary).toBe('Bổ sung thông tin liên hệ');
+      expect(act.actor_id).toBe(users.ownerA);
+      expect(act.agent_id).toBeNull();
+      expect(act.actor_origin).toBe('mcp');
+    }
+  });
+
+  it('refuses overwrites, bad formats, erased/merged contacts, mismatched/foreign threads, and unauthorized grants', async () => {
+    const g = await grant(orgA, users.ownerA);
+    const actor = mcpActor(users.ownerA, g);
+
+    // Non-overwrite: refuses completely with zero write even when the other field is null.
+    const hasEmail = await createParty(orgA, { name: 'Có email', email: 'co@example.com', phone: null });
+    const errOverwrite = await refusal(
+      runtime.execute('kernel.mcp.party_fill_contact', { partyId: hasEmail, conversationId: convUnlinkedA, email: 'moi@example.com', phone: '0909999999' }, { actor, orgId: orgA }),
+    );
+    expect([errOverwrite.status, errOverwrite.code]).toEqual([409, 'PARTY_FIELD_EXISTS']);
+    expect((await q<{ phone: string | null; version: number }>(`SELECT phone, version FROM ludy_kernel.party WHERE id = $1`, [hasEmail])).rows[0]).toEqual({ phone: null, version: 1 });
+
+    const hasPhone = await createParty(orgA, { name: 'Có sđt', email: null, phone: '0901111222' });
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: hasPhone, conversationId: convUnlinkedA, phone: '0903333444' }, { actor, orgId: orgA }))).code).toBe('PARTY_FIELD_EXISTS');
+
+    // Deterministic validation (422).
+    const emptyParty = await createParty(orgA, { name: 'Khách trống' });
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: 'not-an-email' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: '   ' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: 'abc' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: '' }, { actor, orgId: orgA }))).status).toBe(422);
+
+    // Erased (forgotten) contact + documented party with erased contact_point.
+    const forgotten = await createParty(orgA, { name: ERASED_PARTY_NAME });
+    const errForgotten = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: forgotten, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor, orgId: orgA }));
+    expect([errForgotten.status, errForgotten.code]).toEqual([409, 'PARTY_ERASED']);
+
+    const documentedErased = await createParty(orgA, { name: 'Công ty có hóa đơn đã xóa email' });
+    await q(
+      `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, erased_at)
+       VALUES ($1, $2, 'email', NULL, now())`,
+      [orgA, documentedErased],
+    );
+    const errDocErased = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: documentedErased, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor, orgId: orgA }));
+    expect([errDocErased.status, errDocErased.code]).toEqual([409, 'PARTY_ERASED']);
+
+    // Merged duplicate.
+    const merged = await createParty(orgA, { name: 'Bản trùng', duplicateOf: emptyParty });
+    const errMerged = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: merged, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor, orgId: orgA }));
+    expect([errMerged.status, errMerged.code]).toEqual([409, 'PARTY_IS_DUPLICATE']);
+
+    // Conversation linked to another party -> 409 CONVERSATION_PARTY_MISMATCH.
+    const errMismatch = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convOtherPartyA, email: 'x@example.com' }, { actor, orgId: orgA }));
+    expect([errMismatch.status, errMismatch.code]).toEqual([409, 'CONVERSATION_PARTY_MISMATCH']);
+
+    // Conversation of another org -> 404 CONVERSATION_NOT_FOUND; party of another org -> 404 PARTY_NOT_FOUND.
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convB, email: 'x@example.com' }, { actor, orgId: orgA }))).status).toBe(404);
+    const foreignParty = await createParty(orgB, { name: 'Khách Org B' });
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: foreignParty, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor, orgId: orgA }))).status).toBe(404);
+
+    // Read-only grant & member-bound grant refused.
+    const readGrant = await grant(orgA, users.ownerA, ['ludy.read']);
+    const errRead = await refusal(
+      runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor: mcpActor(users.ownerA, readGrant, ['ludy.read']), orgId: orgA }),
+    );
+    expect([errRead.status, errRead.code, errRead.details]).toEqual([403, 'FORBIDDEN', expect.objectContaining({ rule: 'mcp_scope' })]);
+
+    const memberGrant = await grant(orgA, users.memberA, ['ludy.member.read'], 'member');
+    const errMember = await refusal(
+      runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor: mcpActor(users.memberA, memberGrant, ['ludy.member.read', ENGAGE], 'member'), orgId: orgA }),
+    );
+    expect(errMember.status).toBe(403);
+  });
+});
