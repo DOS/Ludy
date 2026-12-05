@@ -123,12 +123,169 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   await expect(page.getByTestId('view-toggle-list')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('task-filter-sort')).toHaveValue('priority:desc');
 
+  // Reset to All and add a 4th task so we have distinct (priority, issueType) pairs for #6508
+  await page.getByTestId('project-saved-view-all').click();
+  await expect(page.getByTestId('project-board')).toBeVisible();
+  await page.getByTestId('quick-add-todo').click();
+  const deltaForm = page.getByTestId('quick-add-form-todo');
+  await deltaForm.getByLabel('Tên việc').fill('Task Delta');
+  await deltaForm.getByRole('button', { name: 'Thêm', exact: true }).click();
+  await expect(deltaForm).toBeHidden();
+
+  const boardCard = (title: string) =>
+    page.locator('[data-testid="project-board"] [data-testid="project-task-card"]', { hasText: title });
+
+  const setMetaViaBulk = async (
+    title: string,
+    priority: 'urgent' | 'high' | 'low',
+    priorityLabel: string,
+    issueType: 'bug' | 'feature' | 'improvement',
+    issueTypeLabel: string,
+  ) => {
+    await boardCard(title).getByTestId('task-bulk-select').click();
+    await expect(bulkBar).toBeVisible();
+    await page.getByTestId('bulk-priority-select').selectOption(priority);
+    await page.getByTestId('bulk-issue-type-select').selectOption(issueType);
+    await page.getByTestId('bulk-apply-button').click();
+    await expect(bulkBar).toBeHidden();
+    await expect(boardCard(title).getByTestId('task-priority-badge')).toContainText(priorityLabel);
+    await expect(boardCard(title).getByTestId('task-issue-type-badge')).toContainText(issueTypeLabel);
+  };
+
+  await setMetaViaBulk('Task Alpha', 'high', 'Cao', 'bug', 'Lỗi');
+  await setMetaViaBulk('Task Beta', 'urgent', 'Khẩn cấp', 'feature', 'Tính năng');
+  await setMetaViaBulk('Task Gamma', 'low', 'Thấp', 'improvement', 'Cải tiến');
+  await setMetaViaBulk('Task Delta', 'high', 'Cao', 'improvement', 'Cải tiến');
+
+  const boardCards = page.locator('[data-testid="project-board"] [data-testid="project-task-card"]');
+  await expect(boardCards).toHaveCount(4);
+
+  // Single-value priority + issueType saved view continues to work with zero regression
+  await page.getByTestId('project-priority-filter').click();
+  await page.getByTestId('project-priority-option-high').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('project-priority-filter')).toContainText('Cao');
+
+  await page.getByTestId('project-issue-type-filter').click();
+  await page.getByTestId('project-issue-type-option-bug').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('project-issue-type-filter')).toContainText('Lỗi');
+
+  await expect(boardCards).toHaveCount(1);
+  await expect(boardCards.first()).toContainText('Task Alpha');
+
+  await page.getByTestId('project-saved-view-save').click();
+  await page.getByTestId('project-saved-view-name-input').fill('Single High Bug');
+  await page.getByTestId('project-saved-view-submit').click();
+  await expect(page.getByTestId('project-saved-views-bar').getByRole('tab', { name: 'Single High Bug' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(page.getByTestId('project-saved-view-update')).toBeHidden();
+
+  // Multi-value priorities (urgent, high) and issueTypes (bug, feature) filter + saved view round-trip (#6508)
+  await page.getByTestId('project-saved-view-all').click();
+  await expect(boardCards).toHaveCount(4);
+
+  await page.getByTestId('project-priority-filter').click();
+  await page.getByTestId('project-priority-option-urgent').click();
+  await page.getByTestId('project-priority-option-high').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('project-priority-filter')).toContainText('Độ ưu tiên (2)');
+
+  await page.getByTestId('project-issue-type-filter').click();
+  await page.getByTestId('project-issue-type-option-bug').click();
+  await page.getByTestId('project-issue-type-option-feature').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('project-issue-type-filter')).toContainText('Loại việc (2)');
+
+  await expect(boardCards).toHaveCount(2);
+  await expect(boardCard('Task Alpha')).toBeVisible();
+  await expect(boardCard('Task Beta')).toBeVisible();
+
+  await page.getByTestId('project-saved-view-save').click();
+  await page.getByTestId('project-saved-view-name-input').fill('Multi Priority Type');
+  await page.getByTestId('project-saved-view-submit').click();
+  const multiTab = page.getByTestId('project-saved-views-bar').getByRole('tab', { name: 'Multi Priority Type' });
+  await expect(multiTab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('project-saved-view-update')).toBeHidden();
+
+  await page.reload();
+  await page.waitForLoadState('networkidle');
+  await expect(boardCards).toHaveCount(4);
+
+  await page.getByTestId('project-saved-views-bar').getByRole('tab', { name: 'Multi Priority Type' }).click();
+  await expect(boardCards).toHaveCount(2);
+  await expect(boardCard('Task Alpha')).toBeVisible();
+  await expect(boardCard('Task Beta')).toBeVisible();
+  await expect(page.getByTestId('project-priority-filter')).toContainText('Độ ưu tiên (2)');
+  await expect(page.getByTestId('project-issue-type-filter')).toContainText('Loại việc (2)');
+  await expect(page.getByTestId('project-saved-view-update')).toBeHidden();
+
+  // Verify both priority checkboxes and both issue type checkboxes were losslessly restored
+  await page.getByTestId('project-priority-filter').click();
+  await expect(page.getByTestId('project-priority-option-urgent')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('project-priority-option-high')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('project-priority-option-low')).toHaveAttribute('aria-checked', 'false');
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('project-issue-type-filter').click();
+  await expect(page.getByTestId('project-issue-type-option-bug')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('project-issue-type-option-feature')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('project-issue-type-option-improvement')).toHaveAttribute('aria-checked', 'false');
+  await page.keyboard.press('Escape');
+
+  // Re-save after updating sort and confirm multi-value filters remain intact across reload
+  await page.getByTestId('task-filter-sort').selectOption('priority:desc');
+  await expect(page.getByTestId('project-saved-view-update')).toBeVisible();
+  await page.getByTestId('project-saved-view-update').click();
+  await expect(page.getByTestId('project-saved-view-update')).toBeHidden();
+
+  await page.reload();
+  await page.waitForLoadState('networkidle');
+  await page.getByTestId('project-saved-views-bar').getByRole('tab', { name: 'Multi Priority Type' }).click();
+  await expect(boardCards).toHaveCount(2);
+  await expect(page.getByTestId('project-priority-filter')).toContainText('Độ ưu tiên (2)');
+  await expect(page.getByTestId('project-issue-type-filter')).toContainText('Loại việc (2)');
+  await expect(page.getByTestId('task-filter-sort')).toHaveValue('priority:desc');
+
+  // Re-verify single-value saved view still restores cleanly too
+  await page.getByTestId('project-saved-views-bar').getByRole('tab', { name: 'Single High Bug' }).click();
+  await expect(boardCards).toHaveCount(1);
+  await expect(page.getByTestId('project-priority-filter')).toContainText('Cao');
+  await expect(page.getByTestId('project-issue-type-filter')).toContainText('Lỗi');
+  await expect(page.getByTestId('project-saved-view-update')).toBeHidden();
+
   // Light, dark, and 360px mobile accessibility audits
   const problems: string[] = [];
   problems.push(...(await auditScreen(page, projectPath, 'light')));
   problems.push(...(await auditScreen(page, projectPath, 'dark')));
   await page.setViewportSize({ width: 360, height: 800 });
   problems.push(...(await auditScreen(page, projectPath, 'light')));
+
+  // Verify 360px mobile touch targets (>= 44px) and open filter popover WCAG/overflow compliance
+  const priorityTrigger = page.getByTestId('project-priority-filter');
+  const issueTypeTrigger = page.getByTestId('project-issue-type-filter');
+  const priorityBox = await priorityTrigger.boundingBox();
+  const issueTypeBox = await issueTypeTrigger.boundingBox();
+  expect(priorityBox && priorityBox.height >= 44).toBe(true);
+  expect(issueTypeBox && issueTypeBox.height >= 44).toBe(true);
+
+  await priorityTrigger.click();
+  const priorityPopover = page.getByTestId('project-priority-filter-popover');
+  await expect(priorityPopover).toBeVisible();
+  const optionRowBox = await priorityPopover.locator('label').first().boundingBox();
+  expect(optionRowBox && optionRowBox.height >= 44).toBe(true);
+  const mobileWidths = await page.evaluate(() => ({
+    page: document.documentElement.scrollWidth,
+    view: document.documentElement.clientWidth,
+  }));
+  expect(mobileWidths.page).toBeLessThanOrEqual(mobileWidths.view);
+  const popoverWcag = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(popoverWcag.violations.filter((item) => item.impact === 'serious' || item.impact === 'critical')).toEqual([]);
+  await page.keyboard.press('Escape');
 
   expect(problems).toEqual([]);
   expect(consoleErrors).toEqual([]);

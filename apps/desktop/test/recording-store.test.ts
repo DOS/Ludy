@@ -395,4 +395,38 @@ describe('sealed recording store', () => {
     });
   });
 
+  it('does not cache unwrapped keys during list() and unlinks .tmp files if writeFileAtomic fails', async () => {
+    await withRoot(async (root) => {
+      const seed = createDiskRecordingStore(root, testBox());
+      await seed.prepareDir('rec-nocache');
+      await seed.appendChunk('rec-nocache', 0, PLAIN);
+      await seed.writeMeta('rec-nocache', metaOf());
+
+      let available = true;
+      const baseBox = testBox(true);
+      const toggleBox: SecretBox = {
+        isAvailable: () => available,
+        encrypt: (plain) => baseBox.encrypt(plain),
+        decrypt: (blob) => baseBox.decrypt(blob),
+      };
+      const store = createDiskRecordingStore(root, toggleBox);
+
+      // Listing opens meta transiently without populating the in-memory key cache.
+      const firstList = await store.list();
+      expect(firstList).toEqual([expect.objectContaining({ recordingId: 'rec-nocache', metaStatus: 'ok' })]);
+
+      available = false;
+      const secondList = await store.list();
+      expect(secondList).toEqual([expect.objectContaining({ recordingId: 'rec-nocache', metaStatus: 'unavailable', meta: null })]);
+      await expect(store.assemble('rec-nocache')).rejects.toThrow('RECORDING_KEY_UNAVAILABLE');
+
+      // Force writeFileAtomic rename failure by placing a directory at meta.seal and confirm meta.seal.tmp is unlinked.
+      available = true;
+      const dir = join(root, 'recordings', 'rec-tmp-clean');
+      await seed.prepareDir('rec-tmp-clean');
+      await mkdir(join(dir, 'meta.seal'));
+      await expect(seed.writeMeta('rec-tmp-clean', metaOf())).rejects.toThrow();
+      expect(await readdir(dir)).not.toContain('meta.seal.tmp');
+    });
+  });
 });

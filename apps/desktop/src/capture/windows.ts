@@ -62,12 +62,21 @@ export function selectOfferedWindows(windows: readonly NativeWindowInfo[]): Offe
 }
 
 // Validates an optional user-pasted meeting join URL (Google Meet, Zoom, or Teams). Window titles are never converted into a join URL.
+const BARE_KNOWN_MEETING_HOST = /^(?:(?:[a-z0-9-]+\.)*zoom\.us|meet\.google\.com|teams\.(?:microsoft|live)\.com)$/i;
+
 export function sanitizePastedJoinUrl(raw: string | undefined | null): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 500) return undefined;
+  let candidate = trimmed;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !trimmed.startsWith('//')) {
+    const hostMatch = /^([^/?#@]+)(?:[/?#]|$)/.exec(trimmed);
+    if (hostMatch?.[1] && BARE_KNOWN_MEETING_HOST.test(hostMatch[1])) {
+      candidate = `https://${trimmed}`;
+    }
+  }
   try {
-    const url = new URL(trimmed);
+    const url = new URL(candidate);
     if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return undefined;
     return `${url.origin}${url.pathname}`;
   } catch {
@@ -75,32 +84,108 @@ export function sanitizePastedJoinUrl(raw: string | undefined | null): string | 
   }
 }
 
-export function resolveHelperExePath(options: { isPackaged?: boolean; resourcesPath?: string } = {}): string | null {
-  if (process.platform !== 'win32') return null;
+export function resolveHelperExePath(
+  options: {
+    isPackaged?: boolean;
+    resourcesPath?: string;
+    platform?: NodeJS.Platform;
+    exists?: (path: string) => boolean;
+  } = {},
+): string | null {
+  if ((options.platform ?? process.platform) !== 'win32') return null;
+  const exists = options.exists ?? existsSync;
+  if (options.isPackaged === true) {
+    if (!options.resourcesPath) return null;
+    const unpacked = join(options.resourcesPath, 'app.asar.unpacked', 'bin', 'ludy-wasapi-loopback.exe');
+    return exists(unpacked) ? unpacked : null;
+  }
   const candidates = [
-    options.isPackaged && options.resourcesPath ? join(options.resourcesPath, 'app.asar.unpacked', 'bin', 'ludy-wasapi-loopback.exe') : '',
     fileURLToPath(new URL('../../bin/ludy-wasapi-loopback.exe', import.meta.url)),
     fileURLToPath(new URL('../../native/ludy-wasapi-loopback.exe', import.meta.url)),
-    fileURLToPath(new URL('../../../out/native/ludy-wasapi-loopback.exe', import.meta.url)),
-  ].filter(Boolean);
+    fileURLToPath(new URL('../../out/native/ludy-wasapi-loopback.exe', import.meta.url)),
+  ];
   for (const path of candidates) {
-    if (existsSync(path)) return path;
+    if (exists(path)) return path;
   }
   return null;
 }
 
 export type ExecHelper = (exePath: string, args: readonly string[]) => Promise<{ code: number | null; stdout: string; stderr: string }>;
 
-export const defaultExecHelper: ExecHelper = (exePath, args) =>
-  new Promise((resolve) => {
-    const child = spawn(exePath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => err.push(chunk));
-    child.once('error', () => resolve({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' }));
-    child.once('close', (code) => resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }));
-  });
+export const DEFAULT_EXEC_HELPER_TIMEOUT_MS = 4000;
+export const DEFAULT_EXEC_HELPER_MAX_STDOUT_BYTES = 1024 * 1024;
+export const DEFAULT_EXEC_HELPER_MAX_STDERR_BYTES = 64 * 1024;
+
+export function createExecHelper(
+  options: {
+    spawnImpl?: typeof spawn;
+    timeoutMs?: number;
+    maxStdoutBytes?: number;
+    maxStderrBytes?: number;
+  } = {},
+): ExecHelper {
+  const spawnImpl = options.spawnImpl ?? spawn;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_EXEC_HELPER_TIMEOUT_MS;
+  const maxStdoutBytes = options.maxStdoutBytes ?? DEFAULT_EXEC_HELPER_MAX_STDOUT_BYTES;
+  const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_EXEC_HELPER_MAX_STDERR_BYTES;
+
+  return (exePath, args) =>
+    new Promise((resolve) => {
+      const child = spawnImpl(exePath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      let outBytes = 0;
+      let errBytes = 0;
+      let settled = false;
+
+      const finish = (res: { code: number | null; stdout: string; stderr: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      };
+
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // ignore kill error
+        }
+        finish({ code: null, stdout: '', stderr: 'TIMEOUT' });
+      }, timeoutMs);
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (settled) return;
+        outBytes += chunk.byteLength;
+        if (outBytes > maxStdoutBytes) {
+          try {
+            child.kill();
+          } catch {
+            // ignore kill error
+          }
+          finish({ code: 1, stdout: '', stderr: 'STDOUT_LIMIT' });
+          return;
+        }
+        out.push(chunk);
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (settled) return;
+        const remaining = maxStderrBytes - errBytes;
+        if (remaining <= 0) return;
+        const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
+        errBytes += slice.byteLength;
+        err.push(slice);
+      });
+
+      child.once('error', () => finish({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' }));
+      child.once('close', (code) =>
+        finish({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }),
+      );
+    });
+}
+
+export const defaultExecHelper: ExecHelper = createExecHelper();
 
 export async function listMeetingWindows(
   options: {
