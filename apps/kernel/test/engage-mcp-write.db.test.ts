@@ -221,6 +221,32 @@ suite('the Engage R1 write tools (#3861)', () => {
     expect((await refusal(run('crm.quote.send', { quoteId: revised.id, version: revised.version, via: 'link' }, g))).details).toMatchObject({ rule: 'mcp_scope' });
   });
 
+  it('edits a deal this grant made (title, amount, close day), and no other deal', async () => {
+    const g = await dy();
+    const party = await run<{ partyId: string }>('kernel.mcp.party_create', { kind: 'organization', name: 'Khách sửa cơ hội' }, g);
+    const deal = await run<Deal>('crm.mcp.deal_create', { partyId: party.partyId, title: 'Gói cũ', amount: '1000000.50', expectedClose: null, ownerUserId: users.member }, g);
+    expect(await one(`SELECT ai_grant_id FROM ludy_crm.deal WHERE id = $1`, [deal.id])).toMatchObject({ ai_grant_id: g.grantId });
+    const edited = await run<Deal>('crm.mcp.deal_update', { dealId: deal.id, version: deal.version, title: 'Gói mới', amount: '2500000.25' }, g);
+    expect(edited).toMatchObject({ title: 'Gói mới', amount: '2500000.25', version: deal.version + 1, stageId: deal.stageId, partyId: deal.partyId, ownerUserId: users.member });
+    expect(await one(`SELECT updated_by, ai_grant_id, actor_origin FROM ludy_crm.deal WHERE id = $1`, [deal.id])).toMatchObject({ updated_by: users.owner, ai_grant_id: g.grantId, actor_origin: 'mcp' });
+    // A stale version is refused; the other fields stay.
+    expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: deal.version, title: 'Muộn' }, g))).code).toBe('STALE_VERSION');
+    // Another grant, even of the same person, does not own it.
+    const g2 = await dy();
+    expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: edited.version, title: 'Của grant khác' }, g2))).code).toBe('DEAL_NOT_EDITABLE');
+    // A deal a person made is theirs, not the agent's.
+    const theirs = await runtime.execute<Deal>('crm.deal.create', { partyId: party.partyId, title: 'Của người', amount: '5', expectedClose: null, ownerUserId: users.owner }, { actor: browser('owner'), orgId: orgA });
+    expect((await refusal(run('crm.mcp.deal_update', { dealId: theirs.id, version: theirs.version, title: 'Dy sửa' }, g))).code).toBe('DEAL_NOT_EDITABLE');
+    expect(await one(`SELECT title FROM ludy_crm.deal WHERE id = $1`, [theirs.id])).toMatchObject({ title: 'Của người' });
+    // A closed deal is final.
+    const stages = await runtime.query<PipelineStage[]>('crm.stage.list', {}, { actor: browser('owner'), orgId: orgA });
+    const won = stages.find((s) => s.kind === 'won') as PipelineStage;
+    const closed = await run<Deal>('crm.mcp.deal_move', { dealId: deal.id, version: edited.version, stageId: won.id }, g);
+    expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: closed.version, title: 'Sau khi chốt' }, g))).code).toBe('DEAL_CLOSED');
+    // Amounts are decimal strings, never numbers.
+    await expect(run('crm.mcp.deal_update', { dealId: deal.id, version: closed.version, amount: 3 }, g)).rejects.toBeDefined();
+  });
+
   it('marks a next step done and snoozes another', async () => {
     const g = await dy();
     const party = await run<{ partyId: string }>('kernel.mcp.party_create', { kind: 'person', name: 'Khách bước tiếp' }, g);

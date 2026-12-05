@@ -1069,7 +1069,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
   it('works an inbox thread through the endpoint with the Engage scope: the tools are listed for it alone, a note and a contact land, and the calls are audited by tool and as the grant\'s (#3861)', async () => {
     const engageOnly = await tokenOf(await consent('owner', orgId, 'approve', undefined, { scope: ALL_WRITES, writes: [ENGAGE] }));
     const names = await toolNames(engageOnly);
-    for (const name of ['ludy_conversation_assign', 'ludy_conversation_resolve', 'ludy_conversation_reopen', 'ludy_conversation_note', 'ludy_conversation_link_contact', 'ludy_party_create', 'ludy_deal_create', 'ludy_deal_move', 'ludy_quote_save', 'ludy_quote_revise', 'ludy_next_step_done', 'ludy_next_step_snooze']) expect(names, name).toContain(name);
+    for (const name of ['ludy_conversation_assign', 'ludy_conversation_resolve', 'ludy_conversation_reopen', 'ludy_conversation_note', 'ludy_conversation_link_contact', 'ludy_party_create', 'ludy_deal_create', 'ludy_deal_move', 'ludy_deal_update', 'ludy_quote_save', 'ludy_quote_revise', 'ludy_next_step_done', 'ludy_next_step_snooze']) expect(names, name).toContain(name);
     expect(names).not.toContain('ludy_ads_campaign_draft_save');
     expect(names).not.toContain('ludy_social_draft_create');
     // A read-only grant is offered none of them and a call to one is an unknown tool.

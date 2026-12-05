@@ -201,15 +201,9 @@ const WRITES = ['social.mcp.draft_create:ludy.social.draft', 'social.mcp.draft_r
 // by `ai_grant_id` set only from the sealed context at insert) while it is sent back for changes, and nothing else: no audience, sender, schedule, status or approval, no person's draft, no delete. Every other check of
 // this test applies to the name: R1, internal, owners and admins, and none of permission, extension, agent, member-mode, bootstrap or sealed-input declarations.
 const EMAIL_WRITES: readonly string[] = ['email.mcp.campaign_revise:ludy.engage.write'];
-// The edit of a deal that this very grant made (#6624, epic #3857; owner decision 2026-12-05, "yes to all four", the Engage PO's popup), step 0 of the landing: this list lets the name in before the command exists, so the
-// base copy of this test does not reject it in the next PR (it lets a name in and does not require it; the exact list, ENGAGE_WRITES plus this name, comes with the command). It runs under the existing
-// `ludy.engage.write` scope, no new one. The database then lets the sealed Engage write context UPDATE the title, amount and expected close of a deal whose `ai_grant_id` is this very grant (set only from the sealed
-// context at insert), and nothing else: no party, owner, stage or close (the stage stays on `crm.mcp.deal_move`), no person's deal and no other grant's, no delete. Amounts are decimal strings. Every other check of this
-// test applies to the name: R1, internal, owners and admins, and none of permission, extension, agent, member-mode, bootstrap or sealed-input declarations.
-const DEAL_WRITES: readonly string[] = ['crm.mcp.deal_update:ludy.engage.write'];
 // The R1 write twins of the Engage coworkers (epic #3857, E2, issue #3861; ADR-0051 decisions 10 and 11, owner decision 2026-11-19): each runs the same steps a person's click runs for the app's own
-// command (assign, resolve, reopen, note, link a contact, new contact, new deal, move a deal, save or revise a draft quote, mark a next step done or snoozed, save an ads draft), under
-// `ludy.engage.write` (the ads draft under `ludy.ads.draft`), each in its own sealed write context (test/invariant/mcp-engage-write.db.test.ts pins the database side). This list is exact: all fifteen
+// command (assign, resolve, reopen, note, link a contact, new contact, new deal, move a deal, edit a deal it made, save or revise a draft quote, mark a next step done or snoozed, save an ads draft), under
+// `ludy.engage.write` (the ads draft under `ludy.ads.draft`), each in its own sealed write context (test/invariant/mcp-engage-write.db.test.ts pins the database side). This list is exact: all sixteen
 // carry `mcp`, none else does, and each with the scope named here. (`kernel.conversation.follow_up` has no R1 twin: its task is an event and wakes an agent, which the sealed context does not allow; a coworker asks for it as a proposal, #4148.)
 const ENGAGE_WRITES: readonly string[] = [
   'kernel.mcp.conversation_assign:ludy.engage.write',
@@ -220,6 +214,9 @@ const ENGAGE_WRITES: readonly string[] = [
   'kernel.mcp.party_create:ludy.engage.write',
   'crm.mcp.deal_create:ludy.engage.write',
   'crm.mcp.deal_move:ludy.engage.write',
+  // The edit of a deal that this very grant made (#6624, step 2 of the two-step landing, step 0 was #6631; owner decision 2026-12-05): the title, amount and expected close day, nothing else. The database side
+  // (`ai_grant_id`, the stamp and the grant check) is pinned in test/invariant/mcp-deal-update.db.test.ts.
+  'crm.mcp.deal_update:ludy.engage.write',
   'crm.mcp.quote_save:ludy.engage.write',
   'crm.mcp.quote_revise:ludy.engage.write',
   'crm.mcp.next_step_done:ludy.engage.write',
@@ -236,13 +233,13 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // A command of mode 'proposal' (the 14 proposal-only twins of E4, #3863) never runs for a grant: it is pinned in the test below and in mcp-proposals.db.test.ts.
     const carrying = commands.filter((c) => (c as { mcp?: unknown }).mcp !== undefined && (c as { mcp: { mode?: string } }).mcp.mode !== 'proposal');
     const named = carrying.map((c) => `${c.name}:${(c as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(named.filter((n) => !EMAIL_WRITES.includes(n) && !DEAL_WRITES.includes(n))).toStrictEqual([...WRITES, ...ENGAGE_WRITES].sort());
+    expect(named.filter((n) => !EMAIL_WRITES.includes(n))).toStrictEqual([...WRITES, ...ENGAGE_WRITES].sort());
     for (const c of carrying) {
       expect([c.risk, c.sideEffect, c.access], c.name).toEqual(['R1', 'internal', ['owner', 'admin']]);
       const scope = (c as { mcp: { scope: string } }).mcp.scope;
       // Only the scope, in the mode that runs the command (a command of mode 'proposal' is R2 or R3, and is pinned in mcp-proposals.db.test.ts).
       expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope });
-      expect(WRITES.concat(ENGAGE_WRITES, EMAIL_WRITES, DEAL_WRITES), c.name).toContain(`${c.name}:${scope}`);
+      expect(WRITES.concat(ENGAGE_WRITES, EMAIL_WRITES), c.name).toContain(`${c.name}:${scope}`);
       expect(c.permission, c.name).toBeUndefined();
       expect(c.extension, c.name).toBeUndefined();
       expect(c.agent, c.name).toBeUndefined();
