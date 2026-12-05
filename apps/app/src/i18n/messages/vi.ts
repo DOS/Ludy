@@ -16426,6 +16426,11 @@ export const vi = {
     disableConfirm: 'Vẫn tắt',
     enabled: 'Đã bật xác thực hai lớp. Lần đăng nhập sau sẽ hỏi mã từ ứng dụng.',
     disabled: 'Đã tắt xác thực hai lớp.',
+    oauthProviderFallback: 'nhà cung cấp đăng nhập',
+    oauthSignInIntro: 'Xác thực hai lớp được thực hiện trực tiếp tại {provider}. Tiếp tục đến {provider} để hoàn tất xác thực.',
+    oauthSignInButton: 'Xác thực với {provider}',
+    oauthManagedIntro: 'Xác thực hai lớp cho tài khoản này được bật, tắt và quản lý trực tiếp trong phần cài đặt tài khoản tại {provider}.',
+    oauthRedirectFailed: 'Không mở được trang xác thực. Hãy thử lại.',
     stepUp: {
       title: 'Xác thực lại để tiếp tục',
       recent: 'Việc này cần mã xác thực hai lớp nhập trong 5 phút gần nhất.',
@@ -16434,6 +16439,8 @@ export const vi = {
       enrollHere: 'Việc này cần xác thực hai lớp. Bật xác thực hai lớp cho tài khoản, {brand} sẽ thực hiện lại ngay sau đó.',
       enrollBeside: 'Việc này cần xác thực hai lớp. Bật xác thực hai lớp ở ô bên cạnh rồi thử lại.',
       enrollTitle: 'Bật xác thực hai lớp để duyệt',
+      oauthIntro: 'Việc này cần xác thực hai lớp mới trên {provider}. Bạn sẽ quay lại trang này sau khi xác thực xong.',
+      oauthButton: 'Xác thực lại với {provider}',
     },
     offer: {
       title: 'Bật xác thực hai lớp trước khi duyệt',
@@ -24423,6 +24430,13 @@ export const vi = {
         prepare_enable_write: 'Đề nghị cho phép chạy quảng cáo trên một tài khoản',
         write_ready: 'Xem tài khoản quảng cáo nào đã đọc được số liệu để tạo kết nối chạy quảng cáo',
         write_target: 'Xem tài khoản quảng cáo cần tạo kết nối chạy quảng cáo',
+      },
+      autoboost: {
+        disable: 'Tắt tự động đẩy bài cho một tài khoản quảng cáo',
+        enable: 'Bật tự động đẩy bài trong một trần chi tiêu tháng (yêu cầu cần duyệt)',
+        prepare_enable: 'Chuẩn bị yêu cầu bật tự động đẩy bài',
+        run_one: 'Đẩy một bài đủ điều kiện trong trần chi tiêu tháng',
+        state: 'Xem quy tắc tự động đẩy bài, trần và phần còn lại',
       },
       boost: {
         draft: 'Tạo bản nháp để đẩy một bài đã đăng',
