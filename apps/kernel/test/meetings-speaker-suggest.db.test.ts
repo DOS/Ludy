@@ -100,7 +100,8 @@ suite('speaker names suggested by the recorder\'s Vy (#3502)', () => {
     return out.runId;
   };
   const suggestions = (who: string, meetingId: string, runId: string) => query<{ suggestions: Array<{ label: string; name: string; seconds: number }> }>(who, 'meetings.speaker.suggestions', { meetingId, runId });
-  const name = (who: string, meetingId: string, label: string, to: string) => exec<{ lines: number }>(who, 'meetings.speaker.name', { meetingId, label, name: to });
+  const name = (who: string, meetingId: string, label: string, to: string, confirmMerge?: boolean) =>
+    exec<{ lines: number }>(who, 'meetings.speaker.name', { meetingId, label, name: to, ...(confirmMerge === undefined ? {} : { confirmMerge }) });
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -174,7 +175,7 @@ suite('speaker names suggested by the recorder\'s Vy (#3502)', () => {
     expect(JSON.stringify(audit.rows)).not.toMatch(/Lan|Ghi|Người nói/);
   });
 
-  it('refuses anyone but the recorder, a name that is not one of the meeting\'s people or that left it, and a label no draft line has any more', async () => {
+  it('refuses anyone but the recorder and a label no draft line has any more, while allowing guest names with AI off (#6565)', async () => {
     const meetingId = await seedMeeting(['lan']);
     const runId = await summarize(meetingId, [{ label: 'Người nói 2', name: 'Trần Thị Lan', seconds: 15 }]);
     // Not the recorder: an attendee who reads the meeting is told so; a member who is not in the meeting and the owner meet the answer for a meeting that is not there.
@@ -184,27 +185,64 @@ suite('speaker names suggested by the recorder\'s Vy (#3502)', () => {
       expect(await refuses(suggestions(who, meetingId, runId)), `${who} reads`).toMatch(/FORBIDDEN|MEETING_NOT_FOUND/);
       expect(await refuses(name(who, meetingId, 'Người nói 2', 'Trần Thị Lan')), `${who} names`).toMatch(/FORBIDDEN|MEETING_NOT_FOUND/);
     }
-    // A name that is not one of the people in the meeting, even a member of the org, and a label no draft line has.
-    expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'Người Ngoài Cuộc'))).toBe('SPEAKER_NOT_ATTENDEE');
     expect(await refuses(name('recorder', meetingId, 'Người nói 9', 'Trần Thị Lan'))).toBe('SPEAKER_LABEL_GONE');
-    // Lan leaves the meeting: the suggestion is not listed, and the click is refused.
+    // Lan leaves the meeting: the suggestion is no longer listed, though the recorder can still rename to a guest/custom name.
     await sqlAdmin('DELETE FROM ludy_meetings.meeting_reader WHERE meeting_id = $1 AND user_id = $2', [meetingId, users.lan]);
     expect((await suggestions('recorder', meetingId, runId)).suggestions).toEqual([]);
-    expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'Trần Thị Lan'))).toBe('SPEAKER_NOT_ATTENDEE');
-    expect(await labels(meetingId)).toEqual(['0.000|draft|Người nói 1|as stored', '10.000|draft|Người nói 2|as stored', '20.000|draft|Người nói 1|as stored']);
     // A run of another feature or meeting is not a source of suggestions.
     const other = await seedMeeting(['lan']);
     expect(await refuses(suggestions('recorder', other, runId))).toBe('SUMMARY_RESULT_NOT_FOUND');
+
+    // Guest display names are cleaned of invisible characters and reject empty/over-long/PII values; AI can be off.
+    setSummaryEnabled(false);
+    expect(await refuses(name('recorder', meetingId, 'Người nói 2', '   \u200b\u202e   '))).toBe('SPEAKER_NAME_INVALID');
+    expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'A'.repeat(81)))).toBe('SPEAKER_NAME_INVALID');
+    expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'guest@example.com'))).toBe('TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA');
+    expect(await name('recorder', meetingId, 'Người nói 2', '  Anh\u200b  Minh (Khách)  ')).toMatchObject({ lines: 1 });
+    expect(await labels(meetingId)).toEqual([
+      '0.000|draft|Người nói 1|as stored',
+      '10.000|draft|Anh Minh (Khách)|corrected',
+      '20.000|draft|Người nói 1|as stored',
+    ]);
   });
 
-  it('does not merge two speakers: a name another speaker already has is not suggested, and the click is refused', async () => {
+  it('renames a speaker to a linked CRM contact with AI off, and requires confirmMerge: true to merge onto an existing speaker label (#6565)', async () => {
+    setSummaryEnabled(false);
+    const meetingId = await seedMeeting(['lan']);
+    const partyId = (await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Chị Hương (Khách hàng)', 'organization') RETURNING id", [orgId])).rows[0]!.id;
+    await exec('recorder', 'meetings.link.add', { meetingId, kind: 'party', targetId: partyId });
+    const links = await query<Array<{ kind: string; label: string | null }>>('recorder', 'meetings.link.list', { meetingId });
+    const contactName = links.find((l) => l.kind === 'party')?.label;
+    expect(contactName).toBe('Chị Hương (Khách hàng)');
+
+    // Batch-rename Người nói 1 (2 lines) to the linked CRM contact in 1 click.
+    expect(await name('recorder', meetingId, 'Người nói 1', contactName!)).toMatchObject({ lines: 2 });
+    expect(await labels(meetingId)).toEqual([
+      '0.000|draft|Chị Hương (Khách hàng)|corrected',
+      '10.000|draft|Người nói 2|as stored',
+      '20.000|draft|Chị Hương (Khách hàng)|corrected',
+    ]);
+
+    // Merging Người nói 2 onto existing speaker label refuses without confirmMerge: true, and succeeds with confirmMerge: true.
+    expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'Chị Hương (Khách hàng)'))).toBe('SPEAKER_NAME_TAKEN');
+    expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'chi huong (khach hang)'))).toBe('SPEAKER_NAME_TAKEN');
+    expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'Người nói 2'))).toBe('SPEAKER_NAME_UNCHANGED');
+    expect(await name('recorder', meetingId, 'Người nói 2', 'Chị Hương (Khách hàng)', true)).toMatchObject({ lines: 1 });
+    expect(await labels(meetingId)).toEqual([
+      '0.000|draft|Chị Hương (Khách hàng)|corrected',
+      '10.000|draft|Chị Hương (Khách hàng)|corrected',
+      '20.000|draft|Chị Hương (Khách hàng)|corrected',
+    ]);
+  });
+
+  it('does not suggest an existing speaker label in AI speakerSuggestions, and refuses unconfirmed merge clicks', async () => {
     const meetingId = await seedMeeting(['lan']);
     // Label 1 was named Lan earlier; label 2 is still unnamed.
     await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET speaker_label = 'Trần Thị Lan' WHERE meeting_id = $1 AND start_seconds = 0`, [meetingId]);
     const runId = await summarize(meetingId, [{ label: 'Người nói 2', name: 'Trần Thị Lan', seconds: 15 }]);
     expect((await suggestions('recorder', meetingId, runId)).suggestions).toEqual([]);
     expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'Trần Thị Lan'))).toBe('SPEAKER_NAME_TAKEN');
-    expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'Người nói 2'))).toBe('SPEAKER_NOT_ATTENDEE');
+    expect(await refuses(name('recorder', meetingId, 'Người nói 2', 'Người nói 2'))).toBe('SPEAKER_NAME_UNCHANGED');
     expect(await labels(meetingId)).toEqual(['0.000|draft|Trần Thị Lan|as stored', '10.000|draft|Người nói 2|as stored', '20.000|draft|Người nói 1|as stored']);
   });
 

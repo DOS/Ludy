@@ -453,6 +453,22 @@ export function HrOvertimeReviewQueue() {
                         {t('dailyCapBadge', { total: r.dayHoursTotal })}
                       </Badge>
                     )}
+                    {!isTerminalOvertime(r.status) && r.exceedsAnnualCap && (
+                      <Badge variant="destructive" data-testid="hr-overtime-annual-cap-exceeded-badge">
+                        {t('annualCapExceededBadge', {
+                          total: r.yearHoursTotal ?? r.monthHoursTotal,
+                          cap: String(r.annualCapHours ?? 200),
+                        })}
+                      </Badge>
+                    )}
+                    {!isTerminalOvertime(r.status) && !r.exceedsAnnualCap && r.nearAnnualCap && (
+                      <Badge variant="warning" data-testid="hr-overtime-annual-cap-near-badge">
+                        {t('annualCapNearBadge', {
+                          total: r.yearHoursTotal ?? r.monthHoursTotal,
+                          cap: String(r.annualCapHours ?? 200),
+                        })}
+                      </Badge>
+                    )}
                     <Badge variant={r.status === 'approved' ? 'success' : r.status === 'rejected' ? 'destructive' : 'secondary'}>
                       {t(`statuses.${r.status}`)}
                     </Badge>
@@ -572,6 +588,22 @@ export function HrOvertimeReviewQueue() {
                 {!isTerminalOvertime(activeRow.status) && activeRow.exceedsDailyCap && (
                   <Badge variant="destructive" data-testid="hr-overtime-peek-daily-cap-badge">
                     {t('dailyCapBadge', { total: activeRow.dayHoursTotal })}
+                  </Badge>
+                )}
+                {!isTerminalOvertime(activeRow.status) && activeRow.exceedsAnnualCap && (
+                  <Badge variant="destructive" data-testid="hr-overtime-peek-annual-cap-exceeded-badge">
+                    {t('annualCapExceededBadge', {
+                      total: activeRow.yearHoursTotal ?? activeRow.monthHoursTotal,
+                      cap: String(activeRow.annualCapHours ?? 200),
+                    })}
+                  </Badge>
+                )}
+                {!isTerminalOvertime(activeRow.status) && !activeRow.exceedsAnnualCap && activeRow.nearAnnualCap && (
+                  <Badge variant="warning" data-testid="hr-overtime-peek-annual-cap-near-badge">
+                    {t('annualCapNearBadge', {
+                      total: activeRow.yearHoursTotal ?? activeRow.monthHoursTotal,
+                      cap: String(activeRow.annualCapHours ?? 200),
+                    })}
                   </Badge>
                 )}
                 <Badge variant={activeRow.status === 'approved' ? 'success' : activeRow.status === 'rejected' ? 'destructive' : 'secondary'}>

@@ -17,6 +17,7 @@ import { approvalPolicies, createOrg, decideApproval, kernelCommands, kernelQuer
 import { Runtime, defineCommand, type AgentActor, type CommandDef } from '@ludy/kernel-runtime';
 import { adsCommands } from '@ludy/mod-ads';
 import { crmCommands } from '@ludy/mod-crm';
+import { emailCommands } from '@ludy/mod-email';
 import { socialCommands } from '@ludy/mod-social';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -203,8 +204,8 @@ suite('the approval gate in the database (#1793)', () => {
     expect(policies.length).toBeGreaterThan(0);
     // Every command registered as a proposal command has the same policy on both sides (nobody, when approval.ts lists
     // none), and approval.ts lists no command that is not one: a command added on one side only fails here.
-    // The ads module's proposal commands are listed here although this suite does not run them (running ads, ADR-0043); so are the CRM's and Social's (the proposal-only twins of the Engage commands, E4 #3863).
-    const registered = [...kernelCommands, ...financeCommands, ...adsCommands, ...crmCommands, ...socialCommands, prepare1793, proposal1793]
+    // The ads module's proposal commands are listed here although this suite does not run them (running ads, ADR-0043); so are the CRM's, Social's and Email's (the proposal-only twins of the Engage commands, E4 #3863; the Email twin, #6441, is the next PR: until it lands the list names no Email proposal command, and after it the twin is held to the same two lists).
+    const registered = [...kernelCommands, ...financeCommands, ...adsCommands, ...crmCommands, ...socialCommands, ...emailCommands, prepare1793, proposal1793]
       .filter((c) => (c as CommandDef<unknown, unknown>).access === 'proposal')
       .map((c) => c.name);
     expect(registered.length).toBeGreaterThan(policies.length);
@@ -237,7 +238,7 @@ suite('the approval gate in the database (#1793)', () => {
   it('holds the same list of commands judged on the members now as approval.ts (approval_command_live), and no other', async () => {
     const live = liveApprovalCommands().sort();
     expect(live.length).toBeGreaterThan(0);
-    const registered = [...kernelCommands, ...financeCommands, ...adsCommands, ...crmCommands, ...socialCommands, prepare1793, proposal1793].filter((c) => (c as CommandDef<unknown, unknown>).access === 'proposal').map((c) => c.name);
+    const registered = [...kernelCommands, ...financeCommands, ...adsCommands, ...crmCommands, ...socialCommands, ...emailCommands, prepare1793, proposal1793].filter((c) => (c as CommandDef<unknown, unknown>).access === 'proposal').map((c) => c.name);
     const rows = await admin(async (c) => (await c.query<{ command: string; live: boolean }>('SELECT c AS command, ludy_kernel.approval_command_live(c) AS live FROM unnest($1::text[]) c', [[...registered, 't1793.unknown', 'ads.pause_all', 'ads.cap.lower']])).rows);
     expect(rows.filter((r) => r.live).map((r) => r.command).sort()).toEqual(live);
   });

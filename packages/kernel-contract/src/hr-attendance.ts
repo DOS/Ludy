@@ -4,6 +4,8 @@
 // metered Ly narration, human exception approval, and monthly payroll rollup.
 // Zero biometric, FaceID, photo, or continuous location tracking stored (Vietnam PDPL 91/2025/QH15).
 import { z } from 'zod';
+import { HR_HOLIDAY_OVERRIDE_KINDS } from './holidays.ts';
+import { zHrOvertimeAnnualCapHours } from './hr-overtime.ts';
 import { zHrMonth } from './hr-payroll.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
@@ -367,6 +369,25 @@ export const zHrAttendanceAnomaliesAsk = z.strictObject({
 });
 export type HrAttendanceAnomaliesAsk = z.input<typeof zHrAttendanceAnomaliesAsk>;
 
+export const zHrAttendanceYtdOvertimeAlert = z.object({
+  employeeId: zId,
+  employeeName: z.string(),
+  ytdHours: z.string(),
+  annualCapHours: zHrOvertimeAnnualCapHours,
+  percentOfCap: z.number().nonnegative(),
+  level: z.enum(['near_cap', 'exceeded']),
+});
+export type HrAttendanceYtdOvertimeAlert = z.infer<typeof zHrAttendanceYtdOvertimeAlert>;
+
+export const zHrAttendanceCompensatoryOverlap = z.object({
+  employeeId: zId,
+  employeeName: z.string(),
+  workDate: zLocalDate,
+  label: z.string(),
+  source: z.enum(['leave_request', 'shift_assignment', 'overtime_request']),
+});
+export type HrAttendanceCompensatoryOverlap = z.infer<typeof zHrAttendanceCompensatoryOverlap>;
+
 export const zHrAttendanceAnomaliesSnapshot = z.object({
   month: zHrMonth,
   today: zLocalDate,
@@ -388,6 +409,9 @@ export const zHrAttendanceAnomaliesSnapshot = z.object({
       }),
     )
     .optional(),
+  annualCapHours: zHrOvertimeAnnualCapHours.optional(),
+  ytdOvertimeAlerts: z.array(zHrAttendanceYtdOvertimeAlert).optional(),
+  compensatoryWorkdayOverlaps: z.array(zHrAttendanceCompensatoryOverlap).optional(),
 });
 export type HrAttendanceAnomaliesSnapshot = z.infer<typeof zHrAttendanceAnomaliesSnapshot>;
 
@@ -411,6 +435,9 @@ export const zHrAttendanceAnomaliesBrief = z.object({
     )
     .optional(),
   cleanCorrectionCount: z.number().int().nonnegative().optional(),
+  annualCapHours: zHrOvertimeAnnualCapHours.optional(),
+  ytdOvertimeAlerts: z.array(zHrAttendanceYtdOvertimeAlert).optional(),
+  compensatoryWorkdayOverlaps: z.array(zHrAttendanceCompensatoryOverlap).optional(),
   summary: z.string().nullable(),
   highlights: z.array(z.string()),
   ai: z.object({
@@ -646,3 +673,78 @@ export const zHrCompOffAdjust = z.strictObject({
   note: z.string().trim().min(1).max(500).refine(noNul, 'no NUL character').optional(),
 });
 export type HrCompOffAdjust = z.input<typeof zHrCompOffAdjust>;
+
+// ============================================================================
+// Stage 11A (S11-1, #6513): Org holiday & compensatory workday calendar overrides
+// ============================================================================
+
+export const HR_HOLIDAY_LABEL_MAX = 160;
+export const HR_HOLIDAY_NOTE_MAX = 500;
+
+export const zHrOrgHolidayOverrideView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  overrideDate: zLocalDate,
+  kind: z.enum(HR_HOLIDAY_OVERRIDE_KINDS),
+  label: z.string(),
+  note: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type HrOrgHolidayOverrideView = z.infer<typeof zHrOrgHolidayOverrideView>;
+
+export const zHrEffectiveHolidayItem = z.object({
+  date: zLocalDate,
+  name: z.string(),
+  kind: z.enum(HR_HOLIDAY_OVERRIDE_KINDS),
+  source: z.enum(['statutory', 'org_holiday', 'org_compensatory_workday']),
+  overrideId: zId.nullable(),
+  note: z.string().nullable(),
+});
+export type HrEffectiveHolidayItem = z.infer<typeof zHrEffectiveHolidayItem>;
+
+export const zHrOrgHolidayListAsk = z.strictObject({
+  year: z.number().int().min(2020).max(2100).optional(),
+  legalEntityId: zId.optional(),
+});
+export type HrOrgHolidayListAsk = z.input<typeof zHrOrgHolidayListAsk>;
+
+export const zHrOrgHolidayListResult = z.object({
+  year: z.number().int(),
+  legalEntityId: zId,
+  holidays: z.array(zHrEffectiveHolidayItem),
+  overrides: z.array(zHrOrgHolidayOverrideView),
+});
+export type HrOrgHolidayListResult = z.infer<typeof zHrOrgHolidayListResult>;
+
+export const zHrSelfHolidayListAsk = z.strictObject({
+  year: z.number().int().min(2020).max(2100).optional(),
+});
+export type HrSelfHolidayListAsk = z.input<typeof zHrSelfHolidayListAsk>;
+
+export const zHrSelfHolidayListResult = z.object({
+  year: z.number().int(),
+  legalEntityId: zId.nullable(),
+  holidays: z.array(zHrEffectiveHolidayItem),
+  overrides: z.array(zHrOrgHolidayOverrideView),
+});
+export type HrSelfHolidayListResult = z.infer<typeof zHrSelfHolidayListResult>;
+
+export const zHrOrgHolidayUpsert = z.strictObject({
+  legalEntityId: zId.optional(),
+  overrideDate: zLocalDate,
+  kind: z.enum(HR_HOLIDAY_OVERRIDE_KINDS),
+  label: z.string().trim().min(1).max(HR_HOLIDAY_LABEL_MAX).refine(noNul, 'no NUL character'),
+  note: z.string().trim().min(1).max(HR_HOLIDAY_NOTE_MAX).refine(noNul, 'no NUL character').nullable().optional(),
+});
+export type HrOrgHolidayUpsert = z.input<typeof zHrOrgHolidayUpsert>;
+
+export const zHrOrgHolidayDelete = z.strictObject({
+  overrideId: zId,
+});
+export type HrOrgHolidayDelete = z.input<typeof zHrOrgHolidayDelete>;
+
+export const zHrOrgHolidayDeleteResult = z.object({
+  overrideId: zId,
+  deleted: z.boolean(),
+});
+export type HrOrgHolidayDeleteResult = z.infer<typeof zHrOrgHolidayDeleteResult>;

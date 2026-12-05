@@ -1,3 +1,4 @@
+import '../zod-jitless.ts';
 import { createLudyClient, type LudyClient } from '@ludy/client';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';

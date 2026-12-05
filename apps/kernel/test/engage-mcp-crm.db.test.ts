@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The five CRM reads of the MCP endpoint (#3860, E1 of #3857) as the runtime runs them for a grant: `crm.mcp.deals` (ludy_deals_list), `crm.mcp.deal` (ludy_deal), `crm.mcp.quotes` (ludy_quotes_list),
-// `crm.mcp.quote` (ludy_quote) and `crm.mcp.bookings` (ludy_bookings_list). The CRM tables carry the org policy only, so this test pins what the projection adds on top: the exact keys of a deal, a
+// The six CRM reads of the MCP endpoint (#3860, E1 of #3857, and #6490) as the runtime runs them for a grant: `crm.mcp.deals` (ludy_deals_list), `crm.mcp.deal` (ludy_deal), `crm.mcp.quotes` (ludy_quotes_list),
+// `crm.mcp.quote` (ludy_quote), `crm.mcp.bookings` (ludy_bookings_list) and `crm.mcp.booking_slots` (ludy_booking_slots, the free times of the active event types: no host, video link, booking or busy time). The CRM tables carry the org policy only, so this test pins what the projection adds on top: the exact keys of a deal, a
 // quote, a quote line and a booking, that every typed text reaches the client as one plain line, that what must never leave (the quote's links and their tokens, the buyer's address and email, who made a
 // row, versions, the meeting's join link, the host, stock item ids) does not, the filters, the paging and its hard maximum, that another org's rows are neither listed nor found, and who may read what:
 // a company grant (owner or admin) reads the org's rows, a member-bound grant reads the whole org's deals and quotes as that member does in the app (a viewer and a plain member included), while the
@@ -754,6 +754,114 @@ suite('the CRM MCP reads (#3860)', () => {
       const company = await as('owner', 'company');
       const noScope = { actor: { ...company.actor, mcp: { ...(company.actor.mcp as NonNullable<UserActor['mcp']>), scopes: [] } } satisfies UserActor, orgId: orgA };
       expect((await refusal(runtime.query('crm.mcp.bookings', {}, noScope))).details).toMatchObject({ rule: 'mcp_scope' });
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // crm.mcp.booking_slots (#6490)
+  // ---------------------------------------------------------------------------------------------------------------
+
+  describe('crm.mcp.booking_slots', () => {
+    interface SlotType {
+      id: string;
+      slug: string;
+      title: string;
+      durationMin: number;
+      assignment: string;
+      locationKind: string;
+      timeZone: string;
+      today: string;
+      days: number;
+      inWindows: boolean;
+      slots: Array<{ start: string; end: string }>;
+      tainted: boolean;
+    }
+    interface Slots {
+      eventTypes: SlotType[];
+      truncated: boolean;
+    }
+    const SLOT_TYPE_KEYS = ['assignment', 'days', 'durationMin', 'id', 'inWindows', 'locationKind', 'slots', 'slug', 'tainted', 'timeZone', 'title', 'today'].sort();
+    const slotsOf = async (who: string, kind: 'company' | 'member', input: unknown = {}, org = orgA) => runtime.query<Slots>('crm.mcp.booking_slots', input, await as(who, kind, org));
+    const browser = (who: string, org = orgA) => ({ actor: { type: 'user', userId: users[who] as string, aal: 'aal1' } as UserActor, orgId: org });
+    const tzDate = (iso: string) => new Date(Date.parse(iso) + 7 * 3_600_000).toISOString().slice(0, 10);
+
+    it('lists the active event types with the exact keys and at most three future slots on different days, and no host, video link, description, booking or other org', async () => {
+      const archived = (
+        await sqlAdmin<{ id: string }>(
+          `INSERT INTO ludy_crm.event_type (org_id, slug, title, duration_min, location_value, host_user_id, created_by, active) VALUES ($1, 'cu', 'Loại đã lưu trữ', 30, NULL, $2, $3, false) RETURNING id`,
+          [orgA, users.member, users.owner],
+        )
+      ).rows[0]?.id as string;
+      const listed = await slotsOf('owner', 'company');
+      expect(listed.truncated).toBe(false);
+      expect(listed.eventTypes.map((t) => t.id)).not.toContain(archived);
+      const type = listed.eventTypes.find((t) => t.slug === 'tu-van') as SlotType;
+      expect(type).toBeDefined();
+      expect(Object.keys(type).sort()).toEqual(SLOT_TYPE_KEYS);
+      expect(type).toMatchObject({ title: 'Tư vấn', durationMin: 30, assignment: 'single', timeZone: 'Asia/Ho_Chi_Minh', tainted: true });
+      noHidden(type.title);
+      expect(type.slots.length).toBeGreaterThan(0);
+      expect(type.slots.length).toBeLessThanOrEqual(3);
+      const days = new Set<string>();
+      for (const slot of type.slots) {
+        expect(Object.keys(slot).sort()).toEqual(['end', 'start']);
+        expect(Date.parse(slot.start)).toBeGreaterThan(Date.now());
+        expect(Date.parse(slot.end) - Date.parse(slot.start)).toBe(30 * 60_000);
+        days.add(tzDate(slot.start));
+      }
+      // The slots are spread over days (the earliest of each day first), so with two weeks of working days ahead they do not all fall on one.
+      if (type.slots.length > 1) expect(days.size).toBeGreaterThan(1);
+      const text = JSON.stringify(listed);
+      for (const secret of [CANARY, 'meet.example.test', users.member as string, users.owner as string, 'Nguyễn Văn Khách', 'Công ty ABC']) expect(text, secret).not.toContain(secret);
+      expect(listed.eventTypes.map((t) => t.slug)).not.toContain('cu');
+      // The same read of the other org shows only its own type; org A's never appear there.
+      const foreign = await slotsOf('foreign', 'company', {}, orgB);
+      expect(foreign.eventTypes.map((t) => t.id)).not.toContain(type.id);
+      expect(JSON.stringify(foreign)).not.toContain('Tư vấn' + DIRTY);
+    });
+
+    it('names the very slots the screen\'s suggestion names for the same type, and a busy time of the host takes its slot away', async () => {
+      const type = (await slotsOf('owner', 'company')).eventTypes.find((t) => t.slug === 'tu-van') as SlotType;
+      const screen = await runtime.query<{ slots: Array<{ start: string; end: string }> }>('crm.booking.suggest_slots', { eventTypeId: type.id, windows: [] }, browser('owner'));
+      expect(type.slots).toEqual(screen.slots);
+      const first = type.slots[0] as { start: string; end: string };
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.calendar_event (org_id, user_id, starts_at, ends_at, time_zone, title, kind, created_by) VALUES ($1, $2, $3, $4, 'Asia/Ho_Chi_Minh', 'Bận', 'manual', $2)`,
+        [orgA, users.member, first.start, first.end],
+      );
+      const after = (await slotsOf('owner', 'company', { eventTypeId: type.id })).eventTypes[0] as SlotType;
+      expect(after.slots.map((s) => s.start)).not.toContain(first.start);
+      expect(after.slots.length).toBeGreaterThan(0);
+      expect(JSON.stringify(after)).not.toContain('Bận');
+    });
+
+    it('prefers the times inside the windows and says so, else gives the next free ones', async () => {
+      const type = (await slotsOf('owner', 'company')).eventTypes.find((t) => t.slug === 'tu-van') as SlotType;
+      const day = tzDate((type.slots.at(-1) as { start: string }).start);
+      const inside = (await slotsOf('owner', 'company', { eventTypeId: type.id, windows: [{ date: day, from: 0, to: 1440 }] })).eventTypes[0] as SlotType;
+      expect(inside.inWindows).toBe(true);
+      for (const slot of inside.slots) expect(tzDate(slot.start)).toBe(day);
+      const outside = (await slotsOf('owner', 'company', { eventTypeId: type.id, windows: [{ date: '2020-01-06', from: 540, to: 600 }] })).eventTypes[0] as SlotType;
+      expect(outside.inWindows).toBe(false);
+      expect(outside.slots.length).toBeGreaterThan(0);
+      // One type by id: another org's id and an unknown id answer an empty list, not an error that says which ids exist.
+      const other = (await slotsOf('foreign', 'company', {}, orgB)).eventTypes[0] as SlotType;
+      expect((await slotsOf('owner', 'company', { eventTypeId: other.id })).eventTypes).toEqual([]);
+      expect((await slotsOf('owner', 'company', { eventTypeId: randomUUID() })).eventTypes).toEqual([]);
+    });
+
+    it('refuses bad input, a browser session, a grant without the scope and every member-bound grant', async () => {
+      await refusal(slotsOf('owner', 'company', { windows: Array.from({ length: 6 }, () => ({ date: '2026-12-07', from: 540, to: 600 })) }));
+      await refusal(slotsOf('owner', 'company', { windows: [{ date: '2026-12-07', from: 600, to: 540 }] }));
+      await refusal(slotsOf('owner', 'company', { windows: [{ date: '2026-02-30', from: 540, to: 600 }] }));
+      await refusal(slotsOf('owner', 'company', { eventTypeId: 'not-an-id' }));
+      await refusal(slotsOf('owner', 'company', { hostId: users.member }));
+      expect((await refusal(runtime.query('crm.mcp.booking_slots', {}, browser('owner')))).status).toBe(403);
+      const company = await as('owner', 'company');
+      const noScope = { actor: { ...company.actor, mcp: { ...(company.actor.mcp as NonNullable<UserActor['mcp']>), scopes: [] } } satisfies UserActor, orgId: orgA };
+      expect((await refusal(runtime.query('crm.mcp.booking_slots', {}, noScope))).details).toMatchObject({ rule: 'mcp_scope' });
+      for (const who of ['owner', 'admin', 'member', 'viewer'] as const) expect((await refusal(slotsOf(who, 'member'))).code, who).toBe('FORBIDDEN');
+      expect((await refusal(slotsOf('member', 'company'))).code).toBe('MCP_GRANT_INVALID');
     });
   });
 

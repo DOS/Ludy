@@ -5,6 +5,7 @@ import { zCaptureStart } from './meeting-capture.ts';
 import { zMinutesTemplateCopy } from './meeting-minutes-templates.ts';
 import { SECTIONS_MAX, zBuiltInSummaryTemplate, zMeetingSummaryTemplate, zSectionEntry } from './meeting-templates.ts';
 import { MEETING_LABELS_MAX, zLabelValue } from './meeting-labels.ts';
+import { INVISIBLE_PATTERN } from './invisible-chars.ts';
 import { zPlaceValue } from './meeting-place.ts';
 import { zId } from './schemas.ts';
 
@@ -545,6 +546,27 @@ export const zTranscriptCorrect = z
   .refine((v) => v.text !== undefined || v.speakerLabel !== undefined, { message: 'name a text or a speaker label to correct' });
 export const zTranscriptCorrected = z.strictObject({ segmentId: zId, corrected: z.literal(true) });
 
+// Merge two adjacent draft transcript lines into one (#6565): keeps the first line's startSeconds and speaker label, the second line's endSeconds, and joins text with one space.
+export const zTranscriptMergeLines = z
+  .strictObject({
+    meetingId: zId,
+    firstSegmentId: zId,
+    secondSegmentId: zId,
+    confirmDifferentSpeaker: z.boolean().optional(),
+  })
+  .refine((v) => v.firstSegmentId !== v.secondSegmentId, { message: 'choose two different draft segments to merge' });
+export type TranscriptMergeLines = z.infer<typeof zTranscriptMergeLines>;
+export const zTranscriptMergedLines = z.strictObject({
+  meetingId: zId,
+  mergedSegmentId: zId,
+  removedSegmentIds: z.tuple([zId, zId]),
+  startSeconds: z.number().min(0).max(86_400),
+  endSeconds: z.number().min(0).max(86_400),
+  speakerLabel: z.string(),
+  text: z.string(),
+});
+export type TranscriptMergedLines = z.infer<typeof zTranscriptMergedLines>;
+
 // "Sửa ở mọi dòng" (#6190, slice 1): after the recorder fixes a misheard word on one draft line, the other lines of the same draft that hold the same word can be fixed in one go. The word is a plain
 // string (no pattern language), matched whole-word and exactly as typed (case, tone marks and all) by code in the module; the recorder ticks the lines and the command rewrites exactly those.
 export const TRANSCRIPT_WORD_MAX = 80;
@@ -1062,13 +1084,119 @@ export function withSourceKey(body: string, sourceKey: string): string {
 export const zSpeakerSuggestionsInput = z.strictObject({ meetingId: zId, runId: zId });
 export const zSpeakerSuggestions = z.strictObject({ meetingId: zId, runId: zId, suggestions: z.array(zSpeakerSuggestion).max(SPEAKER_SUGGESTIONS_MAX) });
 export type SpeakerSuggestions = z.infer<typeof zSpeakerSuggestions>;
-// The recorder's click: the draft lines that carry `label` take `name` for their speaker. The name must be one of the meeting's people; nothing of Vy's is needed.
+const SPEAKER_INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
+const SPEAKER_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/** Cleans a speaker display name: single line, invisible/control/lone-surrogate characters turned into spaces, collapsed, max TRANSCRIPT_SPEAKER_MAX code points. */
+export function cleanSpeakerName(raw: string | null | undefined): string {
+  const name = (raw ?? '')
+    .replace(SPEAKER_LONE_SURROGATE_RE, ' ')
+    .replace(SPEAKER_INVISIBLE_RE, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return Array.from(name).length > TRANSCRIPT_SPEAKER_MAX ? '' : name;
+}
+
+/** Folds a speaker name for collision checks ("Nguyễn Văn Nam" and "nguyen van nam" match). */
+export function plainSpeakerName(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// The recorder's click (#3502, #6565): the draft lines that carry `label` take `name` for their speaker (an attendee, a linked contact, or a guest display name). Merging onto an existing label requires `confirmMerge: true`.
 export const zSpeakerName = z.strictObject({
   meetingId: zId,
   label: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
-  name: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+  name: z.string().trim().min(1).max(TRANSCRIPT_SPEAKER_MAX * 2),
+  confirmMerge: z.boolean().optional(),
 });
 export const zSpeakerNamed = z.strictObject({ meetingId: zId, label: z.string(), name: z.string(), lines: z.number().int().min(1) });
+
+const GENERIC_SPEAKER_LABEL_RE =
+  /^(?:người\s*nói|nguoi\s*noi|speaker|khách(?:\s*mời)?|khach(?:\s*moi)?|guest|unknown|participant|người\s*tham\s*gia|nguoi\s*tham\s*gia|user|attendee|người\s*gọi|nguoi\s*goi|caller)(?:[\s_-]*(?:\d+|[A-Za-z]))?$/iu;
+const SHORT_SPEAKER_CODE_RE = /^s\d+$/iu;
+
+/** Returns true when a speaker label is a generic/unidentified diarization label rather than a person's name. */
+export function isGenericSpeakerLabel(raw: string | null | undefined): boolean {
+  const cleaned = cleanSpeakerName(raw);
+  if (cleaned === '') return false;
+  return GENERIC_SPEAKER_LABEL_RE.test(cleaned) || SHORT_SPEAKER_CODE_RE.test(cleaned);
+}
+
+// Vy guest-aware speaker guessing (#6565 Slice 2): on a click, the recorder's Vy reads draft utterances + known participants (internal members,
+// linked CRM contacts, calendar guests) and returns tainted speaker-name guesses citing draft seconds; human clicks apply via `nameSpeaker`.
+export const SPEAKER_GUESS_MAX = 12;
+export const SPEAKER_GUESS_PARTICIPANTS_MAX = 40;
+export const SPEAKER_GUESS_REASON_MAX = 160;
+export const SPEAKER_GUESS_OUTPUT_TOKENS = 500;
+export const zSpeakerGuessParticipantKind = z.enum(['attendee', 'contact', 'guest']);
+export type SpeakerGuessParticipantKind = z.infer<typeof zSpeakerGuessParticipantKind>;
+export const zSpeakerGuessConfidence = z.enum(['high', 'medium', 'low']);
+export type SpeakerGuessConfidence = z.infer<typeof zSpeakerGuessConfidence>;
+export const zSpeakerGuessStatusInput = z.strictObject({ meetingId: zId });
+export const zSpeakerGuessStatus = z.strictObject({
+  meetingId: zId,
+  available: z.boolean(),
+  reason: z.enum(['off', 'not_recorder', 'not_draft', 'no_targets', 'transcribing', 'forbidden', 'paused', 'budget']).nullable(),
+  estimate: z
+    .strictObject({
+      inputTokens: z.number().int().min(0),
+      outputTokens: z.number().int().min(0),
+      cost: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    })
+    .nullable(),
+});
+export type SpeakerGuessStatus = z.infer<typeof zSpeakerGuessStatus>;
+export const zSpeakerGuessParticipant = z.strictObject({
+  name: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+  kind: zSpeakerGuessParticipantKind,
+  contactId: zId.nullable().optional(),
+});
+export type SpeakerGuessParticipant = z.infer<typeof zSpeakerGuessParticipant>;
+export const zSpeakerGuessFactsInput = z.strictObject({ meetingId: zId });
+export const zSpeakerGuessFacts = z.strictObject({
+  meetingId: zId,
+  language: z.enum(['vi', 'en']),
+  meetingTitle: z.string().max(200).optional(),
+  calendarContext: z.string().max(200).optional(),
+  participants: z.array(zSpeakerGuessParticipant).max(SPEAKER_GUESS_PARTICIPANTS_MAX),
+  segments: z
+    .array(
+      z.strictObject({
+        startSeconds: z.number().min(0),
+        endSeconds: z.number().min(0),
+        speakerLabel: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+        text: z.string(),
+      }),
+    )
+    .max(TRANSCRIPT_SEGMENTS_MAX),
+});
+export type SpeakerGuessFacts = z.infer<typeof zSpeakerGuessFacts>;
+export const zSpeakerGuessInput = z.strictObject({ meetingId: zId });
+export const zSpeakerGuessItem = z.strictObject({
+  label: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+  suggestedName: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+  contactId: zId.nullable(),
+  kind: zSpeakerGuessParticipantKind,
+  confidence: zSpeakerGuessConfidence,
+  seconds: z.number().int().min(0).max(86_400),
+  reason: z.string().min(1).max(SPEAKER_GUESS_REASON_MAX),
+});
+export type SpeakerGuessItem = z.infer<typeof zSpeakerGuessItem>;
+export const zSpeakerGuessAnswer = z.strictObject({
+  state: z.enum(['ready', 'none', 'failed']),
+  errorCode: z.string().max(64).nullable(),
+  guesses: z.array(zSpeakerGuessItem).max(SPEAKER_GUESS_MAX),
+  dropped: z.number().int().min(0),
+});
+export type SpeakerGuessAnswer = z.infer<typeof zSpeakerGuessAnswer>;
 
 // The recorder's rough notes of a meeting (A5, #3163): theirs alone to read and write. Saving an empty text deletes them.
 // The limit is counted in code points (put_to_notes and the database's char_length count so), so an astral character is one: the schema bounds the UTF-16 length loosely (two units a character at most) and counts
@@ -1158,6 +1286,11 @@ export type LiveNotesDone = z.infer<typeof zLiveNotesDone>;
 export const zLiveNotesCopy = z.strictObject({ meetingId: zId, runId: zId });
 
 export const zLiveRef = z.strictObject({ meetingId: zId });
+export const zLiveStatusInput = z.strictObject({
+  meetingId: zId,
+  afterSeq: z.number().int().min(0).optional(),
+});
+export type LiveStatusInput = z.infer<typeof zLiveStatusInput>;
 export const zLiveStart = z.strictObject({ meetingId: zId });
 export const zLiveStarted = z.strictObject({ meetingId: zId, runId: zId });
 export const zLiveTick = z.strictObject({ meetingId: zId });
@@ -1192,6 +1325,8 @@ export const zLiveStatus = z.strictObject({
   runId: zId.nullable(),
   errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable(),
   lines: z.array(zLiveLine),
+  // Contiguous non-empty seq cursor for incremental afterSeq polls; anchored before any silent/missing seq so lines filled later are never skipped.
+  nextAfterSeq: z.number().int().min(0).nullable().optional(),
   notesUpdatedAt: z.string().nullable(),
   // Whether the recorder may join the pieces into the recording because the final upload never arrived (#3126); only the recorder sees it.
   assemble: zLiveAssembleState,

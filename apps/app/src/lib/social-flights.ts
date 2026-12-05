@@ -33,5 +33,11 @@ export const flightIsPlan = (state: AdsFlightState): boolean => state === 'draft
 // Whether the AI coworker drafted a flight nobody has sent for approval yet: the calendar says so in words, since it is what a person has to review.
 export const flightIsCoworkerDraft = (fl: Pick<Flight, 'origin' | 'state'>): boolean => fl.origin === 'ai' && fl.state === 'draft';
 
+// Whether a calendar day (YYYY-MM-DD, the viewer's own day) is over: nothing is planned into the past, so a past day offers no new plan, only its flights.
+export const dayIsPast = (day: string, now: number = Date.now()): boolean => {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y as number, (m as number) - 1, (d as number) + 1).getTime() <= now;
+};
+
 // Whether the ads read applies to this view at all: both apps installed and a role that may read it (members and above).
 export const flightsWanted = (installed: readonly string[], canWrite: boolean, view: View): boolean => canWrite && installed.includes('ads') && installed.includes('social') && (view === 'month' || view === 'week');

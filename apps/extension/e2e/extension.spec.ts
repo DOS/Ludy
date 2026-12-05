@@ -319,6 +319,17 @@ test('with meetings off in the org the feature does not show, with it on it does
   await expect(page.locator('#tab-notes')).toBeVisible();
   await expect(page.locator('#panel-meetings')).toBeVisible();
   await expect(page.locator('#panel-notes')).toBeHidden();
+  await expect(page.locator('#tab-meetings')).toHaveAttribute('tabindex', '0');
+  await expect(page.locator('#tab-notes')).toHaveAttribute('tabindex', '-1');
+  await page.locator('#tab-meetings').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('#tab-notes')).toBeFocused();
+  await expect(page.locator('#tab-notes')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#panel-notes')).toBeVisible();
+  await expect(page.locator('#panel-meetings')).toBeHidden();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('#tab-meetings')).toBeFocused();
+  await expect(page.locator('#panel-meetings')).toBeVisible();
   await page.locator('#tab-notes').click();
   await expect(page.locator('#panel-notes')).toBeVisible();
   await expect(page.locator('#panel-meetings')).toBeHidden();
@@ -514,11 +525,12 @@ test('a stop the member asks for carries no reason code', async () => {
 test('the consent step keeps notice collapsible, toggles language, copies, and disables Start until consent is complete (A1, #3159, #5224)', async () => {
   await seed({ meetings: true });
   const page = await popupGranted();
-  // Recording notice starts collapsed inside .notice-disclosure; opening it reveals the notice, copy button, and #2585 marker.
+  // Recording notice starts collapsed inside .notice-disclosure; opening it reveals the notice, copy button, and plain-language draft disclaimer without internal issue numbers.
   await expect(page.locator('#notice-text')).toBeHidden();
   await page.locator('.notice-disclosure summary').click();
   await expect(page.locator('#notice-text')).toContainText('Cuộc họp này đang được ghi âm để lập biên bản');
-  await expect(page.getByText('#2585').first()).toBeVisible();
+  await expect(page.getByText('Bản nháp chờ luật sư duyệt. Bạn tự dán vào khung chat.')).toBeVisible();
+  await expect(page.getByText('#2585')).toHaveCount(0);
   await expect(page.locator('#method option')).toHaveText(['Chọn...', 'Nói ở đầu cuộc họp', 'Ghi trong lời mời', 'Bằng văn bản', 'Đã dán thông báo vào khung chat cuộc họp']);
   await page.evaluate(() => {
     (window as unknown as { copied: string[] }).copied = [];
@@ -541,12 +553,16 @@ test('the consent step keeps notice collapsible, toggles language, copies, and d
   const titleInput = page.locator('#title');
   await expect(titleInput).toBeEditable();
   await expect(page.locator('#start')).toBeDisabled();
+  await expect(page.locator('#start-hint')).toContainText('Vui lòng nhập tên cuộc họp.');
   await titleInput.fill('Họp thử');
   await expect(page.locator('#start')).toBeDisabled();
+  await expect(page.locator('#start-hint')).toContainText('Vui lòng chọn cách đã báo cho người tham gia.');
   await page.locator('#method').selectOption('in_call_chat');
   await expect(page.locator('#start')).toBeDisabled();
+  await expect(page.locator('#start-hint')).toContainText('Bạn phải xác nhận người tham gia đã đồng ý.');
   await page.locator('#agreed').check();
   await expect(page.locator('#start')).toBeEnabled();
+  await expect(page.locator('#start-hint')).toBeHidden();
   await page.close();
 });
 

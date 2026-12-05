@@ -12,6 +12,8 @@ import {
   type ProjectSavedViewFilters,
   type ProjectSavedViewMode,
   type ProjectSavedViewSort,
+  type ProjectTaskIssueType,
+  type ProjectTaskPriority,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -33,21 +35,49 @@ export interface ProjectSavedViewState {
 const ALL_TAB = 'all';
 const EMPTY_AST: FilterAst = { v: 1, all: [] };
 
+export function resolveSavedViewPriorities(filters: ProjectSavedViewFilters): ProjectTaskPriority[] {
+  return [
+    ...new Set([
+      ...(filters.priorities ?? []),
+      ...(filters.priority !== undefined ? [filters.priority] : []),
+    ]),
+  ];
+}
+
+export function resolveSavedViewIssueTypes(filters: ProjectSavedViewFilters): ProjectTaskIssueType[] {
+  return [
+    ...new Set([
+      ...(filters.issueTypes ?? []),
+      ...(filters.issueType !== undefined ? [filters.issueType] : []),
+    ]),
+  ];
+}
+
 export function normalizeProjectSavedViewFilters(filters: ProjectSavedViewFilters): ProjectSavedViewFilters {
   const bar = filters.bar && filters.bar.all.length > 0 ? (filters.bar as FilterAst) : undefined;
   const labelIds = filters.labelIds && filters.labelIds.length > 0 ? [...new Set(filters.labelIds)].sort() : undefined;
-  const priorities =
-    filters.priorities && filters.priorities.length > 0 ? [...new Set(filters.priorities)].sort() : undefined;
-  const issueTypes =
-    filters.issueTypes && filters.issueTypes.length > 0 ? [...new Set(filters.issueTypes)].sort() : undefined;
+  const resolvedPriorities = resolveSavedViewPriorities(filters).sort();
+  const resolvedIssueTypes = resolveSavedViewIssueTypes(filters).sort();
+  const firstPriority = resolvedPriorities[0];
+  const firstIssueType = resolvedIssueTypes[0];
   const cycleFilter =
     filters.cycleFilter && filters.cycleFilter.mode !== 'all' ? filters.cycleFilter : undefined;
 
   return {
-    ...(filters.priority !== undefined ? { priority: filters.priority } : {}),
-    ...(priorities !== undefined ? { priorities } : {}),
-    ...(filters.issueType !== undefined ? { issueType: filters.issueType } : {}),
-    ...(issueTypes !== undefined ? { issueTypes } : {}),
+    ...(resolvedPriorities.length === 1 && firstPriority !== undefined
+      ? filters.priorities && filters.priorities.length > 0 && filters.priority === undefined
+        ? { priorities: resolvedPriorities }
+        : { priority: firstPriority }
+      : resolvedPriorities.length > 1
+        ? { priorities: resolvedPriorities }
+        : {}),
+    ...(resolvedIssueTypes.length === 1 && firstIssueType !== undefined
+      ? filters.issueTypes && filters.issueTypes.length > 0 && filters.issueType === undefined
+        ? { issueTypes: resolvedIssueTypes }
+        : { issueType: firstIssueType }
+      : resolvedIssueTypes.length > 1
+        ? { issueTypes: resolvedIssueTypes }
+        : {}),
     ...(labelIds !== undefined ? { labelIds } : {}),
     ...(filters.milestoneId !== undefined && filters.milestoneId !== null ? { milestoneId: filters.milestoneId } : {}),
     ...(cycleFilter !== undefined ? { cycleFilter } : {}),
@@ -72,10 +102,8 @@ export function sameProjectSavedViewFilters(a: ProjectSavedViewFilters, b: Proje
   const na = normalizeProjectSavedViewFilters(a);
   const nb = normalizeProjectSavedViewFilters(b);
   return (
-    (na.priority ?? null) === (nb.priority ?? null) &&
-    stringArraysEqual(na.priorities ?? [], nb.priorities ?? []) &&
-    (na.issueType ?? null) === (nb.issueType ?? null) &&
-    stringArraysEqual(na.issueTypes ?? [], nb.issueTypes ?? []) &&
+    stringArraysEqual(resolveSavedViewPriorities(na), resolveSavedViewPriorities(nb)) &&
+    stringArraysEqual(resolveSavedViewIssueTypes(na), resolveSavedViewIssueTypes(nb)) &&
     stringArraysEqual(na.labelIds ?? [], nb.labelIds ?? []) &&
     (na.milestoneId ?? null) === (nb.milestoneId ?? null) &&
     sameProjectCycleFilter(na.cycleFilter, nb.cycleFilter) &&
@@ -169,7 +197,7 @@ export function ProjectSavedViewsBar({
         { viewMode: active.viewMode, filters: active.filters, sort: active.sort },
         currentState,
       )
-    : hasActiveProjectSavedViewFilters(filters, sort);
+    : hasActiveProjectSavedViewFilters(filters, sort) || viewMode === 'analytics';
 
   const mine = list.filter((v) => v.mine);
   const others = list.filter((v) => !v.mine);

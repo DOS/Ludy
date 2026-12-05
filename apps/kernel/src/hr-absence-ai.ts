@@ -55,10 +55,12 @@ export async function generateAbsenceCoverageBrief(
     language: snapshot.lang,
     departments: snapshot.departments,
     absences: snapshot.absences,
+    ...(snapshot.carryoverSummary ? { carryoverSummary: snapshot.carryoverSummary } : {}),
   };
 
+  const hasCarryover = (snapshot.carryoverSummary?.totalEntries ?? 0) > 0;
   let result;
-  if (snapshot.absences.length === 0) {
+  if (snapshot.absences.length === 0 && !hasCarryover) {
     result = await summarizeAbsenceCoverage(baseInput, { generate: null, aiDisabledReason: 'off' });
   } else if (!ai.reader) {
     result = await summarizeAbsenceCoverage(baseInput, { generate: null, aiDisabledReason: 'off' });
@@ -100,6 +102,19 @@ export async function generateAbsenceCoverageBrief(
     console.error('[hr-absence-ai] coverage audit failed', error instanceof Error ? error.name : typeof error);
   }
 
+  const carryoverBrief = snapshot.carryoverSummary
+    ? {
+        toYear: snapshot.carryoverSummary.toYear,
+        totalEntries: snapshot.carryoverSummary.totalEntries,
+        committedEntries: snapshot.carryoverSummary.committedEntries,
+        expiringSoonEntries: snapshot.carryoverSummary.expiringSoonEntries,
+        totalCarriedDays: snapshot.carryoverSummary.totalCarriedDays,
+        totalRemainingCarriedDays: snapshot.carryoverSummary.totalRemainingCarriedDays,
+        totalPayoutDays: snapshot.carryoverSummary.totalPayoutDays,
+        totalPayoutAmount: snapshot.carryoverSummary.totalPayoutAmount,
+      }
+    : undefined;
+
   return {
     legalEntityId: snapshot.legalEntityId,
     startOn: snapshot.startOn,
@@ -107,6 +122,7 @@ export async function generateAbsenceCoverageBrief(
     departments: snapshot.departments,
     summary: result.summary,
     highlights: result.highlights,
+    ...(carryoverBrief ? { carryoverSummary: carryoverBrief } : {}),
     tainted: true,
     ai: result.ai,
   };

@@ -5,12 +5,12 @@
 //   - Hidden for recorder, unpublished, redacted, and AI-off with empty yourItems.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { CatchUpAnswer, CatchUpStatus } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -47,20 +47,22 @@ const baseStatus = (over: Partial<CatchUpStatus> = {}): CatchUpStatus => ({
 function renderStatus(status: CatchUpStatus | null, locale: 'en' | 'vi' = 'en') {
   if (status) client.current.setQueryData(['meetings', 'catchUp', 'status'], status);
   else client.current.removeQueries({ queryKey: ['meetings', 'catchUp', 'status'] });
+  setActiveLocale(locale);
   return renderToStaticMarkup(
     <QueryClientProvider client={client.current}>
-      <IntlProvider locale={locale} messages={catalog(locale)}>
+      <I18nProvider>
         <MeetingCatchUp meetingId="m1" />
-      </IntlProvider>
+      </I18nProvider>
     </QueryClientProvider>,
   );
 }
 
 function renderResult(answer: CatchUpAnswer, locale: 'en' | 'vi' = 'en') {
+  setActiveLocale(locale);
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)}>
+    <I18nProvider>
       <CatchUpResult answer={answer} />
-    </IntlProvider>,
+    </I18nProvider>,
   );
 }
 
@@ -109,6 +111,8 @@ describe('MeetingCatchUp (#5130)', () => {
     expect(ready).toContain('data-testid="catch-up-button"');
     expect(ready).toContain('Cập nhật nhanh cho tôi');
     expect(ready).toContain('data-testid="catch-up-estimate"');
+    expect(ready).toContain('2.150 token (khoảng 0,0042)');
+    expect(ready).not.toContain('USD');
 
     const forbidden = renderStatus(baseStatus({ available: false, reason: 'forbidden', estimate: null }));
     expect(forbidden).toContain('data-testid="catch-up-blocked"');

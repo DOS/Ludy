@@ -6,6 +6,7 @@ import { HR_LEAVE_REQUEST_KINDS, zHrLeaveRequestDays } from './hr-leave.ts';
 import { HR_OVERTIME_DAY_TYPES, zHrOvertimeHours } from './hr-overtime.ts';
 import { zHrMonth } from './hr-payroll.ts';
 import { HR_SALARY_ADVANCE_REASON_KINDS, zHrPositiveMoney } from './hr-stage6b.ts';
+import { HR_EMPLOYMENT_LETTER_KINDS, HR_PROFILE_CHANGE_KINDS } from './hr-stage11c.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\0');
@@ -15,6 +16,8 @@ export const HR_SELF_REQUEST_DRAFT_KINDS = [
   'overtime',
   'attendance_correction',
   'salary_advance',
+  'profile_change',
+  'employment_letter',
   'business_trip_unsupported',
   'unknown',
 ] as const;
@@ -60,6 +63,9 @@ export const zHrSelfLeaveDraftPayload = z.object({
   days: zHrLeaveRequestDays,
   reason: z.string().max(300),
   halfDaySession: z.enum(HR_SELF_REQUEST_HALF_DAY_SESSIONS).nullable(),
+  excludedHolidayCount: z.number().int().nonnegative().optional(),
+  compensatoryOverlap: z.boolean().optional(),
+  warnings: z.array(z.string().max(300)).optional(),
 });
 export type HrSelfLeaveDraftPayload = z.infer<typeof zHrSelfLeaveDraftPayload>;
 
@@ -71,6 +77,9 @@ export const zHrSelfOvertimeDraftPayload = z.object({
   isNight: z.boolean(),
   creditToCompOff: z.boolean().default(false),
   reason: z.string().max(300),
+  capStatus: z.enum(['ok', 'near_cap', 'exceeded']).optional(),
+  compensatoryOverlap: z.boolean().optional(),
+  warnings: z.array(z.string().max(300)).optional(),
 });
 export type HrSelfOvertimeDraftPayload = z.infer<typeof zHrSelfOvertimeDraftPayload>;
 
@@ -94,6 +103,23 @@ export const zHrSelfSalaryAdvanceDraftPayload = z.object({
 });
 export type HrSelfSalaryAdvanceDraftPayload = z.infer<typeof zHrSelfSalaryAdvanceDraftPayload>;
 
+export const zHrSelfProfileChangeDraftPayload = z.object({
+  kind: z.literal('profile_change'),
+  requestKind: z.enum(HR_PROFILE_CHANGE_KINDS),
+  proposedBankName: z.string().max(120).nullable(),
+  reason: z.string().max(300),
+});
+export type HrSelfProfileChangeDraftPayload = z.infer<typeof zHrSelfProfileChangeDraftPayload>;
+
+export const zHrSelfEmploymentLetterDraftPayload = z.object({
+  kind: z.literal('employment_letter'),
+  letterKind: z.enum(HR_EMPLOYMENT_LETTER_KINDS),
+  includeSalary: z.boolean(),
+  purpose: z.string().max(300),
+  reason: z.string().max(300),
+});
+export type HrSelfEmploymentLetterDraftPayload = z.infer<typeof zHrSelfEmploymentLetterDraftPayload>;
+
 export const zHrSelfBusinessTripDraftPayload = z.object({
   kind: z.literal('business_trip_unsupported'),
   startOn: zLocalDate.nullable(),
@@ -116,6 +142,8 @@ export const zHrSelfRequestDraftPayload = z.discriminatedUnion('kind', [
   zHrSelfOvertimeDraftPayload,
   zHrSelfAttendanceCorrectionDraftPayload,
   zHrSelfSalaryAdvanceDraftPayload,
+  zHrSelfProfileChangeDraftPayload,
+  zHrSelfEmploymentLetterDraftPayload,
   zHrSelfBusinessTripDraftPayload,
   zHrSelfUnknownDraftPayload,
 ]);

@@ -365,6 +365,8 @@ export function EmailTemplatesPanel() {
     }
   };
 
+  const editingAiDrafted = list.data?.templates.find((tpl) => tpl.id === editingId)?.aiDrafted === true;
+
   const trustedPreviewUrl = previewUrl && isTrustedEmailPreviewUrl(previewUrl) ? previewUrl : null;
 
   const createMut = useMutation(
@@ -629,6 +631,12 @@ export function EmailTemplatesPanel() {
 
           {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
 
+          {editingId && editingAiDrafted && (
+            <p className="rounded-md border border-proposal bg-proposal/10 px-3 py-2 text-xs text-foreground" role="note" data-testid="email-template-ai-draft-note">
+              {t('aiDraftNote')}
+            </p>
+          )}
+
           <div className="flex flex-wrap gap-2">
             <Button type="submit" className={TOUCH_BUTTON} disabled={createMut.isPending || updateMut.isPending}>
               {editingId ? t('save') : t('create')}
@@ -722,6 +730,7 @@ export function EmailTemplatesPanel() {
                         <Badge variant="outline">{t(`kinds.${tpl.kind}`)}</Badge>
                         {tpl.slot && <Badge variant="outline">{tpl.slot}</Badge>}
                         <Badge variant="outline">{tpl.locale.toUpperCase()}</Badge>
+                        {tpl.aiDrafted && tpl.publishedVersion === null && !tpl.archivedAt && <Badge variant="outline">{t('aiDraftBadge')}</Badge>}
                         {tpl.archivedAt ? (
                           <Badge variant="destructive">{t('archivedBadge')}</Badge>
                         ) : tpl.publishedVersion ? (

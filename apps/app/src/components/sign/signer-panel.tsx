@@ -10,7 +10,9 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
+import { useFormat } from '../../i18n/provider.tsx';
 import type { SignSignerRecord } from '../../lib/sign-api.ts';
+import { DEFAULT_REMINDER_CADENCE_VALUES, isSignerStalledAfterReminders } from '../../lib/sign-reminders.ts';
 import {
   SIGN_DELIVERY_MODES,
   SIGN_ROUTING_MODES,
@@ -36,6 +38,8 @@ export interface AddSignerFormInput {
 export interface SignerPanelProps {
   envelopeStatus: SignEnvelopeStatus;
   routingMode: SignRoutingMode;
+  autoRemindCadenceEnabled?: boolean | undefined;
+  reminderMaxCount?: number | undefined;
   signers: readonly SignSignerRecord[];
   activeSignerId: string | null;
   busy?: boolean;
@@ -46,6 +50,7 @@ export interface SignerPanelProps {
   onMoveSigner: (signerId: string, direction: -1 | 1) => Promise<void>;
   onCopyZaloLink?: ((signerId: string) => Promise<void>) | undefined;
   onRemindSigner?: ((signerId: string) => Promise<void>) | undefined;
+  onRemindViaZalo?: ((signerId: string) => void) | undefined;
   onCorrectSigner?: ((signer: SignSignerRecord) => void) | undefined;
   onStartInPerson?: ((signerId: string) => void) | undefined;
   currentUserId?: string | null | undefined;
@@ -68,6 +73,8 @@ const SIGNER_STATUS_VARIANT = {
 export function SignerPanel({
   envelopeStatus,
   routingMode,
+  autoRemindCadenceEnabled = false,
+  reminderMaxCount = DEFAULT_REMINDER_CADENCE_VALUES.maxReminders,
   signers,
   activeSignerId,
   busy = false,
@@ -78,6 +85,7 @@ export function SignerPanel({
   onMoveSigner,
   onCopyZaloLink,
   onRemindSigner,
+  onRemindViaZalo,
   onCorrectSigner,
   onStartInPerson,
   currentUserId,
@@ -86,6 +94,7 @@ export function SignerPanel({
   canEditDraft = true,
 }: SignerPanelProps) {
   const t = useTranslations('sign');
+  const f = useFormat();
   const isDraft = envelopeStatus === 'draft';
   const canEdit = isDraft && canEditDraft;
   const isActiveEnvelope = envelopeStatus === 'sent' || envelopeStatus === 'in_progress';
@@ -242,10 +251,37 @@ export function SignerPanel({
                         </Badge>
                       )
                     ) : null}
+                    {!isDraft &&
+                    signer.signerRole !== 'cc' &&
+                    (autoRemindCadenceEnabled || (signer.autoReminderCount ?? 0) > 0) ? (
+                      <Badge variant="outline" data-testid={`signer-auto-remind-progress-${signer.id}`}>
+                        {t('signer.autoRemindProgressBadge', {
+                          count: String(signer.autoReminderCount ?? 0),
+                          max: String(reminderMaxCount),
+                        })}
+                      </Badge>
+                    ) : null}
+                    {isSignerStalledAfterReminders(signer, {
+                      status: envelopeStatus,
+                      autoRemindCadenceEnabled,
+                      reminderMaxCount,
+                    }) ? (
+                      <Badge variant="warning" data-testid={`signer-stalled-badge-${signer.id}`}>
+                        {t('signer.stalledBadge')}
+                      </Badge>
+                    ) : null}
                     {isSelected && isDraft ? (
                       <Badge variant="default">{t('signer.activeChip')}</Badge>
                     ) : null}
                   </div>
+                  {!isDraft && signer.lastAutoRemindedAt ? (
+                    <p
+                      className="mt-1 text-[11px] text-muted-foreground [overflow-wrap:anywhere]"
+                      data-testid={`signer-last-auto-reminded-${signer.id}`}
+                    >
+                      {t('signer.lastAutoRemindedAt', { date: f.dateTime(signer.lastAutoRemindedAt) })}
+                    </p>
+                  ) : null}
                   {signer.status === 'declined' && signer.declineReason ? (
                     <p
                       className="mt-1.5 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive"
@@ -295,7 +331,8 @@ export function SignerPanel({
                     ((onStartSelfSign && currentUserId && signer.userId === currentUserId && signer.signerRole !== 'cc') ||
                       (onStartInPerson && signer.signerRole !== 'cc') ||
                       (onCopyZaloLink && signer.signerRole !== 'cc') ||
-                      (onRemindSigner && signer.deliveryMode === 'email' && signer.email))) ||
+                      (onRemindViaZalo && signer.signerRole !== 'cc' && signer.deliveryMode === 'link') ||
+                      (onRemindSigner && signer.signerRole !== 'cc' && signer.deliveryMode === 'email' && signer.email))) ||
                   (canCorrect && onCorrectSigner) ? (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       {canLinkOrRemind &&
@@ -347,7 +384,27 @@ export function SignerPanel({
                           {t('actions.copyZalo')}
                         </Button>
                       ) : null}
-                      {canLinkOrRemind && onRemindSigner && signer.deliveryMode === 'email' && signer.email ? (
+                      {canLinkOrRemind &&
+                      onRemindViaZalo &&
+                      signer.signerRole !== 'cc' &&
+                      signer.deliveryMode === 'link' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="max-sm:min-h-11"
+                          disabled={busy}
+                          onClick={() => onRemindViaZalo(signer.id)}
+                          data-testid={`signer-remind-zalo-${signer.id}`}
+                        >
+                          {t('actions.remindZalo')}
+                        </Button>
+                      ) : null}
+                      {canLinkOrRemind &&
+                      onRemindSigner &&
+                      signer.signerRole !== 'cc' &&
+                      signer.deliveryMode === 'email' &&
+                      signer.email ? (
                         <Button
                           type="button"
                           size="sm"

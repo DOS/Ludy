@@ -23,6 +23,7 @@ import {
   zDealMove,
   zDealRef,
   zDealUpdate,
+  zId,
   PARTY_SEARCH_LIMIT,
   zPartyDealsQuery,
   zPartySearchQuery,
@@ -500,6 +501,23 @@ export const dealList = defineQuery({
   },
 });
 
+export const dealTitles = defineQuery({
+  name: 'crm.deal.titles',
+  input: z.strictObject({ dealIds: z.array(zId).max(50) }),
+  access: ALL,
+  handler: async (ctx, input): Promise<Array<{ id: string; title: string; partyName: string }>> => {
+    userOf(ctx.actor);
+    if (input.dealIds.length === 0) return [];
+    const { rows } = await sql<{ id: string; title: string; party_name: string }>`
+      SELECT d.id, d.title, p.name AS party_name
+      FROM ludy_crm.deal d
+      JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.id = ANY(${sql.val(input.dealIds)}::uuid[])`.execute(ctx.trx);
+    return rows.map((r) => ({ id: r.id, title: r.title, partyName: r.party_name }));
+  },
+});
+
 export const partyDeals = defineQuery({
   name: 'crm.party.deals',
   input: zPartyDealsQuery,
@@ -584,4 +602,4 @@ export const partySearch = defineQuery({
 });
 
 export const dealCommands = [pipelineSetup, dealCreate, dealUpdate, dealMove, dealDelete];
-export const dealQueries = [pipelineStages, dealGet, dealList, partyDeals, partyConversations, dealConversations, partySearch];
+export const dealQueries = [pipelineStages, dealGet, dealList, dealTitles, partyDeals, partyConversations, dealConversations, partySearch];

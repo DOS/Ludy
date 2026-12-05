@@ -49,6 +49,7 @@ import {
   upsertEnvelopeDocumentPageTexts,
 } from './page-text.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
+import { envelopeCadenceColumnsOf, readOrgReminderDefaults, resolveDefaultEnvelopeExpiry } from './reminders.ts';
 import { enqueueSignWebhookEvent } from './webhooks.ts';
 import {
   ENVELOPE_DEPOSIT_FREEZE_WRITE,
@@ -3215,6 +3216,12 @@ export const templateInstantiate = defineCommand({
       'share_summary_with_signers',
       'shared_summary_json',
       'pending_merge_values_json',
+      'auto_remind_before_expiry',
+      'auto_remind_cadence_enabled',
+      'reminder_first_days',
+      'reminder_repeat_days',
+      'reminder_max_count',
+      'reminder_custom_note',
       'expires_at',
       'sent_at',
       'version',
@@ -3320,6 +3327,7 @@ export const templateInstantiate = defineCommand({
       throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Template PDF failed inspection and cannot create envelopes');
     }
 
+    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
     const expiresAt =
       input.expiresAt !== undefined
         ? input.expiresAt
@@ -3327,7 +3335,7 @@ export const templateInstantiate = defineCommand({
           : null
         : tpl.expires_in_hours
           ? new Date(ctx.now.getTime() + Math.min(tpl.expires_in_hours, SIGN_MAX_LINK_HOURS) * 3_600_000)
-          : null;
+          : resolveDefaultEnvelopeExpiry(undefined, reminderDefaults.default_expiry_days, ctx.now);
     if (input.expiresAt !== undefined) {
       assertValidEnvelopeExpiry(expiresAt, ctx.now);
     }
@@ -3729,6 +3737,8 @@ export const templateInstantiate = defineCommand({
           share_summary_with_signers: inheritedShareFlag,
           shared_summary_json: inheritedSummary ? JSON.stringify(inheritedSummary) : null,
           pending_merge_values_json: anyNeedsDocxMerge ? JSON.stringify(input.mergeValues ?? {}) : null,
+          auto_remind_before_expiry: reminderDefaults.auto_remind_before_expiry_default,
+          ...envelopeCadenceColumnsOf(reminderDefaults),
           expires_at: expiresAt,
           created_by: userId,
           created_at: ctx.now,

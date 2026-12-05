@@ -53,7 +53,7 @@ export const emailManifest = defineModule({
       subscription: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at'], { operator_note: 'pii' }),
       template: columns([
         'org_id', 'id', 'kind', 'slot', 'locale', 'name', 'subject', 'preheader', 'blocks',
-        'published_version', 'archived_at', 'created_by', 'created_at', 'updated_at',
+        'published_version', 'archived_at', 'ai_drafted', 'created_by', 'created_at', 'updated_at',
       ]),
       template_version: columns([
         'org_id', 'id', 'template_id', 'version', 'subject', 'preheader', 'blocks',

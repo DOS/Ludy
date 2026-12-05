@@ -22,6 +22,7 @@ import { pickDriveFile } from '../lib/google-picker.ts';
 import { canRetry, canSubmitImport, errorKey, importBlock, isTranscriptImport, lengthParts, matchedSuggestion, pairTaken, pollMs } from '../lib/meeting-platform.ts';
 import { formatBytes } from '../lib/offboarding.ts';
 import { toast } from '../lib/toast.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useConsentPolicy } from './consent-policy.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
@@ -350,14 +351,14 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
             </span>
           )}
           {row.status === 'imported' && row.meetingId && (
-            <Link to="/o/$slug/meetings/$id" params={{ slug, id: row.meetingId }} className="text-xs font-medium underline" data-testid="meeting-recording-open">
+            <Link to="/o/$slug/meetings/$id" params={{ slug, id: row.meetingId }} className={`text-xs font-medium underline ${PHONE_TARGET}`} data-testid="meeting-recording-open">
               {t('imported')}
             </Link>
           )}
           {row.status === 'failed' && (
             <>
               {row.errorCode === 'connection_expired' && (
-                <Link to="/o/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className="text-xs font-medium underline">
+                <Link to="/o/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className={`text-xs font-medium underline ${PHONE_TARGET}`}>
                   {tp('settings.title')}
                 </Link>
               )}

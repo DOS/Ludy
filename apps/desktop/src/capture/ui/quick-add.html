@@ -45,11 +45,12 @@
           </div>
           <div>
             <label for="quick-due-time">Giờ hạn (tùy chọn)</label>
-            <input id="quick-due-time" name="dueTime" type="time" />
+            <input id="quick-due-time" name="dueTime" type="time" aria-describedby="due-time-hint" />
+            <p id="due-time-hint" class="hint">Chọn ngày hạn trước khi đặt giờ</p>
           </div>
         </div>
 
-        <div id="quick-error" class="alert hidden" role="alert" aria-live="polite"></div>
+        <div id="quick-error" class="alert hidden" role="alert"></div>
         <div id="quick-status" class="success-box hidden" role="status" aria-live="polite"></div>
 
         <div class="actions">

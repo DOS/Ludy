@@ -24,6 +24,7 @@ import {
   powerMonitor,
   protocol,
   safeStorage,
+  screen,
   session,
   shell,
   Tray,
@@ -32,10 +33,10 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron';
 import { noticeToCopy, type RecordingNoticeLanguage } from './capture/consent.ts';
-import { createCaptureController, pillWindowHeight, type CaptureDraft, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
+import { createCaptureController, pillWindowBounds, type CaptureDraft, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
-import { createRecordingSweeper } from './capture/recording-sweep.ts';
+import { createRecordingSweeper, sameAccount } from './capture/recording-sweep.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
 import {
   isActiveWorkerMainFrameSender,
@@ -103,6 +104,7 @@ async function main(): Promise<void> {
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   });
   app.on('window-all-closed', () => undefined);
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
   await app.whenReady();
 
   const distDir = fileURLToPath(new URL('.', import.meta.url));
@@ -202,7 +204,7 @@ async function main(): Promise<void> {
         .then((verified): MacBundleStatus => ({ kind: 'signed', teamId: verified.teamId }))
         .catch((err): MacBundleStatus => {
           const reason = err instanceof Error ? err.message : String(err);
-          if (/code object is not signed at all/i.test(reason)) {
+          if (/code object is not signed at all|Refused ad-hoc macOS code signature/i.test(reason)) {
             return { kind: 'unsigned' };
           }
           cachedMacStatusPromise = null;
@@ -339,15 +341,18 @@ async function main(): Promise<void> {
 
   const ensurePillWindow = (state: PillViewState) => {
     lastPillView = state;
+    const bounds = pillWindowBounds(screen.getPrimaryDisplay().workArea, state);
     if (pillWindow && !pillWindow.isDestroyed()) {
-      pillWindow.setSize(360, pillWindowHeight(state));
+      pillWindow.setSize(bounds.width, bounds.height);
       pillWindow.webContents.send('desktop-capture:pill-update', state);
       return;
     }
     allowPillClose = false;
     pillWindow = new BrowserWindow({
-      width: 360,
-      height: pillWindowHeight(state),
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
       frame: false,
       resizable: false,
       minimizable: false,
@@ -371,6 +376,8 @@ async function main(): Promise<void> {
   const isWorkerSender = (ev: IpcMainEvent): boolean =>
     isActiveWorkerMainFrameSender(ev, workerWindow, activeWorkerWebContentsId, CAPTURE_UI_SPECS.origin);
 
+  const workerEndedListeners = new Set<(reason: 'device_lost' | 'unknown') => void>();
+
   const workerBridge: ElectronWorkerBridge = {
     async openWorkerWindow() {
       const win = new BrowserWindow({
@@ -382,6 +389,17 @@ async function main(): Promise<void> {
       workerWindow = win;
       win.on('closed', () => {
         clearActiveWorker(win, workerId);
+      });
+      win.webContents.on('render-process-gone', (_event, details) => {
+        log(`capture worker render-process-gone (${details.reason})`);
+        const wasActive = activeWorkerWebContentsId === workerId || workerWindow === win;
+        clearActiveWorker(win, workerId);
+        if (!win.isDestroyed()) win.destroy();
+        if (wasActive) {
+          for (const cb of Array.from(workerEndedListeners)) {
+            cb('unknown');
+          }
+        }
       });
       try {
         await win.loadURL(`${CAPTURE_UI_SPECS.origin}/worker.html`);
@@ -446,12 +464,16 @@ async function main(): Promise<void> {
       return () => ipcMain.removeListener('desktop-capture:worker-levels', handler);
     },
     onWorkerEnded(cb) {
+      workerEndedListeners.add(cb);
       const handler = (ev: IpcMainEvent, reason: 'device_lost' | 'unknown') => {
         if (!isWorkerSender(ev)) return;
         cb(reason);
       };
       ipcMain.on('desktop-capture:worker-ended', handler);
-      return () => ipcMain.removeListener('desktop-capture:worker-ended', handler);
+      return () => {
+        workerEndedListeners.delete(cb);
+        ipcMain.removeListener('desktop-capture:worker-ended', handler);
+      };
     },
   };
 
@@ -463,6 +485,11 @@ async function main(): Promise<void> {
     log,
   });
 
+  const showSystemNotification = (title: string, body: string): void => {
+    if (!Notification.isSupported()) return;
+    new Notification({ title, body }).show();
+  };
+
   const helperExe = resolveHelperExePath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
   const recordingStore = createDiskRecordingStore(userData, box);
   const controller = createCaptureController({
@@ -471,7 +498,22 @@ async function main(): Promise<void> {
     fetch: globalThis.fetch,
     listWindows: () => listMeetingWindows({ exePath: helperExe }),
     getSession: () => desktop.currentSession(),
-    onTrayState: (patch) => desktop.setCaptureState(patch),
+    onTrayState: (patch) => {
+      if (patch.phase === 'recording') desktop.setNotice(null);
+      desktop.setCaptureState(patch);
+    },
+    onUploadFailed: ({ keptOnDisk }) => {
+      const trayMsg = keptOnDisk
+        ? 'Đã lưu tạm bản ghi trên máy để tải lại sau'
+        : 'Không thể lưu bản ghi tạm do thiếu kho khóa hệ điều hành';
+      desktop.setNotice(trayMsg);
+      showSystemNotification(
+        'Ludy Desktop',
+        keptOnDisk
+          ? 'Không tải được bản ghi lên máy chủ. Đã lưu tạm bản ghi trên máy để tải lại sau.'
+          : 'Không tải được bản ghi lên máy chủ và không thể lưu bản ghi tạm do thiếu kho khóa hệ điều hành.',
+      );
+    },
     ui: {
       updateConsentState(state) {
         lastConsentView = state;
@@ -481,7 +523,8 @@ async function main(): Promise<void> {
       updatePill(state) {
         lastPillView = state;
         if (pillWindow && !pillWindow.isDestroyed()) {
-          pillWindow.setSize(360, pillWindowHeight(state));
+          const bounds = pillWindowBounds(screen.getPrimaryDisplay().workArea, state);
+          pillWindow.setSize(bounds.width, bounds.height);
           pillWindow.webContents.send('desktop-capture:pill-update', state);
         }
       },
@@ -510,6 +553,7 @@ async function main(): Promise<void> {
       return phase === 'preparing' || phase === 'recording' || phase === 'uploading';
     },
     onPending: (count) => desktop.setCaptureState({ pendingRecordings: count }),
+    onUnauthorized: () => void desktop.checkSessionNow(),
     log,
   });
 
@@ -526,7 +570,7 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop-capture:start', (ev, draft: CaptureDraft) => {
     if (!isConsentSender(ev)) return { ok: false, error: 'INVALID_SENDER' };
     if (draft.targetPid !== undefined && (!Number.isInteger(draft.targetPid) || draft.targetPid < 1 || draft.targetPid > 0x7fffffff)) {
-      return { ok: false, error: 'Mã tiến trình ứng dụng không hợp lệ.' };
+      return controller.reportConsentError('Mã tiến trình ứng dụng không hợp lệ.');
     }
     return controller.startCapture(draft);
   });
@@ -552,6 +596,7 @@ async function main(): Promise<void> {
     applyCapabilities: () => syncDesktopCapabilities(),
     buildState: () => buildSettingsViewState(),
     onSignedOut: () => {
+      controller.cancelConsent();
       if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
     },
   });
@@ -569,8 +614,18 @@ async function main(): Promise<void> {
   const buildSettingsViewState = (): SettingsViewState => {
     const sess = desktop.currentSession();
     const prefs = prefsController.current();
+    const serverHost = (() => {
+      const rawUrl = sess?.ludyUrl ?? config.ludyUrl;
+      if (!rawUrl) return null;
+      try {
+        return new URL(rawUrl).host;
+      } catch {
+        return null;
+      }
+    })();
     return {
       orgSlug: sess?.orgSlug ?? null,
+      serverHost,
       notificationsAvailable: Boolean(sess?.notificationsEnabled),
       notesAvailable: Boolean(sess?.notesEnabled),
       reconnectNeeded: Boolean(sess?.d3ReconnectNeeded),
@@ -603,7 +658,8 @@ async function main(): Promise<void> {
       }
       const win = new BrowserWindow({
         width: 460,
-        height: 430,
+        height: 560,
+        minHeight: 460,
         resizable: true,
         minimizable: false,
         maximizable: false,
@@ -635,7 +691,8 @@ async function main(): Promise<void> {
       }
       const win = new BrowserWindow({
         width: 480,
-        height: 490,
+        height: 650,
+        minHeight: 520,
         resizable: true,
         minimizable: false,
         maximizable: false,
@@ -804,7 +861,52 @@ async function main(): Promise<void> {
       message: 'Xóa các bản ghi chưa tải lên?',
       detail: 'Các bản ghi này sẽ bị xóa khỏi máy này và không thể khôi phục.',
     });
-    if (answer.response === 0) await sweeper.deleteAll();
+    if (answer.response === 0) {
+      const res = await sweeper.deleteAll();
+      if (res.deleted > 0) desktop.setNotice(null);
+    }
+  };
+  const retryPendingRecordings = async (): Promise<void> => {
+    desktop.setNotice(null);
+    desktop.setCaptureState({ retryingRecordings: true });
+    try {
+      const result = await sweeper.run();
+      if (result.skipped) return;
+      const sess = desktop.currentSession();
+      if (result.pending > 0 && sess) {
+        const entries = await recordingStore.list().catch(() => []);
+        const otherAccountCount = entries.filter((e) => e.meta !== null && !sameAccount(e.meta, sess)).length;
+        if (otherAccountCount > 0 && otherAccountCount === result.pending) {
+          const msg = 'Các bản ghi chưa tải lên thuộc tài khoản khác nên không thể tải lại bằng tài khoản hiện tại';
+          desktop.setNotice(msg);
+          showSystemNotification('Ludy Desktop', msg);
+          return;
+        }
+        const msg =
+          result.uploaded > 0
+            ? `Đã tải lên ${result.uploaded} bản ghi, còn ${result.pending} bản ghi chưa tải được`
+            : `Chưa tải lại được ${result.pending} bản ghi lên máy chủ`;
+        desktop.setNotice(msg);
+        showSystemNotification('Ludy Desktop', msg);
+        return;
+      }
+      if (result.uploaded > 0) {
+        const msg = `Đã tải lên lại ${result.uploaded} bản ghi thành công`;
+        desktop.setNotice(msg);
+        showSystemNotification('Ludy Desktop', msg);
+      } else if (result.deleted > 0) {
+        const msg = `Đã dọn ${result.deleted} bản ghi hết hạn hoặc không còn hợp lệ`;
+        desktop.setNotice(msg);
+        showSystemNotification('Ludy Desktop', msg);
+      }
+    } catch (error: unknown) {
+      log(`retry recordings failed: ${error instanceof Error ? error.name : 'error'}`);
+      const msg = 'Không thể tải lại bản ghi lúc này, hãy thử lại sau';
+      desktop.setNotice(msg);
+      showSystemNotification('Ludy Desktop', msg);
+    } finally {
+      desktop.setCaptureState({ retryingRecordings: false });
+    }
   };
   const actions: Record<Extract<TrayItem, { kind: 'action' }>['id'], () => void> = {
     open: () => void desktop.openLudy(),
@@ -814,15 +916,13 @@ async function main(): Promise<void> {
     record: () => void ensureConsentWindow(),
     'stop-record': () => void controller.stopCapture('user'),
     'reconnect-capture': () => void desktop.reconnectForCapture(),
-    'retry-recordings': () => void sweeper.run(),
+    'retry-recordings': () => void retryPendingRecordings(),
     'delete-recordings': () => void confirmDeleteRecordings().catch((error: unknown) => log(`delete recordings failed: ${error instanceof Error ? error.name : 'error'}`)),
     'quick-add': () => void ensureQuickAddWindow(),
     settings: () => void ensureSettingsWindow(),
     'reconnect-d3': () => void desktop.reconnectForCapture(),
     restart: () => void desktop.restartForUpdate(),
-    quit: () => {
-      void controller.stopCapture('user').finally(() => app.quit());
-    },
+    quit: () => app.quit(),
   };
   const render = (): void => {
     const spec = describeTray(desktop.model());
@@ -902,8 +1002,6 @@ async function main(): Promise<void> {
       if (result.skipped && sweptFor === key) sweptFor = null;
     });
   };
-  void sweeper.run();
-  desktop.subscribe(sweepForSession);
   render();
   smoke?.start();
 
@@ -920,7 +1018,29 @@ async function main(): Promise<void> {
     smoke?.report();
     tray.popUpContextMenu();
   });
-  app.on('before-quit', () => {
+
+  let quittingCleanly = false;
+  let quitCleanupPromise: Promise<void> | null = null;
+  app.on('before-quit', (event) => {
+    const activePhase = controller.phase();
+    if (!quittingCleanly && (activePhase === 'recording' || activePhase === 'preparing' || activePhase === 'uploading')) {
+      event.preventDefault();
+      if (!quitCleanupPromise) {
+        quitCleanupPromise = (async () => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            controller.prepareForQuit().catch(() => undefined),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 15_000);
+            }),
+          ]);
+          if (timer !== undefined) clearTimeout(timer);
+          quittingCleanly = true;
+          app.quit();
+        })();
+      }
+      return;
+    }
     allowPillClose = true;
     if (pillWindow && !pillWindow.isDestroyed()) pillWindow.setClosable(true);
     if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
@@ -934,6 +1054,12 @@ async function main(): Promise<void> {
   });
 
   await desktop.start();
+  desktop.subscribe(sweepForSession);
+  if (desktop.currentSession() !== null) {
+    sweepForSession();
+  } else {
+    void sweeper.run();
+  }
 }
 
 main().catch((error: unknown) => {

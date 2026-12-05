@@ -52,6 +52,8 @@ export function bootCaptureWorker(): void {
     stopping = false;
     try {
       const ctx = new AudioContext({ sampleRate: 48000 });
+      cleanupFns.push(() => void ctx.close());
+      if (ctx.state === 'suspended') await ctx.resume();
       const mix = ctx.createMediaStreamDestination();
       let loopbackAnalyser: AnalyserNode | null = null;
       let micAnalyser: AnalyserNode | null = null;
@@ -132,6 +134,9 @@ export function bootCaptureWorker(): void {
       };
 
       const mainStopped = new Promise<void>((resolve) => mainRecorder.addEventListener('stop', () => resolve(), { once: true }));
+      mainRecorder.addEventListener('error', () => {
+        if (!stopping) bridge.workerUnexpectedEnd('unknown');
+      });
       const liveStopped = liveRecorder
         ? new Promise<void>((resolve) => liveRecorder.addEventListener('stop', () => resolve(), { once: true }))
         : Promise.resolve();
@@ -178,7 +183,6 @@ export function bootCaptureWorker(): void {
       }, 500);
 
       cleanupFns.push(() => clearInterval(levelTimer));
-      cleanupFns.push(() => void ctx.close());
 
       const offStop = bridge.onWorkerStop(async () => {
         stopping = true;

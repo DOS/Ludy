@@ -1,7 +1,7 @@
 // The personal-data registry's per-row handling (#1312): a legal entity the org keeps books for (a client, a household
 // whose name and 12-digit code are a person's) is kept by law, and only the org's default entity is the org's own.
 import { describe, expect, it } from 'vitest';
-import { PERSONAL_DATA_COLUMNS, PERSONAL_DATA_KINDS, PERSONAL_DATA_PENDING, PERSONAL_DATA_SCHEMAS, SEALED_COLUMNS, personalDataProbe, rowHandling, type PersonalDataColumn } from '@ludy/kernel';
+import { PERSONAL_DATA_COLUMNS, PERSONAL_DATA_KINDS, PERSONAL_DATA_PENDING, PERSONAL_DATA_SCHEMAS, SEALED_COLUMNS, kernelManifest, personalDataProbe, rowHandling, type PersonalDataColumn } from '@ludy/kernel';
 import { BANK_PARTY_ACCOUNT_KEY_VERSION, bankAccountRuleKey, personalDataProbe as contractPersonalDataProbe } from '@ludy/kernel-contract';
 import { crmManifest } from '@ludy/mod-crm';
 import { financeManifest } from '@ludy/mod-finance';
@@ -53,6 +53,7 @@ describe('personal-data registry: legal entities (#1312)', () => {
 describe('personal-data registry: bank rules and extraction results (#2484)', () => {
   it('registers the learned rule key as a keyed hash found by no probe', () => {
     expect(entries['ludy_finance.bank_party_rule.key_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_finance.bank_party_rule.account_mask']).toMatchObject({ kind: 'other', handling: 'erase' });
   });
 
   it('registers the proposal payload as a record found by counts only, and says what is counted (#6389)', () => {
@@ -61,6 +62,15 @@ describe('personal-data registry: bank rules and extraction results (#2484)', ()
     expect(entries['ludy_kernel.extraction.result']?.reason).toContain('#61');
     // The registry loop never lists them as rows: kind 'other' matches no probe, and the counts come from the invoice-read scan alone.
     expect(entries['ludy_kernel.extraction.result']?.kind).toBe('other');
+  });
+
+  it('registers the file name as personal data counted for invoice files only, and the manifest classes it pii (#6403)', () => {
+    const entry = entries['ludy_kernel.file.filename'];
+    expect(entry).toMatchObject({ kind: 'other', handling: 'keep_record' });
+    expect(entry?.reason).toContain('invoice');
+    expect(entry?.reason).toContain('not searched');
+    expect(entry?.reason).toContain('#61');
+    expect(kernelManifest.tables.ludy_kernel.file.filename).toBe('pii');
   });
 
   it('keeps extraction.result as a record, with a reason for bank statement versions that names #2195, 90 days and the follow-up for other kinds', () => {
@@ -176,6 +186,7 @@ describe('personal-data registry: payroll people (#2530)', () => {
       'ludy_finance.supplier_bank_account.number_sealed',
       'ludy_hr.dependent_request.national_id_sealed',
       'ludy_hr.dependent_request.tax_code_sealed',
+      'ludy_hr.employee_profile_change_request.proposed_bank_account_sealed',
       'ludy_hr.onboarding_submission.bank_account_sealed',
       'ludy_hr.onboarding_submission.insurance_number_sealed',
       'ludy_hr.onboarding_submission.national_id_sealed',

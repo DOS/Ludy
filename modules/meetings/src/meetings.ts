@@ -6,7 +6,7 @@ import { CONSENT_NOTICE_VERSION, MEETING } from './manifest.ts';
 import { decisionRegisterQueries } from './decisions.ts';
 import { meetingSearch } from './search.ts';
 import { labelsOfMeetings } from './labels.ts';
-import { transcriptCorrect, transcriptDraftStore, transcriptGet } from './transcript.ts';
+import { transcriptCorrect, transcriptDraftStore, transcriptGet, transcriptMergeLines } from './transcript.ts';
 import {
   transcriptReplaceWord,
   transcriptWordLookalikesStart,
@@ -38,6 +38,7 @@ import { minutesVersionCommands, minutesVersionQueries } from './minutes-version
 import { mcpMeetingsQueries } from './mcp.ts';
 import { seriesCommands, seriesQueries } from './series.ts';
 import { speakerCommands } from './speaker.ts';
+import { speakerGuessCommands, speakerGuessQueries } from './speaker-guess.ts';
 import { summaryCommands, summaryQueries } from './summary.ts';
 import { summaryReadyCommands } from './summary-ready.ts';
 import { summaryRunCommands, summaryRunQueries } from './summary-run.ts';
@@ -1244,6 +1245,7 @@ export const meetingsCommands = [
   meetingMediaDiscard,
   transcriptDraftStore,
   transcriptCorrect,
+  transcriptMergeLines,
   transcriptReplaceWord,
   transcriptWordLookalikesStart,
   ...createRedactCommands(dropDraftTranslationsForMember),
@@ -1271,6 +1273,7 @@ export const meetingsCommands = [
   ...labelSuggestCommands,
   ...summaryCommands,
   ...speakerCommands,
+  ...speakerGuessCommands,
   ...seriesCommands,
   ...minutesTemplateCommands,
   ...minutesVersionCommands,
@@ -1345,6 +1348,7 @@ export const meetingsQueries = [
   ...salesInsightQueries,
   ...labelSuggestQueries,
   ...summaryQueries,
+  ...speakerGuessQueries,
   ...seriesQueries,
   ...minutesTemplateQueries,
   ...minutesVersionQueries,

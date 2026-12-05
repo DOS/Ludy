@@ -82,9 +82,13 @@ import {
   type SignEnvelopeDepositRecordContract,
   type SignEnvelopeDepositSetInput,
   type SignEnvelopeDocumentSummary,
+  type SignEnvelopeExtendExpiryInput,
+  type SignEnvelopeExtendExpiryResult,
   type SignEnvelopeLineageNode,
   type SignEnvelopeLineageResult,
   type SignEnvelopeObligationRecordContract,
+  type SignEnvelopeReminderScheduleSetInput,
+  type SignEnvelopeReminderScheduleSetResult,
   type SignFieldCondition,
   type SignFieldFormula,
   type SignFollowupDraftAiInput,
@@ -112,6 +116,10 @@ import {
   type SignPublicDepositNoticeResult,
   type SignPublicDepositSummary,
   type SignPublicDocument,
+  type SignReminderSettingsGetResult,
+  type SignReminderSettingsResetResult,
+  type SignReminderSettingsSaveInput,
+  type SignReminderSettingsSaveResult,
   type SignSharedKeyTerm,
   type SignSharedSummary,
   type SignTemplatePrefillInput,
@@ -173,6 +181,14 @@ export {
 export const SIGN_PACKET_MAX_BYTES = 25 * 1024 * 1024;
 export type {
   SignAiSuggestLogicResult,
+  SignEnvelopeExtendExpiryInput,
+  SignEnvelopeExtendExpiryResult,
+  SignEnvelopeReminderScheduleSetInput,
+  SignEnvelopeReminderScheduleSetResult,
+  SignReminderSettingsGetResult,
+  SignReminderSettingsResetResult,
+  SignReminderSettingsSaveInput,
+  SignReminderSettingsSaveResult,
   SignApprovalBriefHighlight,
   SignApprovalBriefInput,
   SignApprovalBriefResult,
@@ -309,6 +325,8 @@ export interface SignEnvelopeSummary {
   };
 }
 
+export type SignEnvelopeDetail = Awaited<ReturnType<typeof client.sign.envelope.get>>;
+
 export interface SignSignerRecord {
   id: string;
   userId?: string | null | undefined;
@@ -323,6 +341,8 @@ export interface SignSignerRecord {
   status: SignSignerStatus;
   tokenLastRemindedAt: string | null;
   preExpiryRemindedAt?: string | null | undefined;
+  autoReminderCount?: number | undefined;
+  lastAutoRemindedAt?: string | null | undefined;
   preExpiryRemindStatus?:
     | 'queued'
     | 'sending'
@@ -1034,8 +1054,33 @@ export const signApi = {
     expectedVersion?: number;
   }) => client.sign.envelope.shared_summary_set({ ...input, idempotencyKey: crypto.randomUUID() }),
   sendEnvelope: (envelopeId: string) => client.sign.envelope.send({ envelopeId }),
-  remindEnvelope: (envelopeId: string, signerId?: string) =>
-    client.sign.envelope.remind({ envelopeId, ...(signerId ? { signerId } : {}), idempotencyKey: crypto.randomUUID() }),
+  remindEnvelope: (
+    envelopeId: string,
+    signerId?: string,
+    options?: { subject?: string | null; message?: string | null },
+  ) =>
+    client.sign.envelope.remind({
+      envelopeId,
+      ...(signerId ? { signerId } : {}),
+      ...(options?.subject !== undefined ? { subject: options.subject } : {}),
+      ...(options?.message !== undefined ? { message: options.message } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  getReminderSettings: (): Promise<SignReminderSettingsGetResult> => client.sign.reminderSettings.get(),
+  saveReminderSettings: (
+    input: Omit<SignReminderSettingsSaveInput, 'idempotencyKey'>,
+  ): Promise<SignReminderSettingsSaveResult> =>
+    client.sign.reminderSettings.save({ ...input, idempotencyKey: crypto.randomUUID() }),
+  resetReminderSettings: (): Promise<SignReminderSettingsResetResult> =>
+    client.sign.reminderSettings.reset({ idempotencyKey: crypto.randomUUID() }),
+  setEnvelopeReminderSchedule: (
+    input: Omit<SignEnvelopeReminderScheduleSetInput, 'idempotencyKey'>,
+  ): Promise<SignEnvelopeReminderScheduleSetResult> =>
+    client.sign.envelope.reminder_schedule_set({ ...input, idempotencyKey: crypto.randomUUID() }),
+  extendEnvelopeExpiry: (
+    input: Omit<SignEnvelopeExtendExpiryInput, 'idempotencyKey'>,
+  ): Promise<SignEnvelopeExtendExpiryResult> =>
+    client.sign.envelope.extendExpiry({ ...input, idempotencyKey: crypto.randomUUID() }),
   voidEnvelope: (envelopeId: string, reason?: string) =>
     client.sign.envelope.void({ envelopeId, ...(reason ? { reason } : {}), idempotencyKey: crypto.randomUUID() }),
   acknowledgeDecline: (envelopeId: string) =>

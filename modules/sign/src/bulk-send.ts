@@ -43,6 +43,13 @@ import { appendSigningEvent } from './events.ts';
 import { signManifest } from './manifest.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
 import {
+  envelopeCadenceColumnsOf,
+  readOrgReminderDefaults,
+  resolveDefaultEnvelopeExpiry,
+  type EnvelopeReminderCadenceDefaults,
+  type OrgReminderDefaults,
+} from './reminders.ts';
+import {
   ENVELOPE_DEPOSIT_FREEZE_WRITE,
   MAIL_MESSAGE_WRITE,
   SIGNING_EVENT_WRITE,
@@ -632,7 +639,10 @@ async function resolveBulkTemplateEligibility(
   };
 }
 
-function buildBulkTemplateSnapshot(bundle: EligibleTemplateBundle): Record<string, unknown> {
+function buildBulkTemplateSnapshot(
+  bundle: EligibleTemplateBundle,
+  reminderDefaults: OrgReminderDefaults,
+): Record<string, unknown> {
   return {
     template: bundle.template,
     targetRole: bundle.targetRole,
@@ -650,6 +660,7 @@ function buildBulkTemplateSnapshot(bundle: EligibleTemplateBundle): Record<strin
     fields: bundle.fields,
     mergeVariables: bundle.mergeVariables,
     anySourceDocx: bundle.anySourceDocx,
+    reminderDefaults,
   };
 }
 
@@ -1026,7 +1037,8 @@ export const bulkSendCreate = defineCommand({
       );
     }
 
-    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
+    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
+    const expiresAt = resolveDefaultEnvelopeExpiry(input.expiresAt, reminderDefaults.default_expiry_days, ctx.now);
     assertValidEnvelopeExpiry(expiresAt, ctx.now);
 
     await acquireOrgBulkCapacityLock(ctx, input.recipients.length);
@@ -1103,7 +1115,7 @@ export const bulkSendCreate = defineCommand({
         org_id: ctx.orgId,
         template_id: bundle.template.id,
         template_version: bundle.template.version,
-        template_snapshot_json: JSON.stringify(buildBulkTemplateSnapshot(bundle)),
+        template_snapshot_json: JSON.stringify(buildBulkTemplateSnapshot(bundle, reminderDefaults)),
         title,
         subject,
         message,
@@ -1597,6 +1609,12 @@ export const bulkSendProcessRecipient = defineCommand({
       'share_summary_with_signers',
       'shared_summary_json',
       'pending_merge_values_json',
+      'auto_remind_before_expiry',
+      'auto_remind_cadence_enabled',
+      'reminder_first_days',
+      'reminder_repeat_days',
+      'reminder_max_count',
+      'reminder_custom_note',
       'expires_at',
       'sent_at',
       'version',
@@ -1817,6 +1835,36 @@ export const bulkSendProcessRecipient = defineCommand({
     const inheritedSummary = parseSharedSummary(bundle.template.shared_summary_json, bundle.template.page_count);
     const inheritedShareFlag = Boolean(bundle.template.share_summary_with_signers && inheritedSummary !== null);
     const firstDoc = bundle.docs[0]!;
+    const rawSnap =
+      batch.template_snapshot_json &&
+      typeof batch.template_snapshot_json === 'object' &&
+      !Array.isArray(batch.template_snapshot_json)
+        ? (batch.template_snapshot_json as { reminderDefaults?: Partial<OrgReminderDefaults> })
+        : null;
+    const snapDefaults = rawSnap?.reminderDefaults;
+    const fallbackDefaults = snapDefaults === undefined ? await readOrgReminderDefaults(ctx.trx, ctx.orgId) : null;
+    const reminderCadence: EnvelopeReminderCadenceDefaults =
+      fallbackDefaults !== null
+        ? envelopeCadenceColumnsOf(fallbackDefaults)
+        : snapDefaults?.auto_remind_cadence_enabled
+          ? {
+              auto_remind_cadence_enabled: true,
+              reminder_first_days: snapDefaults.reminder_first_days ?? 3,
+              reminder_repeat_days: snapDefaults.reminder_repeat_days ?? 3,
+              reminder_max_count: snapDefaults.reminder_max_count ?? 3,
+              reminder_custom_note: snapDefaults.reminder_custom_note ?? null,
+            }
+          : {
+              auto_remind_cadence_enabled: false,
+              reminder_first_days: 3,
+              reminder_repeat_days: 3,
+              reminder_max_count: 3,
+              reminder_custom_note: null,
+            };
+    const autoRemindBeforeExpiry =
+      fallbackDefaults !== null
+        ? fallbackDefaults.auto_remind_before_expiry_default
+        : (snapDefaults?.auto_remind_before_expiry_default ?? true);
 
     const env = await insertEnvelopeGuardingProjectAcceptance('standalone', () =>
       ctx.trx
@@ -1840,6 +1888,8 @@ export const bulkSendProcessRecipient = defineCommand({
           share_summary_with_signers: inheritedShareFlag,
           shared_summary_json: inheritedSummary ? JSON.stringify(inheritedSummary) : null,
           pending_merge_values_json: anyNeedsDocxMerge ? JSON.stringify(cleanMerge ?? {}) : null,
+          auto_remind_before_expiry: autoRemindBeforeExpiry,
+          ...reminderCadence,
           expires_at: batch.expires_at,
           created_by: batch.created_by,
           created_at: ctx.now,
