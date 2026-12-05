@@ -13,6 +13,7 @@ import { createOrg, DEFAULT_MESSAGE_ID_DOMAIN, kernelCommands, kernelQueries, up
 import {
   PORTAL_SESSION_HEADER,
   PROJECT_PORTAL_PAGE_PREFIX,
+  type ProjectCreateFromTemplateResult,
   type ProjectPortalFeedbackListResult,
   type ProjectPortalFeedbackReplyResult,
   type ProjectPortalLinkCreateResult,
@@ -780,6 +781,120 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const before = await stamp();
     await sqlAdmin(migration);
     expect(await stamp()).toBe(before);
+  });
+
+  it('enforces Client Portal meeting title rule on pre-#6121 template tasks stamped by #6163 cleanup and excludes scrubbed steps from post-cleanup instantiation (#6163)', async () => {
+    const SECRET_TPL_MEETING = 'TIÊU ĐỀ MẪU CŨ TỪ CUỘC HỌP 99000000';
+    const PLAIN_TPL_TASK = 'Hạng mục thiết kế từ mẫu sạch';
+    const { projectId: srcProjId } = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án gốc cho mẫu #6163',
+    });
+    const meetTaskId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, created_by_id, legal_entity_id)
+         VALUES ($1, $2, 'human', $3::jsonb, 'user', $4, $5) RETURNING id`,
+        [orgId, SECRET_TPL_MEETING, JSON.stringify({ type: 'meetings.action_item', id: randomUUID() }), users.member, leAId],
+      )
+    ).rows[0]!.id;
+    const plainTaskId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, created_by_id, legal_entity_id)
+         VALUES ($1, $2, 'human', 'user', $3, $4) RETURNING id`,
+        [orgId, PLAIN_TPL_TASK, users.member, leAId],
+      )
+    ).rows[0]!.id;
+    await exec('member', 'projects.task.add', { projectId: srcProjId, taskId: meetTaskId });
+    await exec('member', 'projects.task.add', { projectId: srcProjId, taskId: plainTaskId });
+
+    const { templateId } = await exec<{ templateId: string }>('member', 'projects.template.create', {
+      name: 'Mẫu cổng khách hàng #6163',
+      sourceProjectId: srcProjId,
+    });
+    await sqlAdmin(`UPDATE ludy_projects.project SET template_tasks = $3::jsonb WHERE org_id = $1 AND id = $2`, [
+      orgId,
+      templateId,
+      JSON.stringify([{ title: SECRET_TPL_MEETING }, { title: PLAIN_TPL_TASK }]),
+    ]);
+
+    // Instantiate before #6163 cleanup: task carries {type: 'projects.project', id: templateId} without `via`.
+    const preProj = await exec<ProjectCreateFromTemplateResult>('member', 'projects.project.create_from_template', {
+      templateId,
+      name: 'Dự án trước dọn cổng #6163',
+    });
+    const preTasks = await sqlAdmin<{ id: string; title: string }>(
+      `SELECT t.id, t.title
+       FROM ludy_projects.project_task pt
+       JOIN ludy_kernel.task t ON t.org_id = pt.org_id AND t.id = pt.task_id
+       WHERE pt.org_id = $1 AND pt.project_id = $2`,
+      [orgId, preProj.projectId],
+    );
+    const preSecretTaskId = preTasks.rows.find((r) => r.title === SECRET_TPL_MEETING)!.id;
+    const prePlainTaskId = preTasks.rows.find((r) => r.title === PLAIN_TPL_TASK)!.id;
+
+    // Run #6163 cleanup migration.
+    const cleanupSql = readFileSync(`${MIGRATIONS}/20270429130000_ludy_projects_template_meeting_title_cleanup.sql`, 'utf8');
+    await sqlAdmin(cleanupSql);
+
+    // Pre-cleanup template-instantiated meeting task now requires clientTitle across list, add, public view, and Vy draft source.
+    const link = await createLink('member', { projectId: preProj.projectId, label: 'Cổng dự án từ mẫu #6163', expiresInDays: 30 });
+    const linkList = await ask<ProjectPortalLinkListResult>('member', 'projects.portal.link.list', { projectId: preProj.projectId });
+    expect(linkList.clientTitleRequiredTaskIds).toContain(preSecretTaskId);
+    expect(linkList.clientTitleRequiredTaskIds).not.toContain(prePlainTaskId);
+
+    const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+    expect(await refuses(exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: preSecretTaskId }))).toBe(
+      'PORTAL_CLIENT_TITLE_REQUIRED',
+    );
+    await exec('member', 'projects.portal.task.add', { portalLinkId: link.link.id, taskId: prePlainTaskId });
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.portal_task (org_id, portal_link_id, project_id, task_id, sort_order, added_by)
+       VALUES ($1, $2, $3, $4, 9, $5)`,
+      [orgId, link.link.id, preProj.projectId, preSecretTaskId, users.member],
+    );
+
+    const viewHidden = (await portalView(runtime, { token: link.token })) as Extract<
+      ProjectPortalPublicView,
+      { requiresEmailOtp: false }
+    >;
+    expect(viewHidden.tasks.map((t) => t.title)).toEqual([PLAIN_TPL_TASK]);
+    expect(JSON.stringify(viewHidden)).not.toContain('99000000');
+
+    const aiSrcHidden = await ask<ProjectPortalStatusDraftSource>('member', 'projects.portal.status_draft_source', {
+      portalLinkId: link.link.id,
+    });
+    expect(aiSrcHidden.tasks.map((t) => t.title)).toEqual([PLAIN_TPL_TASK]);
+    expect(JSON.stringify(aiSrcHidden)).not.toContain('99000000');
+
+    // Setting an explicit clientTitle exposes it only under the client-friendly title.
+    const ptRow = await sqlAdmin<{ id: string }>(
+      `SELECT id FROM ludy_projects.portal_task WHERE org_id = $1 AND portal_link_id = $2 AND task_id = $3`,
+      [orgId, link.link.id, preSecretTaskId],
+    );
+    await exec('member', 'projects.portal.task.update', {
+      portalTaskId: ptRow.rows[0]!.id,
+      clientTitle: 'Hạng mục bàn giao đã biên tập',
+    });
+    const viewShown = (await portalView(runtime, { token: link.token })) as Extract<
+      ProjectPortalPublicView,
+      { requiresEmailOtp: false }
+    >;
+    expect(viewShown.tasks.map((t) => t.title)).toEqual([PLAIN_TPL_TASK, 'Hạng mục bàn giao đã biên tập']);
+    expect(JSON.stringify(viewShown)).not.toContain('99000000');
+
+    // Post-cleanup instantiation from the scrubbed template creates only the plain task and shares safely on its own Client Portal.
+    const postProj = await exec<ProjectCreateFromTemplateResult>('member', 'projects.project.create_from_template', {
+      templateId,
+      name: 'Dự án sau dọn cổng #6163',
+    });
+    expect(postProj.taskIds).toHaveLength(1);
+    const postLink = await createLink('member', { projectId: postProj.projectId, label: 'Cổng sau dọn #6163', expiresInDays: 30 });
+    await exec('member', 'projects.portal.task.add', { portalLinkId: postLink.link.id, taskId: postProj.taskIds[0]! });
+    const postView = (await portalView(runtime, { token: postLink.token })) as Extract<
+      ProjectPortalPublicView,
+      { requiresEmailOtp: false }
+    >;
+    expect(postView.tasks.map((t) => t.title)).toEqual([PLAIN_TPL_TASK]);
+    expect(JSON.stringify(postView)).not.toContain('99000000');
   });
 
   it('enforces RBAC, LE scope, creator removal fail-closed, and app/entitlement gates over HTTP', async () => {
