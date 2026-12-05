@@ -48,6 +48,7 @@ import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
+import { SignExtendExpiryDialog } from '../components/sign/sign-extend-expiry-dialog.tsx';
 import { SignSmartRemindDialog } from '../components/sign/sign-smart-remind-dialog.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { SignerPanel, type AddSignerFormInput } from '../components/sign/signer-panel.tsx';
@@ -80,6 +81,7 @@ import {
   type SignApprovalMode,
   type SignDocxToPdfWarning,
   type SignEnvelopeDocumentSummary,
+  type SignEnvelopeExtendExpiryInput,
   type SignFieldRecord,
   type SignProposedField,
   type SignSharedSummary,
@@ -108,11 +110,18 @@ import {
 } from '../lib/sign-fields.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard, rememberSignToken } from '../lib/sign-hash.ts';
 import { extractPdfPagesText } from '../lib/sign-pdf.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import {
   canEditEnvelopeCadence,
+  canExtendEnvelopeExpiry,
   getEligibleEmailRemindSigners,
   isSignerStalledAfterReminders,
 } from '../lib/sign-reminders.ts';
+import {
+  canOfferSignZaloHandoff,
+  isConfidentialSignSourceKind,
+  type SignZaloHandoffMode,
+} from '../lib/sign-zalo-handoff.ts';
 import { toast } from '../lib/toast.ts';
 
 export type ResolveDetailDocxWarningsResult =
@@ -583,6 +592,42 @@ export function SignEnvelopeDetailPage() {
       ? orpc.org.get.queryOptions()
       : { queryKey: ['org', 'get', 'noop'], queryFn: async () => null, enabled: false },
   );
+  useModulesVersion();
+  const socialOn = (() => {
+    try {
+      const mods = installedModules();
+      return Array.isArray(mods) && mods.includes('social');
+    } catch {
+      return false;
+    }
+  })();
+  const reminderSettingsOrpc = (
+    orpc as { sign?: { reminderSettings?: typeof orpc.sign.reminderSettings } } | undefined
+  )?.sign?.reminderSettings;
+  const reminderSettingsQuery = useQuery(
+    reminderSettingsOrpc
+      ? {
+          ...reminderSettingsOrpc.get.queryOptions({ input: {} }),
+          enabled: Boolean(slug),
+          staleTime: 60_000,
+          retry: false,
+        }
+      : {
+          queryKey: ['sign', 'reminderSettings', 'get', 'detail-noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+  const zaloRemindEnabled = reminderSettingsQuery.data?.settings?.zaloRemindEnabled ?? true;
+  const [extendExpiryOpen, setExtendExpiryOpen] = useState(false);
+  const [zaloFocusState, setZaloFocusState] = useState<{
+    mode: SignZaloHandoffMode;
+    signerId: string | null;
+    key: number;
+  }>({ mode: 'invite', signerId: null, key: 0 });
+  const focusZaloRemind = useCallback((signerId?: string) => {
+    setZaloFocusState((prev) => ({ mode: 'remind', signerId: signerId ?? null, key: prev.key + 1 }));
+  }, []);
   const canWriteSign = orgQuery.data
     ? orgQuery.data.role === 'owner' || orgQuery.data.role === 'admin' || orgQuery.data.role === 'member'
     : true;
@@ -732,6 +777,35 @@ export function SignEnvelopeDetailPage() {
         currentUserId,
         createdBy: envelope.createdBy,
         status: envelope.status,
+      }),
+  );
+  const canExtendExpiry = Boolean(
+    envelope &&
+      canChangeDraft &&
+      canExtendEnvelopeExpiry({
+        role: roleHere,
+        currentUserId,
+        createdBy: envelope.createdBy,
+        status: envelope.status,
+        expiresAt: envelope.expiresAt,
+      }),
+  );
+  const canRemindViaZalo = Boolean(
+    envelope &&
+      socialOn &&
+      canManageLinks &&
+      zaloRemindEnabled &&
+      !isConfidentialSignSourceKind(envelope.sourceKind) &&
+      (envelope.status === 'sent' || envelope.status === 'in_progress') &&
+      canOfferSignZaloHandoff({
+        sourceKind: envelope.sourceKind,
+        status: envelope.status,
+        sealStatus: envelope.sealStatus,
+        expiresAt: envelope.expiresAt,
+        signers,
+        canManageLinks,
+        socialInstalled: socialOn,
+        zaloRemindEnabled,
       }),
   );
 
@@ -1171,6 +1245,31 @@ export function SignEnvelopeDetailPage() {
       await invalidateAll();
     },
     onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  const extendExpiryMutation = useMutation({
+    mutationFn: async (input: Omit<SignEnvelopeExtendExpiryInput, 'envelopeId' | 'idempotencyKey'>) =>
+      signApi.extendEnvelopeExpiry({
+        envelopeId: id,
+        ...input,
+      }),
+    onSuccess: async (res) => {
+      syncMetaBaseVersion(res.version);
+      setExtendExpiryOpen(false);
+      toast(
+        res.expiresAt === null
+          ? t('reminders.extendExpiry.clearedToast')
+          : t('reminders.extendExpiry.savedToast'),
+      );
+      await invalidateAll();
+    },
+    onError: async (err) => {
+      toast(errorMessage(err), 'error');
+      const fresh = await detailQuery.refetch();
+      if (fresh.data) {
+        metaBaseVersionRef.current = fresh.data.envelope.version;
+      }
+    },
   });
 
   const analyzeMutation = useMutation({
@@ -2017,6 +2116,20 @@ export function SignEnvelopeDetailPage() {
                 {t('reminders.smartRemind.openButton')}
               </Button>
             ) : null}
+            {canExtendExpiry ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => {
+                  extendExpiryMutation.reset();
+                  setExtendExpiryOpen(true);
+                }}
+                data-testid="sign-extend-expiry-open-btn"
+              >
+                {t('reminders.extendExpiry.openButton')}
+              </Button>
+            ) : null}
             {canCreateFollowup ? (
               <Button
                 type="button"
@@ -2229,6 +2342,7 @@ export function SignEnvelopeDetailPage() {
             onMoveSigner={handleMoveSigner}
             {...(canManageLinks ? { onCopyZaloLink: handleCopyZaloLink } : {})}
             {...(canRemind ? { onRemindSigner: handleRemindSigner } : {})}
+            {...(canRemindViaZalo ? { onRemindViaZalo: focusZaloRemind } : {})}
             {...(canCorrectRecipients ? { onCorrectSigner: openCorrectRecipientDialog } : {})}
             onStartInPerson={
               canRemind && !envelope.isDirectLink
@@ -2254,12 +2368,20 @@ export function SignEnvelopeDetailPage() {
               id: envelope.id,
               title: envelope.title,
               status: envelope.status,
+              sealStatus: envelope.sealStatus,
               sourceKind: envelope.sourceKind,
               sourceId: envelope.sourceId,
               expiresAt: envelope.expiresAt,
+              completedAt: envelope.completedAt,
+              autoRemindCadenceEnabled: envelope.autoRemindCadenceEnabled,
+              reminderMaxCount: envelope.reminderMaxCount,
             }}
             signers={signers}
             canManageLinks={canManageLinks}
+            zaloRemindEnabled={zaloRemindEnabled}
+            requestedMode={zaloFocusState.mode}
+            requestedSignerId={zaloFocusState.signerId}
+            focusRequestKey={zaloFocusState.key}
             mintedLinks={mintedLinks}
             onMintedLink={(signerId, url) => {
               setMintedLinks((prev) => [...prev.filter((item) => item.signerId !== signerId), { signerId, url }]);
@@ -2678,6 +2800,12 @@ export function SignEnvelopeDetailPage() {
               reminderMaxCount={envelope.reminderMaxCount}
               reminderCustomNote={envelope.reminderCustomNote}
               canEdit={canEditCadence}
+              expiresAt={envelope.expiresAt}
+              canExtendExpiry={canExtendExpiry}
+              onOpenExtendExpiry={() => {
+                extendExpiryMutation.reset();
+                setExtendExpiryOpen(true);
+              }}
               hasStalledSigner={hasStalledSigner}
               canManualRemind={canRemind && eligibleEmailSigners.length > 0}
               onOpenSmartRemind={() => openSmartRemindDialog(null)}
@@ -3241,10 +3369,17 @@ export function SignEnvelopeDetailPage() {
                     <p className="font-medium text-foreground">{t('evidence.eventsHeading')}</p>
                     <ul className="max-h-60 space-y-1.5 overflow-y-auto">
                       {eventsQuery.data.events.map((ev) => {
-                        const eventLabel =
-                          ev.eventType === 'signer_auto_reminded' ||
-                          ev.eventType === 'reminder_schedule_updated' ||
-                          ev.eventType === 'signer_reminded'
+                        const payloadKind =
+                          ev.payload && typeof ev.payload === 'object'
+                            ? (ev.payload as { kind?: unknown }).kind
+                            : (ev as { detail?: { kind?: unknown } }).detail?.kind;
+                        const isExpiryExtended =
+                          ev.eventType === 'reminder_schedule_updated' && payloadKind === 'expiry_extended';
+                        const eventLabel = isExpiryExtended
+                          ? t('evidence.events.expiryExtended')
+                          : ev.eventType === 'signer_auto_reminded' ||
+                              ev.eventType === 'reminder_schedule_updated' ||
+                              ev.eventType === 'signer_reminded'
                             ? t(`evidence.events.${ev.eventType}`)
                             : ev.eventType;
                         return (
@@ -3253,7 +3388,11 @@ export function SignEnvelopeDetailPage() {
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span
                                   className="text-[11px] font-medium text-foreground [overflow-wrap:anywhere]"
-                                  data-testid={`sign-event-label-${ev.eventType}`}
+                                  data-testid={
+                                    isExpiryExtended
+                                      ? 'sign-event-label-expiry_extended'
+                                      : `sign-event-label-${ev.eventType}`
+                                  }
                                 >
                                   {eventLabel}
                                 </span>
@@ -3298,8 +3437,25 @@ export function SignEnvelopeDetailPage() {
           sending={smartRemindMutation.isPending}
           sendError={smartRemindMutation.error}
           onSend={async (input) => smartRemindMutation.mutateAsync(input)}
+          {...(canRemindViaZalo ? { onRemindViaZalo: focusZaloRemind } : {})}
         />
       ) : null}
+
+      <SignExtendExpiryDialog
+        open={extendExpiryOpen}
+        onOpenChange={(open) => {
+          setExtendExpiryOpen(open);
+          if (!open) {
+            extendExpiryMutation.reset();
+          }
+        }}
+        currentExpiresAt={envelope.expiresAt}
+        autoRemindBeforeExpiry={envelope.autoRemindBeforeExpiry ?? true}
+        expectedVersion={envelope.version}
+        saving={extendExpiryMutation.isPending}
+        saveError={extendExpiryMutation.error}
+        onSubmit={async (input) => extendExpiryMutation.mutateAsync(input)}
+      />
 
       <ConfirmDialog
         open={sendDialogOpen}
