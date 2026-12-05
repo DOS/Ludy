@@ -1781,7 +1781,7 @@ export type HrProfileChangeStatus = (typeof HR_PROFILE_CHANGE_STATUSES)[number];
 export type HrEmployeeProfileChangeRequestTable = Refine<
   G.HrEmployeeProfileChangeRequestTable,
   {
-    request_kind: HrProfileChangeKind;
+    request_kind: ColumnType<HrProfileChangeKind, HrProfileChangeKind | undefined, never>;
     status: Generated<HrProfileChangeStatus>;
     legal_entity_id: LegalEntityColumn;
   },
@@ -1810,7 +1810,7 @@ export type HrEmploymentLetterStatus = (typeof HR_EMPLOYMENT_LETTER_STATUSES)[nu
 export type HrEmploymentLetterRequestTable = Refine<
   G.HrEmploymentLetterRequestTable,
   {
-    letter_kind: HrEmploymentLetterKind;
+    letter_kind: ColumnType<HrEmploymentLetterKind, HrEmploymentLetterKind | undefined, never>;
     status: Generated<HrEmploymentLetterStatus>;
     legal_entity_id: LegalEntityColumn;
   },

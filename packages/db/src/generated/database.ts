@@ -2736,8 +2736,8 @@ export interface HrEmployeeProfileChangeRequestTable {
   id: ColumnType<string, string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   employee_id: ColumnType<string, string, NotGranted>;
-  requester_user_id: ColumnType<string | null, string | null | undefined, NotGranted>;
-  request_kind: ColumnType<string, string, NotGranted>;
+  requester_user_id: ColumnType<string | null, string | null, NotGranted>;
+  request_kind: ColumnType<string, string | undefined, NotGranted>;
   proposed_bank_code: string | null;
   proposed_bank_name: string | null;
   proposed_bank_account_masked: string | null;
@@ -2761,9 +2761,9 @@ export interface HrEmploymentLetterRequestTable {
   id: ColumnType<string, string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   employee_id: ColumnType<string, string, NotGranted>;
-  requester_user_id: ColumnType<string | null, string | null | undefined, NotGranted>;
-  letter_kind: ColumnType<string, string, NotGranted>;
-  include_salary: Generated<boolean>;
+  requester_user_id: ColumnType<string | null, string | null, NotGranted>;
+  letter_kind: ColumnType<string, string | undefined, NotGranted>;
+  include_salary: ColumnType<boolean, boolean | undefined, NotGranted>;
   purpose: string | null;
   status: Generated<string>;
   decision_note: string | null;
