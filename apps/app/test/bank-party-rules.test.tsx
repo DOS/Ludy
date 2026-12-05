@@ -71,6 +71,7 @@ const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 const RULE: BankPartyRule = {
   id: '00000000-0000-4000-8000-0000000000a1',
   kind: 'text',
+  accountMask: null,
   party: { partyId: '00000000-0000-4000-8000-0000000000p1', name: 'Công ty ABC' },
   confirmedBy: 'owner@example.test',
   confirmedAt: '2026-11-10T08:00:00.000Z',
@@ -219,5 +220,32 @@ describe('BankPartyRulesCard in Settings', () => {
     });
     await waitUntil(() => state.removeCalls.length === 1, 'remove mutation fired');
     expect(state.removeCalls).toEqual([{ id: RULE.id }]);
+  });
+
+  it('renders masked account on new account rules and falls back for legacy null-mask and text rules (#6432)', () => {
+    const accountWithMask: BankPartyRule = {
+      ...RULE,
+      id: '00000000-0000-4000-8000-0000000000a2',
+      kind: 'account',
+      accountMask: '********4455',
+    };
+    const legacyAccount: BankPartyRule = {
+      ...RULE,
+      id: '00000000-0000-4000-8000-0000000000a3',
+      kind: 'account',
+      accountMask: null,
+    };
+
+    const viHtml = renderSsr([accountWithMask, legacyAccount, RULE], 'vi', false);
+    expect(viHtml).toContain('Số tài khoản đối tác ********4455 khớp với Công ty ABC');
+    expect(viHtml).toContain('Số tài khoản đối tác như lần trước thì khớp với Công ty ABC');
+    expect(viHtml).toContain('Nội dung chuyển khoản như lần trước thì khớp với Công ty ABC');
+    expect(viHtml).toContain('tabular-nums');
+
+    state.qc.clear();
+    const enHtml = renderSsr([accountWithMask, legacyAccount, RULE], 'en', false);
+    expect(enHtml).toContain('Counterparty account ********4455 matches Công ty ABC');
+    expect(enHtml).toContain('The same counterparty account number as before matches Công ty ABC');
+    expect(enHtml).toContain('A transfer text like the earlier one matches Công ty ABC');
   });
 });
