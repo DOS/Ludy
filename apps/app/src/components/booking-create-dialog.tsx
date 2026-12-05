@@ -2,7 +2,7 @@
 // Staff booking creation dialog (#6613): owners/admins pick any active event type, members pick from active types they host,
 // pick an existing contact, choose a free slot from the type's public slot availability, and submit crm.booking.create.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { Contact, EventType, FilterAst } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -25,22 +25,26 @@ export function BookingCreateDialog({
   slug,
   zone,
   eventTypes,
+  typesLoaded = true,
   manager,
   onClose,
 }: {
   slug: string;
   zone: string;
   eventTypes: readonly EventType[];
+  typesLoaded?: boolean;
   manager: boolean;
   onClose: () => void;
 }) {
   const t = useTranslations('bookings.create');
+  const common = useTranslations('common');
   const { locale } = useLocaleSetting();
   const [typeId, setTypeId] = useState('');
   const [contactSearch, setContactSearch] = useState('');
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<Slot | null>(null);
   const [note, setNote] = useState('');
+  const contactSearchRef = useRef<HTMLInputElement>(null);
 
   const chosenType = eventTypes.find((e) => e.id === typeId) ?? eventTypes[0] ?? null;
   const term = useDebounced(contactSearch.trim(), SEARCH_PAUSE_MS);
@@ -89,7 +93,11 @@ export function BookingCreateDialog({
       onClose={onClose}
       onSubmit={handleSubmit}
     >
-      {chosenType === null ? (
+      {!typesLoaded ? (
+        <p className="text-sm text-muted-foreground" role="status">
+          {common('loading')}
+        </p>
+      ) : chosenType === null ? (
         <div className="space-y-2 text-sm text-muted-foreground" data-testid="booking-create-no-types">
           <p>{manager ? t('noTypes') : t('noTypesMember')}</p>
           {manager && (
@@ -137,6 +145,7 @@ export function BookingCreateDialog({
                   onClick={() => {
                     setSelectedContact(null);
                     create.reset();
+                    setTimeout(() => contactSearchRef.current?.focus(), 0);
                   }}
                   data-testid="booking-create-contact-change"
                 >
@@ -155,6 +164,7 @@ export function BookingCreateDialog({
                 {(control) => (
                   <Input
                     {...control}
+                    ref={contactSearchRef}
                     type="search"
                     placeholder={t('contactSearchPlaceholder')}
                     maxLength={100}
@@ -189,7 +199,7 @@ export function BookingCreateDialog({
                           data-testid="booking-create-contact-item"
                         >
                           <span className="truncate font-medium text-foreground">{c.name}</span>
-                          <span className="shrink-0 text-xs text-muted-foreground">{c.email ?? t('contactNoEmailShort')}</span>
+                          <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">{c.email ?? t('contactNoEmailShort')}</span>
                         </Button>
                       </li>
                     ))}

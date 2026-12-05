@@ -170,7 +170,16 @@ function ManualDealPicker({
   }
   const items = deals.data?.items ?? [];
   return (
-    <div className="space-y-2 rounded-lg border border-border p-2 text-xs" data-testid="booking-deal-picker">
+    <div
+      className="space-y-2 rounded-lg border border-border p-2 text-xs"
+      data-testid="booking-deal-picker"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          close();
+        }
+      }}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <Input
           type="search"

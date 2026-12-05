@@ -256,6 +256,7 @@ export function BookingsPage() {
           slug={slug}
           zone={zone}
           eventTypes={selectableTypes}
+          typesLoaded={link.loaded}
           manager={manager}
           onClose={() => setCreateOpen(false)}
         />
