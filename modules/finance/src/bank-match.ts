@@ -336,8 +336,8 @@ export async function lineMatchFor(
 
   const open = withBalances ? await openInvoicesOf(ctx, line, inflow, amount.toFixed()) : undefined;
   const learnedHits = await learnedParties(ctx, line);
-  // The payment reminders whose transfer note the line writes (#6709): read only when the text holds a code of that shape.
-  const remindedHits = await remindedParties(ctx, line);
+  // The payment reminders whose transfer note the line writes (#6709): a customer pays, so only money in, and read only when the text holds a code of that shape.
+  const remindedHits = inflow ? await remindedParties(ctx, line) : [];
   const match = matchLine(
     { description: line.description, amount: line.amount },
     parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })),
