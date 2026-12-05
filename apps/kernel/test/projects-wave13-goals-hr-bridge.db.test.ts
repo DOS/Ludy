@@ -109,29 +109,54 @@ suite('Projects Wave 13 Slice 1: Real HR OKR Contract Bridge & Toggle-Off Fallba
     const query = <O>(uid: string, q: string, input: unknown = {}) =>
       rt.query<O>(q, input, { actor: asUser(uid), orgId });
 
-    const { departmentId: deptTech } = await exec<HrDepartmentWritten>(owner, 'hr.department.add', { name: 'Engineering' });
-    const { departmentId: deptSales } = await exec<HrDepartmentWritten>(owner, 'hr.department.add', { name: 'Sales' });
+    const { departmentId: deptTech } = await exec<HrDepartmentWritten>(owner, 'hr.department.add', {
+      name: 'Engineering',
+      payFunction: 'production',
+    });
+    const { departmentId: deptSales } = await exec<HrDepartmentWritten>(owner, 'hr.department.add', {
+      name: 'Sales',
+      payFunction: 'sales',
+    });
 
-    await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
-      displayName: 'Tech Engineer',
-      departmentId: deptTech,
-      userId: techStaff,
-      payBasis: 'monthly',
-      baseMonthlyVnd: '20000000',
-    });
-    await exec<HrWritten>(owner, 'hr.payroll.employee.add', {
-      displayName: 'Sales Rep',
-      departmentId: deptSales,
-      userId: salesStaff,
-      payBasis: 'monthly',
-      baseMonthlyVnd: '18000000',
-    });
+    const techEmp = await exec<HrWritten>(
+      owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Tech Engineer',
+        departmentId: deptTech,
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '20000000' },
+      },
+      asMfa(owner),
+    );
+    await exec<HrWritten>(
+      owner,
+      'hr.payroll.employee.link_member',
+      { employeeId: techEmp.employeeId as string, userId: techStaff },
+      asMfa(owner),
+    );
+
+    const salesEmp = await exec<HrWritten>(
+      owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Sales Rep',
+        departmentId: deptSales,
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '18000000' },
+      },
+      asMfa(owner),
+    );
+    await exec<HrWritten>(
+      owner,
+      'hr.payroll.employee.link_member',
+      { employeeId: salesEmp.employeeId as string, userId: salesStaff },
+      asMfa(owner),
+    );
 
     const { objectiveId: companyObjId } = await exec<HrOkrObjectiveMutationResult>(owner, 'hr.okr.objective.create', {
       quarter: '2027-Q2',
       scope: 'company',
       title: 'Expand SME Platform',
-      status: 'active',
+      activate: true,
     });
     const { keyResultId: companyKrId } = await exec<HrOkrKeyResultMutationResult>(owner, 'hr.okr.kr.add', {
       objectiveId: companyObjId,
@@ -147,7 +172,7 @@ suite('Projects Wave 13 Slice 1: Real HR OKR Contract Bridge & Toggle-Off Fallba
       scope: 'department',
       departmentId: deptSales,
       title: 'Sales Q2 Closed Deals',
-      status: 'active',
+      activate: true,
     });
 
     // Enable Goals in Projects

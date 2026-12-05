@@ -28,7 +28,7 @@ import {
   type ProjectMilestonesListResult,
   type ProjectSettingsResult,
 } from '@ludy/kernel-contract';
-import { defineCommand, defineQuery, Runtime } from '@ludy/kernel-runtime';
+import { defineCommand, defineQuery, mintContextToken, Runtime } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsManifest, projectsQueries } from '../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
@@ -255,21 +255,60 @@ suite('Projects Pro Wave 13 Slice 1: Unified Goals / OKR Bridge & Org Toggle (#6
       exec(rt, owner.userId, org.orgId, 'projects.goal.create', { title: 'Goal before toggle' }),
     ).rejects.toMatchObject({ code: 'PROJECTS_GOALS_DISABLED', status: 409 });
 
-    // Trigger guard blocks direct SQL toggle by memberA under ludy_app
+    // 1b. Unsealed raw set_config returns rowCount 0 under ludy_kernel.tenant RLS;
+    // sealed member user context and worker system context both trip tenant_projects_goals_enabled_guard() (42501).
+    const tokenKey = process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '';
     const appClient = await appPool!.connect();
     try {
       await appClient.query('BEGIN');
       await appClient.query(`SELECT set_config('ludy.org_id', $1, true)`, [org.orgId]);
       await appClient.query(`SELECT set_config('ludy.actor', 'user', true)`);
       await appClient.query(`SELECT set_config('ludy.user_id', $1, true)`, [memberA.userId]);
+      const unsealed = await appClient.query(
+        `UPDATE ludy_kernel.tenant SET projects_goals_enabled = true WHERE org_id = $1`,
+        [org.orgId],
+      );
+      expect(unsealed.rowCount).toBe(0);
+      await appClient.query('ROLLBACK');
+
+      await appClient.query('BEGIN');
+      const memberToken = mintContextToken(tokenKey, {
+        userId: memberA.userId,
+        orgId: org.orgId,
+        sessionId: null,
+        aal: 'aal1',
+        mfaAt: null,
+      });
+      await appClient.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [org.orgId, memberToken]);
       await expect(
         appClient.query(`UPDATE ludy_kernel.tenant SET projects_goals_enabled = true WHERE org_id = $1`, [org.orgId]),
-      ).rejects.toMatchObject({ code: '42501' });
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/PROJECTS_GOALS_TOGGLE_FORBIDDEN/) });
       await appClient.query('ROLLBACK');
     } finally {
       await appClient.query('ROLLBACK').catch(() => undefined);
       appClient.release();
     }
+
+    const workerClient = await workerPool!.connect();
+    try {
+      await workerClient.query('BEGIN');
+      await workerClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [org.orgId]);
+      await expect(
+        workerClient.query(`UPDATE ludy_kernel.tenant SET projects_goals_enabled = true WHERE org_id = $1`, [org.orgId]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/PROJECTS_GOALS_TOGGLE_FORBIDDEN/) });
+      await workerClient.query('ROLLBACK');
+    } finally {
+      await workerClient.query('ROLLBACK').catch(() => undefined);
+      workerClient.release();
+    }
+
+    await withAdmin(async (c) => {
+      const checkRow = await c.query<{ projects_goals_enabled: boolean }>(
+        `SELECT projects_goals_enabled FROM ludy_kernel.tenant WHERE org_id = $1`,
+        [org.orgId],
+      );
+      expect(checkRow.rows[0]?.projects_goals_enabled).toBe(false);
+    });
 
     // 2. Owner enables Goals
     const toggled = await exec<ProjectSettingsResult>(rt, owner.userId, org.orgId, 'projects.settings.goals_toggle', {
