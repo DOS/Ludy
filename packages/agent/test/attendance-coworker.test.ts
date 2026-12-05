@@ -307,4 +307,79 @@ describe('HR Stage 5C attendance coworker Ly (#4447)', () => {
     expect(aiOut.highlights.join('\n')).toContain('Phạm Quốc Bảo');
     expect(aiOut.highlights.join('\n')).toContain('Hoàng Ngọc Diệp');
   });
+
+  it('summarizes Stage 12D attendance machine import anomaly clusters with strict E1..En pseudonymization (#6673)', async () => {
+    const importAnomalies = [
+      {
+        rowNumber: 2,
+        employeeId: '00000000-0000-7000-8000-000000000401',
+        employeeName: 'Nguyễn Thị Mai',
+        workDate: '2026-11-20',
+        kind: 'missing_checkout' as const,
+      },
+      {
+        rowNumber: 3,
+        employeeId: null,
+        employeeName: null,
+        workDate: '2026-11-20',
+        kind: 'unmatched_code' as const,
+      },
+      {
+        rowNumber: 4,
+        employeeId: '00000000-0000-7000-8000-000000000402',
+        employeeName: 'Trần Hữu Lộc',
+        workDate: '2026-11-21',
+        kind: 'exceeds_24h' as const,
+      },
+      {
+        rowNumber: 5,
+        employeeId: '00000000-0000-7000-8000-000000000402',
+        employeeName: 'Trần Hữu Lộc',
+        workDate: '2026-10-15',
+        kind: 'locked_period' as const,
+      },
+    ];
+
+    const fallback = await reviewAttendanceAnomalies(
+      { month: '2026-11', language: 'vi', anomalies: [], importAnomalies },
+      { generate: null, aiDisabledReason: 'off' },
+    );
+    expect(fallback.ai).toEqual({ ok: false, reason: 'off' });
+    expect(fallback.summary).toContain('thiếu check-out');
+    expect(fallback.summary).toContain('chưa khớp');
+    expect(fallback.summary).toContain('24 giờ');
+    expect(fallback.summary).toContain('kỳ lương đã khóa');
+    expect(fallback.highlights.join('\n')).toContain('Nguyễn Thị Mai');
+    expect(fallback.highlights.join('\n')).toContain('Trần Hữu Lộc');
+
+    let capturedPrompt = '';
+    const aiOut = await reviewAttendanceAnomalies(
+      { month: '2026-11', language: 'vi', anomalies: [], importAnomalies },
+      {
+        generate: async ({ prompt }) => {
+          capturedPrompt = prompt;
+          const parsed = JSON.parse(prompt) as {
+            importAnomalies: Array<{ alias?: string; kind: string; rowNumber: number }>;
+          };
+          const missingAlias = parsed.importAnomalies.find((i) => i.kind === 'missing_checkout')?.alias ?? 'E1';
+          const over24Alias = parsed.importAnomalies.find((i) => i.kind === 'exceeds_24h')?.alias ?? 'E2';
+          return {
+            output: {
+              summary: 'Tệp chấm công tháng 2026-11 có 4 cảnh báo cần rà soát trước khi ghi nhận.',
+              highlights: [
+                `${missingAlias} thiếu check-out ngày 2026-11-20.`,
+                `${over24Alias} có dòng vượt 24 giờ và 1 dòng kỳ lương đã khóa.`,
+              ],
+            },
+          };
+        },
+      },
+    );
+    expect(capturedPrompt).not.toContain('Nguyễn Thị Mai');
+    expect(capturedPrompt).not.toContain('Trần Hữu Lộc');
+    expect(capturedPrompt).toContain('"importAnomaliesTotal":4');
+    expect(aiOut.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(aiOut.highlights.join('\n')).toContain('Nguyễn Thị Mai');
+    expect(aiOut.highlights.join('\n')).toContain('Trần Hữu Lộc');
+  });
 });
