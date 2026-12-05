@@ -2,7 +2,7 @@
 // The numbered facts of the brief before a meeting (#3543): one fixed order and numbering both the model's prompt and the page use, the day a task is due as the Vietnam day (a day starts at 17:00 UTC the
 // evening before, so a slice of the instant is a day early), and the amounts as the books write them.
 import { describe, expect, it } from 'vitest';
-import { briefItemDue, briefLines, groupedAmount, vnDateOf, zBriefReceivable, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
+import { briefItemDue, briefLines, groupedAmount, vnDateOf, zBriefReceivable, zBriefSign, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
 
 const ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const item = (over: Partial<BriefFacts['items'][number]> = {}): BriefFacts['items'][number] => ({
@@ -16,6 +16,7 @@ const facts = (over: Partial<BriefFacts> = {}): BriefFacts => ({
   deals: [{ id: ID, title: 'Gói năm', stage: 'Mới', amount: '15000000.00', expectedClose: '2026-12-31' }],
   supplier: null,
   receivable: null,
+  sign: null,
   empty: false,
   ...over,
 });
@@ -46,7 +47,7 @@ describe('the numbered facts', () => {
 
   it('list no decision and no item without a previous meeting the member read, and nothing for an empty brief', () => {
     expect(briefLines(facts({ previous: null, decisions: [], items: [] })).map((l) => l.kind)).toEqual(['deal']);
-    expect(briefLines(facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true }))).toEqual([]);
+    expect(briefLines(facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, sign: null, empty: true }))).toEqual([]);
   });
 
   it('numbers supplier payables and recent bills after deals, omits payable line when count is zero, and caps at 27 lines', () => {
@@ -191,6 +192,74 @@ describe('the numbered facts', () => {
     expect(briefLines(facts({ previous: null, decisions: [], items: [], deals: [], receivable: parsedDefaults })).map((l) => l.kind)).toEqual([
       'customer_invoice',
     ]);
+  });
+
+  it('numbers eSign contracts and confirmed obligations after receivables, each citing its envelope source, with zero PII', () => {
+    const signFacts = facts({
+      previous: null,
+      decisions: [],
+      items: [],
+      deals: [],
+      customer: { partyId: ID, name: 'Công ty Ký Kết' },
+      sign: zBriefSign.parse({
+        partyId: ID,
+        contracts: [
+          {
+            id: ID,
+            title: 'Hợp đồng dịch vụ 2026',
+            status: 'in_progress',
+            signedCount: 1,
+            signerCount: 2,
+            expiresAt: '2026-12-20T09:00:00.000Z',
+            completedAt: null,
+          },
+          {
+            id: ID,
+            title: 'Phụ lục bảo trì',
+            status: 'completed',
+            signedCount: 2,
+            signerCount: 2,
+            expiresAt: null,
+            completedAt: '2026-11-15T10:00:00.000Z',
+          },
+        ],
+        obligations: [
+          {
+            envelopeId: ID,
+            title: 'Hợp đồng thuê văn phòng',
+            expiryDate: '2027-01-31',
+            renewalNoticeDate: '2027-01-01',
+            autoRenew: true,
+            contractValue: '120000000',
+            currency: 'VND',
+            pendingCount: 2,
+            overdueCount: 1,
+            pendingItems: [
+              { id: 'o1', title: 'Nộp bảo lãnh', dueDate: '2026-11-25', overdue: true },
+              { id: 'o2', title: 'Nghiệm thu quý 4', dueDate: '2026-12-28', overdue: false },
+            ],
+          },
+        ],
+      }),
+    });
+
+    const lines = briefLines(signFacts);
+    expect(lines.map((l) => [l.n, l.kind])).toEqual([
+      [1, 'sign_contract'],
+      [2, 'sign_contract'],
+      [3, 'sign_obligation'],
+    ]);
+    expect(lines[0]?.source).toEqual({ type: 'envelope', id: ID });
+    expect(lines[0]?.text).toBe(
+      'eSign contract for Công ty Ký Kết: Hợp đồng dịch vụ 2026 (in progress; signed: 1 of 2; expires: 2026-12-20)',
+    );
+    expect(lines[1]?.text).toBe(
+      'eSign contract for Công ty Ký Kết: Phụ lục bảo trì (completed; signed: 2 of 2; completed: 2026-11-15)',
+    );
+    expect(lines[2]?.source).toEqual({ type: 'envelope', id: ID });
+    expect(lines[2]?.text).toBe(
+      'Confirmed obligation for Công ty Ký Kết: Hợp đồng thuê văn phòng (value: 120.000.000 VND; expires: 2027-01-31; renewal notice: 2027-01-01; auto-renew; 2 pending obligations (1 overdue); Nộp bảo lãnh due 2026-11-25 overdue; Nghiệm thu quý 4 due 2026-12-28)',
+    );
   });
 });
 

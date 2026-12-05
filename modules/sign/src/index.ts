@@ -77,6 +77,7 @@ export {
   type SignSealJobDocument,
 } from './queries.ts';
 export { signOpenedSignals, signSignalQueries } from './signals.ts';
+export { signPartyBriefQueries, signPartyBriefSummaryQuery } from './party-brief-summary.ts';
 export {
   computeSignVersionDiff,
   splitPageIntoClauses,

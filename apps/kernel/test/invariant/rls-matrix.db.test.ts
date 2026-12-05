@@ -157,7 +157,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_hr.approval_delegation',
   'ludy_hr.attendance_import_batch',
   'ludy_hr.candidate_email_delivery',
-  'ludy_hr.employee_document',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Wave 13 Slice 2 (#6620, Refs #6617):
--- Restate ludy_kernel.org_purge verbatim from 20270503120000_ludy_kernel_org_purge_wave13_slice1.sql
--- keeping project_goal_link and project_goal and deleting project_task_field_value before project_custom_field ahead of project_saved_view, project_milestone, and project.
+-- Restate ludy_kernel.org_purge verbatim from 20270503140000_ludy_kernel_org_purge_stage12a.sql
+-- keeping project_goal_link, project_goal, and employee_document while deleting project_task_field_value before project_custom_field ahead of project_saved_view, project_milestone, and project.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -227,6 +227,9 @@ BEGIN
   DELETE FROM ludy_hr.employee_certificate ec WHERE ec.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_certificate', v_n);
+  DELETE FROM ludy_hr.employee_document ed WHERE ed.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_document', v_n);
   DELETE FROM ludy_hr.payroll_employment e WHERE e.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_employment', v_n);
