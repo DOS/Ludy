@@ -1,0 +1,2979 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 13 Slice 3 (#6621, Refs #6617; plan §2.3, ADR-0066 D-3): Projects 2-Tier AI-Friendly Automation engine.
+// Tier 1 deterministic rules execute inside Runtime.execute() with zero AI tokens, idempotency per (org_id, rule_id, trigger_event_id),
+// recursion guard (max depth <= 2), 25 enabled rules/project cap, and active agent lease lock respect (deferred_locked).
+// Tier 2 @Vy outputs are read-only sources (zero DB writes without human approval via project_automation_proposal).
+import { createHash } from 'node:crypto';
+import { sql } from 'kysely';
+import { notifyMembers } from '@ludy/kernel';
+import {
+  PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT,
+  PROJECT_AUTOMATION_RECURSION_DEPTH_MAX,
+  PROJECT_AUTOMATION_RULES_ENABLED_MAX,
+  PROJECT_AUTOMATION_RUNS_LIST_DEFAULT,
+  PROJECT_AUTOMATION_SUBTASKS_MAX,
+  PROJECT_AUTOMATION_PORTAL_REPLY_MAX,
+  PROJECT_TASK_LABELS_MAX,
+  PROJECT_TASK_SUB_ISSUES_MAX,
+  auditValue,
+  formatProjectTaskKey,
+  normalizeSafeHttpsAutomationUrl,
+  tableWrite,
+  zProjectAutomationDispatchInput,
+  zProjectAutomationDraftRuleInput,
+  zProjectAutomationProposalApproveResult,
+  zProjectAutomationProposalCreateFields,
+  zProjectAutomationProposalDecideFields,
+  zProjectAutomationProposalsListInput,
+  zProjectAutomationRuleCreateFields,
+  zProjectAutomationRuleDeleteFields,
+  zProjectAutomationRuleUpdateFields,
+  zProjectAutomationRulesListInput,
+  zProjectAutomationRunsListInput,
+  zProjectAutomationVySuggestInput,
+  zProjectAutomationWakeQueueInput,
+  zProjectAutomationWebhookQueueInput,
+  zProjectTemplateTaskItem,
+  zProjectTaskIssueType,
+  zProjectTaskPriority,
+  type ProjectAutomationAction,
+  type ProjectAutomationCondition,
+  type ProjectAutomationDispatchResult,
+  type ProjectAutomationPendingWake,
+  type ProjectAutomationPendingWebhook,
+  type ProjectAutomationProposalActionType,
+  type ProjectAutomationProposalApproveResult,
+  type ProjectAutomationProposalStatus,
+  type ProjectAutomationProposalView,
+  type ProjectAutomationRuleView,
+  type ProjectAutomationRunStatus,
+  type ProjectAutomationRunView,
+  type ProjectAutomationTriggerEvent,
+  type ProjectAutomationVyActionType,
+  type ProjectCustomField,
+  type ProjectTaskIssueType,
+  type ProjectTaskPriority,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { Decimal } from '@ludy/l10n-vn';
+import { z } from 'zod';
+import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
+import { applyBulkCustomFieldUpdates, loadProjectCustomFields, validateAndNormalizeCustomFieldWrite } from './custom-fields.ts';
+import { loadCycle } from './cycles.ts';
+import { allocateProjectTaskNumbers } from './github.ts';
+import { syncTaskLabels, validateProjectLabelIds } from './labels.ts';
+import { projectsManifest } from './manifest.ts';
+import { loadProjectsAiMeta } from './roadmap.ts';
+import {
+  READERS,
+  WRITERS,
+  assertCanManage,
+  assertNotArchived,
+  loadProject,
+  memberProfilesMap,
+  taskNotFound,
+  userOf,
+  type ProjectRow,
+  type Trx,
+} from './shared.ts';
+
+type TaskStatus = 'todo' | 'in_progress' | 'waiting' | 'in_review' | 'done' | 'cancelled';
+
+const TABLES = projectsManifest.tables;
+const AUTOMATION_RULE = TABLES.ludy_projects.project_automation_rule;
+const AUTOMATION_PROPOSAL = TABLES.ludy_projects.project_automation_proposal;
+const VY_SUGGEST_COMMENTS_LIMIT = 20;
+const VY_RELEASE_NOTES_TASKS_LIMIT = 40;
+const DAY_MS = 86_400_000;
+const AUTOMATION_CHAIN_NAMESPACE = '6d2e4c1b-5f3a-4b88-9a21-3c7e8b1a92d0';
+
+function deriveChainedTriggerEventId(
+  parentEventId: string,
+  triggerEvent: ProjectAutomationTriggerEvent,
+  targetTaskId: string,
+  depth: number,
+): string {
+  const hash = createHash('sha1')
+    .update(Buffer.from(AUTOMATION_CHAIN_NAMESPACE.replace(/-/g, ''), 'hex'))
+    .update(`${parentEventId}:${depth}:${triggerEvent}:${targetTaskId}`)
+    .digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x50;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
+
+const MUTATING_TIER1_ACTIONS = new Set<ProjectAutomationAction['type']>([
+  'set_status',
+  'set_column',
+  'set_priority',
+  'assign_member',
+  'add_label',
+  'remove_label',
+  'set_custom_field',
+  'create_subtasks_from_template',
+  'move_to_next_cycle',
+]);
+
+export interface ProjectAutomationDraftSource {
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  projectId: string;
+  projectName: string;
+  columns: readonly { id: string; name: string; taskStatus: string }[];
+  labels: readonly { id: string; name: string }[];
+  members: readonly { userId: string; displayName: string }[];
+  cycles: readonly { id: string; name: string; status: string }[];
+  customFields: readonly { id: string; key: string; name: string; fieldType: string; optionKeys: readonly string[] }[];
+  templates: readonly { id: string; name: string }[];
+  milestones: readonly { id: string; name: string }[];
+  companyGrants: readonly { id: string; label: string }[];
+}
+
+export interface ProjectAutomationVySuggestSource {
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  actionType: ProjectAutomationVyActionType;
+  projectName: string;
+  task: {
+    id: string;
+    taskKey: string | null;
+    title: string;
+    description: string | null;
+    status: string;
+    priority: string;
+    tainted: boolean;
+  } | null;
+  comments: readonly { authorName: string; body: string; tainted: boolean }[];
+  labels: readonly { id: string; name: string }[];
+  shippedTasks: readonly { taskKey: string | null; title: string }[];
+  portalFeedback: { id: string; authorName: string; body: string; tainted: true } | null;
+  portalLinkId: string | null;
+}
+
+interface RuleRow {
+  id: string;
+  project_id: string;
+  name: string;
+  description: string | null;
+  trigger_event: string;
+  conditions: unknown;
+  actions: unknown;
+  enabled: boolean;
+  ai_drafted: boolean;
+  position: number;
+  created_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface RunRow {
+  id: string;
+  project_id: string;
+  rule_id: string;
+  task_id: string | null;
+  trigger_event_id: string;
+  trigger_event: string;
+  depth: number;
+  status: string;
+  detail: unknown;
+  error_code: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface ProposalRow {
+  id: string;
+  project_id: string;
+  rule_id: string | null;
+  run_id: string | null;
+  task_id: string | null;
+  action_type: string;
+  title: string | null;
+  reason: string | null;
+  payload: unknown;
+  status: string;
+  tainted: boolean;
+  decided_by: string | null;
+  decided_at: Date | string | null;
+  decision_note: string | null;
+  expires_at: Date | string | null;
+  created_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface DispatchTaskState {
+  taskId: string;
+  projectTaskId: string;
+  title: string;
+  description: string | null;
+  status: TaskStatus;
+  priority: ProjectTaskPriority;
+  issueType: ProjectTaskIssueType;
+  columnId: string | null;
+  cycleId: string | null;
+  milestoneId: string | null;
+  parentProjectTaskId: string | null;
+  assigneePositionId: string | null;
+  assigneeUserId: string | null;
+  createdById: string | null;
+  legalEntityId: string | null;
+  tainted: boolean;
+  checkoutRunId: string | null;
+  lockExpiresAt: Date | string | null;
+  due: Date | string | null;
+  labelIds: Set<string>;
+}
+
+const ruleNotFound = () => new DomainError('PROJECT_AUTOMATION_RULE_NOT_FOUND', 404, 'Không tìm thấy quy tắc tự động');
+const proposalNotFound = () =>
+  new DomainError('PROJECT_AUTOMATION_PROPOSAL_NOT_FOUND', 404, 'Không tìm thấy đề xuất cần duyệt');
+const invalidRule = (message: string) => new DomainError('PROJECT_AUTOMATION_INVALID_RULE', 422, message);
+const invalidProposal = (message: string) => new DomainError('PROJECT_AUTOMATION_INVALID_PROPOSAL', 422, message);
+
+function toIso(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function asRecord(raw: unknown): Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+}
+
+function asArray<T>(raw: unknown): T[] {
+  return Array.isArray(raw) ? (raw as T[]) : [];
+}
+
+function toRuleView(row: RuleRow): ProjectAutomationRuleView {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    name: row.name,
+    description: row.description,
+    triggerEvent: row.trigger_event as ProjectAutomationTriggerEvent,
+    conditions: asArray<ProjectAutomationCondition>(row.conditions),
+    actions: asArray<ProjectAutomationAction>(row.actions),
+    enabled: Boolean(row.enabled),
+    aiDrafted: Boolean(row.ai_drafted),
+    position: Number(row.position),
+    createdBy: row.created_by,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function toRunView(row: RunRow): ProjectAutomationRunView {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    ruleId: row.rule_id,
+    taskId: row.task_id,
+    triggerEventId: row.trigger_event_id,
+    triggerEvent: row.trigger_event as ProjectAutomationTriggerEvent,
+    depth: Number(row.depth),
+    status: row.status as ProjectAutomationRunStatus,
+    detail: asRecord(row.detail),
+    errorCode: row.error_code,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function toProposalView(row: ProposalRow): ProjectAutomationProposalView {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    ruleId: row.rule_id,
+    runId: row.run_id,
+    taskId: row.task_id,
+    actionType: row.action_type as ProjectAutomationProposalActionType,
+    title: row.title,
+    reason: row.reason,
+    payload: asRecord(row.payload),
+    status: row.status as ProjectAutomationProposalStatus,
+    tainted: true,
+    decidedBy: row.decided_by,
+    decidedAt: row.decided_at ? toIso(row.decided_at) : null,
+    decisionNote: row.decision_note,
+    expiresAt: row.expires_at ? toIso(row.expires_at) : null,
+    createdBy: row.created_by,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+type VyProposalActionType = 'triage_suggest' | 'summarize_thread' | 'draft_subtasks' | 'draft_release_notes' | 'draft_portal_reply';
+
+function vyActionToProposalType(actionType: ProjectAutomationAction['type']): VyProposalActionType | null {
+  switch (actionType) {
+    case 'vy_triage_suggest':
+      return 'triage_suggest';
+    case 'vy_summarize_thread':
+      return 'summarize_thread';
+    case 'vy_draft_subtasks':
+      return 'draft_subtasks';
+    case 'vy_draft_release_notes':
+      return 'draft_release_notes';
+    case 'vy_draft_portal_reply':
+      return 'draft_portal_reply';
+    default:
+      return null;
+  }
+}
+
+function isPgRuleLimitError(error: unknown): boolean {
+  const pg = error as { code?: string; message?: string } | null | undefined;
+  return (pg?.code === '22023' || pg?.code === 'P0001') && typeof pg.message === 'string' && pg.message.includes('PROJECT_AUTOMATION_RULE_LIMIT');
+}
+
+function isTaskCheckedOut(checkoutRunId: string | null, lockExpiresAt: Date | string | null, now: Date): boolean {
+  if (!checkoutRunId || !lockExpiresAt) return false;
+  return new Date(lockExpiresAt).getTime() > now.getTime();
+}
+
+async function validateRuleReferences(
+  ctx: CommandContext,
+  project: ProjectRow,
+  conditions: readonly ProjectAutomationCondition[],
+  actions: readonly ProjectAutomationAction[],
+): Promise<ProjectAutomationAction[]> {
+  const columnIds = new Set<string>();
+  const labelIds = new Set<string>();
+  const userIds = new Set<string>();
+  const templateIds = new Set<string>();
+  const customFieldIds = new Set<string>();
+
+  for (const cond of conditions) {
+    if (cond.field === 'custom_field' && cond.customFieldId) {
+      customFieldIds.add(cond.customFieldId);
+    }
+    if (cond.field === 'column_id' && typeof cond.value === 'string') {
+      columnIds.add(cond.value);
+    }
+    if (cond.field === 'column_id' && Array.isArray(cond.value)) {
+      for (const id of cond.value) columnIds.add(id);
+    }
+    if (cond.field === 'label_id' && typeof cond.value === 'string') {
+      labelIds.add(cond.value);
+    }
+    if (cond.field === 'label_id' && Array.isArray(cond.value)) {
+      for (const id of cond.value) labelIds.add(id);
+    }
+    if (cond.field === 'assignee_user_id' && typeof cond.value === 'string') {
+      userIds.add(cond.value);
+    }
+    if (cond.field === 'assignee_user_id' && Array.isArray(cond.value)) {
+      for (const id of cond.value) userIds.add(id);
+    }
+  }
+
+  for (const action of actions) {
+    if (action.type === 'set_column') columnIds.add(action.columnId);
+    if (action.type === 'add_label' || action.type === 'remove_label') labelIds.add(action.labelId);
+    if (action.type === 'assign_member' && action.userId) userIds.add(action.userId);
+    if (action.type === 'notify_member') {
+      if (action.target === 'specific_member') {
+        if (!action.userId) {
+          throw invalidRule('Hành động thông báo thành viên cụ thể bắt buộc chọn người nhận');
+        }
+        userIds.add(action.userId);
+      } else if (action.userId) {
+        userIds.add(action.userId);
+      }
+    }
+    if (action.type === 'create_subtasks_from_template') {
+      if (action.templateId) templateIds.add(action.templateId);
+      const hasTitles = Array.isArray(action.titles) && action.titles.length > 0;
+      if (!action.templateId && !hasTitles) {
+        throw invalidRule('Hành động tạo việc con cần chọn mẫu dự án hoặc danh sách tiêu đề');
+      }
+    }
+    if (action.type === 'set_custom_field') customFieldIds.add(action.fieldId);
+  }
+
+  if (columnIds.size > 0) {
+    const ids = [...columnIds];
+    const found = await ctx.trx
+      .selectFrom('ludy_projects.project_column')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', 'in', ids)
+      .execute();
+    if (found.length !== ids.length) {
+      throw new DomainError('COLUMN_NOT_FOUND', 404, 'Không tìm thấy cột trên bảng dự án');
+    }
+  }
+
+  if (labelIds.size > 0) {
+    await validateProjectLabelIds(ctx.trx, ctx.orgId, project.id, [...labelIds]);
+  }
+
+  if (userIds.size > 0) {
+    const ids = [...userIds];
+    const found = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('user_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', 'in', ids)
+      .execute();
+    if (found.length !== ids.length) {
+      throw invalidRule('Thành viên được chọn trong quy tắc không thuộc tổ chức');
+    }
+  }
+
+  if (templateIds.size > 0) {
+    const ids = [...templateIds];
+    const [projTpls, issueTpls] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_projects.project')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', ids)
+        .where('is_template', '=', true)
+        .where('status', '<>', 'archived')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_issue_template')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', 'in', ids)
+        .execute(),
+    ]);
+    const validIds = new Set([...projTpls.map((t) => t.id), ...issueTpls.map((t) => t.id)]);
+    if (ids.some((id) => !validIds.has(id))) {
+      throw invalidRule('Mẫu tạo việc con không tồn tại hoặc đã lưu trữ');
+    }
+  }
+
+  let customFieldsById = new Map<string, ProjectCustomField>();
+  if (customFieldIds.size > 0) {
+    const fields = await loadProjectCustomFields(ctx.trx, ctx.orgId, project.id, false);
+    customFieldsById = new Map(fields.map((f) => [f.id, f]));
+    for (const fieldId of customFieldIds) {
+      if (!customFieldsById.has(fieldId)) {
+        throw invalidRule('Trường tùy chỉnh không tồn tại hoặc đã lưu trữ trong dự án');
+      }
+    }
+  }
+
+  const normalizedActions: ProjectAutomationAction[] = [];
+  for (const action of actions) {
+    if (action.type === 'emit_webhook') {
+      const normalizedUrl = normalizeSafeHttpsAutomationUrl(action.url);
+      if (!normalizedUrl) {
+        throw invalidRule('URL webhook bắt buộc dùng HTTPS an toàn');
+      }
+      normalizedActions.push({ type: 'emit_webhook', url: normalizedUrl });
+      continue;
+    }
+    if (action.type === 'set_custom_field') {
+      const field = customFieldsById.get(action.fieldId);
+      if (!field) throw invalidRule('Trường tùy chỉnh không hợp lệ');
+      const hasAnyValue =
+        action.textValue !== undefined ||
+        action.numericValue !== undefined ||
+        action.currencyCode !== undefined ||
+        action.dateValue !== undefined ||
+        action.boolValue !== undefined ||
+        action.optionKeys !== undefined;
+      validateAndNormalizeCustomFieldWrite(
+        field,
+        hasAnyValue
+          ? {
+              textValue: action.textValue ?? null,
+              numericValue: action.numericValue ?? null,
+              currencyCode: action.currencyCode ?? null,
+              dateValue: action.dateValue ?? null,
+              boolValue: action.boolValue ?? null,
+              optionKeys: action.optionKeys ?? null,
+            }
+          : null,
+      );
+    }
+    normalizedActions.push(action);
+  }
+  return normalizedActions;
+}
+
+function compareDecimalCondition(actualRaw: string | number | null, expectedRaw: unknown, op: 'eq' | 'neq' | 'gte' | 'lte'): boolean {
+  if (actualRaw === null || actualRaw === undefined || actualRaw === '') {
+    return op === 'neq';
+  }
+  if (typeof expectedRaw !== 'string' && typeof expectedRaw !== 'number') return false;
+  try {
+    const a = new Decimal(actualRaw);
+    const b = new Decimal(expectedRaw);
+    if (!a.isFinite() || !b.isFinite()) return false;
+    switch (op) {
+      case 'eq':
+        return a.eq(b);
+      case 'neq':
+        return !a.eq(b);
+      case 'gte':
+        return a.gte(b);
+      case 'lte':
+        return a.lte(b);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function evaluateScalarCondition(
+  actual: string | null,
+  op: ProjectAutomationCondition['op'],
+  expected: ProjectAutomationCondition['value'],
+): boolean {
+  switch (op) {
+    case 'is_set':
+      return actual !== null && actual !== '';
+    case 'is_empty':
+      return actual === null || actual === '';
+    case 'eq':
+      return actual !== null && expected !== null && expected !== undefined && actual === String(expected);
+    case 'neq':
+      return actual === null || expected === null || expected === undefined || actual !== String(expected);
+    case 'in':
+      return actual !== null && Array.isArray(expected) && expected.includes(actual);
+    case 'not_in':
+      return actual === null || (Array.isArray(expected) && !expected.includes(actual));
+    case 'gte':
+      return actual !== null && typeof expected === 'string' ? actual >= expected : false;
+    case 'lte':
+      return actual !== null && typeof expected === 'string' ? actual <= expected : false;
+  }
+}
+
+interface CustomFieldValueRow {
+  field_id: string;
+  field_type: string;
+  text_value: string | null;
+  numeric_value: string | null;
+  date_value: string | null;
+  bool_value: boolean | null;
+  option_keys: string[] | null;
+}
+
+function evaluateCustomFieldCondition(
+  row: CustomFieldValueRow | undefined,
+  op: ProjectAutomationCondition['op'],
+  expected: ProjectAutomationCondition['value'],
+): boolean {
+  if (!row) {
+    return op === 'is_empty' || op === 'neq' || op === 'not_in';
+  }
+  if (row.field_type === 'select' || row.field_type === 'multi_select') {
+    const keys = row.option_keys ?? [];
+    if (op === 'is_set') return keys.length > 0;
+    if (op === 'is_empty') return keys.length === 0;
+    if (op === 'eq') return typeof expected === 'string' && keys.includes(expected);
+    if (op === 'neq') return typeof expected === 'string' ? !keys.includes(expected) : true;
+    if (op === 'in') return Array.isArray(expected) && expected.some((k) => keys.includes(k));
+    if (op === 'not_in') return Array.isArray(expected) ? !expected.some((k) => keys.includes(k)) : true;
+    return false;
+  }
+  if (row.field_type === 'number' || row.field_type === 'money') {
+    if (op === 'is_set') return row.numeric_value !== null;
+    if (op === 'is_empty') return row.numeric_value === null;
+    if (op === 'eq' || op === 'neq' || op === 'gte' || op === 'lte') {
+      return compareDecimalCondition(row.numeric_value, expected, op);
+    }
+    return false;
+  }
+  if (row.field_type === 'checkbox') {
+    const val = row.bool_value === null ? null : row.bool_value ? 'true' : 'false';
+    const exp = typeof expected === 'boolean' ? (expected ? 'true' : 'false') : expected;
+    return evaluateScalarCondition(val, op, exp);
+  }
+  if (row.field_type === 'date') {
+    return evaluateScalarCondition(row.date_value, op, expected);
+  }
+  return evaluateScalarCondition(row.text_value, op, expected);
+}
+
+function evaluateRuleConditions(
+  conditions: readonly ProjectAutomationCondition[],
+  task: DispatchTaskState | null,
+  fieldValues: ReadonlyMap<string, CustomFieldValueRow>,
+  overdueDays: number | undefined,
+  now: Date,
+): boolean {
+  if (conditions.length === 0) return true;
+  if (!task) return false;
+
+  const effectiveOverdueDays =
+    overdueDays ??
+    (task.due !== null ? Math.max(0, Math.floor((now.getTime() - new Date(task.due).getTime()) / DAY_MS)) : null);
+
+  for (const cond of conditions) {
+    switch (cond.field) {
+      case 'status':
+        if (!evaluateScalarCondition(task.status, cond.op, cond.value)) return false;
+        break;
+      case 'priority':
+        if (!evaluateScalarCondition(task.priority, cond.op, cond.value)) return false;
+        break;
+      case 'column_id':
+        if (!evaluateScalarCondition(task.columnId, cond.op, cond.value)) return false;
+        break;
+      case 'assignee_user_id':
+        if (!evaluateScalarCondition(task.assigneeUserId, cond.op, cond.value)) return false;
+        break;
+      case 'cycle_id':
+        if (!evaluateScalarCondition(task.cycleId, cond.op, cond.value)) return false;
+        break;
+      case 'milestone_id':
+        if (!evaluateScalarCondition(task.milestoneId, cond.op, cond.value)) return false;
+        break;
+      case 'issue_type':
+        if (!evaluateScalarCondition(task.issueType, cond.op, cond.value)) return false;
+        break;
+      case 'label_id': {
+        const labels = task.labelIds;
+        if (cond.op === 'is_set' && labels.size === 0) return false;
+        if (cond.op === 'is_empty' && labels.size > 0) return false;
+        if (cond.op === 'eq' && (typeof cond.value !== 'string' || !labels.has(cond.value))) return false;
+        if (cond.op === 'neq' && typeof cond.value === 'string' && labels.has(cond.value)) return false;
+        if (cond.op === 'in' && (!Array.isArray(cond.value) || !cond.value.some((id) => labels.has(id)))) return false;
+        if (cond.op === 'not_in' && Array.isArray(cond.value) && cond.value.some((id) => labels.has(id))) return false;
+        if (cond.op === 'gte' || cond.op === 'lte') return false;
+        break;
+      }
+      case 'overdue_days': {
+        if (cond.op === 'is_set') {
+          if (effectiveOverdueDays === null) return false;
+          break;
+        }
+        if (cond.op === 'is_empty') {
+          if (effectiveOverdueDays !== null) return false;
+          break;
+        }
+        if (cond.op === 'eq' || cond.op === 'neq' || cond.op === 'gte' || cond.op === 'lte') {
+          if (!compareDecimalCondition(effectiveOverdueDays, cond.value, cond.op)) return false;
+          break;
+        }
+        return false;
+      }
+      case 'custom_field': {
+        if (!cond.customFieldId) return false;
+        if (!evaluateCustomFieldCondition(fieldValues.get(cond.customFieldId), cond.op, cond.value)) return false;
+        break;
+      }
+    }
+  }
+  return true;
+}
+
+async function loadDispatchTaskState(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  taskId: string,
+): Promise<DispatchTaskState | null> {
+  const row = await trx
+    .selectFrom('ludy_projects.project_task as pt')
+    .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+    .leftJoin('ludy_kernel.position as pos', (join) =>
+      join.onRef('pos.org_id', '=', 't.org_id').onRef('pos.id', '=', 't.assignee_position_id'),
+    )
+    .select([
+      'pt.id as project_task_id',
+      'pt.task_id',
+      'pt.priority',
+      'pt.issue_type',
+      'pt.column_id',
+      'pt.cycle_id',
+      'pt.milestone_id',
+      'pt.parent_project_task_id',
+      't.title',
+      't.description',
+      't.status',
+      't.assignee_position_id',
+      't.created_by_id',
+      't.legal_entity_id',
+      't.tainted',
+      't.checkout_run_id',
+      't.lock_expires_at',
+      't.due',
+      'pos.holder_user_id as assignee_user_id',
+    ])
+    .where('pt.org_id', '=', orgId)
+    .where('pt.project_id', '=', projectId)
+    .where('pt.task_id', '=', taskId)
+    .executeTakeFirst();
+
+  if (!row) return null;
+
+  const labelRows = await trx
+    .selectFrom('ludy_projects.project_task_label')
+    .select('label_id')
+    .where('org_id', '=', orgId)
+    .where('project_id', '=', projectId)
+    .where('project_task_id', '=', row.project_task_id)
+    .execute();
+
+  return {
+    taskId: row.task_id,
+    projectTaskId: row.project_task_id,
+    title: row.title,
+    description: row.description,
+    status: row.status as TaskStatus,
+    priority: row.priority as ProjectTaskPriority,
+    issueType: row.issue_type as ProjectTaskIssueType,
+    columnId: row.column_id,
+    cycleId: row.cycle_id,
+    milestoneId: row.milestone_id,
+    parentProjectTaskId: row.parent_project_task_id,
+    assigneePositionId: row.assignee_position_id,
+    assigneeUserId: row.assignee_user_id,
+    createdById: row.created_by_id,
+    legalEntityId: row.legal_entity_id,
+    tainted: Boolean(row.tainted),
+    checkoutRunId: row.checkout_run_id,
+    lockExpiresAt: row.lock_expires_at,
+    due: row.due,
+    labelIds: new Set(labelRows.map((l) => l.label_id)),
+  };
+}
+
+async function loadTaskFieldValuesMap(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  taskId: string,
+): Promise<Map<string, CustomFieldValueRow>> {
+  const { rows } = await sql<CustomFieldValueRow>`
+    SELECT v.field_id,
+           f.field_type,
+           v.text_value,
+           v.numeric_value::text AS numeric_value,
+           pg_catalog.to_char(v.date_value, 'YYYY-MM-DD') AS date_value,
+           v.bool_value,
+           v.option_keys
+      FROM ludy_projects.project_task_field_value v
+      JOIN ludy_projects.project_custom_field f
+        ON f.org_id = v.org_id
+       AND f.project_id = v.project_id
+       AND f.id = v.field_id
+     WHERE v.org_id = ${orgId}::uuid
+       AND v.project_id = ${projectId}::uuid
+       AND v.task_id = ${taskId}::uuid
+       AND f.archived_at IS NULL`.execute(trx);
+  return new Map(rows.map((r) => [r.field_id, r]));
+}
+
+async function resolvePositionForOrgMember(
+  trx: Trx,
+  orgId: string,
+  userId: string,
+  legalEntityId: string | null,
+): Promise<string | null> {
+  const positions = await trx
+    .selectFrom('ludy_kernel.position')
+    .select(['id'])
+    .where('org_id', '=', orgId)
+    .where('holder_user_id', '=', userId)
+    .where('status', '=', 'active')
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+
+  for (const pos of positions) {
+    if (legalEntityId === null) return pos.id;
+    const { rows } = await sql<{ allowed: boolean }>`
+      SELECT ludy_kernel.position_reads_legal_entity(${orgId}::uuid, ${pos.id}::uuid, ${legalEntityId}::uuid) AS allowed`.execute(
+      trx,
+    );
+    if (rows[0]?.allowed === true) return pos.id;
+  }
+  return null;
+}
+
+async function createSubtasksInsideDispatch(
+  ctx: CommandContext,
+  projectId: string,
+  parentTask: DispatchTaskState,
+  action: Extract<ProjectAutomationAction, { type: 'create_subtasks_from_template' }>,
+): Promise<number> {
+  if (parentTask.parentProjectTaskId !== null) {
+    throw new DomainError('SUB_ISSUE_DEPTH_EXCEEDED', 422, 'Không thể tạo việc con dưới một việc con khác (tối đa 1 cấp)');
+  }
+
+  let titles: string[] = [];
+  let defaultPriority: ProjectTaskPriority = 'none';
+  let defaultIssueType: ProjectTaskIssueType = 'task';
+  if (action.templateId) {
+    const tpl = await ctx.trx
+      .selectFrom('ludy_projects.project')
+      .select(['id', 'status', 'template_tasks'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', action.templateId)
+      .where('is_template', '=', true)
+      .executeTakeFirst();
+    if (tpl) {
+      if (tpl.status === 'archived') {
+        throw new DomainError('PROJECT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu dự án hợp lệ');
+      }
+      const parsed = z.array(zProjectTemplateTaskItem).safeParse(tpl.template_tasks);
+      if (parsed.success) {
+        titles = parsed.data.map((t) => t.title.trim()).filter((t) => t.length > 0);
+      }
+    } else {
+      const issueTpl = await ctx.trx
+        .selectFrom('ludy_projects.project_issue_template')
+        .select(['id', 'name', 'title_prefix', 'issue_type', 'default_priority'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', projectId)
+        .where('id', '=', action.templateId)
+        .executeTakeFirst();
+      if (!issueTpl) {
+        throw new DomainError('PROJECT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu tạo việc con hợp lệ');
+      }
+      const fallbackTitle = (issueTpl.title_prefix ?? issueTpl.name).trim();
+      if (fallbackTitle) titles = [fallbackTitle];
+      defaultPriority = issueTpl.default_priority as ProjectTaskPriority;
+      defaultIssueType = issueTpl.issue_type as ProjectTaskIssueType;
+    }
+  }
+  if (titles.length === 0 && action.titles) {
+    titles = action.titles.map((t) => t.trim()).filter((t) => t.length > 0);
+  }
+  titles = titles.slice(0, PROJECT_AUTOMATION_SUBTASKS_MAX);
+  if (titles.length === 0) return 0;
+
+  const existingCountRow = await ctx.trx
+    .selectFrom('ludy_projects.project_task')
+    .select(({ fn }) => fn.countAll<string>().as('n'))
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', projectId)
+    .where('parent_project_task_id', '=', parentTask.projectTaskId)
+    .executeTakeFirst();
+  const currentCount = Number(existingCountRow?.n ?? 0);
+  if (currentCount + titles.length > PROJECT_TASK_SUB_ISSUES_MAX) {
+    throw new DomainError('PROJECT_TASK_SUB_ISSUES_MAX', 422, 'Mỗi việc cha tối đa 100 việc con');
+  }
+
+  const columns = await loadProjectColumns(ctx.trx, ctx.orgId, projectId, false);
+  const todoColumnId = columns.length > 0 ? resolveTaskColumnId(columns, null, 'todo') : null;
+  const allocatedNumbers = await allocateProjectTaskNumbers(ctx.trx, ctx.orgId, projectId, titles.length, ctx.now);
+
+  for (let i = 0; i < titles.length; i += 1) {
+    const title = titles[i] as string;
+    const insertedKernel = await ctx.trx
+      .insertInto('ludy_kernel.task')
+      .values({
+        org_id: ctx.orgId,
+        title,
+        description: null,
+        kind: 'general',
+        assignee_position_id: null,
+        parent_task_id: null,
+        source: 'event',
+        source_ref: JSON.stringify({ type: 'projects.automation_rule' }),
+        created_by_type: 'system',
+        created_by_id: null,
+        created_by_run: null,
+        status: 'todo',
+        legal_entity_id: parentTask.legalEntityId,
+        tainted: parentTask.tainted,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .insertInto('ludy_projects.project_task')
+      .values({
+        org_id: ctx.orgId,
+        project_id: projectId,
+        task_id: insertedKernel.id,
+        task_number: allocatedNumbers[i] ?? null,
+        column_id: todoColumnId,
+        priority: defaultPriority,
+        issue_type: defaultIssueType,
+        milestone_id: parentTask.milestoneId,
+        parent_project_task_id: parentTask.projectTaskId,
+        added_by: null,
+        created_at: ctx.now,
+      })
+      .execute();
+  }
+  return titles.length;
+}
+
+async function applyStatusTransitionInsideDispatch(
+  ctx: CommandContext,
+  projectId: string,
+  task: DispatchTaskState,
+  targetStatus: TaskStatus,
+  explicitColumnId: string | null,
+): Promise<boolean> {
+  const columns = await loadProjectColumns(ctx.trx, ctx.orgId, projectId, false);
+  let nextColumnId = task.columnId;
+  if (explicitColumnId !== null) {
+    const found = columns.find((c) => c.id === explicitColumnId);
+    if (!found) {
+      throw new DomainError('COLUMN_NOT_FOUND', 404, 'Không tìm thấy cột trên bảng dự án');
+    }
+    nextColumnId = found.id;
+  } else if (targetStatus !== 'cancelled') {
+    nextColumnId = columns.length > 0 ? resolveTaskColumnId(columns, null, targetStatus) : null;
+  }
+
+  let statusChanged = false;
+  if (task.status !== targetStatus) {
+    statusChanged = true;
+    if (targetStatus === 'cancelled') {
+      await ctx.trx
+        .updateTable('ludy_kernel.task')
+        .set({
+          status: 'cancelled',
+          updated_at: ctx.now,
+          revision: sql<number>`revision + 1`,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', task.taskId)
+        .executeTakeFirst();
+      await ctx.emit('kernel.task.status_changed', {
+        taskId: task.taskId,
+        from: task.status,
+        to: 'cancelled',
+        sourceAutomation: true,
+      });
+    } else {
+      await ctx.run('kernel.task.sync_external_status', { id: task.taskId, status: targetStatus });
+    }
+    task.status = targetStatus;
+  }
+
+  if (nextColumnId !== task.columnId) {
+    await ctx.trx
+      .updateTable('ludy_projects.project_task')
+      .set({ column_id: nextColumnId })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', projectId)
+      .where('task_id', '=', task.taskId)
+      .executeTakeFirst();
+    task.columnId = nextColumnId;
+  }
+
+  return statusChanged;
+}
+
+export const projectAutomationRulesList = defineQuery({
+  name: 'projects.automation.rule.list',
+  input: zProjectAutomationRulesListInput,
+  access: READERS,
+  handler: async (ctx, input) => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const rows = (await ctx.trx
+      .selectFrom('ludy_projects.project_automation_rule')
+      .select([
+        'id',
+        'project_id',
+        'name',
+        'description',
+        'trigger_event',
+        'conditions',
+        'actions',
+        'enabled',
+        'ai_drafted',
+        'position',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .orderBy('position', 'asc')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute()) as RuleRow[];
+
+    const rules = rows.map(toRuleView);
+    return {
+      projectId: project.id,
+      enabledCount: rules.filter((r) => r.enabled).length,
+      maxRules: PROJECT_AUTOMATION_RULES_ENABLED_MAX,
+      rules,
+    };
+  },
+});
+
+export const projectAutomationRuleCreate = defineCommand({
+  name: 'projects.automation.rule.create',
+  input: zProjectAutomationRuleCreateFields,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_automation_rule', [
+      'org_id',
+      'project_id',
+      'name',
+      'description',
+      'trigger_event',
+      'conditions',
+      'actions',
+      'enabled',
+      'ai_drafted',
+      'position',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ rule: ProjectAutomationRuleView }> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+    assertCanManage(ctx, project, userId);
+
+    const normalizedActions = await validateRuleReferences(ctx, project, input.conditions, input.actions);
+
+    if (input.enabled) {
+      const countRow = await ctx.trx
+        .selectFrom('ludy_projects.project_automation_rule')
+        .select(sql<string>`pg_catalog.count(*)::text`.as('n'))
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('enabled', '=', true)
+        .executeTakeFirst();
+      if (Number(countRow?.n ?? 0) >= PROJECT_AUTOMATION_RULES_ENABLED_MAX) {
+        throw new DomainError(
+          'PROJECT_AUTOMATION_RULE_LIMIT',
+          422,
+          `Mỗi dự án tối đa ${PROJECT_AUTOMATION_RULES_ENABLED_MAX} quy tắc tự động đang bật`,
+        );
+      }
+    }
+
+    const description = input.description !== undefined && input.description !== null && input.description.length > 0 ? input.description : null;
+    const position = input.position ?? 0;
+
+    let inserted: RuleRow;
+    try {
+      inserted = (await ctx.trx
+        .insertInto('ludy_projects.project_automation_rule')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          name: input.name,
+          description,
+          trigger_event: input.triggerEvent,
+          conditions: JSON.stringify(input.conditions),
+          actions: JSON.stringify(normalizedActions),
+          enabled: input.enabled,
+          ai_drafted: input.aiDrafted,
+          position,
+          created_by: userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning([
+          'id',
+          'project_id',
+          'name',
+          'description',
+          'trigger_event',
+          'conditions',
+          'actions',
+          'enabled',
+          'ai_drafted',
+          'position',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ])
+        .executeTakeFirstOrThrow()) as RuleRow;
+    } catch (error) {
+      if (isPgRuleLimitError(error)) {
+        throw new DomainError(
+          'PROJECT_AUTOMATION_RULE_LIMIT',
+          422,
+          `Mỗi dự án tối đa ${PROJECT_AUTOMATION_RULES_ENABLED_MAX} quy tắc tự động đang bật`,
+        );
+      }
+      throw error;
+    }
+
+    const rule = toRuleView(inserted);
+    const triggerEvent = rule.triggerEvent;
+    const enabled = rule.enabled;
+    const aiDrafted = rule.aiDrafted;
+    ctx.audit({
+      projectId: project.id,
+      ruleId: rule.id,
+      name: auditValue(AUTOMATION_RULE, 'name', rule.name),
+      ...(rule.description !== null ? { description: auditValue(AUTOMATION_RULE, 'description', rule.description) } : {}),
+      triggerEvent,
+      enabled,
+      aiDrafted,
+    });
+    await ctx.emit('projects.automation.rule.created', {
+      projectId: project.id,
+      ruleId: rule.id,
+      triggerEvent,
+    });
+    await ctx.activity('projects.project', project.id, 'projects.automation.rule.created', 'Tạo quy tắc tự động mới');
+
+    return { rule };
+  },
+});
+
+export const projectAutomationRuleUpdate = defineCommand({
+  name: 'projects.automation.rule.update',
+  input: zProjectAutomationRuleUpdateFields,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_automation_rule', [
+      'name',
+      'description',
+      'trigger_event',
+      'conditions',
+      'actions',
+      'enabled',
+      'position',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ rule: ProjectAutomationRuleView }> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+    assertCanManage(ctx, project, userId);
+
+    const existing = (await ctx.trx
+      .selectFrom('ludy_projects.project_automation_rule')
+      .select([
+        'id',
+        'project_id',
+        'name',
+        'description',
+        'trigger_event',
+        'conditions',
+        'actions',
+        'enabled',
+        'ai_drafted',
+        'position',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.ruleId)
+      .forUpdate()
+      .executeTakeFirst()) as RuleRow | undefined;
+
+    if (!existing) throw ruleNotFound();
+
+    const nextConditions = input.conditions ?? asArray<ProjectAutomationCondition>(existing.conditions);
+    const nextActionsRaw = input.actions ?? asArray<ProjectAutomationAction>(existing.actions);
+    const nextActions = await validateRuleReferences(ctx, project, nextConditions, nextActionsRaw);
+    const nextEnabled = input.enabled !== undefined ? input.enabled : Boolean(existing.enabled);
+
+    if (nextEnabled && !existing.enabled) {
+      const countRow = await ctx.trx
+        .selectFrom('ludy_projects.project_automation_rule')
+        .select(sql<string>`pg_catalog.count(*)::text`.as('n'))
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('enabled', '=', true)
+        .executeTakeFirst();
+      if (Number(countRow?.n ?? 0) >= PROJECT_AUTOMATION_RULES_ENABLED_MAX) {
+        throw new DomainError(
+          'PROJECT_AUTOMATION_RULE_LIMIT',
+          422,
+          `Mỗi dự án tối đa ${PROJECT_AUTOMATION_RULES_ENABLED_MAX} quy tắc tự động đang bật`,
+        );
+      }
+    }
+
+    const nextDescription =
+      input.description !== undefined
+        ? input.description !== null && input.description.length > 0
+          ? input.description
+          : null
+        : existing.description;
+
+    let updated: RuleRow;
+    try {
+      updated = (await ctx.trx
+        .updateTable('ludy_projects.project_automation_rule')
+        .set({
+          name: input.name ?? existing.name,
+          description: nextDescription,
+          trigger_event: (input.triggerEvent ?? existing.trigger_event) as ProjectAutomationTriggerEvent,
+          conditions: JSON.stringify(nextConditions),
+          actions: JSON.stringify(nextActions),
+          enabled: nextEnabled,
+          position: input.position ?? existing.position,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', existing.id)
+        .returning([
+          'id',
+          'project_id',
+          'name',
+          'description',
+          'trigger_event',
+          'conditions',
+          'actions',
+          'enabled',
+          'ai_drafted',
+          'position',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ])
+        .executeTakeFirstOrThrow()) as RuleRow;
+    } catch (error) {
+      if (isPgRuleLimitError(error)) {
+        throw new DomainError(
+          'PROJECT_AUTOMATION_RULE_LIMIT',
+          422,
+          `Mỗi dự án tối đa ${PROJECT_AUTOMATION_RULES_ENABLED_MAX} quy tắc tự động đang bật`,
+        );
+      }
+      throw error;
+    }
+
+    const rule = toRuleView(updated);
+    const triggerEvent = rule.triggerEvent;
+    const enabled = rule.enabled;
+    ctx.audit({
+      projectId: project.id,
+      ruleId: rule.id,
+      name: auditValue(AUTOMATION_RULE, 'name', rule.name),
+      ...(rule.description !== null ? { description: auditValue(AUTOMATION_RULE, 'description', rule.description) } : {}),
+      triggerEvent,
+      enabled,
+    });
+    await ctx.emit('projects.automation.rule.updated', {
+      projectId: project.id,
+      ruleId: rule.id,
+      triggerEvent,
+      enabled,
+    });
+
+    return { rule };
+  },
+});
+
+export const projectAutomationRuleDelete = defineCommand({
+  name: 'projects.automation.rule.delete',
+  input: zProjectAutomationRuleDeleteFields,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'project_automation_rule', ['id'])],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ deleted: boolean }> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+    assertCanManage(ctx, project, userId);
+
+    const removed = await ctx.trx
+      .deleteFrom('ludy_projects.project_automation_rule')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.ruleId)
+      .returning('id')
+      .executeTakeFirst();
+
+    const deleted = removed !== undefined;
+    ctx.audit({
+      projectId: project.id,
+      ruleId: input.ruleId,
+      deleted,
+    });
+    if (deleted) {
+      await ctx.emit('projects.automation.rule.deleted', {
+        projectId: project.id,
+        ruleId: input.ruleId,
+      });
+      await ctx.activity('projects.project', project.id, 'projects.automation.rule.deleted', 'Xóa quy tắc tự động');
+    }
+
+    return { deleted };
+  },
+});
+
+export const projectAutomationRunsList = defineQuery({
+  name: 'projects.automation.runs.list',
+  input: zProjectAutomationRunsListInput,
+  access: READERS,
+  handler: async (ctx, input) => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const limit = input.limit ?? PROJECT_AUTOMATION_RUNS_LIST_DEFAULT;
+
+    let q = ctx.trx
+      .selectFrom('ludy_projects.project_automation_run')
+      .select([
+        'id',
+        'project_id',
+        'rule_id',
+        'task_id',
+        'trigger_event_id',
+        'trigger_event',
+        'depth',
+        'status',
+        'detail',
+        'error_code',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id);
+
+    if (input.ruleId) {
+      q = q.where('rule_id', '=', input.ruleId);
+    }
+
+    const rows = (await q.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit).execute()) as RunRow[];
+    return {
+      projectId: project.id,
+      runs: rows.map(toRunView),
+    };
+  },
+});
+
+export const projectAutomationProposalsList = defineQuery({
+  name: 'projects.automation.proposal.list',
+  input: zProjectAutomationProposalsListInput,
+  access: READERS,
+  handler: async (ctx, input) => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const limit = input.limit ?? PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT;
+
+    let q = ctx.trx
+      .selectFrom('ludy_projects.project_automation_proposal')
+      .select([
+        'id',
+        'project_id',
+        'rule_id',
+        'run_id',
+        'task_id',
+        'action_type',
+        'title',
+        'reason',
+        'payload',
+        'status',
+        'tainted',
+        'decided_by',
+        'decided_at',
+        'decision_note',
+        'expires_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id);
+
+    if (input.status) {
+      q = q.where('status', '=', input.status);
+    }
+    if (input.taskId) {
+      q = q.where('task_id', '=', input.taskId);
+    }
+
+    const rows = (await q.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit).execute()) as ProposalRow[];
+    return {
+      projectId: project.id,
+      proposals: rows.map(toProposalView),
+    };
+  },
+});
+
+export const projectAutomationProposalCreate = defineCommand({
+  name: 'projects.automation.proposal.create',
+  input: zProjectAutomationProposalCreateFields,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_automation_proposal', [
+      'org_id',
+      'project_id',
+      'rule_id',
+      'run_id',
+      'task_id',
+      'action_type',
+      'title',
+      'reason',
+      'payload',
+      'status',
+      'tainted',
+      'expires_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ proposal: ProjectAutomationProposalView }> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertNotArchived(project);
+
+    if (input.taskId) {
+      const visibleTask = await ctx.trx
+        .selectFrom('ludy_projects.project_task as pt')
+        .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+        .select('pt.task_id')
+        .where('pt.org_id', '=', ctx.orgId)
+        .where('pt.project_id', '=', project.id)
+        .where('pt.task_id', '=', input.taskId)
+        .executeTakeFirst();
+      if (!visibleTask) throw taskNotFound();
+    }
+
+    const title = input.title !== undefined && input.title !== null && input.title.length > 0 ? input.title : null;
+    const reason = input.reason !== undefined && input.reason !== null && input.reason.length > 0 ? input.reason : null;
+
+    const inserted = (await ctx.trx
+      .insertInto('ludy_projects.project_automation_proposal')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        rule_id: input.ruleId ?? null,
+        run_id: input.runId ?? null,
+        task_id: input.taskId ?? null,
+        action_type: input.actionType,
+        title,
+        reason,
+        payload: JSON.stringify(input.payload),
+        status: 'pending',
+        tainted: true,
+        expires_at: input.expiresAt ? new Date(input.expiresAt) : null,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning([
+        'id',
+        'project_id',
+        'rule_id',
+        'run_id',
+        'task_id',
+        'action_type',
+        'title',
+        'reason',
+        'payload',
+        'status',
+        'tainted',
+        'decided_by',
+        'decided_at',
+        'decision_note',
+        'expires_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .executeTakeFirstOrThrow()) as ProposalRow;
+
+    const proposal = toProposalView(inserted);
+    const actionType = proposal.actionType;
+    ctx.audit({
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+      tainted: true,
+      ...(proposal.title !== null ? { title: auditValue(AUTOMATION_PROPOSAL, 'title', proposal.title) } : {}),
+      ...(proposal.reason !== null ? { reason: auditValue(AUTOMATION_PROPOSAL, 'reason', proposal.reason) } : {}),
+    });
+    await ctx.emit('projects.automation.proposal.created', {
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+    });
+
+    return { proposal };
+  },
+});
+
+const zApprovePortalReplyPayload = z.strictObject({
+  feedbackId: z.string().uuid(),
+  replyBody: z.string().trim().min(1).max(PROJECT_AUTOMATION_PORTAL_REPLY_MAX),
+});
+
+const zApproveDueDatePayload = z.strictObject({
+  taskId: z.string().uuid().optional(),
+  due: z.string().datetime({ offset: true }).nullable(),
+  startOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+});
+
+const zApproveBulkEditPayload = z.object({
+  taskIds: z.array(z.string().uuid()).min(1).max(50),
+  columnId: z.string().uuid().optional(),
+  priority: zProjectTaskPriority.optional(),
+  issueType: zProjectTaskIssueType.optional(),
+  milestoneId: z.string().uuid().nullable().optional(),
+  cycleId: z.string().uuid().nullable().optional(),
+  assigneePositionId: z.string().uuid().nullable().optional(),
+  addLabelIds: z.array(z.string().uuid()).max(10).optional(),
+  removeLabelIds: z.array(z.string().uuid()).max(10).optional(),
+});
+
+const zApproveSubtasksPayload = z.strictObject({
+  taskId: z.string().uuid().optional(),
+  subtaskTitles: z.array(z.string().trim().min(1).max(200)).min(1).max(PROJECT_AUTOMATION_SUBTASKS_MAX),
+});
+
+const zApproveTriagePayload = z.strictObject({
+  triageItemId: z.string().uuid().optional(),
+  taskId: z.string().uuid().optional(),
+  priority: zProjectTaskPriority.nullable().optional(),
+  issueType: zProjectTaskIssueType.nullable().optional(),
+  labelIds: z.array(z.string().uuid()).max(PROJECT_TASK_LABELS_MAX).optional(),
+});
+
+const zApproveDraftUpdatePayload = z.strictObject({
+  portalLinkId: z.string().uuid().optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+  bodyMd: z.string().trim().min(1).max(16000).optional(),
+  feedbackId: z.string().uuid().optional(),
+  replyBody: z.string().trim().min(1).max(PROJECT_AUTOMATION_PORTAL_REPLY_MAX).optional(),
+});
+
+const zApproveSummarizeThreadPayload = z.strictObject({
+  taskId: z.string().uuid().optional(),
+  summaryText: z.string().trim().min(1).max(10000),
+});
+
+export const projectAutomationProposalApprove = defineCommand({
+  name: 'projects.automation.proposal.approve',
+  input: zProjectAutomationProposalDecideFields,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: WRITERS,
+  // Calls projects.portal.feedback_reply / projects.task.* / projects.triage.accept via ctx.run so omits writes.
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectAutomationProposalApproveResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertNotArchived(project);
+
+    const existing = (await ctx.trx
+      .selectFrom('ludy_projects.project_automation_proposal')
+      .select([
+        'id',
+        'project_id',
+        'rule_id',
+        'run_id',
+        'task_id',
+        'action_type',
+        'title',
+        'reason',
+        'payload',
+        'status',
+        'tainted',
+        'decided_by',
+        'decided_at',
+        'decision_note',
+        'expires_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.proposalId)
+      .forUpdate()
+      .executeTakeFirst()) as ProposalRow | undefined;
+
+    if (!existing) throw proposalNotFound();
+    if (existing.status !== 'pending') {
+      throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
+    }
+    if (existing.expires_at !== null && new Date(existing.expires_at).getTime() <= ctx.now.getTime()) {
+      await ctx.trx
+        .updateTable('ludy_projects.project_automation_proposal')
+        .set({ status: 'expired', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .executeTakeFirst();
+      throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_EXPIRED', 409, 'Đề xuất này đã hết hạn');
+    }
+
+    const payload = asRecord(existing.payload);
+    if (payload.needsVyGeneration === true) {
+      throw invalidProposal('Đề xuất tự động chưa được @Vy soạn nội dung chi tiết nên chưa thể duyệt áp dụng');
+    }
+    let appliedCount = 0;
+
+    switch (existing.action_type as ProjectAutomationProposalActionType) {
+      case 'send_portal_reply': {
+        const parsed = zApprovePortalReplyPayload.safeParse(payload);
+        if (!parsed.success) throw invalidProposal('Thiếu thông tin phản hồi cổng khách hàng để gửi');
+        await ctx.run('projects.portal.feedback.reply', {
+          feedbackId: parsed.data.feedbackId,
+          replyBody: parsed.data.replyBody,
+        });
+        appliedCount = 1;
+        break;
+      }
+      case 'change_committed_due_date': {
+        const parsed = zApproveDueDatePayload.safeParse(payload);
+        const targetTaskId = parsed.success ? (parsed.data.taskId ?? existing.task_id) : existing.task_id;
+        if (!parsed.success || !targetTaskId) throw invalidProposal('Thiếu thông tin ngày hạn công việc');
+        await ctx.run('projects.task.set_dates', {
+          projectId: project.id,
+          taskId: targetTaskId,
+          due: parsed.data.due,
+          ...(parsed.data.startOn !== undefined ? { startOn: parsed.data.startOn } : {}),
+        });
+        appliedCount = 1;
+        break;
+      }
+      case 'bulk_edit': {
+        const parsed = zApproveBulkEditPayload.safeParse(payload);
+        if (!parsed.success) throw invalidProposal('Dữ liệu chỉnh sửa hàng loạt không hợp lệ');
+        await ctx.run('projects.task.bulk_update', {
+          projectId: project.id,
+          ...parsed.data,
+        });
+        for (let idx = 0; idx < parsed.data.taskIds.length; idx += 1) {
+          appliedCount += 1;
+        }
+        break;
+      }
+      case 'draft_subtasks': {
+        const parsed = zApproveSubtasksPayload.safeParse(payload);
+        const parentTaskId = parsed.success ? (parsed.data.taskId ?? existing.task_id) : existing.task_id;
+        if (!parsed.success || !parentTaskId) throw invalidProposal('Thiếu công việc cha hoặc danh sách việc con để tạo');
+        for (const title of parsed.data.subtaskTitles) {
+          await ctx.run('projects.task.create_sub_issue', {
+            projectId: project.id,
+            parentTaskId,
+            title,
+          });
+          appliedCount += 1;
+        }
+        break;
+      }
+      case 'triage_suggest': {
+        const parsed = zApproveTriagePayload.safeParse(payload);
+        if (!parsed.success) throw invalidProposal('Dữ liệu phân loại công việc không hợp lệ');
+        const targetTaskId = parsed.data.taskId ?? existing.task_id;
+        if (parsed.data.triageItemId) {
+          const accepted = await ctx.run<{ item: { acceptedTaskId: string | null } }>('projects.triage.accept', {
+            itemId: parsed.data.triageItemId,
+            ...(parsed.data.priority !== undefined && parsed.data.priority !== null ? { priority: parsed.data.priority } : {}),
+          });
+          const createdTaskId = accepted.item.acceptedTaskId;
+          if (createdTaskId && (parsed.data.issueType || parsed.data.labelIds?.length)) {
+            await ctx.run('projects.task.set_metadata', {
+              projectId: project.id,
+              taskId: createdTaskId,
+              ...(parsed.data.issueType ? { issueType: parsed.data.issueType } : {}),
+              ...(parsed.data.labelIds ? { labelIds: parsed.data.labelIds } : {}),
+            });
+          }
+          appliedCount = 1;
+        } else if (
+          targetTaskId &&
+          (parsed.data.priority !== undefined ||
+            parsed.data.issueType !== undefined ||
+            (parsed.data.labelIds !== undefined && parsed.data.labelIds.length > 0))
+        ) {
+          await ctx.run('projects.task.set_metadata', {
+            projectId: project.id,
+            taskId: targetTaskId,
+            ...(parsed.data.priority ? { priority: parsed.data.priority } : {}),
+            ...(parsed.data.issueType ? { issueType: parsed.data.issueType } : {}),
+            ...(parsed.data.labelIds ? { labelIds: parsed.data.labelIds } : {}),
+          });
+          appliedCount = 1;
+        } else {
+          throw invalidProposal('Thiếu công việc mục tiêu hoặc thuộc tính phân loại để áp dụng');
+        }
+        break;
+      }
+      case 'draft_portal_reply': {
+        const parsed = zApproveDraftUpdatePayload.safeParse(payload);
+        if (parsed.success && parsed.data.feedbackId && parsed.data.replyBody) {
+          await ctx.run('projects.portal.feedback.reply', {
+            feedbackId: parsed.data.feedbackId,
+            replyBody: parsed.data.replyBody,
+          });
+          appliedCount = 1;
+        } else if (parsed.success && parsed.data.portalLinkId && parsed.data.title && parsed.data.bodyMd) {
+          await ctx.run('projects.portal.update.save_draft', {
+            portalLinkId: parsed.data.portalLinkId,
+            title: parsed.data.title,
+            bodyMd: parsed.data.bodyMd,
+            aiAssisted: true,
+          });
+          appliedCount = 1;
+        } else {
+          throw invalidProposal('Thiếu phản hồi cổng khách hàng hoặc bản nháp cập nhật để áp dụng');
+        }
+        break;
+      }
+      case 'draft_release_notes': {
+        const parsed = zApproveDraftUpdatePayload.safeParse(payload);
+        if (!parsed.success || !parsed.data.title || !parsed.data.bodyMd) {
+          throw invalidProposal('Thiếu tiêu đề hoặc nội dung ghi chú phát hành để lưu bản nháp');
+        }
+        let portalLinkId = parsed.data.portalLinkId ?? null;
+        if (!portalLinkId) {
+          const activePortal = await ctx.trx
+            .selectFrom('ludy_projects.portal_link')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('revoked_at', 'is', null)
+            .where('expires_at', '>', ctx.now)
+            .orderBy('created_at', 'asc')
+            .orderBy('id', 'asc')
+            .executeTakeFirst();
+          portalLinkId = activePortal?.id ?? null;
+        }
+        if (!portalLinkId) {
+          throw invalidProposal('Dự án chưa có liên kết cổng khách hàng đang hoạt động để lưu ghi chú phát hành');
+        }
+        await ctx.run('projects.portal.update.save_draft', {
+          portalLinkId,
+          title: parsed.data.title,
+          bodyMd: parsed.data.bodyMd,
+          aiAssisted: true,
+        });
+        appliedCount = 1;
+        break;
+      }
+      case 'summarize_thread': {
+        const parsed = zApproveSummarizeThreadPayload.safeParse(payload);
+        const targetTaskId = parsed.success ? (parsed.data.taskId ?? existing.task_id) : existing.task_id;
+        if (!parsed.success || !targetTaskId) {
+          throw invalidProposal('Thiếu công việc mục tiêu hoặc nội dung tóm tắt để ghi nhận');
+        }
+        await ctx.run('kernel.task.comment', {
+          id: targetTaskId,
+          body: parsed.data.summaryText,
+        });
+        appliedCount = 1;
+        break;
+      }
+    }
+
+    const decisionNote =
+      input.decisionNote !== undefined && input.decisionNote !== null && input.decisionNote.length > 0
+        ? input.decisionNote
+        : null;
+
+    const updated = (await ctx.trx
+      .updateTable('ludy_projects.project_automation_proposal')
+      .set({
+        status: 'approved',
+        decided_by: userId,
+        decided_at: ctx.now,
+        decision_note: decisionNote,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'project_id',
+        'rule_id',
+        'run_id',
+        'task_id',
+        'action_type',
+        'title',
+        'reason',
+        'payload',
+        'status',
+        'tainted',
+        'decided_by',
+        'decided_at',
+        'decision_note',
+        'expires_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .executeTakeFirstOrThrow()) as ProposalRow;
+
+    const proposal = toProposalView(updated);
+    const actionType = proposal.actionType;
+    ctx.audit({
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+      appliedCount,
+      ...(proposal.decisionNote !== null
+        ? { decisionNote: auditValue(AUTOMATION_PROPOSAL, 'decision_note', proposal.decisionNote) }
+        : {}),
+    });
+    await ctx.emit('projects.automation.proposal.approved', {
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+    });
+    await ctx.activity('projects.project', project.id, 'projects.automation.proposal.approved', 'Duyệt đề xuất tự động hóa');
+
+    return zProjectAutomationProposalApproveResult.parse({ proposal, appliedCount });
+  },
+});
+
+export const projectAutomationProposalReject = defineCommand({
+  name: 'projects.automation.proposal.reject',
+  input: zProjectAutomationProposalDecideFields,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_automation_proposal', [
+      'status',
+      'decided_by',
+      'decided_at',
+      'decision_note',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ proposal: ProjectAutomationProposalView }> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertNotArchived(project);
+
+    const existing = (await ctx.trx
+      .selectFrom('ludy_projects.project_automation_proposal')
+      .select(['id', 'project_id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.proposalId)
+      .forUpdate()
+      .executeTakeFirst()) as { id: string; project_id: string; status: string } | undefined;
+
+    if (!existing) throw proposalNotFound();
+    if (existing.status !== 'pending') {
+      throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
+    }
+
+    const decisionNote =
+      input.decisionNote !== undefined && input.decisionNote !== null && input.decisionNote.length > 0
+        ? input.decisionNote
+        : null;
+
+    const updated = (await ctx.trx
+      .updateTable('ludy_projects.project_automation_proposal')
+      .set({
+        status: 'rejected',
+        decided_by: userId,
+        decided_at: ctx.now,
+        decision_note: decisionNote,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'project_id',
+        'rule_id',
+        'run_id',
+        'task_id',
+        'action_type',
+        'title',
+        'reason',
+        'payload',
+        'status',
+        'tainted',
+        'decided_by',
+        'decided_at',
+        'decision_note',
+        'expires_at',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ])
+      .executeTakeFirstOrThrow()) as ProposalRow;
+
+    const proposal = toProposalView(updated);
+    const actionType = proposal.actionType;
+    ctx.audit({
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+      ...(proposal.decisionNote !== null
+        ? { decisionNote: auditValue(AUTOMATION_PROPOSAL, 'decision_note', proposal.decisionNote) }
+        : {}),
+    });
+    await ctx.emit('projects.automation.proposal.rejected', {
+      projectId: project.id,
+      proposalId: proposal.id,
+      actionType,
+    });
+    await ctx.activity('projects.project', project.id, 'projects.automation.proposal.rejected', 'Từ chối đề xuất tự động hóa');
+
+    return { proposal };
+  },
+});
+
+export const projectAutomationDraftSource = defineQuery({
+  name: 'projects.automation.draft_source',
+  input: z.strictObject({ projectId: zProjectAutomationDraftRuleInput.shape.projectId }),
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectAutomationDraftSource> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertCanManage(ctx, project, userId);
+
+    const [aiMeta, columns, labelRows, memberRows, cycleRows, customFields, templateRows, issueTemplateRows, milestoneRows] = await Promise.all([
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+      loadProjectColumns(ctx.trx, ctx.orgId, project.id, false),
+      ctx.trx
+        .selectFrom('ludy_projects.project_label')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .orderBy('name', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select('user_id')
+        .where('org_id', '=', ctx.orgId)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_cycle')
+        .select(['id', 'name', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .orderBy('number', 'asc')
+        .execute(),
+      loadProjectCustomFields(ctx.trx, ctx.orgId, project.id, false),
+      ctx.trx
+        .selectFrom('ludy_projects.project')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('is_template', '=', true)
+        .where('status', '<>', 'archived')
+        .orderBy('name', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_issue_template')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .orderBy('name', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_milestone')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .orderBy('name', 'asc')
+        .execute(),
+    ]);
+
+    const memberIds = memberRows.map((m) => m.user_id);
+    const profiles = await memberProfilesMap(ctx.trx, memberIds);
+    const members = memberIds.map((id) => ({
+      userId: id,
+      displayName: profiles.get(id)?.displayName ?? profiles.get(id)?.email ?? id.slice(0, 8),
+    }));
+
+    let companyGrants: Array<{ id: string; label: string }> = [];
+    if (ctx.role === 'owner' || ctx.role === 'admin') {
+      try {
+        const res = await ctx.query<Array<{ id: string; clientName: string; kind: string; revokedAt: string | null }>>(
+          'kernel.mcp.grant.list',
+          {},
+        );
+        if (res.status === 'ok') {
+          companyGrants = res.value
+            .filter((g) => g.kind === 'company' && g.revokedAt === null)
+            .map((g) => ({ id: g.id, label: g.clientName }));
+        }
+      } catch {
+        companyGrants = [];
+      }
+    }
+
+    return {
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+      projectId: project.id,
+      projectName: project.name,
+      columns: columns.map((c) => ({ id: c.id, name: c.name, taskStatus: c.taskStatus })),
+      labels: labelRows.map((l) => ({ id: l.id, name: l.name })),
+      members,
+      cycles: cycleRows.map((cy) => ({ id: cy.id, name: cy.name, status: cy.status })),
+      customFields: customFields.map((f) => ({
+        id: f.id,
+        key: f.key,
+        name: f.name,
+        fieldType: f.fieldType,
+        optionKeys: (f.options ?? []).map((o) => o.key),
+      })),
+      templates: [
+        ...issueTemplateRows.map((t) => ({ id: t.id, name: t.name })),
+        ...templateRows.map((t) => ({ id: t.id, name: t.name })),
+      ],
+      milestones: milestoneRows.map((m) => ({ id: m.id, name: m.name })),
+      companyGrants,
+    };
+  },
+});
+
+export const projectAutomationVySuggestSource = defineQuery({
+  name: 'projects.automation.vy_suggest_source',
+  input: z.strictObject({
+    projectId: zProjectAutomationVySuggestInput.shape.projectId,
+    taskId: zProjectAutomationVySuggestInput.shape.taskId,
+    feedbackId: zProjectAutomationVySuggestInput.shape.feedbackId,
+    cycleId: zProjectAutomationVySuggestInput.shape.cycleId,
+    actionType: zProjectAutomationVySuggestInput.shape.actionType,
+  }),
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectAutomationVySuggestSource> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const [aiMeta, labelRows, bindingRow, portalLinkRow] = await Promise.all([
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+      ctx.trx
+        .selectFrom('ludy_projects.project_label')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .orderBy('name', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_projects.github_project_binding')
+        .select(['github_enabled', 'task_key_prefix'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_projects.portal_link')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('revoked_at', 'is', null)
+        .where('expires_at', '>', new Date())
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .executeTakeFirst(),
+    ]);
+
+    const taskKeyPrefix = bindingRow?.github_enabled ? bindingRow.task_key_prefix : null;
+
+    let task: ProjectAutomationVySuggestSource['task'] = null;
+    let comments: Array<{ authorName: string; body: string; tainted: boolean }> = [];
+
+    if (input.taskId) {
+      const taskRow = await ctx.trx
+        .selectFrom('ludy_projects.project_task as pt')
+        .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+        .select(['t.id', 'pt.task_number', 'pt.priority', 't.title', 't.description', 't.status', 't.tainted'])
+        .where('pt.org_id', '=', ctx.orgId)
+        .where('pt.project_id', '=', project.id)
+        .where('pt.task_id', '=', input.taskId)
+        .executeTakeFirst();
+      if (!taskRow) throw taskNotFound();
+      task = {
+        id: taskRow.id,
+        taskKey: formatProjectTaskKey(taskKeyPrefix, taskRow.task_number),
+        title: taskRow.title,
+        description: taskRow.description,
+        status: taskRow.status,
+        priority: taskRow.priority,
+        tainted: Boolean(taskRow.tainted),
+      };
+
+      const commentRows = await ctx.trx
+        .selectFrom('ludy_kernel.task_comment')
+        .select(['author_type', 'author_id', 'body', 'tainted'])
+        .where('org_id', '=', ctx.orgId)
+        .where('task_id', '=', taskRow.id)
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(VY_SUGGEST_COMMENTS_LIMIT)
+        .execute();
+
+      const authorIds = commentRows.filter((c) => c.author_type === 'user' && c.author_id).map((c) => c.author_id as string);
+      const profiles = await memberProfilesMap(ctx.trx, authorIds);
+      comments = commentRows.reverse().map((c) => ({
+        authorName:
+          c.author_type === 'user' && c.author_id
+            ? (profiles.get(c.author_id)?.displayName ?? 'Member')
+            : c.author_type,
+        body: c.body,
+        tainted: Boolean(c.tainted),
+      }));
+    }
+
+    let portalFeedback: ProjectAutomationVySuggestSource['portalFeedback'] = null;
+    if (input.feedbackId) {
+      const fbRow = await ctx.trx
+        .selectFrom('ludy_projects.portal_feedback')
+        .select(['id', 'author_name', 'body'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', input.feedbackId)
+        .executeTakeFirst();
+      if (fbRow) {
+        portalFeedback = {
+          id: fbRow.id,
+          authorName: fbRow.author_name,
+          body: fbRow.body ?? '',
+          tainted: true,
+        };
+      }
+    }
+
+    let shippedTasks: Array<{ taskKey: string | null; title: string }> = [];
+    if (input.actionType === 'draft_release_notes') {
+      let shippedQuery = ctx.trx
+        .selectFrom('ludy_projects.project_task as pt')
+        .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+        .select(['pt.task_number', 't.title'])
+        .where('pt.org_id', '=', ctx.orgId)
+        .where('pt.project_id', '=', project.id)
+        .where('t.status', '=', 'done');
+
+      if (input.cycleId) {
+        shippedQuery = shippedQuery.where('pt.cycle_id', '=', input.cycleId);
+      }
+      const shippedRows = await shippedQuery
+        .orderBy('t.done_at', 'desc')
+        .orderBy('t.id', 'desc')
+        .limit(VY_RELEASE_NOTES_TASKS_LIMIT)
+        .execute();
+      shippedTasks = shippedRows.map((r) => ({
+        taskKey: formatProjectTaskKey(taskKeyPrefix, r.task_number),
+        title: r.title,
+      }));
+    }
+
+    return {
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+      actionType: input.actionType,
+      projectName: project.name,
+      task,
+      comments,
+      labels: labelRows.map((l) => ({ id: l.id, name: l.name })),
+      shippedTasks,
+      portalFeedback,
+      portalLinkId: portalLinkRow?.id ?? null,
+    };
+  },
+});
+
+async function recordAutomationRun(
+  ctx: CommandContext,
+  params: {
+    projectId: string;
+    ruleId: string;
+    taskId: string | null;
+    triggerEventId: string;
+    triggerEvent: ProjectAutomationTriggerEvent;
+    depth: number;
+    status: ProjectAutomationRunStatus;
+    detail: Record<string, unknown>;
+    errorCode?: string | null;
+  },
+): Promise<string | null> {
+  const row = await ctx.trx
+    .insertInto('ludy_projects.project_automation_run')
+    .values({
+      org_id: ctx.orgId,
+      project_id: params.projectId,
+      rule_id: params.ruleId,
+      task_id: params.taskId,
+      trigger_event_id: params.triggerEventId,
+      trigger_event: params.triggerEvent,
+      depth: params.depth,
+      status: params.status,
+      detail: JSON.stringify(params.detail),
+      error_code: params.errorCode ?? null,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .onConflict((oc) => oc.columns(['org_id', 'rule_id', 'trigger_event_id']).doNothing())
+    .returning('id')
+    .executeTakeFirst();
+
+  return row?.id ?? null;
+}
+
+export const projectAutomationDispatch = defineCommand({
+  name: 'projects.automation.dispatch',
+  input: zProjectAutomationDispatchInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  // Evaluates rules and writes across project_automation_run, project_automation_proposal, project_task, and ludy_kernel.task.
+  target: (input) =>
+    input.projectId
+      ? { type: 'projects.project', id: input.projectId }
+      : input.taskId
+        ? { type: 'kernel.task', id: input.taskId }
+        : { type: 'projects.automation', id: input.triggerEventId },
+  handler: async (ctx, input): Promise<ProjectAutomationDispatchResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới chạy được bộ xử lý tự động');
+    }
+
+    if (input.depth > PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
+      throw new DomainError(
+        'PROJECT_AUTOMATION_DEPTH_EXCEEDED',
+        422,
+        'Chuỗi tự động hóa vượt quá độ sâu tối đa',
+      );
+    }
+
+    let projectId = input.projectId ?? null;
+    if (!projectId && input.taskId) {
+      const linkRow = await ctx.trx
+        .selectFrom('ludy_projects.project_task')
+        .select('project_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('task_id', '=', input.taskId)
+        .executeTakeFirst();
+      projectId = linkRow?.project_id ?? null;
+    }
+
+    if (!projectId) {
+      return {
+        evaluated: 0,
+        applied: 0,
+        deferredLocked: 0,
+        skipped: 0,
+        pendingWebhooks: [],
+        pendingWakes: [],
+        pendingVyActions: [],
+      };
+    }
+
+    const projectRow = await ctx.trx
+      .selectFrom('ludy_projects.project')
+      .select(['id', 'org_id', 'owner_user_id', 'status', 'is_template', 'cycles_enabled'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', projectId)
+      .forShare()
+      .executeTakeFirst();
+
+    if (!projectRow || projectRow.is_template || projectRow.status === 'archived') {
+      return {
+        evaluated: 0,
+        applied: 0,
+        deferredLocked: 0,
+        skipped: 0,
+        pendingWebhooks: [],
+        pendingWakes: [],
+        pendingVyActions: [],
+      };
+    }
+
+    const triggeredAt = input.triggeredAt ?? ctx.now.toISOString();
+    let evaluated = 0;
+    let applied = 0;
+    let deferredLocked = 0;
+    let skippedRuns = 0;
+    const pendingWebhooks: ProjectAutomationPendingWebhook[] = [];
+    const pendingWakes: ProjectAutomationPendingWake[] = [];
+    const pendingVyActions: ProjectAutomationDispatchResult['pendingVyActions'] = [];
+    const aiMetaCache: { loaded: boolean; aiStopped: boolean; aiBudgetSpent: boolean } = {
+      loaded: false,
+      aiStopped: false,
+      aiBudgetSpent: false,
+    };
+
+    const runRulesForEvent = async (
+      triggerEvent: ProjectAutomationTriggerEvent,
+      targetTaskId: string | null,
+      depth: number,
+      currentTriggerEventId: string,
+    ): Promise<void> => {
+      const rules = (await ctx.trx
+        .selectFrom('ludy_projects.project_automation_rule')
+        .select(['id', 'name', 'trigger_event', 'conditions', 'actions'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', projectRow.id)
+        .where('enabled', '=', true)
+        .where('trigger_event', '=', triggerEvent)
+        .orderBy('position', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute()) as Array<{
+        id: string;
+        name: string;
+        trigger_event: string;
+        conditions: unknown;
+        actions: unknown;
+      }>;
+
+      if (rules.length === 0) return;
+
+      const taskState = targetTaskId
+        ? await loadDispatchTaskState(ctx.trx, ctx.orgId, projectRow.id, targetTaskId)
+        : null;
+      const fieldValues =
+        taskState !== null
+          ? await loadTaskFieldValuesMap(ctx.trx, ctx.orgId, projectRow.id, taskState.taskId)
+          : new Map<string, CustomFieldValueRow>();
+
+      let statusChangedByRule = false;
+      let priorityChangedByRule = false;
+
+      for (const rule of rules) {
+        const existingRun = await ctx.trx
+          .selectFrom('ludy_projects.project_automation_run')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('rule_id', '=', rule.id)
+          .where('trigger_event_id', '=', currentTriggerEventId)
+          .executeTakeFirst();
+        if (existingRun) continue;
+
+        evaluated += 1;
+
+        if (depth > PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
+          skippedRuns += 1;
+          await recordAutomationRun(ctx, {
+            projectId: projectRow.id,
+            ruleId: rule.id,
+            taskId: taskState?.taskId ?? targetTaskId,
+            triggerEventId: currentTriggerEventId,
+            triggerEvent,
+            depth: PROJECT_AUTOMATION_RECURSION_DEPTH_MAX,
+            status: 'skipped',
+            detail: { reason: 'recursion_depth_exceeded', attemptedDepth: depth },
+            errorCode: 'PROJECT_AUTOMATION_DEPTH_EXCEEDED',
+          });
+          continue;
+        }
+
+        const conditions = asArray<ProjectAutomationCondition>(rule.conditions);
+        const actions = asArray<ProjectAutomationAction>(rule.actions);
+
+        if (!evaluateRuleConditions(conditions, taskState, fieldValues, input.overdueDays, ctx.now)) {
+          skippedRuns += 1;
+          await recordAutomationRun(ctx, {
+            projectId: projectRow.id,
+            ruleId: rule.id,
+            taskId: taskState?.taskId ?? targetTaskId,
+            triggerEventId: currentTriggerEventId,
+            triggerEvent,
+            depth,
+            status: 'skipped',
+            detail: { reason: 'conditions_not_matched' },
+          });
+          continue;
+        }
+
+        const hasMutatingAction = actions.some((a) => MUTATING_TIER1_ACTIONS.has(a.type));
+        if (
+          hasMutatingAction &&
+          taskState !== null &&
+          isTaskCheckedOut(taskState.checkoutRunId, taskState.lockExpiresAt, ctx.now)
+        ) {
+          deferredLocked += 1;
+          await recordAutomationRun(ctx, {
+            projectId: projectRow.id,
+            ruleId: rule.id,
+            taskId: taskState.taskId,
+            triggerEventId: currentTriggerEventId,
+            triggerEvent,
+            depth,
+            status: 'deferred_locked',
+            detail: {
+              reason: 'task_checked_out',
+              checkoutRunId: taskState.checkoutRunId,
+            },
+            errorCode: 'TASK_CHECKED_OUT',
+          });
+          continue;
+        }
+
+        const savepointName = `rule_${rule.id.replace(/[^a-z0-9]/gi, '_')}`;
+        await sql.raw(`SAVEPOINT ${savepointName}`).execute(ctx.trx);
+
+        const executedActions: string[] = [];
+        const ruleWebhooks: ProjectAutomationPendingWebhook[] = [];
+        const ruleWakes: ProjectAutomationPendingWake[] = [];
+        const ruleVyActions: Array<{
+          actionType: ProjectAutomationVyActionType;
+          feedbackId: string | null;
+        }> = [];
+        let actionErrorCode: string | null = null;
+        let actionErrorMessage: string | null = null;
+
+        try {
+          if (taskState !== null && hasMutatingAction) {
+            await ctx.trx
+              .selectFrom('ludy_kernel.task')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', taskState.taskId)
+              .forUpdate()
+              .executeTakeFirst();
+          }
+
+          for (const action of actions) {
+            switch (action.type) {
+              case 'set_status': {
+                if (!taskState) break;
+                const changed = await applyStatusTransitionInsideDispatch(
+                  ctx,
+                  projectRow.id,
+                  taskState,
+                  action.status,
+                  null,
+                );
+                if (changed) statusChangedByRule = true;
+                executedActions.push('set_status');
+                break;
+              }
+              case 'set_column': {
+                if (!taskState) break;
+                const col = await ctx.trx
+                  .selectFrom('ludy_projects.project_column')
+                  .select(['id', 'task_status'])
+                  .where('org_id', '=', ctx.orgId)
+                  .where('project_id', '=', projectRow.id)
+                  .where('id', '=', action.columnId)
+                  .executeTakeFirst();
+                if (!col) throw new DomainError('COLUMN_NOT_FOUND', 404, 'Không tìm thấy cột trên bảng dự án');
+                const changed = await applyStatusTransitionInsideDispatch(
+                  ctx,
+                  projectRow.id,
+                  taskState,
+                  col.task_status as TaskStatus,
+                  col.id,
+                );
+                if (changed) statusChangedByRule = true;
+                executedActions.push('set_column');
+                break;
+              }
+              case 'set_priority': {
+                if (!taskState) break;
+                if (taskState.priority !== action.priority) {
+                  await ctx.trx
+                    .updateTable('ludy_projects.project_task')
+                    .set({ priority: action.priority })
+                    .where('org_id', '=', ctx.orgId)
+                    .where('project_id', '=', projectRow.id)
+                    .where('task_id', '=', taskState.taskId)
+                    .executeTakeFirst();
+                  taskState.priority = action.priority;
+                  priorityChangedByRule = true;
+                }
+                executedActions.push('set_priority');
+                break;
+              }
+              case 'assign_member': {
+                if (!taskState) break;
+                let targetPosId: string | null = null;
+                if (action.userId !== null) {
+                  targetPosId = await resolvePositionForOrgMember(
+                    ctx.trx,
+                    ctx.orgId,
+                    action.userId,
+                    taskState.legalEntityId,
+                  );
+                  if (!targetPosId) {
+                    throw new DomainError('POSITION_NOT_FOUND', 404, 'Thành viên chưa có vị trí phù hợp pháp nhân');
+                  }
+                }
+                if (taskState.assigneePositionId !== targetPosId) {
+                  await ctx.trx
+                    .updateTable('ludy_kernel.task')
+                    .set({
+                      assignee_position_id: targetPosId,
+                      updated_at: ctx.now,
+                      revision: sql<number>`revision + 1`,
+                    })
+                    .where('org_id', '=', ctx.orgId)
+                    .where('id', '=', taskState.taskId)
+                    .executeTakeFirst();
+                  taskState.assigneePositionId = targetPosId;
+                  taskState.assigneeUserId = action.userId;
+                }
+                executedActions.push('assign_member');
+                break;
+              }
+              case 'add_label': {
+                if (!taskState) break;
+                if (!taskState.labelIds.has(action.labelId)) {
+                  const nextLabels = [...taskState.labelIds, action.labelId];
+                  if (nextLabels.length > PROJECT_TASK_LABELS_MAX) {
+                    throw new DomainError('PROJECT_TASK_LABELS_MAX', 422, 'Mỗi việc chỉ gắn tối đa 10 nhãn');
+                  }
+                  const validIds = await validateProjectLabelIds(ctx.trx, ctx.orgId, projectRow.id, nextLabels);
+                  await syncTaskLabels(ctx.trx, ctx.orgId, projectRow.id, taskState.projectTaskId, ctx.now, validIds);
+                  taskState.labelIds = new Set(validIds);
+                }
+                executedActions.push('add_label');
+                break;
+              }
+              case 'remove_label': {
+                if (!taskState) break;
+                if (taskState.labelIds.has(action.labelId)) {
+                  const nextLabels = [...taskState.labelIds].filter((id) => id !== action.labelId);
+                  await syncTaskLabels(ctx.trx, ctx.orgId, projectRow.id, taskState.projectTaskId, ctx.now, nextLabels);
+                  taskState.labelIds = new Set(nextLabels);
+                }
+                executedActions.push('remove_label');
+                break;
+              }
+              case 'set_custom_field': {
+                if (!taskState) break;
+                const hasValue =
+                  action.textValue !== undefined ||
+                  action.numericValue !== undefined ||
+                  action.currencyCode !== undefined ||
+                  action.dateValue !== undefined ||
+                  action.boolValue !== undefined ||
+                  action.optionKeys !== undefined;
+                await applyBulkCustomFieldUpdates(ctx, projectRow.id, [taskState.taskId], [
+                  {
+                    fieldId: action.fieldId,
+                    value: hasValue
+                      ? {
+                          textValue: action.textValue ?? null,
+                          numericValue: action.numericValue ?? null,
+                          currencyCode: action.currencyCode ?? null,
+                          dateValue: action.dateValue ?? null,
+                          boolValue: action.boolValue ?? null,
+                          optionKeys: action.optionKeys ?? null,
+                        }
+                      : null,
+                  },
+                ]);
+                executedActions.push('set_custom_field');
+                break;
+              }
+              case 'create_subtasks_from_template': {
+                if (!taskState) break;
+                await createSubtasksInsideDispatch(ctx, projectRow.id, taskState, action);
+                executedActions.push('create_subtasks_from_template');
+                break;
+              }
+              case 'move_to_next_cycle': {
+                if (!taskState) break;
+                let currentNumber = -1;
+                if (taskState.cycleId) {
+                  const curCycle = await loadCycle(ctx.trx, ctx.orgId, projectRow.id, taskState.cycleId, false);
+                  currentNumber = curCycle.number;
+                }
+                const nextCycle = await ctx.trx
+                  .selectFrom('ludy_projects.project_cycle')
+                  .select('id')
+                  .where('org_id', '=', ctx.orgId)
+                  .where('project_id', '=', projectRow.id)
+                  .where('status', 'in', ['active', 'upcoming'])
+                  .where('number', '>', currentNumber)
+                  .orderBy('number', 'asc')
+                  .limit(1)
+                  .executeTakeFirst();
+                if (!nextCycle) {
+                  throw new DomainError('CYCLE_NOT_FOUND', 404, 'Không tìm thấy chu kỳ kế tiếp trong dự án');
+                }
+                if (taskState.cycleId !== nextCycle.id) {
+                  await ctx.trx
+                    .updateTable('ludy_projects.project_task')
+                    .set({ cycle_id: nextCycle.id })
+                    .where('org_id', '=', ctx.orgId)
+                    .where('project_id', '=', projectRow.id)
+                    .where('task_id', '=', taskState.taskId)
+                    .executeTakeFirst();
+                  taskState.cycleId = nextCycle.id;
+                }
+                executedActions.push('move_to_next_cycle');
+                break;
+              }
+              case 'notify_member': {
+                const recipients = new Set<string>();
+                if (action.target === 'assignee' && taskState?.assigneeUserId) {
+                  recipients.add(taskState.assigneeUserId);
+                } else if (action.target === 'creator' && taskState?.createdById) {
+                  recipients.add(taskState.createdById);
+                } else if (action.target === 'project_owner' && projectRow.owner_user_id) {
+                  recipients.add(projectRow.owner_user_id);
+                } else if (action.target === 'specific_member' && action.userId) {
+                  recipients.add(action.userId);
+                }
+                if (recipients.size > 0) {
+                  await notifyMembers(ctx, {
+                    kind: 'projects.automation_alert',
+                    users: [...recipients],
+                    key: `projects:auto:${rule.id}:${currentTriggerEventId}`,
+                    subject: taskState
+                      ? { type: 'kernel.task', id: taskState.taskId }
+                      : { type: 'projects.project', id: projectRow.id },
+                    legalEntityId: taskState?.legalEntityId ?? null,
+                    detail: {
+                      projectId: projectRow.id,
+                      ruleId: rule.id,
+                      triggerEvent,
+                    },
+                    eventId: currentTriggerEventId,
+                  });
+                }
+                executedActions.push('notify_member');
+                break;
+              }
+              case 'emit_webhook': {
+                const normalizedUrl = normalizeSafeHttpsAutomationUrl(action.url);
+                if (!normalizedUrl) {
+                  throw invalidRule('URL webhook bắt buộc dùng HTTPS an toàn');
+                }
+                ruleWebhooks.push({
+                  runId: '',
+                  projectId: projectRow.id,
+                  ruleId: rule.id,
+                  taskId: taskState?.taskId ?? targetTaskId,
+                  url: normalizedUrl,
+                  triggerEvent,
+                  triggeredAt,
+                });
+                executedActions.push('emit_webhook');
+                break;
+              }
+              case 'wake_mcp_agent': {
+                ruleWakes.push({
+                  runId: '',
+                  projectId: projectRow.id,
+                  ruleId: rule.id,
+                  taskId: taskState?.taskId ?? targetTaskId,
+                  grantId: action.grantId ?? null,
+                  triggerEvent,
+                  priority: taskState?.priority ?? null,
+                  status: taskState?.status ?? null,
+                  triggeredAt,
+                });
+                executedActions.push('wake_mcp_agent');
+                break;
+              }
+              case 'vy_triage_suggest':
+              case 'vy_summarize_thread':
+              case 'vy_draft_subtasks':
+              case 'vy_draft_release_notes':
+              case 'vy_draft_portal_reply': {
+                const proposalAction = vyActionToProposalType(action.type);
+                if (proposalAction) {
+                  if (!aiMetaCache.loaded) {
+                    const meta = await loadProjectsAiMeta(ctx.trx, ctx.orgId);
+                    aiMetaCache.aiStopped = meta.aiStopped;
+                    aiMetaCache.aiBudgetSpent = meta.aiBudgetSpent;
+                    aiMetaCache.loaded = true;
+                  }
+                  if (!aiMetaCache.aiStopped && !aiMetaCache.aiBudgetSpent) {
+                    ruleVyActions.push({
+                      actionType: proposalAction,
+                      feedbackId: action.type === 'vy_draft_portal_reply' ? (action.feedbackId ?? null) : null,
+                    });
+                  }
+                }
+                executedActions.push(action.type);
+                break;
+              }
+            }
+          }
+
+          await sql.raw(`RELEASE SAVEPOINT ${savepointName}`).execute(ctx.trx);
+        } catch (error) {
+          await sql.raw(`ROLLBACK TO SAVEPOINT ${savepointName}`).execute(ctx.trx);
+          await sql.raw(`RELEASE SAVEPOINT ${savepointName}`).execute(ctx.trx);
+          if (error instanceof DomainError) {
+            actionErrorCode = error.code;
+            actionErrorMessage = error.message;
+          } else {
+            actionErrorCode = 'AUTOMATION_ACTION_FAILED';
+            actionErrorMessage = error instanceof Error ? error.message : 'Automation action failed';
+          }
+        }
+
+        if (actionErrorCode !== null) {
+          skippedRuns += 1;
+          await recordAutomationRun(ctx, {
+            projectId: projectRow.id,
+            ruleId: rule.id,
+            taskId: taskState?.taskId ?? targetTaskId,
+            triggerEventId: currentTriggerEventId,
+            triggerEvent,
+            depth,
+            status: 'failed',
+            detail: { reason: actionErrorMessage ?? actionErrorCode },
+            errorCode: actionErrorCode,
+          });
+          continue;
+        }
+
+        const runId = await recordAutomationRun(ctx, {
+          projectId: projectRow.id,
+          ruleId: rule.id,
+          taskId: taskState?.taskId ?? targetTaskId,
+          triggerEventId: currentTriggerEventId,
+          triggerEvent,
+          depth,
+          status: 'applied',
+          detail: { actions: executedActions },
+        });
+
+        if (runId) {
+          applied += 1;
+          for (const w of ruleWebhooks) {
+            pendingWebhooks.push({ ...w, runId });
+          }
+          for (const wk of ruleWakes) {
+            pendingWakes.push({ ...wk, runId });
+          }
+          for (const vy of ruleVyActions) {
+            await ctx.trx
+              .insertInto('ludy_projects.project_automation_proposal')
+              .values({
+                org_id: ctx.orgId,
+                project_id: projectRow.id,
+                rule_id: rule.id,
+                run_id: runId,
+                task_id: taskState?.taskId ?? targetTaskId,
+                action_type: vy.actionType,
+                title: rule.name.slice(0, 200),
+                reason: 'Tạo tự động bởi quy tắc, chờ thành viên duyệt hoặc gọi @Vy soạn chi tiết',
+                payload: JSON.stringify({
+                  needsVyGeneration: true,
+                  triggerEvent,
+                  taskId: taskState?.taskId ?? targetTaskId,
+                  ...(vy.feedbackId ? { feedbackId: vy.feedbackId } : {}),
+                }),
+                status: 'pending',
+                tainted: true,
+                created_by: null,
+                created_at: ctx.now,
+                updated_at: ctx.now,
+              })
+              .execute();
+
+            pendingVyActions.push({
+              runId,
+              projectId: projectRow.id,
+              ruleId: rule.id,
+              taskId: taskState?.taskId ?? targetTaskId,
+              actionType: vy.actionType,
+              feedbackId: vy.feedbackId,
+            });
+          }
+        }
+      }
+
+      if (depth < PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
+        if (statusChangedByRule && targetTaskId) {
+          await runRulesForEvent(
+            'task.status_changed',
+            targetTaskId,
+            depth + 1,
+            deriveChainedTriggerEventId(currentTriggerEventId, 'task.status_changed', targetTaskId, depth + 1),
+          );
+        }
+        if (priorityChangedByRule && targetTaskId) {
+          await runRulesForEvent(
+            'task.priority_changed',
+            targetTaskId,
+            depth + 1,
+            deriveChainedTriggerEventId(currentTriggerEventId, 'task.priority_changed', targetTaskId, depth + 1),
+          );
+        }
+      }
+    };
+
+    await runRulesForEvent(input.triggerEvent, input.taskId ?? null, input.depth, input.triggerEventId);
+
+    if (
+      input.triggerEvent === 'task.status_changed' &&
+      input.taskId &&
+      input.depth < PROJECT_AUTOMATION_RECURSION_DEPTH_MAX
+    ) {
+      const doneCheck = await loadDispatchTaskState(ctx.trx, ctx.orgId, projectRow.id, input.taskId);
+      if (doneCheck && doneCheck.status === 'done' && doneCheck.parentProjectTaskId !== null) {
+        const parentPt = await ctx.trx
+          .selectFrom('ludy_projects.project_task')
+          .select(['id', 'task_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', projectRow.id)
+          .where('id', '=', doneCheck.parentProjectTaskId)
+          .executeTakeFirst();
+        if (parentPt) {
+          const siblingStatuses = await ctx.trx
+            .selectFrom('ludy_projects.project_task as pt')
+            .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+            .select(['t.status'])
+            .where('pt.org_id', '=', ctx.orgId)
+            .where('pt.project_id', '=', projectRow.id)
+            .where('pt.parent_project_task_id', '=', parentPt.id)
+            .execute();
+          if (siblingStatuses.length > 0 && siblingStatuses.every((s) => s.status === 'done')) {
+            await runRulesForEvent(
+              'task.subtasks_all_done',
+              parentPt.task_id,
+              input.depth + 1,
+              deriveChainedTriggerEventId(input.triggerEventId, 'task.subtasks_all_done', parentPt.task_id, input.depth + 1),
+            );
+          }
+        }
+      }
+    }
+
+    ctx.audit({
+      projectId: projectRow.id,
+      triggerEvent: input.triggerEvent,
+      triggerEventId: input.triggerEventId,
+      depth: input.depth,
+      evaluated,
+      applied,
+      deferredLocked,
+      skippedRuns,
+    });
+
+    return {
+      evaluated,
+      applied,
+      deferredLocked,
+      skipped: skippedRuns,
+      pendingWebhooks,
+      pendingWakes,
+      pendingVyActions,
+    };
+  },
+});
+
+export const projectAutomationQueueWebhook = defineCommand({
+  name: 'projects.automation.queue_webhook',
+  input: zProjectAutomationWebhookQueueInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  writes: [tableWrite(TABLES, 'ludy_projects', 'project_automation_run', ['updated_at'])],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ queued: boolean }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới xếp hàng webhook tự động');
+    }
+    const normalizedUrl = normalizeSafeHttpsAutomationUrl(input.url);
+    if (!normalizedUrl) {
+      throw invalidRule('URL webhook bắt buộc dùng HTTPS an toàn');
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_automation_run')
+      .set({ updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', input.projectId)
+      .where('id', '=', input.runId)
+      .where('rule_id', '=', input.ruleId)
+      .returning('id')
+      .executeTakeFirst();
+
+    if (!updated) {
+      return { queued: false };
+    }
+
+    ctx.audit({
+      projectId: input.projectId,
+      runId: input.runId,
+      ruleId: input.ruleId,
+      triggerEvent: input.triggerEvent,
+    });
+    await ctx.emit('projects.automation.webhook_requested', {
+      runId: input.runId,
+      projectId: input.projectId,
+      ruleId: input.ruleId,
+      taskId: input.taskId ?? null,
+      url: normalizedUrl,
+      triggerEvent: input.triggerEvent,
+      triggeredAt: input.triggeredAt,
+    });
+
+    return { queued: true };
+  },
+});
+
+export const projectAutomationQueueWake = defineCommand({
+  name: 'projects.automation.queue_wake',
+  input: zProjectAutomationWakeQueueInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  writes: [tableWrite(TABLES, 'ludy_projects', 'project_automation_run', ['updated_at'])],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ queued: boolean }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới xếp hàng đánh thức MCP');
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_automation_run')
+      .set({ updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', input.projectId)
+      .where('id', '=', input.runId)
+      .where('rule_id', '=', input.ruleId)
+      .returning('id')
+      .executeTakeFirst();
+
+    if (!updated) {
+      return { queued: false };
+    }
+
+    ctx.audit({
+      projectId: input.projectId,
+      runId: input.runId,
+      ruleId: input.ruleId,
+      triggerEvent: input.triggerEvent,
+    });
+    await ctx.emit('projects.automation.wake_requested', {
+      runId: input.runId,
+      projectId: input.projectId,
+      ruleId: input.ruleId,
+      taskId: input.taskId ?? null,
+      grantId: input.grantId ?? null,
+      triggerEvent: input.triggerEvent,
+      priority: input.priority ?? null,
+      status: input.status ?? null,
+      triggeredAt: input.triggeredAt,
+    });
+
+    return { queued: true };
+  },
+});
+
+export const projectAutomationCommands = [
+  projectAutomationRuleCreate,
+  projectAutomationRuleUpdate,
+  projectAutomationRuleDelete,
+  projectAutomationProposalCreate,
+  projectAutomationProposalApprove,
+  projectAutomationProposalReject,
+  projectAutomationDispatch,
+  projectAutomationQueueWebhook,
+  projectAutomationQueueWake,
+];
+
+export const projectAutomationQueries = [
+  projectAutomationRulesList,
+  projectAutomationRunsList,
+  projectAutomationProposalsList,
+  projectAutomationDraftSource,
+  projectAutomationVySuggestSource,
+];

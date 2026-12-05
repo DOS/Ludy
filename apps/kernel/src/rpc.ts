@@ -24,7 +24,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectAutomationProposalView, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -94,7 +94,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -240,6 +240,7 @@ import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.t
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
+import { prepareProjectAutomationRuleDraft, prepareProjectAutomationVySuggest, projectAutomationAi } from './project-automation-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
@@ -1144,6 +1145,19 @@ export function createRpcHandler(
   const projectIssueTriageCoworker = projectIssueTriageAi(
     conversationReader?.projectIssueTriageSuggest
       ? { projectIssueTriageSuggest: conversationReader.projectIssueTriageSuggest.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const projectAutomationCoworker = projectAutomationAi(
+    conversationReader
+      ? {
+          ...(conversationReader.projectAutomationRuleDraft
+            ? { projectAutomationRuleDraft: conversationReader.projectAutomationRuleDraft.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.projectAutomationVySuggest
+            ? { projectAutomationVySuggest: conversationReader.projectAutomationVySuggest.bind(conversationReader) }
+            : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -8315,6 +8329,107 @@ export function createRpcHandler(
               source,
               input.language ?? 'vi',
             );
+          }),
+        ),
+      },
+      automations: {
+        rulesList: os.projects.automations.rulesList.handler(projectsQuery('projects.automation.rule.list')),
+        ruleCreate: os.projects.automations.ruleCreate.handler(projectsCommand('projects.automation.rule.create')),
+        ruleUpdate: os.projects.automations.ruleUpdate.handler(projectsCommand('projects.automation.rule.update')),
+        ruleDelete: os.projects.automations.ruleDelete.handler(projectsCommand('projects.automation.rule.delete')),
+        runsList: os.projects.automations.runsList.handler(projectsQuery('projects.automation.runs.list')),
+        proposalsList: os.projects.automations.proposalsList.handler(projectsQuery('projects.automation.proposal.list')),
+        proposalCreate: os.projects.automations.proposalCreate.handler(projectsCommand('projects.automation.proposal.create')),
+        proposalApprove: os.projects.automations.proposalApprove.handler(projectsCommand('projects.automation.proposal.approve')),
+        proposalReject: os.projects.automations.proposalReject.handler(projectsCommand('projects.automation.proposal.reject')),
+        draftRule: os.projects.automations.draftRule.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectAutomationDraftSource>(
+              'projects.automation.draft_source',
+              { projectId: input.projectId },
+              { actor, orgId },
+            );
+            return prepareProjectAutomationRuleDraft(
+              projectAutomationCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.prompt,
+              input.language ?? 'vi',
+            );
+          }),
+        ),
+        vySuggest: os.projects.automations.vySuggest.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectAutomationVySuggestSource>(
+              'projects.automation.vy_suggest_source',
+              {
+                projectId: input.projectId,
+                ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+                ...(input.feedbackId === undefined ? {} : { feedbackId: input.feedbackId }),
+                ...(input.cycleId === undefined ? {} : { cycleId: input.cycleId }),
+                actionType: input.actionType,
+              },
+              { actor, orgId },
+            );
+            const result = await prepareProjectAutomationVySuggest(
+              projectAutomationCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
+            );
+            if (result.ai !== 'used' || !result.suggestion || !input.saveProposal) {
+              return result;
+            }
+            const s = result.suggestion;
+            let payload: Record<string, unknown> = {};
+            if (input.actionType === 'triage_suggest') {
+              payload = {
+                ...(input.taskId ? { taskId: input.taskId } : {}),
+                priority: s.triage?.priority ?? null,
+                issueType: s.triage?.issueType ?? null,
+                labelIds: s.triage?.labelIds ?? [],
+              };
+            } else if (input.actionType === 'summarize_thread') {
+              payload = {
+                ...(input.taskId ? { taskId: input.taskId } : {}),
+                summaryText: s.summaryText ?? '',
+              };
+            } else if (input.actionType === 'draft_subtasks') {
+              payload = {
+                ...(input.taskId ? { taskId: input.taskId } : {}),
+                subtaskTitles: s.subtaskTitles ?? [],
+              };
+            } else if (input.actionType === 'draft_release_notes') {
+              payload = {
+                ...(source.portalLinkId ? { portalLinkId: source.portalLinkId } : {}),
+                title: s.title && s.title.trim().length > 0 ? s.title : source.projectName,
+                bodyMd: s.releaseNotesMd ?? '',
+              };
+            } else if (input.actionType === 'draft_portal_reply') {
+              payload = {
+                ...(input.feedbackId ? { feedbackId: input.feedbackId } : {}),
+                replyBody: s.portalReplyBody ?? '',
+              };
+            }
+            const created = await runtime.execute<{ proposal: ProjectAutomationProposalView }>(
+              'projects.automation.proposal.create',
+              {
+                ...(input.taskId ? { taskId: input.taskId } : {}),
+                projectId: input.projectId,
+                actionType: input.actionType,
+                title: s.title,
+                reason: s.reason,
+                payload,
+              },
+              { actor, orgId, idempotencyKey: input.idempotencyKey ?? randomUUID() },
+            );
+            return {
+              ai: 'used' as const,
+              suggestion: result.suggestion,
+              savedProposal: created.proposal,
+            };
           }),
         ),
       },

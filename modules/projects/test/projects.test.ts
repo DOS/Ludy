@@ -25,6 +25,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'portal_task',
       'portal_update',
       'project',
+      'project_automation_proposal',
+      'project_automation_rule',
+      'project_automation_run',
       'project_column',
       'project_custom_field',
       'project_cycle',
@@ -119,6 +122,13 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_triage_item.status).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.priority).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.tainted).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_automation_rule.name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_automation_rule.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_automation_rule.conditions).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_automation_proposal.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_automation_proposal.reason).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_automation_proposal.payload).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_automation_proposal.decision_note).toBe('pii');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
@@ -126,6 +136,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_update', table: 'portal_update', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_automation_proposal', table: 'project_automation_proposal', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_automation_run', table: 'project_automation_run', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_custom_field', table: 'project_custom_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
@@ -140,8 +153,17 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 123 commands and 65 queries with consistent module prefix', () => {
+  it('exports all 132 commands and 70 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
+      'projects.automation.dispatch',
+      'projects.automation.proposal.approve',
+      'projects.automation.proposal.create',
+      'projects.automation.proposal.reject',
+      'projects.automation.queue_wake',
+      'projects.automation.queue_webhook',
+      'projects.automation.rule.create',
+      'projects.automation.rule.delete',
+      'projects.automation.rule.update',
       'projects.capacity.upsert',
       'projects.column.create',
       'projects.column.delete',
@@ -267,6 +289,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.workload.rebalance',
     ]);
     expect(projectsQueries.map((q) => q.name).sort()).toEqual([
+      'projects.automation.draft_source',
+      'projects.automation.proposal.list',
+      'projects.automation.rule.list',
+      'projects.automation.runs.list',
+      'projects.automation.vy_suggest_source',
       'projects.board',
       'projects.board_snapshots',
       'projects.custom_field.list',
@@ -335,6 +362,9 @@ describe('@ludy/mod-projects (#2591)', () => {
     ]);
     for (const command of projectsCommands) {
       if (
+        command.name === 'projects.automation.proposal.approve' ||
+        command.name === 'projects.automation.queue_wake' ||
+        command.name === 'projects.automation.queue_webhook' ||
         command.name === 'projects.weekly_status.send_mail' ||
         command.name === 'projects.roadmap.announcement.send_notifications' ||
         command.name === 'projects.github.binding.save' ||
@@ -354,6 +384,8 @@ describe('@ludy/mod-projects (#2591)', () => {
         expect(command.sideEffect).toBe('internal');
       }
       if (
+        command.name === 'projects.automation.dispatch' ||
+        command.name === 'projects.automation.proposal.approve' ||
         command.name === 'projects.task.create' ||
         command.name === 'projects.task.create_sub_issue' ||
         command.name === 'projects.task.move_column' ||

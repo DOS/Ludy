@@ -63,6 +63,7 @@ import { ProjectSubIssuesSection } from './project-sub-issues.tsx';
 import { ProjectTaskAttachmentsSection } from './project-task-attachments.tsx';
 import { TaskChecklistEditor, hasBlankChecklistStep, isTaskStaleRevision, normalizeChecklistSteps, taskRevisionPrecondition } from './task-checklist.tsx';
 import { ProjectTaskGithubLinks } from './project-task-github-links.tsx';
+import { ProjectTaskVyAssistPanel } from './project-task-vy-assist-panel.tsx';
 import { TaskTimeTrackingPanel } from './project-time-panel.tsx';
 import { TaskRecurrenceControl } from './task-recurrence-control.tsx';
 import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
@@ -1089,6 +1090,13 @@ export function EditProjectTaskPanel({
           testIdPrefix="edit-task-ai-triage"
         />
       )}
+      {canWrite && (
+        <ProjectTaskVyAssistPanel
+          projectId={projectId}
+          taskId={task.id}
+          disabled={task.checkedOut}
+        />
+      )}
       {(cyclesEnabled || pointsEnabled) && (
         <div className="grid gap-3 sm:grid-cols-2">
           {cyclesEnabled && (
@@ -1240,6 +1248,7 @@ export function ProjectSettingsDialog({
   canConfigureGithub = false,
   onOpenGithubSettings,
   onOpenCustomFields,
+  onOpenAutomations,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -1248,6 +1257,7 @@ export function ProjectSettingsDialog({
   canConfigureGithub?: boolean;
   onOpenGithubSettings?: (() => void) | undefined;
   onOpenCustomFields?: (() => void) | undefined;
+  onOpenAutomations?: (() => void) | undefined;
 }) {
   if (!open) return null;
   return (
@@ -1258,6 +1268,7 @@ export function ProjectSettingsDialog({
       canConfigureGithub={canConfigureGithub}
       onOpenGithubSettings={onOpenGithubSettings}
       onOpenCustomFields={onOpenCustomFields}
+      onOpenAutomations={onOpenAutomations}
       onOpenChange={onOpenChange}
     />
   );
@@ -1270,6 +1281,7 @@ function ProjectSettingsPanel({
   canConfigureGithub,
   onOpenGithubSettings,
   onOpenCustomFields,
+  onOpenAutomations,
 }: {
   onOpenChange: (open: boolean) => void;
   project: ProjectDetail;
@@ -1277,6 +1289,7 @@ function ProjectSettingsPanel({
   canConfigureGithub: boolean;
   onOpenGithubSettings?: (() => void) | undefined;
   onOpenCustomFields?: (() => void) | undefined;
+  onOpenAutomations?: (() => void) | undefined;
 }) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
@@ -1648,6 +1661,25 @@ function ProjectSettingsPanel({
           >
             <ProjectIcon name="tag" className="size-3.5" />
             <span>{t('customFields.manageButton')}</span>
+          </Button>
+        </div>
+      )}
+      {onOpenAutomations && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-foreground">{t('automations.heading')}</p>
+            <p className="text-[11px] text-muted-foreground">{t('automations.settingsHint')}</p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onOpenAutomations}
+            className="min-h-11 shrink-0 sm:min-h-9"
+            data-testid="open-automations-settings-button"
+          >
+            <ProjectIcon name="repeat" className="size-3.5" />
+            <span>{t('automations.manageButton')}</span>
           </Button>
         </div>
       )}
