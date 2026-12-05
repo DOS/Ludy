@@ -10,14 +10,18 @@ import {
   parseGithubWebhookPayload,
   verifyGithubWebhookSignature,
   type GithubClient,
+  type ParsedCheckSuiteWebhookEvent,
   type ParsedIssueWebhookEvent,
+  type ParsedPullRequestReviewWebhookEvent,
   type ParsedPullRequestWebhookEvent,
   type ParsedPushWebhookEvent,
 } from '@ludy/github';
 import type {
   GithubApplyInboundEventResult,
   GithubBindingGetResult,
+  GithubCreateIssueContextResult,
   GithubOutboundContextResult,
+  GithubRecordCreatedIssueResult,
   GithubRecordOutboundResult,
   GithubTaskLinksQueryResult,
 } from '@ludy/kernel-contract';
@@ -132,10 +136,21 @@ export async function hasGithubOutboundWork(workerDb: Db): Promise<boolean> {
   return rows[0]?.ready === true;
 }
 
-export interface ProjectsGithubOutboundJob {
-  readonly orgId: string;
-  readonly deliveryId: string;
-}
+export type ProjectsGithubOutboundJob =
+  | {
+      readonly mode?: 'issue_state' | undefined;
+      readonly orgId: string;
+      readonly deliveryId: string;
+    }
+  | {
+      readonly mode: 'create_issue';
+      readonly orgId: string;
+      readonly deliveryId: string;
+      readonly projectId: string;
+      readonly taskId: string;
+      readonly repoId: string;
+      readonly includeDescription?: boolean | undefined;
+    };
 
 export interface ProjectsGithubSweepJob {
   readonly mode: 'agent_task_transition';
@@ -203,8 +218,16 @@ async function resolveGithubBindingAuth(
 
 function collectMatchesForEvent(
   binding: BindingRow,
-  parsed: ParsedIssueWebhookEvent | ParsedPullRequestWebhookEvent | ParsedPushWebhookEvent,
+  parsed:
+    | ParsedIssueWebhookEvent
+    | ParsedPullRequestWebhookEvent
+    | ParsedPullRequestReviewWebhookEvent
+    | ParsedCheckSuiteWebhookEvent
+    | ParsedPushWebhookEvent,
 ): Array<{ taskId?: string; taskNumber?: number; linkSource: 'manual' | 'mention' | 'branch'; closesTask: boolean }> {
+  if (parsed.eventType === 'pull_request_review' || parsed.eventType === 'check_suite') {
+    return [];
+  }
   const byNumber = new Map<number, { linkSource: 'mention' | 'branch'; closesTask: boolean }>();
   const byTaskId = new Map<string, { linkSource: 'mention'; closesTask: boolean }>();
 
@@ -264,7 +287,12 @@ async function applyParsedEventToBinding(
   binding: BindingRow,
   deliveryId: string,
   eventType: string,
-  parsed: ParsedIssueWebhookEvent | ParsedPullRequestWebhookEvent | ParsedPushWebhookEvent,
+  parsed:
+    | ParsedIssueWebhookEvent
+    | ParsedPullRequestWebhookEvent
+    | ParsedPullRequestReviewWebhookEvent
+    | ParsedCheckSuiteWebhookEvent
+    | ParsedPushWebhookEvent,
   sendHydrate?: ((job: ProjectsGithubHydrateJob) => Promise<unknown>) | undefined,
 ): Promise<void> {
   if (!(await deps.runtime.appOn(binding.org_id, 'projects', { fresh: true }))) return;
@@ -342,6 +370,13 @@ async function applyParsedEventToBinding(
     return;
   }
 
+  const externalNumForBegin =
+    parsed.eventType === 'pull_request_review'
+      ? parsed.number
+      : parsed.eventType === 'check_suite'
+        ? (parsed.pullRequestNumbers[0] ?? null)
+        : parsed.number;
+
   const { rows: beginRows } = await sql<{ id: string | null }>`
     SELECT ludy_projects.github_sync_delivery_begin(
       ${binding.org_id}::uuid,
@@ -350,38 +385,82 @@ async function applyParsedEventToBinding(
       ${deliveryId},
       ${eventType},
       ${parsed.repoFullName},
-      ${parsed.number}::int
+      ${externalNumForBegin === null ? sql`NULL::integer` : sql`${externalNumForBegin}::int`}
     ) AS id`.execute(deps.workerDb);
   const ledgerId = beginRows[0]?.id ?? null;
   if (!ledgerId) return;
 
   try {
-    const result = await deps.runtime.execute<GithubApplyInboundEventResult>(
-      'projects.github.apply_inbound_event',
-      {
-        projectId: binding.project_id,
-        githubRepoId: String(parsed.githubRepoId),
-        repoFullName: parsed.repoFullName,
-        eventKind: parsed.eventType === 'issues' ? 'issue' : 'pull_request',
-        action: parsed.action,
-        externalNumber: parsed.number,
-        externalUrl: parsed.externalUrl,
-        externalTitle: parsed.title,
-        externalState: parsed.externalState,
-        branchName: parsed.eventType === 'pull_request' ? parsed.branchName : null,
-        authorLogin: parsed.authorLogin,
-        merged: parsed.eventType === 'pull_request' ? parsed.merged : false,
-        draft: parsed.eventType === 'pull_request' ? parsed.draft : false,
-        remoteUpdatedAt: parsed.updatedAt,
-        matches,
-      },
-      { actor: SYSTEM, orgId: binding.org_id },
-    );
+    let result: GithubApplyInboundEventResult;
+    if (parsed.eventType === 'pull_request_review') {
+      result = await deps.runtime.execute<GithubApplyInboundEventResult>(
+        'projects.github.apply_inbound_event',
+        {
+          projectId: binding.project_id,
+          githubRepoId: String(parsed.githubRepoId),
+          repoFullName: parsed.repoFullName,
+          eventKind: 'pull_request_review',
+          action: parsed.action,
+          externalNumber: parsed.number,
+          externalUrl: parsed.externalUrl,
+          authorLogin: parsed.authorLogin,
+          reviewState: parsed.reviewState,
+          checkAt: parsed.submittedAt,
+          headBranch: parsed.branchName,
+          matches: [],
+        },
+        { actor: SYSTEM, orgId: binding.org_id },
+      );
+    } else if (parsed.eventType === 'check_suite') {
+      result = await deps.runtime.execute<GithubApplyInboundEventResult>(
+        'projects.github.apply_inbound_event',
+        {
+          projectId: binding.project_id,
+          githubRepoId: String(parsed.githubRepoId),
+          repoFullName: parsed.repoFullName,
+          eventKind: 'check_suite',
+          action: parsed.action,
+          ciState: parsed.ciState,
+          ciDetailsUrl: parsed.ciDetailsUrl,
+          checkAt: parsed.updatedAt,
+          pullRequestNumbers: [...parsed.pullRequestNumbers],
+          headBranch: parsed.headBranch,
+          matches: [],
+        },
+        { actor: SYSTEM, orgId: binding.org_id },
+      );
+    } else {
+      result = await deps.runtime.execute<GithubApplyInboundEventResult>(
+        'projects.github.apply_inbound_event',
+        {
+          projectId: binding.project_id,
+          githubRepoId: String(parsed.githubRepoId),
+          repoFullName: parsed.repoFullName,
+          eventKind: parsed.eventType === 'issues' ? 'issue' : 'pull_request',
+          action: parsed.action,
+          externalNumber: parsed.number,
+          externalUrl: parsed.externalUrl,
+          externalTitle: parsed.title,
+          externalState: parsed.externalState,
+          branchName: parsed.eventType === 'pull_request' ? parsed.branchName : null,
+          authorLogin: parsed.authorLogin,
+          merged: parsed.eventType === 'pull_request' ? parsed.merged : false,
+          draft: parsed.eventType === 'pull_request' ? parsed.draft : false,
+          remoteUpdatedAt: parsed.updatedAt,
+          matches,
+        },
+        { actor: SYSTEM, orgId: binding.org_id },
+      );
+    }
     const firstTaskId =
       result.transitionedTaskIds[0] ?? result.deferredTaskIds[0] ?? result.linkedTaskIds[0] ?? null;
+    const itemLabel =
+      parsed.eventType === 'check_suite'
+        ? `${parsed.repoFullName} check_suite`
+        : `${parsed.repoFullName}#${parsed.number}`;
     const summary =
       result.status === 'skipped'
-        ? `No linked task for ${parsed.repoFullName}#${parsed.number}`
+        ? `No linked task for ${itemLabel}`
         : result.status === 'deferred'
           ? `Linked ${result.linkedTaskIds.length}; status deferred by active agent checkout`
           : `Linked ${result.linkedTaskIds.length}; transitioned ${result.transitionedTaskIds.length}`;
@@ -887,6 +966,153 @@ async function finishOutboundDelivery(
   return rows[0]?.status ?? status;
 }
 
+async function runGithubCreateIssueJob(
+  deps: {
+    readonly runtime: Runtime;
+    readonly workerDb: Db;
+    readonly broker: CredentialBroker;
+    readonly github: GithubClient;
+  },
+  job: Extract<ProjectsGithubOutboundJob, { readonly mode: 'create_issue' }>,
+  meta?: { readonly retryCount?: number | undefined; readonly retryLimit?: number | undefined },
+): Promise<'applied' | 'skipped' | 'failed'> {
+  if (!(await deps.runtime.appOn(job.orgId, 'projects', { fresh: true }))) {
+    return 'skipped';
+  }
+
+  const outCtx = await deps.runtime.query<GithubCreateIssueContextResult>(
+    'projects.github.create_issue_context',
+    { projectId: job.projectId, taskId: job.taskId, repoId: job.repoId },
+    { actor: SYSTEM, orgId: job.orgId },
+  );
+
+  if (
+    outCtx.projectArchived ||
+    !outCtx.taskTitle ||
+    outCtx.taskStatus === null ||
+    outCtx.taskStatus === 'cancelled' ||
+    !outCtx.binding ||
+    !outCtx.binding.githubEnabled ||
+    outCtx.binding.pausedAt !== null ||
+    outCtx.binding.connectionStatus !== 'active' ||
+    !outCtx.binding.channelConnectionId ||
+    !outCtx.repoFullName ||
+    outCtx.existingIssueLink !== null
+  ) {
+    return 'skipped';
+  }
+
+  const { rows: claimRows } = await sql<{ id: string | null }>`
+    SELECT ludy_projects.github_create_issue_delivery_begin(
+      ${job.orgId}::uuid,
+      ${job.projectId}::uuid,
+      ${job.taskId}::uuid,
+      ${job.deliveryId},
+      ${outCtx.repoFullName}
+    ) AS id`.execute(deps.workerDb);
+  const ledgerId = claimRows[0]?.id ?? null;
+  if (!ledgerId) {
+    return 'skipped';
+  }
+
+  try {
+    const auth = await resolveGithubBindingAuth(deps, job.orgId, outCtx.binding.channelConnectionId);
+    if (!auth) {
+      await sql`
+        SELECT ludy_projects.github_sync_delivery_finish(
+          ${job.orgId}::uuid,
+          ${ledgerId}::uuid,
+          'failed',
+          ${job.taskId}::uuid,
+          'CREDENTIALS_UNAVAILABLE',
+          'GitHub credentials could not be opened for issue creation'
+        )`.execute(deps.workerDb);
+      return 'failed';
+    }
+
+    const bodyParts: string[] = [];
+    if (outCtx.taskKey) {
+      bodyParts.push(`Ludy task: ${outCtx.taskKey}`);
+    }
+    if (job.includeDescription !== false && outCtx.taskDescription?.trim()) {
+      bodyParts.push(outCtx.taskDescription.trim());
+    }
+    const issueBody = bodyParts.join('\n\n').slice(0, 4000) || undefined;
+
+    const createdItem = await deps.github.createIssue({
+      auth,
+      repoFullName: outCtx.repoFullName,
+      title: outCtx.taskTitle,
+      body: issueBody,
+    });
+
+    await deps.runtime.execute<GithubRecordCreatedIssueResult>(
+      'projects.github.record_created_issue',
+      {
+        projectId: job.projectId,
+        taskId: job.taskId,
+        repoFullName: createdItem.repoFullName,
+        externalNumber: createdItem.number,
+        externalUrl: createdItem.externalUrl,
+        externalTitle: createdItem.externalTitle,
+        authorLogin: createdItem.authorLogin,
+        remoteUpdatedAt: createdItem.updatedAt,
+      },
+      { actor: SYSTEM, orgId: job.orgId },
+    );
+
+    await sql`
+      SELECT ludy_projects.github_sync_delivery_finish(
+        ${job.orgId}::uuid,
+        ${ledgerId}::uuid,
+        'applied',
+        ${job.taskId}::uuid,
+        NULL::text,
+        ${`Created ${createdItem.repoFullName}#${createdItem.number}`}
+      )`.execute(deps.workerDb);
+
+    return 'applied';
+  } catch (error) {
+    const isPermanentGithub =
+      error instanceof GithubError &&
+      (error.kind === 'not_found' ||
+        error.kind === 'forbidden' ||
+        error.kind === 'credentials' ||
+        error.kind === 'bad_request' ||
+        error.kind === 'invalid_response');
+    const code =
+      error instanceof GithubError
+        ? `GITHUB_${error.kind.toUpperCase()}`
+        : error instanceof DomainError
+          ? error.code
+          : error instanceof Error
+            ? error.name
+            : 'ERROR';
+    const retriesExhausted =
+      meta?.retryCount !== undefined && meta?.retryLimit !== undefined && meta.retryCount >= meta.retryLimit;
+
+    if (isPermanentGithub || retriesExhausted) {
+      await sql`
+        SELECT ludy_projects.github_sync_delivery_finish(
+          ${job.orgId}::uuid,
+          ${ledgerId}::uuid,
+          'failed',
+          ${job.taskId}::uuid,
+          ${code.slice(0, 64)},
+          'Outbound GitHub issue creation failed'
+        )`.execute(deps.workerDb).catch(() => {});
+      if (isPermanentGithub) return 'failed';
+    } else {
+      await sql`
+        SELECT ludy_projects.github_create_issue_delivery_retry(
+          ${job.orgId}::uuid,
+          ${ledgerId}::uuid
+        )`.execute(deps.workerDb).catch(() => {});
+    }
+    throw error;
+  }
+}
+
 export async function runGithubOutboundJob(
   deps: {
     readonly runtime: Runtime;
@@ -897,6 +1123,9 @@ export async function runGithubOutboundJob(
   job: ProjectsGithubOutboundJob,
   meta?: { readonly retryCount?: number | undefined; readonly retryLimit?: number | undefined },
 ): Promise<'applied' | 'skipped' | 'failed'> {
+  if ('mode' in job && job.mode === 'create_issue') {
+    return runGithubCreateIssueJob(deps, job, meta);
+  }
   // Enforce fresh app gate upfront before touching credentials, DB claims/mutations, or api.github.com (ADR-0053, #5159).
   if (!(await deps.runtime.appOn(job.orgId, 'projects', { fresh: true }))) {
     await deferGithubOutbound(deps.workerDb, job.orgId, job.deliveryId, OUTBOUND_OFF_DEFER_SECONDS);

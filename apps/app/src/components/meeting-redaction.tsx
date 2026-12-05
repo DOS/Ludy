@@ -25,6 +25,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { ErrorText, Notice } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // Sensitive read that records an audit row: avoid refetching on window focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -349,7 +350,7 @@ export function RedactionNudge({
                 <ul className="list-inside list-disc" data-testid="redaction-task-links">
                   {lastRedacted.taskIds.map((id, i) => (
                     <li key={id}>
-                      <a href={`/o/${taskSlug}/tasks/${id}`} target="_blank" rel="noopener noreferrer" className="text-link underline">
+                      <a href={`/o/${taskSlug}/tasks/${id}`} target="_blank" rel="noopener noreferrer" className={`text-link underline ${PHONE_TARGET}`}>
                         {t('doneTaskLink', { n: String(i + 1) })}
                       </a>
                     </li>

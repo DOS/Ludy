@@ -6,9 +6,12 @@
 //   The member who imported it, and the owners and admins.
 // - finance.period_closing: the VAT return of a period is due within PERIOD_CLOSING_DAYS days and the period is not
 //   locked yet. The owners and admins, once per period, from an hourly sweep (sweepPeriodClosing).
+// - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
+//   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins,
+//   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens the bank screen, where it is connected again.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { nextVatDeadline, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
+import { isBankFeedProviderId, nextVatDeadline, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { Db } from '@ludy/db';
 import { notifyMembers, outboxEvent, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
@@ -16,6 +19,7 @@ import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
 export const BANK_ATTENTION = 'finance.bank_attention';
 export const PORTAL_ATTENTION = 'finance.portal_attention';
 export const PERIOD_CLOSING = 'finance.period_closing';
+export const CONNECTION_ATTENTION = 'finance.connection_attention';
 
 // The events finance.notification.dispatch handles.
 export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded'] as const;
@@ -97,6 +101,29 @@ export const notificationDispatch = defineCommand({
           // The list's own legal entity (#1280, #5290): without it the notice fell back to the org's default entity, so a member limited to the default entity was told about another entity's list, and one limited to the list's entity never was.
           legalEntityId: list.legal_entity_id,
           detail,
+          eventId: event.id,
+        });
+        return { sent };
+      }
+      case 'kernel.channel.expired': {
+        // A bank feed connection that expired (#6549). The kernel's handler of this event tells ad providers only; this one is reached from the worker's bank feed cleanup of the same event.
+        const e = z.object({ connection_id: zId, provider: z.string().max(32) }).safeParse(event.payload);
+        if (!e.success || !isBankFeedProviderId(e.data.provider)) return { sent: 0 };
+        // Still expired: a connection connected again since is not waiting for anyone.
+        const connection = await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select('status')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.connection_id)
+          .executeTakeFirst();
+        if (connection?.status !== 'expired') return { sent: 0 };
+        const sent = await notifyMembers(ctx, {
+          kind: CONNECTION_ATTENTION,
+          users: await ownersAndAdmins(ctx),
+          key: `connection_attention:expired:${e.data.connection_id}:${event.id}`,
+          subject: { type: 'kernel.channel_connection', id: e.data.connection_id },
+          // The platform's id and a closed reason word only: the account's name and number are read where the notice opens (the bank screen).
+          detail: { provider: e.data.provider, reason: 'expired' },
           eventId: event.id,
         });
         return { sent };

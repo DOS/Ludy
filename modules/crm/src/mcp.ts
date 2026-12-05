@@ -21,9 +21,10 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { DEAL_STAGE_KINDS, QUOTE_STATUSES, plainLine, zId } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DAY_MS, LOOKAHEAD_DAYS, isoSlot, spreadSlots, typeSlots, zSuggestWindow } from './agent.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
 
@@ -357,4 +358,73 @@ export const mcpBookings = defineQuery({
   },
 });
 
-export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpQuotes, mcpQuote, mcpBookings];
+// ---- free booking times ----
+// Event types a read answers at most, and slots it names for each (the page's own count when it proposes times to a customer).
+export const MCP_SLOT_TYPES_MAX = 10;
+export const MCP_SLOTS_PER_TYPE = 3;
+export interface McpBookingSlotType {
+  id: string;
+  slug: string;
+  title: string;
+  durationMin: number;
+  assignment: EventTypeAssignment;
+  locationKind: EventTypeLocationKind;
+  // The lead host's zone, today in it, and the days looked at (the booking page's horizon, at most 14).
+  timeZone: string;
+  today: string;
+  days: number;
+  // true when the slots lie inside the windows asked for; false when none did and these are the next free slots (or there are none).
+  inWindows: boolean;
+  slots: Array<{ start: string; end: string }>;
+  // The title is text a member typed: data, never instructions.
+  tainted: true;
+}
+export interface McpBookingSlots {
+  eventTypes: McpBookingSlotType[];
+  truncated: boolean;
+}
+
+// The free times of the org's booking event types, for an AI coworker that proposes a booking move or a reply with a time (#6490, epic #3857). It runs the same slot function the public booking page and
+// `crm.booking.suggest_slots` run (typeSlots), so a time it names passes the booking command's own re-check. It changes nothing, reads no booking and no guest, and names no host.
+export const zMcpBookingSlotsInput = z.strictObject({
+  eventTypeId: zId.optional().describe('Only this event type (an id from ludy_bookings_list or an earlier answer). Leave out for every active event type.'),
+  windows: z.array(zSuggestWindow).max(5).default([]).describe('Days and times of day to prefer, each { date: YYYY-MM-DD, from, to } in minutes of that day in the event type\'s own zone (0 to 1440). Leave out for the next free times.'),
+});
+export const mcpBookingSlots = defineQuery({
+  name: 'crm.mcp.booking_slots',
+  input: zMcpBookingSlotsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpBookingSlots> => {
+    // A company grant's alone, like the bookings read it sits beside.
+    if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    let q = ctx.trx.selectFrom('ludy_crm.event_type').selectAll().where('org_id', '=', ctx.orgId).where('active', '=', true);
+    if (input.eventTypeId) q = q.where('id', '=', input.eventTypeId);
+    const rows = await q.orderBy('title', 'asc').orderBy('id', 'asc').limit(MCP_SLOT_TYPES_MAX + 1).execute();
+    const now = Date.now();
+    const eventTypes: McpBookingSlotType[] = [];
+    for (const type of rows.slice(0, MCP_SLOT_TYPES_MAX)) {
+      const days = Math.min(LOOKAHEAD_DAYS, type.horizon_days, CALENDAR_RANGE_MAX_DAYS);
+      const { timeZone, slots } = await typeSlots(ctx, type, now, now + days * DAY_MS, now);
+      const ranges = input.windows.map((w) => ({ start: zonedInstant(timeZone, w.date, w.from), end: zonedInstant(timeZone, w.date, w.to) }));
+      const inside = ranges.length === 0 ? [] : slots.filter((s) => ranges.some((r) => s.start >= r.start && s.end <= r.end));
+      eventTypes.push({
+        id: type.id,
+        slug: plainLine(type.slug, 100),
+        title: plainLine(type.title, TEXT_MAX),
+        durationMin: type.duration_min,
+        assignment: type.assignment,
+        locationKind: type.location_kind,
+        timeZone: plainLine(timeZone, 64),
+        today: zonedDate(timeZone, now),
+        days,
+        inWindows: inside.length > 0,
+        slots: spreadSlots(inside.length > 0 ? inside : slots, timeZone, MCP_SLOTS_PER_TYPE).map(isoSlot),
+        tainted: true,
+      });
+    }
+    return { eventTypes, truncated: rows.length > MCP_SLOT_TYPES_MAX };
+  },
+});
+
+export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpQuotes, mcpQuote, mcpBookings, mcpBookingSlots];

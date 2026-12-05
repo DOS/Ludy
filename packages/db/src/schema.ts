@@ -1675,6 +1675,16 @@ export const HR_PAYROLL_ADJUSTMENT_KINDS = ['retro_pay', 'offset_deduction'] as 
 export type HrPayrollAdjustmentKind = (typeof HR_PAYROLL_ADJUSTMENT_KINDS)[number];
 export const HR_PAYROLL_ADJUSTMENT_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type HrPayrollAdjustmentStatus = (typeof HR_PAYROLL_ADJUSTMENT_STATUSES)[number];
+export const HR_LEAVE_CARRYOVER_STATUSES = ['preview', 'committed', 'expired', 'settled', 'cancelled'] as const;
+export type HrLeaveCarryoverStatus = (typeof HR_LEAVE_CARRYOVER_STATUSES)[number];
+export type HrLeaveCarryoverEntryTable = Refine<
+  G.HrLeaveCarryoverEntryTable,
+  {
+    status: Generated<HrLeaveCarryoverStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollAdjustmentItemTable = Refine<
   G.HrPayrollAdjustmentItemTable,
   {
@@ -2260,6 +2270,10 @@ export const GITHUB_OUTBOUND_STATES = ['open', 'closed'] as const;
 export type GithubOutboundState = (typeof GITHUB_OUTBOUND_STATES)[number];
 export const GITHUB_LINK_SOURCES = ['manual', 'mention', 'branch'] as const;
 export type GithubLinkSource = (typeof GITHUB_LINK_SOURCES)[number];
+export const GITHUB_REVIEW_STATES = ['pending', 'approved', 'changes_requested', 'commented'] as const;
+export type GithubReviewState = (typeof GITHUB_REVIEW_STATES)[number];
+export const GITHUB_CI_STATES = ['pending', 'success', 'failure', 'neutral'] as const;
+export type GithubCiState = (typeof GITHUB_CI_STATES)[number];
 export type ProjectsGithubTaskLinkTable = Refine<
   G.ProjectsGithubTaskLinkTable,
   {
@@ -2267,6 +2281,8 @@ export type ProjectsGithubTaskLinkTable = Refine<
     external_state: GithubExternalState;
     last_outbound_state: GithubOutboundState | null;
     link_source: GithubLinkSource;
+    review_state: GithubReviewState | null;
+    ci_state: GithubCiState | null;
   }
 >;
 
@@ -2628,6 +2644,7 @@ type Refined = Tables<{
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
+  'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
   'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;

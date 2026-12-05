@@ -647,6 +647,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payroll_bank_template': { from: 'ludy_hr.payroll_bank_template', omit: [] },
   // Monthly employee leave ledger (#3394, #2540): opening balances, annual leave, paid personal leave and unpaid leave days per employee and month.
   'hr.payroll_leave_entry': { from: 'ludy_hr.payroll_leave_entry', omit: [] },
+  // Annual leave year-end carry-over, Q1 expiry, and unused-leave payout settlements (#6514 Stage 11B).
+  'hr.leave_carryover_entry': { from: 'ludy_hr.leave_carryover_entry', omit: [] },
   // Employee leave requests with L1 -> final approval trail (#4300).
   'hr.leave_request': { from: 'ludy_hr.leave_request', omit: [] },
   'hr.attendance_log': { from: 'ludy_hr.attendance_log', omit: [] },

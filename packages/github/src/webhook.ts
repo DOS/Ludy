@@ -6,6 +6,7 @@ import {
   canonicalGithubItemUrl,
   normalizeRepoFullName,
   sanitizeBranchName,
+  sanitizeGithubDetailsUrl,
   sanitizeGithubLogin,
   sanitizeGithubMultilineSnippet,
   sanitizeGithubText,
@@ -14,6 +15,8 @@ import {
 export const GITHUB_ALLOWED_WEBHOOK_EVENTS = [
   'issues',
   'pull_request',
+  'pull_request_review',
+  'check_suite',
   'push',
   'installation',
   'installation_repositories',
@@ -219,6 +222,54 @@ const zInstallationReposWebhook = z.object({
     .optional(),
 });
 
+const zPullRequestReviewWebhook = z.object({
+  action: z.string().max(40),
+  installation: zInstallationRef.optional(),
+  repository: zRepository,
+  sender: zUser.optional(),
+  pull_request: z.object({
+    number: z.number().int().positive(),
+    html_url: z.string().max(500).optional(),
+    updated_at: z.string().max(64).optional(),
+    head: z
+      .object({
+        ref: z.string().max(300).optional(),
+      })
+      .optional(),
+  }),
+  review: z.object({
+    state: z.string().max(40),
+    submitted_at: z.string().max(64).nullable().optional(),
+    user: zUser.nullable().optional(),
+  }),
+});
+
+const zCheckSuiteWebhook = z.object({
+  action: z.string().max(40),
+  installation: zInstallationRef.optional(),
+  repository: zRepository,
+  sender: zUser.optional(),
+  check_suite: z.object({
+    id: z.number().int().positive(),
+    head_branch: z.string().max(300).nullable().optional(),
+    head_sha: z.string().max(64).optional(),
+    status: z.string().max(40).optional(),
+    conclusion: z.string().max(40).nullable().optional(),
+    details_url: z.string().max(4096).nullable().optional(),
+    html_url: z.string().max(4096).nullable().optional(),
+    updated_at: z.string().max(64).nullable().optional(),
+    created_at: z.string().max(64).nullable().optional(),
+    pull_requests: z
+      .array(
+        z.object({
+          number: z.number().int().positive(),
+        }),
+      )
+      .max(30)
+      .optional(),
+  }),
+});
+
 export interface ParsedIssueWebhookEvent {
   readonly eventType: 'issues';
   readonly action: 'opened' | 'edited' | 'closed' | 'reopened' | 'other';
@@ -284,9 +335,39 @@ export interface ParsedInstallationReposWebhookEvent {
   readonly removedRepoIds: readonly number[];
 }
 
+export interface ParsedPullRequestReviewWebhookEvent {
+  readonly eventType: 'pull_request_review';
+  readonly action: 'submitted' | 'dismissed' | 'other';
+  readonly installationId: number | null;
+  readonly githubRepoId: number;
+  readonly repoFullName: string;
+  readonly number: number;
+  readonly reviewState: 'pending' | 'approved' | 'changes_requested' | 'commented';
+  readonly branchName: string | null;
+  readonly externalUrl: string;
+  readonly authorLogin: string | null;
+  readonly submittedAt: string | null;
+}
+
+export interface ParsedCheckSuiteWebhookEvent {
+  readonly eventType: 'check_suite';
+  readonly action: 'completed' | 'requested' | 'rerequested' | 'other';
+  readonly installationId: number | null;
+  readonly githubRepoId: number;
+  readonly repoFullName: string;
+  readonly checkSuiteId: number;
+  readonly ciState: 'pending' | 'success' | 'failure' | 'neutral';
+  readonly ciDetailsUrl: string | null;
+  readonly headBranch: string | null;
+  readonly pullRequestNumbers: readonly number[];
+  readonly updatedAt: string | null;
+}
+
 export type ParsedGithubWebhookEvent =
   | ParsedIssueWebhookEvent
   | ParsedPullRequestWebhookEvent
+  | ParsedPullRequestReviewWebhookEvent
+  | ParsedCheckSuiteWebhookEvent
   | ParsedPushWebhookEvent
   | ParsedInstallationWebhookEvent
   | ParsedInstallationReposWebhookEvent;
@@ -424,6 +505,88 @@ export function parseGithubWebhookPayload(
       action,
       installationId: parsed.data.installation.id,
       removedRepoIds: (parsed.data.repositories_removed ?? []).map((r) => r.id),
+    };
+  }
+
+  if (eventType === 'pull_request_review') {
+    const parsed = zPullRequestReviewWebhook.safeParse(json);
+    if (!parsed.success) return null;
+    const d = parsed.data;
+    const repo = normalizeRepoFullName(d.repository.full_name);
+    if (!repo) return null;
+    const externalUrl = canonicalGithubItemUrl(repo, 'pull_request', d.pull_request.number, d.pull_request.html_url);
+    if (!externalUrl) return null;
+    const action = d.action === 'submitted' || d.action === 'dismissed' ? d.action : 'other';
+    const rawState = d.review.state.trim().toLowerCase();
+    let reviewState: 'pending' | 'approved' | 'changes_requested' | 'commented';
+    if (action === 'dismissed') {
+      reviewState = 'pending';
+    } else if (rawState === 'approved') {
+      reviewState = 'approved';
+    } else if (rawState === 'changes_requested') {
+      reviewState = 'changes_requested';
+    } else if (rawState === 'commented') {
+      reviewState = 'commented';
+    } else if (rawState === 'pending' || rawState === 'dismissed') {
+      reviewState = 'pending';
+    } else {
+      return null;
+    }
+    return {
+      eventType: 'pull_request_review',
+      action,
+      installationId: d.installation?.id ?? null,
+      githubRepoId: d.repository.id,
+      repoFullName: repo,
+      number: d.pull_request.number,
+      reviewState,
+      branchName: sanitizeBranchName(d.pull_request.head?.ref),
+      externalUrl,
+      authorLogin: sanitizeGithubLogin(d.review.user?.login ?? d.sender?.login),
+      submittedAt: d.review.submitted_at ?? d.pull_request.updated_at ?? null,
+    };
+  }
+
+  if (eventType === 'check_suite') {
+    const parsed = zCheckSuiteWebhook.safeParse(json);
+    if (!parsed.success) return null;
+    const d = parsed.data;
+    const repo = normalizeRepoFullName(d.repository.full_name);
+    if (!repo) return null;
+    const action =
+      d.action === 'completed' || d.action === 'requested' || d.action === 'rerequested' ? d.action : 'other';
+    const status = d.check_suite.status?.trim().toLowerCase() ?? '';
+    const conclusion = d.check_suite.conclusion?.trim().toLowerCase() ?? '';
+    let ciState: 'pending' | 'success' | 'failure' | 'neutral';
+    if (action === 'requested' || action === 'rerequested' || (status && status !== 'completed') || !conclusion) {
+      ciState = 'pending';
+    } else if (conclusion === 'success') {
+      ciState = 'success';
+    } else if (
+      conclusion === 'failure' ||
+      conclusion === 'timed_out' ||
+      conclusion === 'action_required' ||
+      conclusion === 'startup_failure'
+    ) {
+      ciState = 'failure';
+    } else {
+      ciState = 'neutral';
+    }
+    const pullRequestNumbers = [
+      ...new Set((d.check_suite.pull_requests ?? []).map((p) => p.number).filter((n) => Number.isInteger(n) && n > 0)),
+    ];
+    return {
+      eventType: 'check_suite',
+      action,
+      installationId: d.installation?.id ?? null,
+      githubRepoId: d.repository.id,
+      repoFullName: repo,
+      checkSuiteId: d.check_suite.id,
+      ciState,
+      ciDetailsUrl: sanitizeGithubDetailsUrl(d.check_suite.details_url ?? d.check_suite.html_url ?? null),
+      headBranch: sanitizeBranchName(d.check_suite.head_branch),
+      pullRequestNumbers,
+      updatedAt: d.check_suite.updated_at ?? d.check_suite.created_at ?? null,
     };
   }
 

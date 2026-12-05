@@ -1358,10 +1358,10 @@ export async function runMeetingPayPromise(
     try {
       started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.pay_promise.start', { meetingId }, as);
     } catch (error: unknown) {
+      ticket.refund?.();
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
         const errorCode = error.code === 'VY_RUN_BUSY' ? 'PAY_PROMISE_BUSY' : error.code;
         console.error(`[meetings-pay-promise] run not started: ${errorCode}`);
-        ticket.refund?.();
         return failed(errorCode, facts.parties);
       }
       throw error;
@@ -1752,10 +1752,10 @@ export async function runMeetingFollowupReply(
     try {
       started = await deps.runtime.execute<{ meetingId: string; runId: string }>('meetings.followup.reply_start', { meetingId }, as);
     } catch (error: unknown) {
+      ticket.refund?.();
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
         const errorCode = error.code === 'VY_RUN_BUSY' ? 'FOLLOWUP_REPLY_BUSY' : error.code;
         console.error(`[meetings-followup-reply] run not started: ${errorCode}`);
-        ticket.refund?.();
         return failed(errorCode);
       }
       throw error;

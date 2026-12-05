@@ -148,7 +148,7 @@ export const meetingBotChunk = defineCommand({
     const used = rows[0];
     if (!used) throw new DomainError('UNAUTHENTICATED', 401, 'Phiên bot không còn hiệu lực');
     if (!used.notice_confirmed) throw new DomainError('BOT_NOTICE_PENDING', 409, 'The bot has not told the participants it is recording yet');
-    return recordLivePiece(ctx, input, actor.userId, {});
+    return recordLivePiece(ctx, input, actor.userId, { allowWithoutLiveNotes: true });
   },
 });
 

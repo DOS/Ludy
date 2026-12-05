@@ -11,6 +11,7 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { ErrorText } from './ui.tsx';
 import { MeetingAskCustomer } from './meeting-ask-customer.tsx';
 import { installedModules } from '../lib/org-modules.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 export const meetingsInstalled = (): boolean => installedModules().includes('meetings');
 
@@ -34,7 +35,7 @@ export function LinkedMeetings({ kind, targetId }: { kind: Exclude<MeetingLinkKi
         <ul className="space-y-1 text-sm">
           {meetings.data?.map((m) => (
             <li key={m.linkId} className="flex flex-wrap items-baseline gap-x-3" data-testid="linked-meeting">
-              <Link to="/o/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className="font-medium text-link underline-offset-4 hover:underline">
+              <Link to="/o/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}>
                 {m.title}
               </Link>
               {m.startedAt && <span className="text-xs text-muted-foreground">{f.date(m.startedAt)}</span>}

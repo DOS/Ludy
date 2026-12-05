@@ -28,7 +28,7 @@ import { vi } from '../src/i18n/messages/vi.ts';
 
 describe('notificationKinds', () => {
   it("lists the kernel's kinds, and finance's where finance runs", () => {
-    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing']);
+    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.connection_attention']);
     expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new']);
     expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'notes.todo_due']);
     expect(notificationKinds(['projects'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'projects.weekly_status']);
@@ -50,6 +50,8 @@ describe('notificationKinds', () => {
     expect(isKnownKind('sign.approval_approved')).toBe(true);
     expect(isKnownKind('sign.approval_changes_requested')).toBe(true);
     expect(isKnownKind('finance.period_closing')).toBe(true);
+    // A bank feed connection that expired (#6549) is a kind of Finance: it can be turned off like the other finance notices.
+    expect(isKnownKind('finance.connection_attention')).toBe(true);
     expect(isKnownKind('social.comment')).toBe(false);
     // The Engage reads notice (#4069) and displaced Telegram bot notice (#3150) are shown and cannot be muted.
     expect(isKnownKind('kernel.mcp_engage_reads')).toBe(true);
@@ -87,6 +89,8 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { direction: 'sale', period: '2026-09' }, legalEntityId: entityB })).toEqual({ to: 'portal', sale: true, legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { legalEntityId: entityB } })).toEqual({ to: 'portal', legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.period_closing', subjectId: null, detail: {} })).toEqual({ to: 'ledger' });
+    // The notice of a bank feed connection that expired opens the bank screen, where it is connected again (#6549).
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'bank_sepay', reason: 'expired' } })).toEqual({ to: 'bank' });
     expect(notificationTarget({ kind: 'notes.todo_due', subjectId: id, detail: {} })).toEqual({ to: 'myWork' });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: id, detail: {} })).toEqual({ to: 'project', id });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
@@ -193,6 +197,7 @@ describe('app mapping, filtering, and master-detail selection', () => {
   it('maps notification kinds to canonical Ludy apps and discovers active apps in order', () => {
     expect(notificationApp('kernel.approval_waiting')).toBe('finance');
     expect(notificationApp('finance.bank_attention')).toBe('finance');
+    expect(notificationApp('finance.connection_attention')).toBe('finance');
     expect(notificationApp('kernel.task_assigned')).toBe('teamwork');
     expect(notificationApp('meetings.summary_ready')).toBe('teamwork');
     expect(notificationApp('kernel.conversation_new')).toBe('engage');

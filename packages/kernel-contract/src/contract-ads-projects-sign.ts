@@ -184,6 +184,10 @@ import {
   PROJECT_ISSUE_TRIAGE_SUGGEST_SOURCE_ISSUE,
   zProjectIssueTriageSuggestFields,
   zProjectIssueTriageSuggestResult,
+  zProjectDeliveryAnalyticsInput,
+  zProjectDeliveryAnalytics,
+  zProjectDeliveryInsightsInput,
+  zProjectDeliveryInsightsResult,
   zProjectTaskListSubIssuesInput,
   zProjectTaskListSubIssuesResult,
   zProjectTaskCreateSubIssueInput,
@@ -304,6 +308,8 @@ import {
   zGithubPrSummaryRpcResult,
   zGithubIssueMatchRpcInput,
   zGithubIssueMatchRpcResult,
+  zGithubCreateIssueRpcInput,
+  zGithubCreateIssueResult,
   zGithubTaskLinkAddRpcInput,
   zGithubTaskLinkAddRpcResult,
   zGithubTaskLinkRemoveInput,
@@ -1111,6 +1117,7 @@ export const projectsContract = {
     syncLog: oc.input(zGithubSyncLogQueryInput).output(zGithubSyncLogQueryResult),
     aiPrSummary: oc.input(zGithubPrSummaryRpcInput).output(zGithubPrSummaryRpcResult),
     aiIssueMatch: oc.input(zGithubIssueMatchRpcInput).output(zGithubIssueMatchRpcResult),
+    createIssue: oc.input(zGithubCreateIssueRpcInput).output(zGithubCreateIssueResult),
   },
   portal: {
     linkList: oc.input(zProjectPortalLinkListInput).output(zProjectPortalLinkListResult),
@@ -1156,6 +1163,10 @@ export const projectsContract = {
     updateDraftWithVy: oc
       .input(zProjectPortalUpdateDraftWithVyInput)
       .output(zProjectPortalUpdateDraftWithVyResult),
+  },
+  deliveryAnalytics: oc.input(zProjectDeliveryAnalyticsInput).output(zProjectDeliveryAnalytics),
+  delivery: {
+    insights: oc.input(zProjectDeliveryInsightsInput).output(zProjectDeliveryInsightsResult),
   },
 };
 

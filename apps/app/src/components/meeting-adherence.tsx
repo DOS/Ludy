@@ -147,7 +147,7 @@ export function AdherenceResult({ answer, onJump }: { answer: AdherenceAnswer; o
                 <ul className="space-y-1 pl-2">
                   {item.cites.map((cite) => (
                     <li key={cite.n}>
-                      <button type="button" className="flex w-full items-baseline gap-3 rounded px-1 py-1 text-left hover:bg-muted" title={t('jump')} onClick={() => onJump(cite.startSeconds)}>
+                      <button type="button" className="flex w-full items-baseline gap-3 rounded px-1 py-1 text-left hover:bg-muted max-md:min-h-11 max-md:items-center" title={t('jump')} onClick={() => onJump(cite.startSeconds)}>
                         <span className="font-mono text-xs text-muted-foreground">{clock(cite.startSeconds)}</span>
                         <span className="text-xs">{cite.text}</span>
                       </button>

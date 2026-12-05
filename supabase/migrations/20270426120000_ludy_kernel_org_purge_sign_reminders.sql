@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- eSign Slice 11a (#6519, Refs #3318):
--- Restate ludy_kernel.org_purge verbatim from 20270425110000_ludy_kernel_org_purge_projects_saved_views.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270426100100_ludy_kernel_org_purge_stage11b.sql
 -- adding ludy_sign.reminder_settings inside v_kernel_first.
 SET LOCAL lock_timeout = '2s';
 
@@ -170,6 +170,9 @@ BEGIN
   DELETE FROM ludy_hr.salary_advance_request r WHERE r.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.salary_advance_request', v_n);
+  DELETE FROM ludy_hr.leave_carryover_entry lce WHERE lce.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.leave_carryover_entry', v_n);
   DELETE FROM ludy_hr.payroll_adjustment_item a WHERE a.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_adjustment_item', v_n);
