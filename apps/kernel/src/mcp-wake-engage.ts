@@ -193,6 +193,8 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
         const raw = await readOrNull<unknown>(runtime, 'email.mcp.campaigns', { status: 'sent', limit: 50 }, grant, plan);
         const parsed = raw === null ? null : zEngageWakeEmail.safeParse(raw);
         if (parsed?.success) out.push(...emailItems(parsed.data, grant.orgId, new Date()));
+        // A read that answered but no longer fits the contract would stop these wakes without a sign: say so (the shape only, never the data).
+        else if (parsed) console.warn(`[mcp-wake-engage] email.mcp.campaigns for ${grant.grantId.slice(0, 8)} does not fit the wake contract`);
       }
       if (ads) {
         const raw = await readOrNull<{ flags?: unknown }>(runtime, 'ads.mcp.flags', {}, grant, plan);

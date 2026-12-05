@@ -197,7 +197,10 @@ suite('Email wake rules on PostgreSQL (#6441)', () => {
     const readOnly = await o.wakeUp(['ludy.read']);
     const social = await o.wakeUp(['ludy.read', 'ludy.social.draft']);
     const memberBound = await o.wakeUp(['ludy.read'], 'member');
+    // The control: a grant that holds the Engage write scope in the same org is woken by the same data, so the negatives below are real.
+    const control = await o.wakeUp(['ludy.read', 'ludy.engage.write']);
     await o.sweep();
+    expect((await o.deliveries(control)).filter((d) => d.type.startsWith('engage.email_'))).toHaveLength(2);
     for (const grantId of [readOnly, social, memberBound]) expect((await o.deliveries(grantId)).filter((d) => d.type.startsWith('engage.email_'))).toHaveLength(0);
   });
 });
