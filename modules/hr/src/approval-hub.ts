@@ -263,6 +263,10 @@ function isSelfBlocked(scope: CallerApprovalScope, employeeId: string): boolean 
   return scope.callerEmployeeId === employeeId && !scope.soleOwner;
 }
 
+function isInboxItemVisible(scope: CallerApprovalScope, isL1Stage: boolean, authorizedL1: boolean): boolean {
+  return scope.isAdmin || (isL1Stage && authorizedL1);
+}
+
 async function computeInboxPayload(
   ctx: { trx: QueryContext['trx']; orgId: string; actor: QueryContext['actor']; role: MemberRole | null },
   input: { legalEntityId?: string | undefined; departmentId?: string | undefined; kind?: HrApprovalHubKind | undefined; limit: number },
@@ -660,7 +664,7 @@ async function computeInboxPayload(
     const isL1 = r.status === 'pending_l1';
     const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
-    if (!scope.isAdmin && !canApprove) continue;
+    if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags: string[] = [];
     if ((leaveOverlaps.get(r.id)?.length ?? 0) > 0) flags.push('team_overlap');
     const startOn = iso(r.start_on);
@@ -693,7 +697,7 @@ async function computeInboxPayload(
     const isL1 = r.status === 'pending_l1';
     const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
-    if (!scope.isAdmin && !canApprove) continue;
+    if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags = [...(otEvalMap.get(r.id) ?? [])];
     const workDate = iso(r.work_date);
     items.push({
@@ -724,7 +728,7 @@ async function computeInboxPayload(
     const isL1 = r.status === 'pending' || r.status === 'pending_l1';
     const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
-    if (!scope.isAdmin && !canApprove) continue;
+    if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags: string[] = [];
     if (!corrCleanSet.has(r.id)) flags.push('correction_unmatched');
     const attDate = iso(r.attendance_date);
@@ -760,7 +764,7 @@ async function computeInboxPayload(
       (scope.callerEmployeeId === r.requester_employee_id || scope.callerEmployeeId === r.target_employee_id) &&
       !scope.soleOwner;
     const canApprove = meta.authorizedL1 && !selfSwap;
-    if (!scope.isAdmin && !canApprove) continue;
+    if (!isInboxItemVisible(scope, true, meta.authorizedL1)) continue;
     const workDate = iso(r.work_date);
     items.push({
       kind: 'shift_swap',
@@ -790,7 +794,7 @@ async function computeInboxPayload(
     const isL1 = r.status === 'pending_l1';
     const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
-    if (!scope.isAdmin && !canApprove) continue;
+    if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags: string[] = [];
     if ((tripOverlaps.get(r.id)?.length ?? 0) > 0) flags.push('team_overlap');
     const startOn = iso(r.start_on);
