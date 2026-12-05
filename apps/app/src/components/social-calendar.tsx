@@ -74,10 +74,11 @@ import {
   type SlotRequest,
   type View,
 } from '../lib/social-calendar.ts';
-import { FlightChip } from './social-calendar-flights.tsx';
+import { FlightChip, FlightDaySection } from './social-calendar-flights.tsx';
 import { NoteChip, NoteEditor, type NoteDraft } from './social-calendar-notes.tsx';
+import { getConfig } from '../lib/auth.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
-import { flightsByDay, flightsRange, flightsWanted } from '../lib/social-flights.ts';
+import { dayIsPast, flightsByDay, flightsRange, flightsWanted } from '../lib/social-flights.ts';
 import { useLabels } from './social-labels.tsx';
 import { PlanExportPanel } from './social-plan-export.tsx';
 import { occasionStart, occasionsShown, setOccasionsShown } from '../lib/social-occasions.ts';
@@ -538,6 +539,7 @@ export function DayDialog({
   actions,
   onClose,
   returnTo,
+  ads,
   children,
 }: {
   title: string;
@@ -548,6 +550,8 @@ export function DayDialog({
   actions: (group: CalendarGroup, text: string) => ReactNode;
   onClose: () => void;
   returnTo?: () => HTMLElement | null;
+  // The ads of the day (flights, W5 slice 2, #6575), after the posts; left out where Ads is not installed.
+  ads?: ReactNode;
   children: ReactNode;
 }) {
   const back = useRef(returnTo);
@@ -626,6 +630,7 @@ export function DayDialog({
             })}
           </ul>
         )}
+        {ads}
       </div>
     </dialog>
   );
@@ -723,6 +728,9 @@ export function SocialCalendar({
     retry: false,
   });
   const flightsOn = useMemo(() => flightsByDay(flights.data ?? [], days), [flights.data, days]);
+  // The ads part of a day's dialog (W5 slice 2, #6575) is offered only once the read has answered: a failed read must not say "no ads that day".
+  const adsDay = flights.isSuccess && flightsWanted(installedModules(), canWrite, view);
+  const aiOn = getConfig().aiEnabled === true;
   // Under a campaign label's filter (#1169), the days outside its dates are shaded.
   const labelList = useLabels();
   const campaign = filters.labelId ? (labelList.data ?? []).find((l) => l.id === filters.labelId) : undefined;
@@ -738,11 +746,17 @@ export function SocialCalendar({
   const dayCells = useRef(new Map<string, HTMLDivElement>());
   // A phone's dots button of a month day (#3655), where the focus goes back when the "+N" is hidden.
   const dotButtons = useRef(new Map<string, HTMLButtonElement>());
+  // The day's ads button (#6575): where the focus goes back when the dialog was opened from it.
+  const adsButtons = useRef(new Map<string, HTMLButtonElement>());
+  // The day whose dialog the ads button opened last, so the focus goes back to that button and not to a "+N" of the same day.
+  const adsOpener = useRef<string | null>(null);
   const keep = <E extends HTMLElement>(map: Map<string, E>, id: string) => (el: E | null) => void (el ? map.set(id, el) : map.delete(id));
   const focusBackTo = (id: string) => () => {
     // A hidden button (the "+N" on a phone, the dots from sm up) cannot take the focus: the visible one does.
     const shownButton = (el: HTMLButtonElement | undefined) => (el?.isConnected && el.offsetParent !== null ? el : null);
-    return shownButton(moreButtons.current.get(id)) ?? shownButton(dotButtons.current.get(id)) ?? dayCells.current.get(id) ?? null;
+    const fromAds = adsOpener.current === id;
+    adsOpener.current = null;
+    return shownButton(fromAds ? adsButtons.current.get(id) : undefined) ?? shownButton(moreButtons.current.get(id)) ?? shownButton(dotButtons.current.get(id)) ?? shownButton(adsButtons.current.get(id)) ?? dayCells.current.get(id) ?? null;
   };
   const [over, setOver] = useState<string | null>(null);
   const [dragged, setDragged] = useState<Dragged | null>(null);
@@ -1137,6 +1151,23 @@ export function SocialCalendar({
                           </button>
                         )}
                       </div>
+                      {/* The ads of the day (W5 slice 2, #6575): the flights that cover it and how to plan one from it, in the day's dialog. */}
+                      {adsDay && (!past || flightsOn.has(id)) && (
+                        <button
+                          type="button"
+                          aria-haspopup="dialog"
+                          ref={keep(adsButtons.current, id)}
+                          onClick={() => {
+                            adsOpener.current = id;
+                            setDayOpen(id);
+                          }}
+                          aria-label={t('calendar.adsOn', { day: f.date(id) })}
+                          data-testid="calendar-day-ads"
+                          className="inline-flex self-start items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:opacity-100 max-sm:w-full"
+                        >
+                          {t('calendar.adsShort')}
+                        </button>
+                      )}
                       {(notesOn.get(id) ?? []).map((n) => (
                         <NoteChip key={n.id} note={n} onOpen={canWrite ? (note) => setNoteDraft({ note }) : null} />
                       ))}
@@ -1298,6 +1329,9 @@ export function SocialCalendar({
           editing={planning !== null}
           onClose={() => setDayOpen(null)}
           returnTo={focusBackTo(dayOpen)}
+          ads={
+            adsDay ? <FlightDaySection slug={slug} day={dayOpen} flights={flightsOn.get(dayOpen) ?? []} past={dayIsPast(dayOpen)} aiOn={aiOn} /> : undefined
+          }
           actions={(group, text) => {
             const target = menuOf(group);
             if (!target && !bulk) return null;
