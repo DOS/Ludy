@@ -73,6 +73,22 @@ describe('checkCitEstimateNote: clean explanations', () => {
   });
 });
 
+describe('checkCitEstimateNote: English amounts of a billion or more', () => {
+  it('accepts comma-grouped amounts, which can never read as a phone number', () => {
+    const big: CitEstimateFacts = { ...FACTS, language: 'en', profitYtd: '50000000000', estimateYtd: '8500000000', priorYearRevenue: '8000000000' };
+    const text = 'Profit before tax for the year to date is 50,000,000,000 dong, so at the 17% rate the estimated CIT is 8,500,000,000 dong.';
+    expect(check(text, big)).toEqual({ kind: 'note', text });
+    refused('Profit before tax for the year to date is 51,000,000,000 dong, so at the 17% rate the estimated CIT is 8,500,000,000 dong.', big);
+  });
+
+  it('keeps the word quarter out of the English text and the facts the model copies from', () => {
+    const facts = citEstimateFactsText({ ...FACTS, language: 'en' });
+    expect(facts).not.toMatch(/this quarter/u);
+    expect(citEstimateInstructions('en')).toContain('never the word "quarter"');
+    expect(check('The estimated CIT is 85,000,000 dong and this period adds 20,400,000 dong.', { ...FACTS, language: 'en' }).kind).toBe('note');
+  });
+});
+
 describe('checkCitEstimateNote: refusals', () => {
   it('refuses an empty text and more than two sentences, and a text that is too long', () => {
     expect(check('')).toEqual({ kind: 'none', code: 'EMPTY' });
@@ -111,6 +127,8 @@ describe('checkCitEstimateNote: refusals', () => {
     expect(check('At the reduced rate of 20% the estimated CIT is 100,000,000 dong.', { ...STANDARD, language: 'en' })).toEqual({ kind: 'none', code: 'CLAIM' });
     // The same words are fine when the small-enterprise rate was used.
     expect(check('Với thuế suất ưu đãi 17% thuế TNDN ước tính là 85.000.000 đồng.').kind).toBe('note');
+    // A year written in digits is a figure the worksheet does not show.
+    expect(check('Thuế TNDN ước tính cho năm 2026 là 85.000.000 đồng.').kind).toBe('none');
   });
 
   it('refuses a link, a contact, a promise, urgency, advice and a claim that something was done', () => {

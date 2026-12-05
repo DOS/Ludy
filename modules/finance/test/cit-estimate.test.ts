@@ -95,7 +95,9 @@ describe('priorYearKnown', () => {
     expect(priorYearKnown('2025-01-02', 2026)).toBe(false);
     expect(priorYearKnown('2026-01-10', 2026)).toBe(false);
     expect(priorYearKnown(null, 2026)).toBe(false);
-    expect(priorYearKnown('2025-01-01', 2027)).toBe(false);
+    // Books that begin earlier still cover a later prior year.
+    expect(priorYearKnown('2025-01-01', 2027)).toBe(true);
+    expect(priorYearKnown('2026-01-02', 2027)).toBe(false);
   });
 });
 
