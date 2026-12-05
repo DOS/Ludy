@@ -67,6 +67,10 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   titleEntry('hr.dependentsTurned18', { count: 1 }),
   { key: 'hr.teamBirthdays', params: { count: 2, date: '02/12' } },
   { key: 'hr.teamAnniversaries', params: { count: 1, date: '05/12' } },
+  { key: 'hr.overtimeAnnualCapNear', params: { count: 2, cap: 200 } },
+  { key: 'hr.overtimeAnnualCapExceeded', params: { count: 1, cap: 200 } },
+  { key: 'hr.selfOvertimeAnnualCapNear', params: { hours: '165', cap: 200 } },
+  { key: 'hr.selfOvertimeAnnualCapExceeded', params: { hours: '205', cap: 200 } },
 ];
 
 function hrKeysReferencedInTodayModule(): string[] {

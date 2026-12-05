@@ -55,6 +55,9 @@ export type HrSelfRequestDraftPayload =
       days: string;
       reason: string;
       halfDaySession: HrSelfRequestHalfDaySession | null;
+      excludedHolidayCount?: number;
+      compensatoryOverlap?: boolean;
+      warnings?: string[];
     }
   | {
       kind: 'overtime';
@@ -64,6 +67,9 @@ export type HrSelfRequestDraftPayload =
       isNight: boolean;
       creditToCompOff: boolean;
       reason: string;
+      capStatus?: 'ok' | 'near_cap' | 'exceeded';
+      compensatoryOverlap?: boolean;
+      warnings?: string[];
     }
   | {
       kind: 'attendance_correction';
@@ -133,6 +139,9 @@ export interface HrSelfRequestDraftInput {
   language: 'vi' | 'en';
   referenceDate?: string;
   isHoliday?: (date: string) => boolean;
+  isCompensatoryWorkday?: (date: string) => boolean;
+  ytdOvertimeHours?: string;
+  annualCapHours?: 200 | 300;
 }
 
 export interface HrSelfPolicyQaInput {
@@ -696,6 +705,85 @@ function parseSalaryAdvanceInstallments(folded: string): number {
   return 1;
 }
 
+function evaluateOvertimeDraftCompliance(
+  input: HrSelfRequestDraftInput,
+  workDate: string,
+  hours: string,
+): { capStatus: 'ok' | 'near_cap' | 'exceeded'; compensatoryOverlap: boolean; warnings: string[] } {
+  const checkComp = input.isCompensatoryWorkday ?? (() => false);
+  const compensatoryOverlap = checkComp(workDate);
+  const warnings: string[] = [];
+  if (compensatoryOverlap) {
+    warnings.push(
+      input.language === 'vi'
+        ? `Ngày ${workDate} là ngày làm bù của công ty (áp dụng đơn giá ngày thường).`
+        : `${workDate} is an org compensatory workday (normal weekday OT rate applies).`,
+    );
+  }
+  const annualCap = input.annualCapHours ?? 200;
+  const rawYtd = (input.ytdOvertimeHours ?? '0').trim();
+  const ytdBefore = /^\d+(?:\.\d+)?$/.test(rawYtd) ? money(rawYtd) : money(0);
+  const projected = ytdBefore.plus(hours);
+  const nearThreshold = money(annualCap).times(80).div(100);
+  const capStatus: 'ok' | 'near_cap' | 'exceeded' = projected.gt(annualCap)
+    ? 'exceeded'
+    : projected.gte(nearThreshold)
+      ? 'near_cap'
+      : 'ok';
+  if (capStatus === 'exceeded') {
+    warnings.push(
+      input.language === 'vi'
+        ? `Tổng OT lũy kế năm dự kiến đạt ${projected.toDecimalPlaces(2)}h, vượt trần ${annualCap}h/năm.`
+        : `Projected YTD overtime reaches ${projected.toDecimalPlaces(2)}h, exceeding the ${annualCap}h annual cap.`,
+    );
+  } else if (capStatus === 'near_cap') {
+    warnings.push(
+      input.language === 'vi'
+        ? `Tổng OT lũy kế năm dự kiến đạt ${projected.toDecimalPlaces(2)}h/${annualCap}h (từ 80% trần năm).`
+        : `Projected YTD overtime reaches ${projected.toDecimalPlaces(2)}h/${annualCap}h (>= 80% of annual cap).`,
+    );
+  }
+  return { capStatus, compensatoryOverlap, warnings };
+}
+
+function evaluateLeaveDraftCompliance(
+  input: HrSelfRequestDraftInput,
+  startOn: string,
+  endOn: string,
+): { workdayCount: number; excludedHolidayCount: number; compensatoryOverlap: boolean; warnings: string[] } {
+  const checkHoliday = input.isHoliday ?? ((d: string) => FIXED_VN_SOLAR_HOLIDAYS.has(d.slice(5)));
+  const checkComp = input.isCompensatoryWorkday ?? (() => false);
+  const span = Math.min(31, daysBetweenIso(startOn, endOn) + 1);
+  let workdayCount = 0;
+  let excludedHolidayCount = 0;
+  let compensatoryOverlap = false;
+  for (let i = 0; i < span; i += 1) {
+    const d = addIsoDays(startOn, i);
+    const isHol = checkHoliday(d);
+    const isComp = checkComp(d);
+    const isSun = isoWeekday(d) === 7 && !isComp;
+    if (isHol) excludedHolidayCount += 1;
+    else if (!isSun) workdayCount += 1;
+    if (isComp) compensatoryOverlap = true;
+  }
+  const warnings: string[] = [];
+  if (excludedHolidayCount > 0) {
+    warnings.push(
+      input.language === 'vi'
+        ? `Khoảng ngày chọn có ${excludedHolidayCount} ngày lễ không trừ vào số ngày nghỉ.`
+        : `Selected range includes ${excludedHolidayCount} holiday(s) excluded from leave days.`,
+    );
+  }
+  if (compensatoryOverlap) {
+    warnings.push(
+      input.language === 'vi'
+        ? 'Khoảng ngày chọn có ngày làm bù của công ty được tính là ngày làm việc.'
+        : 'Selected range includes an org compensatory workday counted as a working day.',
+    );
+  }
+  return { workdayCount, excludedHolidayCount, compensatoryOverlap, warnings };
+}
+
 function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): DeterministicHrAnalysis {
   const refDate = resolveSelfHrReferenceDate(input.referenceDate);
   const fullText = cleanPlainLine(input.text, 1000).normalize('NFC');
@@ -866,14 +954,17 @@ function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): Dete
       Boolean(timeRange && (Number(timeRange[1]) >= 22 || Number(timeRange[4]) >= 22 || Number(timeRange[4]) < Number(timeRange[1])));
 
     const checkHoliday = input.isHoliday ?? ((d: string) => FIXED_VN_SOLAR_HOLIDAYS.has(d.slice(5)));
+    const checkComp = input.isCompensatoryWorkday ?? (() => false);
+    const isComp = checkComp(workDate);
     let dayType: HrOvertimeDayType = 'weekday';
     if (/\b(?:ngay le|nghi le|dip le|tet|holiday|public holiday)\b/.test(folded) || checkHoliday(workDate)) {
       dayType = 'holiday';
-    } else if (/\b(?:chu nhat|cn|cuoi tuan|weekend|sunday)\b/.test(folded) || isoWeekday(workDate) === 7) {
+    } else if (/\b(?:chu nhat|cn|cuoi tuan|weekend|sunday)\b/.test(folded) || (isoWeekday(workDate) === 7 && !isComp)) {
       dayType = 'weekend';
     }
     const wantsCompOff = /\b(?:nghi bu|quy doi|doi nghi bu|comp\s*off|compensatory)\b/.test(folded);
     const creditToCompOff = wantsCompOff && (dayType === 'weekend' || dayType === 'holiday');
+    const compliance = evaluateOvertimeDraftCompliance(input, workDate, hours);
 
     return {
       payload: {
@@ -884,6 +975,9 @@ function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): Dete
         isNight,
         creditToCompOff,
         reason,
+        capStatus: compliance.capStatus,
+        ...(compliance.compensatoryOverlap ? { compensatoryOverlap: true } : {}),
+        ...(compliance.warnings.length > 0 ? { warnings: compliance.warnings } : {}),
       },
       requiresCorrectionOrSplit: false,
     };
@@ -938,6 +1032,7 @@ function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): Dete
     const startOn = dates.startOn;
     let endOn = clampToSameMonthEnd(startOn, dates.endOn);
 
+    const leaveCompliance = evaluateLeaveDraftCompliance(input, startOn, endOn);
     const daysMatch = /\b(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:ngay|days?)\b/.exec(folded);
     const isHalfWord = /\b(?:nua ngay|half day|0[.,]5)\b/.test(folded) || halfDaySession !== null;
     let daysNum = 1;
@@ -959,7 +1054,7 @@ function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): Dete
         endOn = expandedEnd;
       }
     } else if (endOn > startOn) {
-      daysNum = Math.min(31, daysBetweenIso(startOn, endOn) + 1);
+      daysNum = leaveCompliance.workdayCount > 0 ? leaveCompliance.workdayCount : Math.min(31, daysBetweenIso(startOn, endOn) + 1);
     } else if (isHalfWord) {
       daysNum = 0.5;
     }
@@ -973,6 +1068,7 @@ function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): Dete
     }
     const daysStr = formatDecimalClean(daysNum);
     const days = isValidLeaveDaysValue(leaveKind, daysStr) ? daysStr : '1';
+    const finalLeaveCompliance = evaluateLeaveDraftCompliance(input, startOn, endOn);
 
     return {
       payload: {
@@ -983,6 +1079,11 @@ function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): Dete
         days,
         reason,
         halfDaySession,
+        ...(finalLeaveCompliance.excludedHolidayCount > 0
+          ? { excludedHolidayCount: finalLeaveCompliance.excludedHolidayCount }
+          : {}),
+        ...(finalLeaveCompliance.compensatoryOverlap ? { compensatoryOverlap: true } : {}),
+        ...(finalLeaveCompliance.warnings.length > 0 ? { warnings: finalLeaveCompliance.warnings } : {}),
       },
       requiresCorrectionOrSplit: false,
     };
@@ -1081,6 +1182,7 @@ function validateAiRequestDraft(
     if (!CANONICAL_LEAVE_DAYS_RE.test(canonDays) || !isValidLeaveDaysValue(leaveKind, canonDays)) return null;
     const spanDays = daysBetweenIso(raw.startOn, raw.endOn) + 1;
     if (Number(canonDays) > spanDays) return null;
+    const leaveCompliance = evaluateLeaveDraftCompliance(input, raw.startOn, raw.endOn);
     return {
       kind: 'leave',
       startOn: raw.startOn,
@@ -1089,6 +1191,9 @@ function validateAiRequestDraft(
       days: canonDays,
       reason,
       halfDaySession: raw.halfDaySession ?? null,
+      ...(leaveCompliance.excludedHolidayCount > 0 ? { excludedHolidayCount: leaveCompliance.excludedHolidayCount } : {}),
+      ...(leaveCompliance.compensatoryOverlap ? { compensatoryOverlap: true } : {}),
+      ...(leaveCompliance.warnings.length > 0 ? { warnings: leaveCompliance.warnings } : {}),
     };
   }
 
@@ -1101,6 +1206,7 @@ function validateAiRequestDraft(
     const dayType: HrOvertimeDayType =
       raw.dayType && HR_OVERTIME_DAY_TYPES.includes(raw.dayType) ? raw.dayType : 'weekday';
     const creditToCompOff = Boolean(raw.creditToCompOff) && (dayType === 'weekend' || dayType === 'holiday');
+    const otCompliance = evaluateOvertimeDraftCompliance(input, raw.workDate, canonHours);
     return {
       kind: 'overtime',
       workDate: raw.workDate,
@@ -1109,6 +1215,9 @@ function validateAiRequestDraft(
       isNight: Boolean(raw.isNight),
       creditToCompOff,
       reason,
+      capStatus: otCompliance.capStatus,
+      ...(otCompliance.compensatoryOverlap ? { compensatoryOverlap: true } : {}),
+      ...(otCompliance.warnings.length > 0 ? { warnings: otCompliance.warnings } : {}),
     };
   }
 

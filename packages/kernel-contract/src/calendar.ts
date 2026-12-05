@@ -192,7 +192,21 @@ function nextDate(date: string): string {
 // ---------------------------------------------------------------------------------------------------------------------
 // Vietnamese public holidays: holidays.ts
 
-export { isVietnamHoliday, vietnamHolidays, type PublicHoliday } from './holidays.ts';
+export {
+  HR_HOLIDAY_OVERRIDE_KINDS,
+  countEffectiveLeaveWorkdays,
+  isCompensatoryWorkday,
+  isEffectiveHoliday,
+  isEffectiveWorkday,
+  isVietnamHoliday,
+  listEffectiveHolidaysForYear,
+  resolveEffectiveDayKind,
+  vietnamHolidays,
+  type EffectiveHolidayEntry,
+  type HrHolidayOverrideKind,
+  type OrgHolidayOverrideEntry,
+  type PublicHoliday,
+} from './holidays.ts';
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Free slots

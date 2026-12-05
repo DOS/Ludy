@@ -1638,6 +1638,16 @@ export type HrOnboardingSubmissionTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_HOLIDAY_OVERRIDE_KINDS = ['holiday', 'compensatory_workday'] as const;
+export type HrHolidayOverrideKind = (typeof HR_HOLIDAY_OVERRIDE_KINDS)[number];
+export type HrOrgHolidayOverrideTable = Refine<
+  G.HrOrgHolidayOverrideTable,
+  {
+    kind: HrHolidayOverrideKind;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_OVERTIME_DAY_TYPES = ['weekday', 'weekend', 'holiday'] as const;
 export type HrOvertimeDayType = (typeof HR_OVERTIME_DAY_TYPES)[number];
 export const HR_OVERTIME_STATUSES = ['pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
@@ -2683,6 +2693,7 @@ type Refined = Tables<{
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
   'ludy_hr.onboarding_submission': HrOnboardingSubmissionTable;
   'ludy_hr.one_on_one_note': HrOneOnOneNoteTable;
+  'ludy_hr.org_holiday_override': HrOrgHolidayOverrideTable;
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;

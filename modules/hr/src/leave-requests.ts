@@ -6,6 +6,7 @@ import { memberProfiles } from '@ludy/kernel';
 import {
   tableWrite,
   auditValue,
+  countEffectiveLeaveWorkdays,
   zHrLeaveRequestDecide,
   zHrLeaveRequestList,
   zHrLeaveRequestRef,
@@ -29,6 +30,7 @@ import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { assertSufficientCompOffForLeaveRequest, debitLeaveFromCompOff } from './comp-off.ts';
 import { lockEmployeeErasure, MANAGERS, memberLabel, userOf } from './employees.ts';
+import { loadHolidayOverrides } from './holidays.ts';
 import { erasedError, evaluateLeaveBalanceSummary, loadEmployeeForLeave, validateMonthlyLeaveBounds } from './leave.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -485,6 +487,9 @@ export const selfLeaveRequestSubmit = defineCommand({
       overlapCount = Number(rows[0]?.n ?? 0);
     }
 
+    const holidayOverrides = await loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, input.startOn, input.endOn);
+    const workdaySummary = countEffectiveLeaveWorkdays(input.startOn, input.endOn, holidayOverrides, 'mon_sat');
+
     const saved = await ctx.trx
       .insertInto('ludy_hr.leave_request')
       .values({
@@ -524,6 +529,9 @@ export const selfLeaveRequestSubmit = defineCommand({
       requestId: saved.id,
       status: initialStatus,
       overlapCount,
+      effectiveWorkdays: workdaySummary.workdays,
+      excludedHolidayCount: workdaySummary.excludedHolidayCount,
+      compensatoryWorkdayCount: workdaySummary.compensatoryWorkdayCount,
     };
   },
 });
