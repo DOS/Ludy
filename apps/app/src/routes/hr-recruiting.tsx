@@ -51,11 +51,13 @@ import {
   ReturningApplicantBadge,
   ReturningApplicantHistoryPanel,
 } from '../components/hr-recruiting-stage9d.tsx';
+import { CandidateEmailPanel } from '../components/hr-recruiting-stage12c.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
 
 export {
   CandidateCvAndConsentSummary,
+  CandidateEmailPanel,
   CvIntakePanel,
   EngageInvitePanel,
   FunnelAnalyticsSection,
@@ -1368,6 +1370,7 @@ export function CandidateDetailPanel({
   const f = useFormat();
   const [editing, setEditing] = useState(false);
   const [confirmErase, setConfirmErase] = useState(false);
+  const [latestBookingPath, setLatestBookingPath] = useState<string | null>(null);
   const opening = openings.find((o) => o.id === candidate.openingId) ?? null;
   const interviewersQuery = useQuery({
     ...orpc.hr.recruiting.interviewers.list.queryOptions(),
@@ -1519,6 +1522,7 @@ export function CandidateDetailPanel({
           <InterviewBookingLinksPanel
             candidate={candidate}
             interviewers={interviewersQuery.data ?? []}
+            onCreatedPath={(path) => setLatestBookingPath(path)}
           />
           <RecruitingBriefPanel
             candidateId={candidate.id}
@@ -1526,6 +1530,11 @@ export function CandidateDetailPanel({
           />
           <InterviewScorecardsPanel candidate={candidate} interviewers={interviewersQuery.data ?? []} />
           <JobOffersPanel candidate={candidate} opening={opening} />
+          <CandidateEmailPanel
+            candidate={candidate}
+            opening={opening}
+            latestBookingPath={latestBookingPath}
+          />
           {candidate.stage !== 'hired' && candidate.stage !== 'rejected' && <EngageInvitePanel candidate={candidate} />}
           <HireCandidatePanel key={candidate.id} candidate={candidate} opening={opening} departments={departments} />
         </>

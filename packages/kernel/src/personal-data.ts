@@ -845,6 +845,10 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.candidate.phone': { kind: 'phone', handling: 'erase', reason: 'A job applicant phone number; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.notes': { kind: 'free_text', handling: 'erase', reason: 'Recruiting notes for a candidate, which may mention personal details: cleared on direct erasure and mentions redacted on text match' },
   'ludy_hr.candidate.cv_filename': { kind: 'free_text', handling: 'erase', reason: 'Uploaded CV filename for a candidate, which may name the applicant: cleared on direct erasure and mentions redacted on text match' },
+  'ludy_hr.candidate_email_delivery.recipient_email': { kind: 'email', handling: 'erase', reason: 'Recipient email address snapshot on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
+  'ludy_hr.candidate_email_delivery.subject': { kind: 'free_text', handling: 'erase', reason: 'Email subject snapshot on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
+  'ludy_hr.candidate_email_delivery.body_preview': { kind: 'free_text', handling: 'erase', reason: 'Email body preview snapshot on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
+  'ludy_hr.candidate_email_delivery.failure_reason': { kind: 'free_text', handling: 'erase', reason: 'Delivery failure detail on a candidate recruiting email delivery row (#6672 Stage 12C): cleared on candidate erasure' },
   'ludy_hr.interview_booking_link.token_hash': { kind: 'other', handling: 'hashed', machinery: true, reason: 'SHA-256 hash of a 1-time candidate interview slot-picker capability link; contains no personal data, cancelled on candidate erasure, and deleted on org purge' },
   'ludy_hr.interview_scorecard.notes': { kind: 'free_text', handling: 'erase', reason: 'Interviewer notes on a candidate scorecard, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
   'ludy_hr.job_offer.notes': { kind: 'free_text', handling: 'erase', reason: 'Optional terms or remarks on a candidate job offer, which may mention personal details: cleared on candidate erasure and mentions redacted on text match' },
@@ -3276,6 +3280,30 @@ export const personalDataErase = defineCommand({
          WHERE jo.org_id = ${ctx.orgId}::uuid AND jo.candidate_id = ANY(${matchedCandidateIds}::uuid[]) AND jo.notes IS NOT NULL
          RETURNING jo.id`.execute(ctx.trx);
       add('ludy_hr.job_offer.notes', clearedOfferNotes.length);
+      const { rows: clearedCandidateEmails } = await sql<{ id: string }>`
+        UPDATE ludy_hr.candidate_email_delivery ced
+           SET recipient_email = NULL,
+               subject = NULL,
+               body_preview = NULL,
+               failure_reason = NULL,
+               erased_at = COALESCE(ced.erased_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+         WHERE ced.org_id = ${ctx.orgId}::uuid
+           AND ced.candidate_id = ANY(${matchedCandidateIds}::uuid[])
+           AND (
+             ced.erased_at IS NULL
+             OR ced.recipient_email IS NOT NULL
+             OR ced.subject IS NOT NULL
+             OR ced.body_preview IS NOT NULL
+             OR ced.failure_reason IS NOT NULL
+           )
+         RETURNING ced.id`.execute(ctx.trx);
+      if (clearedCandidateEmails.length > 0) {
+        add('ludy_hr.candidate_email_delivery.recipient_email', clearedCandidateEmails.length);
+        add('ludy_hr.candidate_email_delivery.subject', clearedCandidateEmails.length);
+        add('ludy_hr.candidate_email_delivery.body_preview', clearedCandidateEmails.length);
+        add('ludy_hr.candidate_email_delivery.failure_reason', clearedCandidateEmails.length);
+      }
       await sql`
         UPDATE ludy_hr.interview_booking_link ibl
            SET status = 'cancelled', cancelled_at = ${ctx.now}, updated_at = ${ctx.now}

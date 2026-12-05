@@ -691,6 +691,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   // Lightweight recruiting openings, candidates, scorecards, offers, and transition history (#3425, #4487, #5383), readable by owners and admins only; credential-bearing 1-time interview booking links (#6012) stay out (NOT_EXPORTED).
   'hr.job_opening': { from: 'ludy_hr.job_opening', omit: [] },
   'hr.candidate': { from: 'ludy_hr.candidate', omit: ['cv_storage_key', 'cv_storage_generation'] },
+  'hr.candidate_email_delivery': { from: 'ludy_hr.candidate_email_delivery', omit: [] },
   'hr.candidate_stage_transition': { from: 'ludy_hr.candidate_stage_transition', omit: [] },
   'hr.interview_scorecard': { from: 'ludy_hr.interview_scorecard', omit: [] },
   'hr.job_offer': { from: 'ludy_hr.job_offer', omit: [] },

@@ -153,10 +153,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 12 HR (#6670, #6671, #6672, #6673, Step 0): employee document vault, approval delegation, candidate email delivery log, and attendance import batches (org_id, le_scope, apply_tenant_rls).
+  // Stage 12 HR (#6670, #6671, #6673, Step 0; #6672 promoted): employee document vault, approval delegation, and attendance import batches (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.approval_delegation',
   'ludy_hr.attendance_import_batch',
-  'ludy_hr.candidate_email_delivery',
   'ludy_hr.employee_document',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',

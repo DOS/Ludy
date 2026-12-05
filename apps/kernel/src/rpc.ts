@@ -123,6 +123,11 @@ import {
   type HrPayslipDeliveryPorts,
 } from './hr-payslip-delivery-ai.ts';
 import {
+  generateCandidateEmailDraft,
+  hrCandidateEmailAi,
+  type HrCandidateEmailDraftPorts,
+} from './hr-candidate-email-ai.ts';
+import {
   hrAssetClearanceAi,
   summarizeEmployeeAssetClearance,
   type HrAssetClearancePorts,
@@ -175,6 +180,7 @@ import type {
   HrAddendumCheckSource,
   HrAssetClearanceAiSource,
   HrCandidateCvMeta,
+  HrCandidateEmailDraftSource,
   HrCertificateComplianceSource,
   HrContractRenewalCheckSource,
   HrExecutiveDigestSource,
@@ -987,6 +993,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const candidateEmailAi = hrCandidateEmailAi(
+    conversationReader?.hrCandidateEmailDraft
+      ? {
+          hrCandidateEmailDraft: conversationReader.hrCandidateEmailDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1391,6 +1405,11 @@ export function createRpcHandler(
   const hrScorecardSummaryPorts = (orgId: string, actor: UserActor): HrScorecardSummaryPorts => ({
     read: (input) => runtime.query<HrScorecardSummarySnapshot>('hr.recruiting.scorecard.summary_read', input, { actor, orgId }),
     record: (input) => runtime.execute('hr.recruiting.scorecard.summary_audit', input, { actor, orgId }),
+  });
+  const hrCandidateEmailDraftPorts = (orgId: string, actor: UserActor): HrCandidateEmailDraftPorts => ({
+    read: (input) => runtime.query<HrCandidateEmailDraftSource>('hr.recruiting.email.draft_read', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+    record: (input) => runtime.execute('hr.recruiting.email.draft_audit', input, { actor, orgId }),
   });
   const hrStage8dPorts = (orgId: string, actor: UserActor): HrStage8dPorts => ({
     readOneOnOneSource: (input) => runtime.query<HrOneOnOneAiSource>('hr.one_on_one.ai_source', input, { actor, orgId }),
@@ -2646,6 +2665,22 @@ export function createRpcHandler(
             return draft;
           }),
         ),
+        email: {
+          list: os.hr.recruiting.email.list.handler(hrQuery('hr.recruiting.email.list')),
+          send: os.hr.recruiting.email.send.handler(hrCommand('hr.recruiting.email.send')),
+          draft: os.hr.recruiting.email.draft.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateCandidateEmailDraft(
+                candidateEmailAi,
+                hrCandidateEmailDraftPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+              ),
+            ),
+          ),
+        },
       },
       minutesCopy: {
         list: os.hr.minutesCopy.list.handler(hrQuery('hr.minutes_copy.list')),
