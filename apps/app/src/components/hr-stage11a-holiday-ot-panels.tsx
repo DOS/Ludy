@@ -191,16 +191,16 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
               <TableRow key={`${item.date}:${item.kind}:${item.overrideId ?? 'stat'}`} data-testid="hr-holiday-row">
                 <TableCell className="tabular-nums font-medium">{f.date(item.date)}</TableCell>
                 <TableCell>
-                  <div className="font-medium text-foreground">{item.label}</div>
-                  {ov?.note && <div className="text-xs text-muted-foreground">{ov.note}</div>}
+                  <div className="font-medium text-foreground">{item.name}</div>
+                  {(item.note ?? ov?.note) && <div className="text-xs text-muted-foreground">{item.note ?? ov?.note}</div>}
                 </TableCell>
                 <TableCell>
-                  <Badge variant={item.kind === 'compensatory_workday' ? 'warning' : item.isOverride ? 'brand' : 'secondary'}>
-                    {item.isOverride ? t(`kinds.${item.kind}`) : t('statutoryBadge')}
+                  <Badge variant={item.kind === 'compensatory_workday' ? 'warning' : item.source !== 'statutory' ? 'brand' : 'secondary'}>
+                    {item.source !== 'statutory' ? t(`kinds.${item.kind}`) : t('statutoryBadge')}
                   </Badge>
                 </TableCell>
                 <TableCell>
-                  {item.isOverride && item.overrideId && (
+                  {item.source !== 'statutory' && item.overrideId && (
                     <Button
                       type="button"
                       size="sm"

@@ -2141,6 +2141,7 @@ export const attendanceAnomaliesRead = defineQuery({
         .where('o.month', '>=', `${year}-01`)
         .where('o.month', '<=', `${year}-12`)
         .where('o.status', 'in', ['pending_l1', 'pending_final', 'approved'])
+        .where('e.erased_at', 'is', null)
         .execute(),
     ]);
 
@@ -2186,6 +2187,7 @@ export const attendanceAnomaliesRead = defineQuery({
           .where('lr.status', 'in', ['pending_l1', 'pending_final', 'approved'])
           .where('lr.start_on', '<=', monthEnd)
           .where('lr.end_on', '>=', monthStart)
+          .where('e.erased_at', 'is', null)
           .execute(),
         ctx.trx
           .selectFrom('ludy_hr.overtime_request as o')
@@ -2198,6 +2200,7 @@ export const attendanceAnomaliesRead = defineQuery({
           .where('o.work_date', 'in', compDates)
           .where('o.status', 'in', ['pending_l1', 'pending_final', 'approved'])
           .where('o.day_type', 'in', ['weekend', 'holiday'])
+          .where('e.erased_at', 'is', null)
           .execute(),
       ]);
       for (const lr of leaveRows) {

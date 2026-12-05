@@ -759,17 +759,19 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
       holidays: [
         {
           date: `${year}-01-01`,
-          label: 'Tết Dương lịch',
+          name: 'Tết Dương lịch',
           kind: 'holiday',
-          isOverride: false,
+          source: 'statutory',
           overrideId: null,
+          note: null,
         },
         {
           date: `${year}-11-18`,
-          label: 'Ngày thành lập công ty',
+          name: 'Ngày thành lập công ty',
           kind: 'holiday',
-          isOverride: true,
+          source: 'org_holiday',
           overrideId: '00000000-0000-7000-8000-000000000901',
+          note: null,
         },
       ],
     };

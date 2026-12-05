@@ -757,15 +757,15 @@ export function HrSelfServicePage() {
                   {t('leave.submit')}
                 </Button>
               </div>
-              {leaveSpanMetrics && (leaveSpanMetrics.excludedHolidays > 0 || leaveSpanMetrics.compensatoryWorkdays > 0) && (
+              {leaveSpanMetrics && (leaveSpanMetrics.excludedHolidayCount > 0 || leaveSpanMetrics.compensatoryWorkdayCount > 0) && (
                 <p
                   className="rounded border border-border bg-muted/30 px-2 py-1 text-xs text-foreground"
                   data-testid="hr-my-leave-calendar-hint"
                 >
                   {t('leave.calendarWorkdaysHint', {
                     workdays: String(leaveSpanMetrics.workdays),
-                    holidays: String(leaveSpanMetrics.excludedHolidays),
-                    compensatory: String(leaveSpanMetrics.compensatoryWorkdays),
+                    holidays: String(leaveSpanMetrics.excludedHolidayCount),
+                    compensatory: String(leaveSpanMetrics.compensatoryWorkdayCount),
                   })}
                 </p>
               )}

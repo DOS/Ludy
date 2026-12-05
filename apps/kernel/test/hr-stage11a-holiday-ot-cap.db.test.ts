@@ -215,13 +215,37 @@ suite('HR Stage 11A org holiday calendar & annual 200h/300h overtime cap (#6513)
     const o1 = await setupOrg();
     const o2 = await setupOrg();
 
-    // 1. Default annual cap is 200h; unguarded direct SQL UPDATE on tenant.hr_overtime_annual_cap_hours fails trigger guard.
+    // 1. Default annual cap is 200h; DB trigger blocks member & worker system context from toggling hr_overtime_annual_cap_hours directly.
     const initialSettings = await o1.query<HrOvertimeSettings>(o1.staff, 'hr.overtime.settings.get', {});
     expect(initialSettings.annualCapHours).toBe(200);
 
-    await expect(
-      adminPool.query(`UPDATE ludy_kernel.tenant SET hr_overtime_annual_cap_hours = 300 WHERE org_id = $1`, [o1.orgId]),
-    ).rejects.toMatchObject({ code: 'P0001' });
+    const capClient = await appPool.connect();
+    try {
+      await capClient.query('BEGIN');
+      await enterUser(capClient, o1.staff, o1.orgId);
+      await expect(
+        capClient.query('UPDATE ludy_kernel.tenant SET hr_overtime_annual_cap_hours = 300 WHERE org_id = $1::uuid', [
+          o1.orgId,
+        ]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/HR_OVERTIME_CAP_SETTINGS_FORBIDDEN/) });
+    } finally {
+      await capClient.query('ROLLBACK').catch(() => undefined);
+      capClient.release();
+    }
+
+    const wClient = await workerPool.connect();
+    try {
+      await wClient.query('BEGIN');
+      await wClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o1.orgId]);
+      await expect(
+        wClient.query('UPDATE ludy_kernel.tenant SET hr_overtime_annual_cap_hours = 300 WHERE org_id = $1::uuid', [
+          o1.orgId,
+        ]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/HR_OVERTIME_CAP_SETTINGS_FORBIDDEN/) });
+    } finally {
+      await wClient.query('ROLLBACK').catch(() => undefined);
+      wClient.release();
+    }
 
     // 2. Org holiday override CRUD + RLS isolation.
     const holidayOv = await o1.exec<HrOrgHolidayOverrideView>(o1.owner, 'hr.attendance.holidays.upsert', {
@@ -253,7 +277,9 @@ suite('HR Stage 11A org holiday calendar & annual 200h/300h overtime cap (#6513)
     // Linked staff reads own entity overrides via self.holidays.list; manager reads via attendance.holidays.list.
     const selfList = await o1.query<HrSelfHolidayListResult>(o1.staff, 'hr.self.holidays.list', { year: 2026 });
     expect(selfList.overrides).toHaveLength(2);
-    expect(selfList.holidays.some((h) => h.date === '2026-11-18' && h.isOverride && h.kind === 'holiday')).toBe(true);
+    expect(selfList.holidays.some((h) => h.date === '2026-11-18' && h.source === 'org_holiday' && h.kind === 'holiday')).toBe(
+      true,
+    );
 
     const adminList = await o1.query<HrOrgHolidayListResult>(o1.admin, 'hr.attendance.holidays.list', {
       year: 2026,
@@ -262,11 +288,11 @@ suite('HR Stage 11A org holiday calendar & annual 200h/300h overtime cap (#6513)
     expect(adminList.overrides).toHaveLength(2);
 
     // Direct Postgres RLS probe: unlinked member, viewer, and org2 owner see 0 rows on o1 overrides.
-    const probeRows = async (userId: string, orgId: string, role: 'member' | 'viewer' | 'owner') => {
+    const probeRows = async (userId: string, orgId: string) => {
       const client = await appPool.connect();
       try {
         await client.query('BEGIN');
-        await enterUser(client, { userId, orgId, role });
+        await enterUser(client, userId, orgId);
         const res = await client.query<{ id: string }>(
           `SELECT id FROM ludy_hr.org_holiday_override WHERE org_id = $1`,
           [o1.orgId],
@@ -277,10 +303,10 @@ suite('HR Stage 11A org holiday calendar & annual 200h/300h overtime cap (#6513)
         client.release();
       }
     };
-    expect(await probeRows(o1.staff, o1.orgId, 'member')).toHaveLength(2);
-    expect(await probeRows(o1.unlinkedMember, o1.orgId, 'member')).toHaveLength(0);
-    expect(await probeRows(o1.viewer, o1.orgId, 'viewer')).toHaveLength(0);
-    expect(await probeRows(o2.owner, o2.orgId, 'owner')).toHaveLength(0);
+    expect(await probeRows(o1.staff, o1.orgId)).toHaveLength(2);
+    expect(await probeRows(o1.unlinkedMember, o1.orgId)).toHaveLength(0);
+    expect(await probeRows(o1.viewer, o1.orgId)).toHaveLength(0);
+    expect(await probeRows(o2.owner, o2.orgId)).toHaveLength(0);
 
     // 3. Leave request spanning 2026-11-18..2026-11-22 reports effectiveWorkdays = 4, excludedHolidayCount = 1, compensatoryWorkdayCount = 1.
     const leaveSubmit = await o1.exec<HrSelfLeaveSubmitResult>(o1.staff, 'hr.self.leave.request_submit', {
@@ -290,7 +316,7 @@ suite('HR Stage 11A org holiday calendar & annual 200h/300h overtime cap (#6513)
       days: '4',
       reason: 'Nghỉ tuần có lễ công ty và ngày làm bù',
     });
-    expect(leaveSubmit.effectiveWorkdays).toBe('4');
+    expect(leaveSubmit.effectiveWorkdays).toBe(4);
     expect(leaveSubmit.excludedHolidayCount).toBe(1);
     expect(leaveSubmit.compensatoryWorkdayCount).toBe(1);
 
@@ -314,7 +340,7 @@ suite('HR Stage 11A org holiday calendar & annual 200h/300h overtime cap (#6513)
       note: 'Làm đủ ngày làm bù Chủ nhật',
     });
 
-    const payRun = await o1.exec<HrRunWritten>(o1.owner, 'hr.payroll.run.create', {
+    const payRun = await o1.exec<HrRunWritten>(o1.owner, 'hr.payroll.run.open', {
       legalEntityId: o1.defaultLeId,
       month: '2026-11',
       workingDays: '26',
@@ -456,7 +482,32 @@ suite('HR Stage 11A org holiday calendar & annual 200h/300h overtime cap (#6513)
       kind: 'holiday',
       label: 'Ngày nghỉ riêng Org 2',
     });
-    await purgeOrg(workerRt, o1.orgId);
+    const dayMs = 24 * 60 * 60 * 1000;
+    const pClient = await adminPool.connect();
+    try {
+      await pClient.query('BEGIN');
+      await pClient.query('SET LOCAL session_replication_role = replica');
+      await pClient.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o1.orgId]);
+      await pClient.query('COMMIT');
+      await pClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}')`,
+        [
+          o1.orgId,
+          new Date(Date.now() - 40 * dayMs),
+          o1.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+    } finally {
+      pClient.release();
+    }
+    const purged = await purgeOrg(workerRt, 30, { ref: o1.orgId, reason: 'Stage 11A cleanup' });
+    expect(purged.kind).toBe('purged');
 
     const o1Left = await adminPool.query<{ id: string }>(
       `SELECT id FROM ludy_hr.org_holiday_override WHERE org_id = $1`,

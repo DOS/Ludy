@@ -884,18 +884,20 @@ describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
     expect(resolveEffectiveDayKind('2026-11-22', overrides)).toBe('normal_day');
 
     const effective2026 = listEffectiveHolidaysForYear(2026, overrides);
-    expect(effective2026.some((h) => h.date === '2026-11-18' && h.isOverride && h.kind === 'holiday')).toBe(true);
-    expect(effective2026.some((h) => h.date === '2026-11-22' && h.isOverride && h.kind === 'compensatory_workday')).toBe(
-      true,
-    );
+    expect(effective2026.some((h) => h.date === '2026-11-18' && h.source === 'org_holiday' && h.kind === 'holiday')).toBe(true);
+    expect(
+      effective2026.some(
+        (h) => h.date === '2026-11-22' && h.source === 'org_compensatory_workday' && h.kind === 'compensatory_workday',
+      ),
+    ).toBe(true);
 
     // 2026-11-18..2026-11-22: Wed(hol), Thu(work), Fri(work), Sat(work), Sun(compensatory workday) -> 4 workdays, 1 holiday
     const leaveSpan = countEffectiveLeaveWorkdays('2026-11-18', '2026-11-22', overrides);
     expect(leaveSpan).toEqual({
-      spanDays: 5,
+      totalDays: 5,
       workdays: 4,
-      excludedHolidays: 1,
-      compensatoryWorkdays: 1,
+      excludedHolidayCount: 1,
+      compensatoryWorkdayCount: 1,
     });
 
     // Anomalies: org holiday flagged as holiday_work; compensatory Sunday is normal workday (not weekend_work)
@@ -949,7 +951,7 @@ describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
     });
     expect(rollup.workedDays).toBe('1');
     expect(rollup.overtime).toEqual([
-      { dayKind: 'holiday', period: 'day', hours: '4' },
+      { dayKind: 'holiday', night: false, hours: '4' },
     ]);
   });
 });
