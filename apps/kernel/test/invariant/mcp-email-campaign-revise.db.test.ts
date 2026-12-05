@@ -492,7 +492,7 @@ suite('Uy revises its own sent-back Email campaign draft, and only that (#6590)'
       expect(JSON.stringify(out)).not.toContain(users.admin!);
       expect(JSON.stringify(out)).not.toContain(HASH);
       expect(Object.keys(first)).not.toContain('contentHash');
-      expect(out.drafts[0]!.sentBackAt >= out.drafts[1]!.sentBackAt).toBe(true);
+      expect(String(out.drafts[0]!.sentBackAt) >= String(out.drafts[1]!.sentBackAt)).toBe(true);
     });
 
     it('returns the blocks without hidden, bidirectional or control characters, keeping the line breaks', async () => {
