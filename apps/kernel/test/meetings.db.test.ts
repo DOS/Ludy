@@ -1890,7 +1890,7 @@ suite('meetings module database integration tests (#2576)', () => {
         meetingIds.push(mId);
         await c.query(
           `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
-           VALUES ($1, $2, 'Cuộc họp đã nhập', 'vi', $3, 'attendees', 'recording', 'platform_notice', $3, now(), '2026-11-v1', current_date + 30, current_date + 365)`,
+           VALUES ($1, $2, 'Cuộc họp đã nhập', 'vi', $3, 'attendees', 'ready', 'platform_notice', $3, now(), '2026-11-v1', current_date + 30, current_date + 365)`,
           [orgId, mId, userIds.get('recorder')],
         );
         await c.query(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'failed', meeting_id = $2, error_code = 'timeout' WHERE id = $1`, [recId, mId]);
