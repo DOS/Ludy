@@ -104,6 +104,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.media.discard',
       'meetings.transcript.draft_store',
       'meetings.transcript.correct',
+      'meetings.transcript.merge_lines',
       'meetings.transcript.replace_word',
       'meetings.transcript.word_lookalikes_start',
       'meetings.transcript.redact',
