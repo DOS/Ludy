@@ -104,12 +104,14 @@ const REACHABLE = [
   // actorOrigin; all tainted) for a company grant's owner or admin holding `ludy.engage.write` only; never private notes, member names/emails, raw actor ids, unlisted kinds, or another org's records.
   // Pinned in test/invariant/mcp-party-timeline.db.test.ts.
   'kernel.mcp.party_timeline:ludy.read',
-  // The CRM records: deals and quotes for every role (the CRM tables carry the org policy only, so a member-bound grant reads the whole org's, as that member does in the app); the bookings, a guest's
-  // contact details, for a company grant only. Pinned in engage-mcp-crm.db.test.ts.
+  // The CRM records: deals, quotes and sales orders for every role (the CRM tables carry the org policy only, so a member-bound grant reads the whole org's, as that member does in the app); the bookings, a guest's
+  // contact details, for a company grant only. Pinned in engage-mcp-crm.db.test.ts and mcp-sales-orders.db.test.ts.
   'crm.mcp.deals:ludy.read',
   'crm.mcp.deal:ludy.read',
   'crm.mcp.quotes:ludy.read',
   'crm.mcp.quote:ludy.read',
+  'crm.mcp.sales_orders:ludy.read',
+  'crm.mcp.sales_order:ludy.read',
   'crm.mcp.bookings:ludy.read',
   // The free times of the booking event types (#6490), for a company grant's owner or admin only: per active type its id, slug, title, duration, assignment, location kind, the lead host's zone and at most three
   // free slots, the slots the public booking page offers; never a host or co-host id, a location value, a description, a booking, a guest or a busy event. Pinned in engage-mcp-crm.db.test.ts.
@@ -200,12 +202,8 @@ const ADS_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6625 step 1.
 
-// The CRM sales order reads for Dy (#6707, owner decision 2026-12-05), step 0 of the two-step landing: this list lets the names in before their queries exist, so the base copy of this test does not
-// reject them in the next PR (it lets a name in and does not require it). `crm.mcp.sales_orders` (`ludy_sales_orders_list`): bounded paged summary of the org's sales orders with batch-counted lines and
-// non-reversed deliveries; `crm.mcp.sales_order` (`ludy_sales_order`): single order summary, buyer (`kind`, scrubbed `name`, `taxCode`), `acceptedVia`, scrubbed `cancelReason`, lines, and deliveries. Both carry
-// `tainted: true`, format amounts as decimal strings, and omit `buyer.address`, `buyer.email`, `issuerEntityId`, `createdBy`, `cancelledBy`, and `stockItemId`. Their projection pins land under test/invariant/
-// with Step 1 and graduate both names into REACHABLE.
-const CRM_READS: readonly string[] = ['crm.mcp.sales_orders:ludy.read', 'crm.mcp.sales_order:ludy.read'];
+// Graduated into REACHABLE in #6707 step 1; pinned in test/invariant/mcp-sales-orders.db.test.ts.
+const CRM_READS: readonly string[] = [];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.

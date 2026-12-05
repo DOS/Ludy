@@ -25277,6 +25277,8 @@ export const en = {
         deals: 'Let an AI app list the deals',
         quote: 'Let an AI app read one quote with its lines',
         quotes: 'Let an AI app list the quotes',
+        sales_order: 'Let an AI app read one sales order with its lines and delivery status',
+        sales_orders: 'Let an AI app list the sales orders and delivery progress',
       },
     },
     finance: {

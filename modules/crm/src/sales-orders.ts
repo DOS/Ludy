@@ -47,7 +47,7 @@ function userOf(actor: QueryContext['actor']): string {
 const iso = (value: Date | string): string => new Date(value).toISOString();
 const day = (value: Date | string): string => (typeof value === 'string' ? value.slice(0, 10) : value.toISOString().slice(0, 10));
 const quoteNotFound = () => new DomainError('QUOTE_NOT_FOUND', 404, 'Không tìm thấy báo giá này');
-const orderNotFound = () => new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
+export const orderNotFound = () => new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
 const stale = () => new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
 
 // The date a person gives for "the customer said yes on": a real calendar day, never after today in Vietnam.
@@ -306,7 +306,7 @@ function summary(r: OrderRow): SalesOrderSummary {
 }
 
 // A buyer with a tax code is a business; one without is a consumer (the invoice's own rule for the buyer fields).
-const buyerOf = (r: { buyer_name: string; buyer_tax_code: string | null; buyer_address: string | null; buyer_email: string | null }): SalesOrderBuyer => ({
+export const buyerOf = (r: { buyer_name: string; buyer_tax_code: string | null; buyer_address: string | null; buyer_email: string | null }): SalesOrderBuyer => ({
   kind: r.buyer_tax_code ? 'business' : 'consumer',
   name: r.buyer_name,
   taxCode: r.buyer_tax_code,
@@ -314,7 +314,7 @@ const buyerOf = (r: { buyer_name: string; buyer_tax_code: string | null; buyer_a
   email: r.buyer_email,
 });
 
-async function loadLines(ctx: Reader, orderId: string) {
+export async function loadLines(ctx: Reader, orderId: string) {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.sales_order_line')
     .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'])
@@ -338,7 +338,7 @@ async function loadLines(ctx: Reader, orderId: string) {
 }
 
 // The deliveries of an order's lines, by line: the day it was delivered, and whether the mark was taken back. A line with no delivery row is not delivered.
-async function loadDeliveries(ctx: Reader, orderId: string): Promise<SalesOrderDelivery[]> {
+export async function loadDeliveries(ctx: Reader, orderId: string): Promise<SalesOrderDelivery[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.sales_order_delivery as d')
     .leftJoin('ludy_crm.sales_order_delivery as r', (j) => j.onRef('r.org_id', '=', 'd.org_id').onRef('r.reverses_id', '=', 'd.id').on('r.kind', '=', 'reversal'))

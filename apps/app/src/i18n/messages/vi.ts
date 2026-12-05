@@ -25281,6 +25281,8 @@ export const vi = {
         deals: 'Cho ứng dụng AI xem danh sách cơ hội bán hàng',
         quote: 'Cho ứng dụng AI xem một báo giá cùng các dòng của nó',
         quotes: 'Cho ứng dụng AI xem danh sách báo giá',
+        sales_order: 'Cho ứng dụng AI xem một đơn hàng cùng các dòng và trạng thái giao hàng',
+        sales_orders: 'Cho ứng dụng AI xem danh sách đơn hàng và tiến độ giao hàng',
       },
     },
     finance: {
