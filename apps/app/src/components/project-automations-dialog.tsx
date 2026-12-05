@@ -687,6 +687,7 @@ export function ProjectAutomationsDialog({
                           {condField === 'custom_field' ? (
                             <div className="flex gap-1">
                               <NativeSelect
+                                aria-label={t('automations.conditionFields.custom_field')}
                                 value={condCustomFieldId}
                                 onChange={(e) => setCondCustomFieldId(e.target.value)}
                               >
@@ -880,7 +881,11 @@ export function ProjectAutomationsDialog({
                           ))}
                         </NativeSelect>
                         {notifyTarget === 'specific_member' && (
-                          <NativeSelect value={actionUserId} onChange={(e) => setActionUserId(e.target.value)}>
+                          <NativeSelect
+                            aria-label={t('automations.form.actionSpecificMemberLabel')}
+                            value={actionUserId}
+                            onChange={(e) => setActionUserId(e.target.value)}
+                          >
                             {members.map((m) => (
                               <NativeSelectOption key={m.userId} value={m.userId}>
                                 {m.displayName ?? m.email ?? m.userId}
@@ -1081,10 +1086,11 @@ export function ProjectAutomationsDialog({
                         {prop.status === 'pending' && canWrite && (
                           <div className="flex flex-wrap items-center gap-2 pt-1">
                             <Input
+                              aria-label={t('automations.proposals.notePlaceholder')}
                               value={decisionNotes[prop.id] ?? ''}
                               onChange={(e) => setDecisionNotes((prev) => ({ ...prev, [prop.id]: e.target.value }))}
                               placeholder={t('automations.proposals.notePlaceholder')}
-                              className="h-9 min-w-44 flex-1"
+                              className="min-h-11 min-w-44 flex-1 sm:min-h-9"
                               maxLength={500}
                             />
                             <Button

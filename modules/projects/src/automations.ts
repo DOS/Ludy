@@ -22,12 +22,12 @@ import {
   zProjectAutomationDispatchInput,
   zProjectAutomationDraftRuleInput,
   zProjectAutomationProposalApproveResult,
-  zProjectAutomationProposalCreateInput,
-  zProjectAutomationProposalDecideInput,
+  zProjectAutomationProposalCreateFields,
+  zProjectAutomationProposalDecideFields,
   zProjectAutomationProposalsListInput,
-  zProjectAutomationRuleCreateInput,
-  zProjectAutomationRuleDeleteInput,
-  zProjectAutomationRuleUpdateInput,
+  zProjectAutomationRuleCreateFields,
+  zProjectAutomationRuleDeleteFields,
+  zProjectAutomationRuleUpdateFields,
   zProjectAutomationRulesListInput,
   zProjectAutomationRunsListInput,
   zProjectAutomationVySuggestInput,
@@ -325,7 +325,7 @@ function vyActionToProposalType(actionType: ProjectAutomationAction['type']): Vy
 
 function isPgRuleLimitError(error: unknown): boolean {
   const pg = error as { code?: string; message?: string } | null | undefined;
-  return pg?.code === 'P0001' && typeof pg.message === 'string' && pg.message.includes('PROJECT_AUTOMATION_RULE_LIMIT');
+  return (pg?.code === '22023' || pg?.code === 'P0001') && typeof pg.message === 'string' && pg.message.includes('PROJECT_AUTOMATION_RULE_LIMIT');
 }
 
 function isTaskCheckedOut(checkoutRunId: string | null, lockExpiresAt: Date | string | null, now: Date): boolean {
@@ -1006,7 +1006,7 @@ export const projectAutomationRulesList = defineQuery({
 
 export const projectAutomationRuleCreate = defineCommand({
   name: 'projects.automation.rule.create',
-  input: zProjectAutomationRuleCreateInput,
+  input: zProjectAutomationRuleCreateFields,
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
@@ -1128,7 +1128,7 @@ export const projectAutomationRuleCreate = defineCommand({
 
 export const projectAutomationRuleUpdate = defineCommand({
   name: 'projects.automation.rule.update',
-  input: zProjectAutomationRuleUpdateInput,
+  input: zProjectAutomationRuleUpdateFields,
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
@@ -1273,7 +1273,7 @@ export const projectAutomationRuleUpdate = defineCommand({
 
 export const projectAutomationRuleDelete = defineCommand({
   name: 'projects.automation.rule.delete',
-  input: zProjectAutomationRuleDeleteInput,
+  input: zProjectAutomationRuleDeleteFields,
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
@@ -1402,7 +1402,7 @@ export const projectAutomationProposalsList = defineQuery({
 
 export const projectAutomationProposalCreate = defineCommand({
   name: 'projects.automation.proposal.create',
-  input: zProjectAutomationProposalCreateInput,
+  input: zProjectAutomationProposalCreateFields,
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
@@ -1558,7 +1558,7 @@ const zApproveSummarizeThreadPayload = z.strictObject({
 
 export const projectAutomationProposalApprove = defineCommand({
   name: 'projects.automation.proposal.approve',
-  input: zProjectAutomationProposalDecideInput,
+  input: zProjectAutomationProposalDecideFields,
   risk: 'R2',
   sideEffect: 'external',
   access: WRITERS,
@@ -1621,7 +1621,7 @@ export const projectAutomationProposalApprove = defineCommand({
       case 'send_portal_reply': {
         const parsed = zApprovePortalReplyPayload.safeParse(payload);
         if (!parsed.success) throw invalidProposal('Thiếu thông tin phản hồi cổng khách hàng để gửi');
-        await ctx.run('projects.portal.feedback_reply', {
+        await ctx.run('projects.portal.feedback.reply', {
           feedbackId: parsed.data.feedbackId,
           replyBody: parsed.data.replyBody,
         });
@@ -1708,7 +1708,7 @@ export const projectAutomationProposalApprove = defineCommand({
       case 'draft_portal_reply': {
         const parsed = zApproveDraftUpdatePayload.safeParse(payload);
         if (parsed.success && parsed.data.feedbackId && parsed.data.replyBody) {
-          await ctx.run('projects.portal.feedback_reply', {
+          await ctx.run('projects.portal.feedback.reply', {
             feedbackId: parsed.data.feedbackId,
             replyBody: parsed.data.replyBody,
           });
@@ -1835,7 +1835,7 @@ export const projectAutomationProposalApprove = defineCommand({
 
 export const projectAutomationProposalReject = defineCommand({
   name: 'projects.automation.proposal.reject',
-  input: zProjectAutomationProposalDecideInput,
+  input: zProjectAutomationProposalDecideFields,
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
@@ -2068,7 +2068,7 @@ export const projectAutomationVySuggestSource = defineQuery({
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
         .where('revoked_at', 'is', null)
-        .where('expires_at', '>', ctx.now)
+        .where('expires_at', '>', new Date())
         .orderBy('created_at', 'asc')
         .orderBy('id', 'asc')
         .executeTakeFirst(),
@@ -2289,7 +2289,7 @@ export const projectAutomationDispatch = defineCommand({
     let evaluated = 0;
     let applied = 0;
     let deferredLocked = 0;
-    let skipped = 0;
+    let skippedRuns = 0;
     const pendingWebhooks: ProjectAutomationPendingWebhook[] = [];
     const pendingWakes: ProjectAutomationPendingWake[] = [];
     const pendingVyActions: ProjectAutomationDispatchResult['pendingVyActions'] = [];
@@ -2349,7 +2349,7 @@ export const projectAutomationDispatch = defineCommand({
         evaluated += 1;
 
         if (depth > PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
-          skipped += 1;
+          skippedRuns += 1;
           await recordAutomationRun(ctx, {
             projectId: projectRow.id,
             ruleId: rule.id,
@@ -2368,7 +2368,7 @@ export const projectAutomationDispatch = defineCommand({
         const actions = asArray<ProjectAutomationAction>(rule.actions);
 
         if (!evaluateRuleConditions(conditions, taskState, fieldValues, input.overdueDays, ctx.now)) {
-          skipped += 1;
+          skippedRuns += 1;
           await recordAutomationRun(ctx, {
             projectId: projectRow.id,
             ruleId: rule.id,
@@ -2706,7 +2706,7 @@ export const projectAutomationDispatch = defineCommand({
         }
 
         if (actionErrorCode !== null) {
-          skipped += 1;
+          skippedRuns += 1;
           await recordAutomationRun(ctx, {
             projectId: projectRow.id,
             ruleId: rule.id,
@@ -2843,14 +2843,14 @@ export const projectAutomationDispatch = defineCommand({
       evaluated,
       applied,
       deferredLocked,
-      skippedCount: skipped,
+      skippedRuns,
     });
 
     return {
       evaluated,
       applied,
       deferredLocked,
-      skipped,
+      skipped: skippedRuns,
       pendingWebhooks,
       pendingWakes,
       pendingVyActions,

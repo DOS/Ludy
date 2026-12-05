@@ -250,14 +250,14 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
       rules.push(res.rule);
     }
 
-    await expect(
+      await expect(
       exec(owner.userId, org.orgId, 'projects.automation.rule.create', {
         projectId,
         name: 'Overflow Enabled 26',
         triggerEvent: 'task.created',
         actions: [{ type: 'set_priority', priority: 'high' }],
       }),
-    ).rejects.toMatchObject({ code: 'PROJECT_AUTOMATION_RULES_MAX', status: 409 });
+    ).rejects.toMatchObject({ code: 'PROJECT_AUTOMATION_RULE_LIMIT', status: 422 });
 
     // Creating disabled 26th succeeds, and disabling 1 frees an enabled slot.
     const disabled26 = await exec<{ rule: ProjectAutomationRuleView }>(owner.userId, org.orgId, 'projects.automation.rule.create', {
@@ -288,7 +288,7 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
         ruleId: rules[0]!.id,
         enabled: true,
       }),
-    ).rejects.toMatchObject({ code: 'PROJECT_AUTOMATION_RULES_MAX', status: 409 });
+    ).rejects.toMatchObject({ code: 'PROJECT_AUTOMATION_RULE_LIMIT', status: 422 });
 
     const listed = await query<ProjectAutomationRulesListResult>(member.userId, org.orgId, 'projects.automation.rule.list', {
       projectId,
