@@ -590,7 +590,7 @@ describe('org-wide live minutes links list in MinutesLinkSwitchCard (#4952)', ()
     expect(enHtml).toContain('Made by Chị Lan');
     expect(enHtml).toContain('2 views');
     expect(enHtml).not.toContain('0 views');
-    expect(enHtml).not.toContain('Not viewed yet');
+    expect(enHtml).not.toContain('Not opened yet');
     expect(enHtml).toContain('aria-label="Revoke link for Private meeting made');
 
     const unreadableOnlyVi = switchWithOrgList(
