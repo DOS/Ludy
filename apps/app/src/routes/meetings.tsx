@@ -572,7 +572,7 @@ export function MeetingsPage() {
   const sampleMeeting = useMemo(() => getSampleMeetingData(locale), [locale]);
   const todayAgendaQuery = useQuery({
     ...orpc.meetings.today.facts.queryOptions({ input: {} }),
-    enabled: meetingsOn,
+    enabled: meetingsOn && activeTab === 'today',
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });

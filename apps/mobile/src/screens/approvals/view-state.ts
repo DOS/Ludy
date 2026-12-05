@@ -397,6 +397,14 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Lịch hẹn ngày mai lúc {time}',
     en: 'Appointment tomorrow at {time}',
   },
+  'crm.bookingPrepared': {
+    vi: 'Lịch hẹn lúc {time}: Dy đã chuẩn bị bản tóm tắt cho bạn',
+    en: 'Appointment at {time}: Dy has prepared a brief for you',
+  },
+  'crm.bookingTomorrowPrepared': {
+    vi: 'Lịch hẹn ngày mai lúc {time}: Dy đã chuẩn bị bản tóm tắt cho bạn',
+    en: 'Appointment tomorrow at {time}: Dy has prepared a brief for you',
+  },
   'wake.unanswered': {
     vi: '{count}{plus} hội thoại đã chờ quá {hours} giờ chưa được trả lời',
     en: '{count}{plus} conversation(s) waited over {hours} hour(s) without a reply',

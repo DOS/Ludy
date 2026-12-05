@@ -2,7 +2,9 @@
 // and how a VAT period reads.
 import { describe, expect, it } from 'vitest';
 import {
+  CONNECTION_ATTENTION_REASONS,
   GROUPABLE_KINDS,
+  connectionAttentionReason,
   filterNotifications,
   formatRelativeNotificationTime,
   groupNotifications,
@@ -89,8 +91,8 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { direction: 'sale', period: '2026-09' }, legalEntityId: entityB })).toEqual({ to: 'portal', sale: true, legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { legalEntityId: entityB } })).toEqual({ to: 'portal', legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.period_closing', subjectId: null, detail: {} })).toEqual({ to: 'ledger' });
-    // The notice of a bank feed connection that expired opens the bank screen, where it is connected again (#6549).
-    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'bank_sepay', reason: 'expired' } })).toEqual({ to: 'bank' });
+    // The notice of a bank feed connection that needs a person opens Settings > Connections, where it is connected again (#6549; slice 1a wrongly opened the bank screen).
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'bank_sepay', reason: 'expired' } })).toEqual({ to: 'connections' });
     expect(notificationTarget({ kind: 'notes.todo_due', subjectId: id, detail: {} })).toEqual({ to: 'myWork' });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: id, detail: {} })).toEqual({ to: 'project', id });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
@@ -336,5 +338,28 @@ describe('keyboard row navigation, focus restoration, and relative time', () => 
     expect(enText).toBeTruthy();
     expect(viText).not.toMatch(/[\u2013\u2014]/);
     expect(enText).not.toMatch(/[\u2013\u2014]/);
+  });
+});
+
+describe('the notice of a connection that needs a person (#6549)', () => {
+  it('has its own message in both languages for every reason, and a general one for a reason it does not know', () => {
+    for (const reason of CONNECTION_ATTENTION_REASONS) {
+      const key = `connection_attention_${reason}` as keyof typeof vi.notifications.text;
+      expect(vi.notifications.text[key], reason).toBeTruthy();
+      expect(en.notifications.text[key as keyof typeof en.notifications.text], reason).toBeTruthy();
+      expect(connectionAttentionReason(reason)).toBe(reason);
+    }
+    expect(vi.notifications.text.connection_attention_other).toBeTruthy();
+    expect(en.notifications.text.connection_attention_other).toBeTruthy();
+    // The button of the new target (#6549) has its label in both locales.
+    expect(vi.notifications.detail.actions.connections).toBeTruthy();
+    expect(en.notifications.detail.actions.connections).toBeTruthy();
+    expect(connectionAttentionReason('something_new')).toBe('other');
+    expect(connectionAttentionReason(undefined)).toBe('other');
+    expect(connectionAttentionReason('')).toBe('other');
+  });
+
+  it('names the reasons a bank feed can end a pull in, no more and no fewer than the bank feed outcomes and the expiry', () => {
+    expect([...CONNECTION_ATTENTION_REASONS].sort()).toEqual(['bad_page', 'clock', 'config', 'credentials', 'expired', 'rate_limited', 'too_many_lines', 'upstream']);
   });
 });

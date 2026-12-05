@@ -263,7 +263,7 @@ suite('module enablement on PostgreSQL (plan Decision 12, ADR-0031)', () => {
     const kernel = createKernel(config, { ...defaultAdapters(config), identity, ai: null, storage });
     expect(kernel.modules).toEqual(['kernel']);
     // As an earlier run with finance and notes left them (#1471): their cron schedules, and a tick each queued.
-    const crons = [QUEUES.periodBalanceVerify, QUEUES.crmImportExpire, QUEUES.crmDealStale, QUEUES.notesTrash, QUEUES.notesRemind, QUEUES.adsSync, QUEUES.emailDomainCheck];
+    const crons = [QUEUES.periodBalanceVerify, QUEUES.crmImportExpire, QUEUES.crmDealStale, QUEUES.crmBookingPrep, QUEUES.notesTrash, QUEUES.notesRemind, QUEUES.adsSync, QUEUES.emailDomainCheck];
     for (const queue of crons) {
       await adminQuery("INSERT INTO ludy_jobs.schedule (name, cron) VALUES ($1, '0 3 * * *') ON CONFLICT DO NOTHING", [queue]);
       await adminQuery('INSERT INTO ludy_jobs.job (name) VALUES ($1)', [queue]);
@@ -403,6 +403,9 @@ suite('module enablement on PostgreSQL (plan Decision 12, ADR-0031)', () => {
       expect(scheduled?.n).toBe('1');
       const [staleScheduled] = await adminQuery<{ n: string }>('SELECT count(*)::text AS n FROM ludy_jobs.schedule WHERE name = $1', [QUEUES.crmDealStale]);
       expect(staleScheduled?.n).toBe('1');
+      // Dy's booking brief sweep (#6512) is scheduled with the module too.
+      const [prepScheduled] = await adminQuery<{ n: string }>('SELECT count(*)::text AS n FROM ludy_jobs.schedule WHERE name = $1', [QUEUES.crmBookingPrep]);
+      expect(prepScheduled?.n).toBe('1');
     } finally {
       await stop();
     }

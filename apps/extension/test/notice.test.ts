@@ -49,9 +49,10 @@ describe('recording notice in the popup', () => {
     for (const strings of [ENGLISH, VIETNAMESE]) expect(Object.keys(strings.lostReasons).sort()).toEqual([...CONTRACT_REASONS].sort());
   });
 
-  it('both languages of the popup label the draft status and the copy button', () => {
+  it('both languages of the popup label the draft status without internal issue numbers and label the copy button', () => {
     for (const strings of [ENGLISH, VIETNAMESE]) {
-      expect(strings.noticeDraft).toContain('#2585');
+      expect(strings.noticeDraft).not.toContain('#2585');
+      expect(strings.noticeDraft).toMatch(/luật sư|legal review/i);
       expect(strings.noticeCopy.length).toBeGreaterThan(0);
       expect(strings.consentMethods.in_call_chat.length).toBeGreaterThan(0);
     }

@@ -55,7 +55,7 @@ const dayOf = (value: Date | string): string => (typeof value === 'string' ? val
 // The org's N: the setting, or the product's default while it has none.
 export async function staleDays(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<DealSetting> {
   const row = await ctx.trx.selectFrom('ludy_crm.deal_setting').select('stale_days').where('org_id', '=', ctx.orgId).executeTakeFirst();
-  return row ? { staleDays: row.stale_days, isDefault: false } : { staleDays: DEAL_STALE_DAYS_DEFAULT, isDefault: true };
+  return row ? { staleDays: row.stale_days, isDefault: row.stale_days === DEAL_STALE_DAYS_DEFAULT } : { staleDays: DEAL_STALE_DAYS_DEFAULT, isDefault: true };
 }
 
 // Closes the open next step of a deal whose own change made it moot, in the transaction of the command that changed it. Answers how many it closed (the commands that edit, move or close a deal ignore it); `only` limits it to steps of those reasons.

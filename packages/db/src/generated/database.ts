@@ -733,6 +733,11 @@ export interface CrmBookingTable {
   deal_link_source: string | null;
   manage_ask_window_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   manage_ask_count: Generated<number>;
+  prep_starts_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  prep_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  prep_state: string | null;
+  prep_summary: string | null;
+  prep_points: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_crm.deal_next_step */
@@ -759,6 +764,7 @@ export interface CrmDealSettingTable {
   set_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  booking_prep_on: Generated<boolean>;
 }
 
 /** ludy_crm.deal */

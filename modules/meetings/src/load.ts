@@ -23,7 +23,7 @@ import {
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vnDay, vnDayStart } from './retention.ts';
-import { openItemsOf } from './series.ts';
+import { openItemsOfBatch } from './series.ts';
 import { occupiedMinutes } from './today.ts';
 import { userOf } from './transcript.ts';
 
@@ -201,11 +201,19 @@ export const loadWeek = defineQuery({
 
     const weekMeetings = weekRows.map(held);
     const members = memberFigures(weekMeetings, readers);
-    const series: LoadSeries[] = [];
-    for (const [seriesId, rows] of candidates) {
+    const prepared = candidates.map(([seriesId, rows]) => {
       const meetings: SeriesMeeting[] = rows.map((row) => ({ ...held(row), title: row.title, orgWide: row.visibility === 'org', readers: new Set(readers.get(row.id) ?? []).size, published: published.has(row.id) }));
       const [first, second] = [...meetings].sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime() || (a.id < b.id ? 1 : -1));
-      const open: [number, number] = [first ? (await openItemsOf(ctx.trx, ctx.orgId, first.id)).length : 0, second ? (await openItemsOf(ctx.trx, ctx.orgId, second.id)).length : 0];
+      return { seriesId, meetings, first, second };
+    });
+    const openByMeeting = await openItemsOfBatch(
+      ctx.trx,
+      ctx.orgId,
+      prepared.flatMap(({ first, second }) => [...(first ? [first.id] : []), ...(second ? [second.id] : [])]),
+    );
+    const series: LoadSeries[] = [];
+    for (const { seriesId, meetings, first, second } of prepared) {
+      const open: [number, number] = [first ? (openByMeeting.get(first.id) ?? []).length : 0, second ? (openByMeeting.get(second.id) ?? []).length : 0];
       const assessed = assessSeries(seriesId, meetings, open);
       if (assessed) series.push(assessed);
     }
