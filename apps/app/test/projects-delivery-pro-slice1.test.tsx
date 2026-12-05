@@ -393,8 +393,8 @@ describe('Projects Delivery Pro Slice 1 (#6486)', () => {
     expect(viHtml).toContain('data-testid="project-issue-type-filter"');
     expect(viHtml).toContain(catalog('vi').projects.softwareMeta.filters.priorityAll);
     expect(viHtml).toContain(catalog('vi').projects.softwareMeta.filters.issueTypeAll);
-    expect(viHtml).not.toContain('id="project-priority-filter"');
-    expect(viHtml).not.toContain('id="project-issue-type-filter"');
+    expect(viHtml).not.toMatch(/(?:^|\s)id="project-priority-filter"/);
+    expect(viHtml).not.toMatch(/(?:^|\s)id="project-issue-type-filter"/);
     expect(viHtml).toContain('min-h-11');
 
     const enHtml = renderToStaticMarkup(wrap('en', <ProjectDetailView initialView="board" />));
