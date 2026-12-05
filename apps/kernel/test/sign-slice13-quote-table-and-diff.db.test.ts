@@ -287,23 +287,70 @@ suite('eSign Slice 13a: quote table instantiate, CRM prefill, and redline diff (
       'items_grand_total',
     ];
 
+    const convertJobId = randomUUID();
+    await rt.execute(
+      'sign.docx_convert.request',
+      { jobId: convertJobId, sha256: docxSha, sizeBytes: docxBytes.byteLength },
+      { actor: asUser(userId), orgId },
+    );
+    await workerRt.execute(
+      'sign.docx_convert.complete',
+      {
+        jobId: convertJobId,
+        ok: true,
+        pdfSha256: pdfSha,
+        pdfSizeBytes: MINIMAL_PDF.byteLength,
+        pageCount: 1,
+        warnings: [],
+        detectedVariables: mergeVariables,
+      },
+      { actor: { type: 'system', component: 'sign.docx_convert' }, orgId },
+    );
+
     const created = await rt.execute<{ templateId: string }>(
       'sign.template.create',
       {
         title: 'Mẫu báo giá chuẩn',
         sourceFileId: pdfIngested.fileId,
         sourceDocxFileId: docxIngested.fileId,
-        mergeVariables,
+        sourceDocxSha256: docxSha,
+      },
+      { actor: asUser(userId), orgId },
+    );
+
+    await workerRt.execute(
+      'sign.template.inspect_complete',
+      {
+        templateId: created.templateId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595.28, heightPt: 841.89, rotation: 0 }],
+        detectedTags: [],
+      },
+      { actor: { type: 'system', component: 'sign.worker' }, orgId },
+    );
+
+    await rt.execute(
+      'sign.template.roles_set',
+      {
+        templateId: created.templateId,
+        roles: [
+          {
+            roleKey: 'r1',
+            signerRole: 'signer',
+            roleLabel: 'Khách hàng',
+            routingOrder: 1,
+            deliveryMode: 'link',
+            requireEmailOtp: false,
+          },
+        ],
       },
       { actor: asUser(userId), orgId },
     );
 
     await rt.execute(
-      'sign.template.roles.set',
-      {
-        templateId: created.templateId,
-        roles: [{ roleKey: 'r1', roleLabel: 'Khách hàng', routingOrder: 1, signerRole: 'signer' }],
-      },
+      'sign.template.update',
+      { templateId: created.templateId, status: 'active' },
       { actor: asUser(userId), orgId },
     );
 
@@ -535,7 +582,8 @@ suite('eSign Slice 13a: quote table instantiate, CRM prefill, and redline diff (
     expect(res.ai).toBe('off');
     expect(res.diff.stats.modifiedCount).toBe(1);
     expect(res.diff.stats.materialCount).toBe(1);
-    const hunk = res.diff.hunks[0]!;
+    const hunk = res.diff.hunks.find((h) => h.kind === 'modified')!;
+    expect(hunk).toBeDefined();
     expect(hunk.inlineSegments?.some((s) => s.kind === 'removed' && s.text.includes('20.000.000'))).toBe(true);
     expect(hunk.inlineSegments?.some((s) => s.kind === 'added' && s.text.includes('25.000.000'))).toBe(true);
     expect(hunk.changeTags).toEqual(expect.arrayContaining(['money', 'date', 'term']));
