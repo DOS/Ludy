@@ -134,7 +134,7 @@ describe('two-factor components under OAuth App sign-in (#6650)', () => {
 
     const challenge = render(<MfaChallengeForm onVerified={() => undefined} />, 'en');
     expect(challenge).toContain('<form');
-    expect(challenge).toContain('autocomplete="one-time-code"');
+    expect(challenge).toContain('autoComplete="one-time-code"');
     expect(challenge).not.toContain('Verify with');
 
     const card = render(<TwoFactorCard />, 'en', { totp: [], all: [] });
@@ -142,6 +142,6 @@ describe('two-factor components under OAuth App sign-in (#6650)', () => {
 
     const stepUp = render(<StepUpPrompt action="approve posting" onVerified={() => undefined} />, 'en', { totp: [FACTOR], all: [FACTOR] });
     expect(stepUp).toContain('<form');
-    expect(stepUp).toContain('autocomplete="one-time-code"');
+    expect(stepUp).toContain('autoComplete="one-time-code"');
   });
 });
