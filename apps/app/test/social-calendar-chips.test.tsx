@@ -27,6 +27,8 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), client: {}, queryClient: client.current, errorMessage: (e: unknown) => String(e), fetchFile: () => Promise.reject(new Error('not fetched')) };
 });
+// The calendar asks which apps the org runs (ad flights show only with Ads installed, #6491); these tests run with Social alone and no loaded config.
+vi.mock('../src/lib/org-modules.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../src/lib/org-modules.ts')>()), installedModules: () => ['social'] }));
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to: _to, params: _params, ...rest }: { children?: ReactNode; to?: string; params?: unknown } & Record<string, unknown>) => <a {...rest}>{children}</a>,
   useNavigate: () => () => undefined,

@@ -588,7 +588,7 @@ export const emailTemplatePreviewHtml = defineQuery({
     publicUrl: z.string().trim().min(1).max(340).default('https://ludy.vn'),
   }),
   access: MEMBERS,
-  handler: async (ctx, input): Promise<{ subject: string; html: string; text: string }> => {
+  handler: async (ctx, input): Promise<{ subject: string; html: string; text: string; blockRemoteImages?: boolean }> => {
     if (input.target.source !== 'campaign' && ctx.actor.type !== 'system' && ctx.role !== 'owner' && ctx.role !== 'admin') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem trước mẫu email');
     }
@@ -605,7 +605,7 @@ export const emailTemplatePreviewHtml = defineQuery({
       const campaign = await ctx.trx
         .selectFrom('ludy_email.campaign as c')
         .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 'c.org_id').onRef('tp.id', '=', 'c.topic_id'))
-        .select(['c.locale', 'c.subject', 'c.preheader', 'c.blocks', 'tp.name as topic_name'])
+        .select(['c.locale', 'c.subject', 'c.preheader', 'c.blocks', 'c.ai_drafted', 'tp.name as topic_name'])
         .where('c.org_id', '=', ctx.orgId)
         .where('c.id', '=', input.target.campaignId)
         .executeTakeFirst();
@@ -620,7 +620,8 @@ export const emailTemplatePreviewHtml = defineQuery({
         },
         { ...fields, topic_name: campaign.topic_name },
       );
-      return { subject: rendered.subject, html: rendered.html, text: rendered.text };
+      // A draft an AI app wrote loads no remote image in the preview (the page's CSP follows this flag).
+      return { subject: rendered.subject, html: rendered.html, text: rendered.text, ...(campaign.ai_drafted ? { blockRemoteImages: true } : {}) };
     }
 
     const template = (await ctx.trx

@@ -260,7 +260,12 @@ async function einvoiceItems(ctx: QueryContext, to: Link): Promise<TodayItem[]> 
       AND (d.state = 'failed'
            OR (d.state = 'draft' AND d.error_code IS NOT NULL)
            OR (d.state IN ('submitting', 'pending') AND d.submitted_at < pg_catalog.now() - interval '1 hour')
-           OR (d.state = 'issued' AND d.signed_file_id IS NULL AND d.issued_at < pg_catalog.now() - interval '1 hour'))
+           OR (d.state = 'issued' AND d.signed_file_id IS NULL AND d.issued_at < pg_catalog.now() - interval '1 hour')
+           OR (d.state = 'issued' AND (
+             d.eod_transmission_state = 'failed'
+             OR (d.eod_transmission_state = 'pending_eod'
+                 AND (d.issued_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+           )))
     GROUP BY 1
     ORDER BY 1`.execute(ctx.trx);
   return rows.map((r) => {

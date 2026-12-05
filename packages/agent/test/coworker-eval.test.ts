@@ -312,6 +312,15 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    contactProfile: async () => ({
+      output: {
+        jobTitle: 'Truong phong Kinh doanh',
+        companyName: 'Cong ty Hoa Mai',
+        phone: '0912345678',
+        website: 'https://hoamai.test',
+      },
+      usage: zeroUsage,
+    }),
     intents: async () => ({ output: { items: [{ n: 1, intent: 'question' }] }, usage: zeroUsage }),
     rank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     followup: async () => ({ output: { lead: 'Cam on quy khach da tham du cuoc hop.', closing: 'Tran trong.' }, usage: zeroUsage }),

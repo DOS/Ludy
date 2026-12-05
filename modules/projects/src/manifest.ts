@@ -265,6 +265,10 @@ export const projectsManifest = defineModule({
         ['org_id', 'id', 'project_id', 'target_on', 'status', 'sort_key', 'created_by', 'created_at', 'updated_at'],
         { name: 'pii', description: 'pii' },
       ),
+      project_saved_view: columns(
+        ['org_id', 'id', 'project_id', 'user_id', 'view_mode', 'sort', 'shared', 'created_at', 'updated_at'],
+        { name: 'pii', filters: 'pii' },
+      ),
       project_task: columns([
         'org_id',
         'id',
@@ -441,6 +445,7 @@ export const projectsManifest = defineModule({
     { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.portal_update', table: 'portal_update', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.roadmap_board', table: 'roadmap_board', legalEntityScoped: false, audit: 'command' },

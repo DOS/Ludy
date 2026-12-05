@@ -13,6 +13,8 @@ function makeContact(index: number): ContactRecord {
     address: 'Quận 1, TP. Hồ Chí Minh',
     email: `khach${index}@example.test`,
     phone: `0912345${String(index).padStart(3, '0')}`,
+    jobTitle: null,
+    website: null,
     version: 1,
     createdAt: '2026-11-26T08:00:00.000Z',
     company: null,

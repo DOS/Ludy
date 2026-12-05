@@ -26,6 +26,7 @@ suite('the Email campaign draft over MCP (#6441)', () => {
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let runtime: Runtime;
+  let dbHandle: ReturnType<typeof createDb>;
   let orgA = '';
   let orgB = '';
   const users: Record<string, string> = {};
@@ -99,6 +100,7 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     const pool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(pool);
     const db = createDb(pool);
+    dbHandle = db;
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...emailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
@@ -155,6 +157,15 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     expect(a.id).not.toBe(b.id);
     expect(await one(`SELECT created_by, ai_drafted FROM ludy_email.campaign WHERE org_id = $1 AND id = $2`, [orgA, a.id])).toMatchObject({ created_by: users.admin, ai_drafted: true });
     expect(await one(`SELECT ai_drafted, revision, subject FROM ludy_email.campaign WHERE org_id = $1 AND id = $2`, [orgA, humanCampaign])).toMatchObject({ ai_drafted: false, revision: 1, subject: person.subject });
+  });
+
+  it('previews an AI draft with its remote images blocked, and a person\'s own draft as before (#6451 review N7)', async () => {
+    const g = await uy();
+    const ai = await run<{ id: string }>(COMMAND, draft({ name: 'Bản của trợ lý để xem trước' }), g);
+    const preview = (campaignId: string) =>
+      runtime.query<{ html: string; blockRemoteImages?: boolean }>('email.template.preview_html', { target: { source: 'campaign', campaignId } }, { actor: browser('owner'), orgId: orgA });
+    expect((await preview(ai.id)).blockRemoteImages).toBe(true);
+    expect((await preview(humanCampaign)).blockRemoteImages).toBeUndefined();
   });
 
   it('refuses what is not the draft of a campaign: a person\'s command, a member-bound grant, a member, another org\'s topic, a smuggled field', async () => {
@@ -241,5 +252,30 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     const lapsed = await refusal(run(TEMPLATE, template(), await uy('member')));
     expect([lapsed.status, lapsed.code]).toEqual([401, 'MCP_GRANT_INVALID']);
     expect(await one(`SELECT count(*)::int AS n FROM ludy_email.template WHERE org_id = $1 AND kind = 'transactional'`, [orgA])).toMatchObject({ n: 0 });
+  });
+
+  it('stops at 50 drafts an AI app made that no person has dealt with, and a person submitting or cancelling one makes room (#6454)', async () => {
+    // Its own org: the other tests count the drafts of org A.
+    users.capper = await upsertIdentity(dbHandle, { issuer: 'email-mcp-draft', subject: 'capper', email: 'capper@email-mcp-draft.test', name: 'capper' });
+    const orgC = (await createOrg(runtime, browser('capper'), 'Org C')).orgId;
+    const exec = <T>(command: string, input: unknown) => runtime.execute<T>(command, input, { actor: browser('capper'), orgId: orgC });
+    const topicC = (await exec<{ id: string }>('email.topic.create', { name: 'Tin C', preferenceText: 'Nhận tin', isDefault: true })).id;
+    const audienceC = (await exec<{ id: string }>('email.audience.create', { kind: 'list', name: 'Khách C', description: 'Danh sách thử' })).id;
+    const g = await grantFor('capper', orgC, ['ludy.read', ENGAGE]);
+    const mine = (n: number) => draft({ name: `Nháp ${n}`, topicId: topicC, audienceId: audienceC });
+    const ids: string[] = [];
+    for (let i = 0; i < 50; i += 1) ids.push((await run<{ id: string }>(COMMAND, mine(i), g)).id);
+    const over = await refusal(run(COMMAND, mine(50), g));
+    expect([over.status, over.code]).toEqual([409, 'CAMPAIGN_AI_DRAFT_LIMIT']);
+    expect(await one(`SELECT count(*)::int AS n FROM ludy_email.campaign WHERE org_id = $1`, [orgC])).toMatchObject({ n: 50 });
+    // A person's own draft is not counted against the AI's 50, and a person submitting an AI draft frees one place.
+    await exec('email.campaign.create', mine(51));
+    await exec('email.campaign.submit', { id: ids[0] });
+    expect((await run<{ id: string }>(COMMAND, mine(52), g)).id).toBeTruthy();
+    expect((await refusal(run(COMMAND, mine(53), g))).code).toBe('CAMPAIGN_AI_DRAFT_LIMIT');
+    // Cancelling one frees a place the same way.
+    await exec('email.campaign.cancel', { id: ids[1] });
+    expect((await run<{ id: string }>(COMMAND, mine(54), g)).id).toBeTruthy();
+    expect((await refusal(run(COMMAND, mine(55), g))).code).toBe('CAMPAIGN_AI_DRAFT_LIMIT');
   });
 });

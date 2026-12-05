@@ -118,11 +118,23 @@ export interface EInvoiceRequest {
 export const REJECT_CODES = ['invalid_data', 'series_unknown', 'rejected_by_tax_authority', 'provider_refused'] as const;
 export type RejectCode = (typeof REJECT_CODES)[number];
 
+export const EOD_TRANSMISSION_STATES = ['not_applicable', 'pending_eod', 'transmitted', 'failed'] as const;
+export type EodTransmissionState = (typeof EOD_TRANSMISSION_STATES)[number];
+
 export type EInvoiceOutcome =
   // Accepted by the provider and waiting for the tax authority.
   | { state: 'pending'; ref: string }
   // Numbered, signed and, for a coded invoice, carrying the tax authority's code.
-  | { state: 'issued'; ref: string; number: string; signedAt: string; taxAuthorityCode: string | null }
+  // Cash-register (M) invoices may report end-of-day tax-authority transmission state separately.
+  | {
+      state: 'issued';
+      ref: string;
+      number: string;
+      signedAt: string;
+      taxAuthorityCode: string | null;
+      eodTransmissionState?: EodTransmissionState;
+      eodTransmittedAt?: string | null;
+    }
   | { state: 'rejected'; ref: string | null; code: RejectCode };
 
 // What `status` answers when the provider has no record under the key or the reference.

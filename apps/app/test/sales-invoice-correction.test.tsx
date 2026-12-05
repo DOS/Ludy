@@ -38,6 +38,9 @@ const summary = (over: Partial<EInvoiceDraftSummary> = {}): EInvoiceDraftSummary
   total: '110000',
   issueCount: 0,
   issuedNumber: '0000007',
+  issuedAt: '2026-11-17T10:00:00.000Z',
+  eodTransmissionState: 'not_applicable',
+  eodTransmittedAt: null,
   errorCode: null,
   evidenceStored: true,
   updatedAt: '2026-11-17T10:00:00.000Z',
@@ -89,6 +92,37 @@ describe('the correction buttons of an issued invoice', () => {
     const html = render(<CorrectionAction draft={summary()} onStarted={() => undefined} />, 'en');
     expect(html).toContain('Adjust');
     expect(html).toContain('Replace');
+  });
+
+  it('hides adjustment and offers replacement only for cash-register (M) invoices per Circular 91 Art. 10(1)(c)', () => {
+    const mDraft = summary({ seriesSymbol: 'C26MSB', seriesKind: 'cash_register' });
+    const htmlVi = render(<CorrectionAction draft={mDraft} onStarted={() => undefined} />, 'vi');
+    expect(htmlVi).not.toContain('data-testid="invoice-correct-adjustment"');
+    expect(htmlVi).toContain('data-testid="invoice-correct-replacement"');
+    expect(htmlVi).toContain('Thay thế');
+    expect(htmlVi).not.toContain('>Điều chỉnh<');
+    expect(htmlVi).toContain('data-testid="invoice-correction-cash-register-note"');
+    expect(htmlVi).toContain('Thông tư 91');
+
+    const htmlEn = render(<CorrectionAction draft={mDraft} onStarted={() => undefined} />, 'en');
+    expect(htmlEn).not.toContain('data-testid="invoice-correct-adjustment"');
+    expect(htmlEn).toContain('data-testid="invoice-correct-replacement"');
+    expect(htmlEn).toContain('Circular 91 Art. 10(1)(c)');
+
+    // Also when seriesKind is null and only seriesSymbol identifies cash_register, adjustment stays hidden.
+    const bySymbolOnly = render(<CorrectionAction draft={summary({ seriesSymbol: 'C26MAA', seriesKind: null })} onStarted={() => undefined} />, 'vi');
+    expect(bySymbolOnly).not.toContain('data-testid="invoice-correct-adjustment"');
+    expect(bySymbolOnly).toContain('data-testid="invoice-correct-replacement"');
+
+    // Inside the opened replacement panel, the Circular 91 note remains visible.
+    const panelVi = render(<CorrectionAction draft={mDraft} onStarted={() => undefined} openWith="replacement" />, 'vi');
+    expect(panelVi).toContain('data-testid="invoice-correction-panel"');
+    expect(panelVi).toContain('data-testid="invoice-correction-cash-register-note"');
+
+    // Even if openWith="adjustment" is passed defensively on a cash-register draft, it does not open an adjustment panel.
+    const guarded = render(<CorrectionAction draft={mDraft} onStarted={() => undefined} openWith="adjustment" />, 'vi');
+    expect(guarded).not.toContain('data-testid="invoice-correction-panel"');
+    expect(guarded).not.toContain('data-testid="invoice-correct-adjustment"');
   });
 });
 

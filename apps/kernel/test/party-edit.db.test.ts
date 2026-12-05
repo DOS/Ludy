@@ -24,6 +24,8 @@ interface Edit {
   address: string | null;
   email: string | null;
   phone: string | null;
+  jobTitle?: string | null;
+  website?: string | null;
 }
 
 suite('editing a party (#887)', () => {
@@ -69,7 +71,7 @@ suite('editing a party (#887)', () => {
   }
 
   const stored = (orgId: string, id: string) =>
-    admin(async (c) => (await c.query('SELECT name, tax_code, address, email, phone, version, source_trust FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [orgId, id])).rows[0]);
+    admin(async (c) => (await c.query('SELECT name, tax_code, address, email, phone, job_title, website, version, source_trust FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [orgId, id])).rows[0]);
 
   const edit = (o: { orgId: string }, user: string, input: Edit) =>
     rt.execute<{ partyId: string; version: number }>('kernel.party.update', input, { actor: asUser(user), orgId: o.orgId });
@@ -120,6 +122,8 @@ suite('editing a party (#887)', () => {
       address: '1 Tràng Tiền, Hoàn Kiếm, Hà Nội',
       email: 'ketoan@mau.example',
       phone: '+84 24 1234 5678',
+      job_title: null,
+      website: null,
       version: 2,
       source_trust: 'user',
     });
@@ -207,5 +211,69 @@ suite('editing a party (#887)', () => {
     await expect(edit(o, o.owner, { ...base(id), phone: 'call me' })).rejects.toMatchObject({ code: 'INVALID_PHONE' });
     await expect(edit(o, o.owner, { ...base(id), address: 'a\u0007b' })).rejects.toMatchObject({ code: 'INVALID_ADDRESS' });
     expect(await stored(o.orgId, id)).toMatchObject({ version: 1 });
+  });
+
+  it('updates jobTitle and website with validation, preserves them when omitted, and omits raw values from audit (#6495)', async () => {
+    const o = await org();
+    const id = await party(o.orgId, { kind: 'person', name: 'Nguyễn Văn Hồ Sơ' });
+    const first = await edit(o, o.member, {
+      ...base(id),
+      name: 'Nguyễn Văn Hồ Sơ',
+      jobTitle: '  Trưởng phòng   kinh doanh ',
+      website: 'https://hosocongty.vn/lien-he',
+    });
+    expect(first).toEqual({ partyId: id, version: 2 });
+    expect(await stored(o.orgId, id)).toMatchObject({
+      job_title: 'Trưởng phòng kinh doanh',
+      website: 'https://hosocongty.vn/lien-he',
+      version: 2,
+    });
+
+    // Omitting jobTitle and website on kernel.party.update preserves existing values.
+    const second = await edit(o, o.member, {
+      ...base(id, first.version),
+      name: 'Nguyễn Văn Hồ Sơ',
+      phone: '0912345678',
+    });
+    expect(second).toEqual({ partyId: id, version: 3 });
+    expect(await stored(o.orgId, id)).toMatchObject({
+      phone: '0912345678',
+      job_title: 'Trưởng phòng kinh doanh',
+      website: 'https://hosocongty.vn/lien-he',
+      version: 3,
+    });
+
+    // Invalid values fail with 422 and leave the row untouched.
+    await expect(edit(o, o.owner, { ...base(id, second.version), name: 'Nguyễn Văn Hồ Sơ', phone: '0912345678', jobTitle: 'x'.repeat(121) })).rejects.toMatchObject({
+      code: 'INVALID_JOB_TITLE',
+      status: 422,
+    });
+    await expect(edit(o, o.owner, { ...base(id, second.version), name: 'Nguyễn Văn Hồ Sơ', phone: '0912345678', website: 'javascript:alert(1)' })).rejects.toMatchObject({
+      code: 'INVALID_WEBSITE',
+      status: 422,
+    });
+
+    // Passing null clears jobTitle and website.
+    const third = await edit(o, o.member, {
+      ...base(id, second.version),
+      name: 'Nguyễn Văn Hồ Sơ',
+      phone: '0912345678',
+      jobTitle: null,
+      website: null,
+    });
+    expect(third).toEqual({ partyId: id, version: 4 });
+    expect(await stored(o.orgId, id)).toMatchObject({ job_title: null, website: null, version: 4 });
+
+    const audits = (
+      await admin((c) =>
+        c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.party.update' AND outcome = 'ok' AND detail ->> 'partyId' = $2 ORDER BY id`,
+          [o.orgId, id],
+        ),
+      )
+    ).rows;
+    expect(audits[0]?.detail).toMatchObject({ changed: ['jobTitle', 'website'] });
+    expect(JSON.stringify(audits)).not.toContain('Trưởng phòng kinh doanh');
+    expect(JSON.stringify(audits)).not.toContain('https://hosocongty.vn/lien-he');
   });
 });

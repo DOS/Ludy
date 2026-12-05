@@ -80,8 +80,8 @@ const CLASS_OF_KIND: Record<PersonalDataKind, readonly DataClass[]> = {
   email_list: ['contact'],
   name: ['pii'],
   tax_code: ['national_id', 'national_id_if_individual'],
-  // Free text a person wrote (a note's body, #1678), which may name or describe anyone.
-  free_text: ['pii'],
+  // Free text a person wrote (a note's body, #1678), or optional free-text contact fields (job_title, website, #6495).
+  free_text: ['pii', 'contact'],
   // A bank account number (#2402).
   account_number: ['payment'],
   national_id: ['national_id'],
