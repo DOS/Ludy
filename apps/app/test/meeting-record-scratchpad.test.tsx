@@ -94,6 +94,15 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
               queryFn: async () => {
+                if (route === 'meetingPlatform.recordings') {
+                  return [];
+                }
+                if (route === 'meetings.consentPolicy.get') {
+                  return { policy: 'standard' };
+                }
+                if (route === 'me.get') {
+                  return { userId: 'u1' };
+                }
                 if (route === 'meetings.results.notesGet') {
                   return { meetingId: MEETING_ID, body: testState.notesBody, updatedAt: testState.notesUpdatedAt };
                 }
@@ -112,8 +121,14 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'crm.contacts.meetingFacts') {
                   return { targetKind: 'agenda', targetId: AGENDA_ID, wordsAllowed: true, contacts: [] };
                 }
+                if (route === 'meetings.briefDraft.list') {
+                  return { drafts: [] };
+                }
+                if (route === 'ai.meter') {
+                  return { aiOn: false, state: 'ok', resetAt: null, percent: null };
+                }
                 if (route === 'org.get') {
-                  return { id: 'o1', name: 'Acme', slug: 'acme', role: 'owner', members: [] };
+                  return { id: 'o1', name: 'Acme', slug: 'acme', role: 'owner', permissions: [], members: [] };
                 }
                 return {};
               },
