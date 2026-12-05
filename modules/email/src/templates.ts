@@ -24,7 +24,7 @@ import {
   type EmailTemplateSummary,
   type EmailTemplateVersion,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import {
   allBuiltinTemplates,
   allowedFieldsFor,
@@ -54,6 +54,7 @@ interface TemplateRow {
   blocks: unknown;
   published_version: number | null;
   archived_at: Date | null;
+  ai_drafted: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -82,6 +83,7 @@ const TEMPLATE_COLS = [
   'blocks',
   'published_version',
   'archived_at',
+  'ai_drafted',
   'created_at',
   'updated_at',
 ] as const;
@@ -116,6 +118,7 @@ function templateSummaryView(row: TemplateRow): EmailTemplateSummary {
     blocks,
     publishedVersion: row.published_version,
     archivedAt: row.archived_at ? row.archived_at.toISOString() : null,
+    aiDrafted: row.ai_drafted,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
     lintIssues: lintEmailTemplate({
@@ -162,6 +165,75 @@ function assertSaveConstraints(input: {
   }
 }
 
+// The one place a template is made, for a person's `email.template.create` and for an AI app's `email.mcp.template_draft_save` (#6441): the same kind and slot rules, lint, limits and unpublished start, with the
+// AI mark (`aiDrafted`) set by the caller and never by the input. A template starts unpublished either way: publishing is a person's own command.
+export async function insertTemplateDraftRow(
+  ctx: CommandContext,
+  input: { kind: EmailTemplateKind; slot?: EmailTemplateSlot | null | undefined; locale: EmailTemplateLocale; name: string; subject: string; preheader: string; blocks: readonly EmailBlock[] },
+  aiDrafted: boolean,
+): Promise<EmailTemplateSummary> {
+  if (ctx.actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên đang đăng nhập mới tạo được mẫu email');
+  }
+  const slot = input.kind === 'transactional' ? (input.slot ?? null) : null;
+  if (input.kind === 'transactional' && !slot) {
+    throw new DomainError('TEMPLATE_SLOT_REQUIRED', 422, 'Mẫu giao dịch phải gắn với một vị trí thư cụ thể');
+  }
+  if (input.kind === 'campaign' && input.slot) {
+    throw new DomainError('TEMPLATE_SLOT_FORBIDDEN', 422, 'Mẫu chiến dịch tiếp thị không gắn vào vị trí giao dịch');
+  }
+  assertSaveConstraints({
+    kind: input.kind,
+    slot,
+    subject: input.subject,
+    preheader: input.preheader,
+    blocks: input.blocks,
+  });
+
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.template:${ctx.orgId}`}, 0))`.execute(ctx.trx);
+  const existing = await ctx.trx
+    .selectFrom('ludy_email.template')
+    .select(['id', 'archived_at'])
+    .where('org_id', '=', ctx.orgId)
+    .execute();
+  const activeCount = existing.filter((row) => row.archived_at === null).length;
+  if (activeCount >= MAX_ACTIVE_TEMPLATES_PER_ORG) {
+    throw new DomainError('TEMPLATE_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_ACTIVE_TEMPLATES_PER_ORG} mẫu email đang hoạt động`);
+  }
+  if (existing.length >= MAX_TOTAL_TEMPLATES_PER_ORG) {
+    throw new DomainError('TEMPLATE_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_TOTAL_TEMPLATES_PER_ORG} mẫu email kể cả mẫu lưu trữ`);
+  }
+
+  let inserted: TemplateRow;
+  try {
+    inserted = (await ctx.trx
+      .insertInto('ludy_email.template')
+      .values({
+        org_id: ctx.orgId,
+        kind: input.kind,
+        slot,
+        locale: input.locale,
+        name: input.name,
+        subject: input.subject,
+        preheader: input.preheader,
+        blocks: JSON.stringify(input.blocks),
+        created_by: ctx.actor.userId,
+        ai_drafted: aiDrafted,
+      })
+      .returning(TEMPLATE_COLS)
+      .executeTakeFirstOrThrow()) as TemplateRow;
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === '23505') {
+      throw new DomainError('TEMPLATE_SLOT_EXISTS', 409, 'Đã có một mẫu đang hoạt động cho vị trí và ngôn ngữ này');
+    }
+    throw error;
+  }
+
+  ctx.audit({ templateId: inserted.id, kind: inserted.kind, slot: inserted.slot, locale: inserted.locale, ...(aiDrafted ? { aiDrafted: true } : {}) });
+  return templateSummaryView(inserted);
+}
+
 export const emailTemplateCreate = defineCommand({
   name: 'email.template.create',
   input: zEmailTemplateCreateCall.omit({ idempotencyKey: true }),
@@ -177,70 +249,11 @@ export const emailTemplateCreate = defineCommand({
       'subject',
       'preheader',
       'blocks',
+      'ai_drafted',
       'created_by',
     ]),
   ],
-  handler: async (ctx, input): Promise<EmailTemplateSummary> => {
-    if (ctx.actor.type !== 'user') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên đang đăng nhập mới tạo được mẫu email');
-    }
-    const slot = input.kind === 'transactional' ? (input.slot ?? null) : null;
-    if (input.kind === 'transactional' && !slot) {
-      throw new DomainError('TEMPLATE_SLOT_REQUIRED', 422, 'Mẫu giao dịch phải gắn với một vị trí thư cụ thể');
-    }
-    if (input.kind === 'campaign' && input.slot) {
-      throw new DomainError('TEMPLATE_SLOT_FORBIDDEN', 422, 'Mẫu chiến dịch tiếp thị không gắn vào vị trí giao dịch');
-    }
-    assertSaveConstraints({
-      kind: input.kind,
-      slot,
-      subject: input.subject,
-      preheader: input.preheader,
-      blocks: input.blocks,
-    });
-
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.template:${ctx.orgId}`}, 0))`.execute(ctx.trx);
-    const existing = await ctx.trx
-      .selectFrom('ludy_email.template')
-      .select(['id', 'archived_at'])
-      .where('org_id', '=', ctx.orgId)
-      .execute();
-    const activeCount = existing.filter((row) => row.archived_at === null).length;
-    if (activeCount >= MAX_ACTIVE_TEMPLATES_PER_ORG) {
-      throw new DomainError('TEMPLATE_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_ACTIVE_TEMPLATES_PER_ORG} mẫu email đang hoạt động`);
-    }
-    if (existing.length >= MAX_TOTAL_TEMPLATES_PER_ORG) {
-      throw new DomainError('TEMPLATE_LIMIT', 409, `Mỗi tổ chức có tối đa ${MAX_TOTAL_TEMPLATES_PER_ORG} mẫu email kể cả mẫu lưu trữ`);
-    }
-
-    let inserted: TemplateRow;
-    try {
-      inserted = (await ctx.trx
-        .insertInto('ludy_email.template')
-        .values({
-          org_id: ctx.orgId,
-          kind: input.kind,
-          slot,
-          locale: input.locale,
-          name: input.name,
-          subject: input.subject,
-          preheader: input.preheader,
-          blocks: JSON.stringify(input.blocks),
-          created_by: ctx.actor.userId,
-        })
-        .returning(TEMPLATE_COLS)
-        .executeTakeFirstOrThrow()) as TemplateRow;
-    } catch (error) {
-      const code = (error as { code?: string }).code;
-      if (code === '23505') {
-        throw new DomainError('TEMPLATE_SLOT_EXISTS', 409, 'Đã có một mẫu đang hoạt động cho vị trí và ngôn ngữ này');
-      }
-      throw error;
-    }
-
-    ctx.audit({ templateId: inserted.id, kind: inserted.kind, slot: inserted.slot, locale: inserted.locale });
-    return templateSummaryView(inserted);
-  },
+  handler: (ctx, input): Promise<EmailTemplateSummary> => insertTemplateDraftRow(ctx, input, false),
 });
 
 export const emailTemplateUpdate = defineCommand({

@@ -152,6 +152,11 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('startWorker', QUEUES.meetingsBriefDaily)]: {
     reason: 'daily cron tick for opted-in member-Vy morning brief prep lines (#5073): gated per member by vy.use, meetings.morning.set vyLines opt-in, kill switches, and AI budget meter; meetings.morning.notice (R2 external) sends the briefing',
   },
+  // - crm-booking-prep: the 15-minute cron tick of Dy's brief before a customer booking (#6512). The sweep reads only orgs an owner or admin turned it on for (crm.booking_prep.set_enabled), asks the AI endpoint
+  //   for words from a contact's deal facts (no customer message, email or phone), and writes through the system-only crm.booking_prep.store, outside any outbox event; metered by the AI budget, and nothing is sent to anyone.
+  [otherSendKey('startWorker', 'crm-booking-prep')]: {
+    reason: 'cron tick of the booking brief sweep (#6512): only orgs that turned it on (crm.booking_prep.set_enabled, owner or admin), words from deal facts through the AI budget meter, written by a system-only command, nothing sent to anyone',
+  },
   // The sweep queues the marketplace connections of active orgs, each connected by an owner or admin through finance.marketplace_connection.connect (#2519).
   [otherSendKey(`${QUEUES.marketplacePoll} handler`, QUEUES.marketplacePoll)]: { command: 'finance.marketplace_connection.connect' },
   // The sweep (every minute) hands the wake-up deliveries it stored to the delivery queue; each exists only for a receiver an owner or admin set through kernel.mcp.wake.set, which

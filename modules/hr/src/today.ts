@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
+  HR_DISCIPLINE_EXPUNGEMENT_NOTICE_DAYS,
   HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS,
   sortTodayItems,
   vietnamToday,
@@ -22,6 +23,7 @@ import { sql } from 'kysely';
 import { legalEntityScopeSql, userOf, workPermitAlertsFor } from './employees.ts';
 import { evaluateAnnualOvertimeCap, loadEmployeeYtdOvertimeTotals } from './overtime.ts';
 import { isoDate } from './payroll-dates.ts';
+import { loadTakenDaysBeforeExpiryByEntry } from './leave-carryover.ts';
 import { resolveSelfEmployee } from './self-helpers.ts';
 import { addDaysLocalDate } from './shifts.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
@@ -42,6 +44,7 @@ export const HR_01PLI_WINDOW_DAYS = 30;
 export const HR_CELEBRATION_NOTICE_DAYS = 7;
 export const HR_DEPENDENT_AGE18_NOTICE_DAYS = 30;
 export const HR_CERTIFICATE_NOTICE_DAYS = 60;
+export const HR_CARRYOVER_EXPIRY_NOTICE_DAYS = 30;
 
 const HR_DUE_TIME = 'T23:59:59+07:00';
 const ALL = ['owner', 'admin', 'member', 'viewer'] as const;
@@ -495,6 +498,110 @@ export async function hrTodayItemsForManager(
         severity: 'block',
         href: '/hr/employees',
       });
+    }
+  }
+
+  if (parseIsoCalendarDate(todayVn) !== null) {
+    const expungeHorizonIso = addDaysLocalDate(todayVn, HR_DISCIPLINE_EXPUNGEMENT_NOTICE_DAYS);
+    const expungeAgg = await ctx.trx
+      .selectFrom('ludy_hr.employee_recognition_discipline as rd')
+      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+        join.onRef('e.org_id', '=', 'rd.org_id').onRef('e.id', '=', 'rd.employee_id'),
+      )
+      .select([
+        sql<number>`pg_catalog.count(*)::int`.as('total'),
+        sql<string | null>`pg_catalog.min(rd.expunged_after_on)::text`.as('earliest_due'),
+      ])
+      .where('rd.org_id', '=', ctx.orgId)
+      .where('rd.entry_kind', '=', 'discipline')
+      .where('rd.status', '=', 'active')
+      .where('rd.expunged_after_on', 'is not', null)
+      .where('rd.expunged_after_on', '<=', expungeHorizonIso)
+      .where('e.erased_at', 'is', null)
+      .where(legalEntityScopeSql('rd.legal_entity_id'))
+      .executeTakeFirst();
+
+    const expungeDueCount = Number(expungeAgg?.total ?? 0);
+    if (expungeDueCount > 0) {
+      const earliestExpunge = expungeAgg?.earliest_due ?? null;
+      items.push({
+        app: 'hr',
+        kind: 'deadline',
+        id: 'discipline-expungement-due',
+        title: hrTitle('disciplineExpungementDue', { count: expungeDueCount }),
+        count: expungeDueCount,
+        ...(earliestExpunge ? { dueAt: `${earliestExpunge}${HR_DUE_TIME}` } : {}),
+        severity: earliestExpunge && earliestExpunge <= todayVn ? 'warn' : 'info',
+        href: '/hr/employees',
+      });
+    }
+
+    const horizonIso = addDaysLocalDate(todayVn, HR_CARRYOVER_EXPIRY_NOTICE_DAYS);
+    const carryoverRows = await ctx.trx
+      .selectFrom('ludy_hr.leave_carryover_entry as lce')
+      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+        join.onRef('e.org_id', '=', 'lce.org_id').onRef('e.id', '=', 'lce.employee_id'),
+      )
+      .select([
+        'lce.id',
+        'lce.employee_id',
+        'lce.to_year',
+        'lce.carried_days',
+        'lce.expires_on',
+      ])
+      .where('lce.org_id', '=', ctx.orgId)
+      .where('lce.status', '=', 'committed')
+      .where('lce.carried_days', '>', '0')
+      .where('lce.expires_on', '<=', horizonIso)
+      .where('e.erased_at', 'is', null)
+      .where('e.status', '=', 'active')
+      .where(legalEntityScopeSql('lce.legal_entity_id'))
+      .orderBy('lce.expires_on', 'asc')
+      .limit(500)
+      .execute();
+
+    if (carryoverRows.length > 0) {
+      const takenMap = await loadTakenDaysBeforeExpiryByEntry(ctx.trx, ctx.orgId, carryoverRows);
+      let expiringCount = 0;
+      let expiringEarliest: string | null = null;
+      let expiredCount = 0;
+
+      for (const row of carryoverRows) {
+        const takenQ1 = takenMap.get(row.id) ?? '0';
+        const remaining = money(row.carried_days).minus(money(takenQ1));
+        if (!remaining.gt(0)) continue;
+        const expIso = isoDate(row.expires_on);
+        if (expIso < todayVn) {
+          expiredCount += 1;
+        } else {
+          expiringCount += 1;
+          expiringEarliest = minDate(expiringEarliest, expIso);
+        }
+      }
+
+      if (expiringCount > 0 && expiringEarliest !== null) {
+        items.push({
+          app: 'hr',
+          kind: 'deadline',
+          id: 'leave-carryover-expiring',
+          title: hrTitle('leaveCarryoverExpiring', { count: expiringCount }),
+          count: expiringCount,
+          dueAt: `${expiringEarliest}${HR_DUE_TIME}`,
+          severity: 'warn',
+          href: '/hr/attendance',
+        });
+      }
+      if (expiredCount > 0) {
+        items.push({
+          app: 'hr',
+          kind: 'flag',
+          id: 'leave-carryover-expired',
+          title: hrTitle('leaveCarryoverExpired', { count: expiredCount }),
+          count: expiredCount,
+          severity: 'warn',
+          href: '/hr/attendance',
+        });
+      }
     }
   }
 

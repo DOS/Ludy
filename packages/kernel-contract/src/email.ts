@@ -559,6 +559,8 @@ export const zEmailTemplateSummary = z.strictObject({
   blocks: zEmailBlocks,
   publishedVersion: z.number().int().min(1).nullable(),
   archivedAt: z.iso.datetime({ offset: true }).nullable(),
+  // Made by a connected AI app (#6441): the screen shows it as the AI's until a person publishes it.
+  aiDrafted: z.boolean(),
   createdAt: z.iso.datetime({ offset: true }),
   updatedAt: z.iso.datetime({ offset: true }),
   lintIssues: z.array(zEmailTemplateLintIssue),

@@ -27,6 +27,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
+import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
 import {
   HrAttendanceCorrectionsQueuePanel,
@@ -784,6 +785,9 @@ export function HrAttendancePage() {
         year={Number(month.slice(0, 4))}
         onChanged={refreshAttendance}
       />
+
+      {/* Year-End Leave Carry-Over, Q1 Expiry & Payout Settlement (Stage 11B) */}
+      <HrLeaveCarryoverPanel legalEntityId={activeEntityId || undefined} />
 
       {/* Monthly Rollup to Draft Payroll */}
       <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-rollup-card">

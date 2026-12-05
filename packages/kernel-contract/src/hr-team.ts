@@ -173,6 +173,44 @@ export const zHrAbsenceCoverageAsk = z
   });
 export type HrAbsenceCoverageAsk = z.input<typeof zHrAbsenceCoverageAsk>;
 
+export const zHrAbsenceCarryoverEntry = z.object({
+  employeeId: zId,
+  employeeName: z.string(),
+  departmentId: zId.nullable(),
+  departmentName: z.string().nullable(),
+  carriedDays: z.string(),
+  remainingCarriedDays: z.string(),
+  payoutDays: z.string(),
+  expiresOn: zLocalDate,
+  status: z.enum(['preview', 'committed', 'expired', 'settled']),
+});
+export type HrAbsenceCarryoverEntry = z.infer<typeof zHrAbsenceCarryoverEntry>;
+
+export const zHrAbsenceCarryoverSnapshot = z.object({
+  toYear: z.number().int(),
+  totalEntries: z.number().int().nonnegative(),
+  committedEntries: z.number().int().nonnegative(),
+  expiringSoonEntries: z.number().int().nonnegative(),
+  totalCarriedDays: z.string(),
+  totalRemainingCarriedDays: z.string(),
+  totalPayoutDays: z.string(),
+  totalPayoutAmount: z.string(),
+  entries: z.array(zHrAbsenceCarryoverEntry),
+});
+export type HrAbsenceCarryoverSnapshot = z.infer<typeof zHrAbsenceCarryoverSnapshot>;
+
+export const zHrAbsenceCarryoverLiabilityBrief = z.object({
+  toYear: z.number().int(),
+  totalEntries: z.number().int().nonnegative(),
+  committedEntries: z.number().int().nonnegative(),
+  expiringSoonEntries: z.number().int().nonnegative(),
+  totalCarriedDays: z.string(),
+  totalRemainingCarriedDays: z.string(),
+  totalPayoutDays: z.string(),
+  totalPayoutAmount: z.string(),
+});
+export type HrAbsenceCarryoverLiabilityBrief = z.infer<typeof zHrAbsenceCarryoverLiabilityBrief>;
+
 export const zHrAbsenceCoverageSnapshot = z.object({
   legalEntityId: zId.nullable(),
   startOn: zLocalDate,
@@ -180,6 +218,7 @@ export const zHrAbsenceCoverageSnapshot = z.object({
   lang: z.enum(['vi', 'en']),
   departments: z.array(zHrAbsenceCoverageDepartment),
   absences: z.array(zHrAbsenceCoverageEntry),
+  carryoverSummary: zHrAbsenceCarryoverSnapshot.optional(),
 });
 export type HrAbsenceCoverageSnapshot = z.infer<typeof zHrAbsenceCoverageSnapshot>;
 
@@ -196,6 +235,7 @@ export const zHrAbsenceCoverageBrief = z.object({
   departments: z.array(zHrAbsenceCoverageDepartment),
   summary: z.string(),
   highlights: z.array(z.string()),
+  carryoverSummary: zHrAbsenceCarryoverLiabilityBrief.optional(),
   tainted: z.literal(true),
   ai: zHrAbsenceCoverageAiStatus,
 });

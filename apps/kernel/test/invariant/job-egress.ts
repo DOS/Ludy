@@ -59,6 +59,8 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // Daily Vy meeting brief writer (ADR-0049 amendment, #5073 Step 2b-2): invokes writeBrief over member-scoped facts
   // through the deployment's AI endpoint, bound in kernel.ts via member-vy-ports.ts.
   meetingsBriefWriter: ['provider:ai'],
+  // Dy's words before a customer booking (#6512): the sweep of crm-booking-prep asks the deployment's AI endpoint (InboxReader.meetingBrief) for a short summary written from a contact's deal facts; no customer message, email or phone is in the request. Classified before the field exists (step 0, the PENDING_DEPS pattern).
+  bookingBriefReader: ['provider:ai'],
   // The audio extraction of a video-only meeting platform recording (C2a, #3306): the import job streams the video into ludy-media, a service of the stack itself (its network has no route out), which returns
   // mono Opus. The job's call to the platform still goes through guardedStream; this field reaches only ludy-media, so it classifies as nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   meetingsImportExtractor: [],

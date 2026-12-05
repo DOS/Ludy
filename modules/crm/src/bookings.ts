@@ -799,7 +799,7 @@ export const bookingRemind = defineCommand({
 async function loadBookings(
   ctx: QueryContext,
   userId: string,
-  filter: { scope: 'mine' | 'org'; period: 'upcoming' | 'past'; dealId?: string } | { scope: 'mine' | 'org'; id: string } | { scope: 'mine'; day: { from: Date; to: Date } },
+  filter: { scope: 'mine' | 'org'; period: 'upcoming' | 'past'; dealId?: string; partyId?: string } | { scope: 'mine' | 'org'; id: string } | { scope: 'mine'; day: { from: Date; to: Date } },
   options: { suggest?: boolean; limit?: number } = {},
 ): Promise<BookingItem[]> {
   // A day (the Home read, today.ts): the confirmed bookings that start in it and have not ended, earliest first.
@@ -855,6 +855,7 @@ async function loadBookings(
   else {
     query = query.where('b.ends_at', upcoming ? '>' : '<=', new Date());
     if (filter.dealId !== undefined) query = query.where('b.deal_id', '=', filter.dealId);
+    if (filter.partyId !== undefined) query = query.where('b.party_id', '=', filter.partyId);
   }
   const rows = await query
     .orderBy('b.starts_at', upcoming ? 'asc' : 'desc')
@@ -894,6 +895,9 @@ async function loadBookings(
 // The member's own bookings that start between two instants and have not ended: the types they lead or held on their calendar, the same rule as the
 // screen's "mine" (the Home read, today.ts).
 export const bookingsOfDay = (ctx: QueryContext, userId: string, from: Date, to: Date): Promise<BookingItem[]> => loadBookings(ctx, userId, { scope: 'mine', day: { from, to } });
+
+// The past bookings (newest first) with one contact that the caller may read, in the screens' own scope (the types they lead or hold, or the whole org for owners and admins): Dy's booking brief (#6512).
+export const partyBookings = (ctx: QueryContext, userId: string, scope: 'mine' | 'org', partyId: string, limit: number): Promise<BookingItem[]> => loadBookings(ctx, userId, { scope, period: 'past', partyId }, { limit });
 
 function bookingUser(ctx: QueryContext): string {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');

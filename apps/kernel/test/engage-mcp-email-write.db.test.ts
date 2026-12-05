@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The Email campaign draft of a connected marketing coworker (#6441, epic #3857, ADR-0051): `email.mcp.campaign_draft_save` as the runtime runs it for a company grant that holds `ludy.engage.write`.
+// The Email drafts of a connected marketing coworker (#6441, epic #3857, ADR-0051): `email.mcp.campaign_draft_save` and `email.mcp.template_draft_save` as the runtime runs them for a company grant that holds `ludy.engage.write`.
 // It pins what the command does: one NEW campaign row, a draft at revision 1, marked `ai_drafted`, by the person who connected the app, with the audit row naming the
 // grant (the database's own bounds on that row are in test/invariant/mcp-email-draft.db.test.ts); no campaign of a person edited, nothing submitted, approved or scheduled, no other table written, and every refusal (a grant without the scope, a member-bound grant, another org's topic).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
@@ -19,6 +19,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const suite = ADMIN ? describe : describe.skip;
 const ENGAGE = 'ludy.engage.write';
 const COMMAND = 'email.mcp.campaign_draft_save';
+const TEMPLATE = 'email.mcp.template_draft_save';
 
 suite('the Email campaign draft over MCP (#6441)', () => {
   const dbName = `ludy_test_email_mcp_draft_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -58,6 +59,7 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     const actor: UserActor = { type: 'user', userId: users[who] as string, aal: 'aal1', mcp: { grantId: id, clientId: `client-${counter}-${id}`, clientName: 'Uy test client', scopes, kind } };
     return { actor, orgId: org, grantId: id };
   }
+  const exec = <T>(org: string, who: string, command: string, input: unknown) => runtime.execute<T>(command, input, { actor: browser(who), orgId: org });
   const uy = (who = 'owner', org = orgA) => grantFor(who, org, ['ludy.read', ENGAGE]);
   const run = async <T = unknown>(name: string, input: unknown, g?: { actor: UserActor; orgId: string }) => runtime.execute<T>(name, input, g ?? (await uy()));
   async function refusal(promise: Promise<unknown>): Promise<DomainError> {
@@ -111,7 +113,6 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     for (const [who, role] of [['admin', 'admin'], ['member', 'member']] as const) {
       await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [orgA, users[who], role]);
     }
-    const exec = <T>(org: string, who: string, command: string, input: unknown) => runtime.execute<T>(command, input, { actor: browser(who), orgId: org });
     topicA = (await exec<{ id: string }>(orgA, 'owner', 'email.topic.create', { name: 'Tin khuyến mãi', preferenceText: 'Nhận tin khuyến mãi', isDefault: true })).id;
     audienceA = (await exec<{ id: string }>(orgA, 'owner', 'email.audience.create', { kind: 'list', name: 'Khách quen', description: 'Danh sách thử' })).id;
     topicB = (await exec<{ id: string }>(orgB, 'foreign', 'email.topic.create', { name: 'Tin của org B', preferenceText: 'Nhận tin', isDefault: true })).id;
@@ -189,6 +190,68 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     expect((await refusal(run(COMMAND, draft({ status: 'approved' }), g))).status).toBe(422);
     expect((await refusal(run(COMMAND, draft({ aiDrafted: false }), g))).status).toBe(422);
     expect(await one(`SELECT count(*)::int AS n FROM ludy_email.campaign WHERE org_id = $1 AND status <> 'draft'`, [orgA])).toMatchObject({ n: 0 });
+  });
+
+  const template = (over: Record<string, unknown> = {}) => ({
+    name: 'Mẫu khuyến mãi',
+    subject: 'Ưu đãi cuối năm',
+    preheader: 'Giảm giá đến hết tháng',
+    blocks: [{ type: 'text', text: 'Chào bạn, đây là mẫu do trợ lý viết.' }],
+    ...over,
+  });
+
+  it('saves a new marketing template, unpublished and marked as the AI\'s, by the person who connected the app, and nothing else moves', async () => {
+    const g = await uy();
+    const before = await one<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_email.template WHERE org_id = $1`, [orgA]);
+    const view = await run<{ id: string; kind: string; slot: string | null; publishedVersion: number | null; archivedAt: string | null; aiDrafted: boolean }>(TEMPLATE, template(), g);
+    expect(view).toMatchObject({ kind: 'campaign', slot: null, publishedVersion: null, archivedAt: null, aiDrafted: true });
+    const row = await one<Record<string, unknown>>(`SELECT * FROM ludy_email.template WHERE org_id = $1 AND id = $2`, [orgA, view.id]);
+    expect(row).toMatchObject({ kind: 'campaign', slot: null, ai_drafted: true, created_by: users.owner, published_version: null, archived_at: null });
+    expect((await one<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_email.template WHERE org_id = $1`, [orgA])).n).toBe(before.n + 1);
+    // No version row came with it: nothing is published.
+    expect(await one(`SELECT count(*)::int AS n FROM ludy_email.template_version WHERE org_id = $1 AND template_id = $2`, [orgA, view.id])).toMatchObject({ n: 0 });
+    // The audit row names the grant and the app and carries ids and the mark, never the name or the text.
+    const audit = await one<{ detail: Record<string, unknown>; actor_id: string }>(
+      `SELECT detail, actor_id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 ORDER BY occurred_at DESC LIMIT 1`,
+      [orgA, TEMPLATE],
+    );
+    expect(audit.actor_id).toBe(users.owner);
+    expect(audit.detail).toMatchObject({ mcpGrant: g.grantId, aiDrafted: true });
+    expect(JSON.stringify(audit.detail)).not.toContain('Ưu đãi cuối năm');
+  });
+
+  it('makes a template a person can publish, and leaves a person\'s own template as it was marked', async () => {
+    const g = await uy('admin');
+    const a = await run<{ id: string }>(TEMPLATE, template({ name: 'Mẫu AI 1' }), g);
+    const b = await run<{ id: string }>(TEMPLATE, template({ name: 'Mẫu AI 2' }), g);
+    expect(a.id).not.toBe(b.id);
+    expect(await one(`SELECT created_by, ai_drafted FROM ludy_email.template WHERE org_id = $1 AND id = $2`, [orgA, a.id])).toMatchObject({ created_by: users.admin, ai_drafted: true });
+    // A person's own create is still not marked, and publishing the AI's is the person's command: it keeps the mark and gets a version.
+    const mine = await exec<{ id: string; aiDrafted: boolean }>(orgA, 'owner', 'email.template.create', { kind: 'campaign', name: 'Mẫu của người', subject: 'Chủ đề', blocks: [{ type: 'text', text: 'x' }] });
+    expect(mine.aiDrafted).toBe(false);
+    const published = await exec<{ template: { aiDrafted: boolean; publishedVersion: number | null } }>(orgA, 'owner', 'email.template.publish', { id: a.id });
+    expect(published.template).toMatchObject({ aiDrafted: true, publishedVersion: 1 });
+  });
+
+  it('refuses what is not a marketing template draft: a transactional slot, a smuggled field, a grant without the scope, a member', async () => {
+    const g = await uy();
+    // The grant has no twin of the person's other template commands.
+    for (const [name, input] of [
+      ['email.template.create', { kind: 'campaign', ...template() }],
+      ['email.template.publish', { id: randomUUID() }],
+      ['email.template.update', { id: randomUUID(), ...template() }],
+      ['email.template.archive', { id: randomUUID() }],
+    ] as const) {
+      expect((await refusal(run(name, input, g))).details, name).toMatchObject({ rule: 'mcp_scope' });
+    }
+    // The strict input refuses a kind, a slot, the AI mark and a state, so a system mail can never be overridden.
+    for (const extra of [{ kind: 'transactional', slot: 'kernel.member.invite' }, { slot: 'kernel.member.invite' }, { kind: 'campaign' }, { aiDrafted: false }, { publishedVersion: 1 }]) {
+      expect((await refusal(run(TEMPLATE, template(extra), g))).status, JSON.stringify(extra)).toBe(422);
+    }
+    expect((await refusal(run(TEMPLATE, template(), await grantFor('owner', orgA, ['ludy.read'])))).code).toBe('FORBIDDEN');
+    const lapsed = await refusal(run(TEMPLATE, template(), await uy('member')));
+    expect([lapsed.status, lapsed.code]).toEqual([401, 'MCP_GRANT_INVALID']);
+    expect(await one(`SELECT count(*)::int AS n FROM ludy_email.template WHERE org_id = $1 AND kind = 'transactional'`, [orgA])).toMatchObject({ n: 0 });
   });
 
   it('stops at 50 drafts an AI app made that no person has dealt with, and a person submitting or cancelling one makes room (#6454)', async () => {

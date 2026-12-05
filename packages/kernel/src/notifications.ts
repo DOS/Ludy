@@ -14,7 +14,7 @@
 // and turn kinds off (kernel.notification.mute); a restrictive policy keeps each member to their own rows.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { DESKTOP_FEED_KINDS, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
+import { DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { decideApproval, eligibleApprovers } from './approval.ts';
@@ -124,6 +124,31 @@ export async function notifyMembers(ctx: CommandContext, input: NotifyInput): Pr
 // The org's owners and admins, the members who act on what needs a look.
 export async function ownersAndAdmins(ctx: Pick<CommandContext, 'trx' | 'orgId'>): Promise<string[]> {
   const rows = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('user_id').where('org_id', '=', ctx.orgId).where('role', 'in', ['owner', 'admin']).execute();
+  return rows.map((r) => r.user_id);
+}
+
+// The members who keep the books of one legal entity (#6549): who holds an accountant role (FINANCE_ACCOUNTANT_ROLE_KEYS) that covers it, that is an org-wide assignment or one made for
+// exactly this entity. With `legalEntityId` null (a notice that belongs to no entity) only the org-wide ones. `finance.viewer` is not in the list. A member whose base role is `viewer` is
+// kept only where the system lets a viewer hold the role (role_assignment_check: every permission it grants is grantable_to_viewer, which is finance.accountant and external_accountant),
+// so a viewer demoted after being made chief accountant, who holds no permission any more (approval.ts's permissionHolders, #1279), is not told. A member who is also an owner or admin is
+// in ownersAndAdmins() as well: the caller tells them once.
+export async function financeAccountants(ctx: Pick<CommandContext, 'trx' | 'orgId'>, legalEntityId: string | null): Promise<string[]> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.role_assignment as a')
+    .innerJoin('ludy_kernel.tenant_member as m', (join) => join.onRef('m.org_id', '=', 'a.org_id').onRef('m.user_id', '=', 'a.user_id'))
+    .select('a.user_id')
+    .distinct()
+    .where('a.org_id', '=', ctx.orgId)
+    .where('a.role_key', 'in', [...FINANCE_ACCOUNTANT_ROLE_KEYS])
+    .where(
+      sql<boolean>`NOT (m.role = 'viewer' AND EXISTS (
+        SELECT 1 FROM ludy_kernel.role_permission p
+        LEFT JOIN ludy_kernel.permission_catalog c ON c.permission = p.permission
+        WHERE p.role_key = a.role_key AND COALESCE(c.grantable_to_viewer, false) = false))`,
+    )
+    .where((eb) => (legalEntityId === null ? eb('a.legal_entity_id', 'is', null) : eb.or([eb('a.legal_entity_id', 'is', null), eb('a.legal_entity_id', '=', legalEntityId)])))
+    .orderBy('a.user_id')
+    .execute();
   return rows.map((r) => r.user_id);
 }
 

@@ -303,7 +303,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 18: the proposal-only twins of the Engage commands were given their approval policy (#3863, Engage E4 part 1; two-step, finished by the follow-up that pins 18 only).
     // 19: the proposal-only twin that cancels a queued change of a running ad that would start or raise spend was given its approval policy (#4181; two-step, finished by the follow-up that pins 19 only).
     // 20: the proposal-only twin that creates a team task linked to a thread was given its approval policy (#4148; two-step, finished by the follow-up that pins 20 only).
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(20);
+    // 21: the proposal-only twin that sends an approved Email campaign is given its approval policy (#6441; two-step: accepts 20 and 21).
+    // 22: the proposal-only twin that books a meeting for a known contact is given its approval policy (#6576; two-step: accepts 20, 21 and 22 until #6441 and #6576 land, then the follow-up pins the final version only).
+    expect([20, 21, 22]).toContain((approvedAudit as { policy_version?: unknown }).policy_version);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

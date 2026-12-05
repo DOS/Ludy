@@ -34,7 +34,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
   useNavigate: () => () => Promise.resolve(),
 }));
 
-const { MeetingZalo, zaloThreadsOf } = await import('../src/components/meeting-zalo.tsx');
+const { MeetingZalo, WINDOW_POLL_MS, zaloThreadsOf, zaloWindowPollInterval } = await import('../src/components/meeting-zalo.tsx');
 
 const item = (id: string, over: Partial<ActionItemView> = {}): ActionItemView => ({
   id,
@@ -149,5 +149,11 @@ describe('MeetingZalo', () => {
     const html = render([thread('t1')], { allowed: true, reason: null }, 'vi');
     expect(html).toContain(viMessages.meetings.zalo.title);
     expect(Object.keys(viMessages.meetings.zalo).sort()).toEqual(Object.keys(en.meetings.zalo).sort());
+  });
+
+  it('polls conversation window only while the Zalo section is active (#6546)', () => {
+    expect(zaloWindowPollInterval(false)).toBe(false);
+    expect(zaloWindowPollInterval(true)).toBe(WINDOW_POLL_MS);
+    expect(WINDOW_POLL_MS).toBe(60_000);
   });
 });

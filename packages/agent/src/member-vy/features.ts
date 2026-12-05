@@ -71,6 +71,8 @@ export const MEMBER_VY_FEATURE_TABLE = {
   'meetings.adherence': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy suggesting up to five look-alike mishearing tokens from one draft transcript (#6190): one foreground call, the recorder waiting for it, counts only stored.
   'meetings.word_lookalikes': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy guessing generic speaker labels from draft transcript lines and known participants (#6565 Slice 2): one foreground call, counts only stored.
+  'meetings.speaker_guess': { module: 'meetings', expiryMinutes: 30 },
   // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337, Proposal 3 on #932): one foreground call, counts only stored.
   'meetings.quote_check': { module: 'meetings', expiryMinutes: 30 },
   'projects.tasks_from_note': { module: 'projects', expiryMinutes: 30 },

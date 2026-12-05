@@ -36,14 +36,18 @@ export async function previousMeetingOf(trx: Trx, orgId: string, seriesId: strin
   return q.orderBy(sql`coalesce(started_at, created_at)`, 'desc').orderBy('id', 'desc').limit(1).executeTakeFirst();
 }
 
-// A meeting's published items that are still open, with the live task of an accepted one read in the caller's own context (a task the caller may not read has no visible status and stays listed).
-export async function openItemsOf(trx: Trx, orgId: string, meetingId: string): Promise<SeriesOpenItem[]> {
+// Published open items across a batch of meetings in one SQL round-trip, keyed by meeting id with identical ordering and per-meeting cap.
+export async function openItemsOfBatch(trx: Trx, orgId: string, meetingIds: readonly string[]): Promise<Map<string, SeriesOpenItem[]>> {
+  const uniqueIds = [...new Set(meetingIds)];
+  const out = new Map<string, SeriesOpenItem[]>();
+  if (uniqueIds.length === 0) return out;
   const rows = await trx
     .selectFrom('ludy_meetings.action_item as i')
     .leftJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'i.org_id').onRef('t.id', '=', 'i.task_id'))
     // The seat the task is with NOW (it may have been given to someone else since the item was accepted) and who holds it.
     .leftJoin('ludy_kernel.position as p', (join) => join.onRef('p.org_id', '=', 't.org_id').onRef('p.id', '=', 't.assignee_position_id').on('p.status', '=', 'active'))
     .select([
+      'i.meeting_id',
       'i.id',
       'i.title',
       'i.who_drafted',
@@ -58,26 +62,38 @@ export async function openItemsOf(trx: Trx, orgId: string, meetingId: string): P
       'p.holder_user_id as seat_holder',
     ])
     .where('i.org_id', '=', orgId)
-    .where('i.meeting_id', '=', meetingId)
+    .where(sql<boolean>`i.meeting_id = ANY(${sql.val(uniqueIds)}::uuid[])`)
     .where('i.stage', '=', 'published')
+    .orderBy('i.meeting_id')
     .orderBy('i.transcript_seconds')
     .orderBy('i.created_at')
     .orderBy('i.id')
     .execute();
-  const open = rows.filter((r) => r.task_status === null || r.task_status === undefined || (SERIES_TASK_STATUSES as readonly string[]).includes(r.task_status)).slice(0, SERIES_ITEMS_MAX);
-  return open.map((r) => ({
-    id: r.id,
-    title: r.title,
-    who: r.who_drafted,
-    // The person the task is with now: the holder of its seat when it has one, else the attendee the item was parsed to.
-    whoUserId: r.seat_holder ?? r.who_parsed,
-    assigneeSeat: r.seat_title ?? null,
-    when: r.when_drafted,
-    whenDate: r.when_parsed,
-    assigned: r.status === 'accepted',
-    taskStatus: (r.task_status ?? null) as SeriesOpenItem['taskStatus'],
-    due: r.task_due ? new Date(r.task_due).toISOString() : null,
-  }));
+  for (const r of rows) {
+    if (!(r.task_status === null || r.task_status === undefined || (SERIES_TASK_STATUSES as readonly string[]).includes(r.task_status))) continue;
+    const list = out.get(r.meeting_id) ?? [];
+    if (list.length >= SERIES_ITEMS_MAX) continue;
+    list.push({
+      id: r.id,
+      title: r.title,
+      who: r.who_drafted,
+      // The person the task is with now: the holder of its seat when it has one, else the attendee the item was parsed to.
+      whoUserId: r.seat_holder ?? r.who_parsed,
+      assigneeSeat: r.seat_title ?? null,
+      when: r.when_drafted,
+      whenDate: r.when_parsed,
+      assigned: r.status === 'accepted',
+      taskStatus: (r.task_status ?? null) as SeriesOpenItem['taskStatus'],
+      due: r.task_due ? new Date(r.task_due).toISOString() : null,
+    });
+    out.set(r.meeting_id, list);
+  }
+  return out;
+}
+
+// A meeting's published items that are still open, with the live task of an accepted one read in the caller's own context (a task the caller may not read has no visible status and stays listed).
+export async function openItemsOf(trx: Trx, orgId: string, meetingId: string): Promise<SeriesOpenItem[]> {
+  return (await openItemsOfBatch(trx, orgId, [meetingId])).get(meetingId) ?? [];
 }
 
 // What the caller may read of the previous meeting of this meeting's series that is still open (see the header).

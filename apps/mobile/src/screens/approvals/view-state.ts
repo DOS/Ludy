@@ -205,6 +205,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một hồ sơ ký kết sẽ hết hạn trong {hours} giờ tới',
     en: 'A signing envelope expires in {hours} hour(s)',
   },
+  'sign.envelopeStalledAfterReminders': {
+    vi: 'Một hồ sơ ký kết vẫn đang chờ ký sau {days} ngày kể từ {count} lần nhắc tự động',
+    en: 'A signing envelope is still awaiting signature {days} day(s) after {count} automatic reminder(s)',
+  },
   'sign.more': {
     vi: '{count} hồ sơ ký kết khác cần bạn xem',
     en: '{count} more signing envelope(s) need your attention',
@@ -392,6 +396,14 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
   'crm.bookingTomorrow': {
     vi: 'Lịch hẹn ngày mai lúc {time}',
     en: 'Appointment tomorrow at {time}',
+  },
+  'crm.bookingPrepared': {
+    vi: 'Lịch hẹn lúc {time}: Dy đã chuẩn bị bản tóm tắt cho bạn',
+    en: 'Appointment at {time}: Dy has prepared a brief for you',
+  },
+  'crm.bookingTomorrowPrepared': {
+    vi: 'Lịch hẹn ngày mai lúc {time}: Dy đã chuẩn bị bản tóm tắt cho bạn',
+    en: 'Appointment tomorrow at {time}: Dy has prepared a brief for you',
   },
   'wake.unanswered': {
     vi: '{count}{plus} hội thoại đã chờ quá {hours} giờ chưa được trả lời',

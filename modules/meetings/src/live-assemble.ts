@@ -131,14 +131,24 @@ export const liveAssemblePlan = defineQuery({
       .where('id', 'in', facts.pieces.map((p) => p.fileId))
       .execute();
     const byFile = new Map(files.map((f) => [f.id, f]));
+    const seqs = facts.pieces.map((p) => p.seq);
+    const keyRows =
+      seqs.length === 0
+        ? []
+        : (
+            await sql<{ seq: number; key_id: string; wrapped_key: Buffer }>`
+              SELECT p.seq, k.key_id, k.wrapped_key
+              FROM pg_catalog.unnest(${sql.val(seqs)}::int[]) AS p(seq)
+              CROSS JOIN LATERAL ludy_meetings.media_key_read(${ctx.orgId}::uuid, ${input.meetingId}::uuid, 'live:' || p.seq::text) AS k
+              ORDER BY p.seq`.execute(ctx.trx)
+          ).rows;
+    const byKey = new Map(keyRows.map((k) => [Number(k.seq), k]));
     const pieces: LiveAssemblePlanPiece[] = [];
     const missing = [...facts.missing];
     const leftOut: number[] = [];
     for (const piece of facts.pieces) {
       const file = byFile.get(piece.fileId);
-      const { rows } = await sql<{ key_id: string; wrapped_key: Buffer }>`
-        SELECT key_id, wrapped_key FROM ludy_meetings.media_key_read(${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${`live:${piece.seq}`})`.execute(ctx.trx);
-      const key = rows[0];
+      const key = byKey.get(piece.seq);
       // A piece with no file row or no key is lost as far as the recording goes: it is a gap, and piece 0 cannot be one.
       if (!file || !key) {
         if (piece.seq === 0) throw refuseAssemble('first_piece_missing');

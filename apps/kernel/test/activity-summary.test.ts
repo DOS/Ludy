@@ -34,9 +34,6 @@ const ALLOWED: Record<string, Record<string, string>> = {
   },
   // Not classified before the labels of a meeting (ludy_meetings.meeting_label.label, personal data since #4964) made the name `label` one; this one is the name of a role.
   'packages/kernel/src/roles.ts': { label: 'the display name of a role (a built-in role label or the key of a custom role), internal' },
-  'packages/kernel/src/extraction.ts': {
-    'file.filename': 'the filename of an accounting source file (ludy_kernel.file.filename, internal)',
-  },
   'modules/crm/src/bookings.ts': { 'type.title': "the title of a booking page's event type (ludy_crm.event_type.title, internal)" },
   'modules/finance/src/accounts.ts': { name: "the name of an account of the org's chart (ludy_finance.org_account.name, internal)" },
   'modules/finance/src/bank.ts': { 'input.bankAccount': 'the chart account code (112x) the statement is for, not a bank account number' },

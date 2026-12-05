@@ -29,6 +29,7 @@ import { MeetingOpenPoints } from '../components/meeting-open-points.tsx';
 import { MeetingProcedure } from '../components/meeting-procedure.tsx';
 import { MeetingSalesInsight } from '../components/meeting-sales-insight.tsx';
 import { MeetingNotes } from '../components/meeting-notes.tsx';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import {
   DraftRedactionDialog,
   RedactionNudge,
@@ -326,7 +327,7 @@ export function MeetingDetailPage() {
   if (meetingQuery.error || !meeting) {
     return (
       <div className="space-y-4">
-        <Link to="/o/$slug/meetings" params={{ slug }} className="text-sm text-link underline">
+        <Link to="/o/$slug/meetings" params={{ slug }} className={`text-sm text-link underline ${PHONE_TARGET}`}>
           {t('detail.back')}
         </Link>
         <ErrorText>{errorMessage(meetingQuery.error ?? new Error(t('detail.notFound')))}</ErrorText>
@@ -343,7 +344,7 @@ export function MeetingDetailPage() {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <Link to="/o/$slug/meetings" params={{ slug }} className="text-sm text-link underline">
+        <Link to="/o/$slug/meetings" params={{ slug }} className={`text-sm text-link underline max-md:gap-1 ${PHONE_TARGET}`}>
           <span aria-hidden="true">&larr;</span> {t('detail.back')}
         </Link>
         {meeting.isRecorder ? (
@@ -569,7 +570,14 @@ export function MeetingDetailPage() {
       />
       {/* The open items of the previous meeting of its series (#3542), and the recorder's way to put a meeting in a series */}
       <MeetingSeries meetingId={id} isRecorder={meeting.isRecorder} startedAt={meeting.startedAt} />
-      {meeting.isRecorder && <MeetingNotes meetingId={id} minutesTemplate={meeting.minutesTemplate} redactedEpoch={redactedEpoch} />}
+      {meeting.isRecorder && (
+        <MeetingNotes
+          meetingId={id}
+          minutesTemplate={meeting.minutesTemplate}
+          redactedEpoch={redactedEpoch}
+          {...(audioUrl || videoUrl ? { onSeek: seekTo } : {})}
+        />
+      )}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <SendToTriageDialog
           slug={slug}

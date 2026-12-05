@@ -31,7 +31,7 @@ function Hit({ slug, hit, typed }: { slug: string; hit: MeetingSearchHit; typed:
         to="/o/$slug/meetings/$id"
         params={{ slug, id: hit.meetingId }}
         search={{ seg: hit.segmentId }}
-        className="block space-y-1 p-3 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50"
+        className="block space-y-1 p-3 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 max-md:min-h-11"
         data-testid="meeting-search-hit"
       >
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
