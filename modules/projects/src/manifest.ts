@@ -246,6 +246,25 @@ export const projectsManifest = defineModule({
         'left_at',
         'left_reason',
       ]),
+      project_goal: columns(
+        [
+          'org_id',
+          'id',
+          'quarter',
+          'target_date',
+          'status',
+          'progress_mode',
+          'manual_progress_pct',
+          'owner_user_id',
+          'hr_okr_objective_id',
+          'hr_okr_key_result_id',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { title: 'pii', description: 'pii' },
+      ),
+      project_goal_link: columns(['org_id', 'id', 'goal_id', 'project_id', 'milestone_id', 'created_by', 'created_at']),
       project_issue_template: columns(
         [
           'org_id',
@@ -450,6 +469,7 @@ export const projectsManifest = defineModule({
     { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.portal_update', table: 'portal_update', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },

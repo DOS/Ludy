@@ -568,6 +568,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project',
           'project_column',
           'project_cycle',
+          'project_goal_link',
           'project_issue_template',
           'project_label',
           'project_member',
@@ -883,6 +884,12 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         [orgId, privateProjectId, targetUid],
       );
       expect(insSavedView).toMatchObject({ ok: false, code: '42501' });
+      const insGoalLink = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_goal_link (org_id, goal_id, project_id, created_by) VALUES ($1, $2, $3, $4)`,
+        [orgId, randomUUID(), privateProjectId, targetUid],
+      );
+      expect(insGoalLink).toMatchObject({ ok: false, code: '42501' });
       expect(
         await attemptSql(
           actor,

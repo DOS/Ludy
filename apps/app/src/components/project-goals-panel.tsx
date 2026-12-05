@@ -1,0 +1,1164 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 13 Slice 1 (#6619, ADR-0066): Unified Projects Goals / OKR Bridge UI, org toggle, and project/milestone alignment selectors.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useId, useState, type FormEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  PROJECT_GOAL_CREATE_STATUSES,
+  PROJECT_GOAL_DESCRIPTION_MAX,
+  PROJECT_GOAL_PROGRESS_MODES,
+  PROJECT_GOAL_QUARTER_RE,
+  PROJECT_GOAL_STATUSES,
+  PROJECT_GOAL_TITLE_MAX,
+  type ProjectGoalAlignmentBadge,
+  type ProjectGoalProgressMode,
+  type ProjectGoalStatus,
+  type ProjectGoalView,
+  type ProjectMilestone,
+} from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Switch } from '@ludy/ui/components/switch';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { useFormat } from '../i18n/provider.tsx';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { ConfirmDialog } from './confirm-dialog.tsx';
+import { DateInput, hasInvalidDate } from './date-input.tsx';
+import { Empty, ErrorText } from './ui.tsx';
+
+function goalStatusVariant(status: ProjectGoalStatus): 'default' | 'secondary' | 'outline' | 'destructive' {
+  switch (status) {
+    case 'active':
+    case 'achieved':
+      return 'default';
+    case 'at_risk':
+      return 'destructive';
+    case 'archived':
+      return 'outline';
+    default:
+      return 'secondary';
+  }
+}
+
+function clampProgressPct(pctText: string): number {
+  const n = Number(pctText);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n >= 100) return 100;
+  return Math.round(n);
+}
+
+async function invalidateGoalQueries(): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
+    queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
+  ]);
+}
+
+export function ProjectsGoalsToggleControl({
+  goalsEnabled,
+  canToggle,
+  onToggled,
+}: {
+  goalsEnabled: boolean;
+  canToggle: boolean;
+  onToggled?: (nextEnabled: boolean) => void;
+}) {
+  const t = useTranslations('projects');
+  const toggleId = useId();
+  const [toggleError, setToggleError] = useState<unknown>(null);
+
+  const toggleMutation = useMutation(
+    orpc.projects.settings.goalsToggle.mutationOptions({
+      onSuccess: async (res) => {
+        setToggleError(null);
+        await invalidateGoalQueries();
+        onToggled?.(res.goalsEnabled);
+      },
+      onError: (err) => setToggleError(err),
+    }),
+  );
+
+  if (!canToggle) return null;
+
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"
+      data-testid="projects-goals-toggle-bar"
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        <ProjectIcon name="target" className="text-muted-foreground" />
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor={toggleId} className="cursor-pointer text-sm font-medium text-foreground">
+              {t('goals.toggleLabel')}
+            </Label>
+            <Badge variant={goalsEnabled ? 'default' : 'outline'} data-testid="projects-goals-toggle-state">
+              {goalsEnabled ? t('goals.toggleEnabledBadge') : t('goals.toggleDisabledBadge')}
+            </Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">{t('goals.toggleDescription')}</p>
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <Switch
+          id={toggleId}
+          checked={goalsEnabled}
+          disabled={toggleMutation.isPending}
+          onCheckedChange={(checked) => {
+            toggleMutation.mutate({ enabled: checked, idempotencyKey: crypto.randomUUID() });
+          }}
+          aria-label={t('goals.toggleLabel')}
+          className="min-h-11 min-w-11"
+          data-testid="projects-goals-toggle"
+        />
+      </div>
+      {toggleError ? <ErrorText>{errorMessage(toggleError)}</ErrorText> : null}
+    </div>
+  );
+}
+
+export function ProjectGoalsPanel() {
+  const t = useTranslations('projects');
+  const tc = useTranslations('common');
+  const f = useFormat();
+
+  const quarterFilterId = useId();
+  const statusFilterId = useId();
+  const archiveFilterId = useId();
+
+  const [quarterFilter, setQuarterFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | ProjectGoalStatus>('all');
+  const [includeArchived, setIncludeArchived] = useState(false);
+
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editingGoal, setEditingGoal] = useState<ProjectGoalView | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ProjectGoalView | null>(null);
+  const [linkingGoalId, setLinkingGoalId] = useState<string | null>(null);
+  const [linkProjectId, setLinkProjectId] = useState('');
+  const [linkMilestoneId, setLinkMilestoneId] = useState('');
+
+  // Form state for create / edit dialog
+  const titleInputId = useId();
+  const descInputId = useId();
+  const quarterInputId = useId();
+  const targetDateInputId = useId();
+  const statusSelectId = useId();
+  const modeSelectId = useId();
+  const manualPctInputId = useId();
+  const ownerSelectId = useId();
+  const hrObjSelectId = useId();
+  const hrKrSelectId = useId();
+  const linkProjectSelectId = useId();
+  const linkMilestoneSelectId = useId();
+
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [quarter, setQuarter] = useState('');
+  const [targetDate, setTargetDate] = useState('');
+  const [status, setStatus] = useState<ProjectGoalStatus>('active');
+  const [progressMode, setProgressMode] = useState<ProjectGoalProgressMode>('auto_tasks');
+  const [manualProgressPct, setManualProgressPct] = useState('0');
+  const [ownerUserId, setOwnerUserId] = useState('');
+  const [hrOkrObjectiveId, setHrOkrObjectiveId] = useState('');
+  const [hrOkrKeyResultId, setHrOkrKeyResultId] = useState('');
+  const [formValidationError, setFormValidationError] = useState<string | null>(null);
+
+  const goalsQuery = useQuery(
+    orpc.projects.goal.list.queryOptions({
+      input: {
+        includeArchived,
+        includeHrOptions: true,
+        ...(quarterFilter ? { quarter: quarterFilter } : {}),
+        ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
+      },
+    }),
+  );
+
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const projectsListQuery = useQuery({
+    ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold', 'done'] } }),
+    enabled: linkingGoalId !== null,
+  });
+  const milestonesForLinkQuery = useQuery({
+    ...orpc.projects.milestones.list.queryOptions({ input: { projectId: linkProjectId, includeArchived: false } }),
+    enabled: linkingGoalId !== null && Boolean(linkProjectId),
+  });
+
+  const data = goalsQuery.data;
+  const goals = data?.goals ?? [];
+  const hrAvailable = data?.hrAvailable ?? false;
+  const hrObjectives = data?.hrOkrOptions ?? [];
+  const canCreateGoals = data?.canCreateGoals ?? false;
+
+  const availableQuarters = Array.from(
+    new Set(
+      goals
+        .map((g) => g.quarter)
+        .concat(hrObjectives.map((o) => o.quarter))
+        .filter((q): q is string => Boolean(q)),
+    ),
+  ).sort((a, b) => b.localeCompare(a));
+
+  const selectedHrObjective = hrObjectives.find((o) => o.id === hrOkrObjectiveId) ?? null;
+
+  const createGoal = useMutation(
+    orpc.projects.goal.create.mutationOptions({
+      onSuccess: async () => {
+        setDialogOpen(false);
+        await invalidateGoalQueries();
+      },
+    }),
+  );
+
+  const updateGoal = useMutation(
+    orpc.projects.goal.update.mutationOptions({
+      onSuccess: async () => {
+        setDialogOpen(false);
+        await invalidateGoalQueries();
+      },
+    }),
+  );
+
+  const deleteGoal = useMutation(
+    orpc.projects.goal.delete.mutationOptions({
+      onSuccess: async () => {
+        setConfirmDelete(null);
+        await invalidateGoalQueries();
+      },
+    }),
+  );
+
+  const linkGoal = useMutation(
+    orpc.projects.goal.link.mutationOptions({
+      onSuccess: async () => {
+        setLinkingGoalId(null);
+        setLinkProjectId('');
+        setLinkMilestoneId('');
+        await invalidateGoalQueries();
+      },
+    }),
+  );
+
+  const unlinkGoal = useMutation(
+    orpc.projects.goal.unlink.mutationOptions({
+      onSuccess: async () => {
+        await invalidateGoalQueries();
+      },
+    }),
+  );
+
+  const openCreateDialog = () => {
+    setEditingGoal(null);
+    setTitle('');
+    setDescription('');
+    setQuarter('');
+    setTargetDate('');
+    setStatus('active');
+    setProgressMode('auto_tasks');
+    setManualProgressPct('0');
+    setOwnerUserId('');
+    setHrOkrObjectiveId('');
+    setHrOkrKeyResultId('');
+    setFormValidationError(null);
+    setDialogOpen(true);
+  };
+
+  const openEditDialog = (goal: ProjectGoalView) => {
+    setEditingGoal(goal);
+    setTitle(goal.title);
+    setDescription(goal.description ?? '');
+    setQuarter(goal.quarter ?? '');
+    setTargetDate(goal.targetDate ?? '');
+    setStatus(goal.status);
+    setProgressMode(goal.progressMode);
+    setManualProgressPct(goal.manualProgressPct);
+    setOwnerUserId(goal.ownerUserId ?? '');
+    setHrOkrObjectiveId(goal.hrOkrObjectiveId ?? '');
+    setHrOkrKeyResultId(goal.hrOkrKeyResultId ?? '');
+    setFormValidationError(null);
+    setDialogOpen(true);
+  };
+
+  const handleSubmitGoal = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setFormValidationError(null);
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle || hasInvalidDate(e.currentTarget)) return;
+
+    const trimmedQuarter = quarter.trim();
+    if (trimmedQuarter && !PROJECT_GOAL_QUARTER_RE.test(trimmedQuarter)) {
+      setFormValidationError(t('goals.quarterLabel'));
+      return;
+    }
+
+    const pct = manualProgressPct.trim() || '0';
+    const nextQuarter = trimmedQuarter || null;
+    const nextDesc = description.trim() || null;
+    const nextTargetDate = targetDate.trim() || null;
+    const nextOwner = ownerUserId || null;
+
+    if (editingGoal) {
+      const hrObjChanged = hrOkrObjectiveId !== (editingGoal.hrOkrObjectiveId ?? '');
+      const hrKrChanged = hrOkrKeyResultId !== (editingGoal.hrOkrKeyResultId ?? '');
+      const hrPatch = hrAvailable && (hrObjChanged || hrKrChanged)
+        ? {
+            ...(hrObjChanged ? { hrOkrObjectiveId: hrOkrObjectiveId || null } : {}),
+            ...(hrObjChanged || hrKrChanged
+              ? { hrOkrKeyResultId: hrOkrObjectiveId ? (hrOkrKeyResultId || null) : null }
+              : {}),
+          }
+        : {};
+      updateGoal.mutate({
+        goalId: editingGoal.id,
+        title: trimmedTitle,
+        description: nextDesc,
+        quarter: nextQuarter,
+        targetDate: nextTargetDate,
+        status,
+        progressMode,
+        ...(progressMode === 'manual' ? { manualProgressPct: pct } : {}),
+        ownerUserId: nextOwner,
+        ...hrPatch,
+        idempotencyKey: crypto.randomUUID(),
+      });
+    } else {
+      const createStatus = status === 'archived' ? 'active' : status;
+      const nextObjId = hrAvailable ? (hrOkrObjectiveId || null) : undefined;
+      const nextKrId = hrAvailable ? (hrOkrObjectiveId ? (hrOkrKeyResultId || null) : null) : undefined;
+      createGoal.mutate({
+        title: trimmedTitle,
+        description: nextDesc,
+        quarter: nextQuarter,
+        targetDate: nextTargetDate,
+        status: createStatus,
+        progressMode,
+        manualProgressPct: pct,
+        ownerUserId: nextOwner,
+        ...(nextObjId !== undefined ? { hrOkrObjectiveId: nextObjId } : {}),
+        ...(nextKrId !== undefined ? { hrOkrKeyResultId: nextKrId } : {}),
+        idempotencyKey: crypto.randomUUID(),
+      });
+    }
+  };
+
+  if (goalsQuery.isLoading) {
+    return (
+      <div className="py-8 text-sm text-muted-foreground" data-testid="project-goals-loading">
+        {tc('loading')}
+      </div>
+    );
+  }
+
+  if (goalsQuery.error) {
+    return <ErrorText>{errorMessage(goalsQuery.error)}</ErrorText>;
+  }
+
+  if (!data?.goalsEnabled) {
+    return (
+      <Card data-testid="project-goals-disabled-notice">
+        <CardHeader>
+          <CardTitle className="text-base">{t('goals.disabledTitle')}</CardTitle>
+          <CardDescription>{t('goals.disabledHint')}</CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+
+  const members = orgQuery.data?.members ?? [];
+  const projectsForLink = (projectsListQuery.data?.projects ?? []).filter((p) => p.canManage && p.status !== 'archived');
+  const milestonesForLink = milestonesForLinkQuery.data?.milestones ?? [];
+  const activeError = editingGoal ? updateGoal.error : createGoal.error;
+
+  return (
+    <div className="space-y-4" data-testid="project-goals-panel">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-foreground">{t('goals.panelTitle')}</h2>
+          <p className="text-sm text-muted-foreground">{t('goals.panelSubtitle')}</p>
+        </div>
+        {canCreateGoals && (
+          <Button className="min-h-11" onClick={openCreateDialog} data-testid="project-goal-create-open">
+            <ProjectIcon name="plus" />
+            {t('goals.newGoal')}
+          </Button>
+        )}
+      </div>
+
+      {!hrAvailable && (
+        <Alert className="border-border bg-muted/30" data-testid="project-goals-standalone-notice">
+          <AlertDescription className="text-xs text-muted-foreground">{t('goals.hrUnavailableNote')}</AlertDescription>
+        </Alert>
+      )}
+
+      <div className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card p-3">
+        <div className="min-w-40 space-y-1">
+          <Label htmlFor={quarterFilterId} className="text-xs text-muted-foreground">
+            {t('goals.quarterFilterLabel')}
+          </Label>
+          <NativeSelect
+            id={quarterFilterId}
+            value={quarterFilter}
+            onChange={(e) => setQuarterFilter(e.target.value)}
+            className="min-h-11"
+            data-testid="project-goals-quarter-filter"
+          >
+            <NativeSelectOption value="">{t('goals.quarterAll')}</NativeSelectOption>
+            {availableQuarters.map((q) => (
+              <NativeSelectOption key={q} value={q}>
+                {q}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+
+        <div className="min-w-40 space-y-1">
+          <Label htmlFor={statusFilterId} className="text-xs text-muted-foreground">
+            {t('goals.statusFilterLabel')}
+          </Label>
+          <NativeSelect
+            id={statusFilterId}
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | ProjectGoalStatus)}
+            className="min-h-11"
+            data-testid="project-goals-status-filter"
+          >
+            <NativeSelectOption value="all">{t('goals.statusAll')}</NativeSelectOption>
+            {PROJECT_GOAL_STATUSES.map((s) => (
+              <NativeSelectOption key={s} value={s}>
+                {t(`goals.statuses.${s}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+
+        <label htmlFor={archiveFilterId} className="flex min-h-11 cursor-pointer items-center gap-2 px-1 text-xs text-foreground">
+          <Checkbox
+            id={archiveFilterId}
+            checked={includeArchived}
+            onCheckedChange={(checked) => setIncludeArchived(Boolean(checked))}
+            data-testid="project-goals-include-archived"
+          />
+          <span>{t('goals.archiveFilterLabel')}</span>
+        </label>
+      </div>
+
+      {linkGoal.error ? <ErrorText>{errorMessage(linkGoal.error)}</ErrorText> : null}
+      {unlinkGoal.error ? <ErrorText>{errorMessage(unlinkGoal.error)}</ErrorText> : null}
+
+      {goals.length === 0 ? (
+        <div data-testid="project-goals-empty">
+          <Empty title={t('goals.emptyTitle')} hint={t('goals.emptyHint')} />
+        </div>
+      ) : (
+        <ul className="grid gap-4 md:grid-cols-2" aria-label={t('goals.panelTitle')}>
+          {goals.map((goal) => {
+            const pctValue = clampProgressPct(goal.computedProgressPct);
+            const isLinkingThis = linkingGoalId === goal.id;
+            return (
+              <li key={goal.id} data-testid={`project-goal-card-${goal.id}`}>
+                <Card className="h-full">
+                  <CardHeader className="space-y-2 pb-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant={goalStatusVariant(goal.status)} data-testid={`project-goal-status-${goal.id}`}>
+                            {t(`goals.statuses.${goal.status}`)}
+                          </Badge>
+                          {goal.quarter && (
+                            <Badge variant="outline" data-testid={`project-goal-quarter-${goal.id}`}>
+                              {goal.quarter}
+                            </Badge>
+                          )}
+                          {goal.targetDate && (
+                            <Badge variant="outline" className="tabular-nums">
+                              {f.date(goal.targetDate)}
+                            </Badge>
+                          )}
+                        </div>
+                        <CardTitle className="text-base break-words">{goal.title}</CardTitle>
+                      </div>
+                      {goal.canEdit && (
+                        <div className="flex items-center gap-1">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            onClick={() => openEditDialog(goal)}
+                            aria-label={`${t('goals.editGoal')} ${goal.title}`}
+                            data-testid={`project-goal-edit-${goal.id}`}
+                          >
+                            <ProjectIcon name="edit" />
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 text-destructive"
+                            onClick={() => setConfirmDelete(goal)}
+                            aria-label={`${t('goals.deleteBtn')} ${goal.title}`}
+                            data-testid={`project-goal-delete-${goal.id}`}
+                          >
+                            <ProjectIcon name="trash" />
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                    {goal.description && (
+                      <CardDescription className="text-xs whitespace-pre-wrap">{goal.description}</CardDescription>
+                    )}
+                    {goal.ownerName && (
+                      <p className="text-xs text-muted-foreground">{t('goals.ownerName', { name: goal.ownerName })}</p>
+                    )}
+                  </CardHeader>
+
+                  <CardContent className="space-y-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-foreground tabular-nums" data-testid={`project-goal-pct-${goal.id}`}>
+                          {t('goals.progressValue', { pct: goal.computedProgressPct })}
+                        </span>
+                        <span className="text-muted-foreground tabular-nums">
+                          {goal.progressMode === 'auto_tasks'
+                            ? t('goals.progressTasksCount', {
+                                done: String(goal.visibleDoneCount),
+                                total: String(goal.visibleTotalCount),
+                              })
+                            : goal.progressMode === 'auto_milestones'
+                              ? t('goals.progressMilestonesCount', {
+                                  done: String(goal.visibleDoneCount),
+                                  total: String(goal.visibleTotalCount),
+                                })
+                              : t('goals.progressManualLabel')}
+                        </span>
+                      </div>
+                      <div
+                        role="progressbar"
+                        aria-valuenow={pctValue}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label={goal.title}
+                        className="h-2 w-full overflow-hidden rounded-full bg-muted"
+                      >
+                        <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pctValue}%` }} />
+                      </div>
+                    </div>
+
+                    {goal.hrAlignment && (
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs"
+                        data-testid={`project-goal-hr-badge-${goal.id}`}
+                      >
+                        <ProjectIcon name="trendingUp" className="size-3.5 text-primary" />
+                        {goal.hrAlignment.accessible ? (
+                          <span className="font-medium text-foreground">
+                            {t('goals.hrLinkedPrefix', {
+                              title: goal.hrAlignment.keyResultTitle
+                                ? `${goal.hrAlignment.objectiveTitle ?? ''} / ${goal.hrAlignment.keyResultTitle} (${goal.hrAlignment.keyResultProgressPct ?? '0'}%)`
+                                : (goal.hrAlignment.objectiveTitle ?? ''),
+                            })}
+                          </span>
+                        ) : (
+                          <span className="italic text-muted-foreground">{t('goals.hrRestrictedBadge')}</span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="space-y-2 border-t border-border pt-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-muted-foreground">{t('goals.linksHeading')}</span>
+                        {goal.status !== 'archived' && canCreateGoals && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            onClick={() => {
+                              setLinkingGoalId(isLinkingThis ? null : goal.id);
+                              setLinkProjectId('');
+                              setLinkMilestoneId('');
+                            }}
+                            data-testid={`project-goal-link-toggle-${goal.id}`}
+                          >
+                            <ProjectIcon name="link" />
+                            {t('goals.linkTrigger')}
+                          </Button>
+                        )}
+                      </div>
+
+                      {goal.links.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">{t('goals.linksEmpty')}</p>
+                      ) : (
+                        <ul className="flex flex-wrap gap-1.5" aria-label={t('goals.linksHeading')}>
+                          {goal.links.map((link) => {
+                            const label = link.milestoneName
+                              ? `${link.projectName} · ${link.milestoneName}`
+                              : link.projectName;
+                            return (
+                              <li key={link.id}>
+                                <Badge
+                                  variant="secondary"
+                                  className="h-auto min-h-11 gap-1.5 py-1 pr-1 md:min-h-6 md:py-0.5"
+                                  data-testid={`project-goal-link-chip-${link.id}`}
+                                >
+                                  <span>{label}</span>
+                                  {link.canUnlink && (
+                                    <button
+                                      type="button"
+                                      onClick={() => unlinkGoal.mutate({ linkId: link.id, idempotencyKey: crypto.randomUUID() })}
+                                      disabled={unlinkGoal.isPending}
+                                      aria-label={t('goals.unlinkBtn', { name: label })}
+                                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6 md:min-w-6"
+                                      data-testid={`project-goal-unlink-${link.id}`}
+                                    >
+                                      <ProjectIcon name="remove" className="size-3" />
+                                    </button>
+                                  )}
+                                </Badge>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+
+                      {isLinkingThis && (
+                        <form
+                          className="space-y-2 rounded-lg border border-border bg-muted/25 p-2.5"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!linkProjectId) return;
+                            linkGoal.mutate({
+                              goalId: goal.id,
+                              projectId: linkProjectId,
+                              milestoneId: linkMilestoneId || null,
+                              idempotencyKey: crypto.randomUUID(),
+                            });
+                          }}
+                          data-testid={`project-goal-link-form-${goal.id}`}
+                        >
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <Label htmlFor={linkProjectSelectId} className="text-xs">
+                                {t('goals.linkProjectLabel')}
+                              </Label>
+                              <NativeSelect
+                                id={linkProjectSelectId}
+                                value={linkProjectId}
+                                onChange={(e) => {
+                                  setLinkProjectId(e.target.value);
+                                  setLinkMilestoneId('');
+                                }}
+                                className="min-h-11"
+                                data-testid={`project-goal-link-project-${goal.id}`}
+                              >
+                                <NativeSelectOption value="">{t('goals.linkProjectPlaceholder')}</NativeSelectOption>
+                                {projectsForLink.map((p) => (
+                                  <NativeSelectOption key={p.id} value={p.id}>
+                                    {p.name}
+                                  </NativeSelectOption>
+                                ))}
+                              </NativeSelect>
+                            </div>
+
+                            <div className="space-y-1">
+                              <Label htmlFor={linkMilestoneSelectId} className="text-xs">
+                                {t('goals.linkMilestoneLabel')}
+                              </Label>
+                              <NativeSelect
+                                id={linkMilestoneSelectId}
+                                value={linkMilestoneId}
+                                disabled={!linkProjectId}
+                                onChange={(e) => setLinkMilestoneId(e.target.value)}
+                                className="min-h-11"
+                                data-testid={`project-goal-link-milestone-${goal.id}`}
+                              >
+                                <NativeSelectOption value="">{t('goals.linkMilestoneWholeProject')}</NativeSelectOption>
+                                {milestonesForLink.map((ms) => (
+                                  <NativeSelectOption key={ms.id} value={ms.id}>
+                                    {ms.name}
+                                  </NativeSelectOption>
+                                ))}
+                              </NativeSelect>
+                            </div>
+                          </div>
+
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11"
+                              onClick={() => setLinkingGoalId(null)}
+                            >
+                              {t('goals.cancelBtn')}
+                            </Button>
+                            <Button
+                              type="submit"
+                              size="sm"
+                              className="min-h-11"
+                              disabled={!linkProjectId || linkGoal.isPending}
+                              data-testid={`project-goal-link-submit-${goal.id}`}
+                            >
+                              {t('goals.linkSubmit')}
+                            </Button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="sm:max-w-lg" data-testid="project-goal-dialog">
+          <DialogHeader>
+            <DialogTitle>{editingGoal ? t('goals.editGoal') : t('goals.newGoal')}</DialogTitle>
+            <DialogDescription>{t('goals.panelSubtitle')}</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSubmitGoal} className="space-y-3">
+            <div className="space-y-1">
+              <Label htmlFor={titleInputId}>{t('goals.titleLabel')}</Label>
+              <Input
+                id={titleInputId}
+                required
+                maxLength={PROJECT_GOAL_TITLE_MAX}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={t('goals.titlePlaceholder')}
+                className="min-h-11"
+                data-testid="project-goal-title-input"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label htmlFor={descInputId}>{t('goals.descLabel')}</Label>
+              <Textarea
+                id={descInputId}
+                rows={2}
+                maxLength={PROJECT_GOAL_DESCRIPTION_MAX}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={t('goals.descPlaceholder')}
+                data-testid="project-goal-description-input"
+              />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor={quarterInputId}>{t('goals.quarterLabel')}</Label>
+                <Input
+                  id={quarterInputId}
+                  value={quarter}
+                  onChange={(e) => setQuarter(e.target.value)}
+                  placeholder={t('goals.quarterPlaceholder')}
+                  className="min-h-11"
+                  data-testid="project-goal-quarter-input"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor={targetDateInputId}>{t('goals.targetDateLabel')}</Label>
+                <div data-testid="project-goal-target-date-input">
+                  <DateInput
+                    id={targetDateInputId}
+                    value={targetDate}
+                    onChange={setTargetDate}
+                    inputClassName="min-h-11"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor={statusSelectId}>{t('goals.statusLabel')}</Label>
+                <NativeSelect
+                  id={statusSelectId}
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as ProjectGoalStatus)}
+                  className="min-h-11"
+                  data-testid="project-goal-status-select"
+                >
+                  {(editingGoal ? PROJECT_GOAL_STATUSES : PROJECT_GOAL_CREATE_STATUSES).map((s) => (
+                    <NativeSelectOption key={s} value={s}>
+                      {t(`goals.statuses.${s}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor={modeSelectId}>{t('goals.progressModeLabel')}</Label>
+                <NativeSelect
+                  id={modeSelectId}
+                  value={progressMode}
+                  onChange={(e) => setProgressMode(e.target.value as ProjectGoalProgressMode)}
+                  className="min-h-11"
+                  data-testid="project-goal-progress-mode-select"
+                >
+                  {PROJECT_GOAL_PROGRESS_MODES.map((m) => (
+                    <NativeSelectOption key={m} value={m}>
+                      {t(`goals.progressModes.${m}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+
+            {progressMode === 'manual' && (
+              <div className="space-y-1">
+                <Label htmlFor={manualPctInputId}>{t('goals.manualPctLabel')}</Label>
+                <Input
+                  id={manualPctInputId}
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.01"
+                  value={manualProgressPct}
+                  onChange={(e) => setManualProgressPct(e.target.value)}
+                  className="min-h-11"
+                  data-testid="project-goal-manual-pct-input"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <Label htmlFor={ownerSelectId}>{t('goals.ownerLabel')}</Label>
+              <NativeSelect
+                id={ownerSelectId}
+                value={ownerUserId}
+                onChange={(e) => setOwnerUserId(e.target.value)}
+                className="min-h-11"
+                data-testid="project-goal-owner-select"
+              >
+                <NativeSelectOption value="">{t('goals.ownerUnassigned')}</NativeSelectOption>
+                {members.map((m) => (
+                  <NativeSelectOption key={m.userId} value={m.userId}>
+                    {m.displayName || m.email || m.userId}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+
+            {hrAvailable && (
+              <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">
+                <p className="text-xs font-medium text-foreground">{t('goals.hrSectionLabel')}</p>
+                <div className="space-y-1">
+                  <Label htmlFor={hrObjSelectId} className="text-xs">
+                    {t('goals.hrObjectiveLabel')}
+                  </Label>
+                  <NativeSelect
+                    id={hrObjSelectId}
+                    value={hrOkrObjectiveId}
+                    onChange={(e) => {
+                      setHrOkrObjectiveId(e.target.value);
+                      setHrOkrKeyResultId('');
+                    }}
+                    className="min-h-11"
+                    data-testid="project-goal-hr-objective-select"
+                  >
+                    <NativeSelectOption value="">{t('goals.hrObjectiveNone')}</NativeSelectOption>
+                    {editingGoal?.hrOkrObjectiveId &&
+                      !hrObjectives.some((o) => o.id === editingGoal.hrOkrObjectiveId) && (
+                        <NativeSelectOption value={editingGoal.hrOkrObjectiveId}>
+                          {editingGoal.hrAlignment?.accessible
+                            ? (editingGoal.hrAlignment.objectiveTitle ?? editingGoal.hrOkrObjectiveId)
+                            : t('goals.hrRestrictedBadge')}
+                        </NativeSelectOption>
+                      )}
+                    {hrObjectives.map((obj) => (
+                      <NativeSelectOption key={obj.id} value={obj.id}>
+                        {obj.quarter} · {obj.title} ({obj.progressPct}%)
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+
+                {((selectedHrObjective && selectedHrObjective.keyResults.length > 0) ||
+                  (editingGoal?.hrOkrObjectiveId === hrOkrObjectiveId && Boolean(editingGoal.hrOkrKeyResultId))) && (
+                  <div className="space-y-1">
+                    <Label htmlFor={hrKrSelectId} className="text-xs">
+                      {t('goals.hrKrLabel')}
+                    </Label>
+                    <NativeSelect
+                      id={hrKrSelectId}
+                      value={hrOkrKeyResultId}
+                      onChange={(e) => setHrOkrKeyResultId(e.target.value)}
+                      className="min-h-11"
+                      data-testid="project-goal-hr-kr-select"
+                    >
+                      <NativeSelectOption value="">{t('goals.hrKrNone')}</NativeSelectOption>
+                      {editingGoal?.hrOkrObjectiveId === hrOkrObjectiveId &&
+                        editingGoal.hrOkrKeyResultId &&
+                        !selectedHrObjective?.keyResults.some((k) => k.id === editingGoal.hrOkrKeyResultId) && (
+                          <NativeSelectOption value={editingGoal.hrOkrKeyResultId}>
+                            {editingGoal.hrAlignment?.accessible
+                              ? (editingGoal.hrAlignment.keyResultTitle ?? editingGoal.hrOkrKeyResultId)
+                              : t('goals.hrRestrictedBadge')}
+                          </NativeSelectOption>
+                        )}
+                      {selectedHrObjective?.keyResults.map((kr) => (
+                        <NativeSelectOption key={kr.id} value={kr.id}>
+                          {kr.title} ({kr.progressPct}%)
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {formValidationError && <ErrorText>{formValidationError}</ErrorText>}
+            {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+
+            <DialogFooter>
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => setDialogOpen(false)}>
+                {t('goals.cancelBtn')}
+              </Button>
+              <Button
+                type="submit"
+                className="min-h-11"
+                disabled={createGoal.isPending || updateGoal.isPending}
+                data-testid="project-goal-submit"
+              >
+                {editingGoal ? t('goals.saveSubmit') : t('goals.createSubmit')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        onOpenChange={(next) => {
+          if (!next) setConfirmDelete(null);
+        }}
+        destructive
+        disabled={deleteGoal.isPending}
+        title={t('goals.deleteTitle')}
+        description={t('goals.deleteDesc')}
+        confirm={t('goals.deleteBtn')}
+        onConfirm={() => {
+          if (!confirmDelete) return;
+          deleteGoal.mutate({ goalId: confirmDelete.id, idempotencyKey: crypto.randomUUID() });
+        }}
+      />
+    </div>
+  );
+}
+
+function GoalAlignmentSelector({
+  projectId,
+  milestoneId,
+  alignedGoals,
+  canManage,
+  badgePrefix,
+  selectTestId,
+  submitTestId,
+  placeholderText,
+  submitText,
+  groupLabel,
+  emptyHint,
+}: {
+  projectId: string;
+  milestoneId: string | null;
+  alignedGoals: readonly ProjectGoalAlignmentBadge[];
+  canManage: boolean;
+  badgePrefix: string;
+  selectTestId: string;
+  submitTestId: string;
+  placeholderText: string;
+  submitText: string;
+  groupLabel: string;
+  emptyHint: string;
+}) {
+  const t = useTranslations('projects');
+  const selectId = useId();
+  const [selectedGoalId, setSelectedGoalId] = useState('');
+
+  const goalsListQuery = useQuery({
+    ...orpc.projects.goal.list.queryOptions({ input: { includeArchived: false, includeHrOptions: false } }),
+    enabled: canManage,
+  });
+
+  const linkMutation = useMutation(
+    orpc.projects.goal.link.mutationOptions({
+      onSuccess: async () => {
+        setSelectedGoalId('');
+        await invalidateGoalQueries();
+      },
+    }),
+  );
+
+  const unlinkMutation = useMutation(
+    orpc.projects.goal.unlink.mutationOptions({
+      onSuccess: async () => {
+        await invalidateGoalQueries();
+      },
+    }),
+  );
+
+  const linkedGoalIds = new Set(alignedGoals.map((g) => g.id));
+  const linkableGoals = (goalsListQuery.data?.goals ?? []).filter((g) => !linkedGoalIds.has(g.id));
+
+  return (
+    <div className="flex flex-wrap items-center gap-2" aria-label={groupLabel}>
+      {alignedGoals.map((goal) => (
+        <Badge
+          key={goal.linkId}
+          variant="outline"
+          className="h-auto min-h-11 gap-1.5 border-primary/40 bg-primary/5 py-1 pr-1 text-foreground md:min-h-6 md:py-0.5"
+          data-testid={`${badgePrefix}-${goal.id}`}
+        >
+          <ProjectIcon name="target" className="size-3 text-primary" />
+          <span className="max-w-44 truncate">{goal.title}</span>
+          <span className="tabular-nums text-muted-foreground">{goal.computedProgressPct}%</span>
+          {canManage && (
+            <button
+              type="button"
+              disabled={unlinkMutation.isPending}
+              onClick={() => unlinkMutation.mutate({ linkId: goal.linkId, idempotencyKey: crypto.randomUUID() })}
+              aria-label={t('goals.unlinkBtn', { name: goal.title })}
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6 md:min-w-6"
+              data-testid={`${badgePrefix}-unlink-${goal.id}`}
+            >
+              <ProjectIcon name="remove" className="size-3" />
+            </button>
+          )}
+        </Badge>
+      ))}
+
+      {canManage && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {linkableGoals.length > 0 ? (
+            <>
+              <Label htmlFor={selectId} className="sr-only">
+                {groupLabel}
+              </Label>
+              <NativeSelect
+                id={selectId}
+                value={selectedGoalId}
+                onChange={(e) => setSelectedGoalId(e.target.value)}
+                className="min-h-11 max-w-52 text-xs"
+                data-testid={selectTestId}
+              >
+                <NativeSelectOption value="">{placeholderText}</NativeSelectOption>
+                {linkableGoals.map((g) => (
+                  <NativeSelectOption key={g.id} value={g.id}>
+                    {g.quarter ? `${g.quarter} · ${g.title}` : g.title}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                disabled={!selectedGoalId || linkMutation.isPending}
+                onClick={() => {
+                  if (!selectedGoalId) return;
+                  linkMutation.mutate({
+                    goalId: selectedGoalId,
+                    projectId,
+                    milestoneId,
+                    idempotencyKey: crypto.randomUUID(),
+                  });
+                }}
+                data-testid={submitTestId}
+              >
+                <ProjectIcon name="link" />
+                {submitText}
+              </Button>
+            </>
+          ) : alignedGoals.length === 0 ? (
+            <span className="text-xs text-muted-foreground">{emptyHint}</span>
+          ) : null}
+        </div>
+      )}
+
+      {linkMutation.error ? <ErrorText>{errorMessage(linkMutation.error)}</ErrorText> : null}
+      {unlinkMutation.error ? <ErrorText>{errorMessage(unlinkMutation.error)}</ErrorText> : null}
+    </div>
+  );
+}
+
+export function ProjectHeaderGoalAlignment({
+  projectId,
+  alignedGoals,
+  goalsEnabled,
+  canManage,
+}: {
+  projectId: string;
+  alignedGoals: readonly ProjectGoalAlignmentBadge[];
+  goalsEnabled: boolean;
+  canManage: boolean;
+}) {
+  const t = useTranslations('projects');
+  if (!goalsEnabled) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2" data-testid="project-header-goal-alignment">
+      <GoalAlignmentSelector
+        projectId={projectId}
+        milestoneId={null}
+        alignedGoals={alignedGoals}
+        canManage={canManage}
+        badgePrefix="project-header-goal-badge"
+        selectTestId="project-header-goal-link-select"
+        submitTestId="project-header-goal-link-submit"
+        placeholderText={t('goals.headerGoalPlaceholder')}
+        submitText={t('goals.headerLinkGoalBtn')}
+        groupLabel={t('goals.headerGoalsLabel')}
+        emptyHint={t('goals.noGoalsAvailable')}
+      />
+    </div>
+  );
+}
+
+export function MilestoneGoalAlignment({
+  projectId,
+  milestone,
+  goalsEnabled,
+  canManage,
+}: {
+  projectId: string;
+  milestone: ProjectMilestone;
+  goalsEnabled: boolean;
+  canManage: boolean;
+}) {
+  const t = useTranslations('projects');
+  if (!goalsEnabled) return null;
+  const editable = canManage && milestone.status !== 'archived';
+  return (
+    <div className="border-t border-border/60 pt-2" data-testid={`milestone-goal-alignment-${milestone.id}`}>
+      <GoalAlignmentSelector
+        projectId={projectId}
+        milestoneId={milestone.id}
+        alignedGoals={milestone.goals ?? []}
+        canManage={editable}
+        badgePrefix={`milestone-goal-badge-${milestone.id}`}
+        selectTestId={`milestone-goal-link-select-${milestone.id}`}
+        submitTestId={`milestone-goal-link-submit-${milestone.id}`}
+        placeholderText={t('goals.milestoneLinkPlaceholder')}
+        submitText={t('goals.milestoneLinkBtn')}
+        groupLabel={t('goals.milestoneGoalsLabel')}
+        emptyHint={t('goals.noGoalsAvailable')}
+      />
+    </div>
+  );
+}
