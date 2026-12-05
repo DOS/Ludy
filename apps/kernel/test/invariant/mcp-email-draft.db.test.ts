@@ -125,7 +125,7 @@ suite('the sealed engage write context and an Email campaign (#6441)', () => {
   });
 
   it('allows no other Email table, and not the ads kind a campaign', async () => {
-    const tables = ['campaign_approval', 'campaign_recipient', 'campaign_link', 'template', 'template_version', 'marketing_setting', 'audience', 'audience_member', 'topic', 'sender_domain', 'consent_event'];
+    const tables = ['campaign_approval', 'campaign_recipient', 'campaign_link', 'template_version', 'marketing_setting', 'audience', 'audience_member', 'topic', 'sender_domain', 'consent_event'];
     for (const t of tables) for (const op of ['INSERT', 'UPDATE', 'DELETE']) expect(await ok('mcp_engage_write', `ludy_email.${t}`, op, op === 'INSERT' ? null : fresh(), op === 'DELETE' ? null : fresh()), `${t} ${op}`).toBe(false);
     expect(await ok('mcp_ads_draft', 'ludy_email.campaign', 'INSERT', null, fresh())).toBe(false);
     expect(await ok('mcp_company_draft', 'ludy_email.campaign', 'INSERT', null, fresh())).toBe(false);
