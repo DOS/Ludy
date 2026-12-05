@@ -1625,6 +1625,16 @@ export type HrOnboardingSubmissionTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_HOLIDAY_OVERRIDE_KINDS = ['holiday', 'compensatory_workday'] as const;
+export type HrHolidayOverrideKind = (typeof HR_HOLIDAY_OVERRIDE_KINDS)[number];
+export type HrOrgHolidayOverrideTable = Refine<
+  G.HrOrgHolidayOverrideTable,
+  {
+    kind: HrHolidayOverrideKind;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_OVERTIME_DAY_TYPES = ['weekday', 'weekend', 'holiday'] as const;
 export type HrOvertimeDayType = (typeof HR_OVERTIME_DAY_TYPES)[number];
 export const HR_OVERTIME_STATUSES = ['pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
@@ -1760,6 +1770,48 @@ export type HrEmployeeCertificateTable = Refine<
   {
     category: Generated<HrCertificateCategory>;
     status: Generated<HrCertificateStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_PROFILE_CHANGE_KINDS = ['bank_account', 'contact', 'address', 'emergency_contact'] as const;
+export type HrProfileChangeKind = (typeof HR_PROFILE_CHANGE_KINDS)[number];
+export const HR_PROFILE_CHANGE_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
+export type HrProfileChangeStatus = (typeof HR_PROFILE_CHANGE_STATUSES)[number];
+export type HrEmployeeProfileChangeRequestTable = Refine<
+  G.HrEmployeeProfileChangeRequestTable,
+  {
+    request_kind: ColumnType<HrProfileChangeKind, HrProfileChangeKind | undefined, never>;
+    status: Generated<HrProfileChangeStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_RECOGNITION_DISCIPLINE_KINDS = ['recognition', 'kudos', 'discipline'] as const;
+export type HrRecognitionDisciplineKind = (typeof HR_RECOGNITION_DISCIPLINE_KINDS)[number];
+export const HR_DISCIPLINE_FORMS = ['khien_trach', 'keo_dai_nang_luong', 'cach_chuc', 'sa_thai'] as const;
+export type HrDisciplineForm = (typeof HR_DISCIPLINE_FORMS)[number];
+export const HR_RECOGNITION_DISCIPLINE_STATUSES = ['active', 'expunged', 'revoked'] as const;
+export type HrRecognitionDisciplineStatus = (typeof HR_RECOGNITION_DISCIPLINE_STATUSES)[number];
+export type HrEmployeeRecognitionDisciplineTable = Refine<
+  G.HrEmployeeRecognitionDisciplineTable,
+  {
+    entry_kind: ColumnType<HrRecognitionDisciplineKind, HrRecognitionDisciplineKind, never>;
+    discipline_form: ColumnType<HrDisciplineForm | null, HrDisciplineForm | null, never>;
+    status: Generated<HrRecognitionDisciplineStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_EMPLOYMENT_LETTER_KINDS = ['employment_verification', 'income_verification'] as const;
+export type HrEmploymentLetterKind = (typeof HR_EMPLOYMENT_LETTER_KINDS)[number];
+export const HR_EMPLOYMENT_LETTER_STATUSES = ['pending', 'approved', 'rejected', 'issued', 'cancelled'] as const;
+export type HrEmploymentLetterStatus = (typeof HR_EMPLOYMENT_LETTER_STATUSES)[number];
+export type HrEmploymentLetterRequestTable = Refine<
+  G.HrEmploymentLetterRequestTable,
+  {
+    letter_kind: ColumnType<HrEmploymentLetterKind, HrEmploymentLetterKind | undefined, never>;
+    status: Generated<HrEmploymentLetterStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2639,6 +2691,9 @@ type Refined = Tables<{
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
+  'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
+  'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
@@ -2651,6 +2706,7 @@ type Refined = Tables<{
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
   'ludy_hr.onboarding_submission': HrOnboardingSubmissionTable;
   'ludy_hr.one_on_one_note': HrOneOnOneNoteTable;
+  'ludy_hr.org_holiday_override': HrOrgHolidayOverrideTable;
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;

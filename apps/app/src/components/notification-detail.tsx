@@ -14,6 +14,7 @@ import { keepEntity } from '../lib/legal-entity-choice.ts';
 import {
   connectionAttentionReason,
   einvoiceConnectionReason,
+  emailDomainFailingReason,
   isEInvoiceConnectionNotice,
   formatRelativeNotificationTime,
   groupSubjectCount,
@@ -158,6 +159,11 @@ export function useNotificationLine(wantsTrackerWords = false) {
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'email.guard_paused':
         return t('text.email_guard_paused');
+      case 'email.domain_failing': {
+        const domain = n.detail.domain ?? '';
+        const reason = emailDomainFailingReason(n.detail.reason);
+        return t(`text.email_domain_failing_${reason}`, { domain });
+      }
       case 'sign.approval_requested':
         return t('text.sign_approval_requested', { round: n.detail.round ?? '1' });
       case 'sign.approval_approved':
@@ -215,6 +221,8 @@ export function useNotificationTitle() {
         return titles('kernel_mcp_engage_reads');
       case 'email.guard_paused':
         return titles('email_guard_paused');
+      case 'email.domain_failing':
+        return titles('email_domain_failing');
       case 'kernel.personal_data_notice':
         return titles('kernel_personal_data_notice');
       case 'finance.bank_attention':
@@ -558,6 +566,23 @@ function useMetadataEntries(item: WorkNotification): MetadataEntry[] {
       label: t('detail.fields.meetings'),
       value: <span className="tabular-nums">{f.number(Number(d.meetings))}</span>,
     });
+  }
+  if (item.kind === 'email.domain_failing') {
+    if (d.domain) {
+      entries.push({
+        key: 'domain',
+        label: t('detail.fields.domain'),
+        value: <span className="font-mono">{d.domain}</span>,
+      });
+    }
+    if (d.reason) {
+      const reason = emailDomainFailingReason(d.reason);
+      entries.push({
+        key: 'reason',
+        label: t('detail.fields.domainFailingReason'),
+        value: t(`detail.fields.domainFailingReason_${reason}`),
+      });
+    }
   }
   if (d.rule) {
     entries.push({ key: 'rule', label: t('detail.fields.rule'), value: d.rule });

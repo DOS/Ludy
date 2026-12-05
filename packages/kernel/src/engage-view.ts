@@ -54,6 +54,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return conversationAbout(trx, orgId, p);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
+    case 'crm.booking.create_approved':
+      return bookingCreateAbout(trx, orgId, p);
     case 'crm.booking.move_approved':
     case 'crm.booking.cancel_approved':
       return bookingAbout(trx, orgId, p);
@@ -62,6 +64,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
+    case 'email.campaign.schedule_approved':
+      return campaignAbout(trx, orgId, p);
     case 'ads.launch.stop_approved':
     case 'ads.object.pause_approved':
     case 'ads.object.archive_approved':
@@ -111,6 +115,24 @@ async function followUpAbout(trx: Transaction<Database>, orgId: string, p: Recor
   push(out, 'assignee', rows[0]?.title);
   // A seat that is not active is said on the card (approving would fail closed with POSITION_ARCHIVED for an archived one, #4370): the state is one of the seat's own enum words, never a person's text.
   if (rows[0]?.status === 'archived' || rows[0]?.status === 'paused') push(out, 'assigneeState', rows[0].status);
+  return out;
+}
+
+// Creating a booking for a known contact (#6576): the contact's name and email on file (where the confirmation mail will go) and the event type's title (the proposed time is the payload's `startsAt`, shown beside it).
+async function bookingCreateAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const partyId = idOf(p.partyId);
+  const eventTypeId = idOf(p.eventTypeId);
+  if (!partyId && !eventTypeId) return [];
+  const party = partyId
+    ? await trx.selectFrom('ludy_kernel.party').select(['name', 'email']).where('org_id', '=', orgId).where('id', '=', partyId).limit(1).executeTakeFirst()
+    : undefined;
+  const eventType = eventTypeId
+    ? await trx.selectFrom('ludy_crm.event_type').select(['title']).where('org_id', '=', orgId).where('id', '=', eventTypeId).limit(1).executeTakeFirst()
+    : undefined;
+  const out: About = [];
+  push(out, 'party', party?.name);
+  push(out, 'partyEmail', party?.email);
+  push(out, 'eventType', eventType?.title);
   return out;
 }
 
@@ -178,6 +200,30 @@ async function postAbout(trx: Transaction<Database>, orgId: string, p: Record<st
   const out: About = [];
   push(out, 'post', post.shown);
   push(out, 'channels', channels.map((c) => textOf(c.name ?? '').slice(0, 100)).filter(Boolean).join(', '), 700);
+  return out;
+}
+
+// The campaign the ask would send: its name and subject, where it stands, the audience and the topic it goes to and whether an AI drafted it. Names and the state are read now, as the approval will find them
+// (the campaign's id is the payload's `id`); how many people will get it is known only when it is sent, so it is not guessed here.
+async function campaignAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const campaignId = idOf(p.id);
+  if (!campaignId) return [];
+  const { rows } = await sql<{ name: string | null; subject: string | null; status: string | null; audience: string | null; topic: string | null; ai: boolean | null }>`
+    SELECT c.name AS name, c.subject AS subject, c.status AS status, a.name AS audience, t.name AS topic, c.ai_drafted AS ai
+    FROM ludy_email.campaign c
+    LEFT JOIN ludy_email.audience a ON a.org_id = c.org_id AND a.id = c.audience_id
+    LEFT JOIN ludy_email.topic t ON t.org_id = c.org_id AND t.id = c.topic_id
+    WHERE c.org_id = ${orgId}::uuid AND c.id = ${campaignId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'campaign', row.name);
+  push(out, 'campaignSubject', row.subject, 240);
+  push(out, 'campaignState', row.status);
+  push(out, 'campaignAudience', row.audience);
+  push(out, 'campaignTopic', row.topic);
+  if (row.ai === true) push(out, 'campaignAi', 'yes');
   return out;
 }
 

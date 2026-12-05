@@ -7,6 +7,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_LEAVE_REQUEST_KINDS,
   HR_UNPAID_LEAVE_PRECISION_RE,
+  countEffectiveLeaveWorkdays,
   vietnamToday,
   type HrAttendanceLogView,
   type HrLeaveRequestKind,
@@ -31,14 +32,22 @@ import { normalizeLeaveDaysInput } from '../components/hr-leave-panel.tsx';
 import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } from '../components/hr-onboarding-ot-card.tsx';
 import { HrSelfAdvanceTripCards, type HrSelfAdvancePrefill } from '../components/hr-stage6b-cards.tsx';
 import {
+  HrSelfProfileLettersCard,
+  type HrSelfEmploymentLetterPrefill,
+  type HrSelfProfileChangePrefill,
+} from '../components/hr-stage11c-cards.tsx';
+import {
   HrSelfCoworkerCard,
   type HrSelfCorrectionPrefill,
+  type HrSelfEmploymentLetterDraftPrefill,
   type HrSelfLeavePrefill,
   type HrSelfOvertimePrefill,
+  type HrSelfProfileChangeDraftPrefill,
   type HrSelfSalaryAdvancePrefill,
 } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
 import { HrSelfCertificatesCard } from '../components/hr-certificates-panels.tsx';
+import { HrSelfRecognitionDisciplineCard } from '../components/hr-recognition-discipline-panels.tsx';
 import { HrSelfDependentsCard } from '../components/hr-dependents-cards.tsx';
 import { HrSelfPayslipReceiptBar, HrSelfPoliciesCard, receiptStatusVariant } from '../components/hr-stage7e-self-cards.tsx';
 import { HrSelfCompensationCard } from '../components/hr-stage8c-panels.tsx';
@@ -276,6 +285,7 @@ export function HrSelfServicePage() {
   const [endOn, setEndOn] = useState(today);
   const [kind, setKind] = useState<HrLeaveRequestKind>('annual_leave');
   const [days, setDays] = useState('1');
+  const daysTouchedRef = useRef(false);
   const [reason, setReason] = useState('');
   const [hospitalDischargeOn, setHospitalDischargeOn] = useState('');
   const [bhxhCertificateNo, setBhxhCertificateNo] = useState('');
@@ -283,6 +293,8 @@ export function HrSelfServicePage() {
   const [otPrefill, setOtPrefill] = useState<HrOvertimeCardPrefill | null>(null);
   const [correctionPrefill, setCorrectionPrefill] = useState<HrAttendanceCorrectionPrefill | null>(null);
   const [advancePrefill, setAdvancePrefill] = useState<HrSelfAdvancePrefill | null>(null);
+  const [profileChangePrefill, setProfileChangePrefill] = useState<HrSelfProfileChangePrefill | null>(null);
+  const [employmentLetterPrefill, setEmploymentLetterPrefill] = useState<HrSelfEmploymentLetterPrefill | null>(null);
   const [lastSubmit, setLastSubmit] = useState<HrSelfLeaveSubmitResult | null>(null);
   const [teamNotes, setTeamNotes] = useState<Record<string, string>>({});
   const [openLineId, setOpenLineId] = useState<string | null>(null);
@@ -302,6 +314,12 @@ export function HrSelfServicePage() {
     ...orpc.hr.self.leave.balance.queryOptions({ input: { year } }),
     ...ONCE,
     enabled: linked && /^\d{4}$/.test(year),
+  });
+  const leaveYear = /^\d{4}/.test(startOn) ? Number(startOn.slice(0, 4)) : Number(today.slice(0, 4));
+  const selfHolidaysQ = useQuery({
+    ...orpc.hr.self.holidays.list.queryOptions({ input: { year: leaveYear } }),
+    ...ONCE,
+    enabled: linked && Number.isInteger(leaveYear),
   });
   const compOffBalanceQ = useQuery({
     ...orpc.hr.self.compOff.balance.queryOptions({ input: { limit: 20 } }),
@@ -373,6 +391,16 @@ export function HrSelfServicePage() {
   });
 
   const sameMonth = startOn.slice(0, 7) === endOn.slice(0, 7);
+  const leaveSpanMetrics =
+    startOn && endOn && endOn >= startOn && sameMonth
+      ? countEffectiveLeaveWorkdays(startOn, endOn, selfHolidaysQ.data?.overrides)
+      : null;
+
+  useEffect(() => {
+    if (!daysTouchedRef.current && leaveSpanMetrics && endOn > startOn) {
+      setDays(String(Math.max(0.5, leaveSpanMetrics.workdays)));
+    }
+  }, [startOn, endOn, selfHolidaysQ.data?.overrides]);
   const canSubmit = linked && Boolean(startOn) && Boolean(endOn) && endOn >= startOn && sameMonth && isValidSelfLeaveDays(kind, days);
   const handleSubmit = (ev: FormEvent<HTMLFormElement>) => {
     ev.preventDefault();
@@ -385,6 +413,7 @@ export function HrSelfServicePage() {
     setEndOn(draft.endOn);
     setKind(draft.kind);
     setDays(draft.days);
+    daysTouchedRef.current = true;
     setReason(draft.reason);
     setLeaveAiDrafted(true);
     if (typeof document !== 'undefined') {
@@ -445,6 +474,29 @@ export function HrSelfServicePage() {
     });
     if (typeof document !== 'undefined') {
       document.getElementById('hr-self-advance-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
+  const handleApplyProfileChangeDraft = (draft: HrSelfProfileChangeDraftPrefill) => {
+    setProfileChangePrefill({
+      key: Date.now(),
+      requestKind: draft.requestKind,
+      ...(draft.reason ? { reason: draft.reason } : {}),
+    });
+    if (typeof document !== 'undefined') {
+      document.querySelector('[data-testid="hr-my-profile-change-card"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
+  const handleApplyEmploymentLetterDraft = (draft: HrSelfEmploymentLetterDraftPrefill) => {
+    setEmploymentLetterPrefill({
+      key: Date.now(),
+      letterKind: draft.letterKind,
+      includeSalary: draft.includeSalary,
+      ...(draft.purpose ? { purpose: draft.purpose } : {}),
+    });
+    if (typeof document !== 'undefined') {
+      document.querySelector('[data-testid="hr-my-employment-letter-card"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   };
 
@@ -513,6 +565,8 @@ export function HrSelfServicePage() {
           onApplyOvertime={handleApplyOvertimeDraft}
           onApplyCorrection={handleApplyCorrectionDraft}
           onApplySalaryAdvance={handleApplySalaryAdvanceDraft}
+          onApplyProfileChange={handleApplyProfileChangeDraft}
+          onApplyEmploymentLetter={handleApplyEmploymentLetterDraft}
         />
       )}
 
@@ -686,7 +740,10 @@ export function HrSelfServicePage() {
                     className={PHONE_INPUT_TARGET}
                     inputMode="decimal"
                     value={days}
-                    onChange={(ev) => setDays(normalizeLeaveDaysInput(ev.target.value))}
+                    onChange={(ev) => {
+                      daysTouchedRef.current = true;
+                      setDays(normalizeLeaveDaysInput(ev.target.value));
+                    }}
                     data-testid="hr-my-days"
                   />
                 </div>
@@ -735,6 +792,18 @@ export function HrSelfServicePage() {
                   {t('leave.submit')}
                 </Button>
               </div>
+              {leaveSpanMetrics && (leaveSpanMetrics.excludedHolidayCount > 0 || leaveSpanMetrics.compensatoryWorkdayCount > 0) && (
+                <p
+                  className="rounded border border-border bg-muted/30 px-2 py-1 text-xs text-foreground"
+                  data-testid="hr-my-leave-calendar-hint"
+                >
+                  {t('leave.calendarWorkdaysHint', {
+                    workdays: String(leaveSpanMetrics.workdays),
+                    holidays: String(leaveSpanMetrics.excludedHolidayCount),
+                    compensatory: String(leaveSpanMetrics.compensatoryWorkdayCount),
+                  })}
+                </p>
+              )}
               {kind === 'comp_off' &&
                 compOffBalanceQ.data &&
                 Number(days || '0') * Number(compOffBalanceQ.data.scheduledHoursPerDay || '8') >
@@ -752,6 +821,11 @@ export function HrSelfServicePage() {
                   {lastSubmit.overlapCount > 0 && (
                     <p className="rounded border border-warning/40 bg-warning/10 px-2 py-1 text-foreground" data-testid="hr-my-overlap-warning">
                       {t('leave.overlapWarning', { count: String(lastSubmit.overlapCount) })}
+                    </p>
+                  )}
+                  {(lastSubmit.excludedHolidayCount ?? 0) > 0 && (
+                    <p className="text-muted-foreground" data-testid="hr-my-leave-holiday-excluded-feedback">
+                      {t('leave.excludedHolidaysFeedback', { count: String(lastSubmit.excludedHolidayCount ?? 0) })}
                     </p>
                   )}
                 </div>
@@ -1063,12 +1137,20 @@ export function HrSelfServicePage() {
       {profile && linked && <HrSelfPoliciesCard />}
 
       {profile && linked && <HrSelfOnboardingCard />}
+      {profile && linked && (
+        <HrSelfProfileLettersCard
+          linked={linked}
+          prefillProfileChange={profileChangePrefill}
+          prefillEmploymentLetter={employmentLetterPrefill}
+        />
+      )}
       {profile && (linked || managesTeam) && <HrAttendanceCorrectionCard linked={linked} managesTeam={managesTeam} prefill={correctionPrefill} />}
       {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
       {profile && (linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} prefill={advancePrefill} />}
       {profile && linked && <HrSelfAssetsCard />}
       {profile && linked && <HrSelfCertificatesCard />}
+      {profile && linked && <HrSelfRecognitionDisciplineCard />}
       {profile && (linked || managesTeam) && <HrOkrPanel mode="self" />}
       {profile && (linked || managesTeam) && <HrOneOnOnePanel mode="self" />}
       {profile && linked && <HrSelfPulseCard />}

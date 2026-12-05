@@ -27,9 +27,15 @@ export const CONSENT_METHODS: readonly ConsentMethod[] = ['told_at_start', 'in_c
 
 export type ConsentBlocker = 'title' | 'consentMethod' | 'consentAgreed' | null;
 
-export function consentBlocker(input: { title: string; consentMethod: string; consentAgreed: boolean }): ConsentBlocker {
+export function consentBlocker(input: {
+  title: string;
+  consentMethod: string;
+  consentAgreed: boolean;
+  strictConsentPolicy?: boolean;
+}): ConsentBlocker {
   if (input.title.trim().length === 0) return 'title';
   if (!(CONSENT_METHODS as readonly string[]).includes(input.consentMethod)) return 'consentMethod';
+  if (input.strictConsentPolicy && input.consentMethod === 'told_at_start') return 'consentMethod';
   if (!input.consentAgreed) return 'consentAgreed';
   return null;
 }

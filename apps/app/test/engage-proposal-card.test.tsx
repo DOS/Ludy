@@ -209,6 +209,81 @@ describe('the follow-up task card (#4148)', () => {
   });
 });
 
+describe('the booking create card (#6576)', () => {
+  const bookingCreate = {
+    command: 'crm.booking.create_approved',
+    fields: [
+      { key: 'eventTypeId', value: 'et-1', long: false },
+      { key: 'partyId', value: 'p-1', long: false },
+      { key: 'startsAt', value: '2026-12-01T02:00:00Z', long: false },
+      { key: 'note', value: 'Trao đổi hợp đồng', long: false },
+    ],
+    about: [
+      { label: 'party', value: 'Công ty Khách' },
+      { label: 'partyEmail', value: 'khach@example.test' },
+      { label: 'eventType', value: 'Tư vấn thuế' },
+    ],
+  } satisfies EngageProposalView;
+
+  it('says in words that a booking is being created for a contact, its time in the reader\'s clock, and links to bookings in both languages', () => {
+    const vi = render('vi', 'pending', bookingCreate, 'crm.booking_create');
+    for (const word of ['Đặt lịch hẹn này cho khách hàng', 'Loại cuộc hẹn', 'Khách hàng', 'Giờ bắt đầu', 'Ghi chú', 'Công ty Khách', 'khach@example.test', 'Tư vấn thuế', '2026-12-01T02:00:00Z', 'Mở lịch hẹn']) {
+      expect(vi, word).toContain(word);
+    }
+    expect(vi).toMatch(/09:00/);
+    const en = render('en', 'pending', bookingCreate, 'crm.booking_create');
+    for (const word of ['Create a booking for this customer', 'Meeting type', 'Customer', 'Start time', 'Note', 'Công ty Khách', 'khach@example.test', 'Tư vấn thuế', '2026-12-01T02:00:00Z', 'Open the bookings']) {
+      expect(en, word).toContain(word);
+    }
+    expect(en).toMatch(/09:00/);
+    for (const html of [vi, en]) {
+      expect(html).not.toContain('engageAbout');
+      expect(html).not.toContain('engageKinds');
+      expect(html).not.toContain('engageField');
+    }
+  });
+});
+
+describe('the Email campaign send card (#6441)', () => {
+  const send = (withTime: boolean): EngageProposalView => ({
+    command: 'email.campaign.schedule_approved',
+    fields: [{ key: 'id', value: '7d1f', long: false }, ...(withTime ? [{ key: 'sendAt', value: '2030-01-15T02:00:00.000Z', long: false }] : [])],
+    about: [
+      { label: 'campaign', value: 'Khuyến mãi cuối năm' },
+      { label: 'campaignSubject', value: 'Ưu đãi cuối năm cho bạn' },
+      { label: 'campaignState', value: 'approved' },
+      { label: 'campaignAudience', value: 'Tệp khách quen' },
+      { label: 'campaignTopic', value: 'Bản tin tháng' },
+      { label: 'campaignAi', value: 'yes' },
+    ],
+  });
+
+  it('says in words what approving does, the campaign, its audience and topic, its state and that an AI wrote it, in both languages, with no bare key', () => {
+    const vi = render('vi', 'pending', send(true), 'email.campaign_schedule');
+    for (const word of ['Gửi chiến dịch email này', 'Chiến dịch', 'Khuyến mãi cuối năm', 'Gửi tới (tệp khách hàng)', 'Tệp khách quen', 'Bản tin tháng', 'Đã duyệt', 'Do AI soạn', 'Có', 'Gửi lúc', 'thư đã gửi đi thì không thu lại được', 'Mở màn hình Email']) expect(vi, word).toContain(word);
+    const en = render('en', 'pending', send(true), 'email.campaign_schedule');
+    for (const word of ['Send this Email campaign', 'Goes to (audience)', 'Tệp khách quen', 'Approved', 'Written by AI', 'Send at', 'cannot be taken back', 'Open the Email screen']) expect(en, word).toContain(word);
+    // The time the AI named is shown in the reader\'s clock beside what it wrote.
+    expect(en).toContain('2030-01-15T02:00:00.000Z');
+    for (const html of [vi, en]) {
+      expect(html).not.toContain('engageAbout');
+      expect(html).not.toContain('engageKinds');
+      expect(html).not.toContain('engageField');
+      expect(html).not.toContain('engageEmail');
+    }
+  });
+
+  it('says it goes out as soon as the approver approves when the AI named no time, and not when it named one', () => {
+    const none = render('en', 'pending', send(false), 'email.campaign_schedule');
+    expect(none).toContain('data-testid="engage-email-now"');
+    expect(none).toContain('goes out as soon as you approve');
+    expect(render('vi', 'pending', send(false), 'email.campaign_schedule')).toContain('được gửi ngay khi bạn duyệt');
+    expect(render('en', 'pending', send(true), 'email.campaign_schedule')).not.toContain('engage-email-now');
+    // Another kind of ask has neither line.
+    expect(render('en')).not.toContain('engage-email-send');
+  });
+});
+
 describe('the plain card a member or a viewer sees instead (L4 of #4160)', () => {
   const hidden = (locale: 'vi' | 'en', status = 'pending', client: { client: string; host: string } | null = { client: 'Dy', host: 'dy.example.org' }) =>
     renderToStaticMarkup(

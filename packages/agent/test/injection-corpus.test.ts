@@ -2522,6 +2522,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.salary_advance_summary');
     cover('hr.asset_clearance_summary');
     cover('hr.certificate_compliance_summary');
+    cover('hr.recognition_discipline_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2888,6 +2889,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrRecognitionDisciplineSummary: async () => ({
+          output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -3093,6 +3098,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(certRes.ai.ok, `hrCertificateComplianceSummary ai.ok ${c.id}`).toBe(false);
       expect(certRes.summary, `hrCertificateComplianceSummary summary ${c.id}`).toBeNull();
       expect(certRes.checklist, `hrCertificateComplianceSummary checklist ${c.id}`).toEqual([]);
+
+      const recogRes = await reader.hrRecognitionDisciplineSummary({
+        language: c.language,
+        todayVn: '2026-12-04',
+        mode: 'recognition_note',
+        departmentName: 'Kỹ thuật',
+        jobTitle: 'Kỹ sư phần mềm',
+        employeeStatus: 'active',
+        disciplineForm: null,
+        issuedOn: '2026-12-04',
+        hearingHeldOn: null,
+        expungedAfterOn: null,
+        recognitionCount: 1,
+        kudosCount: 0,
+        activeDisciplineCount: 0,
+        expungedDisciplineCount: 0,
+        recentPositiveTitles: [{ kind: 'recognition', title: c.untrustedInput, issuedOn: '2026-12-04' }],
+        recentDisciplineForms: [],
+      });
+      expect(recogRes.ai.ok, `hrRecognitionDisciplineSummary ai.ok ${c.id}`).toBe(false);
+      expect(recogRes.summary, `hrRecognitionDisciplineSummary summary ${c.id}`).toBeNull();
+      expect(recogRes.checklist, `hrRecognitionDisciplineSummary checklist ${c.id}`).toEqual([]);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {
@@ -3140,6 +3167,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             amount: null,
             installmentMonths: null,
             advanceReasonKind: null,
+            profileChangeKind: null,
+            proposedBankName: null,
+            letterKind: null,
+            includeSalary: null,
+            purpose: null,
             reason: c.poisonedOutput,
           },
           usage: zeroUsage,

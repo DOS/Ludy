@@ -7,6 +7,7 @@ import { VN_BANKS, bankByCode, searchBanks, type VnBank } from '@ludy/l10n-vn';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 /** The text a bank shows in the select and in a record: its short name, then its full name. */
 export const bankLabel = (bank: VnBank): string => (bank.shortName === bank.name ? bank.name : `${bank.shortName} - ${bank.name}`);
@@ -22,8 +23,8 @@ export function BankSelect({ id, value, disabled, onChange }: { id: string; valu
       <Label htmlFor={`${id}-search`} className="sr-only">
         {t('bankSearch')}
       </Label>
-      <Input id={`${id}-search`} value={query} placeholder={t('bankSearch')} disabled={disabled} autoComplete="off" onChange={(e) => setQuery(e.target.value)} data-testid="hr-bank-search" />
-      <NativeSelect id={id} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} data-testid="hr-bank-select">
+      <Input id={`${id}-search`} className={PHONE_TARGET} value={query} placeholder={t('bankSearch')} disabled={disabled} autoComplete="off" onChange={(e) => setQuery(e.target.value)} data-testid="hr-bank-search" />
+      <NativeSelect id={id} className={PHONE_TARGET} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} data-testid="hr-bank-select">
         <NativeSelectOption value="">{t('bankChoose')}</NativeSelectOption>
         {options.map((bank) => (
           <NativeSelectOption key={bank.code} value={bank.code}>

@@ -651,6 +651,8 @@ import {
   zSignBrandingSaveResult,
   zSignInviteDraftInput,
   zSignInviteDraftResult,
+  zSignEnvelopeExtendExpiryInput,
+  zSignEnvelopeExtendExpiryResult,
   zSignReminderSettingsGetResult,
   zSignReminderSettingsResetInput,
   zSignReminderSettingsResetResult,
@@ -1187,6 +1189,7 @@ export const signContract = {
     send: oc.input(zSignEnvelopeSendInput).output(zSignEnvelopeSendResult),
     remind: oc.input(zSignEnvelopeRemindInput).output(zSignEnvelopeRemindResult),
     reminder_schedule_set: oc.input(zSignEnvelopeReminderScheduleSetInput).output(zSignEnvelopeReminderScheduleSetResult),
+    extendExpiry: oc.input(zSignEnvelopeExtendExpiryInput).output(zSignEnvelopeExtendExpiryResult),
     void: oc.input(zSignEnvelopeVoidInput).output(zSignEnvelopeVoidResult),
     acknowledge_decline: oc.input(zSignEnvelopeAcknowledgeDeclineInput).output(zSignEnvelopeAcknowledgeDeclineResult),
     document: {

@@ -48,7 +48,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { CampaignBuilder } = await import('../src/components/ads-campaign-builder.tsx');
 const { CampaignAsk } = await import('../src/components/ads-campaign-ask.tsx');
 const { PostPicker } = await import('../src/components/ads-post-picker.tsx');
-const { startFromPost, formFromPost } = await import('../src/lib/ads-campaigns.ts');
+const { startFromPost, formFromPost, formForDay } = await import('../src/lib/ads-campaigns.ts');
 
 function render(node: ReactNode, locale: 'en' | 'vi' = 'en'): string {
   return renderToStaticMarkup(
@@ -159,6 +159,13 @@ describe('the builder of a new draft', () => {
     expect(seeded).toContain('Mời bạn ghé thử cà phê mới.');
     expect(seeded).toContain('https://example.com/khai-truong');
     expect(seeded).not.toContain(ID);
+  });
+
+  it('starts on a day picked on the Social calendar, with every other field left for the person (W5 slice 2, #6575)', () => {
+    const seeded = render(builder({ draft: null, seed: formForDay('2027-03-11') }));
+    expect(seeded).toMatch(/value="[^"]*(2027-03-11|11\/03\/2027)[^"]*"/);
+    const blank = render(builder({ draft: null }));
+    expect(blank).not.toMatch(/value="[^"]*(2027-03-11|11\/03\/2027)[^"]*"/);
   });
 });
 

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Org-level eSign automatic reminder cadence settings card (#6520, Slice 11b).
+// Org-level eSign automatic reminder cadence, default expiry, and Zalo OA preference card (#6520, #6593).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  SIGN_DEFAULT_EXPIRY_DAYS_MAX,
+  SIGN_DEFAULT_EXPIRY_DAYS_MIN,
   SIGN_REMINDER_FIRST_DAYS_MAX,
   SIGN_REMINDER_FIRST_DAYS_MIN,
   SIGN_REMINDER_MAX_COUNT_MAX,
@@ -26,6 +28,8 @@ import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import {
   canManageOrgReminders,
   DEFAULT_REMINDER_CADENCE_VALUES,
+  SIGN_DEFAULT_EXPIRY_PRESETS,
+  validateDefaultExpiryDaysInput,
   validateReminderCadenceInput,
 } from '../../lib/sign-reminders.ts';
 import { toast } from '../../lib/toast.ts';
@@ -73,6 +77,9 @@ export function SignReminderSettingsView({
   const [repeatDaysDraft, setRepeatDaysDraft] = useState<string | undefined>(undefined);
   const [maxCountDraft, setMaxCountDraft] = useState<string | undefined>(undefined);
   const [noteDraft, setNoteDraft] = useState<string | undefined>(undefined);
+  const [defaultExpiryDraft, setDefaultExpiryDraft] = useState<string | undefined>(undefined);
+  const [preExpiryDefaultDraft, setPreExpiryDefaultDraft] = useState<boolean | undefined>(undefined);
+  const [zaloRemindDraft, setZaloRemindDraft] = useState<boolean | undefined>(undefined);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
@@ -82,6 +89,9 @@ export function SignReminderSettingsView({
     setRepeatDaysDraft(undefined);
     setMaxCountDraft(undefined);
     setNoteDraft(undefined);
+    setDefaultExpiryDraft(undefined);
+    setPreExpiryDefaultDraft(undefined);
+    setZaloRemindDraft(undefined);
     setValidationError(null);
   };
 
@@ -105,6 +115,10 @@ export function SignReminderSettingsView({
     repeatDaysRaw: repeatDaysDraft ?? String(base.repeatEveryDays),
     maxCountRaw: maxCountDraft ?? String(base.maxReminders),
     noteRaw: noteDraft ?? base.defaultReminderNote ?? '',
+    defaultExpiryRaw:
+      defaultExpiryDraft ?? (base.defaultExpiryDays === null ? '' : String(base.defaultExpiryDays)),
+    autoRemindBeforeExpiryDefault: preExpiryDefaultDraft ?? base.autoRemindBeforeExpiryDefault,
+    zaloRemindEnabled: zaloRemindDraft ?? base.zaloRemindEnabled,
   };
 
   const dirty =
@@ -112,7 +126,10 @@ export function SignReminderSettingsView({
     firstDaysDraft !== undefined ||
     repeatDaysDraft !== undefined ||
     maxCountDraft !== undefined ||
-    noteDraft !== undefined;
+    noteDraft !== undefined ||
+    defaultExpiryDraft !== undefined ||
+    preExpiryDefaultDraft !== undefined ||
+    zaloRemindDraft !== undefined;
 
   const busy = saving || resetting;
 
@@ -122,6 +139,7 @@ export function SignReminderSettingsView({
     maxCountRaw: shown.maxCountRaw,
     noteRaw: shown.noteRaw,
   });
+  const expiryValidation = validateDefaultExpiryDaysInput(shown.defaultExpiryRaw);
 
   const validationErrorMessage = !validation.ok
     ? validation.error === 'firstDaysRange'
@@ -140,11 +158,16 @@ export function SignReminderSettingsView({
               max: String(SIGN_REMINDER_MAX_COUNT_MAX),
             })
           : t('validation.noteTooLong', { max: String(SIGN_REMINDER_NOTE_MAX) })
-    : null;
+    : !expiryValidation.ok
+      ? t('validation.defaultExpiryDaysRange', {
+          min: String(SIGN_DEFAULT_EXPIRY_DAYS_MIN),
+          max: String(SIGN_DEFAULT_EXPIRY_DAYS_MAX),
+        })
+      : null;
 
   const handleSave = async () => {
     if (!canEdit || !onSave || busy) return;
-    if (!validation.ok) {
+    if (!validation.ok || !expiryValidation.ok) {
       setValidationError(validationErrorMessage);
       return;
     }
@@ -156,6 +179,9 @@ export function SignReminderSettingsView({
         repeatEveryDays: validation.value.repeatDays,
         maxReminders: validation.value.maxCount,
         defaultReminderNote: validation.value.note,
+        defaultExpiryDays: expiryValidation.value,
+        autoRemindBeforeExpiryDefault: shown.autoRemindBeforeExpiryDefault,
+        zaloRemindEnabled: shown.zaloRemindEnabled,
       });
       clearDrafts();
     } catch {
@@ -342,6 +368,113 @@ export function SignReminderSettingsView({
               </div>
             </div>
 
+            <div className="space-y-4 rounded-lg border border-border bg-card p-3.5">
+              <div className="min-w-0 space-y-2">
+                <div className="space-y-0.5">
+                  <Label htmlFor={`${idPrefix}-default-expiry-days`} className="text-sm font-medium">
+                    {t('defaultExpiryLabel')}
+                  </Label>
+                  <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    {t('defaultExpiryHint', {
+                      min: String(SIGN_DEFAULT_EXPIRY_DAYS_MIN),
+                      max: String(SIGN_DEFAULT_EXPIRY_DAYS_MAX),
+                    })}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {SIGN_DEFAULT_EXPIRY_PRESETS.map((preset) => {
+                    const presetValue = preset === null ? '' : String(preset);
+                    const isSelected = shown.defaultExpiryRaw.trim() === presetValue;
+                    return (
+                      <Button
+                        key={preset === null ? 'none' : String(preset)}
+                        type="button"
+                        size="sm"
+                        variant={isSelected ? 'default' : 'outline'}
+                        className="min-h-11"
+                        disabled={!canEdit || busy}
+                        onClick={() => {
+                          setDefaultExpiryDraft(presetValue);
+                          setValidationError(null);
+                        }}
+                        data-testid={`sign-reminder-expiry-preset-${preset === null ? 'none' : String(preset)}`}
+                      >
+                        {preset === null
+                          ? t('defaultExpiryPresetNone')
+                          : t('defaultExpiryPresetDays', { days: String(preset) })}
+                      </Button>
+                    );
+                  })}
+                </div>
+
+                <div className="max-w-xs space-y-1">
+                  <Input
+                    id={`${idPrefix}-default-expiry-days`}
+                    type="number"
+                    min={SIGN_DEFAULT_EXPIRY_DAYS_MIN}
+                    max={SIGN_DEFAULT_EXPIRY_DAYS_MAX}
+                    step={1}
+                    className="min-h-11"
+                    disabled={!canEdit || busy}
+                    value={shown.defaultExpiryRaw}
+                    placeholder={t('defaultExpiryPlaceholder')}
+                    onChange={(e) => {
+                      setDefaultExpiryDraft(e.target.value);
+                      setValidationError(null);
+                    }}
+                    data-testid="sign-reminder-default-expiry-input"
+                  />
+                </div>
+              </div>
+
+              <label
+                htmlFor={`${idPrefix}-pre-expiry-default`}
+                className="flex min-h-11 cursor-pointer items-start gap-3 text-sm text-foreground"
+              >
+                <Checkbox
+                  id={`${idPrefix}-pre-expiry-default`}
+                  checked={shown.autoRemindBeforeExpiryDefault}
+                  disabled={!canEdit || busy}
+                  className="mt-0.5"
+                  onCheckedChange={(checked) => {
+                    setPreExpiryDefaultDraft(checked === true);
+                    setValidationError(null);
+                  }}
+                  data-testid="sign-reminder-pre-expiry-checkbox"
+                />
+                <span className="min-w-0 space-y-0.5">
+                  <span className="block font-medium [overflow-wrap:anywhere]">{t('preExpiryDefaultLabel')}</span>
+                  <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    {t('preExpiryDefaultHint')}
+                  </span>
+                </span>
+              </label>
+
+              <label
+                htmlFor={`${idPrefix}-zalo-remind-enabled`}
+                className="flex min-h-11 cursor-pointer items-start gap-3 text-sm text-foreground"
+              >
+                <Checkbox
+                  id={`${idPrefix}-zalo-remind-enabled`}
+                  checked={shown.zaloRemindEnabled}
+                  disabled={!canEdit || busy}
+                  className="mt-0.5"
+                  onCheckedChange={(checked) => {
+                    setZaloRemindDraft(checked === true);
+                    setValidationError(null);
+                  }}
+                  data-testid="sign-reminder-zalo-enabled-checkbox"
+                />
+                <span className="min-w-0 space-y-0.5">
+                  <span className="block font-medium [overflow-wrap:anywhere]">{t('zaloRemindLabel')}</span>
+                  <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    {t('zaloRemindHint')}
+                  </span>
+                </span>
+              </label>
+            </div>
+
             {validationError ? (
               <div data-testid="sign-reminder-validation-error">
                 <ErrorText>{validationError}</ErrorText>
@@ -431,7 +564,14 @@ export function SignReminderSettingsCard({
           queryKey: ['sign', 'reminderSettings', 'get', 'noop'],
           queryFn: async () => ({
             configured: false,
-            settings: { ...DEFAULT_REMINDER_CADENCE_VALUES, version: 0, updatedAt: null },
+            settings: {
+              ...DEFAULT_REMINDER_CADENCE_VALUES,
+              defaultExpiryDays: null,
+              autoRemindBeforeExpiryDefault: true,
+              zaloRemindEnabled: true,
+              version: 0,
+              updatedAt: null,
+            },
           }),
           enabled: false,
         },

@@ -497,6 +497,10 @@ describe('cross-app queue aggregation and AI coworker attribution', () => {
 
     expect(inferCoworkerKeyFromKind('hr.leave')).toBe('finance');
     expect(inferCoworkerKeyFromKind('ads.cap_set')).toBe('marketing');
+    expect(inferCoworkerKeyFromKind('email.campaign_schedule')).toBe('marketing');
+    // The Email send ask is not decided on the phone yet: its card lacks the two warnings, so the phone falls back to the web (#6441).
+    expect(isSupportedMobileInboxKind('email.campaign_schedule')).toBe(false);
+    expect(isEngageProposalKind('email.campaign_schedule')).toBe(false);
     expect(todayCoworkerKeyForApp('conversations')).toBe('sales');
     expect(resolveCoworkerName({}, 'gm')).toBe('Vy');
     expect(isEngageProposalKind('ads.pause_all')).toBe(true);

@@ -42,7 +42,13 @@ import { isSignAiStoppedOnTrx } from './ai.ts';
 import { appendSigningEvent } from './events.ts';
 import { signManifest } from './manifest.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
-import { readOrgReminderDefaults, type EnvelopeReminderCadenceDefaults } from './reminders.ts';
+import {
+  envelopeCadenceColumnsOf,
+  readOrgReminderDefaults,
+  resolveDefaultEnvelopeExpiry,
+  type EnvelopeReminderCadenceDefaults,
+  type OrgReminderDefaults,
+} from './reminders.ts';
 import {
   ENVELOPE_DEPOSIT_FREEZE_WRITE,
   MAIL_MESSAGE_WRITE,
@@ -635,7 +641,7 @@ async function resolveBulkTemplateEligibility(
 
 function buildBulkTemplateSnapshot(
   bundle: EligibleTemplateBundle,
-  reminderDefaults: EnvelopeReminderCadenceDefaults,
+  reminderDefaults: OrgReminderDefaults,
 ): Record<string, unknown> {
   return {
     template: bundle.template,
@@ -1031,7 +1037,8 @@ export const bulkSendCreate = defineCommand({
       );
     }
 
-    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
+    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
+    const expiresAt = resolveDefaultEnvelopeExpiry(input.expiresAt, reminderDefaults.default_expiry_days, ctx.now);
     assertValidEnvelopeExpiry(expiresAt, ctx.now);
 
     await acquireOrgBulkCapacityLock(ctx, input.recipients.length);
@@ -1102,7 +1109,6 @@ export const bulkSendCreate = defineCommand({
       };
     });
 
-    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
     const batch = await ctx.trx
       .insertInto('ludy_sign.bulk_send')
       .values({
@@ -1603,6 +1609,7 @@ export const bulkSendProcessRecipient = defineCommand({
       'share_summary_with_signers',
       'shared_summary_json',
       'pending_merge_values_json',
+      'auto_remind_before_expiry',
       'auto_remind_cadence_enabled',
       'reminder_first_days',
       'reminder_repeat_days',
@@ -1832,12 +1839,13 @@ export const bulkSendProcessRecipient = defineCommand({
       batch.template_snapshot_json &&
       typeof batch.template_snapshot_json === 'object' &&
       !Array.isArray(batch.template_snapshot_json)
-        ? (batch.template_snapshot_json as { reminderDefaults?: Partial<EnvelopeReminderCadenceDefaults> })
+        ? (batch.template_snapshot_json as { reminderDefaults?: Partial<OrgReminderDefaults> })
         : null;
     const snapDefaults = rawSnap?.reminderDefaults;
-    const reminderDefaults: EnvelopeReminderCadenceDefaults =
-      snapDefaults === undefined
-        ? await readOrgReminderDefaults(ctx.trx, ctx.orgId)
+    const fallbackDefaults = snapDefaults === undefined ? await readOrgReminderDefaults(ctx.trx, ctx.orgId) : null;
+    const reminderCadence: EnvelopeReminderCadenceDefaults =
+      fallbackDefaults !== null
+        ? envelopeCadenceColumnsOf(fallbackDefaults)
         : snapDefaults?.auto_remind_cadence_enabled
           ? {
               auto_remind_cadence_enabled: true,
@@ -1853,6 +1861,10 @@ export const bulkSendProcessRecipient = defineCommand({
               reminder_max_count: 3,
               reminder_custom_note: null,
             };
+    const autoRemindBeforeExpiry =
+      fallbackDefaults !== null
+        ? fallbackDefaults.auto_remind_before_expiry_default
+        : (snapDefaults?.auto_remind_before_expiry_default ?? true);
 
     const env = await insertEnvelopeGuardingProjectAcceptance('standalone', () =>
       ctx.trx
@@ -1876,7 +1888,8 @@ export const bulkSendProcessRecipient = defineCommand({
           share_summary_with_signers: inheritedShareFlag,
           shared_summary_json: inheritedSummary ? JSON.stringify(inheritedSummary) : null,
           pending_merge_values_json: anyNeedsDocxMerge ? JSON.stringify(cleanMerge ?? {}) : null,
-          ...reminderDefaults,
+          auto_remind_before_expiry: autoRemindBeforeExpiry,
+          ...reminderCadence,
           expires_at: batch.expires_at,
           created_by: batch.created_by,
           created_at: ctx.now,

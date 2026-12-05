@@ -133,6 +133,11 @@ import {
   type HrCertificatesPorts,
 } from './hr-certificates-ai.ts';
 import {
+  hrRecognitionDisciplineAi,
+  summarizeEmployeeRecognitionDiscipline,
+  type HrRecognitionDisciplinePorts,
+} from './hr-recognition-discipline-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -181,6 +186,7 @@ import type {
   HrProbationBriefSource,
   HrPulseThemeAiSource,
   HrRaiseImpactSource,
+  HrRecognitionDisciplineAiSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
@@ -973,6 +979,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const recognitionDisciplineAi = hrRecognitionDisciplineAi(
+    conversationReader?.hrRecognitionDisciplineSummary
+      ? {
+          hrRecognitionDisciplineSummary: conversationReader.hrRecognitionDisciplineSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1393,6 +1407,11 @@ export function createRpcHandler(
   const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
     readSource: (input) => runtime.query<HrCertificateComplianceSource>('hr.certificates.compliance_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.certificates.compliance_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrRecognitionDisciplinePorts = (orgId: string, actor: UserActor): HrRecognitionDisciplinePorts => ({
+    readSource: (input) => runtime.query<HrRecognitionDisciplineAiSource>('hr.recognition_discipline.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.recognition_discipline.summary_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -1922,8 +1941,12 @@ export function createRpcHandler(
         },
         overtime: {
           list: os.hr.self.overtime.list.handler(hrQuery('hr.self.overtime.list')),
+          preview: os.hr.self.overtime.preview.handler(hrQuery('hr.self.overtime.preview')),
           submit: os.hr.self.overtime.submit.handler(hrCommand('hr.self.overtime.submit')),
           cancel: os.hr.self.overtime.cancel.handler(hrCommand('hr.self.overtime.cancel')),
+        },
+        holidays: {
+          list: os.hr.self.holidays.list.handler(hrQuery('hr.self.holidays.list')),
         },
         salaryAdvance: {
           list: os.hr.self.salaryAdvance.list.handler(hrQuery('hr.self.salary_advance.list')),
@@ -2010,6 +2033,10 @@ export function createRpcHandler(
         certificates: {
           list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
         },
+        recognitionDiscipline: {
+          list: os.hr.self.recognitionDiscipline.list.handler(hrQuery('hr.self.recognition_discipline.list')),
+          submitKudos: os.hr.self.recognitionDiscipline.submitKudos.handler(hrCommand('hr.self.kudos.submit')),
+        },
         shifts: {
           list: os.hr.self.shifts.list.handler(hrQuery('hr.self.shifts.list')),
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
@@ -2022,6 +2049,17 @@ export function createRpcHandler(
           list: os.hr.self.pulse.list.handler(hrQuery('hr.self.pulse.list')),
           submit: os.hr.self.pulse.submit.handler(hrCommand('hr.self.pulse.submit')),
           results: os.hr.self.pulse.results.handler(hrQuery('hr.pulse.survey.results')),
+        },
+        profileChanges: {
+          get: os.hr.self.profileChanges.get.handler(hrQuery('hr.self.profile_changes.get')),
+          submit: os.hr.self.profileChanges.submit.handler(hrCommand('hr.self.profile_change.submit')),
+          cancel: os.hr.self.profileChanges.cancel.handler(hrCommand('hr.self.profile_change.cancel')),
+        },
+        letters: {
+          list: os.hr.self.letters.list.handler(hrQuery('hr.self.employment_letter.list')),
+          submit: os.hr.self.letters.submit.handler(hrCommand('hr.self.employment_letter.submit')),
+          cancel: os.hr.self.letters.cancel.handler(hrCommand('hr.self.employment_letter.cancel')),
+          pdf: os.hr.self.letters.pdf.handler(hrQuery('hr.employment_letter.pdf')),
         },
       },
       shifts: {
@@ -2092,6 +2130,11 @@ export function createRpcHandler(
           ),
         ),
         rollupToPayroll: os.hr.attendance.rollupToPayroll.handler(hrCommand('hr.attendance.rollup_to_payroll')),
+        holidays: {
+          list: os.hr.attendance.holidays.list.handler(hrQuery('hr.attendance.holidays.list')),
+          upsert: os.hr.attendance.holidays.upsert.handler(hrCommand('hr.attendance.holidays.upsert')),
+          delete: os.hr.attendance.holidays.delete.handler(hrCommand('hr.attendance.holidays.delete')),
+        },
       },
       onboarding: {
         list: os.hr.onboarding.list.handler(hrQuery('hr.onboarding.list')),
@@ -2108,6 +2151,7 @@ export function createRpcHandler(
           get: os.hr.overtimeRequests.settings.get.handler(hrQuery('hr.overtime.settings.get')),
           set: os.hr.overtimeRequests.settings.set.handler(hrCommand('hr.overtime.settings.set')),
         },
+        ytdSummary: os.hr.overtimeRequests.ytdSummary.handler(hrQuery('hr.overtime.ytd_summary')),
       },
       salaryAdvances: {
         list: os.hr.salaryAdvances.list.handler(hrQuery('hr.salary_advance.list')),
@@ -2221,6 +2265,27 @@ export function createRpcHandler(
             summarizeEmployeeCertificates(
               certificatesAi,
               hrCertificatesPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+      },
+      recognitionDiscipline: {
+        list: os.hr.recognitionDiscipline.list.handler(hrQuery('hr.recognition_discipline.list')),
+        create: os.hr.recognitionDiscipline.create.handler(hrCommand('hr.recognition_discipline.create')),
+        linkBonus: os.hr.recognitionDiscipline.linkBonus.handler(hrCommand('hr.recognition_discipline.link_bonus')),
+        expunge: os.hr.recognitionDiscipline.expunge.handler(hrCommand('hr.recognition_discipline.expunge')),
+        revoke: os.hr.recognitionDiscipline.revoke.handler(hrCommand('hr.recognition_discipline.revoke')),
+        summary: os.hr.recognitionDiscipline.summary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeRecognitionDiscipline(
+              recognitionDisciplineAi,
+              hrRecognitionDisciplinePorts(orgId, actor),
               runtime,
               orgId,
               actor,
@@ -2586,6 +2651,16 @@ export function createRpcHandler(
         list: os.hr.minutesCopy.list.handler(hrQuery('hr.minutes_copy.list')),
         get: os.hr.minutesCopy.get.handler(hrQuery('hr.minutes_copy.get')),
         delete: os.hr.minutesCopy.delete.handler(hrCommand('hr.minutes_copy.delete')),
+      },
+      profileChanges: {
+        list: os.hr.profileChanges.list.handler(hrQuery('hr.profile_change.list')),
+        decide: os.hr.profileChanges.decide.handler(hrCommand('hr.profile_change.decide')),
+      },
+      employmentLetters: {
+        list: os.hr.employmentLetters.list.handler(hrQuery('hr.employment_letter.list')),
+        decide: os.hr.employmentLetters.decide.handler(hrCommand('hr.employment_letter.decide')),
+        attachEnvelope: os.hr.employmentLetters.attachEnvelope.handler(hrCommand('hr.employment_letter.attach_envelope')),
+        pdf: os.hr.employmentLetters.pdf.handler(hrQuery('hr.employment_letter.pdf')),
       },
     },
     notes: {
@@ -8034,6 +8109,7 @@ export function createRpcHandler(
         reminder_schedule_set: os.sign.envelope.reminder_schedule_set.handler(
           signCommand('sign.envelope.reminder_schedule_set'),
         ),
+        extendExpiry: os.sign.envelope.extendExpiry.handler(signCommand('sign.envelope.extend_expiry')),
         void: os.sign.envelope.void.handler(signCommand('sign.envelope.void')),
         acknowledge_decline: os.sign.envelope.acknowledge_decline.handler(signCommand('sign.envelope.acknowledge_decline')),
         document: {

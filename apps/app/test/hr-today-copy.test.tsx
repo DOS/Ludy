@@ -51,6 +51,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'hr.certificatesExpired', params: { count: 1 } },
   { key: 'hr.selfCertificatesExpiring', params: { count: 1 } },
   { key: 'hr.selfCertificatesExpired', params: { count: 1 } },
+  { key: 'hr.disciplineExpungementDue', params: { count: 2 } },
   { key: 'hr.leaveCarryoverExpiring', params: { count: 2 } },
   { key: 'hr.leaveCarryoverExpired', params: { count: 1 } },
   { key: 'hr.laborReport01Pli', params: { period: '2026', date: '2026-12-05' } },
@@ -66,6 +67,10 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   titleEntry('hr.dependentsTurned18', { count: 1 }),
   { key: 'hr.teamBirthdays', params: { count: 2, date: '02/12' } },
   { key: 'hr.teamAnniversaries', params: { count: 1, date: '05/12' } },
+  { key: 'hr.overtimeAnnualCapNear', params: { count: 2, cap: 200 } },
+  { key: 'hr.overtimeAnnualCapExceeded', params: { count: 1, cap: 200 } },
+  { key: 'hr.selfOvertimeAnnualCapNear', params: { hours: '165', cap: 200 } },
+  { key: 'hr.selfOvertimeAnnualCapExceeded', params: { hours: '205', cap: 200 } },
 ];
 
 function hrKeysReferencedInTodayModule(): string[] {

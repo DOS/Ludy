@@ -141,6 +141,52 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', issuer: 'pii', certificate_no: 'pii', note: 'pii', revoke_reason: 'pii' },
       ),
+      // Employee self-service profile and bank-account change requests (#6515 Stage 11C S11-3): linked employee submits/cancels, HR owner/admin reviews (with step-up MFA on bank_account approval).
+      employee_profile_change_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'requester_user_id', 'request_kind', 'status', 'decided_by', 'decided_at', 'created_by', 'created_at', 'updated_at'],
+        {
+          proposed_bank_code: 'payment',
+          proposed_bank_name: 'payment',
+          proposed_bank_account_masked: 'payment',
+          proposed_bank_account_sealed: 'payment',
+          proposed_phone: 'contact',
+          proposed_address: 'contact',
+          proposed_emergency_contact: 'pii',
+          reason: 'pii',
+          decision_note: 'pii',
+        },
+      ),
+      // Employee recognition, kudos and Labor Code Arts. 122-126 discipline records (#6516 Stage 11D S11-4): owners/admins manage, peers submit/read active kudos, linked employee reads own records.
+      employee_recognition_discipline: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'employee_id',
+          'entry_kind',
+          'discipline_form',
+          'spot_bonus_amount',
+          'payroll_adjustment_id',
+          'adjustment_month',
+          'issued_on',
+          'hearing_held_on',
+          'expunged_after_on',
+          'expunged_at',
+          'expunged_by',
+          'revoked_at',
+          'revoked_by',
+          'status',
+          'recorded_by',
+          'created_at',
+          'updated_at',
+        ],
+        { title: 'pii', summary: 'pii', hearing_reference: 'pii', revoke_reason: 'pii' },
+      ),
+      // Employee self-service employment/income verification letter requests (#6515 Stage 11C S11-3): HR approves/issues PDF and optionally hands off to Ludy Ky ket eSign.
+      employment_letter_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'requester_user_id', 'letter_kind', 'include_salary', 'status', 'decided_by', 'decided_at', 'sign_envelope_id', 'pdf_file_id', 'created_by', 'created_at', 'updated_at'],
+        { purpose: 'pii', decision_note: 'pii' },
+      ),
       // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
       interview_booking_link: columns(
         [
@@ -298,6 +344,19 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'manager_member_id', 'okr_objective_id', 'quarter', 'note_date', 'created_by', 'created_at', 'updated_at'],
         { summary: 'pii', action_items: 'pii', employee_reflection: 'pii' },
       ),
+      // Org-level holiday & compensatory workday calendar overrides per legal entity (#6513 Stage 11A S11-1, Refs #6385).
+      org_holiday_override: columns([
+        'org_id',
+        'id',
+        'legal_entity_id',
+        'override_date',
+        'kind',
+        'label',
+        'note',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ]),
       // 2-level overtime requests feeding draft payroll runs (#4448 Stage 5B, #6009 Stage 9A comp-off toggle).
       overtime_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'work_date', 'hours', 'day_type', 'is_night', 'credit_to_comp_off', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
@@ -326,6 +385,8 @@ export const hrManifest = defineModule({
         tax_code_sealed: 'national_id',
         insurance_number_sealed: 'national_id',
         address: 'contact',
+        phone: 'contact',
+        emergency_contact: 'pii',
         national_id_sealed: 'national_id',
         bank_account_sealed: 'payment',
         work_permit_expires_on: 'pii',
@@ -484,6 +545,9 @@ export const hrManifest = defineModule({
     { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_certificate', table: 'employee_certificate', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employee_profile_change_request', table: 'employee_profile_change_request', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employee_recognition_discipline', table: 'employee_recognition_discipline', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employment_letter_request', table: 'employment_letter_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_booking_link', table: 'interview_booking_link', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },
@@ -496,6 +560,7 @@ export const hrManifest = defineModule({
     { type: 'hr.okr_objective', table: 'okr_objective', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.onboarding_submission', table: 'onboarding_submission', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.one_on_one_note', table: 'one_on_one_note', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.org_holiday_override', table: 'org_holiday_override', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.overtime_request', table: 'overtime_request', legalEntityScoped: true, audit: 'command' },
     // Retro pay and offset deduction payroll adjustment items (#4527 Stage 6B).
     { type: 'hr.payroll_adjustment_item', table: 'payroll_adjustment_item', legalEntityScoped: true, audit: 'command' },

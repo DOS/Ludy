@@ -13,11 +13,13 @@ import {
   type ProjectTaskAttachment,
   type ProjectTaskCard,
 } from '@ludy/kernel-contract';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
+import type { TaskPlacement } from '../src/lib/projects.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const authState = vi.hoisted(() => ({ modules: ['projects', 'notes'] as string[] }));
 vi.mock('../src/lib/auth.ts', () => ({
@@ -125,7 +127,16 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
-const { ProjectBoardView, arrangeListTasksByHierarchy } = await import('../src/components/project-board.tsx');
+// Install a scoped DOM with `oninput`/`onchange` before loading react-dom/client so React 19 tracks form events on FakeDomNode.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { ProjectBoardView, arrangeListTasksByHierarchy, computeListReorderPeers } = await import('../src/components/project-board.tsx');
+const { optimisticReorderTask } = await import('../src/lib/projects.ts');
 const {
   CreateProjectTaskWithTemplateDialog,
   ProjectIssueTemplatesDialog,
@@ -137,6 +148,19 @@ const {
   validateProjectTaskAttachmentFile,
 } = await import('../src/components/project-task-attachments.tsx');
 const { EditProjectTaskDialog } = await import('../src/components/project-task-dialog.tsx');
+
+const domHarness = createScopedDomHarness();
+
+function setSelectValue(node: FakeDomNode, nextValue: string): void {
+  for (const opt of node.options) {
+    opt.selected = opt.value === nextValue;
+  }
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
 
 const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
   <QueryClientProvider client={queryClientState.current}>
@@ -269,6 +293,67 @@ describe('Wave 11 Slice 2 pure helpers (#6340)', () => {
     expect(hidden.map((r) => r.task.id)).toEqual(['parent-1', 'top-2']);
   });
 
+  it('computes same-level prev/next reorder anchors in grouped mode without crossing parent/child boundaries (#6450)', () => {
+    const parentA = makeCard({ id: 'parent-a', projectTaskId: 'pt-parent-a', subIssueCount: 3 });
+    const childA1 = makeCard({ id: 'child-a1', projectTaskId: 'pt-child-a1', parentTaskId: 'parent-a', parentProjectTaskId: 'pt-parent-a' });
+    const childA2 = makeCard({ id: 'child-a2', projectTaskId: 'pt-child-a2', parentTaskId: 'parent-a', parentProjectTaskId: 'pt-parent-a' });
+    const childA3 = makeCard({ id: 'child-a3', projectTaskId: 'pt-child-a3', parentTaskId: 'parent-a', parentProjectTaskId: 'pt-parent-a' });
+    const parentB = makeCard({ id: 'parent-b', projectTaskId: 'pt-parent-b', subIssueCount: 1 });
+    const childB1 = makeCard({ id: 'child-b1', projectTaskId: 'pt-child-b1', parentTaskId: 'parent-b', parentProjectTaskId: 'pt-parent-b' });
+    const topC = makeCard({ id: 'top-c', projectTaskId: 'pt-top-c' });
+
+    const groupedRows = arrangeListTasksByHierarchy(
+      [parentA, childA1, childA2, childA3, parentB, childB1, topC],
+      'grouped',
+    );
+    const groupedPeers = computeListReorderPeers(groupedRows, 'grouped');
+    expect(
+      groupedRows.map((row, idx) => {
+        const p = groupedPeers[idx]!;
+        return [row.task.id, p.prev?.id ?? null, p.next?.id ?? null, p.isSecondInGroup, p.isSecondToLastInGroup];
+      }),
+    ).toEqual([
+      ['parent-a', null, 'parent-b', false, false],
+      ['child-a1', null, 'child-a2', false, false],
+      ['child-a2', 'child-a1', 'child-a3', true, true],
+      ['child-a3', 'child-a2', null, false, false],
+      ['parent-b', 'parent-a', 'top-c', true, true],
+      ['child-b1', null, null, false, false],
+      ['top-c', 'parent-b', null, false, false],
+    ]);
+
+    const orphan = makeCard({ id: 'orphan-1', projectTaskId: 'pt-orphan-1', parentTaskId: 'missing-parent', parentProjectTaskId: 'pt-missing' });
+    const withOrphanRows = arrangeListTasksByHierarchy([parentA, childA1, orphan, parentB], 'grouped');
+    const withOrphanPeers = computeListReorderPeers(withOrphanRows, 'grouped');
+    expect(
+      withOrphanRows.map((row, idx) => [row.task.id, withOrphanPeers[idx]!.prev?.id ?? null, withOrphanPeers[idx]!.next?.id ?? null]),
+    ).toEqual([
+      ['parent-a', null, 'orphan-1'],
+      ['child-a1', null, null],
+      ['orphan-1', 'parent-a', 'parent-b'],
+      ['parent-b', 'orphan-1', null],
+    ]);
+
+    const flatRows = arrangeListTasksByHierarchy([parentA, childA1, parentB], 'all');
+    const flatPeers = computeListReorderPeers(flatRows, 'all');
+    expect(
+      flatRows.map((row, idx) => [row.task.id, flatPeers[idx]!.prev?.id ?? null, flatPeers[idx]!.next?.id ?? null]),
+    ).toEqual([
+      ['parent-a', null, 'child-a1'],
+      ['child-a1', 'parent-a', 'parent-b'],
+      ['parent-b', 'child-a1', null],
+    ]);
+
+    const hiddenRows = arrangeListTasksByHierarchy([parentA, childA1, parentB], 'hide');
+    const hiddenPeers = computeListReorderPeers(hiddenRows, 'hide');
+    expect(
+      hiddenRows.map((row, idx) => [row.task.id, hiddenPeers[idx]!.prev?.id ?? null, hiddenPeers[idx]!.next?.id ?? null]),
+    ).toEqual([
+      ['parent-a', null, 'parent-b'],
+      ['parent-b', 'parent-a', null],
+    ]);
+  });
+
   it('validates attachment file sizes against empty and 25 MiB bounds', () => {
     expect(validateProjectTaskAttachmentFile(new File([], 'empty.txt'))).not.toBeNull();
     const oversized = { size: PROJECT_TASK_ATTACHMENT_MAX_BYTES + 1, name: 'big.bin' } as File;
@@ -295,6 +380,10 @@ describe('Wave 11 Slice 2 pure helpers (#6340)', () => {
 });
 
 describe('Wave 11 Slice 2 UI & SSR (#6340)', () => {
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
   it('renders zero sub-issue/attachment/parent badges on default cards and badges when populated', () => {
     const defaultTask = makeCard();
     const richParent = makeCard({
@@ -580,5 +669,170 @@ describe('Wave 11 Slice 2 UI & SSR (#6340)', () => {
     );
     expect(dialogHtml).toContain('data-testid="project-sub-issues-section"');
     expect(dialogHtml).toContain('data-testid="project-task-attachments-section"');
+  });
+
+  it('uses same-level sibling anchors and disabled boundaries in grouped sub-issue list mode (#6450)', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const parentA = makeCard({ id: 'parent-a', projectTaskId: 'pt-parent-a', title: 'Parent A', subIssueCount: 2 });
+    const childA1 = makeCard({
+      id: 'child-a1',
+      projectTaskId: 'pt-child-a1',
+      title: 'Child A1',
+      parentTaskId: 'parent-a',
+      parentProjectTaskId: 'pt-parent-a',
+    });
+    const childA2 = makeCard({
+      id: 'child-a2',
+      projectTaskId: 'pt-child-a2',
+      title: 'Child A2',
+      parentTaskId: 'parent-a',
+      parentProjectTaskId: 'pt-parent-a',
+    });
+    const parentB = makeCard({ id: 'parent-b', projectTaskId: 'pt-parent-b', title: 'Parent B', subIssueCount: 1 });
+    const childB1 = makeCard({
+      id: 'child-b1',
+      projectTaskId: 'pt-child-b1',
+      title: 'Child B1',
+      parentTaskId: 'parent-b',
+      parentProjectTaskId: 'pt-parent-b',
+    });
+    const topC = makeCard({ id: 'top-c', projectTaskId: 'pt-top-c', title: 'Top C' });
+
+    const reorderCalls: Array<{ taskId: string; placement: TaskPlacement }> = [];
+    let currentTasks: ProjectTaskCard[] = [parentA, childA1, childA2, parentB, childB1, topC];
+    let applyOptimistic = false;
+
+    const renderBoard = async (customSortActive = false) => {
+      await act(async () => {
+        root.render(
+          wrap(
+            'vi',
+            <ProjectBoardView
+              slug="demo-org"
+              view="list"
+              tasks={currentTasks}
+              seats={seats}
+              canEdit
+              includeCancelled={false}
+              creatingTask={false}
+              customSortActive={customSortActive}
+              onMoveStatus={() => undefined}
+              onReorderTask={(taskId, placement) => {
+                reorderCalls.push({ taskId, placement });
+                if (applyOptimistic) {
+                  currentTasks = optimisticReorderTask(currentTasks, taskId, placement);
+                }
+              }}
+              onCreateTask={() => undefined}
+              onEditTask={() => undefined}
+              onRemoveTask={() => undefined}
+            />,
+          ),
+        );
+      });
+    };
+
+    const rowIds = () => container.querySelectorAll('li[data-task-id]').map((li) => li.getAttribute('data-task-id'));
+    const rowOf = (taskId: string) => container.querySelector(`li[data-task-id="${taskId}"]`)!;
+    const upBtn = (taskId: string) => rowOf(taskId).querySelector('[data-testid="move-task-up"]')!;
+    const downBtn = (taskId: string) => rowOf(taskId).querySelector('[data-testid="move-task-down"]')!;
+
+    await renderBoard();
+    expect(rowIds()).toEqual(['parent-a', 'child-a1', 'child-a2', 'parent-b', 'child-b1', 'top-c']);
+
+    expect(upBtn('parent-a').disabled).toBe(true);
+    expect(downBtn('parent-a').disabled).toBe(false);
+    expect(upBtn('child-a1').disabled).toBe(true);
+    expect(downBtn('child-a1').disabled).toBe(false);
+    expect(upBtn('child-a2').disabled).toBe(false);
+    expect(downBtn('child-a2').disabled).toBe(true);
+    expect(upBtn('parent-b').disabled).toBe(false);
+    expect(downBtn('parent-b').disabled).toBe(false);
+    expect(upBtn('child-b1').disabled).toBe(true);
+    expect(downBtn('child-b1').disabled).toBe(true);
+    expect(upBtn('top-c').disabled).toBe(false);
+    expect(downBtn('top-c').disabled).toBe(true);
+
+    // Disabled boundary buttons do not trigger reorders; enabled buttons anchor strictly within same-level siblings.
+    await act(async () => {
+      clickNode(upBtn('parent-a'));
+      clickNode(upBtn('child-a1'));
+      clickNode(downBtn('child-a2'));
+      clickNode(upBtn('child-b1'));
+      clickNode(downBtn('child-b1'));
+      clickNode(downBtn('top-c'));
+    });
+    expect(reorderCalls).toEqual([]);
+
+    await act(async () => {
+      clickNode(downBtn('parent-a'));
+      clickNode(upBtn('parent-b'));
+      clickNode(downBtn('parent-b'));
+      clickNode(upBtn('top-c'));
+      clickNode(downBtn('child-a1'));
+      clickNode(upBtn('child-a2'));
+    });
+    expect(reorderCalls).toEqual([
+      { taskId: 'parent-a', placement: { place: 'after', anchorId: 'parent-b' } },
+      { taskId: 'parent-b', placement: { place: 'before', anchorId: 'parent-a' } },
+      { taskId: 'parent-b', placement: { place: 'after', anchorId: 'top-c' } },
+      { taskId: 'top-c', placement: { place: 'before', anchorId: 'parent-b' } },
+      { taskId: 'child-a1', placement: { place: 'after', anchorId: 'child-a2' } },
+      { taskId: 'child-a2', placement: { place: 'before', anchorId: 'child-a1' } },
+    ]);
+
+    // Applying optimisticReorderTask updates visual grouped order and sibling boundary states cleanly.
+    reorderCalls.length = 0;
+    applyOptimistic = true;
+    await act(async () => {
+      clickNode(downBtn('parent-a'));
+    });
+    await renderBoard();
+    expect(rowIds()).toEqual(['parent-b', 'child-b1', 'parent-a', 'child-a1', 'child-a2', 'top-c']);
+    expect(upBtn('parent-b').disabled).toBe(true);
+    expect(downBtn('parent-b').disabled).toBe(false);
+    expect(upBtn('parent-a').disabled).toBe(false);
+    expect(downBtn('parent-a').disabled).toBe(false);
+
+    await act(async () => {
+      clickNode(downBtn('child-a1'));
+    });
+    await renderBoard();
+    expect(rowIds()).toEqual(['parent-b', 'child-b1', 'parent-a', 'child-a2', 'child-a1', 'top-c']);
+    expect(upBtn('child-a2').disabled).toBe(true);
+    expect(downBtn('child-a2').disabled).toBe(false);
+    expect(upBtn('child-a1').disabled).toBe(false);
+    expect(downBtn('child-a1').disabled).toBe(true);
+
+    // Custom sort keeps all reorder buttons disabled even in grouped mode.
+    await renderBoard(true);
+    for (const id of ['parent-b', 'child-b1', 'parent-a', 'child-a2', 'child-a1', 'top-c']) {
+      expect(upBtn(id).disabled).toBe(true);
+      expect(downBtn(id).disabled).toBe(true);
+    }
+
+    // Switching back to flat 'all' mode restores immediate visual-neighbor anchoring.
+    applyOptimistic = false;
+    currentTasks = [parentA, childA1, childA2, parentB];
+    reorderCalls.length = 0;
+    await renderBoard(false);
+    const modeSelect = container.querySelector('[data-testid="list-sub-issues-mode-select"]')!;
+    await act(async () => {
+      setSelectValue(modeSelect, 'all');
+    });
+    expect(downBtn('child-a2').disabled).toBe(false);
+    await act(async () => {
+      clickNode(downBtn('parent-a'));
+      clickNode(downBtn('child-a2'));
+    });
+    expect(reorderCalls).toEqual([
+      { taskId: 'parent-a', placement: { place: 'after', anchorId: 'child-a1' } },
+      { taskId: 'child-a2', placement: { place: 'after', anchorId: 'parent-b' } },
+    ]);
   });
 });
