@@ -3437,6 +3437,7 @@ export function createRpcHandler(
       },
       bookings: {
         list: os.crm.bookings.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking.list', input, { actor, orgId }))),
+        create: os.crm.bookings.create.handler(crmCommand('crm.booking.create')),
         cancel: os.crm.bookings.cancel.handler(crmCommand('crm.booking.cancel')),
         move: os.crm.bookings.move.handler(crmCommand('crm.booking.move')),
         // A booking and a deal (#3103): a person links one, or takes the link off; neither mails anyone.

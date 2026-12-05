@@ -75,15 +75,6 @@ jobs:
       - name: Unit tests
         run: pnpm exec vitest run --project unit apps/desktop
 
-      # electron-winstaller's own install script is not run (pnpm-workspace.yaml, allowBuilds): its whole job is this copy of the x64 7-Zip files.
-      - name: Prepare the Squirrel tools
-        shell: pwsh
-        run: |
-          $vendor = Join-Path (node -p "require('path').dirname(require.resolve('electron-winstaller/package.json'))") 'vendor'
-          Copy-Item (Join-Path $vendor '7z-x64.exe') (Join-Path $vendor '7z.exe')
-          Copy-Item (Join-Path $vendor '7z-x64.dll') (Join-Path $vendor '7z.dll')
-        working-directory: apps/desktop
-
       - name: Compile Win32 WASAPI loopback helper
         run: node apps/desktop/scripts/build-native.mjs --require-win32
 
@@ -115,6 +106,8 @@ jobs:
           if ($ps1Out.Trim() -ne '1') { throw "PowerShell 5.1 single-item stdin JSON array regression: got $ps1Out" }
           $exe = "$out/pkg/ludy-desktop-win32-x64/resources/app.asar.unpacked/bin/ludy-wasapi-loopback.exe"
           if (-not ((Test-Path -PathType Leaf "$exe") -and ((Get-Item "$exe").Length -gt 0))) { throw 'no unpacked native helper binary' }
+          node -e "const { execFileSync } = require('node:child_process'); const out = execFileSync(process.argv[1], ['--list-windows'], { encoding: 'utf8', timeout: 10000 }); const list = JSON.parse(out); if (!Array.isArray(list)) throw new Error('expected JSON array from --list-windows'); console.log('list-windows count:', list.length);" "$exe"
+          if ($LASTEXITCODE -ne 0) { throw "native helper --list-windows smoke failed with exit code $LASTEXITCODE" }
 
       # Runs the packaged app (not the installer) with a throwaway profile and a Ludy address that answers nothing, for 20 seconds, and sums the working
       # set and private memory of its processes. It is a measurement, so a failure here does not fail the build.
@@ -169,26 +162,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter "@ludy/desktop" --filter "ludy-monorepo"
 
-      # Same preparation as the build job (electron-winstaller's own install script is not run, see the note there).
-      - name: Prepare the Squirrel tools
-        shell: pwsh
-        run: |
-          $vendor = Join-Path (node -p "require('path').dirname(require.resolve('electron-winstaller/package.json'))") 'vendor'
-          Copy-Item (Join-Path $vendor '7z-x64.exe') (Join-Path $vendor '7z.exe')
-          Copy-Item (Join-Path $vendor '7z-x64.dll') (Join-Path $vendor '7z.dll')
-        working-directory: apps/desktop
+      - name: Compile Win32 WASAPI loopback helper
+        run: node apps/desktop/scripts/build-native.mjs --require-win32
 
       - name: Build version A (0.1.0, unsigned)
         shell: pwsh
         run: |
-          node apps/desktop/scripts/package.mjs --version 0.1.0
+          node apps/desktop/scripts/package.mjs --version 0.1.0 --skip-native
           if ($LASTEXITCODE -ne 0) { throw 'build of version A failed' }
           Copy-Item apps/desktop/out/installer "$env:RUNNER_TEMP/ludy-installer-a" -Recurse
 
       - name: Build version B (0.1.1, unsigned)
         shell: pwsh
         run: |
-          node apps/desktop/scripts/package.mjs --version 0.1.1
+          node apps/desktop/scripts/package.mjs --version 0.1.1 --skip-native
           if ($LASTEXITCODE -ne 0) { throw 'build of version B failed' }
           Copy-Item apps/desktop/out/installer "$env:RUNNER_TEMP/ludy-installer-b" -Recurse
 
