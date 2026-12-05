@@ -47,11 +47,7 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
-  // #6590 (Uy revises its own sent-back Email campaign draft, step 0 of 2): the narrow read of the reviewer's latest decision. It takes no parameter: the org, grant and grantor come from the sealed MCP context, it answers only
-  // for that grant's own AI drafts that are still drafts, and it returns nothing outside an agent context. Step 1 (the feature PR) moves it to EXEMPT.
-  ['ludy_kernel.mcp_email_latest_decisions()', 'sealed-context definer answering the latest review decision of the asking MCP grant\'s own AI Email campaign drafts (no parameter; org, grant and grantor from ctx_verified; empty outside an agent context)', { reason: '#6590 Uy revises its own sent-back Email draft, step 0', expires: '2027-01-15' }],
-];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
@@ -348,6 +344,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.mail_event_enqueue(text,jsonb)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_call_audit(uuid,uuid,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_drafts_charge(uuid,uuid,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_email_latest_decisions()', 'sealed-context definer answering the latest review decision of the asking MCP grant\'s own AI Email campaign drafts (#6590; no parameter, org, grant and grantor from ctx_verified, an MCP context only, empty otherwise)'],
   ['ludy_kernel.mcp_entry_refusal_audit(uuid,uuid,uuid,text,text,integer,integer,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_account_email(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_approve(text,text,text,text[],text,timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],

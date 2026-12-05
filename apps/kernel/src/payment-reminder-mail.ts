@@ -12,6 +12,7 @@ export const paymentReminderMailTemplate: MailTemplate = {
     if (!input.subject) return null;
     // Merge data that is not what the template needs throws; the queue records TEMPLATE_DATA.
     const body = renderPaymentReminderMail(input.payload, { replyTo: input.inboundAddress, brand: input.brand });
+    // body carries the QR image as an attachment when the mail has a code (#6709).
     return { subject: input.subject, ...body };
   },
 };

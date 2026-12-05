@@ -1190,6 +1190,7 @@ export interface EmailCampaignTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_email.consent_event */
@@ -1348,6 +1349,7 @@ export interface FinanceBankAccountNumberTable {
   account_number: ColumnType<string, string, NotGranted>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  bank_code: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.bank_account_rule */
