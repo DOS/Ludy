@@ -67,6 +67,7 @@ import {
 } from './shared.ts';
 import { signVaultQueries } from './vault.ts';
 import { signPageTextQueries } from './page-text.ts';
+import { signPartyBriefQueries } from './party-brief-summary.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -1751,4 +1752,5 @@ export const signQueries = [
   ...signApprovalQueries,
   ...signBrandingQueries,
   ...signReminderQueries,
+  ...signPartyBriefQueries,
 ];

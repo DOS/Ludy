@@ -7547,6 +7547,23 @@ export const en = {
       invoicePaid: 'Paid',
       invoiceOpen: 'Open',
       invoiceOverdue: 'Overdue',
+      sign: 'eSign contracts and obligations of {name}',
+      signNoName: 'eSign contracts and obligations',
+      openSign: 'Open eSign envelopes',
+      signStatus: {
+        sent: 'Sent',
+        in_progress: 'In progress',
+        completed: 'Completed',
+      },
+      signProgress: '{signed}/{total} signed',
+      signExpires: 'expires {date}',
+      signCompleted: 'completed {date}',
+      signObligationExpiry: 'expires {date}',
+      signObligationNotice: 'renewal notice {date}',
+      signAutoRenew: 'Auto-renew',
+      signObligationPending: '{count, plural, one {# pending obligation} other {# pending obligations}}',
+      signObligationOverdue: '{count} overdue',
+      signObligationDue: 'due {date}',
       openContacts: 'Open the contacts',
       nothing: 'Nothing to prepare for this meeting yet.',
       show: 'Show the preparation',
@@ -27632,6 +27649,9 @@ export const en = {
       },
       packet: {
         consistency_source: 'Read packet documents and fields for consistency checking',
+      },
+      party: {
+        brief_summary: "Read a contact's active or completed eSign contracts and confirmed obligations",
       },
       dossier: {
         bundle_data: 'Read contract dossier files and readiness metadata for bulk ZIP export',

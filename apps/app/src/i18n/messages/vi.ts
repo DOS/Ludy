@@ -7547,6 +7547,23 @@ export const vi = {
       invoicePaid: 'Đã thu',
       invoiceOpen: 'Chưa thu',
       invoiceOverdue: 'Quá hạn',
+      sign: 'Hợp đồng ký kết và nghĩa vụ của {name}',
+      signNoName: 'Hợp đồng ký kết và nghĩa vụ',
+      openSign: 'Mở danh sách ký kết',
+      signStatus: {
+        sent: 'Đã gửi',
+        in_progress: 'Đang ký',
+        completed: 'Đã hoàn tất',
+      },
+      signProgress: 'Đã ký {signed}/{total}',
+      signExpires: 'hết hạn {date}',
+      signCompleted: 'hoàn tất {date}',
+      signObligationExpiry: 'hết hạn {date}',
+      signObligationNotice: 'báo gia hạn {date}',
+      signAutoRenew: 'Tự động gia hạn',
+      signObligationPending: '{count, plural, other {# nghĩa vụ chờ xử lý}}',
+      signObligationOverdue: '{count} quá hạn',
+      signObligationDue: 'hạn {date}',
       openContacts: 'Mở danh bạ',
       nothing: 'Chưa có gì để chuẩn bị cho buổi họp này.',
       show: 'Xem phần chuẩn bị',
@@ -27636,6 +27653,9 @@ export const vi = {
       },
       packet: {
         consistency_source: 'Đọc thông tin bộ tài liệu và các ô ký để kiểm tra tính nhất quán',
+      },
+      party: {
+        brief_summary: 'Đọc hợp đồng ký kết đang xử lý hoặc đã hoàn tất và nghĩa vụ đã xác nhận của liên hệ',
       },
       dossier: {
         bundle_data: 'Đọc danh sách tệp chứng từ và mức độ sẵn sàng để xuất bộ hồ sơ kiểm toán ZIP',
