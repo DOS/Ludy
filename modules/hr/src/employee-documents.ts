@@ -1033,7 +1033,8 @@ export const selfEmployeeDocumentSubmit = defineCommand({
     if (!selfEmp) throw selfNotLinked();
 
     await lockEmployeeErasure(ctx.trx, ctx.orgId, selfEmp.id);
-    const employee = await loadEmployee(ctx, selfEmp.id);
+    const employee = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+    if (!employee) throw selfNotLinked();
     requireActive(employee);
 
     const issuedOn = input.issuedOn ?? null;
@@ -1054,7 +1055,6 @@ export const selfEmployeeDocumentSubmit = defineCommand({
         .selectAll()
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.documentId)
-        .forUpdate()
         .executeTakeFirst();
       if (!existing) throw documentNotFound();
       if (existing.employee_id !== selfEmp.id) {
@@ -1070,7 +1070,7 @@ export const selfEmployeeDocumentSubmit = defineCommand({
 
       const nextFileId = input.fileId === undefined ? existing.file_id : input.fileId;
 
-      await ctx.trx
+      const updated = await ctx.trx
         .updateTable('ludy_hr.employee_document')
         .set({
           document_kind: input.documentKind,
@@ -1084,7 +1084,18 @@ export const selfEmployeeDocumentSubmit = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
+        .where('employee_id', '=', selfEmp.id)
+        .where('status', '=', 'pending_review')
+        .where('erased_at', 'is', null)
+        .returning('id')
         .executeTakeFirst();
+      if (!updated) {
+        throw new DomainError(
+          'HR_DOCUMENT_SELF_UPDATE_FORBIDDEN',
+          409,
+          'Chỉ cập nhật được tài liệu đang chờ nhân sự duyệt',
+        );
+      }
 
       const hasFile = nextFileId !== null;
       ctx.audit({
