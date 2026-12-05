@@ -701,4 +701,100 @@ suite('learned bank line rules (#2402)', () => {
     );
     expect((await rules()).some((r) => r.party_id === omicron)).toBe(false);
   });
+
+  it('suppresses counterpartyAccountMask, account-rule learning, and existing account-rule matches on another legal entity\'s own account for a scoped member (#6393)', async () => {
+    const scopedRequester = account('scoped-req-6393');
+    const scopedApprover = account('scoped-app-6393');
+    for (const who of [scopedRequester, scopedApprover]) {
+      expect((await rpc('me/get', await tokenFor(who), undefined, null)).status).toBe(200);
+      await join(who, 'member', org.slug);
+    }
+    const scopedRequesterId = String((await rpc('me/get', await tokenFor(scopedRequester), undefined, null)).body?.userId);
+    const scopedApproverId = String((await rpc('me/get', await tokenFor(scopedApprover), undefined, null)).body?.userId);
+
+    const sigma = randomUUID();
+    const tau = randomUUID();
+    const entityBOwn = '612345678901';
+    const entityA = (
+      await admin((c) => c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`, [org.orgId]))
+    ).rows[0]!.id;
+    const entityB = (
+      await admin((c) =>
+        c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh Entity B 6393', 'branch', $2) RETURNING id`,
+          [org.orgId, ownerId],
+        ),
+      )
+    ).rows[0]!.id;
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $4, $5),
+                ($1, $3, 'finance.chief_accountant', $4, $5)`,
+        [org.orgId, scopedRequesterId, scopedApproverId, entityA, ownerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Công ty Sigma Trade'), ($1, $3, 'Công ty Tau Trade')`,
+        [org.orgId, sigma, tau],
+      );
+    });
+
+    // Import two lines in entity A with counterparty_account = entityBOwn before entity B records it.
+    expect(
+      (
+        await importLines(
+          org.slug,
+          scopedRequester,
+          [row('10/12/2026', '450.000', 'RSB1', 'GD 81', entityBOwn), row('11/12/2026', '460.000', 'RSB2', 'GD 82', entityBOwn)],
+          'sao-ke-scoped-6393.xlsx',
+        )
+      ).status,
+    ).toBe(200);
+    await refresh();
+
+    // Before entity B records entityBOwn, a manual match teaches an account rule that matches RSB2 for scopedRequester.
+    await matchByHand('RSB1', '2026-12-10', sigma, '450000', { kind: 'manual' });
+    expect((await suggestion('RSB2', org.slug, scopedRequester)).suggested).toMatchObject({ party: { id: sigma }, reason: 'account' });
+
+    // Record entityBOwn on entity B (outside both scoped users' le_scope).
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
+         VALUES ($1, $2, '1121', $3)`,
+        [org.orgId, entityB, entityBOwn],
+      ),
+    );
+
+    // 1. Existing account rule on entity B's own number stops matching for scopedRequester.
+    expect((await suggestion('RSB2', org.slug, scopedRequester)).suggested).toBeNull();
+
+    // 2. Preparing a manual voucher as scopedRequester omits counterpartyAccountMask.
+    const asked = await rpc('inbox/request', await tokenFor(scopedRequester), {
+      command: 'finance.voucher.record',
+      input: {
+        type: 'bank_debit',
+        date: '2026-12-11',
+        cashAccount: '1121',
+        partyId: tau,
+        description: 'Trả tiền hàng',
+        lines: [{ account: '331', amount: '460000' }],
+        bankLineId: lineId['RSB2'],
+        matchedBy: { kind: 'manual' },
+      },
+      idempotencyKey: randomUUID(),
+    });
+    expect(asked.status).toBe(200);
+    const proposal = await rpc('inbox/get', await tokenFor(scopedRequester), { id: asked.body.proposalId });
+    expect(proposal.status).toBe(200);
+    expect((proposal.body.voucher as Record<string, unknown>).counterpartyAccountMask).toBeUndefined();
+
+    // 3. Approving the manual voucher as scopedApprover (also scoped to entity A) teaches no account rule for tau.
+    const approved = await rpc('inbox/approve', await tokenFor(scopedApprover, { mfa: true }), {
+      id: asked.body.proposalId,
+      revision: 1,
+      idempotencyKey: randomUUID(),
+    });
+    expect(approved.status).toBe(200);
+    expect((await rules()).some((r) => r.party_id === tau && r.kind === 'account')).toBe(false);
+  });
 });
