@@ -46,7 +46,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
-import { mappedAccounts, maskAccountNumber } from './account-number.ts';
+import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
 import { checkBankLineVoucher, lineMatchFor, lockBankLine, readParties, type StoredBankLine } from './bank-match.ts';
 import {
@@ -309,7 +309,7 @@ export async function buildVoucherProposal(
       partyId !== null &&
       matchedBy.kind === 'manual' &&
       line.counterpartyAccount !== null &&
-      (await mappedAccounts(ctx, line.counterpartyAccount)).length === 0
+      !(await accountNumberIsOwn(ctx, line.counterpartyAccount))
     ) {
       counterpartyAccountMask = maskAccountNumber(line.counterpartyAccount);
     }
