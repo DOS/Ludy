@@ -96,6 +96,10 @@ const REACHABLE = [
   // owner or admin only. Its projection pins (an id, a plain-line title, the body, keywords and use count per reply, all tainted; no author, time, conversation or other org's reply) are in the DB test
   // engage-mcp-results.db.test.ts.
   'kernel.mcp.saved_replies:ludy.read',
+  // The contact timeline read for Dy (#6625, epic #3857; step 1 of the two-step landing, step 0 was #6636): bounded allowlist of non-sensitive org activity rows on a party (id, at, kind, plainLine summary, actorType,
+  // actorOrigin; all tainted) for a company grant's owner or admin holding `ludy.engage.write` only; never private notes, member names/emails, raw actor ids, unlisted kinds, or another org's records.
+  // Pinned in test/invariant/mcp-party-timeline.db.test.ts.
+  'kernel.mcp.party_timeline:ludy.read',
   // The CRM records: deals and quotes for every role (the CRM tables carry the org policy only, so a member-bound grant reads the whole org's, as that member does in the app); the bookings, a guest's
   // contact details, for a company grant only. Pinned in engage-mcp-crm.db.test.ts.
   'crm.mcp.deals:ludy.read',
@@ -187,12 +191,7 @@ const EMAIL_READS: readonly string[] = [
   'email.mcp.change_requests:ludy.read',
 ];
 
-// The contact timeline read for Dy (#6625, epic #3857; owner decision 2026-12-05, "yes to all four"), step 0 of the landing: this list lets the name in before its query exists, so the base
-// copy of this test does not reject it in the next PR (it lets a name in and does not require it). Runtime registers it under `ludy.read` (owner/admin company grant only); the MCP endpoint
-// offers and dispatches it only when the grant holds `ludy.engage.write` (read-only and member-bound grants are refused). `kernel.mcp.party_timeline` returns a bounded allowlist of non-sensitive
-// org activity rows for the party (id, at, kind, plainLine summary, actorType, actorOrigin), all marked tainted; never sensitive/private notes, member emails/names, or another org's records.
-// Projection pins land under test/invariant/ with the query; it graduates into REACHABLE once registered.
-const PARTY_READS: readonly string[] = ['kernel.mcp.party_timeline:ludy.read'];
+// Graduated into REACHABLE in #6625 step 1.
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -307,7 +306,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !PARTY_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);
