@@ -350,7 +350,7 @@ suite('the pairing code of the MCP endpoint (#4591)', () => {
     }
     expect(b.body?.result?.structuredContent).toEqual(a.body?.result?.structuredContent);
     const names = (viaOauth as string[]).map((t) => (JSON.parse(t) as [string])[0]);
-    for (const write of ['ludy_social_draft_create']) expect(names).not.toContain(write);
+    for (const write of ['ludy_social_draft_create', 'ludy_social_draft_revise', 'ludy_social_change_requests']) expect(names).not.toContain(write);
   });
 
   it('answers a reused, a wrong, an expired and a malformed code with the same generic refusal, and a revoked grant with 401 at once', async () => {
