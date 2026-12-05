@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Automated Boost inside a monthly spending cap (ads W6, issue #6511, plan docs/plan/ads-write.md W6 and Q8; owner decision 2026-12-04: "Làm, có trần chi tiêu").
+//
+// The money path has ONE new way in, and it is narrow. An owner asks for a rule (`ads.autoboost.prepare_enable`), which is an R3 proposal approved exactly like a cap
+// (`ads.autoboost.enable`: an owner or an admin who is not its author, with a fresh second factor): approving it IS the person's approval of the spend the rule can make, up to
+// the month's cap. The approval freezes the rule and a hash of it (ludy_ads.autoboost_rule_guard). After that the system's run of one post (`ads.autoboost.run_one`) may queue a
+// launch WITHOUT a proposal of its own, and only when the database agrees (ludy_ads.launch_guard asks ludy_ads.autoboost_authorizes): the rule is on and unexpired, its approval is
+// intact, no kill switch holds, the launch's amount and days are exactly the frozen per-boost values, the account and the Page are the approved ones, and what the rule's own launches
+// already commit this month, recomputed in NUMERIC under the org's lock, plus this flight stays within the cap. Every other check of a launch (the account and org caps, the switches,
+// the plan's own validation, one boost per post) is kept: the run calls the same functions the approval of `ads.campaign.launch` calls.
+//
+// Over the rule's cap the run spends nothing: it saves the draft and marks the post `needs_approval`, which a person submits like any draft (a real Inbox item opened by the system is
+// a follow-up, see docs/plan/ads-write.md). Switching the rule off (or the kill switch) stops the next run at the guard and cancels the launches of the rule that have not started.
+//
+// The AI coworker (Uy) only ranks and words a boost, through the AI budget meter, in the caller of `run_one`; the rule works on the threshold alone with AI off. Ads reads no Social
+// table: the post's words and link arrive in the command's input, copied by the caller, and only the post's id is kept.
+import { Decimal } from 'decimal.js';
+import { sql } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import {
+  ADS_AUTOBOOST_ENABLE_COMMAND,
+  ADS_AUTOBOOST_ENABLE_KIND,
+  zAdsAutoboostDisable,
+  zAdsAutoboostEnablePayload,
+  zAdsAutoboostRule,
+  zAdsAutoboostRunOne,
+  zAdsAutoboostStateInput,
+  type AdsAutoboostRuleView,
+  type AdsAutoboostRun,
+  type AdsAutoboostSkip,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { autoboostRuleHash, boostAmount, GOAL_OF_OBJECTIVE, ruleProblem } from './autoboost-rule.ts';
+import { boostsOf, isGoing } from './boost.ts';
+import { boostPlan, OBJECTIVE_OF_GOAL } from './boost-plan.ts';
+import { ADS_LAUNCH_QUEUED, accountOf, columnsOf, contextBase, planContext } from './campaign-draft.ts';
+import { completePlan, maxSpendOf, planHash, validatePlan } from './campaign-plan.ts';
+import { addDays, todayIn } from './domain.ts';
+import { queueLaunch, refuseOverCaps } from './launch-ledger.ts';
+import { currentSetting, lockedSetting, onlyApproved, refuseOpenRequest } from './write.ts';
+
+const OWNERS: readonly MemberRole[] = ['owner'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+
+const requireSystem = (ctx: Pick<CommandContext, 'actor'>) => {
+  if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới được thực hiện thao tác này');
+};
+
+// What stops a rule from being asked for or approved, each its own code the screen words (written out as DomainError calls so the screen's table of codes finds each).
+async function refuseUnready(ctx: Pick<CommandContext, 'trx' | 'orgId'>, account: Awaited<ReturnType<typeof accountOf>>, rule: z.infer<typeof zAdsAutoboostRule>): Promise<void> {
+  const setting = await currentSetting(ctx);
+  if (!setting?.write_enabled) throw new DomainError('ADS_AUTOBOOST_OFF', 409, 'Việc chạy quảng cáo đang tắt cho tổ chức nên chưa bật được tự động đẩy bài');
+  if (setting.launches_blocked) throw new DomainError('ADS_AUTOBOOST_BLOCKED', 409, 'Việc chạy quảng cáo đang bị chặn; chủ sở hữu cần mở lại trước');
+  if (!account.writeEnabled) throw new DomainError('ADS_AUTOBOOST_ACCOUNT_OFF', 409, 'Tài khoản quảng cáo này chưa được bật để chạy quảng cáo');
+  if (account.currency === null || account.timeZone === null) throw new DomainError('ADS_AUTOBOOST_ACCOUNT_NOT_READY', 409, 'Tài khoản quảng cáo này chưa đọc được đơn vị tiền hoặc múi giờ; hãy làm mới số liệu trước');
+  if (account.currency !== rule.currency) throw new DomainError('ADS_AUTOBOOST_CURRENCY', 422, 'Đơn vị tiền của quy tắc không khớp với tài khoản quảng cáo', { currency: account.currency });
+  const page = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select(['provider', 'status']).where('org_id', '=', ctx.orgId).where('id', '=', rule.pageConnectionId.toLowerCase()).executeTakeFirst();
+  if (!page || page.provider !== 'facebook_page' || page.status !== 'active') throw new DomainError('ADS_AUTOBOOST_PAGE_NEEDED', 422, 'Quảng cáo cần chạy dưới tên một Trang Facebook đã kết nối; hãy chọn một Trang đang hoạt động của tổ chức');
+  const problem = ruleProblem(rule);
+  if (problem === 'daily_decimals') throw new DomainError('ADS_AUTOBOOST_DAILY_DECIMALS', 422, 'Ngân sách mỗi ngày có phần lẻ nhỏ hơn đơn vị tiền nhỏ nhất của tài khoản', { problem });
+  if (problem === 'cap_below_boost') throw new DomainError('ADS_AUTOBOOST_CAP_BELOW_BOOST', 422, 'Hạn mức tháng nhỏ hơn số tiền của một lượt đẩy bài (ngân sách mỗi ngày nhân số ngày)', { problem });
+}
+
+// Asks for a rule to be turned on or changed. The request is an R3 proposal: nothing is stored until an approver signs it, and the approval freezes these values and their hash.
+export const adsAutoboostPrepareEnable = defineCommand({
+  name: 'ads.autoboost.prepare_enable',
+  input: zAdsAutoboostRule,
+  risk: 'R1',
+  sideEffect: 'internal',
+  // The owner asks (a spend cap is the owner's, ADR-0043 point 3); an owner or an admin who is not the author approves, with a fresh second factor, like a cap.
+  access: OWNERS,
+  target: (input) => ({ type: 'ads.ad_account', id: input.adAccountId }),
+  handler: async (ctx, input) => {
+    const rule = { ...input, adAccountId: input.adAccountId.toLowerCase(), pageConnectionId: input.pageConnectionId.toLowerCase() };
+    // The org's lock first (refuseOpenRequest takes it), so what is read next is what this request commits to.
+    await refuseOpenRequest(ctx, ADS_AUTOBOOST_ENABLE_COMMAND, { adAccountId: rule.adAccountId });
+    const account = await accountOf(ctx, rule.adAccountId, true);
+    await refuseUnready(ctx, account, rule);
+    const ruleHash = autoboostRuleHash(rule);
+    const existing = await ctx.trx
+      .selectFrom('ludy_ads.ad_autoboost_rule')
+      .select(['enabled', 'rule_hash', sql<boolean>`expires_at > pg_catalog.now()`.as('live')])
+      .where('org_id', '=', ctx.orgId)
+      .where('ad_account_id', '=', rule.adAccountId)
+      .executeTakeFirst();
+    if (existing?.enabled && existing.live && existing.rule_hash === ruleHash) throw new DomainError('ADS_AUTOBOOST_UNCHANGED', 409, 'Quy tắc này đang bật đúng như vậy rồi');
+    const currency = account.currency as string;
+    return {
+      kind: ADS_AUTOBOOST_ENABLE_KIND,
+      command: ADS_AUTOBOOST_ENABLE_COMMAND,
+      title: `Bật tự động đẩy bài cho ${account.name.slice(0, 120)}: tối đa ${rule.monthlyCap} ${currency} mỗi tháng, mỗi lượt ${boostAmount(rule.dailyBudget, rule.days)} ${currency}`.slice(0, 300),
+      // Parsed here as well as at the approval: a request the card or the approval could not read would sit in the Inbox stuck.
+      payload: zAdsAutoboostEnablePayload.parse({
+        adAccountId: rule.adAccountId,
+        adAccountName: account.name.slice(0, 200),
+        goal: rule.goal,
+        audience: rule.audience,
+        pageConnectionId: rule.pageConnectionId,
+        currency,
+        amount: rule.monthlyCap,
+        dailyBudget: rule.dailyBudget,
+        days: rule.days,
+        threshold: rule.threshold,
+        withinDays: rule.withinDays,
+        ruleHash,
+      }),
+      // The proposal belongs to the account's legal entity (#1538).
+      legalEntityId: account.legalEntityId,
+    };
+  },
+});
+
+// What an approval runs (access 'proposal': only through kernel.proposal.approve, as the approver, in the approving transaction). It stores the rule the approver saw, switched on;
+// the database stamps the proposal, the approver and the expiry and refuses any other way in (ludy_ads.autoboost_rule_guard). It re-checks what the request was made under.
+export const adsAutoboostEnable = defineCommand({
+  name: ADS_AUTOBOOST_ENABLE_COMMAND,
+  input: z.object({ payload: zAdsAutoboostEnablePayload, acceptFailedChecks: z.boolean().default(false) }),
+  risk: 'R3',
+  sideEffect: 'financial',
+  access: 'proposal',
+  proposalKind: ADS_AUTOBOOST_ENABLE_KIND,
+  target: (input) => ({ type: 'ads.ad_account', id: input.payload.adAccountId }),
+  handler: async (ctx, { payload }): Promise<{ ruleId: string; adAccountId: string; monthlyCap: string; currency: string }> => {
+    if (!ctx.proposalId) throw onlyApproved();
+    if (ctx.actor.type !== 'user') throw onlyApproved();
+    // The org's lock, as the switches and the caps are changed under it.
+    await lockedSetting(ctx);
+    const adAccountId = payload.adAccountId.toLowerCase();
+    const rule = {
+      adAccountId,
+      goal: payload.goal,
+      audience: payload.audience,
+      pageConnectionId: payload.pageConnectionId.toLowerCase(),
+      currency: payload.currency,
+      monthlyCap: payload.amount,
+      dailyBudget: payload.dailyBudget,
+      days: payload.days,
+      threshold: payload.threshold,
+      withinDays: payload.withinDays,
+    };
+    // What the card showed is what the hash binds: a payload whose values do not hash to its own hash is not one this request made.
+    if (autoboostRuleHash(rule) !== payload.ruleHash) throw new DomainError('ADS_AUTOBOOST_CHANGED', 409, 'Đề xuất này không khớp với quy tắc đã hiển thị; hãy từ chối và tạo đề xuất mới');
+    const account = await accountOf(ctx, adAccountId, true);
+    const proposal = await ctx.trx.selectFrom('ludy_kernel.proposal').select('legal_entity_id').where('org_id', '=', ctx.orgId).where('id', '=', ctx.proposalId).executeTakeFirst();
+    if (proposal?.legal_entity_id !== account.legalEntityId) throw new DomainError('ADS_AUTOBOOST_CHANGED', 409, 'Tài khoản đã đổi pháp nhân từ lúc đề xuất này được tạo; hãy tạo đề xuất mới');
+    await refuseUnready(ctx, account, rule);
+    const values = {
+      currency: rule.currency,
+      monthly_cap: rule.monthlyCap,
+      daily_budget: rule.dailyBudget,
+      days: rule.days,
+      objective: OBJECTIVE_OF_GOAL[rule.goal],
+      audience: rule.audience,
+      page_connection_id: rule.pageConnectionId,
+      threshold: rule.threshold,
+      within_days: rule.withinDays,
+    };
+    const existing = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_rule').select(['id', 'enabled']).where('org_id', '=', ctx.orgId).where('ad_account_id', '=', adAccountId).forUpdate().executeTakeFirst();
+    let ruleId: string;
+    if (existing) {
+      // A rule that is on is first switched off, so turning it on again always goes through the approval branch of the guard (renewing the expiry even when no value changed).
+      if (existing.enabled) await ctx.trx.updateTable('ludy_ads.ad_autoboost_rule').set({ enabled: false }).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
+      await ctx.trx.updateTable('ludy_ads.ad_autoboost_rule').set({ ...values, enabled: true }).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
+      ruleId = existing.id;
+    } else {
+      const inserted = await ctx.trx.insertInto('ludy_ads.ad_autoboost_rule').values({ org_id: ctx.orgId, ad_account_id: adAccountId, legal_entity_id: account.legalEntityId, ...values, enabled: true }).returning('id').executeTakeFirstOrThrow();
+      ruleId = inserted.id;
+    }
+    ctx.audit({ ruleId, adAccountId, monthlyCap: rule.monthlyCap, dailyBudget: rule.dailyBudget, days: rule.days, goal: rule.goal, threshold: rule.threshold, withinDays: rule.withinDays, ruleHash: payload.ruleHash, renewed: existing !== undefined });
+    return { ruleId, adAccountId, monthlyCap: rule.monthlyCap, currency: rule.currency };
+  },
+});
+
+// Switches a rule off. It only reduces what may be spent, so it is an owner's or an admin's own (no proposal), like lowering a cap: the next run stops at the database, and the launches
+// of the rule that have not started are cancelled now so their commitments are released (a launch that has started is stopped with the stop commands of W4, as always).
+export const adsAutoboostDisable = defineCommand({
+  name: 'ads.autoboost.disable',
+  runsWhenOff: 'turns an automatic rule off, so spend control can still be taken back while the app is off',
+  input: zAdsAutoboostDisable,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MANAGERS,
+  target: (input) => ({ type: 'ads.ad_account', id: input.adAccountId }),
+  handler: async (ctx, input): Promise<{ disabled: boolean; launchesCancelled: number }> => {
+    // The org's lock, so a switch-off and a run queue: a run that starts after this sees the rule off.
+    await lockedSetting(ctx);
+    const adAccountId = input.adAccountId.toLowerCase();
+    const rule = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_rule').select(['id', 'enabled']).where('org_id', '=', ctx.orgId).where('ad_account_id', '=', adAccountId).forUpdate().executeTakeFirst();
+    if (!rule) throw new DomainError('ADS_AUTOBOOST_NOT_FOUND', 404, 'Tài khoản này chưa có quy tắc tự động đẩy bài');
+    if (rule.enabled) await ctx.trx.updateTable('ludy_ads.ad_autoboost_rule').set({ enabled: false }).where('org_id', '=', ctx.orgId).where('id', '=', rule.id).execute();
+    const cancelled = await ctx.trx
+      .updateTable('ludy_ads.ad_launch')
+      .set({ state: 'cancelled', stop_reason: 'switch_off' })
+      .where('org_id', '=', ctx.orgId)
+      .where('autoboost_rule_id', '=', rule.id)
+      .where('state', '=', 'queued')
+      .returning('id')
+      .execute();
+    ctx.audit({ ruleId: rule.id, adAccountId, wasEnabled: rule.enabled, launchesCancelled: cancelled.length });
+    return { disabled: true, launchesCancelled: cancelled.length };
+  },
+});
+
+const skipped = (reason: AdsAutoboostSkip): AdsAutoboostRun => ({ outcome: 'skipped', reason });
+
+// The system's run of one post against one rule. The caller (the worker that sweeps the posts that qualify, which reads Social's own numbers and passes the post's words in)
+// decides WHICH post; this command decides whether the money may move, in one transaction under the org's lock:
+//   - the rule must be on, unexpired, its approval intact and no kill switch on (the database says so: ludy_ads.autoboost_standing_now);
+//   - a post is handled once (ludy_ads.ad_autoboost_post is unique per post) and is skipped while another boost of it waits or runs (the W3 rule);
+//   - the plan is the one boost's plan, with the rule's frozen daily budget, days, audience and Page, validated by the same local rules as any draft, and the account and org caps
+//     of W2-2 are checked as an approval checks them;
+//   - within the rule's monthly cap the launch is queued with no proposal (the database judges it again at the ledger row: ludy_ads.launch_guard), over it NOTHING is queued: the
+//     draft is saved and the post is marked `needs_approval` for a person to submit.
+export const adsAutoboostRunOne = defineCommand({
+  name: 'ads.autoboost.run_one',
+  input: zAdsAutoboostRunOne,
+  risk: 'R3',
+  sideEffect: 'financial',
+  access: 'system',
+  target: (input) => ({ type: 'ads.ad_autoboost_rule', id: input.ruleId }),
+  handler: async (ctx, input): Promise<AdsAutoboostRun> => {
+    requireSystem(ctx);
+    const ruleId = input.ruleId.toLowerCase();
+    const postId = input.postId.toLowerCase();
+    // The org's lock, then everything below reads what stands: two runs at once (two posts racing for the last of the cap, or one post twice) queue here and the second sees the first.
+    const setting = await lockedSetting(ctx);
+    const rule = await ctx.trx
+      .selectFrom('ludy_ads.ad_autoboost_rule')
+      .select([
+        'id',
+        'ad_account_id',
+        'enabled',
+        'objective',
+        'audience',
+        'page_connection_id',
+        'days',
+        'approved_by',
+        'proposal_id',
+        sql<string>`daily_budget::text`.as('daily_budget'),
+        sql<boolean>`ludy_ads.autoboost_standing_now(id)`.as('standing'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', ruleId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!rule || !rule.enabled || !rule.standing || rule.approved_by === null || rule.proposal_id === null) return skipped('rule_off');
+    if (!setting.write_enabled || setting.launches_blocked) return skipped('switches_off');
+    const account = await accountOf(ctx, rule.ad_account_id, true);
+    if (!account.writeEnabled || account.currency === null || account.timeZone === null) return skipped('account_not_ready');
+    const page = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select(['provider', 'status']).where('org_id', '=', ctx.orgId).where('id', '=', rule.page_connection_id).executeTakeFirst();
+    if (!page || page.provider !== 'facebook_page' || page.status !== 'active') return skipped('account_not_ready');
+    // Once per post, whatever the sweep or the race, and never while another boost of the post waits or runs.
+    const handled = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_post').select('id').where('org_id', '=', ctx.orgId).where('post_id', '=', postId).executeTakeFirst();
+    if (handled) return skipped('already_handled');
+    if ((await boostsOf(ctx, [postId])).some(isGoing)) return skipped('post_boosted');
+    // The plan of one boost: the rule's frozen values, never the caller's.
+    const goal = GOAL_OF_OBJECTIVE[rule.objective as keyof typeof GOAL_OF_OBJECTIVE];
+    const total = boostAmount(rule.daily_budget, rule.days);
+    const made = boostPlan(
+      { adAccountId: account.id, postId, goal, audience: rule.audience as 'vn_all', budget: total, days: rule.days, pageConnectionId: rule.page_connection_id, creative: input.creative, linkUrl: input.linkUrl },
+      { today: todayIn(account.timeZone, ctx.now), currency: account.currency },
+    );
+    if ('refusal' in made || made.plan.dailyBudget !== new Decimal(rule.daily_budget).toFixed()) return skipped('plan_refused');
+    const base = await contextBase(ctx, account.id);
+    const checked = validatePlan(made.plan, await planContext(ctx, account, rule.page_connection_id, ctx.now, base));
+    const plan = completePlan(made.plan);
+    if (!plan || checked.issues.some((i) => i.severity === 'error') || checked.maxSpend !== total || checked.days !== rule.days) return skipped('plan_refused');
+    // The account's and the org's caps (W2-2), exactly as the approval of a launch checks them, under the lock held here.
+    try {
+      await refuseOverCaps(ctx, { adAccountId: account.id, currency: account.currency, dailyBudget: plan.dailyBudget, startOn: plan.startOn, endOn: plan.endOn }, base.caps);
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'ADS_SPEND_CAP') return skipped('account_cap');
+      throw error;
+    }
+    // The rule's own monthly cap, recomputed in NUMERIC by the database: the one judge the ledger row asks again.
+    const { rows: fit } = await sql<{ within: boolean }>`SELECT ludy_ads.autoboost_within_cap(${ruleId}::uuid, ${plan.dailyBudget}::numeric, ${plan.startOn}::date, ${plan.endOn}::date) AS within`.execute(ctx.trx);
+    const within = fit[0]?.within === true;
+    // The draft is the system's, in the name of the owner who approved the rule; its words are the post's own, so it is a human draft with no AI fields.
+    const { days, ...columns } = columnsOf(made.plan);
+    const draft = await ctx.trx
+      .insertInto('ludy_ads.ad_campaign_draft')
+      .values({ org_id: ctx.orgId, ad_account_id: account.id, legal_entity_id: account.legalEntityId, ...columns, max_spend: maxSpendOf(plan.dailyBudget, days ?? rule.days), origin: 'human', ai_fields: [], created_by: rule.approved_by })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    if (!within) {
+      await ctx.trx
+        .insertInto('ludy_ads.ad_autoboost_post')
+        .values({ org_id: ctx.orgId, rule_id: ruleId, ad_account_id: account.id, legal_entity_id: account.legalEntityId, post_id: postId, outcome: 'needs_approval', draft_id: draft.id, amount: total })
+        .execute();
+      ctx.audit({ ruleId, postId, outcome: 'needs_approval', draftId: draft.id, adAccountId: account.id, amount: total, currency: account.currency });
+      return { outcome: 'needs_approval', draftId: draft.id, amount: total, currency: account.currency };
+    }
+    // The post row first (it names the draft, so the draft's approval and the ledger row can be judged against the rule), then the approval of the draft and the queued launch.
+    await ctx.trx
+      .insertInto('ludy_ads.ad_autoboost_post')
+      .values({ org_id: ctx.orgId, rule_id: ruleId, ad_account_id: account.id, legal_entity_id: account.legalEntityId, post_id: postId, outcome: 'launched', draft_id: draft.id, amount: total })
+      .execute();
+    await ctx.trx.updateTable('ludy_ads.ad_campaign_draft').set({ status: 'approved' }).where('org_id', '=', ctx.orgId).where('id', '=', draft.id).execute();
+    const launch = await queueLaunch(ctx, {
+      draftId: draft.id,
+      adAccountId: account.id,
+      legalEntityId: account.legalEntityId,
+      // The ledger row's proposal is the rule's enable proposal: the standing approval this launch rides on.
+      proposalId: rule.proposal_id,
+      planHash: planHash(plan, account.id, account.currency),
+      currency: account.currency,
+      dailyBudget: plan.dailyBudget,
+      startOn: plan.startOn,
+      endOn: plan.endOn,
+      amount: total,
+      approverId: rule.approved_by,
+      autoboostRuleId: ruleId,
+    });
+    await ctx.trx.updateTable('ludy_ads.ad_autoboost_post').set({ launch_id: launch.id }).where('org_id', '=', ctx.orgId).where('rule_id', '=', ruleId).where('post_id', '=', postId).execute();
+    // The launch job's trigger, as the approval of a launch writes it: ids only; a lost event is queued again by the sweep.
+    await ctx.emit(ADS_LAUNCH_QUEUED, { launchId: launch.id, adAccountId: account.id });
+    ctx.audit({ ruleId, postId, outcome: 'launched', draftId: draft.id, launchId: launch.id, adAccountId: account.id, amount: total, currency: account.currency, days: rule.days, startOn: plan.startOn, endOn: plan.endOn });
+    return { outcome: 'launched', draftId: draft.id, launchId: launch.id, amount: total, currency: account.currency };
+  },
+});
+
+// The rules of the org (or one account's), what each holds this calendar month of its account, and the posts it dealt with last. Owners and admins read it; it never returns the hash,
+// the proposal or a person's id.
+export const adsAutoboostState = defineQuery({
+  name: 'ads.autoboost.state',
+  input: zAdsAutoboostStateInput,
+  access: MANAGERS,
+  handler: async (ctx: QueryContext, input): Promise<AdsAutoboostRuleView[]> => {
+    let q = ctx.trx
+      .selectFrom('ludy_ads.ad_autoboost_rule as r')
+      .innerJoin('ludy_ads.ad_account as a', (j) => j.onRef('a.org_id', '=', 'r.org_id').onRef('a.id', '=', 'r.ad_account_id'))
+      .select([
+        'r.id',
+        'r.ad_account_id',
+        'r.objective',
+        'r.audience',
+        'r.page_connection_id',
+        'r.currency',
+        'r.days',
+        'r.within_days',
+        'a.time_zone',
+        sql<boolean>`r.enabled AND r.expires_at > pg_catalog.now()`.as('on'),
+        sql<string>`r.monthly_cap::text`.as('monthly_cap'),
+        sql<string>`r.daily_budget::text`.as('daily_budget'),
+        sql<string>`r.threshold::text`.as('threshold'),
+        sql<string | null>`r.expires_at::text`.as('expires_at'),
+      ])
+      .where('r.org_id', '=', ctx.orgId);
+    if (input.adAccountId) q = q.where('r.ad_account_id', '=', input.adAccountId.toLowerCase());
+    const rules = await q.orderBy('r.id').limit(50).execute();
+    const views: AdsAutoboostRuleView[] = [];
+    for (const r of rules) {
+      const today = todayIn(r.time_zone ?? 'UTC', new Date());
+      const from = `${today.slice(0, 7)}-01`;
+      const to = addDays(new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 1)).toISOString().slice(0, 10), -1);
+      // What the rule's launches still commit in this month, NUMERIC all through: their daily budget on each day of the month they hold.
+      const { rows } = await sql<{ committed: string }>`
+        SELECT COALESCE(SUM(l.daily_budget * GREATEST(0, LEAST(l.commit_until, ${to}::date) - GREATEST(l.start_on, ${from}::date) + 1)), 0)::text AS committed
+        FROM ludy_ads.ad_launch l
+        WHERE l.org_id = ${ctx.orgId}::uuid AND l.autoboost_rule_id = ${r.id}::uuid AND l.commit_until IS NOT NULL`.execute(ctx.trx);
+      const committed = new Decimal(rows[0]?.committed ?? '0');
+      const room = Decimal.max(0, new Decimal(r.monthly_cap).minus(committed));
+      const posts = await ctx.trx
+        .selectFrom('ludy_ads.ad_autoboost_post')
+        .select(['post_id', 'outcome', 'created_at', sql<string>`amount::text`.as('amount')])
+        .where('org_id', '=', ctx.orgId)
+        .where('rule_id', '=', r.id)
+        .orderBy('created_at', 'desc')
+        .orderBy('id')
+        .limit(20)
+        .execute();
+      views.push({
+        id: r.id,
+        adAccountId: r.ad_account_id,
+        enabled: r.on,
+        goal: GOAL_OF_OBJECTIVE[r.objective as keyof typeof GOAL_OF_OBJECTIVE],
+        audience: r.audience as AdsAutoboostRuleView['audience'],
+        pageConnectionId: r.page_connection_id,
+        currency: r.currency,
+        monthlyCap: r.monthly_cap,
+        dailyBudget: r.daily_budget,
+        days: r.days,
+        threshold: r.threshold,
+        withinDays: r.within_days,
+        expiresAt: r.expires_at,
+        committedThisMonth: committed.toFixed(),
+        roomThisMonth: room.toFixed(),
+        posts: posts.map((p) => ({ postId: p.post_id, outcome: p.outcome as 'launched' | 'needs_approval', amount: p.amount, at: new Date(p.created_at).toISOString() })),
+      });
+    }
+    return views;
+  },
+});
+
+export const autoboostCommands = [adsAutoboostPrepareEnable, adsAutoboostEnable, adsAutoboostDisable, adsAutoboostRunOne];
+export const autoboostQueries = [adsAutoboostState];

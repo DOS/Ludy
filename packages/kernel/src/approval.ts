@@ -110,6 +110,8 @@ const POLICIES: Record<string, CommandPolicy> = {
   'ads.write.enable': ADS,
   'ads.account.enable_write': ADS,
   'ads.cap.set': ADS,
+  // An automatic Boost rule turned on or changed (ads W6, #6511): approved like a cap, since approving it freezes the monthly cap the rule may spend.
+  'ads.autoboost.enable': ADS,
   'ads.launches.unblock': ADS,
   // The launch of a drafted campaign (ADR-0043, #2295, W1): the plan and its largest amount are what the approver signs; the same rule.
   'ads.campaign.launch': ADS,

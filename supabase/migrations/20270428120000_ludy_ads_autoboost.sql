@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autoboost_post (
   CONSTRAINT ad_autoboost_post_rule_fk FOREIGN KEY (org_id, rule_id) REFERENCES ludy_ads.ad_autoboost_rule (org_id, id) ON DELETE CASCADE,
   CONSTRAINT ad_autoboost_post_account_fk FOREIGN KEY (org_id, ad_account_id, legal_entity_id)
     REFERENCES ludy_ads.ad_account (org_id, id, legal_entity_id) ON UPDATE CASCADE ON DELETE CASCADE,
-  CONSTRAINT ad_autoboost_post_draft_ck CHECK ((outcome = 'launched') = (draft_id IS NOT NULL))
+  CONSTRAINT ad_autoboost_post_draft_ck CHECK (outcome <> 'launched' OR draft_id IS NOT NULL)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ad_autoboost_post_draft_uq ON ludy_ads.ad_autoboost_post (org_id, draft_id) WHERE draft_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ad_autoboost_post_rule_idx ON ludy_ads.ad_autoboost_post (org_id, rule_id, created_at DESC);
@@ -127,6 +127,16 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   )
 $$;
 REVOKE ALL ON FUNCTION ludy_ads.autoboost_standing(uuid, uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+-- The same question for the command that runs a post (a clean skip instead of a refused write): of the context's own org and one rule, true only while the standing approval holds.
+CREATE OR REPLACE FUNCTION ludy_ads.autoboost_standing_now(p_rule uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT COALESCE(
+    (SELECT ludy_ads.autoboost_standing(r.org_id, r.id, r.proposal_id) FROM ludy_ads.ad_autoboost_rule r WHERE r.org_id = ludy_kernel.ctx_org_id() AND r.id = p_rule),
+    false)
+$$;
+REVOKE ALL ON FUNCTION ludy_ads.autoboost_standing_now(uuid) FROM PUBLIC, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_ads.autoboost_standing_now(uuid) TO ludy_tenant;
 
 -- Whether a flight of the rule fits its monthly cap, the one answer both the judge below and the run's own check use. Month by month over every month the flight touches: what the rule's
 -- launches still commit that month (their daily budget on each day they hold, up to the day they were stopped or ended; a cancelled launch holds nothing) plus this flight's days in the

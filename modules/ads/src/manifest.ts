@@ -21,6 +21,14 @@ export const adsManifest = defineModule({
         ],
         { granted_by_hash: 'sensitive', write_granted_by_hash: 'sensitive' },
       ),
+      // An automatic Boost rule of an ad account (W6, #6511): the values an approval froze (the month's cap, one boost's budget and days, the goal, the audience preset, the Page, what qualifies), the hash and the
+      // approval that stamped them, and when it lapses. Ids, amounts, codes and dates only, in the account's legal entity.
+      ad_autoboost_rule: columns([
+        'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'enabled', 'currency', 'monthly_cap', 'daily_budget', 'days', 'objective', 'audience', 'page_connection_id', 'threshold', 'within_days',
+        'rule_hash', 'proposal_id', 'approved_by', 'approved_at', 'expires_at', 'switched_off_by', 'switched_off_at', 'created_at', 'updated_at',
+      ]),
+      // The posts a rule dealt with, one row per post (exactly once): the post's id only, no words, and where its boost went (a launch, or a draft waiting for a person).
+      ad_autoboost_post: columns(['org_id', 'id', 'rule_id', 'ad_account_id', 'legal_entity_id', 'post_id', 'outcome', 'draft_id', 'launch_id', 'amount', 'created_at']),
       // A campaign draft (W1, #2295): one campaign with its ad set and ad, in the account's legal entity. The names and texts are business text the
       // owner or the AI coworker wrote for an ad, never a customer's, so internal.
       ad_campaign_draft: columns([
@@ -42,6 +50,8 @@ export const adsManifest = defineModule({
         'wound_down_at', 'wind_down_tries', 'wind_down_next_at', 'wind_down_code',
         // The person's request to run a launch that needs attention again (W2-4b): who asked and when; the launch job takes it with the move.
         'retry_requested_at', 'retry_requested_by',
+        // The automatic Boost rule whose standing approval queued this launch (W6, #6511); null for a launch a person's own proposal approved.
+        'autoboost_rule_id',
       ]),
       // The changes of a running ad (W4, #3835): what a person asked (pause, resume, archive, a lower or raised daily budget, a shorter or longer schedule) for a live launch's
       // campaign, ad set or ad, and where it stands. Ids, amounts, dates and codes only, never text; in the account's legal entity.
@@ -97,6 +107,8 @@ export const adsManifest = defineModule({
     { type: 'ads.ad_account', table: 'ad_account', legalEntityScoped: true, audit: 'command' },
     { type: 'ads.ad_campaign_request', table: 'ad_campaign_request', legalEntityScoped: true, audit: 'command' },
     // The launch ledger row, which the launch job's two commands name as their audit target (W2-3).
+    // The automatic Boost rule, which its run names as its audit target (W6).
+    { type: 'ads.ad_autoboost_rule', table: 'ad_autoboost_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'ads.ad_launch', table: 'ad_launch', legalEntityScoped: true, audit: 'command' },
     // The change of a running ad, which the manage job's two commands name as their audit target (W4).
     { type: 'ads.ad_manage_change', table: 'ad_manage_change', legalEntityScoped: true, audit: 'command' },
