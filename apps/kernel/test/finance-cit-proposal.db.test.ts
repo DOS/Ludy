@@ -277,13 +277,16 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
   });
 
   it('refuses the entry of an entity whose fiscal year does not end on 31 December, and says the worksheet reads calendar years', async () => {
-    expect((await estimate(main)).calendarYear).toBe(true);
-    await rt.execute('kernel.tax_profile.save', { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 3 }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
-    expect((await estimate(main)).calendarYear).toBe(false);
-    await expect(askCit(ids.loss!)).rejects.toMatchObject({ code: 'CIT_FISCAL_YEAR', status: 422 });
-    await expect(askCit(ids.pending!)).rejects.toMatchObject({ code: 'CIT_FISCAL_YEAR', status: 422 });
-    await rt.execute('kernel.tax_profile.save', { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 12 }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
-    expect((await estimate(main)).calendarYear).toBe(true);
+    // Its own org: an org that keeps Circular 99 books cannot change the month its fiscal year ends (the tax profile's guard), and this file's main org has a TT99 company.
+    const { orgId: fy } = await createOrg(rt, asUser(owner), `Năm tài chính ${randomUUID().slice(0, 6)}`);
+    const entity = (await admin(async (a) => (await a.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [fy])).rows[0]?.id)) as string;
+    const asked = (year: number) => rt.execute('kernel.proposal.request', { command: VOUCHER, input: { cit: { year, legalEntityId: entity } } }, { actor: asUser(owner), orgId: fy, idempotencyKey: randomUUID() });
+    const read = () => rt.query<FinanceCitEstimate>('finance.cit.estimate', { quarter: '2025-Q4', legalEntityId: entity }, { actor: asUser(owner), orgId: fy });
+    expect((await read()).calendarYear).toBe(true);
+    await rt.execute('kernel.tax_profile.save', { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 3 }, { actor: asUser(owner), orgId: fy, idempotencyKey: randomUUID() });
+    expect((await read()).calendarYear).toBe(false);
+    // Refused before anything else is read, so an entity with no books at all gets the fiscal-year refusal.
+    await expect(asked(2025)).rejects.toMatchObject({ code: 'CIT_FISCAL_YEAR', status: 422 });
   });
 
   it('is the voucher\'s own command: no new command, table or row kind, and a refusal writes nothing', async () => {
