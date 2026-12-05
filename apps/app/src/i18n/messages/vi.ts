@@ -25016,6 +25016,7 @@ export const vi = {
       },
       mcp: {
         campaign_draft_save: 'Cho ứng dụng AI lưu một bản nháp chiến dịch quảng cáo mới chờ người xem',
+        drafts: 'Cho ứng dụng AI xem các bản nháp chiến dịch quảng cáo và lỗi kiểm tra hợp lệ',
         flags: 'Cho ứng dụng AI xem các cảnh báo chi tiêu quảng cáo',
         launches: 'Cho ứng dụng AI xem các lần chạy quảng cáo đang chạy, cùng ngân sách và ngày kết thúc',
         pages: 'Cho ứng dụng AI xem các Trang Facebook mà quảng cáo của tổ chức có thể chạy dưới tên',
