@@ -366,14 +366,19 @@ suite('HR Stage 11C ESS profile changes and verification letters (#6515 S11-3)',
       o.query(o.staffB, 'hr.employment_letter.pdf', { requestId: incomeLetter.requestId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Owner and Staff A can fetch valid %PDF-1.7 letter PDF; with includeSignTags for Ludy Sign handoff.
+    // Owner and Staff A (linked member via advance_terms_snapshot RLS parity) fetch identical %PDF-1.7 letter PDF; with includeSignTags for Ludy Sign handoff.
     const staffPdf = await o.query<HrEmploymentLetterPdfResult>(o.staffA, 'hr.employment_letter.pdf', {
+      requestId: incomeLetter.requestId,
+      includeSignTags: false,
+    });
+    const ownerPdfWithoutTags = await o.query<HrEmploymentLetterPdfResult>(o.owner, 'hr.employment_letter.pdf', {
       requestId: incomeLetter.requestId,
       includeSignTags: false,
     });
     const staffPdfBytes = Buffer.from(staffPdf.pdfBase64, 'base64');
     expect(staffPdf.contentType).toBe('application/pdf');
     expect(staffPdf.sha256).toBe(sha256Hex(staffPdfBytes));
+    expect(staffPdf.sha256).toBe(ownerPdfWithoutTags.sha256);
     expect(staffPdfBytes.subarray(0, 8).toString('latin1')).toBe('%PDF-1.7');
 
     const signPdf = await o.query<HrEmploymentLetterPdfResult>(o.owner, 'hr.employment_letter.pdf', {

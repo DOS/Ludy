@@ -1031,7 +1031,9 @@ export const employmentLetterAttachEnvelope = defineCommand({
     ]),
   ],
   handler: async (ctx, input): Promise<HrEmploymentLetterActionResult> => {
-    userOf(ctx.actor);
+    const callerUserId = userOf(ctx.actor);
+    const role = ctx.role;
+    if (!role) throw new DomainError('FORBIDDEN', 403, 'Chưa xác định vai trò trong tổ chức');
 
     const preRead = await ctx.trx
       .selectFrom('ludy_hr.employment_letter_request')
@@ -1041,6 +1043,7 @@ export const employmentLetterAttachEnvelope = defineCommand({
       .executeTakeFirst();
     if (!preRead) throw letterRequestNotFound();
     await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
+    await assertNotSelfApprover(ctx.trx, ctx.orgId, callerUserId, role, preRead.employee_id, true);
 
     const emp = await ctx.trx
       .selectFrom('ludy_hr.payroll_employee')
@@ -1176,6 +1179,7 @@ export const employmentLetterPdf = defineQuery({
         'e.job_title',
         'e.user_id',
         'e.erased_at',
+        'e.advance_terms_snapshot',
         'd.name as department_name',
       ])
       .where('e.org_id', '=', ctx.orgId)
@@ -1219,9 +1223,37 @@ export const employmentLetterPdf = defineQuery({
       employee.user_id !== null ? memberProfiles(ctx.trx, [employee.user_id]) : Promise.resolve(new Map()),
     ]);
 
-    const firstEmployment = employments[0] ?? null;
-    const latestEmployment = employments.length > 0 ? employments[employments.length - 1]! : null;
-    const hireDate = firstEmployment ? iso(firstEmployment.effective_from) : null;
+    const snapshotTerms: { effective_from: string; contract_type: string; base_wage: string }[] = Array.isArray(
+      employee.advance_terms_snapshot,
+    )
+      ? [...(employee.advance_terms_snapshot as { effective_from?: unknown; contract_type?: unknown; base_wage?: unknown }[])]
+          .filter(
+            (item): item is { effective_from: string; contract_type: string; base_wage: string } =>
+              Boolean(item) &&
+              typeof item.effective_from === 'string' &&
+              typeof item.contract_type === 'string' &&
+              typeof item.base_wage === 'string',
+          )
+          .sort((a, b) => (a.effective_from < b.effective_from ? -1 : a.effective_from > b.effective_from ? 1 : 0))
+      : [];
+
+    // payroll_employment is owner_admin-only RLS; fall back to payroll_employee.advance_terms_snapshot when a linked member requests their own PDF.
+    const termHistory =
+      employments.length > 0
+        ? employments.map((row) => ({
+            effectiveFrom: iso(row.effective_from),
+            contractType: row.contract_type,
+            baseWage: row.base_wage,
+          }))
+        : snapshotTerms.map((row) => ({
+            effectiveFrom: row.effective_from.slice(0, 10),
+            contractType: row.contract_type,
+            baseWage: row.base_wage,
+          }));
+
+    const firstEmployment = termHistory[0] ?? null;
+    const latestEmployment = termHistory.length > 0 ? termHistory[termHistory.length - 1]! : null;
+    const hireDate = firstEmployment?.effectiveFrom ?? null;
 
     let verifiedMonthlyGross: string | null = null;
     let salarySourceLabel: string | null = null;
@@ -1241,11 +1273,11 @@ export const employmentLetterPdf = defineQuery({
         .limit(1)
         .executeTakeFirst();
 
-      if (latestRunLine && latestRunLine.gross !== null) {
+      if (latestRunLine && latestRunLine.gross !== null && money(latestRunLine.gross).greaterThan(0)) {
         verifiedMonthlyGross = toMoney(money(latestRunLine.gross));
         salarySourceLabel = `Bảng lương kỳ ${latestRunLine.month} (đã duyệt)`;
-      } else if (latestEmployment && latestEmployment.base_wage) {
-        verifiedMonthlyGross = toMoney(money(latestEmployment.base_wage));
+      } else if (latestEmployment && latestEmployment.baseWage && money(latestEmployment.baseWage).greaterThan(0)) {
+        verifiedMonthlyGross = toMoney(money(latestEmployment.baseWage));
         salarySourceLabel = 'Mức lương cơ bản theo hợp đồng lao động hiện hành';
       }
     }
@@ -1265,7 +1297,7 @@ export const employmentLetterPdf = defineQuery({
       departmentName: employee.department_name ?? null,
       jobTitle: employee.job_title ?? null,
       hireDate,
-      contractTypeLabel: contractTypeLabel(latestEmployment?.contract_type),
+      contractTypeLabel: contractTypeLabel(latestEmployment?.contractType),
       verifiedMonthlyGross,
       salarySourceLabel,
       includeSignTags: input.includeSignTags ?? false,

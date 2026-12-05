@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS ludy_hr.employee_profile_change_request (
   legal_entity_id uuid NOT NULL,
   employee_id uuid NOT NULL,
   requester_user_id uuid NULL DEFAULT ludy_kernel.ctx_user_id(),
-  request_kind text NOT NULL CHECK (request_kind IN ('bank_account', 'contact', 'address', 'emergency_contact')),
+  request_kind text NOT NULL DEFAULT 'contact' CHECK (request_kind IN ('bank_account', 'contact', 'address', 'emergency_contact')),
   proposed_bank_code text NULL CHECK (
     proposed_bank_code IS NULL
     OR pg_catalog.length(pg_catalog.btrim(proposed_bank_code)) BETWEEN 1 AND 32
@@ -370,7 +370,7 @@ CREATE TABLE IF NOT EXISTS ludy_hr.employment_letter_request (
   legal_entity_id uuid NOT NULL,
   employee_id uuid NOT NULL,
   requester_user_id uuid NULL DEFAULT ludy_kernel.ctx_user_id(),
-  letter_kind text NOT NULL CHECK (letter_kind IN ('employment_verification', 'income_verification')),
+  letter_kind text NOT NULL DEFAULT 'employment_verification' CHECK (letter_kind IN ('employment_verification', 'income_verification')),
   include_salary boolean NOT NULL DEFAULT false,
   purpose text NULL CHECK (
     purpose IS NULL

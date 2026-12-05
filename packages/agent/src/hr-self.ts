@@ -756,8 +756,10 @@ const PROFILE_BANK_KEYWORDS_RE =
 function redactSensitiveNumbersInProfileText(text: string): string {
   const folded = foldVietnameseText(text);
   if (!PROFILE_BANK_KEYWORDS_RE.test(folded)) return text;
-  // Never pass raw bank account / phone / ID digit strings (6+ digits) to external LLMs or unsealed reason drafts.
-  return text.replace(/\d{6,}/g, '[redacted]');
+  // Never pass contiguous or space/dot/hyphen-grouped bank/phone/ID digit strings (>= 6 digits) to LLMs or unsealed drafts.
+  return text.replace(/\d[\d .-]{4,}\d/g, (match) =>
+    match.replace(/\D/g, '').length >= 6 ? '[redacted]' : match,
+  );
 }
 
 function analyzeSelfHrRequestDeterministic(input: HrSelfRequestDraftInput): DeterministicHrAnalysis {
@@ -1320,25 +1322,29 @@ function validateAiRequestDraft(
       raw.letterKind && HR_EMPLOYMENT_LETTER_KINDS.includes(raw.letterKind)
         ? raw.letterKind
         : 'employment_verification';
-    const includeSalary = letterKind === 'income_verification' && Boolean(raw.includeSalary ?? true);
-    const rawPurpose = raw.purpose ? cleanPlainLine(raw.purpose, 300) : '';
-    const purpose =
-      rawPurpose &&
-      !CONTROL_FORMAT_TEST_RE.test(rawPurpose) &&
-      !hasStealthControls(rawPurpose) &&
-      !hasPromptMarkupLeak(rawPurpose) &&
-      !hasAutonomousActionDirective(rawPurpose) &&
-      !hasMarkdownNoise(rawPurpose) &&
-      !hasMarkdownLink(rawPurpose) &&
-      !hasObfuscatedContactOrLink(rawPurpose, []) &&
-      !EMAIL_TEST_RE.test(rawPurpose)
-        ? rawPurpose
+    const defaultSalary = deterministic.kind === 'employment_letter' ? deterministic.includeSalary : false;
+    const includeSalary = letterKind === 'income_verification' && (raw.includeSalary ?? defaultSalary);
+    const cleanedPurpose = raw.purpose ? cleanPlainLine(redactSensitiveNumbersInProfileText(raw.purpose), 300) : '';
+    const safePurpose =
+      cleanedPurpose &&
+      !CONTROL_FORMAT_TEST_RE.test(cleanedPurpose) &&
+      !hasStealthControls(cleanedPurpose) &&
+      !hasPromptMarkupLeak(cleanedPurpose) &&
+      !hasAutonomousActionDirective(cleanedPurpose) &&
+      !hasMarkdownNoise(cleanedPurpose) &&
+      !hasMarkdownLink(cleanedPurpose) &&
+      !hasObfuscatedContactOrLink(cleanedPurpose, []) &&
+      draftLinksOutside(cleanedPurpose, []).length === 0 &&
+      !EMAIL_TEST_RE.test(cleanedPurpose) &&
+      !hasUngroundedMoneyOrIdToken(cleanedPurpose, [input.text]) &&
+      !(!hasUngroundedMoneyOrScaleWords(input.text) && hasUngroundedMoneyOrScaleWords(cleanedPurpose))
+        ? cleanedPurpose
         : reason;
     return {
       kind: 'employment_letter',
       letterKind,
       includeSalary,
-      purpose,
+      purpose: safePurpose,
       reason,
     };
   }

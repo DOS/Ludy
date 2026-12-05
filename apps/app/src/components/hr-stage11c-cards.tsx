@@ -90,7 +90,7 @@ function triggerPdfDownload(filename: string, pdfBase64: string): void {
 function invalidateStage11cQueries(): void {
   void queryClient.invalidateQueries({ queryKey: orpc.hr.self.profileChanges.get.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.hr.self.letters.list.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.hr.self.me.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.hr.self.profile.get.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.hr.profileChanges.list.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.hr.employmentLetters.list.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.employees.list.key() });
@@ -233,7 +233,7 @@ export function HrSelfProfileLettersCard({
 
   const canSubmitProfile =
     !submitProfileMut.isPending &&
-    ((requestKind === 'bank_account' && bankCode.trim() !== '' && bankAccountNumber.trim().length >= 4) ||
+    ((requestKind === 'bank_account' && bankCode.trim() !== '' && bankAccountNumber.trim().length >= 6) ||
       (requestKind === 'contact' && phone.trim().length >= 6) ||
       (requestKind === 'address' && address.trim() !== '') ||
       (requestKind === 'emergency_contact' && emergencyContact.trim().length >= 3));
@@ -426,7 +426,7 @@ export function HrSelfProfileLettersCard({
           <h3 className="text-sm font-medium text-foreground">{t('profileRequestsTitle')}</h3>
           {cancelProfileMut.error && <ErrorText>{errorMessage(cancelProfileMut.error)}</ErrorText>}
           {profileRequests.length === 0 ? (
-            <Empty>{t('profileRequestsEmpty')}</Empty>
+            <Empty title={t('profileRequestsEmpty')} />
           ) : (
             <div className="space-y-2">
               {profileRequests.map((req) => (
@@ -554,7 +554,7 @@ export function HrSelfProfileLettersCard({
           ) : lettersQ.error ? (
             <ErrorText>{errorMessage(lettersQ.error)}</ErrorText>
           ) : letterRequests.length === 0 ? (
-            <Empty>{t('letterRequestsEmpty')}</Empty>
+            <Empty title={t('letterRequestsEmpty')} />
           ) : (
             <div className="space-y-2">
               {letterRequests.map((req) => (
@@ -805,7 +805,7 @@ export function HrStage11cAdminQueues({
         ) : profileListQ.error ? (
           <ErrorText>{errorMessage(profileListQ.error)}</ErrorText>
         ) : profileRows.length === 0 ? (
-          <Empty>{t('profileQueueEmpty')}</Empty>
+          <Empty title={t('profileQueueEmpty')} />
         ) : (
           <div className="space-y-3">
             {profileRows.map((row) => {
@@ -931,7 +931,7 @@ export function HrStage11cAdminQueues({
         ) : letterListQ.error ? (
           <ErrorText>{errorMessage(letterListQ.error)}</ErrorText>
         ) : letterRows.length === 0 ? (
-          <Empty>{t('letterQueueEmpty')}</Empty>
+          <Empty title={t('letterQueueEmpty')} />
         ) : (
           <div className="space-y-3">
             {letterRows.map((row) => {
