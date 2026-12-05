@@ -21916,6 +21916,10 @@ export const en = {
       HR_LEAVE_REQUEST_DAYS_EXCEED_SPAN: 'Requested leave days cannot exceed the calendar day span',
       HR_DEPENDENT_REQUEST_NOT_FOUND: 'Dependent registration request not found',
       HR_DEPENDENT_REQUEST_INVALID_STATE: 'The current state of this dependent request does not allow this action',
+      HR_PROFILE_CHANGE_NOT_FOUND: 'Profile change request not found',
+      HR_PROFILE_CHANGE_INVALID_STATE: 'The current state of this profile change request does not allow this action',
+      HR_EMPLOYMENT_LETTER_NOT_FOUND: 'Employment verification letter request not found',
+      HR_EMPLOYMENT_LETTER_INVALID_STATE: 'The current state of this verification letter request does not allow this action',
       HR_ATTENDANCE_QR_INVALID: 'Office attendance QR token is invalid or has rotated',
       HR_ATTENDANCE_GEOFENCE_REQUIRED: 'This workplace requires GPS or office WiFi verification at check-in. Allow location access or enter office WiFi details.',
       HR_ATTENDANCE_OUT_OF_ZONE: 'Current GPS position or WiFi is outside the configured workplace zone',
@@ -24623,6 +24627,16 @@ export const en = {
         list: 'List employee self-service dependent registration requests for HR review',
         reject: 'Reject an employee dependent registration request',
       },
+      profile_change: {
+        decide: 'Approve or reject an employee profile or payroll bank change request',
+        list: 'List employee profile and payroll bank change requests for HR review',
+      },
+      employment_letter: {
+        attach_envelope: 'Link a Ludy Sign eSign envelope and mark an employment verification letter issued',
+        decide: 'Approve, issue, or reject an employment or income verification letter request',
+        list: 'List employee employment and income verification letter requests',
+        pdf: 'Render the bilingual PDF for an approved employment or income verification letter',
+      },
       okr: {
         ai_status: 'Check AI status before drafting an OKR check-in note',
         draft: {
@@ -24728,6 +24742,18 @@ export const en = {
           cancel: 'Cancel your own pending dependent registration request',
           get: 'View your registered dependents and self-service registration requests',
           submit: 'Submit a new dependent registration request with sealed identifiers',
+        },
+        profile_changes: {
+          get: 'View your current contact details, bank summary, and profile change history',
+        },
+        profile_change: {
+          cancel: 'Cancel your own pending profile or payroll bank change request',
+          submit: 'Submit a request to update your phone, address, emergency contact, or payroll bank account',
+        },
+        employment_letter: {
+          cancel: 'Cancel your own pending employment or income verification letter request',
+          list: 'View your own employment and income verification letter requests',
+          submit: 'Submit a new request for an employment or income verification letter',
         },
         onboarding: {
           cancel: 'Cancel your own pending onboarding confirmation',

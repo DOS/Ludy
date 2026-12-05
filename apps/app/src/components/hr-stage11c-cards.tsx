@@ -2,7 +2,7 @@
 // Stage 11C (S11-3, #6515): Employee self-service profile/bank-change requests and
 // employment/income verification letter requests with PDF download & Ludy Sign handoff.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -616,15 +616,16 @@ export function HrStage11cAdminQueues({
   signEnabled,
   entities,
   orgName,
+  orgSlug,
 }: {
   signEnabled: boolean;
   entities: readonly LegalEntity[];
   orgName?: string | null;
+  orgSlug?: string | null;
 }) {
   const t = useTranslations('hrEmployees.profileLettersQueue');
   const tMy = useTranslations('hrMy.profileLetters');
   const f = useFormat();
-  const { slug } = useParams({ strict: false }) as { slug?: string };
 
   const [profileStatusFilter, setProfileStatusFilter] = useState<HrProfileChangeStatus | ''>('pending');
   const [profileNotes, setProfileNotes] = useState<Record<string, string>>({});
@@ -703,7 +704,7 @@ export function HrStage11cAdminQueues({
     setLetterActionError(null);
     setBusySignLetterId(row.id);
     try {
-      const activeOrg = slug || getCurrentOrg() || undefined;
+      const activeOrg = orgSlug || getCurrentOrg() || undefined;
       let draft = signDraftByLetterId[row.id];
 
       if (!draft) {
@@ -936,7 +937,7 @@ export function HrStage11cAdminQueues({
           <div className="space-y-3">
             {letterRows.map((row) => {
               const note = letterNotes[row.id] ?? '';
-              const activeSlug = slug || getCurrentOrg() || '';
+              const activeSlug = orgSlug || getCurrentOrg() || '';
               return (
                 <div key={row.id} className="space-y-2 rounded-md border p-3 text-xs" data-testid="hr-admin-letter-row">
                   <div className="flex flex-wrap items-center justify-between gap-2">

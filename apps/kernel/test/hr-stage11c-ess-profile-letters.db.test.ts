@@ -217,8 +217,8 @@ suite('HR Stage 11C ESS profile changes and verification letters (#6515 S11-3)',
         {
           displayName,
           jobTitle: 'Kỹ sư phần mềm',
-          phone: '0901112222',
-          emergencyContact: 'Nguyễn Văn Cha - 0903334444',
+          phone: '0900000001',
+          emergencyContact: 'Nguyễn Văn Cha - 0900000003',
           employment: { effectiveFrom: '2025-01-15', contractType: 'indefinite', region: 'I', baseWage: wage },
         },
         asMfa(orgCtx.owner),
@@ -257,12 +257,12 @@ suite('HR Stage 11C ESS profile changes and verification letters (#6515 S11-3)',
 
     const selfState = await o.query<HrSelfProfileChangesState>(o.staffA, 'hr.self.profile_changes.get', {});
     expect(selfState.employeeId).toBe(empA);
-    expect(selfState.phone).toBe('0901112222');
+    expect(selfState.phone).toBe('0900000001');
     expect(selfState.requests[0]).toMatchObject({
       id: bankReq.requestId,
       requestKind: 'bank_account',
       proposedBankCode: 'TCB',
-      proposedBankAccountMasked: '****6655',
+      proposedBankAccountMasked: '**********6655',
       hasProposedBankAccount: true,
       status: 'pending',
     });

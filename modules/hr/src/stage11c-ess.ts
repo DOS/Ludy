@@ -37,6 +37,7 @@ import {
   defineCommand,
   defineQuery,
   hasFreshMfa,
+  type CommandContext,
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { defaultEmployeeCode } from './contract-pdf.ts';
@@ -76,6 +77,13 @@ async function assertLegalEntityInScope(trx: QueryContext['trx'], entityId: stri
 
 function isoString(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+async function assertSignEnvelopeExists(ctx: CommandContext, envelopeId: string): Promise<void> {
+  if (!ctx.installed('sign')) {
+    throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Không tìm thấy hồ sơ ký số trong tổ chức');
+  }
+  await ctx.query('sign.envelope.get', { envelopeId });
 }
 
 interface RawProfileChangeRow {
@@ -951,15 +959,7 @@ export const employmentLetterDecide = defineCommand({
     }
 
     if (input.signEnvelopeId !== undefined) {
-      const env = await ctx.trx
-        .selectFrom('ludy_sign.envelope')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.signEnvelopeId)
-        .executeTakeFirst();
-      if (!env) {
-        throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Không tìm thấy hồ sơ ký số trong tổ chức');
-      }
+      await assertSignEnvelopeExists(ctx, input.signEnvelopeId);
     }
     if (input.pdfFileId !== undefined) {
       const file = await ctx.trx
@@ -969,7 +969,7 @@ export const employmentLetterDecide = defineCommand({
         .where('id', '=', input.pdfFileId)
         .executeTakeFirst();
       if (!file) {
-        throw new DomainError('FILE_NOT_FOUND', 404, 'Không tìm thấy tệp PDF đã lưu trong tổ chức');
+        throw new DomainError('SIGN_FILE_NOT_FOUND', 404, 'Không tìm thấy tệp PDF đã lưu trong tổ chức');
       }
     }
 
@@ -1071,15 +1071,7 @@ export const employmentLetterAttachEnvelope = defineCommand({
       throw invalidLetterRequestState('Giấy xác nhận này đã gắn hồ sơ Ludy Ký kết rồi');
     }
 
-    const env = await ctx.trx
-      .selectFrom('ludy_sign.envelope')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.signEnvelopeId)
-      .executeTakeFirst();
-    if (!env) {
-      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Không tìm thấy hồ sơ ký số trong tổ chức');
-    }
+    await assertSignEnvelopeExists(ctx, input.signEnvelopeId);
 
     let nextPdfFileId = existing.pdf_file_id;
     if (input.pdfFileId !== undefined && existing.pdf_file_id === null) {
@@ -1090,7 +1082,7 @@ export const employmentLetterAttachEnvelope = defineCommand({
         .where('id', '=', input.pdfFileId)
         .executeTakeFirst();
       if (!file) {
-        throw new DomainError('FILE_NOT_FOUND', 404, 'Không tìm thấy tệp PDF đã lưu trong tổ chức');
+        throw new DomainError('SIGN_FILE_NOT_FOUND', 404, 'Không tìm thấy tệp PDF đã lưu trong tổ chức');
       }
       nextPdfFileId = input.pdfFileId;
     }

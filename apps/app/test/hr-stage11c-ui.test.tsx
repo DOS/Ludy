@@ -235,17 +235,17 @@ describe('HR Stage 11C ESS profile & employment letter UI (#6515)', () => {
       {
         id: LE_ID,
         name: 'Công ty TNHH Ludy VN',
-        code: 'LUDY-VN',
+        kind: 'company',
         taxCode: '0312345678',
+        parentId: null,
         isDefault: true,
-        active: true,
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: '2026-01-01T00:00:00.000Z',
       },
     ];
     for (const locale of ['vi', 'en'] as const) {
       const html = wrap(
-        <HrStage11cAdminQueues signEnabled={true} entities={entities} orgName="Ludy VN" />,
+        <HrStage11cAdminQueues signEnabled={true} entities={entities} orgName="Ludy VN" orgSlug="acme-corp" />,
         locale,
       );
       expect(html).toContain('hr-employees-profile-change-queue');

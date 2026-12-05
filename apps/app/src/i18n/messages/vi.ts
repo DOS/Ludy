@@ -21920,6 +21920,10 @@ export const vi = {
       HR_LEAVE_REQUEST_DAYS_EXCEED_SPAN: 'Số ngày nghỉ đăng ký không thể lớn hơn số ngày lịch trong khoảng ngày đã chọn',
       HR_DEPENDENT_REQUEST_NOT_FOUND: 'Không tìm thấy yêu cầu đăng ký người phụ thuộc này',
       HR_DEPENDENT_REQUEST_INVALID_STATE: 'Trạng thái hiện tại của yêu cầu người phụ thuộc không cho phép thực hiện thao tác này',
+      HR_PROFILE_CHANGE_NOT_FOUND: 'Không tìm thấy yêu cầu cập nhật hồ sơ này',
+      HR_PROFILE_CHANGE_INVALID_STATE: 'Trạng thái hiện tại của yêu cầu cập nhật hồ sơ không cho phép thực hiện thao tác này',
+      HR_EMPLOYMENT_LETTER_NOT_FOUND: 'Không tìm thấy yêu cầu giấy xác nhận này',
+      HR_EMPLOYMENT_LETTER_INVALID_STATE: 'Trạng thái hiện tại của yêu cầu giấy xác nhận không cho phép thực hiện thao tác này',
       HR_ATTENDANCE_QR_INVALID: 'Mã QR điểm danh không hợp lệ hoặc đã thay đổi',
       HR_ATTENDANCE_GEOFENCE_REQUIRED: 'Đơn vị yêu cầu xác thực vị trí GPS hoặc WiFi văn phòng khi chấm công. Vui lòng cấp quyền vị trí hoặc nhập thông tin WiFi văn phòng.',
       HR_ATTENDANCE_OUT_OF_ZONE: 'Vị trí hoặc WiFi hiện tại nằm ngoài vùng văn phòng quy định',
@@ -24627,6 +24631,16 @@ export const vi = {
         list: 'Xem danh sách yêu cầu đăng ký người phụ thuộc tự gửi để nhân sự rà soát',
         reject: 'Từ chối yêu cầu đăng ký người phụ thuộc của nhân viên',
       },
+      profile_change: {
+        decide: 'Phê duyệt hoặc từ chối yêu cầu cập nhật hồ sơ và tài khoản lương của nhân viên',
+        list: 'Xem danh sách yêu cầu cập nhật hồ sơ và tài khoản lương để duyệt',
+      },
+      employment_letter: {
+        attach_envelope: 'Gắn hồ sơ Ludy Ký kết và đánh dấu đã phát hành giấy xác nhận',
+        decide: 'Phê duyệt, phát hành hoặc từ chối yêu cầu giấy xác nhận công tác và thu nhập',
+        list: 'Xem danh sách yêu cầu giấy xác nhận công tác và thu nhập trong tổ chức',
+        pdf: 'Tạo tệp PDF song ngữ cho giấy xác nhận công tác hoặc thu nhập đã duyệt',
+      },
       okr: {
         ai_status: 'Kiểm tra trạng thái AI trước khi tạo bản nháp check-in OKR',
         draft: {
@@ -24732,6 +24746,18 @@ export const vi = {
           cancel: 'Hủy yêu cầu đăng ký người phụ thuộc đang chờ xác minh của chính bạn',
           get: 'Xem danh sách người phụ thuộc đã ghi nhận và yêu cầu tự đăng ký của bạn',
           submit: 'Gửi yêu cầu đăng ký người phụ thuộc giảm trừ gia cảnh mới kèm mã số định danh được mã hóa',
+        },
+        profile_changes: {
+          get: 'Xem thông tin liên hệ, tài khoản ngân hàng hiện tại và lịch sử yêu cầu cập nhật của bạn',
+        },
+        profile_change: {
+          cancel: 'Hủy yêu cầu cập nhật hồ sơ hoặc tài khoản lương đang chờ duyệt của chính bạn',
+          submit: 'Gửi yêu cầu cập nhật liên hệ, địa chỉ, liên hệ khẩn cấp hoặc tài khoản nhận lương mới',
+        },
+        employment_letter: {
+          cancel: 'Hủy yêu cầu giấy xác nhận công tác hoặc thu nhập đang chờ duyệt của chính bạn',
+          list: 'Xem danh sách yêu cầu giấy xác nhận công tác và thu nhập của chính bạn',
+          submit: 'Gửi yêu cầu cấp giấy xác nhận công tác hoặc thu nhập mới',
         },
         onboarding: {
           cancel: 'Hủy phiếu xác nhận thông tin nhận việc đang chờ duyệt của bạn',
