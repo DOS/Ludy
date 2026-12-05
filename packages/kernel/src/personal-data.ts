@@ -2448,7 +2448,7 @@ async function findPersonalData(
       row: r.row,
     });
   }
-  // Bookings linked to a contact the value matches (#6556): the erasure clears their guest fields and Dy's words by the link (the booking's own email and phone need not match), so the finder shows them too,
+  // Bookings linked to a person the value matches (#6556; a company's are not cleared by the link, so not listed): the erasure clears their guest fields and Dy's words by the link (the booking's own email and phone need not match), so the finder shows them too,
   // like the deal signals above. Only the parties the value matches directly are known here; one found only through a contact point is decided by the erasure itself (a person is forgotten, a company is kept).
   // A booking already listed by its own email or phone is not listed twice, and one with nothing left to clear is not listed (the finder after an erasure must not show a cleared booking).
   const seenBookingIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.booking.') && m.rowId !== null).map((m) => m.rowId!));
@@ -2460,6 +2460,7 @@ async function findPersonalData(
       FROM ludy_crm.booking b
       JOIN ludy_kernel.party p ON p.org_id = b.org_id AND p.id = b.party_id
      WHERE b.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
        AND ${partySignalFilter}
        AND (b.visitor_name IS NOT NULL OR b.email IS NOT NULL OR b.phone IS NOT NULL OR b.note IS NOT NULL OR b.prep_summary IS NOT NULL OR b.prep_points IS NOT NULL)
      ORDER BY b.created_at DESC, b.id

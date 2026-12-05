@@ -488,6 +488,9 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     const companyId = randomUUID();
     await rows('INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code) VALUES ($1, $2, $3, $4, $5)', [o.orgId, companyId, 'organization', 'Công ty Hoa Lan', companyCode]);
     await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Nhân viên đặt hộ', email = $4, phone = '0900000111', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, companyBooking.id, companyId, `other-${randomUUID().slice(0, 8)}@prep.test`]);
+    // The finder does not preview it either (what the erasure leaves must be what the finder says stays).
+    const foundCompany = await app.execute<{ matches: Array<{ rowId: string | null }> }>('kernel.personal_data.find', { value: companyCode }, { actor: asMfa, orgId: o.orgId });
+    expect(foundCompany.matches.some((m) => m.rowId === companyBooking.id)).toBe(false);
     await erase(companyCode);
     expect(await guest(companyBooking.id)).toEqual({ visitor_name: 'Nhân viên đặt hộ', email: expect.stringContaining('other-'), phone: '0900000111', note: 'Ghi chú riêng' });
     // A person a document names who keeps another live contact point is reached by neither: its booking keeps its guest.
