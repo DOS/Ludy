@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The privacy pins of the Social read of a reviewer's note (#6510, owner decision 2026-12-04; docs/plan/social.md section 3.8): `social.mcp.change_requests` lists only the AI drafts that the grant's own person got
 // from an AI app (origin ai, from MCP, tainted, authored by that person, not archived) and that a person sent back for changes in every live channel, with the exact keys below and nothing more: the note is the
-// comment of the latest decision of the channel when that decision is a request for changes, one plain line cut at 2,000 characters; never who decided, the checklist, an older decision's comment, a person's
+// comment of the latest decision of the channel when that decision is a request for changes, one plain line cut at 500 characters; never who decided, the checklist, an older decision's comment, a person's
 // own draft, another person's draft, another org's, a draft that is not sent back or is sent back in only some channels. Only a grant of an owner or admin that holds the read scope may ask.
 // Part of the invariant suite: its fixtures are its own, and it imports package code under test, never helpers from outside test/invariant/. Set LUDY_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -104,7 +104,7 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
     variants[name] = [];
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_social.post (org_id, id, body, title, origin, actor_origin, tainted, author_user_id, archived_at) VALUES ($1, $2, $3, 'Tiêu đề', $4, $5, $6, $7, ${s.archived ? 'now()' : 'NULL'})`,
+        `INSERT INTO ludy_social.post (org_id, id, body, title, origin, actor_origin, tainted, author_user_id, archived_at, archived_by) VALUES ($1, $2, $3, 'Tiêu đề', $4, $5, $6, $7, ${s.archived ? 'now()' : 'NULL'}, ${s.archived ? '$7' : 'NULL'})`,
         [org, postId, `Nội dung ${name}`, s.origin ?? 'ai', s.actor ?? 'mcp', s.tainted ?? true, s.author ?? users.ownerA],
       );
       for (const [i, status] of (s.status ?? ['changes_requested']).entries()) {
@@ -116,8 +116,9 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
         for (const [k, [decision, comment]] of rows.entries()) {
           await c.query(
             `INSERT INTO ludy_social.post_approval (org_id, id, post_id, variant_id, revision, content_hash, decision, comment, decided_by, actor_origin, snapshot, checklist)
-             VALUES ($1, $2, $3, $4, 1, $5, $6, $7, $8, 'ui', '{}'::jsonb, '[{"id":"c1","label":"CHECKLIST-SECRET"}]'::jsonb)`,
-            [org, sorted[k], postId, id, HASH, decision, comment, users.adminA],
+             VALUES ($1, $2, $3, $4, 1, $5, $6, $7, $8, 'ui', '{}'::jsonb, $9::jsonb)`,
+            // A checklist is allowed on an approval only; the secret one must never reach the app.
+            [org, sorted[k], postId, id, HASH, decision, comment, users.adminA, decision === 'approved' ? JSON.stringify([{ id: randomUUID(), label: 'CHECKLIST-SECRET' }]) : null],
           );
         }
       }
@@ -165,7 +166,7 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
     });
     // A channel sent back with no note, and one with a note past the cut.
     await seed('quiet', { status: ['changes_requested'], decisions: [[['changes_requested', null]]] });
-    await seed('long', { status: ['changes_requested'], decisions: [[['changes_requested', `${'dài '.repeat(700)}hết`]]] });
+    await seed('long', { status: ['changes_requested'], decisions: [[['changes_requested', `${'dài '.repeat(200)}hết`]]] });
     // What must not be listed.
     await seed('person', { origin: 'human', actor: 'ui', tainted: false });
     await seed('app', { actor: 'ui' });
@@ -221,7 +222,7 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
     const quiet = (got.drafts.find((d) => d.postId === posts.quiet) as Draft).channels[0] as Channel;
     expect([quiet.note, quiet.noteTruncated]).toEqual([null, false]);
     const long = (got.drafts.find((d) => d.postId === posts.long) as Draft).channels[0] as Channel;
-    expect([...(long.note ?? '')].length).toBeLessThanOrEqual(2000);
+    expect([...(long.note ?? '')].length).toBeLessThanOrEqual(500);
     expect(long.noteTruncated).toBe(true);
     const seen = JSON.stringify(got);
     for (const never of [users.adminA, users.memberA, 'GHI CHÚ CŨ', 'CHECKLIST-SECRET', 'decided_by', 'decidedBy', 'checklist', 'content_hash', 'contentHash', 'authorUserId']) expect(seen).not.toContain(never);

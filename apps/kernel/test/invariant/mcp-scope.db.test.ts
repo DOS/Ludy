@@ -158,7 +158,7 @@ const SIGN_READS: readonly string[] = [];
 // outside REACHABLE and these lists still fails, and so do all the checks below on every query that carries `mcp`. It graduates into REACHABLE in a later step, when a missing name starts to fail.
 // `social.mcp.change_requests` (#6510, step 0): what a person asked to change on the AI drafts that a grant's own person got from an AI app, so the coworker knows what to revise: for the drafts of origin ai from MCP
 // authored by the grant's person whose every channel is sent back, the post's id, revision, title and text and per channel its id, connection, provider, name, text, title and revision with the reviewer's note on that
-// channel (one plain line, cut at 2,000 characters) and the day it was written; never who decided, a checklist, an internal comment, a person's own draft, or a post that is not sent back. Its projection pins land under
+// channel (one plain line, cut at 500 characters) and the day it was written; never who decided, a checklist, an internal comment, a person's own draft, or a post that is not sent back. Its projection pins land under
 // test/invariant/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR).
 const SOCIAL_READS: readonly string[] = ['social.mcp.channels:ludy.read', 'social.mcp.change_requests:ludy.read'];
 

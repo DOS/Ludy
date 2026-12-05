@@ -78,6 +78,12 @@ suite('the daily cap on MCP drafts (#3253)', () => {
     return (connectionId: string) => tool.read({ body: 'Bản nháp do ứng dụng AI soạn', channels: [{ connectionId }] });
   }
 
+  // The revise tool (#6510) as the endpoint builds it, with the same minute budget and caps: a revision is charged like a new draft. Listed only for a grant that holds the draft scope.
+  function reviseToolOf(orgId: string, grantId: string, caps: { perGrant: number; perOrg: number }, scopes: string[] = SCOPES) {
+    const actor: UserActor = { type: 'user', userId: ownerOf.get(orgId) as string, aal: 'aal1', mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Test client', scopes, kind: 'company' } };
+    return toolsFor(runtime, actor, orgId, new DraftBudget(), new McpWriteBudget(), caps).find((t) => t.name === 'ludy_social_draft_revise');
+  }
+
   async function refusal(promise: Promise<unknown>): Promise<DomainError> {
     try {
       await promise;
@@ -141,6 +147,34 @@ suite('the daily cap on MCP drafts (#3253)', () => {
     expect(await drafts(orgId)).toBe(3);
     const c = await counter(orgId, grantId);
     expect(c).toMatchObject({ used: 3, day: c.today });
+  });
+
+  it('charges a revision of a sent-back draft like a new draft, refuses it over the cap with the seconds to midnight UTC, and lists the tool only with the draft scope', async () => {
+    const { orgId, connectionId } = await freshOrg('Cap revise');
+    const grantId = await grantOf(orgId);
+    const caps = { perGrant: 3, perOrg: 100 };
+    const made = (await draftTool(orgId, grantId, caps)(connectionId)) as { postId: string; variants: Array<{ variantId: string }> };
+    const sendBack = () => admin((c) => c.query(`UPDATE ludy_social.post_variant SET status = 'changes_requested' WHERE org_id = $1 AND post_id = $2`, [orgId, made.postId]));
+    const revisionOf = async () => Number((await admin((c) => c.query('SELECT revision FROM ludy_social.post WHERE org_id = $1 AND id = $2', [orgId, made.postId]))).rows[0].revision);
+    const body = async () => (await admin((c) => c.query('SELECT body FROM ludy_social.post WHERE org_id = $1 AND id = $2', [orgId, made.postId]))).rows[0].body as string;
+    const revise = reviseToolOf(orgId, grantId, caps);
+    if (!revise) throw new Error('the revise tool is not listed');
+    expect((await counter(orgId, grantId)).used).toBe(1);
+    await sendBack();
+    await revise.read({ postId: made.postId, revision: await revisionOf(), body: 'Bản sửa lần một' });
+    expect((await counter(orgId, grantId)).used).toBe(2);
+    expect(await body()).toBe('Bản sửa lần một');
+    await sendBack();
+    await revise.read({ postId: made.postId, revision: await revisionOf(), body: 'Bản sửa lần hai' });
+    expect((await counter(orgId, grantId)).used).toBe(3);
+    await sendBack();
+    const refused = await refusal(revise.read({ postId: made.postId, revision: await revisionOf(), body: 'Bản sửa lần ba' }));
+    expect(refused).toMatchObject({ code: 'RATE_LIMITED', status: 429, details: { what: 'daily_drafts' } });
+    expect((refused.details as { retryAfterSeconds: number }).retryAfterSeconds).toBeGreaterThanOrEqual(1);
+    expect(await body()).toBe('Bản sửa lần hai');
+    expect((await counter(orgId, grantId)).used).toBe(3);
+    // A grant that holds only the read scope is not offered the tool.
+    expect(reviseToolOf(orgId, grantId, caps, ['ludy.read'])).toBeUndefined();
   });
 
   it('holds across API instances and restarts: a second tool with its own empty minute budget meets the same counter', async () => {

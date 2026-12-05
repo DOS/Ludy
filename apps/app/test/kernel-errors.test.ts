@@ -18,6 +18,11 @@ const NOT_SHOWN: Record<string, string> = {
   CONVERSATION_MERGE_INVALID: 'conversation merge',
   // The ads draft an AI app saves over MCP (#3861) is a new draft only: the refusal answers a connected app, and no screen sends that command.
   ADS_DRAFT_AI_NEW_ONLY: 'mcp ads draft',
+  // The revision of its own sent-back Social draft that an AI app makes over MCP (#6510): the refusals answer a connected app, and no screen sends that command.
+  DRAFT_NOT_REVISABLE: 'mcp social draft revise',
+  DRAFT_NOT_SENT_BACK: 'mcp social draft revise',
+  CHANNEL_REPEATED: 'mcp social draft revise',
+  NOTHING_TO_REVISE: 'mcp social draft revise',
   // The check against the firm's MISA catalogue (#4112): the worker's record of a check, which no screen sends.
   MISA_AMIS_MATCH_INVALID: 'misa amis match record',
   // Browsing the items of a MISA catalogue (#4153): the worker's record of a list, which no screen sends.

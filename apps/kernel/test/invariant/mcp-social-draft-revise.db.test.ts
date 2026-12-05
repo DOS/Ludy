@@ -103,7 +103,7 @@ suite('the sealed write context revises an AI draft a person sent back, and only
     const variantIds: string[] = [];
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_social.post (org_id, id, body, title, origin, actor_origin, tainted, author_user_id, archived_at) VALUES ($1, $2, 'Bản nháp', 'Tiêu đề', $3, $4, $5, $6, ${s.archived ? 'now()' : 'NULL'})`,
+        `INSERT INTO ludy_social.post (org_id, id, body, title, origin, actor_origin, tainted, author_user_id, archived_at, archived_by) VALUES ($1, $2, 'Bản nháp', 'Tiêu đề', $3, $4, $5, $6, ${s.archived ? 'now()' : 'NULL'}, ${s.archived ? '$6' : 'NULL'})`,
         [orgId, postId, s.origin ?? 'ai', s.actor ?? 'mcp', s.tainted ?? true, s.author ?? users.owner],
       );
       for (const [i, status] of s.channels.entries()) {
@@ -244,8 +244,11 @@ suite('the sealed write context revises an AI draft a person sent back, and only
     const inDraft = await seed({ channels: ['draft'] });
     const archived = await seed({ archived: true, channels: ['changes_requested'] });
     const uiAi = await seed({ actor: 'ui', channels: ['changes_requested'] });
+    // A post where a person sent one channel back and approved another: the sealed context does not write its channels.
+    const mixed = await seed({ channels: ['changes_requested', 'approved'] });
     await inWrite(g, async (attempt) => {
       for (const [label, v] of [
+        ['a draft with a channel that is not sent back', mixed],
         ['a person\'s draft', human],
         ['another grantor\'s draft', other],
         ['a channel that is already a draft', inDraft],

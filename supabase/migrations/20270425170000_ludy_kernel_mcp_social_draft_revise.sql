@@ -91,7 +91,7 @@ BEGIN
     END IF;
     -- The narrow revision of an AI draft a person sent back (#6510, owner decision 2026-12-04): the same sealed write context may UPDATE the text of a draft its own person-grantor's grant made, and nothing else.
     -- The post: an AI draft from MCP by the grantor, every live channel of it sent back for changes, only its text, its revision (one up) and the columns derived from the text. The channels are written
-    -- after the post (while they are still sent back): each live channel sent back moves back to draft through the edit, with its own text, its new content hash and its revision one up, and nothing else
+    -- after the post (while no live channel is in any state but sent back or already back in draft): each live channel sent back moves back to draft through the edit, with its own text, its new content hash and its revision one up, and nothing else
     -- (no schedule, setting, media, link, error or approval). Never a status other than that landing in draft, never a person's draft, an archived one or another grantor's, and still no delete and no other table.
     IF v_ctx ->> 'kind' = 'mcp_company_draft' AND v_ctx ->> 'grantor' IS NOT NULL AND TG_OP = 'UPDATE' THEN
       IF TG_TABLE_SCHEMA = 'ludy_social' AND TG_TABLE_NAME = 'post' THEN
@@ -103,6 +103,8 @@ BEGIN
       ELSIF TG_TABLE_SCHEMA = 'ludy_social' AND TG_TABLE_NAME = 'post_variant' THEN
         IF OLD.status = 'changes_requested' AND NEW.status = 'draft'
            AND ludy_kernel.mcp_social_own_ai_post(OLD.org_id, OLD.post_id, (v_ctx ->> 'grantor')::uuid)
+           AND NOT EXISTS (SELECT 1 FROM ludy_social.post_variant s
+                           WHERE s.org_id = OLD.org_id AND s.post_id = OLD.post_id AND s.status NOT IN ('changes_requested', 'cancelled', 'draft'))
            AND ludy_kernel.mcp_changed_columns(pg_catalog.to_jsonb(OLD), pg_catalog.to_jsonb(NEW)) <@ ARRAY['body', 'title', 'content_hash', 'revision', 'status', 'updated_at', 'search_text']::text[]
            AND NEW.revision = OLD.revision + 1 AND NEW.id = OLD.id AND NEW.org_id = OLD.org_id AND NEW.post_id = OLD.post_id THEN
           RETURN NEW;

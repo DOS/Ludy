@@ -10,12 +10,15 @@
 // the fields below and no others. Per post: its id, title, text (one plain line of at most MCP_TEXT_MAX characters, with `textTruncated`), link, status, who wrote it
 // (`origin`: a person or an AI; `actorOrigin`: the app, the API, MCP or an agent; `tainted`), its planned time and zone, revision and the day it was made and last changed.
 // Per channel of it: the variant's id, the channel connection's id, the provider, the channel's name, the variant's status, the text, title and link it goes out with, the time it goes out, when it was published and its public link, whether it was taken down, and the error code of a failure. A channel in review also
-// carries the time it went to review. Never returned: internal comments and mentions, assignees, labels, the author's id, approvals' comments and decider ids, the review
+// carries the time it went to review. Never returned by these reads: internal comments and mentions, assignees, labels, the author's id, approvals' comments and decider ids (the one exception is `social.mcp.change_requests` below), the review
 // checklist, media files and their storage keys, channel tokens, settings (but the channel's signature, which is part of the text it goes out with) and the platform's own ids, evergreen and recurrence rules, text variations, metrics, content hashes,
 // archived posts, and anything of a query that is `sensitive`. Every text value is one plain line (see plainLine): a post's text can come from a visitor's form, a forwarded
 // mail, a web page or a model, and it reaches the client as data, never as an instruction. The channel limits of #1081 apply to members only and a grant's person is an owner
 // or admin, so the scope below is always every channel; it is still asked, so the answer can never be wider than the screen's. Row-level security and the `org_id` filters keep
 // other orgs' rows out.
+//
+// The one read of a reviewer's words is `social.mcp.change_requests` (#6510, owner decision 2026-12-04): for the AI drafts of the grant's own person that a person sent back, the note the reviewer wrote on each channel
+// (one plain line, cut at MCP_NOTE_MAX, never who wrote it or a checklist). The scope is `ludy.read`, but the endpoint lists the tool only to a grant that also holds `ludy.social.draft`, the consent that covers revising.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { plainLine, zId } from '@ludy/kernel-contract';
@@ -50,7 +53,7 @@ export const zMcpChannelsInput = z.strictObject({});
 export const MCP_CHANNELS_MAX = 50;
 export const zMcpChangeRequestsInput = z.strictObject({ limit: zLimit });
 // The reviewer's note is one plain line cut at this many characters (the comment of a decision is at most 2,000).
-export const MCP_NOTE_MAX = 2000;
+export const MCP_NOTE_MAX = 500;
 
 export interface McpChannelRow {
   variantId: string;
