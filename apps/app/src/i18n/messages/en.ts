@@ -15733,6 +15733,7 @@ export const en = {
       campaignState: 'Campaign status now',
       campaignAudience: 'Goes to (audience)',
       campaignTopic: 'Topic',
+      campaignRevision: 'Revision as it stands now',
       campaignAi: 'Written by AI',
     },
     engageAboutValue: {
@@ -15849,7 +15850,7 @@ export const en = {
       assigneePositionId: 'Seat that gets the task (reference)',
       rootSeat: 'No seat named: the owner at the root of the chart',
       due: 'Due',
-      id: 'Campaign id',
+      campaignId: 'Campaign id',
       sendAt: 'Send at',
     },
     issueCard: 'The invoice to be issued',
