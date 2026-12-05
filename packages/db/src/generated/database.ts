@@ -6342,6 +6342,9 @@ export interface SignReminderSettingsTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  default_expiry_days: number | null;
+  auto_remind_before_expiry_default: Generated<boolean>;
+  zalo_remind_enabled: Generated<boolean>;
 }
 
 /** ludy_sign.signer */

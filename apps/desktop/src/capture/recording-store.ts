@@ -103,9 +103,7 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
   // How many pieces each recording of this process has written (the sealed count file holds the same number on the disk).
   const counts = new Map<string, number>();
 
-  async function keyOf(recordingId: string): Promise<Buffer> {
-    const known = keys.get(recordingId);
-    if (known) return known;
+  async function unwrapKey(recordingId: string): Promise<Buffer> {
     // A recording of an earlier run (the sweep of #5860): the key is unwrapped by the OS key store, or the recording cannot be read.
     if (!box.isAvailable()) throw new Error('RECORDING_KEY_UNAVAILABLE');
     const wrapped = await readFile(join(dirFor(recordingId), KEY_FILE));
@@ -117,7 +115,17 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
       throw new Error('RECORDING_KEY_UNAVAILABLE');
     }
     const key = Buffer.from(unwrapped, 'base64');
-    if (key.length !== KEY_BYTES) throw new Error('RECORDING_KEY_INVALID');
+    if (key.length !== KEY_BYTES) {
+      key.fill(0);
+      throw new Error('RECORDING_KEY_INVALID');
+    }
+    return key;
+  }
+
+  async function keyOf(recordingId: string): Promise<Buffer> {
+    const known = keys.get(recordingId);
+    if (known) return known;
+    const key = await unwrapKey(recordingId);
     keys.set(recordingId, key);
     return key;
   }
@@ -140,15 +148,20 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
   // The bytes are on the disk (fsync) before the name is: a power loss leaves the old file or the whole new one, never a torn piece under the final name.
   async function writeFileAtomic(path: string, data: Uint8Array): Promise<void> {
     const temp = `${path}.tmp`;
-    const handle = await open(temp, 'w', 0o600);
     try {
-      await handle.writeFile(data);
-      await handle.sync();
-    } finally {
-      await handle.close();
+      const handle = await open(temp, 'w', 0o600);
+      try {
+        await handle.writeFile(data);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(temp, path);
+      await syncDir(dirname(path));
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
     }
-    await rename(temp, path);
-    await syncDir(dirname(path));
   }
 
   const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code;
@@ -162,18 +175,27 @@ export function createSealedRecordingStore(baseDir: string, box: SecretBox, opti
     } catch (error) {
       return { status: codeOf(error) === 'ENOENT' ? 'absent' : 'unavailable', meta: null };
     }
+    const cached = keys.get(recordingId);
+    let transientKey: Buffer | null = null;
     let key: Buffer;
-    try {
-      key = await keyOf(recordingId);
-    } catch (error) {
-      const unavailable = (error instanceof Error && error.message === 'RECORDING_KEY_UNAVAILABLE') || (codeOf(error) !== undefined && codeOf(error) !== 'ENOENT');
-      return { status: unavailable ? 'unavailable' : 'invalid', meta: null };
+    if (cached) {
+      key = cached;
+    } else {
+      try {
+        transientKey = await unwrapKey(recordingId);
+        key = transientKey;
+      } catch (error) {
+        const unavailable = (error instanceof Error && error.message === 'RECORDING_KEY_UNAVAILABLE') || (codeOf(error) !== undefined && codeOf(error) !== 'ENOENT');
+        return { status: unavailable ? 'unavailable' : 'invalid', meta: null };
+      }
     }
     try {
       const parsed: unknown = JSON.parse(Buffer.from(openPiece(key, recordingId, META_SEQ, blob)).toString('utf8'));
       return isMeta(parsed) ? { status: 'ok', meta: parsed } : { status: 'invalid', meta: null };
     } catch {
       return { status: 'invalid', meta: null };
+    } finally {
+      transientKey?.fill(0);
     }
   }
 

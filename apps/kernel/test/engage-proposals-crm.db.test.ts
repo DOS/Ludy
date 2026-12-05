@@ -2,10 +2,13 @@
 // The CRM twins an AI coworker asks with (epic #3857, E4, issue #3863; ADR-0051 decision 10): sending a quote and moving or cancelling a booking. For each: the call leaves one pending, tainted proposal and
 // changes nothing; a rejection changes nothing, ever; an approval runs the original command once, as the approver, with every check it has (a quote edited since is stale, a booking time that is taken or a booking
 // that is no longer changeable) judged then and leaving the proposal pending when it refuses. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createOrg, upsertIdentity } from '@ludy/kernel';
 import { isVietnamHoliday, zonedDate, zonedInstant, type Deal, type EventType, type PipelineStage, type Quote } from '@ludy/kernel-contract';
+import type { UserActor } from '@ludy/kernel-runtime';
 import { bookingRequest } from '../src/booking-page.ts';
-import { ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
+import { ADMIN, ENGAGE_SCOPE, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
 const VN = 'Asia/Ho_Chi_Minh';
@@ -23,6 +26,8 @@ const item = (over: Record<string, unknown> = {}) => ({ kind: 'item' as const, d
 suite('the CRM proposal twins (#3863)', () => {
   let h: Harness;
   let slug = '';
+  let eventTypeId = '';
+  let partyId = '';
   let dealId = '';
   const day = bookableDay();
   beforeAll(async () => {
@@ -30,23 +35,25 @@ suite('the CRM proposal twins (#3863)', () => {
     slug = (await h.q<{ slug: string }>('SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1', [h.orgId])).rows[0]?.slug as string;
     // The owner hosts a 30-minute call, bookable all day every day in Vietnam time.
     await exec('kernel.calendar.hours.save', { timeZone: VN, windows: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, start: 0, end: 1440 })) });
-    await exec<EventType>('crm.event_type.create', {
-      slug: 'tu-van',
-      title: 'Tư vấn thuế',
-      description: null,
-      durationMin: 30,
-      bufferBeforeMin: 0,
-      bufferAfterMin: 0,
-      minNoticeMin: 0,
-      horizonDays: 60,
-      dailyLimit: null,
-      locationKind: 'video',
-      locationValue: 'https://meet.example.test/x',
-      hostUserId: h.owner,
-    });
-    const party = (await h.q<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email, tax_code, address) VALUES ($1, 'Công ty Khách', 'organization', 'khach@example.test', '0312345678', '12 Lê Lợi, Quận 1') RETURNING id", [h.orgId])).rows[0]?.id as string;
+    eventTypeId = (
+      await exec<EventType>('crm.event_type.create', {
+        slug: 'tu-van',
+        title: 'Tư vấn thuế',
+        description: null,
+        durationMin: 30,
+        bufferBeforeMin: 0,
+        bufferAfterMin: 0,
+        minNoticeMin: 0,
+        horizonDays: 60,
+        dailyLimit: null,
+        locationKind: 'video',
+        locationValue: 'https://meet.example.test/x',
+        hostUserId: h.owner,
+      })
+    ).id;
+    partyId = (await h.q<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone, tax_code, address) VALUES ($1, 'Công ty Khách', 'organization', 'khach@example.test', '0901234567', '0312345678', '12 Lê Lợi, Quận 1') RETURNING id", [h.orgId])).rows[0]?.id as string;
     await exec<PipelineStage[]>('crm.pipeline.setup', {});
-    dealId = (await exec<Deal>('crm.deal.create', { partyId: party, title: 'Gói kế toán năm', amount: '15000000', expectedClose: '2026-12-31' })).id;
+    dealId = (await exec<Deal>('crm.deal.create', { partyId, title: 'Gói kế toán năm', amount: '15000000', expectedClose: '2026-12-31' })).id;
   }, 300_000);
   afterAll(async () => {
     await h?.stop();
@@ -209,5 +216,161 @@ suite('the CRM proposal twins (#3863)', () => {
     await expect(h.propose(actor, 'crm.booking.cancel_approved', { bookingId: id, approvedBy: 'manager' })).rejects.toBeDefined();
     await expect(exec('crm.booking.cancel_approved', { payload: { bookingId: id } })).rejects.toMatchObject({ status: 403 });
     expect(await bookingRow(id)).toEqual({ status: 'confirmed', startsAt: at(day, 1080) });
+  });
+
+  it('booking create (#6576): waits as a tainted proposal, books the slot and queues confirmation mails once approved by owner/admin, and never on reject', async () => {
+    const slot = at(day, 1140);
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const payload = { eventTypeId, partyId, startsAt: slot, note: 'Trao đổi thuế quý' };
+    const made = await h.propose(actor, 'crm.booking.create_approved', payload);
+    expect(made.status).toBe('pending');
+    expect(await h.proposal(made.proposalId)).toMatchObject({ status: 'pending', command: 'crm.booking.create_approved', kind: 'crm.booking_create', tainted: true, payload });
+    expect(await h.ran('crm.booking.create')).toBe(0);
+    expect((await h.q<{ n: number }>('SELECT count(*)::int AS n FROM ludy_crm.booking WHERE org_id = $1 AND starts_at = $2', [h.orgId, slot])).rows[0]?.n).toBe(0);
+
+    // Payload immutability: neither an MCP grant nor a person can edit an Engage proposal before approval.
+    await expect(h.runtime.execute('kernel.proposal.edit', { id: made.proposalId, revision: 1, dueDate: '2026-12-31' }, { actor, orgId: h.orgId })).rejects.toMatchObject({ status: 403 });
+    await expect(exec('kernel.proposal.edit', { id: made.proposalId, revision: 1, dueDate: '2026-12-31' })).rejects.toMatchObject({ code: 'NOT_EDITABLE', status: 422 });
+
+    // Admin (second eligible approver under four-eyes) approves: booking, calendar event, party activity, confirmation mails, and scheduled outbox event are written once.
+    const adminUser = await upsertIdentity(h.db, { issuer: 'engage-crm', subject: `admin-${randomUUID()}`, email: `admin-${randomUUID().slice(0, 8)}@engage-crm.test`, name: 'Admin' });
+    await h.q("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')", [h.orgId, adminUser]);
+    const approved = (await h.approve(made.proposalId, adminUser)) as { bookingId: string; status: string; startsAt: string };
+    expect(approved.status).toBe('confirmed');
+    expect(approved.startsAt).toBe(slot);
+    expect((await h.proposal(made.proposalId)).status).toBe('executed');
+    expect(await h.executions('crm.booking.create', made.proposalId)).toBe(1);
+
+    const created = (await h.q<{ status: string; party_id: string; visitor_name: string; email: string; phone: string | null; note: string | null; calendar_event_id: string | null }>(
+      'SELECT status, party_id, visitor_name, email, phone, note, calendar_event_id FROM ludy_crm.booking WHERE org_id = $1 AND id = $2',
+      [h.orgId, approved.bookingId],
+    )).rows[0];
+    expect(created).toMatchObject({ status: 'confirmed', party_id: partyId, visitor_name: 'Công ty Khách', email: 'khach@example.test', phone: '0901234567', note: 'Trao đổi thuế quý' });
+    expect(created?.calendar_event_id).toBeTruthy();
+
+    const mails = (await h.q<{ recipient: string; to_address: string }>(
+      "SELECT payload ->> 'recipient' AS recipient, to_address FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'crm.booking.confirmed' AND source_id = $2 ORDER BY payload ->> 'recipient'",
+      [h.orgId, approved.bookingId],
+    )).rows;
+    expect(mails.map((m) => m.recipient)).toEqual(['visitor']);
+    expect(mails[0]?.to_address).toBe('khach@example.test');
+
+    const sched = (await h.q<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'crm.booking.scheduled' AND payload ->> 'booking_id' = $2", [h.orgId, approved.bookingId])).rows[0]?.n;
+    expect(sched).toBe(1);
+    const act = (await h.q<{ kind: string }>("SELECT kind FROM ludy_kernel.activity WHERE org_id = $1 AND record_type = 'kernel.party' AND record_id = $2 AND kind = 'crm.booking.confirmed'", [h.orgId, partyId])).rows;
+    expect(act.length).toBeGreaterThanOrEqual(1);
+
+    // Second approval fails: no double booking.
+    await expect(h.approve(made.proposalId, adminUser)).rejects.toMatchObject({ status: expect.any(Number) });
+    expect(await h.executions('crm.booking.create', made.proposalId)).toBe(1);
+
+    // Rejected proposal creates nothing; direct user call to the twin is 403; unknown key is rejected.
+    const rejectedSlot = at(day, 1200);
+    const toReject = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: rejectedSlot });
+    await h.reject(toReject.proposalId, adminUser);
+    expect((await h.proposal(toReject.proposalId)).status).toBe('rejected');
+    expect((await h.q<{ n: number }>('SELECT count(*)::int AS n FROM ludy_crm.booking WHERE org_id = $1 AND starts_at = $2', [h.orgId, rejectedSlot])).rows[0]?.n).toBe(0);
+    await expect(h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: rejectedSlot, approvedBy: 'owner' })).rejects.toBeDefined();
+    await expect(exec('crm.booking.create_approved', { payload: { eventTypeId, partyId, startsAt: rejectedSlot } })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('booking create (#6576): refuses at approval when slot is taken meanwhile, event type is inactive, contact lacks email, cross-org ids, or proposal expired', async () => {
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const approver = await h.addOwner();
+
+    // 1. Slot taken while waiting -> BOOKING_TIME_TAKEN, proposal remains pending.
+    const takenSlot = at(day, 1260);
+    const takenProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: takenSlot });
+    await exec('kernel.calendar.event.add', { startsAt: takenSlot, endsAt: at(day, 1290), timeZone: VN, title: 'Bận', kind: 'manual' });
+    await expect(h.approve(takenProp.proposalId, approver)).rejects.toMatchObject({ code: 'BOOKING_TIME_TAKEN', status: 409 });
+    expect((await h.proposal(takenProp.proposalId)).status).toBe('pending');
+    expect(await h.executions('crm.booking.create', takenProp.proposalId)).toBe(0);
+
+    // 2. Event type archived while waiting -> BOOKING_TIME_UNAVAILABLE even when the host's calendar is completely free at that slot; re-activating lets the same proposal succeed.
+    const freeArchiveDay = bookableDay(4);
+    const freeArchiveSlot = at(freeArchiveDay, 600);
+    const archivedType = await exec<EventType>('crm.event_type.create', {
+      slug: 'tam-dung',
+      title: 'Tạm dừng',
+      description: null,
+      durationMin: 30,
+      bufferBeforeMin: 0,
+      bufferAfterMin: 0,
+      minNoticeMin: 0,
+      horizonDays: 60,
+      dailyLimit: null,
+      locationKind: 'phone',
+      locationValue: null,
+      hostUserId: h.owner,
+    });
+    const archivedProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId: archivedType.id, partyId, startsAt: freeArchiveSlot });
+    await exec('crm.event_type.set_active', { eventTypeId: archivedType.id, active: false });
+    await expect(h.approve(archivedProp.proposalId, approver)).rejects.toMatchObject({ code: 'BOOKING_TIME_UNAVAILABLE', status: 409 });
+    expect((await h.proposal(archivedProp.proposalId)).status).toBe('pending');
+    expect(await h.executions('crm.booking.create', archivedProp.proposalId)).toBe(0);
+    await exec('crm.event_type.set_active', { eventTypeId: archivedType.id, active: true });
+    await expect(h.approve(archivedProp.proposalId, approver)).resolves.toMatchObject({ status: 'confirmed', startsAt: freeArchiveSlot });
+    expect(await h.executions('crm.booking.create', archivedProp.proposalId)).toBe(1);
+
+    // 3. Cross-org event type or cross-org contact -> refused (404).
+    const foreignUser = await upsertIdentity(h.db, { issuer: 'engage-crm', subject: `foreign-${randomUUID()}`, email: `foreign-${randomUUID().slice(0, 8)}@engage-crm.test`, name: 'Foreign' });
+    const foreignOrg = (await createOrg(h.runtime, h.person(foreignUser), 'Other org')).orgId;
+    const foreignPartyId = (await h.q<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Khách B', 'person', 'b@example.test') RETURNING id", [foreignOrg])).rows[0]?.id as string;
+    const foreignEventTypeId = (
+      await h.runtime.execute<EventType>(
+        'crm.event_type.create',
+        { slug: 'khac', title: 'Loại B', description: null, durationMin: 30, bufferBeforeMin: 0, bufferAfterMin: 0, minNoticeMin: 0, horizonDays: 60, dailyLimit: null, locationKind: 'phone', locationValue: null, hostUserId: foreignUser },
+        { actor: h.person(foreignUser), orgId: foreignOrg },
+      )
+    ).id;
+    const crossPartyProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId: foreignPartyId, startsAt: at(day, 1320) });
+    await expect(h.approve(crossPartyProp.proposalId, approver)).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+    const crossTypeProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId: foreignEventTypeId, partyId, startsAt: at(day, 1320) });
+    await expect(h.approve(crossTypeProp.proposalId, approver)).rejects.toMatchObject({ code: 'EVENT_TYPE_NOT_FOUND', status: 404 });
+
+    // 4. Contact without email -> BOOKING_EMAIL_REQUIRED (422).
+    const noEmailPartyId = (await h.q<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách chưa có email', 'person') RETURNING id", [h.orgId])).rows[0]?.id as string;
+    const noEmailProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId: noEmailPartyId, startsAt: at(day, 1320) });
+    await expect(h.approve(noEmailProp.proposalId, approver)).rejects.toMatchObject({ code: 'BOOKING_EMAIL_REQUIRED', status: 422 });
+
+    // 5. Expired proposal -> PROPOSAL_EXPIRED (409).
+    const expProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1320) });
+    await h.q("UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2", [h.orgId, expProp.proposalId]);
+    await expect(h.approve(expProp.proposalId, approver)).rejects.toMatchObject({ code: 'PROPOSAL_EXPIRED', status: 409 });
+  });
+
+  it('booking create (#6576): refuses member-bound grants and enforces 20-per-grant pending proposal cap', async () => {
+    const memberGrantId = randomUUID();
+    await h.q(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Dy', 'dy.example.org', ARRAY['ludy.read', 'ludy.member.read'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
+      [h.orgId, memberGrantId, h.owner, `client-${memberGrantId}`, `oauth-${memberGrantId}`],
+    );
+    const validMemberActor: UserActor = { type: 'user', userId: h.owner, aal: 'aal1', mcp: { grantId: memberGrantId, clientId: `client-${memberGrantId}`, clientName: 'Dy', scopes: ['ludy.read', 'ludy.member.read'], kind: 'member' } };
+    await expect(h.propose(validMemberActor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1380) })).rejects.toMatchObject({ status: 403 });
+    const forgedMemberActor: UserActor = { type: 'user', userId: h.owner, aal: 'aal1', mcp: { grantId: memberGrantId, clientId: `client-${memberGrantId}`, clientName: 'Dy', scopes: ['ludy.read', ENGAGE_SCOPE], kind: 'member' } };
+    await expect(h.propose(forgedMemberActor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1380) })).rejects.toMatchObject({ status: 403 });
+
+    // Fresh company grant hits the 20-pending-proposal cap on the 21st call.
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    for (let i = 0; i < 20; i++) {
+      const res = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1380) });
+      expect(res.status).toBe('pending');
+    }
+    await expect(h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1380) })).rejects.toMatchObject({ code: 'MCP_PROPOSAL_CAP', status: 409 });
+  });
+
+  it('booking create (#6576): refuses a viewer or a member who does not host the event type when called directly', async () => {
+    const memberId = await upsertIdentity(h.db, { issuer: 'engage-crm', subject: `member-${randomUUID()}`, email: `member-${randomUUID().slice(0, 8)}@engage-crm.test`, name: 'Member' });
+    await h.q("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [h.orgId, memberId]);
+    const viewerId = await upsertIdentity(h.db, { issuer: 'engage-crm', subject: `viewer-${randomUUID()}`, email: `viewer-${randomUUID().slice(0, 8)}@engage-crm.test`, name: 'Viewer' });
+    await h.q("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')", [h.orgId, viewerId]);
+
+    await expect(
+      h.runtime.execute('crm.booking.create', { eventTypeId, partyId, startsAt: at(day, 1410) }, { actor: h.person(memberId), orgId: h.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_HOST_FORBIDDEN', status: 403 });
+    await expect(
+      h.runtime.execute('crm.booking.create', { eventTypeId, partyId, startsAt: at(day, 1410) }, { actor: h.person(viewerId), orgId: h.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
   });
 });

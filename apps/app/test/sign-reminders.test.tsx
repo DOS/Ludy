@@ -100,6 +100,9 @@ const SAMPLE_ORG_SETTINGS: SignReminderSettings = {
   repeatEveryDays: 4,
   maxReminders: 5,
   defaultReminderNote: 'Vui long kiem tra va ky ho so som.',
+  defaultExpiryDays: null,
+  autoRemindBeforeExpiryDefault: true,
+  zaloRemindEnabled: true,
   version: 3,
   updatedAt: '2026-12-05T08:00:00.000Z',
 };
