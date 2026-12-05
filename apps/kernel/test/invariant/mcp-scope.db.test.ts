@@ -191,6 +191,12 @@ const EMAIL_READS: readonly string[] = [
   'email.mcp.change_requests:ludy.read',
 ];
 
+// The Ads draft read for Uy (#6708, owner decision 2026-12-05), step 0 of the two-step landing: this list lets the name in before its query exists, so the base copy of this test does not reject it in
+// the next PR (it lets a name in and does not require it). `ads.mcp.drafts` (`ludy_ads_drafts_list`): for a company grant's owner or admin only, lists non-discarded campaign drafts (`draft`, `waiting`,
+// `approved`) with currency, decimal budgets, `hasProposal`, and `{ code, severity, field }` validation issues, `tainted: true`; omits `created_by`, `targeting`, `variants`, `link_url`, `media_file_id`,
+// `proposal_id`, `ad_campaign_request` prompts, credentials, platform account IDs, and discarded drafts. Its projection pins land under test/invariant/ with Step 1 and graduate it into REACHABLE.
+const ADS_READS: readonly string[] = ['ads.mcp.drafts:ludy.read'];
+
 // Graduated into REACHABLE in #6625 step 1.
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
@@ -302,7 +308,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);
