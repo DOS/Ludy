@@ -3,6 +3,7 @@
 // transient /me retry vs 401 sign-in, no internal issue IDs in noticeDraft, ARIA tablist keyboard navigation,
 // and accessible inline consent blocker hint near #start.
 import { describe, expect, it, vi } from 'vitest';
+import { pendingScopeKey } from '../src/messages.ts';
 import { ENGLISH, VIETNAMESE } from '../src/strings.ts';
 
 interface FakeEvent {
@@ -235,7 +236,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       ...(opts.pendingRecordings
         ? Object.fromEntries(
             opts.pendingRecordings.map((r) => [
-              `ludy-pending-scope:${r.meetingId}`,
+              pendingScopeKey(r.meetingId),
               { orgId: r.scope, address: r.address, tokenId: r.tokenId },
             ]),
           )
@@ -255,6 +256,9 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       getElementById: (id: string) => (id === 'root' ? root : (idMap.get(id) ?? null)),
       createElement: (tag: string) => makeFakeNode(tag, idMap, focusState),
     });
+    vi.stubGlobal('IDBKeyRange', {
+      bound: (lower: unknown, upper: unknown) => ({ lower, upper }),
+    });
     vi.stubGlobal('indexedDB', {
       databases: async () => [],
       open: () => {
@@ -263,10 +267,12 @@ describe('popup UX & accessibility fixes (#6545)', () => {
           onversionchange: null as null | (() => void),
           close: () => undefined,
           transaction: () => {
+            let doneScheduled = false;
             const tx = {
               oncomplete: null as null | (() => void),
               onerror: null as null | (() => void),
               onabort: null as null | (() => void),
+              error: null as null | Error,
               objectStore: (name: string) => ({
                 getAll: () => {
                   const req = {
@@ -279,7 +285,11 @@ describe('popup UX & accessibility fixes (#6545)', () => {
                 },
                 delete: (key: unknown) => {
                   if (opts.failRemove) {
-                    queueMicrotask(() => tx.onerror?.());
+                    if (!doneScheduled) {
+                      doneScheduled = true;
+                      tx.error = new Error('IDB delete failed');
+                      queueMicrotask(() => tx.onerror?.());
+                    }
                     return;
                   }
                   if (name === 'recordings' && typeof key === 'string') {
@@ -287,7 +297,10 @@ describe('popup UX & accessibility fixes (#6545)', () => {
                     const idx = pendingItems.findIndex((m) => m.id === key);
                     if (idx >= 0) pendingItems.splice(idx, 1);
                   }
-                  queueMicrotask(() => tx.oncomplete?.());
+                  if (!doneScheduled) {
+                    doneScheduled = true;
+                    queueMicrotask(() => tx.oncomplete?.());
+                  }
                 },
               }),
             };
