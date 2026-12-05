@@ -64,6 +64,15 @@ export async function mappedAccounts(ctx: QueryContext, digits: string): Promise
   return [...fed, ...recorded];
 }
 
+// Whether `digits` belongs to any of the org's own bank accounts (recorded or feed-mapped), across every legal entity of the
+// org (#6393). Runs through the narrow SECURITY DEFINER `ludy_finance.account_number_is_own` so a member whose `le_scope`
+// excludes another entity still never teaches an `account` rule or sees `counterpartyAccountMask` on that entity's own
+// number, while leaking zero entity or account metadata.
+export async function accountNumberIsOwn(ctx: QueryContext, digits: string): Promise<boolean> {
+  const { rows } = await sql<{ own: boolean }>`SELECT ludy_finance.account_number_is_own(${digits}) AS own`.execute(ctx.trx);
+  return rows[0]?.own === true;
+}
+
 // The number with all but its last digits hidden: enough to tell which account is meant, never the number itself. The
 // last four digits, or fewer for a short number (never more than half of it less one, at least two), so most of it is
 // always hidden.

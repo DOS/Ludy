@@ -1178,4 +1178,58 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     await expect(workerPool.query(`SELECT ludy_meetings.meeting_brief_draft_prune_stale(30, 0)`)).rejects.toThrow(/BRIEF_DRAFT_PRUNE_LIMIT/);
     await expect(workerPool.query(`SELECT ludy_meetings.meeting_brief_draft_prune_stale(30, 5001)`)).rejects.toThrow(/BRIEF_DRAFT_PRUNE_LIMIT/);
   });
+
+  it('resolves non-calendar meeting_link (party_id and deal_id -> duplicate_of) in crm.contact.meeting_facts, caps at 3, and honors includeLinked: false (#6669)', async () => {
+    const o = await org();
+    const foreign = await org();
+    const today = zonedDate(VN, Date.now());
+    const cust = await o.party('A Khách Link Trực Tiếp');
+    const custDup = await o.party('A Khách Link (trùng)', { duplicateOf: cust });
+    const dealParty = await o.party('B Khách Qua Cơ Hội');
+    const dealPartyDup = await o.party('B Khách Qua Cơ Hội (trùng)', { duplicateOf: dealParty });
+    const thirdParty = await o.party('C Khách Thứ Ba');
+    const fourthParty = await o.party('D Khách Thứ Tư');
+
+    const linkedDeal = await o.deal(dealPartyDup, 'Cơ hội qua meeting_link', '18000000');
+    await o.sale(cust, 'S-LINK-1', addDays(today, -40), '4200000');
+
+    const manualMeeting = (
+      await o.exec<{ meetingId: string }>(o.host, 'meetings.meeting.create', {
+        title: 'Họp trực tiếp không qua lịch',
+        consentMethod: 'told_at_start',
+        visibility: 'org',
+        language: 'vi',
+        keepVideo: false,
+      })
+    ).meetingId;
+
+    await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: custDup });
+    await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: thirdParty });
+    await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: fourthParty });
+    await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'deal', targetId: linkedDeal.id });
+
+    const out = await o.query<MeetingFactsOutput>(o.host, 'crm.contact.meeting_facts', {
+      targetKind: 'meeting',
+      targetId: manualMeeting,
+    });
+    expect(out.contacts).toHaveLength(3);
+    expect(out.contacts.map((c) => c.partyId)).toEqual([cust, dealParty, thirdParty]);
+    expect(out.contacts[0]?.invoices).toMatchObject({ openCount: 1, overdueAmount: '4200000' });
+    expect(out.contacts[1]?.deals.map((d) => d.dealId)).toEqual([linkedDeal.id]);
+
+    const skippedLinked = await o.query<MeetingFactsOutput>(o.host, 'crm.contact.meeting_facts', {
+      targetKind: 'meeting',
+      targetId: manualMeeting,
+      includeLinked: false,
+    });
+    expect(skippedLinked.contacts).toEqual([]);
+
+    // Cross-org caller cannot resolve another org's manual meeting links.
+    await expect(
+      foreign.query(foreign.owner, 'crm.contact.meeting_facts', {
+        targetKind: 'meeting',
+        targetId: manualMeeting,
+      }),
+    ).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+  });
 });

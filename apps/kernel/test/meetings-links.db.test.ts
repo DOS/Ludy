@@ -231,6 +231,13 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     // Without the CRM module nothing is suggested from the invitees and the answer does not fail; the transcript part still answers.
     const bare = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m }, rtNoCrm);
     expect(bare.parties.every((p) => p.invited === false)).toBe(true);
+
+    // A manual meeting linked only to a deal (with no calendar invitees) must NOT mark that deal's party as invited: true (#6669).
+    const manualDealOnly = await meeting('recorder', 'Họp thủ công gắn cơ hội');
+    await exec('recorder', 'meetings.link.add', { meetingId: manualDealOnly, kind: 'deal', targetId: invitedDeal });
+    const manualSuggest = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: manualDealOnly });
+    expect(manualSuggest.parties).toEqual([]);
+    expect(manualSuggest.deals).toEqual([]);
   });
 
   it("Vy's suggestion offers no contact or deal the recorder cannot read, and no transcript but the recorder's own", async () => {
