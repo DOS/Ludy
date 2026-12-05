@@ -20,6 +20,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
+import { SignStarterGallery } from '../components/sign/sign-starter-gallery.tsx';
 import {
   DocxConversionNotice,
   DocxWarningsAlert,
@@ -50,6 +51,7 @@ import {
   type SignDocxToPdfWarning,
   type SignSharedSummary,
   type SignSignerRecord,
+  type SignStarterTemplateKind,
   type SignTemplateDetail,
   type SignTemplateDocumentSummary,
   type SignTemplateFieldRecord,
@@ -1329,6 +1331,7 @@ export function SignTemplatesPage() {
   // Create template dialog state
   const [createOpen, setCreateOpen] = useState(false);
   const [drafterOpen, setDrafterOpen] = useState(false);
+  const [drafterInitialKind, setDrafterInitialKind] = useState<SignStarterTemplateKind | undefined>(undefined);
   const [createTitle, setCreateTitle] = useState('');
   const [createDesc, setCreateDesc] = useState('');
   const [createRouting, setCreateRouting] = useState<SignRoutingMode>('parallel');
@@ -2230,7 +2233,10 @@ export function SignTemplatesPage() {
               type="button"
               variant="outline"
               className="min-h-11"
-              onClick={() => setDrafterOpen(true)}
+              onClick={() => {
+                setDrafterInitialKind(undefined);
+                setDrafterOpen(true);
+              }}
               data-testid="sign-tpl-open-drafter-btn"
             >
               {tSign('drafter.openButton')}
@@ -2282,19 +2288,53 @@ export function SignTemplatesPage() {
       {listQuery.isError ? <ErrorText>{errorMessage(listQuery.error)}</ErrorText> : null}
 
       {!listQuery.isLoading && !listQuery.isError && items.length === 0 ? (
-        <Empty
-          title={t('emptyTitle')}
-          hint={t('emptyHint')}
-          action={
-            <Button type="button" onClick={() => setCreateOpen(true)}>
-              {t('createButton')}
-            </Button>
-          }
-        />
+        <div className="space-y-4">
+          <SignStarterGallery
+            onInstalled={async (res) => {
+              pendingCreatedIdRef.current = res.templateId;
+              const nextFilters = nextFiltersAfterTemplateCreate(tab);
+              if (nextFilters.tab !== tab) setTab(nextFilters.tab);
+              setSearchQuery(nextFilters.searchQuery);
+              setSelectedId(res.templateId);
+              await invalidateTemplates(res.templateId);
+            }}
+            onCustomizeWithVy={(kind) => {
+              setDrafterInitialKind(kind);
+              setDrafterOpen(true);
+            }}
+          />
+          <Empty
+            title={t('emptyTitle')}
+            hint={t('emptyHint')}
+            action={
+              <Button type="button" className="min-h-11" onClick={() => setCreateOpen(true)}>
+                {t('createButton')}
+              </Button>
+            }
+          />
+        </div>
       ) : null}
 
       {items.length > 0 ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
+        <div className="space-y-4">
+          <SignStarterGallery
+            compact
+            collapsible
+            defaultExpanded={false}
+            onInstalled={async (res) => {
+              pendingCreatedIdRef.current = res.templateId;
+              const nextFilters = nextFiltersAfterTemplateCreate(tab);
+              if (nextFilters.tab !== tab) setTab(nextFilters.tab);
+              setSearchQuery(nextFilters.searchQuery);
+              setSelectedId(res.templateId);
+              await invalidateTemplates(res.templateId);
+            }}
+            onCustomizeWithVy={(kind) => {
+              setDrafterInitialKind(kind);
+              setDrafterOpen(true);
+            }}
+          />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
           <div className="min-w-0 space-y-2">
             {items.map((item) => {
               const isSelected = item.id === resolvedSelectedId;
@@ -3125,6 +3165,7 @@ export function SignTemplatesPage() {
             )}
           </div>
         </div>
+        </div>
       ) : null}
 
       <Dialog
@@ -3279,7 +3320,11 @@ export function SignTemplatesPage() {
       {drafterOpen ? (
         <ContractDrafterDialog
           open={drafterOpen}
-          onOpenChange={setDrafterOpen}
+          onOpenChange={(next) => {
+            setDrafterOpen(next);
+            if (!next) setDrafterInitialKind(undefined);
+          }}
+          initialKind={drafterInitialKind}
           defaultPartyAName={defaultPartyAName}
           onEnvelopeCreated={async (envelopeId) => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });

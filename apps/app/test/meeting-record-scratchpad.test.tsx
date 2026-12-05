@@ -21,6 +21,7 @@ const EMPTY_BRIEF: BriefFacts = {
   deals: [],
   supplier: null,
   receivable: null,
+  sign: null,
 };
 
 const testState = vi.hoisted(() => ({
@@ -410,6 +411,7 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
           },
         ],
       },
+      sign: null,
       empty: false,
     };
     const root = await mount(<MeetingRecordPage />, 'vi');
