@@ -275,7 +275,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     eventDetached: boolean;
     stopPromise: Promise<void> | null;
     pumpPromise: Promise<void> | null;
-    stopReason: 'user' | 'mic_lost' | 'storage_full' | 'unknown';
+    stopReason: 'user' | 'mic_lost' | 'storage_full' | 'unknown' | null;
   } | null = null;
 
   const sessionKeyOf = (sess: CaptureSessionInfo | null): string | null =>
@@ -380,7 +380,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   // The recording stays on the disk for the sweep to send again or delete: the meta now says it was stopped, how long it ran and why.
   async function keepPending(run: NonNullable<typeof active>, lengthSeconds: number): Promise<void> {
-    const stopReason = run.stopReason !== 'user' ? run.stopReason : null;
+    const resolvedReason = run.stopReason ?? 'user';
+    const stopReason = resolvedReason !== 'user' ? resolvedReason : null;
     await saveMeta(run.recordingId, recordingMeta({ meetingId: run.meetingId, session: run.session, startedAtMs: run.startedAt, mimeType: run.mimeType, pending: { lengthSeconds, stopReason } }));
     // The tray says how many recordings wait on this computer.
     const waiting = await deps.recordingStore.list().catch(() => []);
@@ -543,12 +544,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
             deps.ui.updatePill(pillView(active, now() - active.startedAt));
           },
           onUnexpectedEnd(reason) {
-            if (active && phase === 'recording') {
-              const nextReason = reason === 'device_lost' ? 'mic_lost' : 'unknown';
-              if (active.stopReason === 'user' || active.stopReason === 'unknown') {
-                active.stopReason = nextReason;
-              }
-              void stopCapture(active.stopReason);
+            if (active && phase === 'recording' && !active.stopPromise) {
+              void stopCapture(reason === 'device_lost' ? 'mic_lost' : 'unknown');
             }
           },
         })
@@ -606,7 +603,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         eventDetached: false,
         stopPromise: null,
         pumpPromise: null,
-        stopReason: 'user',
+        stopReason: null,
       };
 
       active.pumpPromise = pumpPieces(active);
@@ -696,11 +693,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           await deps.recordingStore.appendChunk(run.recordingId, piece.sequence, piece.data);
           run.hasChunks = true;
         } catch {
-          if (run.stopReason === 'user' || run.stopReason === 'unknown') {
+          if (!run.stopPromise && (run.stopReason === null || run.stopReason === 'unknown')) {
             run.stopReason = 'storage_full';
           }
           log('local recording store write failed (storage full)');
-          if (active === run && phase === 'recording') {
+          if (active === run && phase === 'recording' && !run.stopPromise) {
             void stopCapture('storage_full');
           }
           break;
@@ -715,9 +712,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (!active) return;
     if (active.stopPromise) return active.stopPromise;
     const run = active;
-    if (run.stopReason === 'user' || (reason !== 'user' && run.stopReason === 'unknown')) {
+    if (run.stopReason === null || (reason !== 'user' && run.stopReason === 'unknown')) {
       run.stopReason = reason;
     }
+    const finalStopReason = run.stopReason ?? 'user';
     run.stopPromise = (async () => {
       clearTimer(run.heartbeatTimer);
       clearTimer(run.elapsedTimer);
@@ -746,14 +744,14 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         deps.onUploadFailed?.({ meetingId: run.meetingId, keptOnDisk: deps.recordingStore.keepsOnDisk(run.recordingId) });
         await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
           meetingId: run.meetingId,
-          ...(run.stopReason !== 'user' ? { reason: run.stopReason } : {}),
+          ...(finalStopReason !== 'user' ? { reason: finalStopReason } : {}),
           lengthSeconds: elapsedSeconds,
         }).catch(() => undefined);
       } else if (assembled.byteLength === 0) {
         await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
         await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
           meetingId: run.meetingId,
-          ...(run.stopReason !== 'user' ? { reason: run.stopReason } : {}),
+          ...(finalStopReason !== 'user' ? { reason: finalStopReason } : {}),
           lengthSeconds: 0,
         }).catch(() => undefined);
       } else {
@@ -764,7 +762,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
             mimeType: run.mimeType,
             lengthSeconds: elapsedSeconds,
             uploads: run.session.uploads,
-            ...(run.stopReason !== 'user' ? { stopReason: run.stopReason } : {}),
+            ...(finalStopReason !== 'user' ? { stopReason: finalStopReason } : {}),
           });
           await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
         } catch (error) {
@@ -780,7 +778,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           deps.onUploadFailed?.({ meetingId: run.meetingId, keptOnDisk: kept });
           await sendDesktopRecordingStopped(deps.fetch, run.session.ludyUrl, run.session.token, {
             meetingId: run.meetingId,
-            ...(run.stopReason !== 'user' ? { reason: run.stopReason } : {}),
+            ...(finalStopReason !== 'user' ? { reason: finalStopReason } : {}),
             lengthSeconds: elapsedSeconds,
           }).catch(() => undefined);
         }

@@ -1318,6 +1318,68 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
     }
   });
 
+  it('preserves user stopReason when onUnexpectedEnd fires after stopCapture(user) already began', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-user-stop-'));
+    try {
+      const hooks: {
+        opts: CaptureStartOptions | undefined;
+        stopEntered: (() => void) | null;
+        releaseStop: (() => void) | null;
+      } = { opts: undefined, stopEntered: null, releaseStop: null };
+      const waitStop = new Promise<void>((resolve) => {
+        hooks.stopEntered = resolve;
+      });
+      const stoppedPayloads: Array<Record<string, unknown>> = [];
+      const controller = createCaptureController({
+        capture: {
+          async probe() {},
+          async start(_s, _k, opts) {
+            hooks.opts = opts;
+          },
+          async stop() {
+            hooks.stopEntered?.();
+            await new Promise<void>((resolve) => {
+              hooks.releaseStop = resolve;
+            });
+          },
+          pieces: (async function* () {})(),
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url, init) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-user-stop' } });
+          if (u.endsWith('/api/rpc/meetings/recordingStopped')) {
+            stoppedPayloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          }
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession(),
+        onTrayState: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      await controller.startCapture(makeDraft());
+      const stopPromise = controller.stopCapture('user');
+      await waitStop;
+      hooks.opts?.onUnexpectedEnd?.('device_lost');
+      hooks.releaseStop?.();
+      await stopPromise;
+
+      expect(stoppedPayloads).toHaveLength(1);
+      const rpcJson = stoppedPayloads[0]?.json as Record<string, unknown>;
+      expect('reason' in rpcJson).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('enforces CONSENT_METHOD_NOT_ALLOWED strict policy, pushes all pre-check errors, and maps all errors to plain Vietnamese', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ludy-vi-errors-'));
     try {
