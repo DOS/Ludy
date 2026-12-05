@@ -484,6 +484,7 @@ describe('SpeakerMergeBar and adjacent line merge UI (#6565 Slice 1)', () => {
     expect(guestInput).not.toBeNull();
     const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
     await act(async () => {
+      if (guestInput && guestInput.type === '') guestInput.type = 'text';
       setter?.call(guestInput, 'Khách mời Tuấn');
       guestInput?.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
     });
