@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Tests for live in-meeting scratchpad, + Mốc [mm:ss] cursor insertion, collapsible prep context, and clickable [mm:ss] seek (#6547).
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NOTES_BODY_MAX } from '@ludy/kernel-contract';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const MEETING_ID = '00000000-0000-4000-8000-000000000647';
+const AGENDA_ID = '00000000-0000-4000-8000-000000000648';
+
+const testState = vi.hoisted(() => ({
+  queryClient: null as unknown as QueryClient,
+  phase: 'recording' as 'idle' | 'starting' | 'recording' | 'paused' | 'uploading',
+  meetingId: '00000000-0000-4000-8000-000000000647' as string | null,
+  elapsedMs: 65_000,
+  search: {} as { title?: string; partyId?: string; calendarEventId?: string; agendaId?: string },
+  notesBody: '',
+  notesUpdatedAt: null as string | null,
+  saveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null }>,
+  saveError: null as unknown,
+  stopCalls: 0,
+}));
+
+vi.mock('@tanstack/react-router', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    useParams: () => ({ slug: 'acme' }),
+    useSearch: () => testState.search,
+    useNavigate: () => vi.fn(),
+    Link: ({ children, to, params: _params, ...rest }: { children?: unknown; to?: string; params?: Record<string, string> }) =>
+      h('a', { href: to, ...(rest as object) }, children as never),
+  };
+});
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['kernel', 'crm', 'meetings'] }),
+}));
+
+vi.mock('../src/lib/recording-controller.ts', () => ({
+  getRecorderSnapshot: () => ({
+    phase: testState.phase,
+    error: null,
+    busyId: null,
+    withVideo: false,
+    slug: 'acme',
+    meetingId: testState.meetingId,
+    stream: null,
+  }),
+  subscribeRecorder: () => () => undefined,
+  recorderElapsedMs: () => testState.elapsedMs,
+  isOwnRecording: () => false,
+  clearRecorderError: vi.fn(),
+  startRecording: vi.fn(),
+  pauseOrResume: vi.fn(),
+  stop: () => {
+    testState.stopCalls += 1;
+  },
+  uploadRecording: vi.fn(),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const { describeError } = await import('../src/lib/errors.ts');
+  const { activeLocale, translator } = await import('../src/i18n/runtime.ts');
+  testState.queryClient = new QC({
+    defaultOptions: { queries: { retryOnMount: false, retry: false }, mutations: { retry: false } },
+  });
+
+  const makeApi = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => {
+            const route = path.join('.');
+            return {
+              queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
+              queryFn: async () => {
+                if (route === 'meetings.results.notesGet') {
+                  return { meetingId: MEETING_ID, body: testState.notesBody, updatedAt: testState.notesUpdatedAt };
+                }
+                if (route === 'meetings.results.summaryStatus') {
+                  return { meetingId: MEETING_ID, enabled: false, reason: 'off' };
+                }
+                if (route === 'meetings.series.openItems') {
+                  return { inSeries: false, previous: null, items: [] };
+                }
+                if (route === 'meetings.list') {
+                  return [];
+                }
+                if (route === 'meetings.brief.facts') {
+                  return { empty: true, previous: null, decisions: [], items: [], deals: [], supplier: null };
+                }
+                if (route === 'crm.contacts.meetingFacts') {
+                  return { targetKind: 'agenda', targetId: AGENDA_ID, wordsAllowed: true, contacts: [] };
+                }
+                if (route === 'org.get') {
+                  return { id: 'o1', name: 'Acme', slug: 'acme', role: 'owner', members: [] };
+                }
+                return {};
+              },
+            };
+          };
+        }
+        if (prop === 'queryKey') {
+          return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
+        }
+        if (prop === 'key') {
+          return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
+        }
+        if (prop === 'call') {
+          return async (input: { meetingId: string; body: string; basedOn?: string | null }) => {
+            const route = path.join('.');
+            if (route === 'meetings.results.notesSave') {
+              testState.saveCalls.push(input);
+              if (testState.saveError) throw testState.saveError;
+              testState.notesBody = input.body;
+              testState.notesUpdatedAt = `2026-12-05T02:00:0${testState.saveCalls.length}.000Z`;
+              return { meetingId: input.meetingId, saved: input.body !== '', updatedAt: testState.notesUpdatedAt };
+            }
+            return {};
+          };
+        }
+        return makeApi([...path, prop]);
+      },
+    });
+
+  return {
+    orpc: makeApi([]),
+    queryClient: testState.queryClient,
+    errorMessage: (error: unknown) => describeError(error, translator(), activeLocale()),
+    uploadMeetingMedia: vi.fn(),
+    sendLiveChunk: vi.fn(),
+  };
+});
+
+// Install scoped DOM before loading react-dom/client so React 19 binds input/change handlers cleanly on FakeDomNode.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { MeetingRecordPage, formatElapsedTimestamp, insertTimestampAtCursor } = await import('../src/routes/meeting-record.tsx');
+const { MeetingNotes } = await import('../src/components/meeting-notes.tsx');
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function typeTextarea(node: FakeDomNode, nextValue: string): void {
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+describe('scratchpad pure timestamp helpers (#6547)', () => {
+  it('formats elapsed recording milliseconds as [mm:ss] or [h:mm:ss]', () => {
+    expect(formatElapsedTimestamp(0)).toBe('[00:00]');
+    expect(formatElapsedTimestamp(-500)).toBe('[00:00]');
+    expect(formatElapsedTimestamp(65_000)).toBe('[01:05]');
+    expect(formatElapsedTimestamp(3_725_000)).toBe('[1:02:05]');
+  });
+
+  it('inserts timestamp at cursor/selection and enforces NOTES_BODY_MAX code points', () => {
+    expect(insertTimestampAtCursor('', '[01:05]', 0, 0)).toEqual({ text: '[01:05] ', cursor: 8, exceeded: false });
+    expect(insertTimestampAtCursor('Khách đồng ý', '[01:05]', 12, 12)).toEqual({
+      text: 'Khách đồng ý [01:05] ',
+      cursor: 21,
+      exceeded: false,
+    });
+    expect(insertTimestampAtCursor('Dòng 1\n', '[01:05]', 7, 7)).toEqual({
+      text: 'Dòng 1\n[01:05] ',
+      cursor: 15,
+      exceeded: false,
+    });
+    expect(insertTimestampAtCursor('alpha beta', '[01:05]', 6, 10)).toEqual({
+      text: 'alpha [01:05] ',
+      cursor: 14,
+      exceeded: false,
+    });
+    const full = '😀'.repeat(NOTES_BODY_MAX - 2);
+    expect(insertTimestampAtCursor(full, '[01:05]', full.length, full.length)).toEqual({
+      text: full,
+      cursor: full.length,
+      exceeded: true,
+    });
+  });
+});
+
+describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    testState.queryClient.clear();
+    testState.phase = 'recording';
+    testState.meetingId = MEETING_ID;
+    testState.elapsedMs = 65_000;
+    testState.search = {};
+    testState.notesBody = '';
+    testState.notesUpdatedAt = null;
+    testState.saveCalls = [];
+    testState.saveError = null;
+    testState.stopCalls = 0;
+  });
+
+  afterEach(async () => {
+    setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mount(node: ReactNode, locale: 'vi' | 'en' = 'vi'): Promise<FakeDomNode> {
+    const body = domHarness.installScopedDom();
+    setActiveLocale(locale);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <IntlProvider locale={locale} messages={catalog(locale)}>
+            {node}
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    return container;
+  }
+
+  it('shows scratchpad while recording/paused with meetingId, inserts + Mốc [mm:ss] at cursor, and saves via notesSave', async () => {
+    const root = await mount(<MeetingRecordPage />, 'vi');
+    const backLink = root.querySelector('a[href="/o/$slug/meetings"]');
+    expect(backLink?.className).toContain('max-md:min-h-11');
+
+    const pad = root.querySelector('[data-testid="record-scratchpad"]');
+    expect(pad).not.toBeNull();
+
+    const insertBtn = root.querySelector('[data-testid="scratchpad-insert-timestamp"]');
+    expect(insertBtn).not.toBeNull();
+    expect(insertBtn?.className).toContain('min-h-11');
+    expect(insertBtn?.textContent).toContain('+ Mốc');
+
+    const area = root.querySelector('[data-testid="scratchpad-textarea"]')!;
+    const selectionSpy = vi.fn();
+    Object.assign(area, { selectionStart: 9, selectionEnd: 9, setSelectionRange: selectionSpy });
+    await act(async () => {
+      typeTextarea(area, 'Chốt giá\n');
+    });
+    await act(async () => {
+      clickNode(insertBtn!);
+    });
+    expect(area.value).toBe('Chốt giá\n[01:05] ');
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(area);
+    expect(selectionSpy).toHaveBeenCalledWith(17, 17);
+
+    const saveBtn = root.querySelector('[data-testid="scratchpad-save"]')!;
+    await act(async () => {
+      clickNode(saveBtn);
+    });
+    await waitUntil(() => testState.saveCalls.length === 1, 'notesSave called');
+    expect(testState.saveCalls[0]).toEqual({
+      meetingId: MEETING_ID,
+      body: 'Chốt giá\n[01:05]',
+      basedOn: null,
+    });
+    await waitUntil(() => root.querySelector('[data-testid="scratchpad-saved"]') !== null, 'saved notice');
+  });
+
+  it('flushes dirty scratchpad notes on Stop without interrupting stop()', async () => {
+    const root = await mount(<MeetingRecordPage />, 'vi');
+    const area = root.querySelector('[data-testid="scratchpad-textarea"]')!;
+    await act(async () => {
+      typeTextarea(area, 'Nhớ gửi hợp đồng');
+    });
+    const stopBtn = root.querySelectorAll('button').find((b) => b.textContent.includes('Dừng và tải lên'));
+    expect(stopBtn).toBeDefined();
+    await act(async () => {
+      clickNode(stopBtn!);
+    });
+    await waitUntil(() => testState.saveCalls.length === 1, 'flush on stop');
+    expect(testState.stopCalls).toBe(1);
+    expect(testState.saveCalls[0]?.body).toBe('Nhớ gửi hợp đồng');
+  });
+
+  it('surfaces NOTES_STALE reload button cleanly without interrupting recording', async () => {
+    testState.saveError = Object.assign(new Error('NOTES_STALE'), { code: 'NOTES_STALE' });
+    const root = await mount(<MeetingRecordPage />, 'vi');
+    const area = root.querySelector('[data-testid="scratchpad-textarea"]')!;
+    await act(async () => {
+      typeTextarea(area, 'Bản nháp cũ');
+    });
+    const saveBtn = root.querySelector('[data-testid="scratchpad-save"]')!;
+    await act(async () => {
+      clickNode(saveBtn);
+    });
+    await waitUntil(() => root.querySelector('[data-testid="scratchpad-reload-latest"]') !== null, 'NOTES_STALE reload button');
+  });
+
+  it('renders collapsible prep context collapsed by default when prefill is linked, and hides scratchpad when idle', async () => {
+    testState.search = { agendaId: AGENDA_ID };
+    const root = await mount(<MeetingRecordPage />, 'vi');
+    const toggle = root.querySelector('[data-testid="record-prep-toggle"]');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle?.textContent).toContain('Việc buổi trước & thông tin khách');
+
+    await act(async () => {
+      clickNode(toggle!);
+    });
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+
+    await domHarness.teardownScopedDom();
+    testState.phase = 'idle';
+    testState.meetingId = null;
+    const idleRoot = await mount(<MeetingRecordPage />, 'vi');
+    expect(idleRoot.querySelector('[data-testid="record-scratchpad"]')).toBeNull();
+    expect(idleRoot.querySelector('[data-testid="record-prep-context"]')).toBeNull();
+  });
+
+  it('clicks [mm:ss] and [hh:mm:ss] timestamps in MeetingNotes to call onSeek(seconds)', async () => {
+    const onSeek = vi.fn();
+    testState.notesBody = '[01:05] Khách hỏi giá\n[1:02:05] Chốt hạn ký';
+    testState.notesUpdatedAt = '2026-12-05T02:00:00.000Z';
+    const root = await mount(<MeetingNotes meetingId={MEETING_ID} onSeek={onSeek} />, 'vi');
+    await waitUntil(() => root.querySelectorAll('[data-testid="notes-timestamp-seek"]').length === 2, 'timestamp seek buttons');
+    const seekButtons = root.querySelectorAll('[data-testid="notes-timestamp-seek"]');
+    await act(async () => {
+      clickNode(seekButtons[0]!);
+      clickNode(seekButtons[1]!);
+    });
+    expect(onSeek).toHaveBeenNthCalledWith(1, 65);
+    expect(onSeek).toHaveBeenNthCalledWith(2, 3725);
+  });
+});

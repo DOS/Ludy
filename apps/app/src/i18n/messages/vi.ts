@@ -7628,6 +7628,20 @@ export const vi = {
       discardTitle: 'Bỏ bản ghi này?',
       discardBody: 'Bản ghi trên máy này sẽ bị xóa và không khôi phục được.',
       discardConfirm: 'Xóa bản ghi',
+      scratchpad: {
+        title: 'Ghi chú nhanh trong cuộc họp',
+        private: 'Chỉ bạn đọc được ghi chú này. Tự động lưu khi bạn gõ và lưu khi kết thúc cuộc họp.',
+        placeholder: 'Gõ vài dòng ghi chú thô hoặc chèn mốc thời gian. Mỗi dòng một ý.',
+        insertTimestamp: '+ Mốc {time}',
+        insertTimestampLabel: 'Chèn mốc thời gian {time} vào ghi chú',
+        save: 'Lưu ghi chú',
+        saving: 'Đang lưu…',
+        saved: 'Đã lưu ghi chú.',
+        limitReached: 'Ghi chú đã đạt giới hạn {max} ký tự. Hãy rút gọn bớt trước khi chèn thêm.',
+        prepTitle: 'Việc buổi trước & thông tin khách',
+        prepShow: 'Mở xem',
+        prepHide: 'Thu gọn',
+      },
     },
     settings: {
       title: 'Thời gian lưu cuộc họp',
@@ -8214,6 +8228,8 @@ export const vi = {
       chipTitle: 'Giờ của dòng trong bản ghi lời nói',
       dropped: '{count} dòng của Vy bị bỏ vì không có trong bản ghi hoặc có số liệu không ai nói.',
       copyReplaces: 'Chép vào bản nháp sẽ thay phần Vy đã viết trước đó. Phần bạn tự gõ được giữ nguyên.',
+      seekTo: 'Nghe bản ghi ở mốc {time}',
+      timestampsTitle: 'Mốc thời gian trong ghi chú',
     },
     // Mục lục của cuộc họp (#3844): tiêu đề và dòng của bản ghi lời nói mà mỗi mục bắt đầu.
     // Vy của chính người ghi gợi ý tối đa ba tên cho cuộc họp khi bấm (#3947); chọn một tên thì đổi tên.

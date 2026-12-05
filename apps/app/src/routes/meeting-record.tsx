@@ -6,22 +6,30 @@
 // itself is the app-level controller (lib/recording-controller.ts): this screen is its form and its view, so moving to
 // another screen does not stop the recording. Vy has no part on this screen: the recorder, the timer and the upload work with AI off.
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { MEETING_SUMMARY_TEMPLATES, type LiveConsentMethod, type MeetingLanguage, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
+import { MEETING_SUMMARY_TEMPLATES, NOTES_BODY_MAX, type LiveConsentMethod, type MeetingLanguage, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { ContactMeetingFacts } from '../components/contact-meeting-facts.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
 import { useConsentPolicy } from '../components/consent-policy.tsx';
+import { MeetingBrief } from '../components/meeting-brief.tsx';
 import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
+import { editNotes, notesSaveInput, withinNotesLimit, type NotesDraft } from '../components/meeting-notes.tsx';
+import { MeetingSeries } from '../components/meeting-series.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { ErrorText, PageHeader } from '../components/ui.tsx';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { createIndexedDbChunkStore, formatClock, startBlocker, type ChunkStore, type RecordingMeta } from '@ludy/meeting-recorder';
 import {
   clearRecorderError,
@@ -37,6 +45,368 @@ import {
 
 // A recording whose meta was touched this recently is still being written, by another tab.
 const LIVE_WITHIN_MS = 15_000;
+const SCRATCHPAD_DEBOUNCE_MS = 1_500;
+const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+
+export interface TimestampInsertResult {
+  text: string;
+  cursor: number;
+  exceeded: boolean;
+}
+
+/** Formats recording elapsed milliseconds as `[mm:ss]` (or `[h:mm:ss]` after an hour). */
+export function formatElapsedTimestamp(elapsedMs: number): string {
+  return `[${formatClock(elapsedMs)}]`;
+}
+
+/** Inserts a timestamp token plus trailing space at the textarea cursor/selection while honoring `NOTES_BODY_MAX`. */
+export function insertTimestampAtCursor(
+  text: string,
+  timestamp: string,
+  selectionStart?: number | null,
+  selectionEnd?: number | null,
+  maxCodePoints: number = NOTES_BODY_MAX,
+): TimestampInsertResult {
+  const rawStart = selectionStart ?? text.length;
+  const rawEnd = selectionEnd ?? rawStart;
+  const start = Math.max(0, Math.min(rawStart, text.length));
+  const end = Math.max(0, Math.min(rawEnd, text.length));
+  const from = Math.min(start, end);
+  const to = Math.max(start, end);
+  const before = text.slice(0, from);
+  const after = text.slice(to);
+  const prefix = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+  const insertion = `${prefix}${timestamp} `;
+  const next = `${before}${insertion}${after}`;
+  if (Array.from(next).length > maxCodePoints) {
+    return { text, cursor: from, exceeded: true };
+  }
+  return { text: next, cursor: before.length + insertion.length, exceeded: false };
+}
+
+type RecordPrefill = { title?: string; partyId?: string; calendarEventId?: string; agendaId?: string };
+
+function RecordPrepContext({
+  slug,
+  meetingId,
+  prefill,
+}: {
+  slug: string;
+  meetingId: string;
+  prefill: RecordPrefill;
+}) {
+  const t = useTranslations('meetings');
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+  const hasPrefill = Boolean(prefill.agendaId || prefill.partyId || prefill.calendarEventId);
+  const seriesQuery = useQuery({
+    ...orpc.meetings.series.openItems.queryOptions({ input: { meetingId } }),
+    ...READ_ONCE,
+    enabled: !hasPrefill,
+  });
+  const hasSeries = Boolean(seriesQuery.data?.previous);
+  if (!hasPrefill && !hasSeries) return null;
+
+  return (
+    <Card data-testid="record-prep-context">
+      <CardHeader className="py-3">
+        <Button
+          type="button"
+          variant="ghost"
+          className="min-h-11 w-full justify-between px-2 text-left font-medium"
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={() => setOpen((v) => !v)}
+          data-testid="record-prep-toggle"
+        >
+          <span>{t('record.scratchpad.prepTitle')}</span>
+          <span className="text-xs text-muted-foreground">
+            {open ? t('record.scratchpad.prepHide') : t('record.scratchpad.prepShow')}
+          </span>
+        </Button>
+      </CardHeader>
+      {open && (
+        <CardContent id={panelId} className="space-y-4 pt-0">
+          {prefill.agendaId ? (
+            <>
+              <MeetingBrief slug={slug} agendaId={prefill.agendaId} />
+              <ContactMeetingFacts slug={slug} targetKind="agenda" targetId={prefill.agendaId} linkedMeetingId={meetingId} isRecorder />
+            </>
+          ) : (
+            (prefill.partyId || prefill.calendarEventId) && (
+              <ContactMeetingFacts slug={slug} targetKind="meeting" targetId={meetingId} linkedMeetingId={meetingId} isRecorder />
+            )
+          )}
+          <MeetingSeries meetingId={meetingId} isRecorder startedAt={null} />
+        </CardContent>
+      )}
+    </Card>
+  );
+}
+
+function LiveScratchpad({
+  meetingId,
+  elapsedMs,
+  flushRef,
+}: {
+  meetingId: string;
+  elapsedMs: number;
+  flushRef: MutableRefObject<(() => void) | null>;
+}) {
+  const t = useTranslations('meetings');
+  const notes = useQuery({
+    ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }),
+    ...READ_ONCE,
+  });
+  const [draft, setDraft] = useState<NotesDraft | null>(null);
+  const [limitError, setLimitError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [flushTick, setFlushTick] = useState(0);
+  const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingCursorRef = useRef<number | null>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightPromiseRef = useRef<Promise<{ updatedAt: string | null } | null> | null>(null);
+  const queuedSaveRef = useRef(false);
+
+  const saved = notes.data?.body ?? '';
+  const text = draft?.text ?? saved;
+  const dirty = draft !== null && draft.text.trim() !== saved.trim();
+  const basedOn = draft ? draft.basedOn : (notes.data?.updatedAt ?? null);
+
+  const save = useMutation({
+    mutationFn: async (payload: { rawText: string; body: string; basedOn: string | null }) => {
+      const req = orpc.meetings.results.notesSave.call({ meetingId, body: payload.body, basedOn: payload.basedOn });
+      const tracked = req.then(
+        (done) => ({ updatedAt: done.updatedAt }),
+        () => null,
+      );
+      inFlightPromiseRef.current = tracked;
+      try {
+        return await req;
+      } finally {
+        if (inFlightPromiseRef.current === tracked) inFlightPromiseRef.current = null;
+      }
+    },
+    onSuccess: (done, payload) => {
+      queryClient.setQueryData(
+        orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
+        { meetingId, body: done.saved ? payload.body : '', updatedAt: done.updatedAt },
+      );
+      setDraft((d) => {
+        if (d === null) return null;
+        if (d.text !== payload.rawText || d.text !== payload.body) {
+          return { text: d.text, basedOn: done.updatedAt };
+        }
+        return null;
+      });
+      setSavedNotice(true);
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
+    },
+  });
+
+  const stale = (save.error as { code?: string } | null)?.code === 'NOTES_STALE';
+  const latestRef = useRef({ text, basedOn, dirty, stale, isPending: save.isPending });
+  latestRef.current = { text, basedOn, dirty, stale, isPending: save.isPending };
+
+  const clearDebounce = () => {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  };
+
+  const triggerSave = () => {
+    clearDebounce();
+    const cur = latestRef.current;
+    if (!cur.dirty || cur.stale) return;
+    if (inFlightPromiseRef.current !== null || cur.isPending) {
+      queuedSaveRef.current = true;
+      return;
+    }
+    queuedSaveRef.current = false;
+    save.mutate(
+      { rawText: cur.text, body: cur.text.trim(), basedOn: cur.basedOn },
+      {
+        onSettled: () => {
+          if (queuedSaveRef.current) {
+            queuedSaveRef.current = false;
+            setFlushTick((n) => n + 1);
+          }
+        },
+        onError: () => {
+          queuedSaveRef.current = false;
+        },
+      },
+    );
+  };
+
+  useEffect(() => {
+    if (flushTick > 0) triggerSave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flushTick]);
+
+  // Debounced auto-save while typing so notes stay persisted without blocking capture.
+  useEffect(() => {
+    if (!dirty || stale) return;
+    clearDebounce();
+    debounceRef.current = setTimeout(() => {
+      triggerSave();
+    }, SCRATCHPAD_DEBOUNCE_MS);
+    return clearDebounce;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, dirty, stale]);
+
+  // Expose a safe, fire-and-forget flush called on Stop or unmount (when leaving /meetings/record or stopping from RecordingChip) so final edits persist without duplicate requests.
+  const flushedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const flush = () => {
+      clearDebounce();
+      const cur = latestRef.current;
+      if (!cur.dirty || cur.stale) return;
+      const bodyToSave = cur.text.trim();
+      const dedupeKey = `${cur.basedOn ?? ''}:${bodyToSave}`;
+      if (flushedKeyRef.current === dedupeKey) return;
+      flushedKeyRef.current = dedupeKey;
+      const pending = inFlightPromiseRef.current;
+      const runSave = (stamp: string | null) =>
+        orpc.meetings.results.notesSave
+          .call(notesSaveInput(meetingId, cur.text, stamp))
+          .then((done) => {
+            queryClient.setQueryData(
+              orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
+              { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
+            );
+            void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+            void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
+          })
+          .catch(() => undefined);
+
+      if (pending) {
+        void pending.then((prev) => {
+          if (prev !== null) return runSave(prev.updatedAt);
+          return runSave(cur.basedOn);
+        });
+      } else {
+        void runSave(cur.basedOn);
+      }
+    };
+    flushRef.current = flush;
+    return () => {
+      flush();
+      flushRef.current = null;
+    };
+  }, [flushRef, meetingId]);
+
+  useEffect(() => {
+    if (pendingCursorRef.current === null) return;
+    const pos = pendingCursorRef.current;
+    pendingCursorRef.current = null;
+    areaRef.current?.setSelectionRange?.(pos, pos);
+  }, [text]);
+
+  const handleInsertTimestamp = () => {
+    const stamp = formatElapsedTimestamp(recorderElapsedMs());
+    const el = areaRef.current;
+    const res = insertTimestampAtCursor(text, stamp, el?.selectionStart, el?.selectionEnd, NOTES_BODY_MAX);
+    if (res.exceeded) {
+      setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
+      el?.focus?.();
+      return;
+    }
+    setLimitError(null);
+    setSavedNotice(false);
+    pendingCursorRef.current = res.cursor;
+    setDraft((d) => editNotes(d, res.text, notes.data?.updatedAt ?? null));
+    el?.focus?.();
+  };
+
+  const stampLabel = formatElapsedTimestamp(elapsedMs);
+
+  return (
+    <Card data-testid="record-scratchpad">
+      <CardHeader>
+        <CardTitle role="heading" aria-level={2} className="text-base font-medium">
+          {t('record.scratchpad.title')}
+        </CardTitle>
+        <CardDescription className="text-xs text-muted-foreground">
+          {t('record.scratchpad.private')}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {notes.error && <ErrorText>{errorMessage(notes.error)}</ErrorText>}
+        <Textarea
+          ref={areaRef}
+          aria-label={t('record.scratchpad.title')}
+          placeholder={t('record.scratchpad.placeholder')}
+          value={text}
+          maxLength={NOTES_BODY_MAX * 2}
+          rows={5}
+          onChange={(e) => {
+            if (!withinNotesLimit(e.target.value)) {
+              setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
+              return;
+            }
+            setLimitError(null);
+            setSavedNotice(false);
+            setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null));
+          }}
+          onBlur={() => triggerSave()}
+          data-testid="scratchpad-textarea"
+        />
+        {limitError && <ErrorText>{limitError}</ErrorText>}
+        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+        {stale && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11"
+            onClick={() => {
+              setDraft(null);
+              save.reset();
+              void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+              areaRef.current?.focus?.();
+            }}
+            data-testid="scratchpad-reload-latest"
+          >
+            {t('notes.reloadLatest')}
+          </Button>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 font-mono"
+            aria-label={t('record.scratchpad.insertTimestampLabel', { time: stampLabel })}
+            onClick={handleInsertTimestamp}
+            data-testid="scratchpad-insert-timestamp"
+          >
+            {t('record.scratchpad.insertTimestamp', { time: stampLabel })}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11"
+            loading={save.isPending}
+            disabled={!dirty}
+            onClick={() => triggerSave()}
+            data-testid="scratchpad-save"
+          >
+            {save.isPending ? t('record.scratchpad.saving') : t('record.scratchpad.save')}
+          </Button>
+          {savedNotice && !dirty && !save.isPending && !save.error && (
+            <span role="status" className="text-xs text-muted-foreground" data-testid="scratchpad-saved">
+              {t('record.scratchpad.saved')}
+            </span>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
 
 export function MeetingRecordPage() {
   const t = useTranslations('meetings');
@@ -70,6 +440,8 @@ export function MeetingRecordPage() {
   const [elapsed, setElapsed] = useState(0);
   const [recoverable, setRecoverable] = useState<RecordingMeta[]>([]);
   const busyId = recorder.busyId;
+  const activeMeetingId = typeof recorder.meetingId === 'string' && recorder.meetingId !== '' ? recorder.meetingId : null;
+  const flushScratchpadRef = useRef<(() => void) | null>(null);
 
   const store = useMemo<ChunkStore | null>(() => {
     try {
@@ -194,7 +566,7 @@ export function MeetingRecordPage() {
         title={t('record.title')}
         subtitle={t('record.subtitle')}
         actions={
-          <Link to="/o/$slug/meetings" params={{ slug }} className="text-sm text-muted-foreground hover:text-foreground">
+          <Link to="/o/$slug/meetings" params={{ slug }} className={`text-sm text-muted-foreground hover:text-foreground ${PHONE_TARGET}`}>
             {t('detail.back')}
           </Link>
         }
@@ -262,7 +634,14 @@ export function MeetingRecordPage() {
                 <Button variant="outline" className={TOUCH_BUTTON} onClick={pauseOrResume}>
                   {phase === 'paused' ? t('record.resume') : t('record.pause')}
                 </Button>
-                <Button variant="destructive" className={TOUCH_BUTTON} onClick={stop}>
+                <Button
+                  variant="destructive"
+                  className={TOUCH_BUTTON}
+                  onClick={() => {
+                    flushScratchpadRef.current?.();
+                    stop();
+                  }}
+                >
                   {t('record.stop')}
                 </Button>
               </div>
@@ -339,6 +718,12 @@ export function MeetingRecordPage() {
             <p id="record-hint" className="text-xs text-muted-foreground">{t('record.hint')}</p>
           </CardContent>
         </Card>
+      )}
+      {recording && activeMeetingId !== null && (
+        <div className="space-y-4">
+          <LiveScratchpad meetingId={activeMeetingId} elapsedMs={elapsed} flushRef={flushScratchpadRef} />
+          <RecordPrepContext slug={slug} meetingId={activeMeetingId} prefill={prefill} />
+        </div>
       )}
     </div>
   );
