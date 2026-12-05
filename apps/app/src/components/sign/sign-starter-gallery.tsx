@@ -19,7 +19,7 @@ import {
 } from '../../lib/sign-api.ts';
 import { toast } from '../../lib/toast.ts';
 
-export const FALLBACK_SIGN_STARTER_CATALOG: readonly SignStarterCatalogItem[] = [
+const FALLBACK_SIGN_STARTER_CATALOG: readonly SignStarterCatalogItem[] = [
   {
     kind: 'service_agreement',
     category: 'commercial',
@@ -100,27 +100,27 @@ export const FALLBACK_SIGN_STARTER_CATALOG: readonly SignStarterCatalogItem[] = 
   },
 ] as const;
 
-export interface SignStarterGalleryProps {
+interface SignStarterGalleryProps {
   /** Limit how many starter cards to display (e.g. 4 on /sign/envelopes quick-start). Defaults to all 6. */
-  limit?: number;
+  limit?: number | undefined;
   /** Compact styling for quick-start strip above existing lists. */
-  compact?: boolean;
+  compact?: boolean | undefined;
   /** Render a collapsible header toggle (useful when templates already exist). */
-  collapsible?: boolean;
+  collapsible?: boolean | undefined;
   /** Initial expanded state when `collapsible` is true. */
-  defaultExpanded?: boolean;
+  defaultExpanded?: boolean | undefined;
   /** Optional custom heading override. */
-  heading?: string;
+  heading?: string | undefined;
   /** Optional custom subtitle override. */
-  subtitle?: string;
+  subtitle?: string | undefined;
   /** Called immediately after `installStarter` succeeds so the caller can open/select the template or envelope. */
-  onInstalled?: (result: SignTemplateInstallStarterResult, kind: SignStarterTemplateKind) => void | Promise<void>;
+  onInstalled?: ((result: SignTemplateInstallStarterResult, kind: SignStarterTemplateKind) => void | Promise<void>) | undefined;
   /** Called when the user clicks "Customize with Vy" to open ContractDrafterDialog pre-selected to `kind`. */
-  onCustomizeWithVy?: (kind: SignStarterTemplateKind) => void;
+  onCustomizeWithVy?: ((kind: SignStarterTemplateKind) => void) | undefined;
   /** Optional `createDraftEnvelope` flag forwarded to `installStarter`. */
-  createDraftEnvelope?: boolean;
+  createDraftEnvelope?: boolean | undefined;
   /** Optional test ID override for the root container. */
-  testId?: string;
+  testId?: string | undefined;
 }
 
 export function SignStarterGallery({

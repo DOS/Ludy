@@ -1919,7 +1919,7 @@ export function SignEnvelopesPage() {
             <Link
               to="/o/$slug/sign/verify"
               params={{ slug }}
-              className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+              className={buttonVariants({ variant: 'outline' })}
               data-testid="sign-verify-link"
             >
               {t('navVerify')}
@@ -1938,7 +1938,6 @@ export function SignEnvelopesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11"
                   onClick={() => setDiffOpen(true)}
                   data-testid="sign-open-version-diff-btn"
                 >
@@ -1947,7 +1946,6 @@ export function SignEnvelopesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11"
                   onClick={() => {
                     setDrafterInitialKind(undefined);
                     setDrafterOpen(true);
@@ -1958,7 +1956,6 @@ export function SignEnvelopesPage() {
                 </Button>
                 <Button
                   type="button"
-                  className="min-h-11"
                   onClick={() => setCreateOpen(true)}
                   data-testid="sign-new-envelope-btn"
                 >

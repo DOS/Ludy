@@ -1983,7 +1983,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           ) : null}
           {incompleteRequired.length > 0 ? (
             <>
-              <Badge variant="warning" className={!isApproverCeremony ? 'hidden sm:inline-flex' : undefined} data-testid="ceremony-remaining-badge">
+              <Badge variant="warning" data-testid="ceremony-remaining-badge">
                 {t('remainingFields', { count: String(incompleteRequired.length) })}
               </Badge>
               <Button
@@ -1997,7 +1997,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               </Button>
             </>
           ) : visibleFields.length > 0 || !isApproverCeremony ? (
-            <Badge variant="success" className={!isApproverCeremony ? 'hidden sm:inline-flex' : undefined}>
+            <Badge variant="success">
               {t('allDoneBadge')}
             </Badge>
           ) : null}

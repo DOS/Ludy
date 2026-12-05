@@ -121,7 +121,7 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { signApi } = await import('../src/lib/sign-api.ts');
-const { FALLBACK_SIGN_STARTER_CATALOG, SignStarterGallery } = await import(
+const { SignStarterGallery } = await import(
   '../src/components/sign/sign-starter-gallery.tsx'
 );
 const { ContractDrafterDialog } = await import('../src/components/sign/contract-drafter-dialog.tsx');
@@ -157,7 +157,21 @@ function assertPairedLabels(html: string): void {
 
 describe('Slice 12b signApi wrappers (#6668)', () => {
   it('delegates starterCatalog, installStarter, and prefillFromBrief to the oRPC client', async () => {
-    clientMocks.starterCatalog.mockResolvedValueOnce([...FALLBACK_SIGN_STARTER_CATALOG]);
+    clientMocks.starterCatalog.mockResolvedValueOnce(
+      SIGN_STARTER_TEMPLATE_KINDS.map((kind, idx) => ({
+        kind,
+        category: 'commercial' as const,
+        labelVi: kind,
+        labelEn: kind,
+        descriptionVi: kind,
+        descriptionEn: kind,
+        estimatedMinutes: 2,
+        requiresValue: true,
+        defaultRolesCount: 2,
+        defaultFieldsCount: 6,
+        featuredOrder: idx + 1,
+      })),
+    );
     clientMocks.installStarter.mockResolvedValueOnce({
       templateId: '01900000-0000-7000-8000-000000000101',
       sourceFileId: '01900000-0000-7000-8000-000000000102',

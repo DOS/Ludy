@@ -41,20 +41,20 @@ interface EditableClauseDraft {
   proposedByAi: boolean;
 }
 
-export interface ContractDrafterCrmContactOption {
+interface ContractDrafterCrmContactOption {
   id: string;
   name: string;
-  taxCode?: string | null;
+  taxCode?: string | null | undefined;
 }
 
 export interface ContractDrafterDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  initialKind?: SignStarterTemplateKind;
-  defaultPartyAName?: string;
-  crmContacts?: readonly ContractDrafterCrmContactOption[];
-  onEnvelopeCreated?: (envelopeId: string) => void;
-  onTemplateCreated?: (templateId: string) => void;
+  initialKind?: SignStarterTemplateKind | undefined;
+  defaultPartyAName?: string | undefined;
+  crmContacts?: readonly ContractDrafterCrmContactOption[] | undefined;
+  onEnvelopeCreated?: ((envelopeId: string) => void) | undefined;
+  onTemplateCreated?: ((templateId: string) => void) | undefined;
 }
 
 function defaultTodayIso(): string {
@@ -122,6 +122,7 @@ export function ContractDrafterDialog({
   const [formError, setFormError] = useState<string | null>(null);
 
   const wasOpenRef = useRef(false);
+  const lastDefaultPartyARef = useRef(defaultPartyAName);
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
@@ -129,9 +130,10 @@ export function ContractDrafterDialog({
       if (initialKind) {
         setTemplateKind(initialKind);
       }
-      if (defaultPartyAName && !partyAName) {
+      if (!partyAName.trim() || partyAName === lastDefaultPartyARef.current) {
         setPartyAName(defaultPartyAName);
       }
+      lastDefaultPartyARef.current = defaultPartyAName;
       setPrefillNotice(null);
       setAiSuggestedKeys(new Set());
       setFormError(null);
