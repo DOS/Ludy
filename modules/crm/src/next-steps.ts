@@ -346,7 +346,8 @@ export const dealSettingSet = defineCommand({
       .onConflict((oc) => oc.column('org_id').doUpdateSet({ stale_days: input.staleDays, set_by: userId, updated_at: ctx.now }))
       .execute();
     ctx.audit({ staleDays: input.staleDays });
-    return { staleDays: input.staleDays, isDefault: false };
+    // The same rule as the read: the value is the product's default or it is not (an explicit 14 is the default value).
+    return { staleDays: input.staleDays, isDefault: input.staleDays === DEAL_STALE_DAYS_DEFAULT };
   },
 });
 

@@ -92,5 +92,15 @@ describe('Quick Add validation and parsing', () => {
         throw new Error('offline');
       }, sess, { kind: 'note', title: 'x' }),
     ).toMatchObject({ ok: false });
+
+    // 5xx and 4xx errors map to plain Vietnamese without raw HTTP status or English server messages.
+    const err500 = await submitQuickAdd(async () => json(502, { message: 'Bad Gateway' }), sess, { kind: 'note', title: 'x' });
+    expect(err500).toEqual({ ok: false, error: 'Máy chủ Ludy đang bận hoặc gặp sự cố, hãy thử lại sau.' });
+
+    const err400 = await submitQuickAdd(async () => json(422, { message: 'Validation failed' }), sess, { kind: 'note', title: 'x' });
+    expect(err400).toEqual({ ok: false, error: 'Dữ liệu chưa hợp lệ, hãy kiểm tra lại tiêu đề, nội dung hoặc ngày giờ.' });
+
+    const err418 = await submitQuickAdd(async () => json(418, { message: 'Teapot' }), sess, { kind: 'note', title: 'x' });
+    expect(err418).toEqual({ ok: false, error: 'Không lưu được vào Ludy, hãy thử lại sau.' });
   });
 });

@@ -58,6 +58,10 @@ describe('consentBlocker', () => {
     for (const method of CONSENT_METHODS) {
       expect(consentBlocker({ title: 'Weekly Sync', consentMethod: method, consentAgreed: true })).toBeNull();
     }
+    expect(consentBlocker({ title: 'Standup', consentMethod: 'told_at_start', consentAgreed: true, strictConsentPolicy: true })).toBe(
+      'consentMethod',
+    );
+    expect(consentBlocker({ title: 'Standup', consentMethod: 'in_call_chat', consentAgreed: true, strictConsentPolicy: true })).toBeNull();
   });
 });
 
@@ -131,6 +135,13 @@ describe('UI bundle allowlist, CSP, contrast & strict origin matching', () => {
 
     const consentHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/consent.html', import.meta.url)), 'utf8');
     expect(consentHtml).not.toMatch(/\sstyle=/);
+    expect(consentHtml).not.toContain('#2585');
+    expect(consentHtml).not.toContain('bản nháp chờ luật sư');
+    expect(consentHtml).toContain('Thông báo mẫu để đọc hoặc dán vào khung chat');
+    expect(consentHtml).toContain('https://meet.google.com/... hoặc https://zoom.us/j/...');
+    expect(consentHtml).toContain('<div id="fallback-box" class="warning-box hidden">');
+    expect(consentHtml).toContain('<span id="fallback-text" role="alert"></span>');
+    expect(consentHtml).not.toMatch(/role="alert"[^>]*aria-live="polite"/);
 
     const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
     expect(css).toContain('--accent: #1d4ed8;');
@@ -381,6 +392,235 @@ describe('consent-ui agenda event selection without id', () => {
       expect(byId.get('title-input')!.value).toBe('Weekly Review');
       byId.get('consent-form')!.dispatch('submit');
       expect(submitted[1]?.agendaId).toBe('ag-1');
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('enforces strictConsentPolicy, dedupes macOS app names, clears copy status on toggle, validates joinUrl, and preserves fallbackConfirm', async () => {
+    interface FakeOption {
+      value: string;
+      textContent: string;
+      hidden?: boolean;
+      disabled?: boolean;
+      dataset: Record<string, string>;
+      remove?: () => void;
+    }
+    type Listener = (ev: { preventDefault(): void; key?: string }) => void;
+    const makeEl = () => {
+      const listeners = new Map<string, Listener[]>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const children: FakeOption[] = [];
+      let curValue = '';
+      let focused = false;
+      return {
+        value: '',
+        textContent: '',
+        checked: false,
+        disabled: false,
+        focused: () => focused,
+        resetFocus: () => {
+          focused = false;
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        dataset: {} as Record<string, string>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        set innerHTML(_v: string) {
+          children.length = 0;
+        },
+        appendChild(opt: FakeOption) {
+          children.push(opt);
+        },
+        insertBefore(opt: FakeOption) {
+          children.unshift(opt);
+        },
+        get firstChild() {
+          return children[0] ?? null;
+        },
+        get options() {
+          return children;
+        },
+        get selectedOptions() {
+          return children.filter((c) => c.value === curValue);
+        },
+        get selectValue() {
+          return curValue;
+        },
+        set selectValue(v: string) {
+          curValue = v;
+        },
+        focus() {
+          focused = true;
+        },
+        addEventListener(type: string, cb: Listener) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ preventDefault() {} });
+        },
+      };
+    };
+
+    const byId = new Map<string, ReturnType<typeof makeEl>>();
+    for (const id of [
+      'heading',
+      'consent-form',
+      'window-select',
+      'agenda-wrap',
+      'agenda-select',
+      'suggest-box',
+      'suggest-title',
+      'suggest-detail',
+      'suggest-yes',
+      'suggest-no',
+      'agenda-hint',
+      'title-input',
+      'join-url-input',
+      'consent-method',
+      'notice-text',
+      'lang-toggle',
+      'copy-notice',
+      'copy-status',
+      'consent-agreed',
+      'live-notes',
+      'fallback-box',
+      'fallback-text',
+      'fallback-confirm',
+      'error-box',
+      'refresh-btn',
+      'cancel-btn',
+      'submit-btn',
+    ]) {
+      byId.set(id, makeEl());
+    }
+    for (const [elId] of [['window-select'], ['agenda-select'], ['consent-method']] as const) {
+      const el = byId.get(elId)!;
+      Object.defineProperty(el, 'value', {
+        get: () => el.selectValue,
+        set: (v: string) => {
+          el.selectValue = v;
+        },
+      });
+    }
+    const consentSelect = byId.get('consent-method')!;
+    const makeMethodOpt = (value: string): FakeOption => {
+      const opt: FakeOption = {
+        value,
+        textContent: value,
+        dataset: {},
+        remove: () => {
+          const idx = consentSelect.options.indexOf(opt);
+          if (idx >= 0) consentSelect.options.splice(idx, 1);
+        },
+      };
+      return opt;
+    };
+    consentSelect.appendChild(makeMethodOpt('told_at_start'));
+    consentSelect.appendChild(makeMethodOpt('in_call_chat'));
+    consentSelect.value = 'told_at_start';
+
+    let pushState: (s: ConsentViewState) => void = () => {};
+    let startResult: { ok: boolean; error?: string } = { ok: false, error: 'Lỗi từ máy chủ' };
+    let startCalls = 0;
+
+    const baseState: ConsentViewState = {
+      busy: false,
+      error: null,
+      systemFallbackRequired: false,
+      strictConsentPolicy: true,
+      windows: [
+        { hwnd: '1', pid: 101, client: 'zoom', appName: 'Zoom', title: 'Zoom' },
+        { hwnd: '2', pid: 202, client: 'slack', appName: 'Slack', title: 'Standup' },
+      ],
+      agendaEnabled: false,
+      agendaEvents: [],
+      noticeVersion: RECORDING_NOTICE.version,
+      noticeText: RECORDING_NOTICE.text,
+    };
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = {
+        getElementById: (id: string) => byId.get(id) ?? null,
+        createElement: () => ({ value: '', textContent: '', dataset: {} }),
+      };
+      g.window = {
+        ludyDesktopBridge: {
+          consentInit: async () => baseState,
+          consentRefreshWindows: async () => [...baseState.windows],
+          consentRefreshAgenda: async () => ({ events: [], suggestedId: null }),
+          consentCopyNotice: async () => undefined,
+          consentStart: async () => {
+            startCalls += 1;
+            return startResult;
+          },
+          consentCancel: async () => undefined,
+          onConsentState: (cb: (s: ConsentViewState) => void) => {
+            pushState = cb;
+            return () => undefined;
+          },
+        },
+        addEventListener: () => undefined,
+      };
+
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Strict policy removed told_at_start and switched selection away from it.
+      expect(consentSelect.options.map((o) => o.value)).toEqual(['in_call_chat']);
+      expect(consentSelect.value).toBe('in_call_chat');
+
+      // macOS dropdown dedupes "Zoom: Zoom" -> "Zoom" while keeping "Slack: Standup".
+      expect(byId.get('window-select')!.options.map((o) => o.textContent)).toEqual([
+        'Zoom',
+        'Slack: Standup',
+        'Ghi âm trực tiếp (Micro)',
+      ]);
+
+      // Copy then toggle language clears #copy-status.
+      byId.get('copy-notice')!.dispatch('click');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(byId.get('copy-status')!.textContent).not.toBe('');
+      byId.get('lang-toggle')!.dispatch('click');
+      expect(byId.get('copy-status')!.textContent).toBe('');
+
+      // fallbackConfirm stays checked across unrelated errors, resets only when audio source changes.
+      byId.get('fallback-confirm')!.checked = true;
+      pushState({ ...baseState, systemFallbackRequired: false, error: 'Sự kiện hết hạn' });
+      expect(byId.get('fallback-confirm')!.checked).toBe(true);
+      byId.get('window-select')!.value = 'mic-only';
+      byId.get('window-select')!.dispatch('change');
+      expect(byId.get('fallback-confirm')!.checked).toBe(false);
+
+      // Invalid join URL blocks submit with aria-invalid + focus.
+      byId.get('title-input')!.value = 'Quarterly Review';
+      byId.get('consent-agreed')!.checked = true;
+      byId.get('join-url-input')!.value = 'http://insecure.example/meet';
+      byId.get('consent-form')!.dispatch('submit');
+      expect(startCalls).toBe(0);
+      expect(byId.get('join-url-input')!.getAttribute('aria-invalid')).toBe('true');
+      expect(byId.get('join-url-input')!.focused()).toBe(true);
+
+      // Valid join URL calls consentStart and renders { ok: false, error } in #error-box.
+      byId.get('join-url-input')!.value = 'https://meet.google.com/abc-defg-hij';
+      startResult = { ok: false, error: 'Lỗi từ máy chủ' };
+      byId.get('consent-form')!.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(startCalls).toBe(1);
+      expect(byId.get('error-box')!.textContent).toBe('Lỗi từ máy chủ');
+      expect(byId.get('error-box')!.classList.contains('hidden')).toBe(false);
     } finally {
       g.window = prevWindow;
       g.document = prevDocument;
