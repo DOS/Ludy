@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AiBudgetExhaustedError, InboxReader, metered, type AiMeter, type MeetingBriefGenerator } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { enterpriseCheckDigit } from '@ludy/l10n-vn';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { isVietnamHoliday, zonedDate, zonedInstant, type BookingPrep, type BookingPrepSettings, type EventType, type PipelineStage } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
@@ -424,7 +425,7 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
       const partyId = randomUUID();
       await rows('INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, $3, $4)', [o.orgId, partyId, kind, kind === 'person' ? 'Trần Thị Liên' : 'Công ty Liên Hợp']);
       await rows("INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust) VALUES ($1, $2, $3, 'email', $4, 'external')", [o.orgId, randomUUID(), partyId, alt]);
-      await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Khách đặt hộ', email = $4, phone = '0911222333', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, booking.id, partyId, `other-${randomUUID().slice(0, 8)}@prep.test`]);
+      await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Khách đặt hộ', email = $4, phone = '0900000111', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, booking.id, partyId, `other-${randomUUID().slice(0, 8)}@prep.test`]);
       return { booking, alt, partyId };
     };
     const person = await linked('person');
@@ -433,7 +434,35 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     // A company the erasure only unlinks one address from is not forgotten: its bookings keep their guests.
     const company = await linked('organization');
     await erase(company.alt);
-    expect(await guest(company.booking.id)).toEqual({ visitor_name: 'Khách đặt hộ', email: expect.stringContaining('other-'), phone: '0911222333', note: 'Ghi chú riêng' });
+    expect(await guest(company.booking.id)).toEqual({ visitor_name: 'Khách đặt hộ', email: expect.stringContaining('other-'), phone: '0900000111', note: 'Ghi chú riêng' });
+  });
+
+  it("clears the guest fields of bookings linked to an undocumented contact matched directly by its tax code, and keeps those of a contact the books name (#6573)", async () => {
+    const o = await org();
+    const asMfa = { type: 'user' as const, userId: o.owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const guest = async (bookingId: string) =>
+      (await rows<{ visitor_name: string | null; email: string | null; phone: string | null; note: string | null }>('SELECT visitor_name, email, phone, note FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, bookingId]))[0]!;
+    // A made-up tax code (the repository holds no checksum-valid one): nine digits and their check digit, one per contact.
+    const taxCode = (prefix: string) => `${prefix}${enterpriseCheckDigit(prefix)}`;
+    // A contact holding only a tax code, with a booking whose guest fields match neither the tax code nor anything else the probe holds.
+    const withTaxCode = async (code: string) => {
+      const booking = await o.book();
+      const partyId = randomUUID();
+      await rows('INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code) VALUES ($1, $2, $3, $4, $5)', [o.orgId, partyId, 'person', 'Lê Văn Minh', code]);
+      await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Khách đặt hộ', email = $4, phone = '0900000111', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, booking.id, partyId, `other-${randomUUID().slice(0, 8)}@prep.test`]);
+      return { booking, partyId };
+    };
+    const erase = (value: string) => app.execute('kernel.personal_data.erase', { value }, { actor: asMfa, orgId: o.orgId, idempotencyKey: randomUUID() });
+    const forgotten = taxCode('010010911');
+    const gone = await withTaxCode(forgotten);
+    await erase(forgotten);
+    expect(await guest(gone.booking.id)).toEqual({ visitor_name: null, email: null, phone: null, note: null });
+    // A contact a voucher of the books names is kept (its name stays), so its bookings keep their guest fields.
+    const named = taxCode('010010912');
+    const kept = await withTaxCode(named);
+    await rows("INSERT INTO ludy_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, party_id) VALUES ($1, 'cash_payment', 1, '2026-09-30', '1111', 'x', '1', $2)", [o.orgId, kept.partyId]);
+    await erase(named);
+    expect(await guest(kept.booking.id)).toEqual({ visitor_name: 'Khách đặt hộ', email: expect.stringContaining('other-'), phone: '0900000111', note: 'Ghi chú riêng' });
   });
 
   it('never asks the model twice for one start time, whatever became of the store: a refused store falls back to the facts, a failing one is not re-asked', async () => {
