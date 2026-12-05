@@ -38,6 +38,7 @@ function runRecordCheck(
   row: StoredDomainRow,
   input: Omit<Parameters<typeof emailSenderDomainRecordCheck.handler>[1], 'id'>,
   now: Date = new Date('2026-12-04T12:00:00.000Z'),
+  managerIds: readonly string[] = [],
 ) {
   const queries: CompiledQuery[] = [];
   const conn: DatabaseConnection = {
@@ -45,6 +46,9 @@ function runRecordCheck(
       queries.push(compiled);
       if (compiled.sql.includes('from "ludy_email"."sender_domain"')) return { rows: [row] as R[] };
       if (compiled.sql.includes('ludy_email.domain_held_elsewhere')) return { rows: [{ held: false }] as R[] };
+      if (compiled.sql.includes('ludy_kernel.tenant_member') || compiled.sql.includes('"ludy_kernel"."tenant_member"')) {
+        return { rows: managerIds.map((user_id) => ({ user_id })) as R[] };
+      }
       return { rows: [] as R[] };
     },
     streamQuery: (() => {
@@ -81,7 +85,8 @@ function runRecordCheck(
   const parsed = zEmailSenderDomainRecordCheck.parse({ id: DOMAIN_ID, ...input });
   return emailSenderDomainRecordCheck.handler(ctx, parsed).then((result) => {
     const updateQuery = queries.find((q) => q.sql.startsWith('update "ludy_email"."sender_domain"'));
-    return { result, update: updateQuery ? parseUpdateSet(updateQuery) : null, audit };
+    const notificationInsert = queries.find((q) => q.sql.startsWith('insert into "ludy_kernel"."notification"'));
+    return { result, update: updateQuery ? parseUpdateSet(updateQuery) : null, notificationInsert: notificationInsert ?? null, audit };
   });
 }
 
@@ -296,5 +301,62 @@ describe('email.sender_domain.record_check partial timeout and DMARC handling (#
       check_error: null,
       unavailable_since: null,
     });
+  });
+
+  it('notifies owners and admins in both failing branches without leaking secrets (#6612)', async () => {
+    const managerId = '00000000-0000-7000-8000-000000000201';
+    const now = new Date('2026-12-05T10:00:00.000Z');
+
+    const mismatch = await runRecordCheck(
+      verifiedRow,
+      { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: false },
+      now,
+      [managerId],
+    );
+    expect(mismatch.result).toEqual({ status: 'failing' });
+    expect(mismatch.notificationInsert?.parameters).toEqual(
+      expect.arrayContaining([
+        ORG_ID,
+        managerId,
+        'email.domain_failing',
+        `email_domain_failing:${ORG_ID}:${DOMAIN_ID}:2026-12-05`,
+        'email.sender_domain',
+        DOMAIN_ID,
+        JSON.stringify({ domain: 'example.com', reason: 'dns_mismatch' }),
+      ]),
+    );
+
+    const pastLimit = new Date(now.getTime() - DNS_UNAVAILABLE_LIMIT_SECONDS * 1000);
+    const outage = await runRecordCheck(
+      { ...verifiedRow, unavailable_since: pastLimit },
+      { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: true },
+      now,
+      [managerId],
+    );
+    expect(outage.result).toEqual({ status: 'failing' });
+    expect(outage.notificationInsert?.parameters).toEqual(
+      expect.arrayContaining([
+        'email.domain_failing',
+        `email_domain_failing:${ORG_ID}:${DOMAIN_ID}:2026-12-05`,
+        JSON.stringify({ domain: 'example.com', reason: 'dns_unavailable' }),
+      ]),
+    );
+
+    // Pending and already-failing domains do not emit notifications.
+    const pending = await runRecordCheck(
+      pendingRow,
+      { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: false },
+      now,
+      [managerId],
+    );
+    expect(pending.notificationInsert).toBeNull();
+
+    const alreadyFailing = await runRecordCheck(
+      { ...verifiedRow, status: 'failing', failing_since: new Date('2026-12-05T09:00:00.000Z') },
+      { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: false },
+      now,
+      [managerId],
+    );
+    expect(alreadyFailing.notificationInsert).toBeNull();
   });
 });
