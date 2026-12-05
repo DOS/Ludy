@@ -25027,6 +25027,7 @@ export const en = {
       },
       mcp: {
         campaign_draft_save: 'Lets a connected AI app save a new ad campaign draft for a person to review',
+        drafts: 'Let an AI app read campaign drafts and their validation issues',
         flags: 'Let an AI app read the ad spend flags',
         launches: 'Let an AI app read which ad launches are running, with their budget and last day',
         pages: 'Let an AI app read which Facebook Pages the org\'s ads can run as',
