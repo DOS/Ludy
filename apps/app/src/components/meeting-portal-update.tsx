@@ -5,7 +5,7 @@
 // requires explicit human review & save via existing projects.portal.update.save_draft (status = 'draft', never auto-publishes).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   MEETING_PORTAL_UPDATE_BODY_MAX,
@@ -83,6 +83,12 @@ function PortalUpdateCard({
   const [aiAssisted, setAiAssisted] = useState(false);
   const [vyState, setVyState] = useState<MeetingPortalUpdateDraftWithVyResult['ai'] | null>(null);
   const [savedUpdateId, setSavedUpdateId] = useState<string | null>(null);
+  const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
+
+  const touch = () => {
+    idempotencyKeyRef.current = crypto.randomUUID();
+    setSavedUpdateId(null);
+  };
 
   useEffect(() => {
     if (!dirty) {
@@ -113,6 +119,7 @@ function PortalUpdateCard({
         setBodyMd(res.bodyMd);
         setAiAssisted(true);
         setDirty(true);
+        touch();
       }
     },
   });
@@ -124,9 +131,11 @@ function PortalUpdateCard({
         title: title.trim(),
         bodyMd: bodyMd.trim(),
         aiAssisted,
+        idempotencyKey: idempotencyKeyRef.current,
       }),
     onSuccess: (res) => {
       setSavedUpdateId(res.update.id);
+      idempotencyKeyRef.current = crypto.randomUUID();
       void queryClient.invalidateQueries({ queryKey: orpc.projects.portal.key() });
     },
   });
@@ -181,7 +190,8 @@ function PortalUpdateCard({
               const nextProject = projects.find((p) => p.projectId === e.target.value) ?? projects[0]!;
               setPickedProjectId(nextProject.projectId);
               setPickedLinkId(nextProject.links[0]?.portalLinkId ?? '');
-              setSavedUpdateId(null);
+              setVyState(null);
+              touch();
             }}
           >
             {projects.map((p) => (
@@ -203,7 +213,8 @@ function PortalUpdateCard({
             data-testid="portal-update-link-select"
             onChange={(e) => {
               setPickedLinkId(e.target.value);
-              setSavedUpdateId(null);
+              setVyState(null);
+              touch();
             }}
           >
             {selectedProject.links.map((l) => (
@@ -234,7 +245,7 @@ function PortalUpdateCard({
             loading={rewriteWithVy.isPending}
             disabled={rewriteWithVy.isPending}
             blockedReason={blockedReason}
-            blockedReasonId={blockedReason ? blockedReasonId : undefined}
+            {...(blockedReason ? { blockedReasonId } : {})}
             data-testid="portal-update-vy-btn"
             onClick={() => rewriteWithVy.mutate()}
           >
@@ -268,7 +279,7 @@ function PortalUpdateCard({
                 setAiAssisted(false);
                 setDirty(false);
                 setVyState(null);
-                setSavedUpdateId(null);
+                touch();
               }}
             >
               {t('resetDraftBtn')}
@@ -303,7 +314,7 @@ function PortalUpdateCard({
           onChange={(e) => {
             setTitle(e.target.value);
             setDirty(true);
-            setSavedUpdateId(null);
+            touch();
           }}
         />
       </div>
@@ -321,7 +332,7 @@ function PortalUpdateCard({
           onChange={(e) => {
             setBodyMd(e.target.value);
             setDirty(true);
-            setSavedUpdateId(null);
+            touch();
           }}
         />
       </div>

@@ -120,7 +120,8 @@ export interface DeterministicPortalUpdateDraftInput {
 function formatDayDisplay(date: string, language: 'vi' | 'en'): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
   if (!m) return plainLine(date, 20);
-  if (language === 'vi') return `${m[3]}/${m[2]}/${m[1]}`;
+  const [, year, month, day] = m as unknown as [string, string, string, string];
+  if (language === 'vi') return `${day}/${month}/${year}`;
   return date;
 }
 
