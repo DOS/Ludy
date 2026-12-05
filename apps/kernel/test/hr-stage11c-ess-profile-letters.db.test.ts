@@ -84,12 +84,11 @@ suite('HR Stage 11C ESS profile changes and verification letters (#6515 S11-3)',
   const root = parseVaultKey(randomBytes(32).toString('base64'));
   const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
 
-  const asUser = (userId: string, opts?: { leScope?: readonly string[] }) => ({
+  const asUser = (userId: string) => ({
     type: 'user' as const,
     userId,
     aal: 'aal1' as const,
     sessionId: randomUUID(),
-    ...(opts?.leScope ? { leScope: [...opts.leScope] } : {}),
   });
 
   const asMfa = (userId: string) => ({
@@ -421,12 +420,31 @@ suite('HR Stage 11C ESS profile changes and verification letters (#6515 S11-3)',
     // 5. Cross-org isolation + le_scope isolation checks.
     const crossOrgLetters = await o2.query<HrEmploymentLetterView[]>(o2.owner, 'hr.employment_letter.list', {});
     expect(crossOrgLetters).toEqual([]);
-    await expect(
-      o.query(o.owner, 'hr.employment_letter.list', {}, asUser(o.owner, { leScope: [randomUUID()] })),
-    ).resolves.toEqual([]);
-    await expect(
-      o.query(o.owner, 'hr.profile_change.list', {}, asUser(o.owner, { leScope: [randomUUID()] })),
-    ).resolves.toEqual([]);
+    const branchLeId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Chi nhánh Đà Nẵng', 'branch', $2) RETURNING id`,
+        [o.orgId, o.owner],
+      )
+    ).rows[0]!.id;
+    const leClient = await adminPool.connect();
+    try {
+      await leClient.query('BEGIN');
+      await leClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'admin', 'le_scope', jsonb_build_array($3::text), 'flags', '[]'::jsonb
+        ))`,
+        [o.orgId, o.admin, branchLeId],
+      );
+      await leClient.query('SET LOCAL ROLE ludy_tenant');
+      for (const tbl of ['ludy_hr.employee_profile_change_request', 'ludy_hr.employment_letter_request']) {
+        const scoped = await leClient.query(`SELECT id FROM ${tbl} WHERE org_id = $1`, [o.orgId]);
+        expect(scoped.rowCount, `le_scope ${tbl}`).toBe(0);
+      }
+      await leClient.query('ROLLBACK');
+    } finally {
+      leClient.release();
+    }
 
     // 6. Direct SQL delete guard prevents deletes outside org_purge even as adminPool!
     await expect(
