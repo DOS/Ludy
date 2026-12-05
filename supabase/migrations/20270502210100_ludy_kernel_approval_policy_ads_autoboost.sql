@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Approval policy of ads.autoboost.enable (ads W6, issue #6511): the command that turns an automatic Boost rule on and freezes its monthly cap is approved like ads.cap.set, by an owner or an
 -- admin, four-eyes with the one-person path (P10), a fresh second factor (P11). Kept equal to approval.ts (POLICIES) by apps/kernel/test/invariant/proposal-approve-gate.db.test.ts.
--- Idempotent; applied files stay untouched. The ads module's part is in 20270502101000_ludy_ads_autoboost.sql. Kept equal to approval.ts (APPROVAL_POLICY_VERSION 23).
+-- Idempotent; applied files stay untouched. The ads module's part is in 20270502210000_ludy_ads_autoboost.sql. Kept equal to approval.ts (APPROVAL_POLICY_VERSION 23).
 -- ludy_kernel.approval_command_policy and approval_command_live: the body of 20270502100000 (the newest restatement, with email.campaign.schedule_approved) plus ads.autoboost.enable in the ads group; signature and OUT columns unchanged.
 SET LOCAL lock_timeout = '2s';
 
