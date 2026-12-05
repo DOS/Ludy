@@ -59,6 +59,10 @@ BEGIN
     IF TG_OP = 'DELETE' THEN
       RETURN OLD;
     END IF;
+    -- Only the sealed MCP insert below records a grant on a campaign: a person's or a worker's insert never carries one (#6590).
+    IF TG_OP = 'INSERT' AND TG_TABLE_SCHEMA = 'ludy_email' AND TG_TABLE_NAME = 'campaign' THEN
+      NEW.ai_grant_id := NULL;
+    END IF;
     RETURN NEW;
   END IF;
   IF v_ctx ->> 'kind' = 'member_briefing' THEN

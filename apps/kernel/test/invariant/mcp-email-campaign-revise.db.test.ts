@@ -6,6 +6,7 @@
 //   older AI draft with no grant, a draft that is not sent back, any other column (audience, topic, sender, reply-to, language, name, preheader, status, schedule, the AI mark, the grant, the creator), a revision that skips
 //   or stands still, an editor that is not the grantor, a delete, or the approvals;
 // - the command refuses the same with its own errors, writes through the screen's writer (a new hash, a revision one up), and a second revision of the same round is refused (the revision is one past the decision again);
+// - the definer read `ludy_kernel.mcp_email_latest_decisions()` (the approvals table stays closed to an agent context) answers only the latest decision of the asking grant's own AI drafts that are still drafts;
 // - the read `email.mcp.change_requests` answers exactly the sent-back drafts of the asking grant, with the latest round's note as one plain line, and never who decided, the decision's snapshot or hash, another grant's or
 //   a person's draft, or another org's rows; a grant without the Engage write scope, a member-bound grant and a browser session are refused.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/. Set LUDY_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
@@ -228,6 +229,18 @@ suite('Uy revises its own sent-back Email campaign draft, and only that (#6590)'
       const person = await exec<{ id: string }>(orgA, 'owner', 'email.campaign.create', { name: 'Của người', topicId: ids.topicA, audienceId: ids.listA, subject: 'Tiêu đề', blocks: [{ type: 'text', text: 'x' }] });
       expect((await state(person.id)).ai_grant_id).toBeNull();
     });
+
+    it('clears a grant that a person\'s or a worker\'s insert carries: only the sealed MCP insert records one', async () => {
+      const g = await grantOf();
+      const made = await exec<{ id: string }>(orgA, 'owner', 'email.campaign.create', { name: 'Gốc', topicId: ids.topicA, audienceId: ids.listA, subject: 'Tiêu đề', blocks: [{ type: 'text', text: 'x' }] });
+      const { rows } = await sqlAdmin<{ ai_grant_id: string | null }>(
+        `INSERT INTO ludy_email.campaign
+         SELECT (jsonb_populate_record(NULL::ludy_email.campaign, to_jsonb(c) || jsonb_build_object('id', gen_random_uuid(), 'name', 'Bản sao ' || gen_random_uuid()::text, 'ai_grant_id', $3::uuid))).*
+         FROM ludy_email.campaign c WHERE c.org_id = $1 AND c.id = $2 RETURNING ai_grant_id`,
+        [orgA, made.id, g],
+      );
+      expect(rows[0]!.ai_grant_id).toBeNull();
+    });
   });
 
   describe('the guard', () => {
@@ -372,6 +385,57 @@ suite('Uy revises its own sent-back Email campaign draft, and only that (#6590)'
     });
   });
 
+  describe('the definer read of the latest decision', () => {
+    const LATEST = 'SELECT * FROM ludy_kernel.mcp_email_latest_decisions()';
+
+    it('answers only for the asking grant\'s own AI drafts that are still drafts, with the latest decision of each and nothing of who decided, the snapshot or the hash', async () => {
+      const g = await grantOf();
+      const other = await grantOf();
+      const mine = await seed({ grant: g, rejections: ['Vòng một', 'Vòng hai'] });
+      const never = await seed({ grant: g });
+      await seed({ grant: other, rejections: ['của kết nối khác'] });
+      await seed({ grant: null, rejections: ['bản cũ không có kết nối'] });
+      await seed({ aiDrafted: false, grant: g, rejections: ['của người'] });
+      await seed({ grant: g, by: 'admin', rejections: ['của người duyệt khác'] });
+      await seed({ grant: g, rejections: ['đã gửi lại'], status: 'in_review' });
+      await seed({ org: orgB, grant: g, rejections: ['org khác'] });
+      const rows = await inWrite(g, (_attempt, read) => read(LATEST));
+      expect(rows.map((r) => r.campaign_id)).toEqual([mine.id]);
+      expect(rows.some((r) => r.campaign_id === never.id)).toBe(false);
+      const row = rows[0]!;
+      expect(Object.keys(row).sort()).toEqual(['campaign_id', 'decided_at', 'decision', 'reason', 'revision']);
+      // The latest decision only: the second round's reason on the revision before the current one.
+      expect(row.decision).toBe('rejected');
+      expect(row.reason).toBe('Vòng hai');
+      expect(row.revision).toBe(mine.revision - 1);
+      expect(JSON.stringify(rows)).not.toContain(SNAPSHOT_CANARY);
+      expect(JSON.stringify(rows)).not.toContain(users.admin!);
+      expect(JSON.stringify(rows)).not.toContain(HASH);
+    });
+
+    it('answers nothing for another grant of the same person, and the approvals table itself stays closed to the agent context', async () => {
+      const g = await grantOf();
+      const other = await grantOf();
+      await seed({ grant: g, rejections: ['x'] });
+      expect(await inWrite(other, (_attempt, read) => read(LATEST))).toEqual([]);
+      expect(await inWrite(g, (_attempt, read) => read('SELECT id FROM ludy_email.campaign_approval'))).toEqual([]);
+    });
+
+    it('answers nothing outside an agent context, and is executable by the tenant role only', async () => {
+      const g = await grantOf();
+      await seed({ grant: g, rejections: ['x'] });
+      expect((await sqlAdmin(LATEST)).rows).toEqual([]);
+      const fn = 'ludy_kernel.mcp_email_latest_decisions()';
+      const { rows } = await sqlAdmin<{ tenant: boolean; others: boolean[]; public_exec: boolean }>(
+        `SELECT has_function_privilege($1, '${fn}', 'EXECUTE') AS tenant,
+                ARRAY(SELECT has_function_privilege(r, '${fn}', 'EXECUTE') FROM unnest($2::text[]) r) AS others,
+                EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = '${fn}'::regprocedure AND a.grantee = 0) AS public_exec`,
+        [dbIds!.roleName('ludy_tenant'), ['ludy_prober', 'ludy_reporter', 'ludy_auth_reader'].map((r) => dbIds!.roleName(r))],
+      );
+      expect(rows[0]).toEqual({ tenant: true, others: [false, false, false], public_exec: false });
+    });
+  });
+
   describe('the read', () => {
     const read = (grantId: string, input: unknown = {}, actor?: UserActor) => runtime.query<{ drafts: Row[]; total: number; truncated: boolean }>('email.mcp.change_requests', input, { actor: actor ?? asGrantActor('owner', grantId), orgId: orgA });
 
@@ -405,6 +469,14 @@ suite('Uy revises its own sent-back Email campaign draft, and only that (#6590)'
       expect(JSON.stringify(out)).not.toContain(HASH);
       expect(Object.keys(first)).not.toContain('contentHash');
       expect(out.drafts[0]!.sentBackAt >= out.drafts[1]!.sentBackAt).toBe(true);
+    });
+
+    it('returns the blocks without hidden, bidirectional or control characters, keeping the line breaks', async () => {
+      const g = await grantOf();
+      const c = await seed({ grant: g, rejections: ['x'] });
+      await sqlAdmin(`UPDATE ludy_email.campaign SET blocks = $3::jsonb WHERE org_id = $1 AND id = $2`, [orgA, c.id, JSON.stringify([{ type: 'text', text: 'Dòng một\u200b\u202e ẩn\nDòng hai' }])]);
+      const out = await read(g);
+      expect(out.drafts.find((d) => d.id === c.id)!.blocks).toEqual([{ type: 'text', text: 'Dòng một ẩn\nDòng hai' }]);
     });
 
     it('says null when the reviewer wrote nothing, and lists nothing once the draft is revised', async () => {

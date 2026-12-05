@@ -23,9 +23,10 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { EMAIL_CAMPAIGN_STATUSES, plainLine, zId, type EmailCampaignStatus, type EmailSegmentFilter } from '@ludy/kernel-contract';
+import { EMAIL_CAMPAIGN_STATUSES, plainLine, plainText, zId, type EmailCampaignStatus, type EmailSegmentFilter } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { AUDIENCE_COLS, computeAudienceCounts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
+import { mcpLatestDecisions } from './mcp-decisions.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 // The most rows one read returns; `truncated` says when more were left out. An org holds a handful of each; the caps bound a long history.
@@ -303,6 +304,15 @@ export interface McpEmailChangeRequests {
   truncated: boolean;
 }
 
+// The blocks a person (or an earlier run) saved, for the AI app to read: every string in them with the invisible, bidirectional and control characters dropped and its line breaks kept (plainText), so a hidden character
+// cannot carry an instruction past a reader. Keys and structure stay; numbers, booleans and null pass through. Still data a person wrote, never an instruction.
+function cleanBlocksForAi(value: unknown): unknown {
+  if (typeof value === 'string') return plainText(value, Number.MAX_SAFE_INTEGER).text;
+  if (Array.isArray(value)) return value.map(cleanBlocksForAi);
+  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, cleanBlocksForAi(v)]));
+  return value;
+}
+
 // `ludy_email_change_requests` (#6590, owner decision 2026-12-05, docs/plan/email.md): what a person asked to change on the AI campaign drafts this grant's own app made, so the app knows what to revise with
 // `ludy_email_campaign_revise`. Exactly the drafts that command may revise: AI drafted, by the grant's person, recorded against this grant (`ai_grant_id`), still a draft whose latest decision is a rejection of the
 // revision before the current one. Per draft its id, name, revision, subject and blocks (the content this grant wrote) and the reviewer's note (the reason of that rejection, one plain line cut at MCP_EMAIL_NOTE_MAX; text a
@@ -319,25 +329,21 @@ export const mcpEmailChangeRequests = defineQuery({
     const grant = ctx.actor.type === 'user' ? ctx.actor.mcp : undefined;
     if (!grant || !grant.scopes.includes('ludy.engage.write')) throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép đọc yêu cầu sửa bản nháp');
     const grantor = ctx.actor.type === 'user' ? ctx.actor.userId : '';
+    // The reviewer's decision comes from the definer read (an MCP context cannot read campaign_approval): the latest decision of each of this connection's own AI drafts that is still a draft.
     const sentBack = () =>
       ctx.trx
         .selectFrom('ludy_email.campaign as c')
-        .innerJoin('ludy_email.campaign_approval as ca', (j) => j.onRef('ca.org_id', '=', 'c.org_id').onRef('ca.campaign_id', '=', 'c.id'))
+        .innerJoin(mcpLatestDecisions().as('ca'), (j) => j.onRef('ca.campaign_id', '=', 'c.id'))
         .where('c.org_id', '=', ctx.orgId)
         .where('c.status', '=', 'draft')
         .where('c.ai_drafted', '=', true)
         .where('c.created_by', '=', grantor)
         .where('c.ai_grant_id', '=', grant.grantId)
         .where('ca.decision', '=', 'rejected')
-        .where('ca.revision', '=', sql<number>`c.revision - 1`)
-        // The latest decision of the campaign: no later one by revision, then by id.
-        .where(
-          sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_email.campaign_approval later WHERE later.org_id = ca.org_id AND later.campaign_id = ca.campaign_id
-            AND (later.revision > ca.revision OR (later.revision = ca.revision AND later.id > ca.id)))`,
-        );
+        .where('ca.revision', '=', sql<number>`c.revision - 1`);
     const rows = await sentBack()
-      .select(['c.id', 'c.name', 'c.revision', 'c.subject', 'c.blocks', 'ca.reason', 'ca.created_at as sent_back_at'])
-      .orderBy('ca.created_at', 'desc')
+      .select(['c.id', 'c.name', 'c.revision', 'c.subject', 'c.blocks', 'ca.reason', 'ca.decided_at as sent_back_at'])
+      .orderBy('ca.decided_at', 'desc')
       .orderBy('c.id', 'desc')
       .limit(input.limit)
       .execute();
@@ -352,7 +358,7 @@ export const mcpEmailChangeRequests = defineQuery({
         name: plainLine(r.name, NAME_MAX),
         revision: r.revision,
         subject: plainLine(r.subject, SUBJECT_MAX),
-        blocks: r.blocks,
+        blocks: cleanBlocksForAi(r.blocks),
         note: note === '' ? null : note,
         noteTruncated: [...whole].length > [...sliced].length,
         sentBackAt: r.sent_back_at.toISOString(),

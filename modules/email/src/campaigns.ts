@@ -68,6 +68,7 @@ import {
 } from './domain/campaigns.ts';
 import { renderEmailTemplate, sampleMergeFields, type MarketingFooterContext } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
+import { mcpLatestDecisions } from './mcp-decisions.ts';
 import { complaintsSupported, deploymentBrandName, deploymentSender } from './settings.ts';
 
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -1044,14 +1045,11 @@ export async function reviseSentBackCampaignDraftRow(
     throw new DomainError('DRAFT_NOT_REVISABLE', 403, 'Chỉ sửa được bản nháp do chính kết nối này tạo', { campaignId: input.id });
   }
   if (meta.revision !== input.revision) throw new DomainError('STALE_REVISION', 409, 'Chiến dịch đã được sửa ở nơi khác, hãy đọc lại yêu cầu sửa', { revision: meta.revision });
+  // An MCP context cannot read campaign_approval (its policy needs a person), so the latest decision comes from the narrow definer read that answers only for this connection's own drafts (#6590).
   const last = await ctx.trx
-    .selectFrom('ludy_email.campaign_approval')
-    .select(['decision', 'revision'])
-    .where('org_id', '=', ctx.orgId)
-    .where('campaign_id', '=', input.id)
-    .orderBy('revision', 'desc')
-    .orderBy('id', 'desc')
-    .limit(1)
+    .selectFrom(mcpLatestDecisions().as('d'))
+    .select(['d.decision', 'd.revision'])
+    .where('d.campaign_id', '=', input.id)
     .executeTakeFirst();
   if (meta.status !== 'draft' || !last || last.decision !== 'rejected' || last.revision !== meta.revision - 1) {
     throw new DomainError('DRAFT_NOT_SENT_BACK', 409, 'Bản nháp chưa được người duyệt gửi lại để sửa', { campaignId: input.id, status: meta.status });
