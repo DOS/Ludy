@@ -254,6 +254,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage11b.sql',
       // #6519 (eSign Slice 11a): org_purge restates the full table list with ludy_sign.reminder_settings added.
       'ludy_kernel_org_purge_sign_reminders.sql',
+      // #6516 (HR Stage 11D S11-4): org_purge restates the full table list with ludy_hr.employee_recognition_discipline deleted ahead of payroll_adjustment_item and payroll_employee.
+      'ludy_kernel_org_purge_stage11d.sql',
     ]);
   });
 });

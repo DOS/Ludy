@@ -133,6 +133,11 @@ import {
   type HrCertificatesPorts,
 } from './hr-certificates-ai.ts';
 import {
+  hrRecognitionDisciplineAi,
+  summarizeEmployeeRecognitionDiscipline,
+  type HrRecognitionDisciplinePorts,
+} from './hr-recognition-discipline-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -181,6 +186,7 @@ import type {
   HrProbationBriefSource,
   HrPulseThemeAiSource,
   HrRaiseImpactSource,
+  HrRecognitionDisciplineAiSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
@@ -973,6 +979,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const recognitionDisciplineAi = hrRecognitionDisciplineAi(
+    conversationReader?.hrRecognitionDisciplineSummary
+      ? {
+          hrRecognitionDisciplineSummary: conversationReader.hrRecognitionDisciplineSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1393,6 +1407,11 @@ export function createRpcHandler(
   const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
     readSource: (input) => runtime.query<HrCertificateComplianceSource>('hr.certificates.compliance_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.certificates.compliance_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrRecognitionDisciplinePorts = (orgId: string, actor: UserActor): HrRecognitionDisciplinePorts => ({
+    readSource: (input) => runtime.query<HrRecognitionDisciplineAiSource>('hr.recognition_discipline.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.recognition_discipline.summary_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2010,6 +2029,10 @@ export function createRpcHandler(
         certificates: {
           list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
         },
+        recognitionDiscipline: {
+          list: os.hr.self.recognitionDiscipline.list.handler(hrQuery('hr.self.recognition_discipline.list')),
+          submitKudos: os.hr.self.recognitionDiscipline.submitKudos.handler(hrCommand('hr.self.kudos.submit')),
+        },
         shifts: {
           list: os.hr.self.shifts.list.handler(hrQuery('hr.self.shifts.list')),
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
@@ -2221,6 +2244,27 @@ export function createRpcHandler(
             summarizeEmployeeCertificates(
               certificatesAi,
               hrCertificatesPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+      },
+      recognitionDiscipline: {
+        list: os.hr.recognitionDiscipline.list.handler(hrQuery('hr.recognition_discipline.list')),
+        create: os.hr.recognitionDiscipline.create.handler(hrCommand('hr.recognition_discipline.create')),
+        linkBonus: os.hr.recognitionDiscipline.linkBonus.handler(hrCommand('hr.recognition_discipline.link_bonus')),
+        expunge: os.hr.recognitionDiscipline.expunge.handler(hrCommand('hr.recognition_discipline.expunge')),
+        revoke: os.hr.recognitionDiscipline.revoke.handler(hrCommand('hr.recognition_discipline.revoke')),
+        summary: os.hr.recognitionDiscipline.summary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeRecognitionDiscipline(
+              recognitionDisciplineAi,
+              hrRecognitionDisciplinePorts(orgId, actor),
               runtime,
               orgId,
               actor,

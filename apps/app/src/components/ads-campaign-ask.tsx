@@ -64,6 +64,7 @@ export function CampaignAsk({
   sourcePostId,
   requests,
   onOpenDraft,
+  focusBrief = false,
 }: {
   account: AdAccountView;
   brief: string;
@@ -72,6 +73,8 @@ export function CampaignAsk({
   sourcePostId: string | null;
   requests: readonly AdsCampaignRequestView[];
   onOpenDraft: (draftId: string) => void;
+  // Opened from a day of the Social calendar (#6575): the words start with that day, so the cursor goes to them.
+  focusBrief?: boolean;
 }) {
   const t = useTranslations('ads');
   const root = useTranslations();
@@ -126,7 +129,7 @@ export function CampaignAsk({
             error={needed && brief.trim() === '' ? t('campaigns.briefNeeded') : undefined}
             className="min-w-64 flex-1"
           >
-            {(control) => <Textarea {...control} rows={3} maxLength={ADS_REQUEST_BRIEF_MAX} placeholder={t('campaigns.briefPlaceholder')} value={brief} onChange={(e) => onBrief(e.target.value)} />}
+            {(control) => <Textarea {...control} autoFocus={focusBrief} rows={3} maxLength={ADS_REQUEST_BRIEF_MAX} placeholder={t('campaigns.briefPlaceholder')} value={brief} onChange={(e) => onBrief(e.target.value)} />}
           </Field>
         </div>
         <div className="flex flex-wrap items-center gap-3">
