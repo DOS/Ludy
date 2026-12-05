@@ -41,7 +41,7 @@ export const zMinutesLinkItems = z.strictObject({ enabled: z.boolean(), items: z
 export type MinutesLinkItems = z.infer<typeof zMinutesLinkItems>;
 
 // Org-wide live links for an owner or admin in Meetings settings (#4952): never holds a token or an email.
-// When the caller cannot read the meeting under RLS, meetingTitle is null and canOpenMeeting is false.
+// When the caller cannot read the meeting under RLS, meetingTitle, views, and firstViewedAt are null and canOpenMeeting is false (ADR-0047).
 export const zOrgMinutesLinkListInput = z.strictObject({});
 export const zOrgMinutesLinkItem = z.strictObject({
   id: zId,
@@ -51,7 +51,7 @@ export const zOrgMinutesLinkItem = z.strictObject({
   createdByName: z.string().nullable(),
   createdAt: z.string(),
   expiresAt: z.string(),
-  views: z.number().int().min(0),
+  views: z.number().int().min(0).nullable(),
   firstViewedAt: z.string().nullable(),
 });
 export type OrgMinutesLinkItem = z.infer<typeof zOrgMinutesLinkItem>;

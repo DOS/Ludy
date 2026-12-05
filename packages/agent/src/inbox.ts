@@ -248,6 +248,8 @@ import {
 import { ExpenseVarianceCoworker } from './expense-variance-coworker.ts';
 import { UnusualEntriesCoworker } from './unusual-entries-coworker.ts';
 import { QuarterSummaryCoworker } from './quarter-summary-coworker.ts';
+import { CitEstimateCoworker } from './cit-estimate-coworker.ts';
+import type { CitEstimateFacts, CitEstimateNoteResult } from './cit-estimate.ts';
 import type { QuarterSummaryNoteFacts, QuarterSummaryNotesResult } from './quarter-summary.ts';
 import { AskBooksCoworker } from './ask-books-coworker.ts';
 import type { AskBooksResult } from './ask-books.ts';
@@ -761,6 +763,7 @@ export class InboxReader {
   private readonly expenseVariance: ExpenseVarianceCoworker;
   private readonly unusualEntries: UnusualEntriesCoworker;
   private readonly quarterSummary: QuarterSummaryCoworker;
+  private readonly citEstimate: CitEstimateCoworker;
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
@@ -769,6 +772,7 @@ export class InboxReader {
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
     this.quarterSummary = new QuarterSummaryCoworker(config);
+    this.citEstimate = new CitEstimateCoworker(config);
     this.askBooks = new AskBooksCoworker(config);
     this.generateLaborCheck = generators.laborCheck ?? createLaborComplianceGenerator(config);
     this.generateRecruitingBrief = generators.recruitingBrief ?? createRecruitingBriefGenerator(config);
@@ -1531,6 +1535,12 @@ export class InboxReader {
    * cause, a promise or advice, or says a direction its row does not have, is dropped, and a set below its floor is dropped whole (quarter-summary.ts). onUsage gets the tokens the call used. */
   quarterSummaryNotes(facts: QuarterSummaryNoteFacts, onUsage?: (usage: AiUsage) => void): Promise<QuarterSummaryNotesResult> {
     return this.quarterSummary.notes(facts, onUsage);
+  }
+
+  /** The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710), at most two sentences, told the worksheet's figures, its one rate and its two dates only; a text that states anything else, names a
+   * quarter, promises, advises, claims a step was done or does not call the figure an estimate is refused as a whole (cit-estimate.ts). onUsage gets the tokens the call used. */
+  citEstimateNote(facts: CitEstimateFacts, onUsage?: (usage: AiUsage) => void): Promise<CitEstimateNoteResult> {
+    return this.citEstimate.note(facts, onUsage);
   }
 
   /** The accounting coworker's choice of one catalogue report and period kind for a question about the books (#5181), from the redacted question only; a choice outside the closed lists is refused whole and a sentence that

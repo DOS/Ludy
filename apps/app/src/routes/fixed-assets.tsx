@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { FixedAsset, UnregisteredAsset } from '@ludy/kernel-contract';
+import type { FixedAsset, FixedAssetDisposal, UnregisteredAsset } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -326,14 +326,43 @@ function DepreciationPanel({ slug, onClose }: { slug: string; onClose: () => voi
   );
 }
 
-// Stops a schedule early (disposed of, written off): the month given is the last that still counts.
-function EndPanel({ asset, onClose }: { asset: FixedAsset; onClose: () => void }) {
+// Stops a schedule early (disposed of, written off): the month given is the last that still counts. A fixed asset disposed of or written off also gets a disposal voucher proposal (#6711): Ly builds it from the
+// books and a person approves it in the inbox; nothing posts here. A prepaid cost only stops.
+function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; onClose: () => void }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
   const [month, setMonth] = useState(asset.lastPostedMonth ?? previousMonth(localToday()));
   const [reason, setReason] = useState('');
+  // Only a fixed asset has a disposal entry; disposal is the common case, so it is the default.
+  const [kind, setKind] = useState<FixedAssetDisposal | 'other'>(asset.kind === 'fixed_asset' ? 'disposed' : 'other');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const hintId = useId();
   const end = useMutation(orpc.fixedAssets.end.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries() }));
+  const proposalId = end.data?.proposalId ?? null;
+
+  if (proposalId) {
+    return (
+      <FormPanel
+        title={t('endTitle', { name: asset.name })}
+        onClose={onClose}
+        footer={
+          <Button type="button" onClick={onClose}>
+            {root('common.close')}
+          </Button>
+        }
+      >
+        <Alert role="status">
+          <AlertDescription>
+            {t('endCreated', { name: asset.name })}{' '}
+            <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
+              {t('viewProposal')}
+            </Link>
+          </AlertDescription>
+        </Alert>
+      </FormPanel>
+    );
+  }
+
   return (
     <FormPanel
       title={t('endTitle', { name: asset.name })}
@@ -342,7 +371,10 @@ function EndPanel({ asset, onClose }: { asset: FixedAsset; onClose: () => void }
       onSubmit={(event) => {
         event.preventDefault();
         if (reason.trim() === '') return;
-        end.mutate({ assetId: asset.id, month, reason: reason.trim(), idempotencyKey }, { onSuccess: onClose });
+        end.mutate(
+          { assetId: asset.id, month, reason: reason.trim(), ...(kind === 'other' ? {} : { disposal: kind }), idempotencyKey },
+          { onSuccess: (done) => (done.proposalId ? undefined : onClose()) },
+        );
       }}
       footer={
         <>
@@ -355,6 +387,23 @@ function EndPanel({ asset, onClose }: { asset: FixedAsset; onClose: () => void }
         </>
       }
     >
+      {asset.kind === 'fixed_asset' && (
+        <label className="block text-xs">
+          <span className="text-subtle-foreground">{t('endKind')}</span>
+          <NativeSelect className="mt-1 w-full" value={kind} aria-describedby={kind !== 'other' ? hintId : undefined} onChange={(e) => setKind(e.target.value as FixedAssetDisposal | 'other')} disabled={end.isPending}>
+            {(['disposed', 'written_off', 'other'] as const).map((k) => (
+              <NativeSelectOption key={k} value={k}>
+                {t(`endKinds.${k}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          {kind !== 'other' && (
+            <span id={hintId} className="mt-1 block text-muted-foreground">
+              {t('endKindHint')}
+            </span>
+          )}
+        </label>
+      )}
       <label className="block text-xs">
         <span className="text-subtle-foreground">{t('endMonth')}</span>
         <DateInput kind="month" className="mt-1 w-full" value={month} onChange={setMonth} />
@@ -469,7 +518,7 @@ export function FixedAssetsPage() {
       {exportXlsx.error && <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>}
       {adding && <AssetFormPanel key={adding.line ? `${adding.line.documentId}-${adding.line.lineNo}` : 'new'} line={adding.line} onClose={() => setAdding(null)} />}
       {depreciating && <DepreciationPanel slug={slug} onClose={() => setDepreciating(false)} />}
-      {ending && <EndPanel key={ending.id} asset={ending} onClose={() => setEnding(null)} />}
+      {ending && <EndPanel key={ending.id} asset={ending} slug={slug} onClose={() => setEnding(null)} />}
       <UnregisteredLines canEnter={canEnter} onEnter={(line) => setAdding({ line })} />
       {assets.isPending ? (
         <TableSkeleton columns={5} />

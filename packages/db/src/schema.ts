@@ -1603,6 +1603,19 @@ export type HrCompOffEntryTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_ATTENDANCE_IMPORT_VENDOR_FORMATS = ['ronald_jack', 'zkteco', 'misa', 'generic'] as const;
+export type HrAttendanceImportVendorFormat = (typeof HR_ATTENDANCE_IMPORT_VENDOR_FORMATS)[number];
+export const HR_ATTENDANCE_IMPORT_BATCH_STATUSES = ['preview', 'committed', 'rejected'] as const;
+export type HrAttendanceImportBatchStatus = (typeof HR_ATTENDANCE_IMPORT_BATCH_STATUSES)[number];
+export type HrAttendanceImportBatchTable = Refine<
+  G.HrAttendanceImportBatchTable,
+  {
+    vendor_format: ColumnType<HrAttendanceImportVendorFormat, HrAttendanceImportVendorFormat, never>;
+    status: Generated<HrAttendanceImportBatchStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrAttendanceLogTable = Refine<
   G.HrAttendanceLogTable,
   {
@@ -2728,6 +2741,7 @@ type Refined = Tables<{
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
+  'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;

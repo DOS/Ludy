@@ -142,6 +142,7 @@ export interface LudyFinanceSchema {
 
 export interface LudyHrSchema {
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
+  'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
@@ -2499,6 +2500,28 @@ export interface HrAttendanceCorrectionRequestTable {
   final_acted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   decision_note: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.attendance_import_batch */
+export interface HrAttendanceImportBatchTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  vendor_format: ColumnType<string, string, NotGranted>;
+  source_filename: ColumnType<string, string, NotGranted>;
+  file_sha256: ColumnType<string, string, NotGranted>;
+  period_month: string | null;
+  total_rows: Generated<number>;
+  matched_employees: Generated<number>;
+  imported_logs: Generated<number>;
+  skipped_duplicates: Generated<number>;
+  anomaly_count: Generated<number>;
+  error_count: Generated<number>;
+  status: Generated<string>;
+  imported_by: ColumnType<string | null, string | null, NotGranted>;
+  committed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

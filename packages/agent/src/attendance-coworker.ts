@@ -67,6 +67,20 @@ export interface AttendanceCompensatoryOverlapItem {
   source: 'leave_request' | 'shift_assignment' | 'overtime_request';
 }
 
+export type AttendanceImportAnomalyKind =
+  | 'missing_checkout'
+  | 'unmatched_code'
+  | 'exceeds_24h'
+  | 'locked_period';
+
+export interface AttendanceImportAnomalyItem {
+  rowNumber: number;
+  employeeId?: string | null | undefined;
+  employeeName?: string | null | undefined;
+  workDate: string | null;
+  kind: AttendanceImportAnomalyKind;
+}
+
 export const ATTENDANCE_SUMMARY_MAX = 360;
 export const ATTENDANCE_HIGHLIGHT_MAX = 200;
 export const ATTENDANCE_HIGHLIGHTS_MAX = 6;
@@ -80,6 +94,7 @@ export interface AttendanceAnomalyNarrateInput {
   annualCapHours?: 200 | 300 | undefined;
   ytdOvertimeAlerts?: readonly AttendanceYtdOvertimeAlertItem[] | undefined;
   compensatoryWorkdayOverlaps?: readonly AttendanceCompensatoryOverlapItem[] | undefined;
+  importAnomalies?: readonly AttendanceImportAnomalyItem[] | undefined;
 }
 
 export interface AttendanceAnomalyNarrateResult {
@@ -125,6 +140,7 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   const pendingCorrections = input.pendingCorrections ?? [];
   const ytdOvertimeAlerts = input.ytdOvertimeAlerts ?? [];
   const compensatoryOverlaps = input.compensatoryWorkdayOverlaps ?? [];
+  const importAnomalies = input.importAnomalies ?? [];
   const cleanCount = pendingCorrections.filter((c) => c.cleanMatch).length;
   const unverifiedCount = pendingCorrections.length - cleanCount;
 
@@ -132,7 +148,8 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
     input.anomalies.length === 0 &&
     pendingCorrections.length === 0 &&
     ytdOvertimeAlerts.length === 0 &&
-    compensatoryOverlaps.length === 0
+    compensatoryOverlaps.length === 0 &&
+    importAnomalies.length === 0
   ) {
     return {
       summary:
@@ -196,6 +213,29 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   if (compensatoryOverlaps.length > 0) {
     partsVi.push(`${compensatoryOverlaps.length} đơn trùng ngày làm bù của công ty`);
     partsEn.push(`${compensatoryOverlaps.length} request(s) overlapping compensatory workday(s)`);
+  }
+  const importCounts: Record<AttendanceImportAnomalyKind, number> = {
+    missing_checkout: 0,
+    unmatched_code: 0,
+    exceeds_24h: 0,
+    locked_period: 0,
+  };
+  for (const item of importAnomalies) importCounts[item.kind] += 1;
+  if (importCounts.missing_checkout > 0) {
+    partsVi.push(`${importCounts.missing_checkout} dòng nhập máy công thiếu check-out`);
+    partsEn.push(`${importCounts.missing_checkout} imported row(s) missing check-out`);
+  }
+  if (importCounts.unmatched_code > 0) {
+    partsVi.push(`${importCounts.unmatched_code} dòng chưa khớp mã/email nhân viên`);
+    partsEn.push(`${importCounts.unmatched_code} row(s) with unmatched employee code/email`);
+  }
+  if (importCounts.exceeds_24h > 0) {
+    partsVi.push(`${importCounts.exceeds_24h} dòng vượt quá 24 giờ`);
+    partsEn.push(`${importCounts.exceeds_24h} row(s) exceeding 24h`);
+  }
+  if (importCounts.locked_period > 0) {
+    partsVi.push(`${importCounts.locked_period} dòng rơi vào kỳ lương đã khóa`);
+    partsEn.push(`${importCounts.locked_period} row(s) in locked payroll period`);
   }
 
   const summary =
@@ -285,6 +325,26 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
     }
     highlights.push(normalizeSentence(`${a.employeeName} (${a.workDate}): ${label}`, ATTENDANCE_HIGHLIGHT_MAX));
   }
+  for (const imp of importAnomalies) {
+    if (highlights.length >= ATTENDANCE_HIGHLIGHTS_MAX) break;
+    const who = imp.employeeName ? imp.employeeName : input.language === 'vi' ? `Dòng ${imp.rowNumber}` : `Row ${imp.rowNumber}`;
+    const datePart = imp.workDate ? ` (${imp.workDate})` : '';
+    const impLabel =
+      input.language === 'vi'
+        ? {
+            missing_checkout: 'Thiếu check-out từ máy chấm công',
+            unmatched_code: 'Mã/email chưa khớp hồ sơ nhân viên',
+            exceeds_24h: 'Thời lượng vào-ra vượt quá 24 giờ',
+            locked_period: 'Kỳ lương đã khóa',
+          }[imp.kind]
+        : {
+            missing_checkout: 'Missing check-out from attendance machine',
+            unmatched_code: 'Unmatched employee code/email',
+            exceeds_24h: 'Shift span exceeds 24 hours',
+            locked_period: 'Locked payroll period',
+          }[imp.kind];
+    highlights.push(normalizeSentence(`${who}${datePart}: ${impLabel}`, ATTENDANCE_HIGHLIGHT_MAX));
+  }
   return { summary: normalizeSentence(summary, ATTENDANCE_SUMMARY_MAX), highlights };
 }
 
@@ -293,6 +353,7 @@ function buildAliases(
   pendingCorrections: readonly AttendancePendingCorrectionItem[] = [],
   ytdOvertimeAlerts: readonly AttendanceYtdOvertimeAlertItem[] = [],
   compensatoryOverlaps: readonly AttendanceCompensatoryOverlapItem[] = [],
+  importAnomalies: readonly AttendanceImportAnomalyItem[] = [],
 ): {
   aliasByEmployeeId: Map<string, string>;
   realNameByAlias: Map<string, string>;
@@ -310,6 +371,11 @@ function buildAliases(
   }
   for (const ov of compensatoryOverlaps) {
     if (!uniqueEmployees.has(ov.employeeId)) uniqueEmployees.set(ov.employeeId, ov.employeeName);
+  }
+  for (const imp of importAnomalies) {
+    if (imp.employeeId && imp.employeeName && !uniqueEmployees.has(imp.employeeId)) {
+      uniqueEmployees.set(imp.employeeId, imp.employeeName);
+    }
   }
   const entries = [...uniqueEmployees.entries()].slice(0, ATTENDANCE_ALIASES_MAX);
   for (let i = entries.length - 1; i > 0; i -= 1) {
@@ -371,11 +437,13 @@ export async function reviewAttendanceAnomalies(
   const pendingCorrections = input.pendingCorrections ?? [];
   const ytdOvertimeAlerts = input.ytdOvertimeAlerts ?? [];
   const compensatoryOverlaps = input.compensatoryWorkdayOverlaps ?? [];
+  const importAnomalies = input.importAnomalies ?? [];
   if (
     input.anomalies.length === 0 &&
     pendingCorrections.length === 0 &&
     ytdOvertimeAlerts.length === 0 &&
-    compensatoryOverlaps.length === 0
+    compensatoryOverlaps.length === 0 &&
+    importAnomalies.length === 0
   ) {
     return { ...fallback, ai: { ok: false, reason: options.aiDisabledReason ?? 'off' } };
   }
@@ -391,6 +459,7 @@ export async function reviewAttendanceAnomalies(
     pendingCorrections,
     ytdOvertimeAlerts,
     compensatoryOverlaps,
+    importAnomalies,
   );
   const items = input.anomalies
     .filter((a) => aliasByEmployeeId.has(a.employeeId))
@@ -432,6 +501,20 @@ export async function reviewAttendanceAnomalies(
       workDate: ov.workDate,
       source: ov.source,
     }));
+  const importClusterItems = importAnomalies.slice(0, ATTENDANCE_ALIASES_MAX).map((imp) => ({
+    rowNumber: imp.rowNumber,
+    ...(imp.employeeId && aliasByEmployeeId.has(imp.employeeId)
+      ? { alias: aliasByEmployeeId.get(imp.employeeId)! }
+      : {}),
+    ...(imp.workDate ? { workDate: imp.workDate } : {}),
+    kind: imp.kind,
+  }));
+  const importKindCounts = {
+    missing_checkout: importAnomalies.filter((i) => i.kind === 'missing_checkout').length,
+    unmatched_code: importAnomalies.filter((i) => i.kind === 'unmatched_code').length,
+    exceeds_24h: importAnomalies.filter((i) => i.kind === 'exceeds_24h').length,
+    locked_period: importAnomalies.filter((i) => i.kind === 'locked_period').length,
+  };
   const cleanCorrectionCount = pendingCorrections.filter((c) => c.cleanMatch).length;
 
   const prompt = JSON.stringify({
@@ -456,6 +539,13 @@ export async function reviewAttendanceAnomalies(
       ? {
           compensatoryWorkdayOverlapsTotal: overlapItems.length,
           compensatoryWorkdayOverlaps: overlapItems,
+        }
+      : {}),
+    ...(importClusterItems.length > 0
+      ? {
+          importAnomaliesTotal: importAnomalies.length,
+          importKindCounts,
+          importAnomalies: importClusterItems,
         }
       : {}),
   });
