@@ -5650,19 +5650,19 @@ export interface ProjectsProjectColumnTable {
 
 /** ludy_projects.project_custom_field */
 export interface ProjectsProjectCustomFieldTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  project_id: ColumnType<string, string, NotGranted>;
-  key: ColumnType<string, string, NotGranted>;
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  key: string;
   name: string;
-  field_type: ColumnType<string, string, NotGranted>;
-  options: ColumnType<unknown | null, string | null | undefined, string | null>;
+  field_type: string;
+  options: ColumnType<unknown, string | null | undefined, string | null>;
   show_on_card: Generated<boolean>;
   show_in_portal: Generated<boolean>;
   position: Generated<number>;
-  archived_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
@@ -5800,18 +5800,18 @@ export interface ProjectsProjectTable {
 
 /** ludy_projects.project_task_field_value */
 export interface ProjectsProjectTaskFieldValueTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  project_id: ColumnType<string, string, NotGranted>;
-  task_id: ColumnType<string, string, NotGranted>;
-  field_id: ColumnType<string, string, NotGranted>;
-  text_value: ColumnType<string | null, string | null | undefined, string | null>;
-  numeric_value: ColumnType<string | null, string | null | undefined, string | null>;
-  currency_code: ColumnType<string | null, string | null | undefined, string | null>;
-  date_value: ColumnType<string | null, string | null | undefined, string | null>;
-  bool_value: ColumnType<boolean | null, boolean | null | undefined, boolean | null>;
-  option_keys: ColumnType<string[] | null, string[] | null | undefined, string[] | null>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  task_id: string;
+  field_id: string;
+  text_value: string | null;
+  numeric_value: string | null;
+  currency_code: string | null;
+  date_value: string | null;
+  bool_value: boolean | null;
+  option_keys: string[] | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

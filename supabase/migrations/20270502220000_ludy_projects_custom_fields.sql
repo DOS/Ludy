@@ -70,10 +70,32 @@ BEGIN
     EXECUTE 'REVOKE ALL ON TABLE ludy_projects.project_custom_field FROM authenticated';
   END IF;
 END $$;
-REVOKE UPDATE ON TABLE ludy_projects.project_custom_field FROM ludy_tenant;
-GRANT SELECT, INSERT, DELETE ON TABLE ludy_projects.project_custom_field TO ludy_tenant;
-GRANT UPDATE (name, options, show_on_card, show_in_portal, position, archived_at, updated_at)
-  ON TABLE ludy_projects.project_custom_field TO ludy_tenant;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_projects.project_custom_field TO ludy_tenant;
+
+CREATE OR REPLACE FUNCTION ludy_projects.project_custom_field_immutable_guard() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.org_id IS DISTINCT FROM OLD.org_id
+     OR NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.project_id IS DISTINCT FROM OLD.project_id
+     OR NEW.key IS DISTINCT FROM OLD.key
+     OR NEW.field_type IS DISTINCT FROM OLD.field_type
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at
+     OR (NEW.created_by IS DISTINCT FROM OLD.created_by AND NEW.created_by IS NOT NULL) THEN
+    RAISE EXCEPTION 'PROJECT_CUSTOM_FIELD_IMMUTABLE_COLUMNS' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ludy_projects.project_custom_field_immutable_guard()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS project_custom_field_immutable_guard ON ludy_projects.project_custom_field;
+CREATE TRIGGER project_custom_field_immutable_guard
+  BEFORE UPDATE ON ludy_projects.project_custom_field
+  FOR EACH ROW EXECUTE FUNCTION ludy_projects.project_custom_field_immutable_guard();
 
 DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.project_custom_field;
 CREATE POLICY briefing_sealed_closed ON ludy_projects.project_custom_field
@@ -143,6 +165,9 @@ CREATE TABLE IF NOT EXISTS ludy_projects.project_task_field_value (
 CREATE INDEX IF NOT EXISTS project_task_field_value_project_field_idx
   ON ludy_projects.project_task_field_value (org_id, project_id, field_id, task_id);
 
+CREATE INDEX IF NOT EXISTS project_task_field_value_project_task_idx
+  ON ludy_projects.project_task_field_value (org_id, project_id, task_id);
+
 CREATE INDEX IF NOT EXISTS project_task_field_value_task_idx
   ON ludy_projects.project_task_field_value (org_id, task_id);
 
@@ -158,10 +183,31 @@ BEGIN
     EXECUTE 'REVOKE ALL ON TABLE ludy_projects.project_task_field_value FROM authenticated';
   END IF;
 END $$;
-REVOKE UPDATE ON TABLE ludy_projects.project_task_field_value FROM ludy_tenant;
-GRANT SELECT, INSERT, DELETE ON TABLE ludy_projects.project_task_field_value TO ludy_tenant;
-GRANT UPDATE (text_value, numeric_value, currency_code, date_value, bool_value, option_keys, updated_at)
-  ON TABLE ludy_projects.project_task_field_value TO ludy_tenant;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_projects.project_task_field_value TO ludy_tenant;
+
+CREATE OR REPLACE FUNCTION ludy_projects.project_task_field_value_immutable_guard() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.org_id IS DISTINCT FROM OLD.org_id
+     OR NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.project_id IS DISTINCT FROM OLD.project_id
+     OR NEW.task_id IS DISTINCT FROM OLD.task_id
+     OR NEW.field_id IS DISTINCT FROM OLD.field_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'PROJECT_TASK_FIELD_VALUE_IMMUTABLE_COLUMNS' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ludy_projects.project_task_field_value_immutable_guard()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS project_task_field_value_immutable_guard ON ludy_projects.project_task_field_value;
+CREATE TRIGGER project_task_field_value_immutable_guard
+  BEFORE UPDATE ON ludy_projects.project_task_field_value
+  FOR EACH ROW EXECUTE FUNCTION ludy_projects.project_task_field_value_immutable_guard();
 
 DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.project_task_field_value;
 CREATE POLICY briefing_sealed_closed ON ludy_projects.project_task_field_value

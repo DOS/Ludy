@@ -5035,46 +5035,7 @@ export const personalDataErase = defineCommand({
                                               SELECT pg_catalog.jsonb_object_agg(
                                                 kv.key,
                                                 CASE
-                                                  WHEN kv.key = 'customFields'
-                AND pg_catalog.jsonb_typeof(kv.value) = 'array'
-              THEN COALESCE(
-                (
-                  SELECT pg_catalog.jsonb_agg(
-                    CASE
-                      WHEN pg_catalog.jsonb_typeof(c.cond) = 'object'
-                        AND pg_catalog.jsonb_typeof(c.cond -> 'value') = 'string'
-                        AND ${freeTextMatch(probe, sql`c.cond ->> 'value'`)}
-                      THEN pg_catalog.jsonb_set(c.cond, '{value}', pg_catalog.to_jsonb(${freeTextRedact(probe, sql`c.cond ->> 'value'`, mark)}))
-                      WHEN pg_catalog.jsonb_typeof(c.cond) = 'object'
-                        AND pg_catalog.jsonb_typeof(c.cond -> 'value') = 'array'
-                      THEN pg_catalog.jsonb_set(
-                        c.cond,
-                        '{value}',
-                        COALESCE(
-                          (
-                            SELECT pg_catalog.jsonb_agg(
-                              CASE
-                                WHEN pg_catalog.jsonb_typeof(el.val) = 'string'
-                                  AND ${freeTextMatch(probe, sql`(el.val #>> '{}')`)}
-                                THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(el.val #>> '{}')`, mark)})
-                                ELSE el.val
-                              END
-                              ORDER BY el.ord
-                            )
-                            FROM pg_catalog.jsonb_array_elements(c.cond -> 'value') WITH ORDINALITY AS el(val, ord)
-                          ),
-                          '[]'::jsonb
-                        )
-                      )
-                      ELSE c.cond
-                    END
-                    ORDER BY c.ord
-                  )
-                  FROM pg_catalog.jsonb_array_elements(kv.value) WITH ORDINALITY AS c(cond, ord)
-                ),
-                '[]'::jsonb
-              )
-              WHEN pg_catalog.jsonb_typeof(kv.value) = 'string' AND ${rmActionObjValMatch}
+                                                  WHEN pg_catalog.jsonb_typeof(kv.value) = 'string' AND ${rmActionObjValMatch}
                                                     THEN pg_catalog.to_jsonb(${rmActionObjValRedact})
                                                   ELSE kv.value
                                                 END
