@@ -9,6 +9,7 @@ import {
   HR_ATTENDANCE_IMPORT_MAX_BYTES,
   HR_ATTENDANCE_IMPORT_MAX_ROWS,
   HR_ATTENDANCE_IMPORT_VENDOR_INPUTS,
+  vietnamMonth,
   type HrAttendanceImportAnomaliesBriefResult,
   type HrAttendanceImportBatchView,
   type HrAttendanceImportCommitResult,
@@ -181,7 +182,7 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
     mutationFn: async () => {
       if (!preview) throw new Error(t('noCommitRows'));
       return client.hr.attendance.import.anomaliesBrief({
-        month: preview.periodMonth ?? new Date().toISOString().slice(0, 7),
+        month: preview.periodMonth ?? vietnamMonth(new Date()),
         legalEntityId: preview.legalEntityId,
         lang: locale === 'en' ? 'en' : 'vi',
         importAnomalies: preview.importAnomalies,
@@ -260,6 +261,7 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
 
       {fileError && <ErrorText>{fileError}</ErrorText>}
       {commitMut.error && <ErrorText>{errorMessage(commitMut.error)}</ErrorText>}
+      {askLyMut.error && <ErrorText>{errorMessage(askLyMut.error)}</ErrorText>}
 
       {commitResult && (
         <div

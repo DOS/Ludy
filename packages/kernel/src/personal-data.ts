@@ -762,6 +762,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.leave_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's note on an employee's leave request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.leave_request.hospital_discharge_on': { kind: 'other', handling: 'erase', reason: "An employee's optional BHXH hospital discharge date on a sickness/maternity leave request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.leave_request.bhxh_certificate_no': { kind: 'other', handling: 'erase', reason: "An employee's optional BHXH certificate reference on a sickness/maternity leave request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.attendance_import_batch.source_filename': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: 'Uploaded attendance machine file name on an import batch (no employee FK, immutable under attendance_import_batch_write_guard, deleted on org purge)',
+  },
   'ludy_hr.attendance_log.note': { kind: 'other', handling: 'erase', reason: "An employee's or HR admin's free-text note on a daily attendance log; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_correction_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text attendance correction reason; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.attendance_correction_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on an employee's attendance correction request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },

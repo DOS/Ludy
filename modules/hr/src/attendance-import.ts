@@ -10,6 +10,7 @@ import {
   HR_ATTENDANCE_IMPORT_MAX_ROWS,
   auditValue,
   tableWrite,
+  vietnamDate,
   vietnamToday,
   zHrAttendanceImportBatchesAsk,
   zHrAttendanceImportCommitInput,
@@ -965,6 +966,12 @@ export const attendanceImportPreview = defineQuery({
           matchedEmp = empById.get(trimmedCode);
         } else {
           matchedEmp = empByEmail.get(trimmedCode);
+          if (!matchedEmp && !trimmedCode.includes('@') && c.rawName) {
+            const byName = empByName.get(normalizeName(c.rawName));
+            if (byName && byName.length === 1) {
+              matchedEmp = byName[0];
+            }
+          }
         }
       } else if (c.rawName) {
         const byName = empByName.get(normalizeName(c.rawName));
@@ -1241,6 +1248,15 @@ export const attendanceImportCommit = defineCommand({
     const uid = await assertAttendanceAdmin(ctx);
     const legalEntityId = await resolveEntity(ctx.trx, ctx.orgId, parsed.legalEntityId);
 
+    // Serialize concurrent import commits on the legal entity row so SHA-256 and log dedupe never race on 23505.
+    await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
+      .forUpdate()
+      .executeTakeFirst();
+
     // 1. Check SHA-256 batch idempotency under entity lock
     const existingBatch = await ctx.trx
       .selectFrom('ludy_hr.attendance_import_batch')
@@ -1334,6 +1350,20 @@ export const attendanceImportCommit = defineCommand({
     for (const row of parsed.rows) {
       const checkedInAt = new Date(row.checkedInAt);
       const checkedOutAt = row.checkedOutAt ? new Date(row.checkedOutAt) : null;
+      if (vietnamDate(checkedInAt) !== row.workDate) {
+        throw new DomainError(
+          'HR_ATTENDANCE_DATE_MISMATCH',
+          422,
+          `Dòng ${row.rowNumber}: ngày làm việc không khớp giờ check-in theo múi giờ Việt Nam`,
+        );
+      }
+      if (checkedOutAt && checkedOutAt.getTime() < checkedInAt.getTime()) {
+        throw new DomainError(
+          'HR_ATTENDANCE_TIME_INVALID',
+          422,
+          `Dòng ${row.rowNumber}: giờ check-out không thể sớm hơn giờ check-in`,
+        );
+      }
       if (checkedOutAt && checkedOutAt.getTime() - checkedInAt.getTime() > MAX_SPAN_MS) {
         throw new DomainError(
           'HR_ATTENDANCE_EXCEEDS_24H',
@@ -1348,7 +1378,21 @@ export const attendanceImportCommit = defineCommand({
       }
       seenInCommit.add(key);
 
-      await ctx.trx
+      // Always recompute worked_minutes and status server-side from timestamps (never trust client figures).
+      const computedWorkedMinutes = checkedOutAt
+        ? Math.min(1440, Math.max(0, Math.floor((checkedOutAt.getTime() - checkedInAt.getTime()) / 60_000)))
+        : null;
+      const computedStatus: 'present' | 'half_day' | 'missing_checkout' =
+        computedWorkedMinutes === null
+          ? 'missing_checkout'
+          : computedWorkedMinutes >= HALF_DAY_THRESHOLD_MINUTES
+            ? 'present'
+            : 'half_day';
+      const cleanNote = row.note
+        ? neutralizeSpreadsheetCell(row.note).slice(0, 500)
+        : `Nhập máy chấm công (${parsed.vendorFormat})`;
+
+      const inserted = await ctx.trx
         .insertInto('ludy_hr.attendance_log')
         .values({
           org_id: ctx.orgId,
@@ -1358,40 +1402,59 @@ export const attendanceImportCommit = defineCommand({
           checked_in_at: checkedInAt,
           checked_out_at: checkedOutAt,
           check_in_method: 'manual',
-          worked_minutes: row.workedMinutes,
-          status: row.status,
-          note: row.note ?? `Nhập máy chấm công (${parsed.vendorFormat})`,
+          worked_minutes: computedWorkedMinutes,
+          status: computedStatus,
+          note: cleanNote,
           created_by: uid,
           updated_at: ctx.now,
         })
-        .execute();
-      importedLogs += 1;
+        .onConflict((oc) => oc.columns(['org_id', 'employee_id', 'work_date']).doNothing())
+        .returning(['id'])
+        .executeTakeFirst();
+      if (inserted) {
+        importedLogs += 1;
+      } else {
+        skippedDuplicates += 1;
+      }
     }
 
     const safeFilename = neutralizeSpreadsheetCell(parsed.sourceFilename).slice(0, 255);
     const periodMonth = parsed.periodMonth ?? targetMonths[0] ?? null;
-    const [batch] = await ctx.trx
-      .insertInto('ludy_hr.attendance_import_batch')
-      .values({
-        org_id: ctx.orgId,
-        legal_entity_id: legalEntityId,
-        vendor_format: parsed.vendorFormat,
-        source_filename: safeFilename,
-        file_sha256: parsed.fileSha256,
-        period_month: periodMonth,
-        total_rows: parsed.totalRows,
-        matched_employees: uniqueEmpIds.length,
-        imported_logs: importedLogs,
-        skipped_duplicates: skippedDuplicates,
-        anomaly_count: parsed.anomalyCount,
-        error_count: parsed.errorCount,
-        status: 'committed',
-        imported_by: uid,
-        committed_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .returningAll()
-      .execute();
+    let batch;
+    try {
+      const [insertedBatch] = await ctx.trx
+        .insertInto('ludy_hr.attendance_import_batch')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: legalEntityId,
+          vendor_format: parsed.vendorFormat,
+          source_filename: safeFilename,
+          file_sha256: parsed.fileSha256,
+          period_month: periodMonth,
+          total_rows: parsed.totalRows,
+          matched_employees: uniqueEmpIds.length,
+          imported_logs: importedLogs,
+          skipped_duplicates: skippedDuplicates,
+          anomaly_count: parsed.anomalyCount,
+          error_count: parsed.errorCount,
+          status: 'committed',
+          imported_by: uid,
+          committed_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returningAll()
+        .execute();
+      batch = insertedBatch;
+    } catch (error: unknown) {
+      if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505') {
+        throw new DomainError(
+          'HR_ATTENDANCE_IMPORT_DUPLICATE_BATCH',
+          409,
+          'Tệp chấm công này (cùng mã SHA-256) đã được nhập vào hệ thống trước đó',
+        );
+      }
+      throw error;
+    }
 
     ctx.audit({
       batchId: batch!.id,

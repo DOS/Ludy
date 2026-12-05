@@ -494,9 +494,83 @@ suite('HR Stage 12D attendance machine Excel/CSV punch import & reconcile (#6673
       }),
     ).rejects.toMatchObject({ code: 'HR_PAYROLL_PERIOD_LOCKED', status: 409 });
 
+    // 8b. Numeric machine badge fallback to unique display name in preview
+    const badgePreview = await o.query<HrAttendanceImportPreviewResult>(o.admin, 'hr.attendance.import.preview', {
+      fileType: 'csv',
+      vendorFormat: 'ronald_jack',
+      fileName: 'badge-fallback.csv',
+      csvText: 'Mã CC,Tên nhân viên,Ngày,Giờ vào,Giờ ra\n00042,Nguyễn Văn An,2026-11-18,08:00,17:30',
+    });
+    expect(badgePreview.readyCount).toBe(1);
+    expect(badgePreview.previewRows[0]?.employeeId).toBe(empA);
+
+    // 8c. Direct commit hardening: workDate vs VN checkedInAt mismatch rejected 422; forged workedMinutes/status recalculated server-side; note formula-neutralized
+    await expect(
+      o.exec(o.admin, 'hr.attendance.import.commit', {
+        legalEntityId: o.defaultLeId,
+        vendorFormat: 'generic',
+        sourceFilename: 'forged-date.csv',
+        fileSha256: createHash('sha256').update('forged-date-1').digest('hex'),
+        periodMonth: '2026-11',
+        totalRows: 1,
+        skippedDuplicates: 0,
+        anomalyCount: 0,
+        errorCount: 0,
+        rows: [
+          {
+            rowNumber: 2,
+            employeeId: empA,
+            workDate: '2026-11-18',
+            checkedInAt: '2026-10-15T01:00:00.000Z',
+            checkedOutAt: '2026-10-15T10:30:00.000Z',
+            workedMinutes: 570,
+            status: 'present',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_DATE_MISMATCH', status: 422 });
+
+    const directSha = createHash('sha256').update('direct-forged-note-1').digest('hex');
+    await o.exec<HrAttendanceImportCommitResult>(o.admin, 'hr.attendance.import.commit', {
+      legalEntityId: o.defaultLeId,
+      vendorFormat: 'generic',
+      sourceFilename: 'direct-hardening.csv',
+      fileSha256: directSha,
+      periodMonth: '2026-11',
+      totalRows: 1,
+      skippedDuplicates: 0,
+      anomalyCount: 0,
+      errorCount: 0,
+      rows: [
+        {
+          rowNumber: 2,
+          employeeId: empA,
+          workDate: '2026-11-18',
+          checkedInAt: '2026-11-18T01:00:00.000Z',
+          checkedOutAt: '2026-11-18T03:00:00.000Z', // 120 minutes -> half_day
+          workedMinutes: 999,
+          status: 'present',
+          note: '=CMD("calc")',
+        },
+      ],
+    });
+    const hardenedLog = (
+      await adminPool.query<{ worked_minutes: number | null; status: string; note: string | null }>(
+        `SELECT worked_minutes, status, note
+           FROM ludy_hr.attendance_log
+          WHERE org_id = $1 AND employee_id = $2 AND work_date = '2026-11-18'`,
+        [o.orgId, empA],
+      )
+    ).rows[0];
+    expect(hardenedLog).toEqual({
+      worked_minutes: 120,
+      status: 'half_day',
+      note: '\'=CMD("calc")',
+    });
+
     // 9. Batch history & cross-org isolation
     const batches = await o.query<HrAttendanceImportBatchesResult>(o.admin, 'hr.attendance.import.batches', {});
-    expect(batches.batches).toHaveLength(3);
+    expect(batches.batches).toHaveLength(4);
     const o2Batches = await o2.query<HrAttendanceImportBatchesResult>(o2.owner, 'hr.attendance.import.batches', {});
     expect(o2Batches.batches).toEqual([]);
 
