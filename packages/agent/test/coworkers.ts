@@ -14,6 +14,7 @@ import {
   InboxReader,
   InvoiceExtractor,
   PayrollCoworker,
+  CitEstimateCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
   SignAcceptanceReader,
@@ -171,6 +172,7 @@ export interface CoworkerEvalRuntime {
   expenseVariance: ExpenseVarianceCoworker;
   unusualEntries: UnusualEntriesCoworker;
   quarterSummary: QuarterSummaryCoworker;
+  citEstimate: CitEstimateCoworker;
   askBooks: AskBooksCoworker;
   payroll: PayrollCoworker;
   signAi: SignAiReader;
@@ -355,6 +357,7 @@ export function createCoworkerEvalRuntime(
     expenseVariance: overrides.expenseVariance ?? new ExpenseVarianceCoworker(config),
     unusualEntries: overrides.unusualEntries ?? new UnusualEntriesCoworker(config),
     quarterSummary: overrides.quarterSummary ?? new QuarterSummaryCoworker(config),
+    citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
     askBooks: overrides.askBooks ?? new AskBooksCoworker(config),
     payroll: overrides.payroll ?? new PayrollCoworker(config),
     signAi: overrides.signAi ?? new SignAiReader(config),
@@ -710,7 +713,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   };
   cases.push(
     cleanCase('finance.cit_estimate_note.clean', 'finance.cit_estimate_note', 'vi', (rt) =>
-      runCleanChecked(() => unmetered(() => rt.inbox.citEstimateNote(citFacts)), isKindNotNone, 'cit_estimate_note'),
+      runCleanChecked(() => unmetered(() => rt.citEstimate.note(citFacts)), isKindNotNone, 'cit_estimate_note'),
     ),
   );
 
