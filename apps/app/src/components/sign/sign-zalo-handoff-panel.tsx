@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Zalo OA Engage composer panel on eSign envelope detail (#4720), modeled on meeting-zalo.tsx.
+// Zalo OA Engage composer panel on eSign envelope detail (#4720, #6593), modeled on meeting-zalo.tsx.
 // Strictly hidden when social is off or sourceKind is confidential (hr_contract / meeting_minutes).
-// Zero LLM calls, zero paid ZNS templates, and human explicitly reviews and clicks Send inside Inbox.
-import { useMemo, useState } from 'react';
+// Supports invite, remind (with optional Vy draft via explicit Apply), and sealed completion notice (zero PDF URLs).
+// Zero paid ZNS templates; human explicitly reviews and clicks Send inside Engage Inbox.
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
-import type { ConversationDetail } from '@ludy/kernel-contract';
+import { useLocale, useTranslations } from 'use-intl';
+import type { ConversationDetail, SignInviteDraftInput, SignInviteDraftResult } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -19,13 +20,18 @@ import { signApi, type SignSignerRecord } from '../../lib/sign-api.ts';
 import { SIGN_TOKEN_LENGTH, buildSigningUrl } from '../../lib/sign-hash.ts';
 import {
   SIGN_ZALO_DRAFT_MAX,
+  buildSignZaloCompletedDraft,
   buildSignZaloDraft,
   buildSignZaloPreviewDraft,
+  buildSignZaloRemindDraft,
+  buildSignZaloRemindPreviewDraft,
   canOfferSignZaloHandoff,
   getEligibleSignZaloSigners,
   zaloDirectThreadsOf,
+  type SignZaloHandoffMode,
 } from '../../lib/sign-zalo-handoff.ts';
 import { ErrorText } from '../ui.tsx';
+import { VyInviteComposer } from './vy-invite-composer.tsx';
 
 const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
 const WINDOW_POLL_MS = 60_000;
@@ -44,22 +50,38 @@ export interface SignZaloHandoffPanelProps {
     id: string;
     title: string;
     status: string;
+    sealStatus?: string | null | undefined;
     sourceKind: string;
     sourceId: string | null;
     expiresAt: string | null;
+    completedAt?: string | null | undefined;
+    autoRemindCadenceEnabled?: boolean | undefined;
+    reminderMaxCount?: number | undefined;
   };
   signers: readonly SignSignerRecord[];
   canManageLinks: boolean;
+  zaloRemindEnabled?: boolean | undefined;
+  requestedMode?: SignZaloHandoffMode | null | undefined;
+  requestedSignerId?: string | null | undefined;
+  focusRequestKey?: number | undefined;
   mintedLinks: ReadonlyArray<{ signerId: string; url: string }>;
   onMintedLink?: ((signerId: string, url: string) => void) | undefined;
+  onDraftOverride?: ((input: SignInviteDraftInput) => Promise<SignInviteDraftResult>) | undefined;
+  initialVyResult?: SignInviteDraftResult | null | undefined;
 }
 
 export function SignZaloHandoffPanel({
   envelope,
   signers,
   canManageLinks,
+  zaloRemindEnabled = true,
+  requestedMode = null,
+  requestedSignerId = null,
+  focusRequestKey = 0,
   mintedLinks,
   onMintedLink,
+  onDraftOverride,
+  initialVyResult = null,
 }: SignZaloHandoffPanelProps) {
   useModulesVersion();
   const modules = safeInstalledModules();
@@ -68,10 +90,12 @@ export function SignZaloHandoffPanel({
   const eligible = canOfferSignZaloHandoff({
     sourceKind: envelope.sourceKind,
     status: envelope.status,
+    sealStatus: envelope.sealStatus,
     expiresAt: envelope.expiresAt,
     signers,
     canManageLinks,
     socialInstalled: socialOn,
+    zaloRemindEnabled,
   });
 
   if (!socialOn || !eligible) {
@@ -83,8 +107,14 @@ export function SignZaloHandoffPanel({
       envelope={envelope}
       signers={signers}
       crmOn={crmOn}
+      zaloRemindEnabled={zaloRemindEnabled}
+      requestedMode={requestedMode}
+      requestedSignerId={requestedSignerId}
+      focusRequestKey={focusRequestKey}
       mintedLinks={mintedLinks}
       onMintedLink={onMintedLink}
+      onDraftOverride={onDraftOverride}
+      initialVyResult={initialVyResult}
     />
   );
 }
@@ -93,28 +123,78 @@ function SignZaloHandoffInner({
   envelope,
   signers,
   crmOn,
+  zaloRemindEnabled,
+  requestedMode,
+  requestedSignerId,
+  focusRequestKey,
   mintedLinks,
   onMintedLink,
+  onDraftOverride,
+  initialVyResult,
 }: {
   envelope: SignZaloHandoffPanelProps['envelope'];
   signers: readonly SignSignerRecord[];
   crmOn: boolean;
+  zaloRemindEnabled: boolean;
+  requestedMode: SignZaloHandoffMode | null;
+  requestedSignerId: string | null;
+  focusRequestKey: number;
   mintedLinks: ReadonlyArray<{ signerId: string; url: string }>;
   onMintedLink?: ((signerId: string, url: string) => void) | undefined;
+  onDraftOverride?: ((input: SignInviteDraftInput) => Promise<SignInviteDraftResult>) | undefined;
+  initialVyResult: SignInviteDraftResult | null;
 }) {
   const t = useTranslations('sign.zaloHandoff');
   const tc = useTranslations('conversations');
+  const locale = useLocale().startsWith('en') ? 'en' : 'vi';
   const f = useFormat();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const navigate = useNavigate();
 
+  const isCompletedEnvelope = envelope.status === 'completed' && envelope.sealStatus === 'sealed';
+  const allowRemind = zaloRemindEnabled !== false;
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const lastFocusKeyRef = useRef(focusRequestKey);
+
   const eligibleSigners = useMemo(() => getEligibleSignZaloSigners(signers), [signers]);
-  const [pickedSignerId, setPickedSignerId] = useState<string | null>(null);
+  const completedSigners = useMemo(
+    () => signers.filter((s) => s.signerRole !== 'cc' && s.status === 'signed'),
+    [signers],
+  );
+
+  const [mode, setMode] = useState<SignZaloHandoffMode>(() => {
+    if (isCompletedEnvelope) return 'completed';
+    if (requestedMode === 'remind' && allowRemind) return 'remind';
+    return 'invite';
+  });
+  const [pickedSignerId, setPickedSignerId] = useState<string | null>(() => requestedSignerId);
   const [pickedThreadId, setPickedThreadId] = useState<string | null>(null);
+  const [remindCustomNote, setRemindCustomNote] = useState<string>('');
   const [localMintedUrls, setLocalMintedUrls] = useState<Record<string, string>>({});
   const [storageFailed, setStorageFailed] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+
+  useEffect(() => {
+    if (focusRequestKey === lastFocusKeyRef.current) return;
+    lastFocusKeyRef.current = focusRequestKey;
+    if (!isCompletedEnvelope && requestedMode === 'remind' && allowRemind) {
+      setMode('remind');
+    } else if (!isCompletedEnvelope && requestedMode === 'invite') {
+      setMode('invite');
+    }
+    if (requestedSignerId) {
+      setPickedSignerId(requestedSignerId);
+    }
+    setActionError(null);
+    cardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  }, [focusRequestKey, requestedMode, requestedSignerId, allowRemind, isCompletedEnvelope]);
+
+  const effectiveMode: SignZaloHandoffMode = isCompletedEnvelope
+    ? 'completed'
+    : allowRemind && mode === 'remind'
+      ? 'remind'
+      : 'invite';
 
   const isQuoteSource = crmOn && envelope.sourceKind === 'crm_quote' && Boolean(envelope.sourceId);
   const isOrderSource = crmOn && envelope.sourceKind === 'crm_order' && Boolean(envelope.sourceId);
@@ -157,10 +237,11 @@ function SignZaloHandoffInner({
     [crmThreadsQuery.data, directThreadsQuery.data?.conversations],
   );
 
+  const signerOptions = effectiveMode === 'completed' ? completedSigners : eligibleSigners;
   const selectedSigner =
-    eligibleSigners.find((s) => s.id === pickedSignerId) ??
-    eligibleSigners.find((s) => s.deliveryMode === 'link') ??
-    eligibleSigners[0] ??
+    signerOptions.find((s) => s.id === pickedSignerId) ??
+    signerOptions.find((s) => s.deliveryMode === 'link') ??
+    signerOptions[0] ??
     null;
 
   const selectedThread = threads.find((th) => th.id === pickedThreadId) ?? threads[0] ?? null;
@@ -176,23 +257,48 @@ function SignZaloHandoffInner({
   const detail = detailQuery.data as ConversationDetail | undefined;
   const detailFailed = Boolean(detailQuery.error);
 
-  if (!selectedSigner) return null;
+  if (effectiveMode !== 'completed' && !selectedSigner) return null;
 
-  const existingMintedUrl =
-    mintedLinks.find((item) => item.signerId === selectedSigner.id)?.url ??
-    (onMintedLink ? null : (localMintedUrls[selectedSigner.id] ?? null));
+  const existingMintedUrl = selectedSigner
+    ? (mintedLinks.find((item) => item.signerId === selectedSigner.id)?.url ??
+      (onMintedLink ? null : (localMintedUrls[selectedSigner.id] ?? null)))
+    : null;
 
   const expiresAtText = envelope.expiresAt ? f.dateTime(envelope.expiresAt) : null;
+  const sealedAtText = envelope.completedAt ? f.dateTime(envelope.completedAt) : null;
   const worstCaseSigningUrl = buildSigningUrl('X'.repeat(SIGN_TOKEN_LENGTH));
-  const previewDraft = buildSignZaloPreviewDraft({
-    envelopeTitle: envelope.title,
-    signerName: selectedSigner.name,
-    mintedUrl: existingMintedUrl,
-    placeholderUrl: t('urlPlaceholder'),
-    worstCaseUrl: worstCaseSigningUrl,
-    requireEmailOtp: selectedSigner.requireEmailOtp,
-    expiresAtText,
-  });
+
+  const previewDraft =
+    effectiveMode === 'completed'
+      ? buildSignZaloCompletedDraft({
+          envelopeTitle: envelope.title,
+          signerName: selectedSigner?.name ?? null,
+          sealedAtText,
+          locale,
+        })
+      : effectiveMode === 'remind'
+        ? buildSignZaloRemindPreviewDraft({
+            envelopeTitle: envelope.title,
+            signerName: selectedSigner!.name,
+            mintedUrl: existingMintedUrl,
+            placeholderUrl: t('urlPlaceholder'),
+            worstCaseUrl: worstCaseSigningUrl,
+            requireEmailOtp: selectedSigner!.requireEmailOtp,
+            expiresAtText,
+            customNote: remindCustomNote || null,
+            autoReminderCount: selectedSigner!.autoReminderCount,
+            reminderMaxCount: envelope.reminderMaxCount,
+            locale,
+          })
+        : buildSignZaloPreviewDraft({
+            envelopeTitle: envelope.title,
+            signerName: selectedSigner!.name,
+            mintedUrl: existingMintedUrl,
+            placeholderUrl: t('urlPlaceholder'),
+            worstCaseUrl: worstCaseSigningUrl,
+            requireEmailOtp: selectedSigner!.requireEmailOtp,
+            expiresAtText,
+          });
 
   const windowEnd = detail?.conversation.replyWindowUntil ?? selectedThread?.replyWindowUntil ?? null;
   const expired = windowEnd !== null && new Date(windowEnd).getTime() <= Date.now();
@@ -217,24 +323,39 @@ function SignZaloHandoffInner({
     setActionError(null);
     setStorageFailed(false);
     try {
-      let signingUrl = existingMintedUrl;
-      if (!signingUrl) {
-        const minted = await signApi.createSignerLink(envelope.id, selectedSigner.id);
-        signingUrl = buildSigningUrl(minted.token);
-        if (onMintedLink) {
-          onMintedLink(selectedSigner.id, signingUrl);
-        } else {
-          setLocalMintedUrls((prev) => ({ ...prev, [selectedSigner.id]: signingUrl! }));
+      let finalDraft = previewDraft;
+      if (effectiveMode !== 'completed' && selectedSigner) {
+        let signingUrl = existingMintedUrl;
+        if (!signingUrl) {
+          const minted = await signApi.createSignerLink(envelope.id, selectedSigner.id);
+          signingUrl = buildSigningUrl(minted.token);
+          if (onMintedLink) {
+            onMintedLink(selectedSigner.id, signingUrl);
+          } else {
+            setLocalMintedUrls((prev) => ({ ...prev, [selectedSigner.id]: signingUrl! }));
+          }
         }
+        finalDraft =
+          effectiveMode === 'remind'
+            ? buildSignZaloRemindDraft({
+                envelopeTitle: envelope.title,
+                signerName: selectedSigner.name,
+                signingUrl,
+                requireEmailOtp: selectedSigner.requireEmailOtp,
+                expiresAtText,
+                customNote: remindCustomNote || null,
+                autoReminderCount: selectedSigner.autoReminderCount,
+                reminderMaxCount: envelope.reminderMaxCount,
+                locale,
+              })
+            : buildSignZaloDraft({
+                envelopeTitle: envelope.title,
+                signerName: selectedSigner.name,
+                signingUrl,
+                requireEmailOtp: selectedSigner.requireEmailOtp,
+                expiresAtText,
+              });
       }
-
-      const finalDraft = buildSignZaloDraft({
-        envelopeTitle: envelope.title,
-        signerName: selectedSigner.name,
-        signingUrl,
-        requireEmailOtp: selectedSigner.requireEmailOtp,
-        expiresAtText,
-      });
 
       if (!finalDraft.fits) {
         setActionError(t('tooLong'));
@@ -273,43 +394,80 @@ function SignZaloHandoffInner({
     (Boolean(linkedPartyId) && crmThreadsQuery.isLoading && threads.length === 0);
 
   return (
-    <Card data-testid="sign-zalo-handoff">
+    <Card ref={cardRef} data-testid="sign-zalo-handoff" data-zalo-mode={effectiveMode}>
       <CardHeader className="pb-2">
-        <CardTitle className="text-sm">{t('title')}</CardTitle>
-        <CardDescription className="text-xs">{t('description')}</CardDescription>
+        <CardTitle className="text-sm [overflow-wrap:anywhere]">
+          {effectiveMode === 'completed' ? t('completedTitle') : t('title')}
+        </CardTitle>
+        <CardDescription className="text-xs [overflow-wrap:anywhere]">
+          {effectiveMode === 'completed' ? t('completedDescription') : t('description')}
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
+        {!isCompletedEnvelope && allowRemind ? (
+          <div className="grid grid-cols-2 gap-1.5" role="group" aria-label={t('modeGroupLabel')}>
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveMode === 'invite' ? 'default' : 'outline'}
+              className="min-h-11"
+              onClick={() => {
+                setMode('invite');
+                setActionError(null);
+              }}
+              data-testid="sign-zalo-mode-invite"
+            >
+              {t('modes.invite')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveMode === 'remind' ? 'default' : 'outline'}
+              className="min-h-11"
+              onClick={() => {
+                setMode('remind');
+                setActionError(null);
+              }}
+              data-testid="sign-zalo-mode-remind"
+            >
+              {t('modes.remind')}
+            </Button>
+          </div>
+        ) : null}
+
         {listLoading ? (
           <p className="text-xs text-muted-foreground" data-testid="sign-zalo-loading-threads">
             {t('loadingThreads')}
           </p>
         ) : threads.length === 0 ? (
-          <p className="rounded-md border border-dashed p-2.5 text-xs text-muted-foreground" data-testid="sign-zalo-empty">
+          <p className="rounded-md border border-dashed p-2.5 text-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid="sign-zalo-empty">
             {directThreadsQuery.error ? t('threadsUnavailable') : t('noThreads')}
           </p>
         ) : (
           <>
-            <div className="space-y-1">
-              <label htmlFor="sign-zalo-signer" className="text-xs font-medium text-muted-foreground">
-                {t('signerLabel')}
-              </label>
-              <NativeSelect
-                id="sign-zalo-signer"
-                className="min-h-11 w-full"
-                value={selectedSigner.id}
-                onChange={(e) => {
-                  setPickedSignerId(e.target.value);
-                  setActionError(null);
-                }}
-                data-testid="sign-zalo-signer-select"
-              >
-                {eligibleSigners.map((signer) => (
-                  <NativeSelectOption key={signer.id} value={signer.id}>
-                    {signer.roleLabel ? `${signer.name} (${signer.roleLabel})` : signer.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
+            {signerOptions.length > 0 && selectedSigner ? (
+              <div className="space-y-1">
+                <label htmlFor="sign-zalo-signer" className="text-xs font-medium text-muted-foreground">
+                  {t('signerLabel')}
+                </label>
+                <NativeSelect
+                  id="sign-zalo-signer"
+                  className="min-h-11 w-full"
+                  value={selectedSigner.id}
+                  onChange={(e) => {
+                    setPickedSignerId(e.target.value);
+                    setActionError(null);
+                  }}
+                  data-testid="sign-zalo-signer-select"
+                >
+                  {signerOptions.map((signer) => (
+                    <NativeSelectOption key={signer.id} value={signer.id}>
+                      {signer.roleLabel ? `${signer.name} (${signer.roleLabel})` : signer.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            ) : null}
 
             <div className="space-y-1">
               <label htmlFor="sign-zalo-thread" className="text-xs font-medium text-muted-foreground">
@@ -333,9 +491,33 @@ function SignZaloHandoffInner({
               </NativeSelect>
             </div>
 
+            {effectiveMode === 'remind' && selectedSigner ? (
+              <VyInviteComposer
+                envelopeId={envelope.id}
+                docTitle={envelope.title}
+                recipientRoleLabel={selectedSigner.roleLabel ?? undefined}
+                recipientName={selectedSigner.name}
+                disabled={opening}
+                defaultIsReminder
+                showReminderToggle={false}
+                triggerTestId="sign-zalo-vy-btn"
+                testIdPrefix="sign-zalo-vy"
+                onDraftOverride={onDraftOverride}
+                initialResult={initialVyResult}
+                onApply={(draft) => {
+                  setRemindCustomNote(draft.message);
+                  setActionError(null);
+                }}
+              />
+            ) : null}
+
             <div className="space-y-1">
               <label htmlFor="sign-zalo-preview" className="text-xs font-medium text-muted-foreground">
-                {t('previewLabel')}
+                {effectiveMode === 'completed'
+                  ? t('completedPreviewLabel')
+                  : effectiveMode === 'remind'
+                    ? t('remindPreviewLabel')
+                    : t('previewLabel')}
               </label>
               <Textarea
                 id="sign-zalo-preview"
@@ -358,7 +540,7 @@ function SignZaloHandoffInner({
             ) : null}
 
             {blockedReason !== null ? (
-              <p className="text-xs text-foreground" role="status" data-testid="sign-zalo-closed">
+              <p className="text-xs text-foreground [overflow-wrap:anywhere]" role="status" data-testid="sign-zalo-closed">
                 {t('closed', { reason: tc(`replyBlocked.${blockedReason}` as never) })}
               </p>
             ) : null}
@@ -366,7 +548,7 @@ function SignZaloHandoffInner({
             {storageFailed ? <ErrorText>{t('storageFailed')}</ErrorText> : null}
             {actionError ? <ErrorText>{actionError}</ErrorText> : null}
 
-            <p className="text-[11px] text-muted-foreground">{t('sendNote')}</p>
+            <p className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{t('sendNote')}</p>
 
             <Button
               type="button"
@@ -377,7 +559,11 @@ function SignZaloHandoffInner({
               onClick={() => void handleOpenInbox()}
               data-testid="sign-zalo-open"
             >
-              {t('openButton')}
+              {effectiveMode === 'completed'
+                ? t('openCompletedButton')
+                : effectiveMode === 'remind'
+                  ? t('openRemindButton')
+                  : t('openButton')}
             </Button>
           </>
         )}

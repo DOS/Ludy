@@ -20,6 +20,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { errorMessage } from '../../lib/api.ts';
+import { useFormat } from '../../i18n/provider.tsx';
 import type { SignEnvelopeStatus } from '../../lib/sign-fields.ts';
 import { DEFAULT_REMINDER_CADENCE_VALUES, validateReminderCadenceInput } from '../../lib/sign-reminders.ts';
 import { ErrorText } from '../ui.tsx';
@@ -33,6 +34,9 @@ export interface SignEnvelopeCadenceCardProps {
   reminderMaxCount?: number | undefined;
   reminderCustomNote?: string | null | undefined;
   canEdit: boolean;
+  expiresAt?: string | null | undefined;
+  canExtendExpiry?: boolean | undefined;
+  onOpenExtendExpiry?: (() => void) | undefined;
   hasStalledSigner?: boolean | undefined;
   canManualRemind?: boolean | undefined;
   onOpenSmartRemind?: (() => void) | undefined;
@@ -58,6 +62,9 @@ export function SignEnvelopeCadenceCard({
   reminderMaxCount = DEFAULT_REMINDER_CADENCE_VALUES.maxReminders,
   reminderCustomNote = null,
   canEdit,
+  expiresAt = null,
+  canExtendExpiry = false,
+  onOpenExtendExpiry,
   hasStalledSigner = false,
   canManualRemind = false,
   onOpenSmartRemind,
@@ -66,6 +73,7 @@ export function SignEnvelopeCadenceCard({
   onSave,
 }: SignEnvelopeCadenceCardProps) {
   const t = useTranslations('sign.reminders');
+  const f = useFormat();
   const idPrefix = useId();
   const prevEnvelopeIdRef = useRef(envelopeId);
 
@@ -182,6 +190,30 @@ export function SignEnvelopeCadenceCard({
       </CardHeader>
 
       <CardContent className="space-y-3 text-xs">
+        {canExtendExpiry && onOpenExtendExpiry ? (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2"
+            data-testid="env-cadence-expiry-row"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-medium text-foreground [overflow-wrap:anywhere]">{t('extendExpiry.cardLabel')}</p>
+              <p className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]" data-testid="env-cadence-expiry-value">
+                {expiresAt ? f.dateTime(expiresAt) : t('extendExpiry.noCurrentDeadline')}
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11 shrink-0"
+              onClick={onOpenExtendExpiry}
+              data-testid="env-cadence-extend-expiry-btn"
+            >
+              {t('extendExpiry.openButton')}
+            </Button>
+          </div>
+        ) : null}
+
         {hasStalledSigner ? (
           <Alert variant="destructive" data-testid="env-cadence-stalled-alert">
             <AlertTitle className="[overflow-wrap:anywhere]">{t('envelope.stalledTitle')}</AlertTitle>
