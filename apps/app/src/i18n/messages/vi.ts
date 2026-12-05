@@ -22191,6 +22191,19 @@ export const vi = {
       HR_CERTIFICATE_NOT_FOUND: 'Không tìm thấy chứng chỉ hoặc khóa đào tạo này',
       HR_CERTIFICATE_ALREADY_CLOSED: 'Chỉ có thể cập nhật, gia hạn hoặc thu hồi chứng chỉ đang hiệu lực',
       HR_CERTIFICATE_INVALID_DATES: 'Ngày hết hạn chứng chỉ không thể trước ngày cấp',
+      HR_RECOG_DISC_NOT_FOUND: 'Không tìm thấy bản ghi khen thưởng, kudos hoặc kỷ luật này',
+      HR_RECOG_DISC_INVALID_BONUS: 'Số tiền thưởng nóng không hợp lệ hoặc không lớn hơn 0',
+      HR_DISCIPLINE_FORM_REQUIRED: 'Cần chọn hình thức kỷ luật lao động theo Điều 124 BLLĐ 2019',
+      HR_RECOG_DISC_BONUS_FORBIDDEN: 'Chỉ có thể gắn thưởng nóng cho khen thưởng hoặc kudos, không áp dụng cho kỷ luật',
+      HR_DISCIPLINE_INVALID_DATES: 'Ngày họp xử lý kỷ luật không được sau ngày ban hành quyết định',
+      HR_RECOG_DISC_FORM_FORBIDDEN: 'Chỉ bản ghi kỷ luật lao động mới được chọn hình thức kỷ luật',
+      HR_RECOG_DISC_HEARING_FORBIDDEN: 'Thông tin họp xử lý kỷ luật chỉ áp dụng cho bản ghi kỷ luật lao động',
+      HR_RECOG_DISC_BONUS_MONTH_REQUIRED: 'Cần chọn tháng kỳ lương (YYYY-MM) khi tạo khoản thưởng nóng chờ duyệt',
+      HR_RECOG_DISC_ALREADY_CLOSED: 'Chỉ có thể thao tác trên bản ghi khen thưởng hoặc kỷ luật đang hiệu lực',
+      HR_RECOG_DISC_BONUS_LOCKED: 'Bản ghi này đã được gắn khoản điều chỉnh bảng lương trước đó',
+      HR_DISCIPLINE_EXPUNGE_ONLY: 'Chỉ có thể xác nhận xóa kỷ luật theo Điều 126 đối với bản ghi kỷ luật lao động',
+      HR_DISCIPLINE_DISMISSAL_NOT_EXPUNGEABLE: 'Hình thức sa thải không áp dụng xóa kỷ luật theo Điều 126',
+      HR_KUDOS_SELF_FORBIDDEN: 'Không thể tự gửi lời khen kudos cho chính mình',
       HR_RUN_EXISTS: 'Tháng này đã có bảng lương',
       HR_RUN_EMPTY: 'Bảng lương chưa có dòng nào để duyệt',
       HR_RUN_HAS_REFUSED: 'Còn dòng chưa tính được; sửa số liệu của các dòng đó rồi mới duyệt',
@@ -24744,6 +24757,15 @@ export const vi = {
         revoke: 'Thu hồi chứng chỉ hoặc khóa đào tạo của nhân viên',
         update: 'Cập nhật thông tin chứng chỉ hoặc khóa đào tạo còn hiệu lực',
       },
+      recognition_discipline: {
+        ai_source: 'Đọc hồ sơ khen thưởng và kỷ luật đã ẩn danh P1 để Ly soạn nháp',
+        create: 'Ghi nhận khen thưởng, kudos hoặc quyết định kỷ luật lao động mới',
+        expunge: 'Xác nhận xóa kỷ luật lao động theo Điều 126 Bộ luật Lao động 2019',
+        link_bonus: 'Gắn khoản thưởng nóng chờ duyệt bảng lương vào khen thưởng hoặc kudos',
+        list: 'Xem danh sách khen thưởng, kudos và kỷ luật lao động trong tổ chức',
+        revoke: 'Thu hồi bản ghi khen thưởng, kudos hoặc kỷ luật lao động',
+        summary_audit: 'Ghi nhận một lần Ly soạn ghi chú hoặc rà soát thủ tục kỷ luật (không lưu dữ liệu cá nhân)',
+      },
       probation: {
         ai_status: 'Kiểm tra trạng thái AI trước khi tạo nháp đánh giá thử việc',
         brief: {
@@ -24860,6 +24882,12 @@ export const vi = {
         pulse: {
           list: 'Xem các đợt khảo sát gắn kết eNPS ẩn danh dành cho bạn',
           submit: 'Gửi phản hồi khảo sát gắn kết eNPS ẩn danh một lần duy nhất',
+        },
+        kudos: {
+          submit: 'Gửi lời khen kudos cho đồng nghiệp đang làm việc trong cùng đơn vị',
+        },
+        recognition_discipline: {
+          list: 'Xem hồ sơ khen thưởng, kỷ luật của chính bạn và bảng kudos nội bộ',
         },
       },
       offboarding: {

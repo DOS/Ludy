@@ -3,7 +3,7 @@
 // and Vietnam Labor Code 2019 Arts. 122-126 labor discipline & expungement contracts.
 import { z } from 'zod';
 import { zHrMonth } from './hr-payroll.ts';
-import { zHrPayrollAdjustmentStatus, zHrPositiveMoney } from './hr-stage6b.ts';
+import { HR_PAYROLL_ADJUSTMENT_STATUSES, zHrPositiveMoney } from './hr-stage6b.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_RECOGNITION_DISCIPLINE_KINDS = ['recognition', 'kudos', 'discipline'] as const;
@@ -74,7 +74,7 @@ export const zHrRecognitionDisciplineView = z.object({
   spotBonusAmount: z.string().nullable(),
   payrollAdjustmentId: zId.nullable(),
   adjustmentMonth: zHrMonth.nullable(),
-  adjustmentStatus: zHrPayrollAdjustmentStatus.nullable(),
+  adjustmentStatus: z.enum(HR_PAYROLL_ADJUSTMENT_STATUSES).nullable(),
   adjustmentPayrollRunId: zId.nullable(),
   issuedOn: zLocalDate,
   hearingHeldOn: zLocalDate.nullable(),

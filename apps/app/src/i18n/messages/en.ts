@@ -22187,6 +22187,19 @@ export const en = {
       HR_CERTIFICATE_NOT_FOUND: 'This certificate or training record was not found',
       HR_CERTIFICATE_ALREADY_CLOSED: 'Only active certificates can be updated, renewed, or revoked',
       HR_CERTIFICATE_INVALID_DATES: 'Certificate expiry date cannot be earlier than its issue date',
+      HR_RECOG_DISC_NOT_FOUND: 'This recognition, kudos, or discipline record was not found',
+      HR_RECOG_DISC_INVALID_BONUS: 'Spot bonus amount must be a valid positive number',
+      HR_DISCIPLINE_FORM_REQUIRED: 'A Labor Code Art. 124 discipline form is required for discipline records',
+      HR_RECOG_DISC_BONUS_FORBIDDEN: 'Spot bonuses are only allowed on recognition or kudos records',
+      HR_DISCIPLINE_INVALID_DATES: 'Disciplinary hearing date cannot be after the decision issued date',
+      HR_RECOG_DISC_FORM_FORBIDDEN: 'Discipline form is only allowed on discipline records',
+      HR_RECOG_DISC_HEARING_FORBIDDEN: 'Disciplinary hearing fields are only allowed on discipline records',
+      HR_RECOG_DISC_BONUS_MONTH_REQUIRED: 'Payroll month (YYYY-MM) is required when creating a pending spot bonus adjustment',
+      HR_RECOG_DISC_ALREADY_CLOSED: 'Only active recognition, kudos, or discipline records can be updated',
+      HR_RECOG_DISC_BONUS_LOCKED: 'This entry already has a linked payroll adjustment item',
+      HR_DISCIPLINE_EXPUNGE_ONLY: 'Art. 126 expungement only applies to labor discipline records',
+      HR_DISCIPLINE_DISMISSAL_NOT_EXPUNGEABLE: 'Dismissal (sa thai) cannot be marked expunged under Art. 126',
+      HR_KUDOS_SELF_FORBIDDEN: 'You cannot send peer kudos to yourself',
       HR_RUN_EXISTS: 'This month already has a pay run',
       HR_RUN_EMPTY: 'The pay run has no line to approve',
       HR_RUN_HAS_REFUSED: 'Some lines could not be computed; fix their inputs before approving',
@@ -24740,6 +24753,15 @@ export const en = {
         revoke: 'Revoke an employee certificate or training record',
         update: 'Update an active employee certificate or training record',
       },
+      recognition_discipline: {
+        ai_source: 'Read pseudonymized P1 recognition and discipline records for Ly',
+        create: 'Create an employee recognition, kudos, or labor discipline record',
+        expunge: 'Confirm Labor Code Art. 126 discipline expungement',
+        link_bonus: 'Link a pending spot bonus payroll adjustment to a recognition or kudos record',
+        list: 'List employee recognition, kudos, and labor discipline records in the organization',
+        revoke: 'Revoke an employee recognition, kudos, or labor discipline record',
+        summary_audit: 'Record a Ly recognition note or discipline checklist run (counts only, no personal text)',
+      },
       probation: {
         ai_status: 'Check AI status before drafting a probation summary',
         brief: {
@@ -24856,6 +24878,12 @@ export const en = {
         pulse: {
           list: 'List anonymous pulse eNPS surveys available to you',
           submit: 'Submit a single anonymous pulse eNPS survey response',
+        },
+        kudos: {
+          submit: 'Send peer kudos to an active colleague in your legal entity scope',
+        },
+        recognition_discipline: {
+          list: 'View your own recognition and discipline records and the peer kudos board',
         },
       },
       offboarding: {
