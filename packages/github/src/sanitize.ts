@@ -81,3 +81,19 @@ export function canonicalGithubItemUrl(
   }
   return `https://github.com/${normalizedRepo}/${segment}/${externalNumber}`;
 }
+
+export function sanitizeGithubDetailsUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const cleaned = stripControlChars(rawUrl.replace(/\p{Cf}/gu, '')).trim();
+  if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return null;
+  if (!cleaned.startsWith('https://github.com/')) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com' || parsed.username || parsed.password) {
+      return null;
+    }
+    return cleaned;
+  } catch {
+    return null;
+  }
+}

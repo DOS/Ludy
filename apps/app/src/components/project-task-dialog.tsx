@@ -858,6 +858,8 @@ export function EditProjectTaskPanel({
           <ProjectTaskGithubLinks
             projectId={projectId}
             taskId={task.id}
+            taskTitle={title || task.title}
+            issueType={issueType}
             githubEnabled={githubEnabled}
             canWrite={canWrite && !task.checkedOut}
             onChanged={refreshProjectQueries}

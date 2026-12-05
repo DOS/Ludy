@@ -135,6 +135,7 @@ export * from './project-triage.ts';
 export * from './project-issue-triage.ts';
 export * from './project-github.ts';
 export * from './project-workload.ts';
+export * from './project-delivery-insights.ts';
 export * from './transcribe.ts';
 export * from './transcribe-eval.ts';
 export * from './sign-ai.ts';
