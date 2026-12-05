@@ -6,7 +6,7 @@
 --
 -- ludy_ads.ad_autoboost_rule      one rule per ad account: switched off by default; on only through the execution of an approved ads.autoboost.enable proposal (an owner or an admin, the
 --                                 approval policy of ads.cap.set, a fresh second factor), which freezes the account, the currency, the monthly cap, the per-boost daily budget and days, the
---                                 objective and the qualifying threshold under a rule hash the guard recomputes. A change of any of them is a new proposal; switching off is immediate
+--                                 objective, audience preset, Facebook Page and qualifying threshold under a rule hash the guard recomputes. A change of any of them is a new proposal; switching off is immediate
 --                                 and an owner's, an admin's or the system's.
 -- ludy_ads.ad_autoboost_post      one row per post the rule has dealt with, UNIQUE (org_id, post_id): a post is boosted by a rule once, whatever the sweep or the race. Its outcome says
 --                                 whether the rule launched it or the cap sent it to a person (an Inbox proposal).
@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autoboost_rule (
   daily_budget numeric NOT NULL CHECK (daily_budget > 0 AND daily_budget < 'Infinity'::numeric AND daily_budget <> 'NaN'::numeric),
   days integer NOT NULL CHECK (days BETWEEN 1 AND 14),
   objective text NOT NULL CHECK (objective IN ('traffic', 'engagement', 'messenger')),
+  -- Who sees it (a preset of the boost panel, never a customer list) and the Facebook Page every boost runs as: both are part of what the owner approves.
+  audience text NOT NULL CHECK (audience IN ('vn_all', 'vn_young', 'vn_women', 'hcm_hn')),
+  page_connection_id uuid NOT NULL,
   -- A post qualifies when it did this many times better than usual (Social's own measure) and went out within the last N days.
   threshold numeric NOT NULL CHECK (threshold >= 1 AND threshold <= 100),
   within_days integer NOT NULL CHECK (within_days BETWEEN 1 AND 30),
@@ -47,6 +50,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autoboost_rule (
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
   CONSTRAINT ad_autoboost_rule_account_uq UNIQUE (org_id, ad_account_id),
+  CONSTRAINT ad_autoboost_rule_page_fk FOREIGN KEY (org_id, page_connection_id) REFERENCES ludy_kernel.channel_connection (org_id, id),
   CONSTRAINT ad_autoboost_rule_account_fk FOREIGN KEY (org_id, ad_account_id, legal_entity_id)
     REFERENCES ludy_ads.ad_account (org_id, id, legal_entity_id) ON UPDATE CASCADE ON DELETE CASCADE,
   -- A rule that is on names its approval in full.
@@ -54,7 +58,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autoboost_rule (
 );
 SELECT ludy_kernel.apply_tenant_rls('ludy_ads.ad_autoboost_rule');
 REVOKE UPDATE, DELETE ON ludy_ads.ad_autoboost_rule FROM ludy_tenant;
-GRANT UPDATE (enabled, currency, monthly_cap, daily_budget, days, objective, threshold, within_days, rule_hash, proposal_id, approved_by, approved_at, expires_at, switched_off_by, switched_off_at, updated_at)
+GRANT UPDATE (enabled, currency, monthly_cap, daily_budget, days, objective, audience, page_connection_id, threshold, within_days, rule_hash, proposal_id, approved_by, approved_at, expires_at, switched_off_by, switched_off_at, updated_at)
   ON ludy_ads.ad_autoboost_rule TO ludy_tenant;
 DROP POLICY IF EXISTS le_scope ON ludy_ads.ad_autoboost_rule;
 CREATE POLICY le_scope ON ludy_ads.ad_autoboost_rule AS RESTRICTIVE FOR ALL TO ludy_tenant
@@ -124,6 +128,43 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION ludy_ads.autoboost_standing(uuid, uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
+-- Whether a flight of the rule fits its monthly cap, the one answer both the judge below and the run's own check use. Month by month over every month the flight touches: what the rule's
+-- launches still commit that month (their daily budget on each day they hold, up to the day they were stopped or ended; a cancelled launch holds nothing) plus this flight's days in the
+-- month, NUMERIC all through. The cap itself passes; one cent more does not. Reads the context's own org only.
+CREATE OR REPLACE FUNCTION ludy_ads.autoboost_within_cap(p_rule uuid, p_daily numeric, p_start date, p_end date) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_cap numeric;
+  v_month date;
+  v_from date;
+  v_to date;
+  v_have numeric;
+  v_new numeric;
+BEGIN
+  IF v_org IS NULL OR p_daily IS NULL OR p_start IS NULL OR p_end IS NULL OR p_end < p_start THEN
+    RETURN false;
+  END IF;
+  SELECT r.monthly_cap INTO v_cap FROM ludy_ads.ad_autoboost_rule r WHERE r.org_id = v_org AND r.id = p_rule;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  FOR v_month IN SELECT pg_catalog.generate_series(pg_catalog.date_trunc('month', p_start::timestamp), pg_catalog.date_trunc('month', p_end::timestamp), interval '1 month')::date LOOP
+    v_from := v_month;
+    v_to := (v_month + interval '1 month')::date - 1;
+    SELECT COALESCE(pg_catalog.sum(l.daily_budget * GREATEST(0, LEAST(l.commit_until, v_to) - GREATEST(l.start_on, v_from) + 1)), 0) INTO v_have
+    FROM ludy_ads.ad_launch l WHERE l.org_id = v_org AND l.autoboost_rule_id = p_rule AND l.commit_until IS NOT NULL;
+    v_new := p_daily * GREATEST(0, LEAST(p_end, v_to) - GREATEST(p_start, v_from) + 1);
+    IF v_have + v_new > v_cap THEN
+      RETURN false;
+    END IF;
+  END LOOP;
+  RETURN true;
+END $$;
+REVOKE ALL ON FUNCTION ludy_ads.autoboost_within_cap(uuid, numeric, date, date) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+-- The system's run asks it before it decides between a launch and a person (tenant roles: the system context runs as ludy_tenant).
+GRANT EXECUTE ON FUNCTION ludy_ads.autoboost_within_cap(uuid, numeric, date, date) TO ludy_tenant;
+
 -- The judge of an automatic boost. Answers the rule's proposal and approver, or nothing. Only the system's own context passes; it takes the org's ads lock (the lock the commands take) so
 -- two runs queue and the second sees the first's commitment; and every value is the rule's frozen one: never a larger budget, more days, or another account or currency.
 CREATE OR REPLACE FUNCTION ludy_ads.autoboost_authorizes(
@@ -135,11 +176,6 @@ DECLARE
   v_r record;
   v_a record;
   v_today date;
-  v_month date;
-  v_from date;
-  v_to date;
-  v_have numeric;
-  v_new numeric;
 BEGIN
   IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' OR p_rule IS NULL THEN
     RETURN;
@@ -168,23 +204,12 @@ BEGIN
     SELECT 1 FROM ludy_ads.ad_autoboost_post b
     JOIN ludy_ads.ad_campaign_draft d ON d.org_id = b.org_id AND d.id = b.draft_id
     WHERE b.org_id = v_org AND b.rule_id = p_rule AND b.draft_id = p_draft AND b.outcome = 'launched' AND d.source_post_id = b.post_id
-      AND d.ad_account_id = p_account AND d.objective = v_r.objective AND d.daily_budget = v_r.daily_budget AND d.start_on = p_start AND d.end_on = p_end
+      AND d.ad_account_id = p_account AND d.objective = v_r.objective AND d.page_connection_id IS NOT DISTINCT FROM v_r.page_connection_id AND d.daily_budget = v_r.daily_budget AND d.start_on = p_start AND d.end_on = p_end
   ) THEN
     RETURN;
   END IF;
-  IF p_check_cap THEN
-    -- The monthly cap, month by month over every month the flight touches: what the rule's launches still commit that month (their daily budget on each day they hold, up to the day they
-    -- were stopped or ended; a cancelled launch holds nothing) plus this flight's days in the month, NUMERIC all through. The cap itself passes; one cent more does not.
-    FOR v_month IN SELECT pg_catalog.generate_series(pg_catalog.date_trunc('month', p_start::timestamp), pg_catalog.date_trunc('month', p_end::timestamp), interval '1 month')::date LOOP
-      v_from := v_month;
-      v_to := (v_month + interval '1 month')::date - 1;
-      SELECT COALESCE(pg_catalog.sum(l.daily_budget * GREATEST(0, LEAST(l.commit_until, v_to) - GREATEST(l.start_on, v_from) + 1)), 0) INTO v_have
-      FROM ludy_ads.ad_launch l WHERE l.org_id = v_org AND l.autoboost_rule_id = p_rule AND l.commit_until IS NOT NULL;
-      v_new := p_daily * GREATEST(0, LEAST(p_end, v_to) - GREATEST(p_start, v_from) + 1);
-      IF v_have + v_new > v_r.monthly_cap THEN
-        RETURN;
-      END IF;
-    END LOOP;
+  IF p_check_cap AND NOT ludy_ads.autoboost_within_cap(p_rule, p_daily, p_start, p_end) THEN
+    RETURN;
   END IF;
   o_proposal := v_r.proposal_id;
   o_approver := v_r.approved_by;
@@ -206,15 +231,15 @@ BEGIN
     RETURN NEW;
   END IF;
   v_hash := 'sha256:' || pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.concat_ws('|', 'ads.autoboost.v1', NEW.ad_account_id::text, NEW.currency, pg_catalog.trim_scale(NEW.monthly_cap)::text,
-    pg_catalog.trim_scale(NEW.daily_budget)::text, NEW.days::text, NEW.objective, pg_catalog.trim_scale(NEW.threshold)::text, NEW.within_days::text), 'UTF8')), 'hex');
+    pg_catalog.trim_scale(NEW.daily_budget)::text, NEW.days::text, NEW.objective, NEW.audience, NEW.page_connection_id::text, pg_catalog.trim_scale(NEW.threshold)::text, NEW.within_days::text), 'UTF8')), 'hex');
   IF TG_OP = 'INSERT' THEN
     v_frozen_changed := true;
   ELSE
     IF NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.id IS DISTINCT FROM OLD.id OR NEW.ad_account_id IS DISTINCT FROM OLD.ad_account_id OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
       RAISE EXCEPTION 'ADS_AUTOBOOST_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
-    v_frozen_changed := ROW(NEW.currency, NEW.monthly_cap, NEW.daily_budget, NEW.days, NEW.objective, NEW.threshold, NEW.within_days)
-      IS DISTINCT FROM ROW(OLD.currency, OLD.monthly_cap, OLD.daily_budget, OLD.days, OLD.objective, OLD.threshold, OLD.within_days);
+    v_frozen_changed := ROW(NEW.currency, NEW.monthly_cap, NEW.daily_budget, NEW.days, NEW.objective, NEW.audience, NEW.page_connection_id, NEW.threshold, NEW.within_days)
+      IS DISTINCT FROM ROW(OLD.currency, OLD.monthly_cap, OLD.daily_budget, OLD.days, OLD.objective, OLD.audience, OLD.page_connection_id, OLD.threshold, OLD.within_days);
     -- Switching off, or an update that changes nothing the guard holds: the owner's, an admin's or the system's own, and it touches nothing else.
     IF NOT v_frozen_changed AND NEW.enabled IS NOT TRUE AND OLD.enabled IS NOT FALSE THEN
       IF v_actor IS DISTINCT FROM 'system' THEN
