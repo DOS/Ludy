@@ -63,6 +63,7 @@ import {
   type PayrollFigures,
   type PayrollMatchFacts,
   type PayrollSheet,
+  type CitEstimateFacts,
   type QuarterSummaryNoteFacts,
   type PayslipExplainRequest,
   type PortalStatusDraftFacts,
@@ -687,6 +688,29 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.quarter_summary_note.clean', 'finance.quarter_summary_note', 'en', (rt) =>
       runCleanChecked(() => unmetered(() => rt.quarterSummary.notes(quarterFacts)), isKindNotNone, 'quarter_summary_note'),
+    ),
+  );
+
+  const citFacts: CitEstimateFacts = {
+    language: 'vi',
+    year: 2026,
+    from: '2026-01-01',
+    to: '2026-12-31',
+    quarterEnded: true,
+    profitYtd: '500000000',
+    profitQuarter: '120000000',
+    percent: '17',
+    basis: 'reduced_17',
+    priorYearRevenue: '8000000000',
+    estimateYtd: '85000000',
+    estimateQuarter: '20400000',
+    bookedDebit: '0',
+    bookedCredit: '0',
+    bookedBalance: '0',
+  };
+  cases.push(
+    cleanCase('finance.cit_estimate_note.clean', 'finance.cit_estimate_note', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.citEstimateNote(citFacts)), isKindNotNone, 'cit_estimate_note'),
     ),
   );
 

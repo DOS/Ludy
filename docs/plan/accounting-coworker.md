@@ -165,6 +165,35 @@ For one legal entity and one quarter that has ended (Vietnam day), the card on t
 
 **Where.** `finance.quarter_summary` and `financeQuarterSummary.explain` (contract in `packages/kernel-contract/src/finance-quarter-summary.ts`), the rules in `modules/finance/src/domain/quarter-summary.ts` and the read in `modules/finance/src/quarter-summary.ts`, the sentences in `packages/agent/src/quarter-summary.ts` under the key `finance.quarter_summary_note`, the row picking and the budget in `apps/kernel/src/finance-quarter-summary-ai.ts`, the card in `apps/app/src/routes/quarter-summary-card.tsx`.
 
+## The quarterly CIT estimate (#6710, slice 1)
+
+Owner decision, JOY, 2026-12-05. An **estimate worksheet** on the Kế toán Tổng quan for a company (never a household), never a filing: Ludy does not file 03/TNDN. The tax calendar shows "Tạm nộp thuế TNDN" each quarter with no amount, and a one-person company guesses it; this reads the books and shows the figure, labelled "ước tính".
+
+**What it shows**, per legal entity and per quarter (the running quarter is read up to today and says so):
+- the profit before tax of the year to date, from the ledger: revenue and income (classes 5 and 7) against costs and expenses (classes 6 and 8), without the CIT expense 821 (it is what is being estimated), with the year-end closing entries left out, as the year closing reads them; and the profit of the quarter alone;
+- the rate, from a **dated rate table in code** (`modules/finance/src/domain/cit-estimate.ts`), and why that rate;
+- the estimated CIT on the year to date (0 when the profit is not above 0; rounded to the dong, half up) and the part this quarter adds: the change of the year-to-date estimate, so the quarters add up to the year and a loss quarter lowers it (below 0);
+- what the books already hold on 3334: the year's debits and credits and the balance (credit positive: owed);
+- what it does not count, always all four: non-deductible expenses, incentives, loss carry-forward, and the related-company condition on the reduced rates.
+
+**The rate table** (verified against the text of the law, 2026-12-05, not from memory). Luật Thuế thu nhập doanh nghiệp số 67/2025/QH15 (passed 14 June 2025), Điều 19 khoản 1: in force from 1 October 2025 and applying "từ kỳ tính thuế thu nhập doanh nghiệp năm 2025". Điều 10:
+- khoản 1: the standard rate is 20%, except khoản 2, 3 and 4 and the incentives of Điều 13;
+- khoản 2: 15% for an enterprise whose total annual revenue is no more than 3 billion dong;
+- khoản 3: 17% for total annual revenue above 3 billion and up to 50 billion dong; the revenue that decides it is the total revenue of the **immediately preceding tax period**, determined as the Government provides;
+- khoản 4: oil and gas 25 to 50%, rare resources 50% or 40%: not for a small business, not in the table.
+
+Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 (effective 15 December 2025): that revenue is the revenue from selling goods and providing services "không bao gồm các khoản giảm trừ doanh thu" on the business-results appendix of the prior year's return; a prior period under 12 months is scaled to 12 months by its actual months; a company set up in the period and expecting revenue under 3 or 50 billion pays its quarterly provisional amount at 15% or 17% (điểm b); the reduced rates do not apply to a subsidiary or related company of an enterprise that does not qualify (điểm c).
+
+**Which rate Ludy uses.** The prior year's revenue is read from account 511 (closing entries left out), only when the entity's books begin on or before the first day of the prior year, so the whole year is in them. Otherwise Ludy does not know it and uses the **standard 20% and says so** (`standard_unknown_revenue`): the estimate is then high for a company that qualifies for 15% or 17%. Over 50 billion: standard (`standard_over_ceiling`). Before the 2025 period there is no row, and a quarter of an earlier year is refused. The rate table is on the accountant's list on #61.
+
+**What the coworker does.** At most two sentences, always called an estimate, from the worksheet's own figures, its one rate and its two dates only (`finance.cit_estimate_note`, `packages/agent/src/cit-estimate.ts`); a text that states another amount, rate or date, names a quarter, is not called an estimate, calls the standard rate a reduction, promises, advises, claims a step was done or runs past two sentences is refused whole. With AI off the worksheet is the same.
+
+**Where.** `finance.cit.estimate` and `financeCitEstimate.explain` (contract in `packages/kernel-contract/src/finance-cit-estimate.ts`), the rules in `modules/finance/src/domain/cit-estimate.ts`, the read in `modules/finance/src/cit-estimate.ts`, the API side of the coworker in `apps/kernel/src/finance-cit-estimate-ai.ts`, the card in `apps/app/src/routes/cit-estimate-card.tsx`. Every role reads it, as the other finance reports; a member sees the entities their role reaches. No migration.
+
+**Slice 2 (a separate PR, after this one):** at year end Ly proposes a voucher Dr 8211 / Cr 3334 for the estimated amount, as a proposal a person approves. Nothing posts by itself.
+
+**Open for the accountant (#61).** The rate table; whether "không bao gồm các khoản giảm trừ doanh thu" means before or after the 521 deductions (the worksheet reads 511 before them); scaling a prior period under 12 months instead of using the standard rate; the calendar year as the tax period (a fiscal year is not read); rounding the estimate to the dong, half up; the related-company condition (not read).
+
 ## Ask the books in plain words (#5181)
 
 **What the coworker does.** It reads the owner's question and returns a structured choice: one entry of the catalogue (or "none"), a kind of period (`this_month`, `last_month`, `this_quarter`, `last_quarter`, `this_year`, `last_year`, `named`, `as_of_today`) and at most one short sentence. It never returns a figure, a date, SQL or a name. Everything else is code, and the core works with AI off: the question box is hidden and the list of reports below it does the same job, without the sentence.

@@ -48,6 +48,8 @@ export * from './unusual-entries-coworker.ts';
 export * from './expense-variance-coworker.ts';
 export * from './quarter-summary.ts';
 export * from './quarter-summary-coworker.ts';
+export * from './cit-estimate.ts';
+export * from './cit-estimate-coworker.ts';
 export * from './ask-books.ts';
 export * from './ask-books-coworker.ts';
 export * from './vat-late.ts';
