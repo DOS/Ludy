@@ -2,7 +2,7 @@
 // the amount, name without its legal form, open balance), a tie leaving the choice to the user, and the text helpers.
 import { describe, expect, it } from 'vitest';
 import { Decimal } from '@ludy/l10n-vn';
-import { fullyOpenInvoices, hasInvoiceSum, matchLine, nameKey, numbersIn, SUM_MAX, SUM_POOL, taxCodesIn, type MatchBalance, type MatchInvoice, type MatchParty } from '../src/index.ts';
+import { hasInvoiceSum, matchLine, nameKey, numbersIn, SUM_MAX, SUM_POOL, taxCodesIn, type MatchBalance, type MatchInvoice, type MatchParty } from '../src/index.ts';
 
 const P1 = '00000000-0000-7000-8000-000000000001';
 const P2 = '00000000-0000-7000-8000-000000000002';
@@ -120,17 +120,7 @@ describe('matchLine', () => {
     const open = (invoices: MatchInvoice[], complete = true) => ({ invoices, complete });
     const P1_OPEN = [inv(P1, '1', '2200000'), inv(P1, '2', '3300000'), inv(P1, '3', '5500000')];
 
-    it('says which invoices are still open: the balance laid over the invoices newest first, whole invoices only', () => {
-      const newestFirst = [{ n: 'c', total: '5500000' }, { n: 'b', total: '3300000' }, { n: 'a', total: '2200000' }];
-      expect(fullyOpenInvoices('11000000', newestFirst).map((i) => i.n)).toEqual(['c', 'b', 'a']);
-      // The balance covers the two newest and part of the third: the third may be partly paid, so it is not offered.
-      expect(fullyOpenInvoices('9000000', newestFirst).map((i) => i.n)).toEqual(['c', 'b']);
-      expect(fullyOpenInvoices('5500000', newestFirst).map((i) => i.n)).toEqual(['c']);
-      expect(fullyOpenInvoices('1000000', newestFirst)).toEqual([]);
-      expect(fullyOpenInvoices('0', newestFirst)).toEqual([]);
-      // An invoice of no amount is skipped, not a stop.
-      expect(fullyOpenInvoices('3300000', [{ total: '0' }, { total: '3300000' }]).length).toBe(1);
-    });
+    // Which invoices are open (the balance laid over the invoices newest first, whole invoices only) is decided by the database read; apps/kernel/test/finance-bank-match-amount.db.test.ts covers it.
 
     it('finds two to four of the oldest invoices that add up to the amount, and nothing from one invoice', () => {
       const amount = (n: string) => new Decimal(n);

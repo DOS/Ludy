@@ -51,21 +51,6 @@ export interface OpenInvoices {
 export const SUM_POOL = 12;
 export const SUM_MAX = 4;
 
-// The invoices a party still has open: its balance (what it owes on 131, what is owed it on 331) laid over its invoices, newest first, the oldest taken as paid first (as the aging and the reminders lay it). An invoice
-// counts only whole: the oldest the balance reaches, when it covers it in part, is left out (it may be partly paid), and so is everything older. Returned newest first.
-export function fullyOpenInvoices<T extends { total: string }>(balance: string, newestFirst: readonly T[]): T[] {
-  let rest = new Decimal(balance);
-  const open: T[] = [];
-  for (const invoice of newestFirst) {
-    const total = new Decimal(invoice.total);
-    if (!total.greaterThan(0)) continue;
-    if (total.greaterThan(rest)) break;
-    open.push(invoice);
-    rest = rest.minus(total);
-  }
-  return open;
-}
-
 // Whether two to SUM_MAX of the first SUM_POOL totals add up to the amount exactly. Bounded: at most 781 sums.
 export function hasInvoiceSum(totals: readonly string[], amount: Decimal): boolean {
   const values = totals.slice(0, SUM_POOL).map((t) => new Decimal(t)).filter((v) => v.greaterThan(0));

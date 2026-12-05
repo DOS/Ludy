@@ -24,7 +24,7 @@ export function useMatchText() {
       case 'balance':
         return t('reason.balance');
       case 'invoiceAmount':
-        return t('reason.invoiceAmount', { number });
+        return t('reason.invoiceAmount');
       case 'invoicesSum':
         return t('reason.invoicesSum');
       default:

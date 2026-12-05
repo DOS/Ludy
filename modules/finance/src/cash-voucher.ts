@@ -136,7 +136,17 @@ async function verifiedMatch(ctx: CommandContext, line: StoredBankLine, partyId:
   const suggested = made.suggested;
   if (!suggested || suggested.party.id !== partyId || suggested.reason !== claimed.reason) return { kind: 'manual' };
   const named = claimed.invoice;
-  const invoice = named && invoices.some((i) => i.partyId === partyId && i.series === named.series && i.number === named.number) ? named : undefined;
+  // The invoice of a weak reason is the matcher's own: the one open invoice of the amount (invoice_amount), and none for a sum (#6649); a claim may not name another, since an invoice named here counts as settled once the voucher posts.
+  const invoice =
+    suggested.reason === 'invoices_sum'
+      ? undefined
+      : suggested.reason === 'invoice_amount'
+        ? named && suggested.invoice && named.series === suggested.invoice.series && named.number === suggested.invoice.number
+          ? named
+          : undefined
+        : named && invoices.some((i) => i.partyId === partyId && i.series === named.series && i.number === named.number)
+          ? named
+          : undefined;
   return { kind: 'suggested', reason: suggested.reason, ...(invoice ? { invoice } : {}) };
 }
 

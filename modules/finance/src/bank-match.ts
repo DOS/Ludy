@@ -42,7 +42,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { learnedParties } from './bank-rules.ts';
-import { fullyOpenInvoices, matchLine, numbersIn, type MatchCandidate, type MatchInvoice, type OpenInvoices } from './domain/bank-match.ts';
+import { matchLine, numbersIn, type MatchCandidate, type OpenInvoices } from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadOpenForeignInvoices } from './fx-settlement.ts';
@@ -70,10 +70,10 @@ export const BANK_SUGGESTIONS_MAX = 500;
 // The candidates a suggestion reads: invoices of the line's amount and party balances equal to it, at most this many
 // each. A line rarely has more than a handful; past this, the suggestion lists none of the extra ones.
 const CANDIDATE_ROWS = 50;
-// The weakest reasons (#6649) look in the open invoices of the parties that owe at least the amount: at most this many parties and this many invoices of theirs are read, and a read that hits either bound gives
+// The weakest reasons (#6649) look in the open invoices of the parties that owe at least the amount: at most this many parties, and this many of their open invoices, are read, and a read that hits either bound gives
 // no suggestion from them at all (a party past the cut might hold an invoice too, so "exactly one" could not be said). They are read only for the one line a person opens, with the open-balance reason.
-const OPEN_PARTIES = 30;
-const OPEN_INVOICE_ROWS = 400;
+const OPEN_PARTIES = 100;
+const OPEN_INVOICE_ROWS = 500;
 // The reasons that need those reads: a claim of one is checked with them (cash-voucher.ts), a claim of any other without.
 export const OPEN_READ_REASONS: readonly BankMatchReason[] = ['balance', 'invoice_amount', 'invoices_sum'];
 // A voucher's lý do holds at most this many characters.
@@ -244,7 +244,9 @@ async function lineVoucherFor(ctx: QueryContext, line: StoredBankLine, state: Ba
 }
 
 // The invoices still open of the parties that owe (131 for money in) or are owed (331 for money out) at least the amount on the line's date, in the line's entity (#6649): each party's balance laid over its invoices
-// (domain/bank-match.ts, fullyOpenInvoices), oldest first. Two bounded reads (OPEN_PARTIES parties, OPEN_INVOICE_ROWS invoices); `complete` is false when either bound was hit.
+// newest first, the oldest taken as paid first, whole invoices only (an invoice the balance covers only in part is left out, and so is everything older). The database does the laying (a running total over the
+// party's invoices, kept while it stays within the balance), so only open invoices come back, oldest first within a party. Two bounded reads (OPEN_PARTIES parties, OPEN_INVOICE_ROWS open invoices); `complete` is
+// false when either bound was hit. It follows aging and the reminders in laying the balance newest first, but not in grouping duplicate parties or settling foreign-currency invoices: a hint, which a person confirms.
 async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: boolean, amount: Decimal): Promise<OpenInvoices> {
   const side = inflow ? sql<string>`pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit)` : sql<string>`pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit)`;
   const holders = await ctx.trx
@@ -261,30 +263,25 @@ async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: b
     .orderBy(side)
     .limit(OPEN_PARTIES + 1)
     .execute();
-  const balances = new Map(holders.slice(0, OPEN_PARTIES).flatMap((h) => (h.party_id ? [[h.party_id, h.balance] as const] : [])));
+  const kept = holders.slice(0, OPEN_PARTIES).flatMap((h) => (h.party_id ? [{ partyId: h.party_id, balance: h.balance }] : []));
   let complete = holders.length <= OPEN_PARTIES;
-  if (balances.size === 0) return { invoices: [], complete };
-  const rows = await ctx.trx
-    .selectFrom('ludy_finance.purchase_document as d')
-    .leftJoin('ludy_finance.purchase_document_void as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.document_id', '=', 'd.id'))
-    .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.total'])
-    .where('d.org_id', '=', ctx.orgId)
-    .where('d.legal_entity_id', '=', line.legalEntityId)
-    .where('d.direction', '=', inflow ? 'sale' : 'purchase')
-    .where('d.party_id', 'in', [...balances.keys()])
-    .where('d.invoice_date', '<=', line.date)
-    .where('x.document_id', 'is', null)
-    .orderBy('d.invoice_date', 'desc')
-    .orderBy('d.id', 'desc')
-    .limit(OPEN_INVOICE_ROWS + 1)
-    .execute();
+  if (kept.length === 0) return { invoices: [], complete };
+  const { rows } = await sql<{ party_id: string; invoice_series: string; invoice_number: string; total: string }>`
+    SELECT t.party_id, t.invoice_series, t.invoice_number, t.total
+    FROM (
+      SELECT d.party_id, d.invoice_series, d.invoice_number, d.total,
+             pg_catalog.sum(d.total) OVER (PARTITION BY d.party_id ORDER BY d.invoice_date DESC, d.id DESC) AS running
+      FROM ludy_finance.purchase_document d
+      WHERE d.org_id = ${ctx.orgId} AND d.legal_entity_id = ${line.legalEntityId} AND d.direction = ${inflow ? 'sale' : 'purchase'}
+        AND d.party_id = ANY(${kept.map((k) => k.partyId)}::uuid[]) AND d.invoice_date <= ${line.date}::date AND d.total > 0
+        AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void x WHERE x.org_id = d.org_id AND x.document_id = d.id)
+    ) t
+    JOIN pg_catalog.unnest(${kept.map((k) => k.partyId)}::uuid[], ${kept.map((k) => k.balance)}::numeric[]) AS h(party_id, balance) ON h.party_id = t.party_id
+    WHERE t.running <= h.balance
+    ORDER BY t.party_id, t.running DESC
+    LIMIT ${OPEN_INVOICE_ROWS + 1}`.execute(ctx.trx);
   if (rows.length > OPEN_INVOICE_ROWS) complete = false;
-  const invoices: MatchInvoice[] = [];
-  for (const [partyId, balance] of balances) {
-    const newestFirst = rows.slice(0, OPEN_INVOICE_ROWS).filter((r) => r.party_id === partyId).map((r) => ({ partyId, series: r.invoice_series, number: r.invoice_number, total: r.total }));
-    invoices.push(...fullyOpenInvoices(balance, newestFirst).reverse());
-  }
-  return { invoices, complete };
+  return { invoices: rows.slice(0, OPEN_INVOICE_ROWS).map((r) => ({ partyId: r.party_id, series: r.invoice_series, number: r.invoice_number, total: r.total })), complete };
 }
 
 // The same, with the invoices of the line's exact amount the matcher read (party, series, number), for the grouping of
