@@ -25,6 +25,7 @@ const ESTIMATE: FinanceCitEstimate = {
   estimateYtd: '85000000',
   estimateQuarter: '20400000',
   booked: { debit: '10000000', credit: '60000000', balance: '50000000' },
+  toBook: '25000000',
   notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party'],
 };
 

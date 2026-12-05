@@ -11,7 +11,7 @@ import { citQuarterParts, citQuarters } from '../src/lib/cit-estimate.ts';
 
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, apiFetch: () => undefined, getCurrentOrg: () => null, errorMessage: String }));
 
-const { CitEstimateTable } = await import('../src/routes/cit-estimate-card.tsx');
+const { CitEstimateTable, CitProposeForm } = await import('../src/routes/cit-estimate-card.tsx');
 
 const DATA: FinanceCitEstimate = {
   quarter: '2026-Q3',
@@ -27,6 +27,7 @@ const DATA: FinanceCitEstimate = {
   estimateYtd: '85000000',
   estimateQuarter: '-20400000',
   booked: { debit: '10000000', credit: '60000000', balance: '50000000' },
+  toBook: '25000000',
   notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party'],
 };
 
@@ -122,5 +123,30 @@ describe('the worksheet', () => {
     expect(html).not.toContain('data-testid="cit-figures"');
     // What it does not count and that it is an estimate are still said.
     expect(html).toContain('data-testid="cit-not-counted"');
+  });
+});
+
+describe('the year-end entry form', () => {
+  const form = (locale: 'vi' | 'en', props: { pending?: boolean; error?: string | null } = {}) =>
+    renderToString(
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        <CitProposeForm year="2025" amount="20000000" pending={props.pending ?? false} error={props.error ?? null} onSubmit={() => undefined} />
+      </IntlProvider>,
+    );
+
+  it('says what is proposed, for how much, who approves it and how, in Vietnamese and in English', () => {
+    const vi = form('vi');
+    for (const text of ['Ghi nhận chi phí thuế TNDN năm 2025', 'Nợ chi phí thuế TNDN / Có tài khoản 3334', 'xác thực lại', 'Tạo đề xuất']) expect(vi, text).toContain(text);
+    expect(vi).toMatch(/20[.,]000[.,]000/);
+    expect(vi).toContain('data-testid="cit-propose"');
+    expect(vi).not.toContain('{finance}');
+    const en = form('en');
+    for (const text of ['Book the corporate income tax of 2025', 'Cr account 3334', 'Create the proposal']) expect(en, text).toContain(text);
+    expect(en).not.toContain('{finance}');
+  });
+
+  it('shows a refusal in words and no refusal otherwise', () => {
+    expect(form('vi', { error: 'Năm này đã có bút toán thuế thu nhập doanh nghiệp chưa đảo.' })).toContain('chưa đảo');
+    expect(form('vi')).not.toContain('chưa đảo');
   });
 });

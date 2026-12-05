@@ -3,14 +3,17 @@
 // that gives, the part this quarter adds, and what the books already hold on 3334. Every figure and the rate come from the books (finance.cit.estimate) and the card says "ước tính" and what the estimate does not
 // count; Ludy files nothing. The finance coworker's two sentences are read from the same figures and shown only when they came back, so with AI off the card is the same without them, with no gap and no notice.
 // A person decides: nothing here writes. A household pays no CIT, so the screen does not mount this card for one.
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { vietnamToday, type FinanceCitEstimate } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { citQuarterParts, citQuarters } from '../lib/cit-estimate.ts';
 import { ErrorText } from '../components/ui.tsx';
 
@@ -79,6 +82,59 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
   );
 }
 
+// The year-end entry (#6710, slice 2), asked for on the fourth quarter of a year that has ended while part of the year's estimate is not yet credited to 3334. The server builds the voucher from the books (the amount is never sent)
+// and a person approves it in the Inbox (R3, four-eyes, fresh MFA); nothing is posted here. Only the amount shown comes from the read.
+export function CitProposeForm({ year, amount, pending, error, onSubmit }: { year: string; amount: string; pending: boolean; error: string | null; onSubmit: () => void }) {
+  const t = useTranslations('financeOverview.cit.propose');
+  const f = useFormat();
+  return (
+    <form
+      className="mt-4 space-y-2 border-t pt-4"
+      aria-label={t('title', { year })}
+      data-testid="cit-propose"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <h3 className="text-sm font-semibold">{t('title', { year })}</h3>
+      <p className="text-xs text-subtle-foreground">{t('intro', { year, amount: f.money(amount) })}</p>
+      {error !== null && <ErrorText>{error}</ErrorText>}
+      <Button loading={pending} type="submit" disabled={pending}>
+        {t('submit')}
+      </Button>
+    </form>
+  );
+}
+
+function CitProposePanel({ slug, year, legalEntityId, amount }: { slug: string; year: string; legalEntityId?: string | undefined; amount: string }) {
+  const t = useTranslations('financeOverview.cit.propose');
+  // One key per form: a retry of the same request returns the same proposal.
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
+  if (request.data) {
+    return (
+      <Alert className="mt-4">
+        <AlertDescription>
+          {t('created', { year })}{' '}
+          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            {t('view')}
+          </Link>
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  return (
+    <CitProposeForm
+      year={year}
+      amount={amount}
+      pending={request.isPending}
+      error={request.error ? errorMessage(request.error) : null}
+      onSubmit={() => request.mutate({ command: 'finance.journal_voucher.record', idempotencyKey, input: { cit: { year: Number(year), ...(legalEntityId ? { legalEntityId } : {}) } } })}
+    />
+  );
+}
+
 // The coworker's text: none at all unless it came back used, so with AI off the card has no gap and no notice. `version` is when the figures on screen were read: the text is asked again whenever they are, so it never sits
 // beside figures it was not written from (the server keeps it by its facts, so asking again over the same figures costs no model call).
 function useNote(input: { quarter: string; legalEntityId?: string }, enabled: boolean, version: number): string | null {
@@ -88,7 +144,7 @@ function useNote(input: { quarter: string; legalEntityId?: string }, enabled: bo
   return explain.data?.ai === 'used' ? explain.data.text : null;
 }
 
-export function CitEstimateCard({ legalEntityId, ready }: { legalEntityId?: string | undefined; ready: boolean }) {
+export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; legalEntityId?: string | undefined; ready: boolean }) {
   const t = useTranslations('financeOverview.cit');
   const today = vietnamToday();
   const quarters = citQuarters(today);
@@ -132,7 +188,12 @@ export function CitEstimateCard({ legalEntityId, ready }: { legalEntityId?: stri
             {t('loading')}
           </p>
         ) : (
-          <CitEstimateTable data={data} note={note} />
+          <>
+            <CitEstimateTable data={data} note={note} />
+            {data.quarterEnded && quarter.endsWith('-Q4') && !data.empty && !/^0+(\.0+)?$/.test(data.toBook) && (
+              <CitProposePanel key={`${quarter}:${legalEntityId ?? ''}`} slug={slug} year={String(data.year)} legalEntityId={legalEntityId} amount={data.toBook} />
+            )}
+          </>
         )}
       </Card>
     </section>

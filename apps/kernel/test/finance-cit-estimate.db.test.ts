@@ -169,6 +169,7 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
       estimateYtd: '90000000',
       estimateQuarter: '90000000',
       booked: { debit: '0', credit: '0', balance: '10000000' },
+      toBook: '90000000',
     });
     // The prior year's sales revenue is read with the year's closing entries left out, so it is 2,000,000,000 and not 0.
     expect(s.rate).toEqual({ percent: '15', basis: 'reduced_15', priorYearRevenue: '2000000000', source: 'Luật 67/2025/QH15 Điều 10 khoản 2' });
@@ -179,7 +180,7 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     const q2 = await estimate({ quarter: '2026-Q2', legalEntityId: main });
     expect(q2).toMatchObject({ profitYtd: '300000000', profitQuarter: '-300000000', estimateYtd: '45000000', estimateQuarter: '-45000000' });
     const q3 = await estimate({ quarter: '2026-Q3', legalEntityId: main });
-    expect(q3).toMatchObject({ profitYtd: '900000000', profitQuarter: '600000000', estimateYtd: '135000000', estimateQuarter: '90000000' });
+    expect(q3).toMatchObject({ profitYtd: '900000000', profitQuarter: '600000000', estimateYtd: '135000000', estimateQuarter: '90000000', toBook: '15000000' });
     // 90,000,000 + (-45,000,000) + 90,000,000 is the 135,000,000 of the year to date.
     const q1 = await estimate({ quarter: '2026-Q1', legalEntityId: main });
     expect([q1, q2, q3].reduce((t, s) => t + Number(s.estimateQuarter), 0)).toBe(Number(q3.estimateYtd));
@@ -191,6 +192,8 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     expect(q3.profitYtd).toBe('900000000');
     // This year: the payment of 50,000,000 debited and the 120,000,000 credited; the balance holds the 10,000,000 of the end of 2025 too (credit positive: owed).
     expect(q3.booked).toEqual({ debit: '50000000', credit: '120000000', balance: '80000000' });
+    // The credits of the year (120,000,000) are what was accrued; the debit (a payment) does not reduce what is still to book: 135,000,000 less 120,000,000.
+    expect(q3.toBook).toBe('15000000');
     const q2 = await estimate({ quarter: '2026-Q2', legalEntityId: main });
     expect(q2.booked).toEqual({ debit: '50000000', credit: '0', balance: '-40000000' });
   });
@@ -212,7 +215,7 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
 
   it('gives an entity with no books an empty worksheet of zeros', async () => {
     const s = await estimate({ quarter: '2026-Q1', legalEntityId: empty });
-    expect(s).toMatchObject({ empty: true, profitYtd: '0', profitQuarter: '0', estimateYtd: '0', estimateQuarter: '0', booked: { debit: '0', credit: '0', balance: '0' } });
+    expect(s).toMatchObject({ empty: true, profitYtd: '0', profitQuarter: '0', estimateYtd: '0', estimateQuarter: '0', toBook: '0', booked: { debit: '0', credit: '0', balance: '0' } });
     expect(s.rate.basis).toBe('standard_unknown_revenue');
   });
 
