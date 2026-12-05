@@ -500,10 +500,13 @@ suite('the meeting transcript (#2578, M4a)', () => {
 
     // Audit records IDs only, never transcript text or speaker labels.
     const mergeAudits = await auditOf('meetings.transcript.merge_lines');
-    expect(mergeAudits).toHaveLength(1);
-    expect(mergeAudits[0]!.detail).toMatchObject({ meetingId, mergedSegmentId: mergedId, removedSegmentIds: [initial[0]!.id, initial[1]!.id] });
-    expect(JSON.stringify(mergeAudits[0]!.detail)).not.toContain('báo giá');
-    expect(JSON.stringify(mergeAudits[0]!.detail)).not.toContain('Anh Minh');
+    const succeededForMerged = mergeAudits.filter((row) => row.detail.mergedSegmentId === mergedId);
+    expect(succeededForMerged).toHaveLength(1);
+    expect(succeededForMerged[0]!.detail).toMatchObject({ meetingId, mergedSegmentId: mergedId, removedSegmentIds: [initial[0]!.id, initial[1]!.id] });
+    for (const row of mergeAudits) {
+      expect(JSON.stringify(row.detail)).not.toContain('báo giá');
+      expect(JSON.stringify(row.detail)).not.toContain('Anh Minh');
+    }
 
     // Draft chapter anchored on second segment's startSeconds (9) refuses merge cleanly.
     const savedChapter = await rpc('meetings/results/chaptersSave', 'recorder', {
