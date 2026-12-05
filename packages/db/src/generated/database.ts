@@ -152,17 +152,20 @@ export interface LudyHrSchema {
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
+  'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
   'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
   'ludy_hr.onboarding_submission': HrOnboardingSubmissionTable;
   'ludy_hr.one_on_one_note': HrOneOnOneNoteTable;
+  'ludy_hr.org_holiday_override': HrOrgHolidayOverrideTable;
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
@@ -373,6 +376,7 @@ export interface LudySignSchema {
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
+  'ludy_sign.reminder_settings': SignReminderSettingsTable;
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
@@ -731,6 +735,11 @@ export interface CrmBookingTable {
   deal_link_source: string | null;
   manage_ask_window_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   manage_ask_count: Generated<number>;
+  prep_starts_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  prep_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  prep_state: string | null;
+  prep_summary: string | null;
+  prep_points: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_crm.deal_next_step */
@@ -757,6 +766,7 @@ export interface CrmDealSettingTable {
   set_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  booking_prep_on: Generated<boolean>;
 }
 
 /** ludy_crm.deal */
@@ -2719,6 +2729,34 @@ export interface HrEmployeeCertificateTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.employee_recognition_discipline */
+export interface HrEmployeeRecognitionDisciplineTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  entry_kind: ColumnType<string, string, NotGranted>;
+  discipline_form: ColumnType<string | null, string | null, NotGranted>;
+  title: string;
+  summary: string | null;
+  spot_bonus_amount: string | null;
+  payroll_adjustment_id: string | null;
+  adjustment_month: string | null;
+  issued_on: ColumnType<string, string, NotGranted>;
+  hearing_held_on: string | null;
+  hearing_reference: string | null;
+  expunged_after_on: string | null;
+  expunged_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expunged_by: string | null;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+  revoke_reason: string | null;
+  status: Generated<string>;
+  recorded_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.interview_booking_link */
 export interface HrInterviewBookingLinkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2828,6 +2866,32 @@ export interface HrKpiCommissionEntryTable {
   decision_note: string | null;
   payroll_run_id: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.leave_carryover_entry */
+export interface HrLeaveCarryoverEntryTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  from_year: ColumnType<number, number, NotGranted>;
+  to_year: ColumnType<number, number, NotGranted>;
+  unused_days: string;
+  carried_days: string;
+  used_carried_days: Generated<string>;
+  expires_on: string;
+  payout_days: Generated<string>;
+  payout_amount: Generated<string>;
+  max_carryover_days: Generated<string>;
+  annual_days_default: Generated<string>;
+  status: Generated<string>;
+  payroll_adjustment_id: string | null;
+  adjustment_month: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  committed_by: string | null;
+  committed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -2958,6 +3022,20 @@ export interface HrOneOnOneNoteTable {
   summary: string;
   action_items: string | null;
   employee_reflection: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.org_holiday_override */
+export interface HrOrgHolidayOverrideTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  override_date: ColumnType<string, string, NotGranted>;
+  kind: string;
+  label: string;
+  note: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -4695,6 +4773,7 @@ export interface KernelTenantTable {
   marketplace_confirmed_profiles: ColumnType<unknown, string | undefined, string>;
   hr_advance_cap_percent: Generated<string>;
   hr_advance_cap_mode: Generated<string>;
+  hr_overtime_annual_cap_hours: Generated<number>;
 }
 
 /** ludy_kernel.today_mail */
@@ -5330,6 +5409,7 @@ export interface ProjectsGithubProjectBindingTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  inbound_reopen_on_issue_reopened: Generated<boolean>;
 }
 
 /** ludy_projects.github_project_repo */
@@ -5372,6 +5452,10 @@ export interface ProjectsGithubTaskLinkTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   last_outbound_state: string | null;
   last_outbound_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  review_state: string | null;
+  ci_state: string | null;
+  ci_details_url: string | null;
+  last_check_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.member_capacity */
@@ -6125,6 +6209,11 @@ export interface SignEnvelopeTable {
   approval_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   approval_requested_by: string | null;
   approval_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  auto_remind_cadence_enabled: Generated<boolean>;
+  reminder_first_days: Generated<number>;
+  reminder_repeat_days: Generated<number>;
+  reminder_max_count: Generated<number>;
+  reminder_custom_note: string | null;
 }
 
 /** ludy_sign.field */
@@ -6241,6 +6330,21 @@ export interface SignPlaybookRuleTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.reminder_settings */
+export interface SignReminderSettingsTable {
+  org_id: string;
+  id: Generated<string>;
+  auto_remind_enabled: Generated<boolean>;
+  first_reminder_days: Generated<number>;
+  repeat_every_days: Generated<number>;
+  max_reminders: Generated<number>;
+  default_reminder_note: string | null;
+  version: Generated<number>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.signer */
 export interface SignSignerTable {
   org_id: string;
@@ -6275,6 +6379,8 @@ export interface SignSignerTable {
   delegation_reason: string | null;
   delegation_count: Generated<number>;
   user_id: string | null;
+  auto_reminder_count: Generated<number>;
+  last_auto_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_sign.signing_event */
@@ -6863,6 +6969,7 @@ export interface SocialPostTable {
   due_soon_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   overdue_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   search_text: ColumnType<string | null, never, never>;
+  ai_grant_id: string | null;
 }
 
 /** ludy_social.post_variant */

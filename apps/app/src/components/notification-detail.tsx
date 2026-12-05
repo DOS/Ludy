@@ -12,6 +12,9 @@ import { useFormat } from '../i18n/provider.tsx';
 import { orpc, type client } from '../lib/api.ts';
 import { keepEntity } from '../lib/legal-entity-choice.ts';
 import {
+  connectionAttentionReason,
+  einvoiceConnectionReason,
+  isEInvoiceConnectionNotice,
   formatRelativeNotificationTime,
   groupSubjectCount,
   notificationApp,
@@ -83,6 +86,17 @@ export function useNotificationLine(wantsTrackerWords = false) {
         const conflicts = Number(n.detail.conflicts ?? 0);
         // Some of the lines are references that came back with another date or amount (#2197): the text says so, with the number.
         return conflicts > 0 ? t('text.bank_attention_conflicts', { account: n.detail.bankAccount ?? '', lines, conflicts }) : t('text.bank_attention', { account: n.detail.bankAccount ?? '', lines });
+      }
+      case 'finance.connection_attention': {
+        // One closed message per reason (#6549); a reason a later version adds reads as the general one. An accountant (`audience`) cannot connect a feed or a provider again, so theirs says to tell the owner
+        // or an admin. An e-invoice provider connection has its own closed message per reason (#6557): never the bank feed's words.
+        const accountant = n.detail.audience === 'accountant';
+        if (isEInvoiceConnectionNotice(n.detail)) {
+          const einvoiceReason = einvoiceConnectionReason(n.detail.reason);
+          return accountant ? t(`text.connection_attention_accountant_einvoice_${einvoiceReason}`) : t(`text.connection_attention_einvoice_${einvoiceReason}`);
+        }
+        const reason = connectionAttentionReason(n.detail.reason);
+        return accountant ? t(`text.connection_attention_accountant_${reason}`) : t(`text.connection_attention_${reason}`);
       }
       case 'finance.portal_attention': {
         const period = formatPeriod(n.detail.period, t);
@@ -205,6 +219,8 @@ export function useNotificationTitle() {
         return titles('kernel_personal_data_notice');
       case 'finance.bank_attention':
         return titles('finance_bank_attention');
+      case 'finance.connection_attention':
+        return titles('finance_connection_attention');
       case 'finance.portal_attention':
         return titles('finance_portal_attention');
       case 'finance.period_closing':
@@ -269,6 +285,12 @@ export function NotificationTargetLink({
     case 'bank':
       return (
         <Link to="/o/$slug/bank" params={{ slug }} search={target.account ? { account: target.account } : {}} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'connections':
+      return (
+        <Link to="/o/$slug/settings/connections" params={{ slug }} hash="integrations" {...shared}>
           {children}
         </Link>
       );

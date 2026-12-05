@@ -5,4 +5,5 @@ export * from './calculator.ts';
 export * from './rules-used.ts';
 export * from './posting.ts';
 export * from './leave-balance.ts';
+export * from './leave-carryover.ts';
 export * from './timekeeping-sheet.ts';

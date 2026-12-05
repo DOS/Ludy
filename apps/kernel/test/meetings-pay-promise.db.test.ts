@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AiMeter } from '@ludy/agent';
 import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -591,5 +591,46 @@ suite('promise-to-pay pause proposal (#6098 step 1)', () => {
     await addResult(mConflict, { stage: 'published', decisions: [`Khách hẹn thanh toán ${mismatchWeekday} ${promiseDay}`] });
     const conflictChecked = await queryCheck('rec', mConflict);
     expect(conflictChecked.proposal).toBeNull();
+  });
+
+  it('computes maxDay in Vietnam timezone during 00:00-06:59 VN hours so a 730-day promise date stays valid', async () => {
+    const customer = await createParty('Công ty Giờ VN');
+    await overdueSale(customer, 'HD-401', '1800000');
+
+    const utcDay = new Date().toISOString().slice(0, 10);
+    // 17:30Z on utcDay is 00:30 the next calendar day in Asia/Ho_Chi_Minh (UTC+7).
+    const vnEarlyMorning = new Date(`${utcDay}T17:30:00.000Z`);
+    const vnToday = zonedDate(VN, vnEarlyMorning.getTime());
+    const maxPromiseDay = addDays(vnToday, 730);
+
+    const m = await seedMeeting('rec', []);
+    await linkParty(m, customer);
+    await addResult(m, { stage: 'published', decisions: [`Khách hẹn thanh toán vào ${maxPromiseDay}`] });
+
+    setSummaryEnabled(true);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(vnEarlyMorning);
+
+      const checked = await queryCheck('rec', m);
+      expect(checked.proposal).toEqual({
+        promisedOn: maxPromiseDay,
+        citedLine: `Khách hẹn thanh toán vào ${maxPromiseDay}`,
+        sourceKind: 'decision',
+        sourceIndex: 0,
+        itemId: null,
+      });
+
+      const facts = await runtime.query<{ today: string; maxDay: string }>(
+        'meetings.pay_promise.facts',
+        { meetingId: m },
+        { actor: asUser('rec'), orgId },
+      );
+      expect(facts.today).toBe(vnToday);
+      expect(facts.maxDay).toBe(maxPromiseDay);
+    } finally {
+      vi.useRealTimers();
+      setSummaryEnabled(false);
+    }
   });
 });

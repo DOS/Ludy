@@ -233,7 +233,7 @@ function stripHtmlTagsLinear(input: string): string {
   return out;
 }
 
-export function prepareContactProfileTail(rawBody: string): string {
+export function stripUntrustedHtml(rawBody: string): string {
   const withoutHidden = stripCommentsAndHiddenBlocks(rawBody);
   const withoutTags = stripHtmlTagsLinear(withoutHidden);
   const decoded = decodeEntities(withoutTags);
@@ -242,7 +242,11 @@ export function prepareContactProfileTail(rawBody: string): string {
     .split('\n')
     .map((line) => line.replace(/[\t ]+/g, ' ').trim())
     .filter((line) => line !== '');
-  const joined = lines.join('\n').trim();
+  return lines.join('\n').trim();
+}
+
+export function prepareContactProfileTail(rawBody: string): string {
+  const joined = stripUntrustedHtml(rawBody);
   if (joined === '') return '';
   const codePoints = Array.from(joined);
   return codePoints.length <= CONTACT_PROFILE_TAIL_CHARS
@@ -320,7 +324,7 @@ const YEAR_GROUP = /(?:^|[ .-])(?:19|20)\d{2}(?:[ .-]|$)/;
 const TAX_CUE_BEFORE = /(?:mst|mã\s*số\s*thuế|ma\s*so\s*thue|tax\s*(?:code|id)|tin)\s*(?:[:#-]\s*)?$/i;
 const PHONE_CUE_BEFORE = /(?:sđt|sdt|đt|tel|phone|hotline|zalo|mobile|fax|call|lh|liên\s*hệ)\s*(?:[:#-]\s*)?$/i;
 
-function hasHtmlTag(text: string): boolean {
+export function hasHtmlTag(text: string): boolean {
   let i = 0;
   while (i < text.length) {
     const lt = text.indexOf('<', i);

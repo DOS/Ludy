@@ -106,6 +106,7 @@ export function ProjectGithubSettingsDialog({
   const [autoLinkBranch, setAutoLinkBranch] = useState(true);
   const [inboundInProgressOnPr, setInboundInProgressOnPr] = useState(true);
   const [inboundDoneOnMerge, setInboundDoneOnMerge] = useState(true);
+  const [inboundReopenOnIssueReopened, setInboundReopenOnIssueReopened] = useState(false);
   const [outboundCloseIssueOnDone, setOutboundCloseIssueOnDone] = useState(false);
   const [outboundConfirmed, setOutboundConfirmed] = useState(false);
   const [outboundConfirmError, setOutboundConfirmError] = useState(false);
@@ -137,6 +138,7 @@ export function ProjectGithubSettingsDialog({
     setAutoLinkBranch(binding.autoLinkBranch);
     setInboundInProgressOnPr(binding.inboundInProgressOnPr);
     setInboundDoneOnMerge(binding.inboundDoneOnMerge);
+    setInboundReopenOnIssueReopened(binding.inboundReopenOnIssueReopened);
     setOutboundCloseIssueOnDone(binding.outboundCloseIssueOnDone);
     setOutboundConfirmed(binding.outboundCloseIssueOnDone);
     setOutboundConfirmError(false);
@@ -292,6 +294,7 @@ export function ProjectGithubSettingsDialog({
       autoLinkBranch,
       inboundInProgressOnPr,
       inboundDoneOnMerge,
+      inboundReopenOnIssueReopened,
       outboundCloseIssueOnDone,
       inboundColInProgress: inboundColInProgress || null,
       inboundColInReview: inboundColInReview || null,
@@ -598,6 +601,17 @@ export function ProjectGithubSettingsDialog({
                         onCheckedChange={(c) => setInboundDoneOnMerge(c === true)}
                       />
                       <span>{t('inboundMergeLabel')}</span>
+                    </label>
+                    <label className="flex min-h-11 cursor-pointer items-start gap-2.5 text-xs text-foreground">
+                      <Checkbox
+                        checked={inboundReopenOnIssueReopened}
+                        onCheckedChange={(c) => setInboundReopenOnIssueReopened(c === true)}
+                        data-testid="github-inbound-reopen-checkbox"
+                      />
+                      <span className="space-y-0.5">
+                        <span className="block font-medium">{t('inboundReopenLabel')}</span>
+                        <span className="block text-[11px] text-muted-foreground">{t('inboundReopenHint')}</span>
+                      </span>
                     </label>
                   </div>
 

@@ -7,6 +7,7 @@ import { useTranslations } from 'use-intl';
 import { Card } from '@ludy/ui/components/card';
 import { DealStaleSetting } from './deal-stale-setting.tsx';
 import { refreshDeals } from './deal-form.tsx';
+import { BookingPrepSetting } from './booking-prep-setting.tsx';
 import { PipelineSettings } from './pipeline-settings.tsx';
 import { orpc, queryClient } from '../lib/api.ts';
 
@@ -37,6 +38,7 @@ export function SalesProcessCard() {
       <div className="mt-4 space-y-6">
         <PipelineSettings />
         <DealStaleSetting />
+        <BookingPrepSetting />
       </div>
     </Card>
   );

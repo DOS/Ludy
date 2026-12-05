@@ -1625,6 +1625,16 @@ export type HrOnboardingSubmissionTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_HOLIDAY_OVERRIDE_KINDS = ['holiday', 'compensatory_workday'] as const;
+export type HrHolidayOverrideKind = (typeof HR_HOLIDAY_OVERRIDE_KINDS)[number];
+export type HrOrgHolidayOverrideTable = Refine<
+  G.HrOrgHolidayOverrideTable,
+  {
+    kind: HrHolidayOverrideKind;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_OVERTIME_DAY_TYPES = ['weekday', 'weekend', 'holiday'] as const;
 export type HrOvertimeDayType = (typeof HR_OVERTIME_DAY_TYPES)[number];
 export const HR_OVERTIME_STATUSES = ['pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
@@ -1675,6 +1685,16 @@ export const HR_PAYROLL_ADJUSTMENT_KINDS = ['retro_pay', 'offset_deduction'] as 
 export type HrPayrollAdjustmentKind = (typeof HR_PAYROLL_ADJUSTMENT_KINDS)[number];
 export const HR_PAYROLL_ADJUSTMENT_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type HrPayrollAdjustmentStatus = (typeof HR_PAYROLL_ADJUSTMENT_STATUSES)[number];
+export const HR_LEAVE_CARRYOVER_STATUSES = ['preview', 'committed', 'expired', 'settled', 'cancelled'] as const;
+export type HrLeaveCarryoverStatus = (typeof HR_LEAVE_CARRYOVER_STATUSES)[number];
+export type HrLeaveCarryoverEntryTable = Refine<
+  G.HrLeaveCarryoverEntryTable,
+  {
+    status: Generated<HrLeaveCarryoverStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollAdjustmentItemTable = Refine<
   G.HrPayrollAdjustmentItemTable,
   {
@@ -1750,6 +1770,22 @@ export type HrEmployeeCertificateTable = Refine<
   {
     category: Generated<HrCertificateCategory>;
     status: Generated<HrCertificateStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_RECOGNITION_DISCIPLINE_KINDS = ['recognition', 'kudos', 'discipline'] as const;
+export type HrRecognitionDisciplineKind = (typeof HR_RECOGNITION_DISCIPLINE_KINDS)[number];
+export const HR_DISCIPLINE_FORMS = ['khien_trach', 'keo_dai_nang_luong', 'cach_chuc', 'sa_thai'] as const;
+export type HrDisciplineForm = (typeof HR_DISCIPLINE_FORMS)[number];
+export const HR_RECOGNITION_DISCIPLINE_STATUSES = ['active', 'expunged', 'revoked'] as const;
+export type HrRecognitionDisciplineStatus = (typeof HR_RECOGNITION_DISCIPLINE_STATUSES)[number];
+export type HrEmployeeRecognitionDisciplineTable = Refine<
+  G.HrEmployeeRecognitionDisciplineTable,
+  {
+    entry_kind: ColumnType<HrRecognitionDisciplineKind, HrRecognitionDisciplineKind, never>;
+    discipline_form: ColumnType<HrDisciplineForm | null, HrDisciplineForm | null, never>;
+    status: Generated<HrRecognitionDisciplineStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2260,6 +2296,10 @@ export const GITHUB_OUTBOUND_STATES = ['open', 'closed'] as const;
 export type GithubOutboundState = (typeof GITHUB_OUTBOUND_STATES)[number];
 export const GITHUB_LINK_SOURCES = ['manual', 'mention', 'branch'] as const;
 export type GithubLinkSource = (typeof GITHUB_LINK_SOURCES)[number];
+export const GITHUB_REVIEW_STATES = ['pending', 'approved', 'changes_requested', 'commented'] as const;
+export type GithubReviewState = (typeof GITHUB_REVIEW_STATES)[number];
+export const GITHUB_CI_STATES = ['pending', 'success', 'failure', 'neutral'] as const;
+export type GithubCiState = (typeof GITHUB_CI_STATES)[number];
 export type ProjectsGithubTaskLinkTable = Refine<
   G.ProjectsGithubTaskLinkTable,
   {
@@ -2267,6 +2307,8 @@ export type ProjectsGithubTaskLinkTable = Refine<
     external_state: GithubExternalState;
     last_outbound_state: GithubOutboundState | null;
     link_source: GithubLinkSource;
+    review_state: GithubReviewState | null;
+    ci_state: GithubCiState | null;
   }
 >;
 
@@ -2348,6 +2390,8 @@ export const SIGN_EVENT_TYPES = [
   'in_person_session_started',
   'signer_reminded',
   'signer_pre_expiry_reminded',
+  'signer_auto_reminded',
+  'reminder_schedule_updated',
   'signer_corrected',
   'signer_delegated',
   'signer_viewed',
@@ -2621,17 +2665,20 @@ type Refined = Tables<{
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
+  'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
   'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
   'ludy_hr.onboarding_submission': HrOnboardingSubmissionTable;
   'ludy_hr.one_on_one_note': HrOneOnOneNoteTable;
+  'ludy_hr.org_holiday_override': HrOrgHolidayOverrideTable;
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
@@ -2711,6 +2758,7 @@ type Refined = Tables<{
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
+  'ludy_sign.reminder_settings': G.SignReminderSettingsTable;
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;

@@ -330,4 +330,35 @@ suite('the meeting bot sends audio pieces (L4b-3, #6081)', () => {
     expect(await probe(active.actor, active.meetingId)).toEqual({ rows: 1 });
     expect(await exchangeBotGrant(appDb, waiting.grant, waitingMeeting, FULL_BILLING)).not.toBeNull();
   });
+
+  it('allows meetings.bot.chunk when live_notes is false while keeping browser meetings.live.chunk gated on LIVE_NOTES_NOT_ENABLED', async () => {
+    const meetingId = (
+      await runtime.execute<{ meetingId: string }>(
+        'meetings.meeting.create',
+        { title: 'Họp bot không ghi chú trực tiếp', consentMethod: 'told_at_start', visibility: 'org', language: 'vi', keepVideo: false },
+        { actor: asUser('recorder'), orgId },
+      )
+    ).meetingId;
+    const row = (await sqlAdmin<{ live_notes: boolean }>('SELECT live_notes FROM ludy_meetings.meeting WHERE id = $1', [meetingId])).rows[0];
+    expect(row?.live_notes).toBe(false);
+
+    const started = await start('recorder', meetingId);
+    const done = await exchangeBotGrant(appDb, started.grant, meetingId, FULL_BILLING);
+    if (!done) throw new Error('expected exchange to succeed');
+    await runtime.execute('meetings.bot.confirm_notice', { meetingId, confirmed: true }, { actor: asUser('recorder'), orgId });
+    const botActor = botActorOf(done);
+
+    // Browser live.chunk must still refuse with LIVE_NOTES_NOT_ENABLED on a live_notes = false meeting.
+    expect(await refusal(runtime.execute('meetings.live.chunk', piece(meetingId, 0), { actor: asUser('recorder'), orgId }))).toMatchObject({
+      code: 'LIVE_NOTES_NOT_ENABLED',
+      status: 409,
+    });
+    expect(await chunks(meetingId)).toBe(0);
+
+    // Bot chunk succeeds even though live_notes = false, and stop cleanly discards the chunk.
+    expect(await send(botActor, piece(meetingId, 0))).toEqual({ meetingId, seq: 0, duplicate: false });
+    expect(await chunks(meetingId)).toBe(1);
+    const stopped = await runtime.execute<{ stopped: boolean; chunksDiscarded: number }>('meetings.bot.stop', { meetingId }, { actor: asUser('recorder'), orgId });
+    expect(stopped).toMatchObject({ stopped: true, chunksDiscarded: 1 });
+  });
 });

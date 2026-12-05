@@ -18,6 +18,7 @@ import { SearchResults } from './meeting-search.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'ASK_TIMEOUT', 'ASK_FAILED', 'ASK_UNPARSABLE', 'ASK_TOO_LONG', 'ASK_NOTHING', 'ASK_BUSY'] as const;
@@ -48,7 +49,7 @@ function Chip({ slug, source }: { slug: string; source: MeetingSearchHit }) {
       to="/o/$slug/meetings/$id"
       params={{ slug, id: source.meetingId }}
       search={{ seg: source.segmentId }}
-      className="inline-flex max-w-full items-center rounded-full border border-border bg-muted px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-muted/70 focus-visible:bg-muted/70"
+      className={`inline-flex max-w-full items-center rounded-full border border-border bg-muted px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 ${PHONE_TARGET}`}
       data-testid="meeting-ask-chip"
     >
       <span className="min-w-0 break-words">{t('chip', { title: source.meetingTitle, date: f.date(source.heldAt), time: clock(source.startSeconds) })}</span>

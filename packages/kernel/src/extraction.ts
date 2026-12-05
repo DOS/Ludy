@@ -614,7 +614,7 @@ export const recordExtraction = defineCommand({
           'kernel.proposal',
           attachedTo.id,
           'proposal.original_attached',
-          `Đã nhận hóa đơn gốc XML ${file.filename} cho hóa đơn đã ghi sổ (chữ ký số: ${sealed}; ${differs ? 'số liệu KHÁC chứng từ đã ghi sổ, cần người kiểm tra' : 'số liệu khớp chứng từ đã ghi sổ'})`.slice(0, 500),
+          `Đã nhận hóa đơn gốc XML cho hóa đơn đã ghi sổ (chữ ký số: ${sealed}; ${differs ? 'số liệu KHÁC chứng từ đã ghi sổ, cần người kiểm tra' : 'số liệu khớp chứng từ đã ghi sổ'})`.slice(0, 500),
         );
         await ctx.activity('kernel.file', input.fileId, 'extraction.read', 'Hóa đơn gốc của hóa đơn đã ghi sổ từ tệp khác');
         // A person is told when the original differs from the posting or its signature is not verified (#2335): the ledger
@@ -745,7 +745,7 @@ export const recordExtraction = defineCommand({
         .execute();
       ctx.audit({ proposal_id: current.id, revision });
       await (upgraded
-        ? ctx.activity('kernel.proposal', current.id, 'proposal.original_received', `Đã nhận hóa đơn gốc XML ${file.filename}; số liệu lấy từ hóa đơn gốc (bản ${revision})`.slice(0, 500))
+        ? ctx.activity('kernel.proposal', current.id, 'proposal.original_received', `Đã nhận hóa đơn gốc XML; số liệu lấy từ hóa đơn gốc (bản ${revision})`.slice(0, 500))
         : ctx.activity('kernel.proposal', current.id, 'proposal.reextracted', `Đọc lại chứng từ (lần đọc ${run.version}, bản ${revision})`));
       return { extractionId: run.id, proposalId: current.id, duplicate: false };
     }

@@ -92,6 +92,12 @@ export const zDecisionRegisterSeries = z.strictObject({
   meetings: z.number().int().min(1),
 });
 
+export const zDecisionRegisterOption = z.strictObject({
+  id: zId,
+  name: z.string(),
+});
+export type DecisionRegisterOption = z.infer<typeof zDecisionRegisterOption>;
+
 export const zDecisionRegister = z.strictObject({
   rows: z.array(zDecisionRegisterRow).max(DECISIONS_PAGE_MAX),
   hasMore: z.boolean(),
@@ -100,6 +106,9 @@ export const zDecisionRegister = z.strictObject({
   // The deals and projects linked to those meetings, as ids (the app names them through CRM and Projects): the ones the caller can filter by, newest meeting first.
   deals: z.array(zId).max(DECISIONS_LINKS_MAX),
   projects: z.array(zId).max(DECISIONS_LINKS_MAX),
+  // Resolved display options for the linked deals and projects the caller can read (empty when the module is off or none are accessible).
+  dealOptions: z.array(zDecisionRegisterOption).max(DECISIONS_LINKS_MAX).default([]),
+  projectOptions: z.array(zDecisionRegisterOption).max(DECISIONS_LINKS_MAX).default([]),
 });
 export type DecisionRegister = z.infer<typeof zDecisionRegister>;
 

@@ -50,6 +50,23 @@ export interface AttendancePendingCorrectionItem {
   cleanMatch: boolean;
 }
 
+export interface AttendanceYtdOvertimeAlertItem {
+  employeeId: string;
+  employeeName: string;
+  ytdHours: string;
+  annualCapHours: 200 | 300;
+  percentOfCap: number;
+  level: 'near_cap' | 'exceeded';
+}
+
+export interface AttendanceCompensatoryOverlapItem {
+  employeeId: string;
+  employeeName: string;
+  workDate: string;
+  label: string;
+  source: 'leave_request' | 'shift_assignment' | 'overtime_request';
+}
+
 export const ATTENDANCE_SUMMARY_MAX = 360;
 export const ATTENDANCE_HIGHLIGHT_MAX = 200;
 export const ATTENDANCE_HIGHLIGHTS_MAX = 6;
@@ -60,6 +77,9 @@ export interface AttendanceAnomalyNarrateInput {
   language: 'vi' | 'en';
   anomalies: readonly AttendanceAnomalyItem[];
   pendingCorrections?: readonly AttendancePendingCorrectionItem[];
+  annualCapHours?: 200 | 300 | undefined;
+  ytdOvertimeAlerts?: readonly AttendanceYtdOvertimeAlertItem[] | undefined;
+  compensatoryWorkdayOverlaps?: readonly AttendanceCompensatoryOverlapItem[] | undefined;
 }
 
 export interface AttendanceAnomalyNarrateResult {
@@ -103,10 +123,17 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   highlights: string[];
 } {
   const pendingCorrections = input.pendingCorrections ?? [];
+  const ytdOvertimeAlerts = input.ytdOvertimeAlerts ?? [];
+  const compensatoryOverlaps = input.compensatoryWorkdayOverlaps ?? [];
   const cleanCount = pendingCorrections.filter((c) => c.cleanMatch).length;
   const unverifiedCount = pendingCorrections.length - cleanCount;
 
-  if (input.anomalies.length === 0 && pendingCorrections.length === 0) {
+  if (
+    input.anomalies.length === 0 &&
+    pendingCorrections.length === 0 &&
+    ytdOvertimeAlerts.length === 0 &&
+    compensatoryOverlaps.length === 0
+  ) {
     return {
       summary:
         input.language === 'vi'
@@ -159,17 +186,53 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
       `${pendingCorrections.length} pending correction(s) (${cleanCount} clean match vs approved shift/trip)`,
     );
   }
+  if (ytdOvertimeAlerts.length > 0) {
+    const exceededCount = ytdOvertimeAlerts.filter((a) => a.level === 'exceeded').length;
+    const nearCount = ytdOvertimeAlerts.length - exceededCount;
+    const cap = input.annualCapHours ?? ytdOvertimeAlerts[0]!.annualCapHours;
+    partsVi.push(`${ytdOvertimeAlerts.length} nhân sự chạm/gần trần OT ${cap}h/năm (${exceededCount} vượt trần, ${nearCount} từ 80%)`);
+    partsEn.push(`${ytdOvertimeAlerts.length} employee(s) near/over ${cap}h annual OT cap (${exceededCount} exceeded, ${nearCount} >= 80%)`);
+  }
+  if (compensatoryOverlaps.length > 0) {
+    partsVi.push(`${compensatoryOverlaps.length} đơn trùng ngày làm bù của công ty`);
+    partsEn.push(`${compensatoryOverlaps.length} request(s) overlapping compensatory workday(s)`);
+  }
 
   const summary =
-    input.anomalies.length === 0
+    input.anomalies.length === 0 && partsVi.length > 0
       ? input.language === 'vi'
-        ? `Tháng ${input.month} có ${pendingCorrections.length} đơn giải trình công chờ duyệt (${cleanCount} đơn sạch khớp ca/công tác, ${unverifiedCount} đơn cần kiểm tra thêm).`
-        : `${pendingCorrections.length} attendance correction request(s) pending in ${input.month} (${cleanCount} matching approved shift/trip, ${unverifiedCount} needing manual check).`
+        ? `Tháng ${input.month} cần lưu ý: ${partsVi.join(', ')}.`
+        : `${input.month} review items: ${partsEn.join(', ')}.`
       : input.language === 'vi'
         ? `Tháng ${input.month} có ${input.anomalies.length} bất thường cần rà soát trước khi chốt lương: ${partsVi.join(', ')}.`
         : `${input.anomalies.length} attendance anomalie(s) in ${input.month} to review before payroll rollup: ${partsEn.join(', ')}.`;
 
   const highlights: string[] = [];
+  for (const ot of ytdOvertimeAlerts) {
+    if (highlights.length >= ATTENDANCE_HIGHLIGHTS_MAX) break;
+    highlights.push(
+      normalizeSentence(
+        input.language === 'vi'
+          ? `${ot.employeeName}: tổng OT lũy kế ${ot.ytdHours}h/${ot.annualCapHours}h (${ot.percentOfCap}%) - ${ot.level === 'exceeded' ? 'đã vượt trần năm' : 'sắp chạm trần năm'}.`
+          : `${ot.employeeName}: YTD overtime ${ot.ytdHours}h/${ot.annualCapHours}h (${ot.percentOfCap}%) - ${ot.level === 'exceeded' ? 'annual cap exceeded' : 'approaching annual cap'}.`,
+        ATTENDANCE_HIGHLIGHT_MAX,
+      ),
+    );
+  }
+  for (const ov of compensatoryOverlaps) {
+    if (highlights.length >= ATTENDANCE_HIGHLIGHTS_MAX) break;
+    const kindText =
+      input.language === 'vi'
+        ? ov.source === 'leave_request'
+          ? 'đơn nghỉ trùng ngày làm bù'
+          : 'đơn OT chọn sai hệ số ngày nghỉ/lễ vào ngày làm bù'
+        : ov.source === 'leave_request'
+          ? 'leave request overlaps compensatory workday'
+          : 'OT request uses weekend/holiday rate on compensatory workday';
+    highlights.push(
+      normalizeSentence(`${ov.employeeName} (${ov.workDate}): ${kindText}`, ATTENDANCE_HIGHLIGHT_MAX),
+    );
+  }
   if (pendingCorrections.length > 0) {
     if (cleanCount > 0) {
       highlights.push(
@@ -228,6 +291,8 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
 function buildAliases(
   anomalies: readonly AttendanceAnomalyItem[],
   pendingCorrections: readonly AttendancePendingCorrectionItem[] = [],
+  ytdOvertimeAlerts: readonly AttendanceYtdOvertimeAlertItem[] = [],
+  compensatoryOverlaps: readonly AttendanceCompensatoryOverlapItem[] = [],
 ): {
   aliasByEmployeeId: Map<string, string>;
   realNameByAlias: Map<string, string>;
@@ -239,6 +304,12 @@ function buildAliases(
   }
   for (const c of pendingCorrections) {
     if (!uniqueEmployees.has(c.employeeId)) uniqueEmployees.set(c.employeeId, c.employeeName);
+  }
+  for (const ot of ytdOvertimeAlerts) {
+    if (!uniqueEmployees.has(ot.employeeId)) uniqueEmployees.set(ot.employeeId, ot.employeeName);
+  }
+  for (const ov of compensatoryOverlaps) {
+    if (!uniqueEmployees.has(ov.employeeId)) uniqueEmployees.set(ov.employeeId, ov.employeeName);
   }
   const entries = [...uniqueEmployees.entries()].slice(0, ATTENDANCE_ALIASES_MAX);
   for (let i = entries.length - 1; i > 0; i -= 1) {
@@ -265,8 +336,8 @@ function containsForbiddenPii(text: string, forbidden: readonly string[]): boole
 
 function attendanceInstructions(lang: 'vi' | 'en'): string {
   return lang === 'vi'
-    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường chấm công và lượt ngoài vùng văn phòng dựa trên dữ liệu đã ẩn danh (E1, E2...) để quản lý/nhân sự xem xét duyệt ngoại lệ. Ghi khoảng cách bằng đơn vị mét. Không bịa số liệu, không tự động chỉnh công, duyệt ngoại lệ hay duyệt lương, trả về văn bản thuần tiếng Việt.'
-    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance and out-of-zone anomalies (E1, E2...) for manager/HR human review. Write distances using meters. Never invent numbers, never claim to modify attendance, approve exceptions, or approve payroll, plain text only.';
+    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường chấm công, cảnh báo trần OT năm và trùng ngày làm bù dựa trên dữ liệu đã ẩn danh (E1, E2...) để quản lý/nhân sự xem xét duyệt ngoại lệ. Ghi khoảng cách bằng đơn vị mét. Không bịa số liệu, không tự động chỉnh công, duyệt ngoại lệ hay duyệt lương, trả về văn bản thuần tiếng Việt.'
+    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance, annual OT cap alerts, and compensatory workday overlaps (E1, E2...) for manager/HR human review. Write distances using meters. Never invent numbers, never claim to modify attendance, approve exceptions, or approve payroll, plain text only.';
 }
 
 /** Creates the metered OpenAI-compatible generator for attendance anomaly narration (`hr.attendance_anomaly`). */
@@ -298,7 +369,14 @@ export async function reviewAttendanceAnomalies(
 ): Promise<AttendanceAnomalyNarrateResult> {
   const fallback = deterministicSummaryAndHighlights(input);
   const pendingCorrections = input.pendingCorrections ?? [];
-  if (input.anomalies.length === 0 && pendingCorrections.length === 0) {
+  const ytdOvertimeAlerts = input.ytdOvertimeAlerts ?? [];
+  const compensatoryOverlaps = input.compensatoryWorkdayOverlaps ?? [];
+  if (
+    input.anomalies.length === 0 &&
+    pendingCorrections.length === 0 &&
+    ytdOvertimeAlerts.length === 0 &&
+    compensatoryOverlaps.length === 0
+  ) {
     return { ...fallback, ai: { ok: false, reason: options.aiDisabledReason ?? 'off' } };
   }
   if (options.aiDisabledReason) {
@@ -308,7 +386,12 @@ export async function reviewAttendanceAnomalies(
     return { ...fallback, ai: { ok: false, reason: 'off' } };
   }
 
-  const { aliasByEmployeeId, realNameByAlias, forbidden } = buildAliases(input.anomalies, pendingCorrections);
+  const { aliasByEmployeeId, realNameByAlias, forbidden } = buildAliases(
+    input.anomalies,
+    pendingCorrections,
+    ytdOvertimeAlerts,
+    compensatoryOverlaps,
+  );
   const items = input.anomalies
     .filter((a) => aliasByEmployeeId.has(a.employeeId))
     .slice(0, ATTENDANCE_ALIASES_MAX)
@@ -331,6 +414,24 @@ export async function reviewAttendanceAnomalies(
       matchesApprovedTrip: c.matchesApprovedTrip,
       cleanMatch: c.cleanMatch,
     }));
+  const ytdOtItems = ytdOvertimeAlerts
+    .filter((ot) => aliasByEmployeeId.has(ot.employeeId))
+    .slice(0, ATTENDANCE_ALIASES_MAX)
+    .map((ot) => ({
+      alias: aliasByEmployeeId.get(ot.employeeId)!,
+      ytdHours: ot.ytdHours,
+      annualCapHours: ot.annualCapHours,
+      percentOfCap: ot.percentOfCap,
+      level: ot.level,
+    }));
+  const overlapItems = compensatoryOverlaps
+    .filter((ov) => aliasByEmployeeId.has(ov.employeeId))
+    .slice(0, ATTENDANCE_ALIASES_MAX)
+    .map((ov) => ({
+      alias: aliasByEmployeeId.get(ov.employeeId)!,
+      workDate: ov.workDate,
+      source: ov.source,
+    }));
   const cleanCorrectionCount = pendingCorrections.filter((c) => c.cleanMatch).length;
 
   const prompt = JSON.stringify({
@@ -342,6 +443,19 @@ export async function reviewAttendanceAnomalies(
           pendingCorrectionsTotal: pendingCorrections.length,
           cleanCorrectionCount,
           corrections: correctionItems,
+        }
+      : {}),
+    ...(ytdOtItems.length > 0
+      ? {
+          annualCapHours: input.annualCapHours ?? ytdOtItems[0]!.annualCapHours,
+          ytdOvertimeAlertsTotal: ytdOtItems.length,
+          ytdOvertimeAlerts: ytdOtItems,
+        }
+      : {}),
+    ...(overlapItems.length > 0
+      ? {
+          compensatoryWorkdayOverlapsTotal: overlapItems.length,
+          compensatoryWorkdayOverlaps: overlapItems,
         }
       : {}),
   });
@@ -384,11 +498,18 @@ export async function reviewAttendanceAnomalies(
   const knownDistances = new Set(
     items.flatMap((i) => (typeof i.distanceMeters === 'number' ? [String(i.distanceMeters)] : [])),
   );
-  const combinedForFigures =
+  const knownPercents = new Set(ytdOtItems.map((i) => String(i.percentOfCap)));
+  const withMeters =
     knownDistances.size === 0
       ? combined
       : combined.replace(/(?<![\p{L}\p{N}.,])(\d+)\s*m(?![\p{L}\p{N}])/giu, (full, digits: string) =>
           knownDistances.has(digits) ? `${digits} meters` : full,
+        );
+  const combinedForFigures =
+    knownPercents.size === 0
+      ? withMeters
+      : withMeters.replace(/(?<![\p{L}\p{N}.,])(\d+(?:[.,]\d+)?)\s*%/gu, (full, digits: string) =>
+          knownPercents.has(digits) ? `${digits} pct` : full,
         );
   if (
     summaryRaw.length === 0 ||

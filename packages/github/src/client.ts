@@ -8,6 +8,7 @@ import {
   normalizeRepoFullName,
   sanitizeBranchName,
   sanitizeGithubLogin,
+  sanitizeGithubMultilineSnippet,
   sanitizeGithubText,
 } from './sanitize.ts';
 
@@ -88,6 +89,13 @@ export interface GithubSetIssueStateInput {
   readonly kind?: 'issue' | 'pull_request' | undefined;
 }
 
+export interface GithubCreateIssueInput {
+  readonly auth: GithubAuth;
+  readonly repoFullName: string;
+  readonly title: string;
+  readonly body?: string | null | undefined;
+}
+
 export interface GithubClient {
   readonly hasAppCredentials: boolean;
   readonly hasAppOAuth: boolean;
@@ -115,6 +123,7 @@ export interface GithubClient {
     limit?: number,
   ): Promise<GithubExternalItem[]>;
   setIssueState(input: GithubSetIssueStateInput): Promise<GithubExternalItem>;
+  createIssue(input: GithubCreateIssueInput): Promise<GithubExternalItem>;
 }
 
 const zInstallationRes = z.object({
@@ -626,6 +635,50 @@ export function createGithubClient(options: GithubClientOptions): GithubClient {
           number: res.number,
           externalUrl: url,
           externalTitle: sanitizeGithubText(res.title, 300) || `Issue #${res.number}`,
+          externalState: res.state,
+          branchName: null,
+          authorLogin: sanitizeGithubLogin(res.user?.login),
+          updatedAt: res.updated_at ?? null,
+        };
+      });
+    },
+
+    async createIssue(input: GithubCreateIssueInput): Promise<GithubExternalItem> {
+      const cleanTitle = sanitizeGithubText(input.title, 256);
+      if (!cleanTitle) {
+        throw new GithubError('bad_request', 'Issue title is required');
+      }
+      const cleanBody = input.body ? sanitizeGithubMultilineSnippet(input.body, 4000) : '';
+      const { repo, encoded } = encodeRepoPath(input.repoFullName);
+      const payload = JSON.stringify({
+        title: cleanTitle,
+        ...(cleanBody ? { body: cleanBody } : {}),
+      });
+
+      return withAuth(input.auth, async (token) => {
+        const res = await callApi('POST', `/repos/${encoded}/issues`, token, zIssueRes, payload);
+        if (res.pull_request !== undefined) {
+          throw new GithubError('invalid_response', 'Unexpected pull request payload from GitHub issue create');
+        }
+        const rawHtmlUrl = res.html_url?.trim() ?? '';
+        const normalizedHtmlUrl = rawHtmlUrl.replace(/[?#].*$/, '').replace(/\/+$/, '');
+        const expectedUrl = `https://github.com/${repo}/issues/${res.number}`;
+        if (
+          !Number.isSafeInteger(res.number) ||
+          res.number < 1 ||
+          normalizedHtmlUrl.toLowerCase() !== expectedUrl.toLowerCase() ||
+          !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*$/.test(rawHtmlUrl)
+        ) {
+          throw new GithubError('invalid_response', 'Invalid GitHub issue html_url returned by API');
+        }
+        const url = canonicalGithubItemUrl(repo, 'issue', res.number, rawHtmlUrl);
+        if (!url) throw new GithubError('invalid_response', 'Invalid GitHub issue URL');
+        return {
+          kind: 'issue',
+          repoFullName: repo,
+          number: res.number,
+          externalUrl: url,
+          externalTitle: sanitizeGithubText(res.title, 300) || cleanTitle,
           externalState: res.state,
           branchName: null,
           authorLogin: sanitizeGithubLogin(res.user?.login),

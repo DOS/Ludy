@@ -186,6 +186,7 @@ export {
   SIGN_OTP_MAIL_SOURCE,
   SIGN_OTP_MAIL_TEMPLATE,
   SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE,
+  SIGN_CADENCE_REMIND_MAIL_SOURCE,
   SIGN_REMIND_MAIL_SOURCE,
   SIGN_REMIND_MAIL_TEMPLATE,
   renderSignCompletedMail,
@@ -217,11 +218,16 @@ export {
 } from './sealing.ts';
 export {
   SIGN_ACTIVE_VIEW_GRACE_MINUTES,
+  SIGN_CADENCE_COOLDOWN_HOURS,
   SIGN_PRE_EXPIRY_REMIND_HOURS,
+  SIGN_STALLED_AFTER_REMINDER_HOURS,
   SIGN_TODAY_DECLINED_DAYS,
   SIGN_TODAY_EXPIRING_HOURS,
+  selectCadenceEligibleSigners,
   selectPreExpiryEligibleSigners,
   signTodayItemsOf,
+  type SignCadenceSignerCandidate,
+  type SignCadenceSweepResult,
   type SignPreExpirySignerCandidate,
   type SignPreExpirySweepResult,
   type SignTodayEnvelopeRow,
@@ -373,4 +379,16 @@ export {
   type SignBrandLogoType,
   type SignMailBranding,
 } from './branding.ts';
+export {
+  DEFAULT_SIGN_REMINDER_SETTINGS,
+  envelopeReminderScheduleSet,
+  normalizeSignReminderText,
+  readOrgReminderDefaults,
+  signReminderCommands,
+  signReminderQueries,
+  signReminderSettingsGet,
+  signReminderSettingsReset,
+  signReminderSettingsSave,
+  type EnvelopeReminderCadenceDefaults,
+} from './reminders.ts';
 export type { SignInviteDraftSource } from './queries.ts';

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Kanban board and responsive compact list view for a project (#2591, ADR-0048).
 import {
+  buildProjectGitBranchName,
   PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_STORY_POINTS_MAX,
   PROJECT_TASK_STORY_POINTS_MIN,
@@ -32,6 +33,13 @@ import {
   type ProjectIssueTriageApplySelection,
 } from './project-issue-triage-card.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
+import {
+  ciStateMessageKey,
+  githubCiBadgeVariant,
+  githubReviewBadgeVariant,
+  reviewStateMessageKey,
+  safeGithubItemUrl,
+} from './project-task-github-links.tsx';
 import { TaskChecklistBadge, TaskChecklistEditor, hasBlankChecklistStep, normalizeChecklistSteps } from './task-checklist.tsx';
 import { Empty } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -783,6 +791,43 @@ function TaskMetaBadges({
           <span>{t('github.cardLinksBadge', { count: task.githubLinkCount ?? 0 })}</span>
         </Badge>
       )}
+      {githubEnabled && task.githubReviewState && (
+        <Badge
+          variant={githubReviewBadgeVariant(task.githubReviewState)}
+          className="h-5 px-1.5 text-[11px]"
+          data-testid="task-github-review-badge"
+        >
+          {t(`github.${reviewStateMessageKey(task.githubReviewState)}`)}
+        </Badge>
+      )}
+      {githubEnabled && task.githubCiState && (
+        (() => {
+          const safeDetails = task.githubCiDetailsUrl ? safeGithubItemUrl(task.githubCiDetailsUrl) : null;
+          const label = t(`github.${ciStateMessageKey(task.githubCiState)}`);
+          return safeDetails ? (
+            <a
+              href={safeDetails}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex min-h-11 items-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+              data-testid="task-github-ci-badge"
+            >
+              <Badge variant={githubCiBadgeVariant(task.githubCiState)} className="h-5 px-1.5 text-[11px]">
+                {label}
+              </Badge>
+            </a>
+          ) : (
+            <Badge
+              variant={githubCiBadgeVariant(task.githubCiState)}
+              className="h-5 px-1.5 text-[11px]"
+              data-testid="task-github-ci-badge"
+            >
+              {label}
+            </Badge>
+          );
+        })()
+      )}
     </div>
   );
 }
@@ -877,8 +922,18 @@ function TaskBoardCard({
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
+  const [copiedCardBranch, setCopiedCardBranch] = useState(false);
   const draggable = canEdit && !task.checkedOut;
   const resolvedColumnId = resolveBoardColumnId(customColumns, task);
+  const cardBranchName =
+    githubEnabled && task.taskKey
+      ? buildProjectGitBranchName({
+          issueType: task.issueType,
+          taskKey: task.taskKey,
+          taskId: task.id,
+          title: task.title,
+        })
+      : null;
   const dropRing =
     dropEdge === 'before'
       ? 'border-t-2 border-t-primary ring-1 ring-primary/25'
@@ -940,6 +995,28 @@ function TaskBoardCard({
             >
               {task.taskKey}
             </Badge>
+          )}
+          {cardBranchName && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!navigator.clipboard?.writeText) return;
+                void navigator.clipboard
+                  .writeText(cardBranchName)
+                  .then(() => {
+                    setCopiedCardBranch(true);
+                    setTimeout(() => setCopiedCardBranch(false), 2000);
+                  })
+                  .catch(() => {});
+              }}
+              aria-label={`${t('github.copyBranchBtn')}: ${cardBranchName}`}
+              title={copiedCardBranch ? t('github.copyBranchCopied') : cardBranchName}
+              data-testid="card-copy-branch-btn"
+              className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+            >
+              <ProjectIcon name={copiedCardBranch ? 'check' : 'gitBranch'} className="size-3.5" />
+            </button>
           )}
           <Link
             to="/o/$slug/tasks/$id"
@@ -1112,6 +1189,67 @@ export function arrangeListTasksByHierarchy(
   return result;
 }
 
+export interface ListRowReorderPeers {
+  prev: ProjectTaskCard | undefined;
+  next: ProjectTaskCard | undefined;
+  isSecondInGroup: boolean;
+  isSecondToLastInGroup: boolean;
+}
+
+/** Computes same-level prev/next reorder anchors and boundary flags for rendered list rows. */
+export function computeListReorderPeers(
+  rows: readonly { task: ProjectTaskCard; isChildRow: boolean }[],
+  mode: SubIssueListMode,
+): ListRowReorderPeers[] {
+  if (mode !== 'grouped') {
+    return rows.map((_, idx) => ({
+      prev: idx > 0 ? rows[idx - 1]?.task : undefined,
+      next: idx < rows.length - 1 ? rows[idx + 1]?.task : undefined,
+      isSecondInGroup: idx === 1,
+      isSecondToLastInGroup: idx === rows.length - 2,
+    }));
+  }
+
+  const visibleIds = new Set(rows.map((row) => row.task.id));
+  const groupedIndices = new Map<string | null, number[]>();
+
+  for (let idx = 0; idx < rows.length; idx += 1) {
+    const task = rows[idx]?.task;
+    if (!task) continue;
+    const groupKey =
+      task.parentTaskId && task.parentTaskId !== task.id && visibleIds.has(task.parentTaskId)
+        ? task.parentTaskId
+        : null;
+    const bucket = groupedIndices.get(groupKey);
+    if (bucket) bucket.push(idx);
+    else groupedIndices.set(groupKey, [idx]);
+  }
+
+  const peers: ListRowReorderPeers[] = rows.map(() => ({
+    prev: undefined,
+    next: undefined,
+    isSecondInGroup: false,
+    isSecondToLastInGroup: false,
+  }));
+
+  for (const indices of groupedIndices.values()) {
+    for (let pos = 0; pos < indices.length; pos += 1) {
+      const rowIdx = indices[pos];
+      if (rowIdx === undefined) continue;
+      const prevIdx = pos > 0 ? indices[pos - 1] : undefined;
+      const nextIdx = pos < indices.length - 1 ? indices[pos + 1] : undefined;
+      peers[rowIdx] = {
+        prev: prevIdx !== undefined ? rows[prevIdx]?.task : undefined,
+        next: nextIdx !== undefined ? rows[nextIdx]?.task : undefined,
+        isSecondInGroup: pos === 1,
+        isSecondToLastInGroup: pos === indices.length - 2,
+      };
+    }
+  }
+
+  return peers;
+}
+
 export function ProjectBoardView({
   slug,
   projectId,
@@ -1208,6 +1346,7 @@ export function ProjectBoardView({
   const taskTitleById = new Map(tasks.map((item) => [item.id, taskTitleText(item)]));
   const hasAnyHierarchy = tasks.some((item) => Boolean(item.parentTaskId) || (item.subIssueCount ?? 0) > 0);
   const displayListRows = arrangeListTasksByHierarchy(listTasks, subIssueListMode);
+  const listReorderPeers = computeListReorderPeers(displayListRows, subIssueListMode);
   const selectedSet = new Set(selectedTaskIds);
   const orderedBoardIds = buckets.flatMap((bucket) => bucket.tasks.map((item) => item.id));
   const orderedListIds = displayListRows.map(({ task }) => task.id);
@@ -1572,8 +1711,11 @@ export function ProjectBoardView({
               {displayListRows.map(({ task, isChildRow }, idx) => {
                 const seat = seatDisplay(task.assigneePositionId, seats, tt('rootAssignee'), tt('unknownPosition'));
                 const overdue = isTaskOverdue(task);
-                const prev = idx > 0 ? displayListRows[idx - 1]?.task : undefined;
-                const next = idx < displayListRows.length - 1 ? displayListRows[idx + 1]?.task : undefined;
+                const peer = listReorderPeers[idx];
+                const prev = peer?.prev;
+                const next = peer?.next;
+                const isSecondInGroup = peer?.isSecondInGroup ?? false;
+                const isSecondToLastInGroup = peer?.isSecondToLastInGroup ?? false;
                 const parentTitle = task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined;
                 const indentedChild = isChildRow && subIssueListMode === 'grouped';
                 const rowSelected = selectedSet.has(task.id);
@@ -1779,7 +1921,7 @@ export function ProjectBoardView({
                                 data-testid="move-task-up"
                                 onClick={(e) => {
                                   if (!customSortActive && onReorderTask && prev) {
-                                    if (idx === 1) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
+                                    if (isSecondInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
                                     onReorderTask(task.id, { place: 'before', anchorId: prev.id });
                                   }
                                 }}
@@ -1796,7 +1938,7 @@ export function ProjectBoardView({
                                 data-testid="move-task-down"
                                 onClick={(e) => {
                                   if (!customSortActive && onReorderTask && next) {
-                                    if (idx === displayListRows.length - 2) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
+                                    if (isSecondToLastInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
                                     onReorderTask(task.id, { place: 'after', anchorId: next.id });
                                   }
                                 }}

@@ -9,7 +9,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Textarea } from '@ludy/ui/components/textarea';
-import type { MinutesTemplateCopy } from '@ludy/kernel-contract';
+import { NOTES_BODY_MAX, type MinutesTemplateCopy } from '@ludy/kernel-contract';
 import { ErrorText } from './ui.tsx';
 import { codeText, sectionHeadingText } from './meeting-results.tsx';
 import { clock } from './meeting-transcript.tsx';
@@ -17,7 +17,64 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 // Reading the notes and the expansion are sensitive reads that leave an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
-const NOTES_MAX = 6000;
+const NOTES_MAX = NOTES_BODY_MAX;
+
+export type NoteTimestampPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'timestamp'; label: string; seconds: number };
+
+// Linear-time matcher for [mm:ss] or [h:mm:ss] tokens with no nested quantifiers or backtracking.
+const NOTE_TIMESTAMP_RE = /\[(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\]/g;
+
+/** Splits a note line into plain text and [mm:ss] / [hh:mm:ss] timestamp segments. */
+export function parseNoteTimestamps(text: string): NoteTimestampPart[] {
+  if (text === '') return [];
+  const parts: NoteTimestampPart[] = [];
+  let lastIndex = 0;
+  NOTE_TIMESTAMP_RE.lastIndex = 0;
+  for (const match of text.matchAll(NOTE_TIMESTAMP_RE)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) {
+      parts.push({ kind: 'text', text: text.slice(lastIndex, index) });
+    }
+    const first = Number(match[1]);
+    const second = Number(match[2]);
+    const third = match[3] !== undefined ? Number(match[3]) : null;
+    const seconds = third !== null ? first * 3600 + second * 60 + third : first * 60 + second;
+    parts.push({ kind: 'timestamp', label: match[0], seconds });
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push({ kind: 'text', text: text.slice(lastIndex) });
+  }
+  return parts;
+}
+
+function renderNoteLine(line: string, onSeek: ((second: number) => void) | undefined, seekLabel: (time: string) => string) {
+  if (!onSeek) return <span>{line}</span>;
+  const parts = parseNoteTimestamps(line);
+  if (parts.length === 0) return null;
+  return (
+    <span>
+      {parts.map((part, idx) =>
+        part.kind === 'text' ? (
+          <span key={idx}>{part.text}</span>
+        ) : (
+          <button
+            key={idx}
+            type="button"
+            className="inline-flex items-center rounded px-1 font-mono text-xs text-link underline underline-offset-2 hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"
+            aria-label={seekLabel(part.label)}
+            onClick={() => onSeek(part.seconds)}
+            data-testid="notes-timestamp-seek"
+          >
+            {part.label}
+          </button>
+        ),
+      )}
+    </span>
+  );
+}
 
 /**
  * The input of a save: the text as the recorder wrote it and the `updatedAt` of the notes it was loaded from, so notes that changed since (a brief put into them, another tab) are refused with NOTES_STALE
@@ -40,7 +97,19 @@ export function editNotes(draft: NotesDraft | null, text: string, loadedAt: stri
 }
 
 // `minutesTemplate` is the meeting's own copy of an organization's template (#3578): a custom run's section keys (s1, s2, ...) are headed by the titles in it, as text.
-export function NotesPreviewPanel({ meetingId, runId, onCopied, minutesTemplate = null }: { meetingId: string; runId: string; onCopied: () => void; minutesTemplate?: MinutesTemplateCopy | null }) {
+export function NotesPreviewPanel({
+  meetingId,
+  runId,
+  onCopied,
+  minutesTemplate = null,
+  onSeek,
+}: {
+  meetingId: string;
+  runId: string;
+  onCopied: () => void;
+  minutesTemplate?: MinutesTemplateCopy | null;
+  onSeek?: (second: number) => void;
+}) {
   const t = useTranslations('meetings');
   const tr = useTranslations('meetings.results');
   const preview = useQuery({ ...orpc.meetings.results.enhancePreview.queryOptions({ input: { meetingId, runId } }), ...READ_ONCE });
@@ -65,16 +134,28 @@ export function NotesPreviewPanel({ meetingId, runId, onCopied, minutesTemplate 
             {section.lines.map((line, i) => (
               <li key={`${i}-${line.text}`} className={line.own ? 'text-foreground' : 'rounded border border-dashed px-2 py-1 italic text-muted-foreground'} data-own={line.own ? 'true' : 'false'}>
                 {line.own ? (
-                  <span>{line.text}</span>
+                  renderNoteLine(line.text, onSeek, (time) => t('notes.seekTo', { time }))
                 ) : (
                   <span className="flex flex-wrap items-center gap-2">
                     <Badge variant="outline">{t('notes.added')}</Badge>
-                    <span>{line.text}</span>
-                    {line.seconds !== null && (
-                      <span className="rounded bg-muted px-1.5 font-mono text-xs not-italic" title={t('notes.chipTitle')}>
-                        {clock(line.seconds)}
-                      </span>
-                    )}
+                    {renderNoteLine(line.text, onSeek, (time) => t('notes.seekTo', { time }))}
+                    {line.seconds !== null &&
+                      (onSeek ? (
+                        <button
+                          type="button"
+                          className="inline-flex items-center rounded bg-muted px-1.5 font-mono text-xs not-italic underline underline-offset-2 hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"
+                          aria-label={t('notes.seekTo', { time: clock(line.seconds) })}
+                          title={t('notes.chipTitle')}
+                          onClick={() => onSeek(line.seconds!)}
+                          data-testid="notes-chip-seek"
+                        >
+                          {clock(line.seconds)}
+                        </button>
+                      ) : (
+                        <span className="rounded bg-muted px-1.5 font-mono text-xs not-italic" title={t('notes.chipTitle')}>
+                          {clock(line.seconds)}
+                        </span>
+                      ))}
                   </span>
                 )}
               </li>
@@ -94,7 +175,17 @@ export function NotesPreviewPanel({ meetingId, runId, onCopied, minutesTemplate 
   );
 }
 
-export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch = 0 }: { meetingId: string; minutesTemplate?: MinutesTemplateCopy | null; redactedEpoch?: number }) {
+export function MeetingNotes({
+  meetingId,
+  minutesTemplate = null,
+  redactedEpoch = 0,
+  onSeek,
+}: {
+  meetingId: string;
+  minutesTemplate?: MinutesTemplateCopy | null;
+  redactedEpoch?: number;
+  onSeek?: (second: number) => void;
+}) {
   const t = useTranslations('meetings');
   const tr = useTranslations('meetings.results');
   const notes = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }), ...READ_ONCE });
@@ -129,6 +220,8 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
   if (notes.isPending || notes.error) return notes.error ? <ErrorText>{errorMessage(notes.error)}</ErrorText> : null;
   const answer = enhance.data;
   const canEnhance = status.data?.enabled === true;
+  const timestampLines = onSeek ? text.split('\n').filter((line) => line.trim() !== '') : [];
+  const hasTimestampTokens = onSeek !== undefined && timestampLines.some((line) => parseNoteTimestamps(line).some((part) => part.kind === 'timestamp'));
   return (
     <Card data-testid="meeting-notes">
       <CardHeader>
@@ -137,6 +230,18 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
       </CardHeader>
       <CardContent className="space-y-3">
         <Textarea ref={areaRef} aria-label={t('notes.title')} placeholder={t('notes.placeholder')} value={text} maxLength={NOTES_MAX * 2} rows={6} onChange={(e) => withinNotesLimit(e.target.value) && setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null))} />
+        {hasTimestampTokens && onSeek && (
+          <div className="space-y-1 rounded-md border border-border bg-muted/30 p-3 text-sm" data-testid="meeting-notes-timestamps">
+            <p className="text-xs font-medium text-muted-foreground">{t('notes.timestampsTitle')}</p>
+            <ul className="space-y-1">
+              {timestampLines.map((line, idx) => (
+                <li key={idx} className="whitespace-pre-wrap break-words">
+                  {renderNoteLine(line, onSeek, (time) => t('notes.seekTo', { time }))}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
         {stale && (
           <Button
@@ -167,7 +272,7 @@ export function MeetingNotes({ meetingId, minutesTemplate = null, redactedEpoch 
         {enhance.isPending && <p role="status">{tr('vy.running')}</p>}
         {enhance.error && <ErrorText>{errorMessage(enhance.error)}</ErrorText>}
         {answer?.state === 'failed' && <ErrorText>{`${tr('vy.failed')} ${codeText(tr, answer.errorCode) ?? tr('vy.codes.default')}`}</ErrorText>}
-        {answer?.state === 'ready' && <NotesPreviewPanel key={answer.runId} meetingId={meetingId} runId={answer.runId} onCopied={() => enhance.reset()} minutesTemplate={minutesTemplate} />}
+        {answer?.state === 'ready' && <NotesPreviewPanel key={answer.runId} meetingId={meetingId} runId={answer.runId} onCopied={() => enhance.reset()} minutesTemplate={minutesTemplate} {...(onSeek ? { onSeek } : {})} />}
       </CardContent>
     </Card>
   );

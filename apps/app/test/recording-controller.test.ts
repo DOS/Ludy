@@ -98,8 +98,10 @@ afterEach(() => {
 
 describe('the app-level recorder', () => {
   it('keeps recording with no screen mounted, and shows the bar with the elapsed time', async () => {
+    expect(getRecorderSnapshot().meetingId).toBeNull();
     await startRecording(input(memoryStore()));
     expect(getRecorderSnapshot().phase).toBe('recording');
+    expect(getRecorderSnapshot().meetingId).toBe('m1');
     expect(getLocalRecording()).toMatchObject({ meetingId: 'm1', paused: false, slug: 'acme' });
     // Nothing subscribes (the recorder screen is gone): time passes and the microphone is still open.
     vi.advanceTimersByTime(60_000);
@@ -112,8 +114,10 @@ describe('the app-level recorder', () => {
     await startRecording(input(memoryStore()));
     pauseOrResume();
     expect(getRecorderSnapshot().phase).toBe('paused');
+    expect(getRecorderSnapshot().meetingId).toBe('m1');
     expect(getLocalRecording()?.paused).toBe(true);
     pauseOrResume();
+    expect(getRecorderSnapshot().meetingId).toBe('m1');
     expect(getLocalRecording()?.paused).toBe(false);
   });
 
@@ -149,6 +153,7 @@ describe('the app-level recorder', () => {
     expect(api.upload.mock.calls[0]?.[4]).toBeUndefined(); // the recorder's own click: no stop reason
     expect(track.stopped).toBe(true);
     expect(getRecorderSnapshot().phase).toBe('idle');
+    expect(getRecorderSnapshot().meetingId).toBeNull();
     expect(open).toHaveBeenCalledWith('acme', 'm1');
     expect(await store.list('acme:u1')).toHaveLength(0);
   });
@@ -178,7 +183,7 @@ describe('the app-level recorder', () => {
   it('a device that refuses the microphone ends the start with the words, and no bar', async () => {
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => Promise.reject(new Error('denied')) } });
     await startRecording(input(memoryStore()));
-    expect(getRecorderSnapshot()).toMatchObject({ phase: 'idle', error: 'record.deviceDenied' });
+    expect(getRecorderSnapshot()).toMatchObject({ phase: 'idle', error: 'record.deviceDenied', meetingId: null });
     expect(getLocalRecording()).toBeNull();
   });
 

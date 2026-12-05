@@ -143,6 +143,9 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.booking.email': { kind: 'email', handling: 'erase', reason: 'The address a visitor gave when booking a meeting' },
   'ludy_crm.booking.phone': { kind: 'phone', handling: 'erase', reason: 'The number a visitor gave when booking a meeting' },
   'ludy_crm.booking.note': { kind: 'other', handling: 'erase', reason: 'Free text a visitor wrote when booking a meeting, which may name or describe them' },
+  // Dy's words before a booking (#6512): written from the contact's deals and quote, so they may name the contact or a deal of theirs.
+  'ludy_crm.booking.prep_summary': { kind: 'other', handling: 'erase', reason: "Dy's summary before a booking, written from the contact's deals and quote, which may name them" },
+  'ludy_crm.booking.prep_points': { kind: 'other', handling: 'erase', reason: "Dy's points to raise before a booking, written from the contact's deals and quote, which may name them" },
   // Rows and filename of a contact import waiting for the member's go-ahead (#2229, #2256): the contact as read from the file.
   // Rows are deleted and the batch filename is cleared on commit, on cancel and once the batch is 7 days old (on the next import
   // command of the org, or by the daily sweep); the erasure removes matching staged rows and clears matching filenames sooner.
@@ -497,6 +500,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason: "The payload of a proposal: for an invoice, the seller's and the buyer's name, tax code, address, email, phone and bank account as read. The finder and the erasure COUNT the proposals that hold a searched tax code, email, phone or account number (never a name) and report them as kept, never listed or removed (#6389): keep_legal when the invoice is posted (the approval trail the books keep), keep_record otherwise, with no retention yet for an invoice that is not posted (asked of the accountant, #61)",
   },
 
+  // The name of a stored file (#6403, found by #6398): an invoice scan is often named after its seller (a tax code, a name), so the column holds personal data, classed pii in the kernel manifest.
+  'ludy_kernel.file.filename': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: "The name a file was uploaded under, which can carry a person's name, tax code, email or account number (an invoice scan named after its seller). The finder and the erasure COUNT the files of invoices (a file an invoice read was made from, or one a purchase document names) whose name holds a searched email or digits and report them as kept, never listed or changed (#6398): keep_legal when the invoice is posted or its original is under an evidence hold, keep_record otherwise. The name of any other file is not searched here (a note attachment's name has its own entry in ludy_notes). No retention exists yet for the files of invoices that are not posted (asked of the accountant, #61)",
+  },
   'ludy_finance.journal_line.memo': {
     kind: 'free_text',
     handling: 'keep_legal',
@@ -783,6 +792,10 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.employee_certificate.certificate_no': { kind: 'other', handling: 'erase', reason: "Certificate or license reference number linked to an employee; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_certificate.note': { kind: 'other', handling: 'erase', reason: "Free-text remark on an employee training/certificate row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.employee_certificate.revoke_reason': { kind: 'other', handling: 'erase', reason: "Optional revocation note on an employee certificate; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_recognition_discipline.title': { kind: 'other', handling: 'erase', reason: "Title on an employee recognition, kudos, or discipline record; hr.payroll.employee.erase redacts it to '[erased]' once the retention after the last day of work has passed" },
+  'ludy_hr.employee_recognition_discipline.summary': { kind: 'other', handling: 'erase', reason: "Free-text note on an employee recognition, kudos, or discipline record; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_recognition_discipline.hearing_reference': { kind: 'other', handling: 'erase', reason: "Disciplinary hearing minutes reference linked to an employee record; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.employee_recognition_discipline.revoke_reason': { kind: 'other', handling: 'erase', reason: "Optional revocation note on an employee recognition or discipline record; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.okr_objective.title': { kind: 'other', handling: 'erase', reason: "Quarterly OKR objective title; hr.payroll.employee.erase redacts scope = 'individual' titles to '[erased]' once retention after the last day of work has passed (company and department objectives hold organizational goals)" },
   'ludy_hr.okr_key_result.last_checkin_note': { kind: 'other', handling: 'erase', reason: "Optional human check-in note on an employee's quarterly OKR key result; hr.payroll.employee.erase clears it once retention after the last day of work has passed" },
   'ludy_hr.shift_assignment.note': { kind: 'other', handling: 'erase', reason: "Optional manager or coordinator note on a scheduled shift assignment; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -1221,6 +1234,16 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'keep_org',
     reason: "Organization's own default eSign email greeting template (#6410); deleted on reset or org purge",
+  },
+  'ludy_sign.reminder_settings.default_reminder_note': {
+    kind: 'free_text',
+    handling: 'keep_org',
+    reason: "Organization's own default eSign auto-reminder note (#6519); deleted on reset or org purge",
+  },
+  'ludy_sign.envelope.reminder_custom_note': {
+    kind: 'free_text',
+    handling: 'keep_org',
+    reason: 'Sender-configured reminder note attached to an eSign envelope (#6519); purged on org deletion',
   },
   'ludy_sign.envelope_deposit.snapshot_bank_code': {
     kind: 'other',
@@ -3139,17 +3162,33 @@ export const personalDataErase = defineCommand({
     // Bookings the visitor made on a public booking page (#1318), matched by their email or phone: the visitor's name,
     // email, phone and note all go (the booking keeps its time and its link to the calendar event).
     const bookingMatch = sql<boolean>`(${match('email', 'b.email') ?? never} OR ${match('phone', 'b.phone') ?? never})`;
-    const { rows: bookings } = await sql<{ visitor_name: boolean; email: boolean; phone: boolean; note: boolean }>`
-      UPDATE ludy_crm.booking b SET visitor_name = NULL, email = NULL, phone = NULL, note = NULL
+    const { rows: bookings } = await sql<{ visitor_name: boolean; email: boolean; phone: boolean; note: boolean; prep_summary: boolean; prep_points: boolean }>`
+      UPDATE ludy_crm.booking b SET visitor_name = NULL, email = NULL, phone = NULL, note = NULL, prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN b.prep_state = 'ai' THEN 'plain' ELSE b.prep_state END
         FROM ludy_crm.booking o
        WHERE o.org_id = b.org_id AND o.id = b.id AND b.org_id = ${ctx.orgId}::uuid AND ${bookingMatch}
        RETURNING o.visitor_name IS NOT NULL AS visitor_name, o.email IS NOT NULL AS email, o.phone IS NOT NULL AS phone,
-                 o.note IS NOT NULL AS note`.execute(ctx.trx);
+                 o.note IS NOT NULL AS note, o.prep_summary IS NOT NULL AS prep_summary, o.prep_points IS NOT NULL AS prep_points`.execute(ctx.trx);
     for (const b of bookings) {
       add('ludy_crm.booking.visitor_name', Number(b.visitor_name));
       add('ludy_crm.booking.email', Number(b.email));
       add('ludy_crm.booking.phone', Number(b.phone));
       add('ludy_crm.booking.note', Number(b.note));
+      add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
+      add('ludy_crm.booking.prep_points', Number(b.prep_points));
+    }
+    // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking or of its own record: the words go with a forgotten contact
+    // too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).
+    if (partyIdList.length > 0) {
+      const { rows: prepared } = await sql<{ prep_summary: boolean; prep_points: boolean }>`
+        UPDATE ludy_crm.booking b SET prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN b.prep_state = 'ai' THEN 'plain' ELSE b.prep_state END
+          FROM ludy_crm.booking o
+         WHERE o.org_id = b.org_id AND o.id = b.id AND b.org_id = ${ctx.orgId}::uuid AND b.party_id = ANY(${partyIdList}::uuid[])
+           AND (o.prep_summary IS NOT NULL OR o.prep_points IS NOT NULL)
+        RETURNING o.prep_summary IS NOT NULL AS prep_summary, o.prep_points IS NOT NULL AS prep_points`.execute(ctx.trx);
+      for (const b of prepared) {
+        add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
+        add('ludy_crm.booking.prep_points', Number(b.prep_points));
+      }
     }
 
     // Recruiting candidates matched by their email or phone: their name, email, phone, CV metadata, and notes (plus scorecard/offer notes) are cleared.
