@@ -467,8 +467,6 @@ describe('Slice 13b SignQuoteTableEditor & InstantiateTemplateForm (#6722)', () 
             deliveryMode: 'link',
             requireEmailOtp: false,
             fixedUserId: null,
-            createdAt: '2026-12-01T00:00:00Z',
-            updatedAt: '2026-12-01T00:00:00Z',
           },
         ]}
         title="Bao gia dich vu 2026"

@@ -31,12 +31,16 @@ export function createEmptyQuoteRow(): SignQuoteTableRowInput {
 }
 
 function parsePreviewDecimal(raw: string | undefined, fallback: string): DecimalInstance {
-  const trimmed = (raw ?? '').trim();
-  if (!trimmed || !DECIMAL_INPUT_RE.test(trimmed)) {
+  const normalized = (raw ?? '').trim().replace(/\s+/g, '').replace(',', '.');
+  if (!normalized || !DECIMAL_INPUT_RE.test(normalized)) {
     return new Decimal(fallback);
   }
-  const value = new Decimal(trimmed);
-  return value.isFinite() ? value : new Decimal(fallback);
+  try {
+    const value = new Decimal(normalized);
+    return value.isFinite() ? value : new Decimal(fallback);
+  } catch {
+    return new Decimal(fallback);
+  }
 }
 
 function formatQuoteAmount(value: DecimalInstance, scale: number, currency: string): string {

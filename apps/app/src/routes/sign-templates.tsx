@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -1384,6 +1384,7 @@ export function SignTemplatesPage() {
   const t = useTranslations('sign.templates');
   const tSign = useTranslations('sign');
   const common = useTranslations('common');
+  const locale = useLocale();
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug?: string };
 
@@ -2082,14 +2083,18 @@ export function SignTemplatesPage() {
   });
 
   const prefillMutation = useMutation({
-    mutationFn: async (vars: { capturedSlug: string | undefined }) => {
+    mutationFn: async (vars: { capturedSlug: string | undefined; mode: 'crm' | 'vy' }) => {
       if (!detail) throw new Error('No template selected');
+      const hasCrmRecord = Boolean(instCrmContactId || instCrmQuoteId || instCrmSalesOrderId);
+      const trimmedNotes = instPrefillNotes.trim();
+      const includeNotes = vars.mode === 'vy' || !hasCrmRecord;
       const res = await signApi.prefillTemplateVariables({
         templateId: detail.template.id,
         ...(instCrmContactId ? { crmContactId: instCrmContactId } : {}),
         ...(instCrmQuoteId ? { crmQuoteId: instCrmQuoteId } : {}),
         ...(instCrmSalesOrderId ? { crmSalesOrderId: instCrmSalesOrderId } : {}),
-        ...(instPrefillNotes.trim() ? { notes: instPrefillNotes.trim() } : {}),
+        ...(includeNotes && trimmedNotes ? { notes: trimmedNotes } : {}),
+        ...(vars.mode === 'vy' ? { language: locale === 'en' ? 'en' : 'vi' } : {}),
       });
       return { res, capturedSlug: vars.capturedSlug };
     },
@@ -3417,8 +3422,8 @@ export function SignTemplatesPage() {
               onChangeSelectedQuoteId={setInstCrmQuoteId}
               onChangeSelectedSalesOrderId={setInstCrmSalesOrderId}
               onChangePrefillNotes={setInstPrefillNotes}
-              onRunPrefill={() => prefillMutation.mutate({ capturedSlug: slug })}
-              onRunVyPrefill={() => prefillMutation.mutate({ capturedSlug: slug })}
+              onRunPrefill={() => prefillMutation.mutate({ capturedSlug: slug, mode: 'crm' })}
+              onRunVyPrefill={() => prefillMutation.mutate({ capturedSlug: slug, mode: 'vy' })}
               onChangeAutoSend={setInstAutoSend}
               onSubmit={onSubmitInstantiate}
             />

@@ -40,7 +40,16 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   return {
-    orpc: {},
+    orpc: {
+      ai: {
+        meter: {
+          queryOptions: (options?: { input?: unknown }) => ({
+            queryKey: ['ai', 'meter', options?.input],
+            queryFn: async () => undefined,
+          }),
+        },
+      },
+    },
     queryClient: new QC(),
     client: {},
     getCurrentOrg: () => 'acme',
