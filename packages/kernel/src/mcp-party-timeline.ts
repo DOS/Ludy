@@ -119,7 +119,7 @@ export const mcpPartyTimeline = defineQuery({
         kind: r.kind,
         summary: plainLine(r.summary, MCP_PARTY_TIMELINE_SUMMARY_MAX),
         actorType: r.agent_id ? 'agent' : r.actor_id ? 'user' : 'system',
-        actorOrigin: r.actor_origin,
+        actorOrigin: r.actor_origin === 'mcp' ? 'mcp' : 'ui',
       }),
     );
 

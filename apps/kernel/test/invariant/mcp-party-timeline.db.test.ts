@@ -59,13 +59,19 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
 
   let counter = 0;
-  async function grant(org: string, userId: string, kind: 'company' | 'member', scopes: readonly string[] = ['ludy.read', 'ludy.engage.write']): Promise<UserActor> {
+  async function grant(
+    org: string,
+    userId: string,
+    kind: 'company' | 'member',
+    scopes: readonly string[] = ['ludy.read', 'ludy.engage.write'],
+    dbScopes: readonly string[] = kind === 'member' || scopes.length === 0 ? ['ludy.read'] : scopes,
+  ): Promise<UserActor> {
     const id = randomUUID();
     counter += 1;
     await sqlAdmin(
       `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
        VALUES ($1, $2, $3, $4, 'Test client', 'client.example.com', $5, $6, clock_timestamp(), now() + interval '30 days', $3, $7, $8)`,
-      [org, id, userId, `client-${counter}-${id}`, scopes, `oauth-${id}`, kind, kind === 'member' ? userId : null],
+      [org, id, userId, `client-${counter}-${id}`, dbScopes, `oauth-${id}`, kind, kind === 'member' ? userId : null],
     );
     return { type: 'user', userId, aal: 'aal1', mcp: { grantId: id, clientId: `client-${counter}`, clientName: 'Test client', scopes, kind } };
   }
@@ -312,7 +318,7 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
     expect(json).not.toContain(CANARY);
     expect(json).not.toMatch(HIDDEN_IN_LINE);
     for (const secret of [users.owner, users.admin, agentA, 'owner-secret@mcp-party-timeline.test', 'Secret Name owner', 'actor_id', 'agent_id', 'actorName', 'recordType']) {
-      expect(json, secret as string).not.toContain(secret as string);
+      expect(json, secret).not.toContain(secret);
     }
 
     // Admin reads the same projection.
