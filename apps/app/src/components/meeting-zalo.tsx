@@ -6,7 +6,7 @@
 // template and no paid message. The thread and its window come from the queries Hộp thư and the CRM already have; no Zalo client, webhook or connection is added.
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { MEETING_ZALO_DRAFT_MAX, buildMeetingZaloDraft, type ActionItemView, type ConversationDetail } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -23,8 +23,50 @@ const ZALO = 'zalo_oa';
 const THREADS_MAX = 5;
 // The window can close between two looks: the thread is read again when the panel is seen, never trusted for long.
 const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
-// A page left open is looked at again every minute, and the window is also compared with the clock below.
-const WINDOW_POLL_MS = 60_000;
+// A page left open is looked at again every minute only while the Zalo section is visible or focused, and the window is also compared with the clock below.
+export const WINDOW_POLL_MS = 60_000;
+
+export function zaloWindowPollInterval(active: boolean): number | false {
+  return active ? WINDOW_POLL_MS : false;
+}
+
+function useZaloSectionActive(sectionRef: RefObject<HTMLElement | null>): boolean {
+  const [inView, setInView] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [pageVisible, setPageVisible] = useState(() => (typeof document === 'undefined' ? false : document.visibilityState !== 'hidden'));
+
+  useEffect(() => {
+    const onVisibility = () => setPageVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el) return;
+    const onFocusIn = () => setFocused(true);
+    const onFocusOut = (e: FocusEvent) => {
+      const next = e.relatedTarget;
+      if (!(next instanceof Node) || !el.contains(next)) setFocused(false);
+    };
+    el.addEventListener('focusin', onFocusIn);
+    el.addEventListener('focusout', onFocusOut);
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver((entries) => {
+        setInView(entries.some((entry) => entry.isIntersecting));
+      });
+      observer.observe(el);
+    }
+    return () => {
+      el.removeEventListener('focusin', onFocusIn);
+      el.removeEventListener('focusout', onFocusOut);
+      observer?.disconnect();
+    };
+  }, [sectionRef]);
+
+  return pageVisible && (inView || focused);
+}
 
 const installed = (): boolean => {
   const modules = installedModules();
@@ -76,7 +118,10 @@ function ZaloPanel({ title, summary, decisions, items, threads }: { title: strin
   const tc = useTranslations('conversations');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
-  const details = useQueries({ queries: threads.map((th) => ({ ...orpc.conversations.get.queryOptions({ input: { conversationId: th.id } }), ...FRESH, refetchInterval: WINDOW_POLL_MS, retry: false })) });
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const sectionActive = useZaloSectionActive(sectionRef);
+  const pollInterval = zaloWindowPollInterval(sectionActive);
+  const details = useQueries({ queries: threads.map((th) => ({ ...orpc.conversations.get.queryOptions({ input: { conversationId: th.id } }), ...FRESH, refetchInterval: pollInterval, retry: false })) });
   const [picked, setPicked] = useState<string | null>(null);
   const [includeSummary, setIncludeSummary] = useState(false);
   // Ticks are kept by what was ticked (a decision's text, an item's id), never by position: when the results change under an open panel (a new publish), a tick follows its line or goes.
@@ -134,7 +179,7 @@ function ZaloPanel({ title, summary, decisions, items, threads }: { title: strin
   };
 
   return (
-    <section className="space-y-3 rounded-lg border border-border p-3" data-testid="meeting-zalo">
+    <section ref={sectionRef} className="space-y-3 rounded-lg border border-border p-3" data-testid="meeting-zalo">
       <div className="space-y-1">
         <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
         <p className="text-xs text-muted-foreground">{t('desc')}</p>
