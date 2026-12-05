@@ -90,6 +90,8 @@ export function formFromUnregistered(line: UnregisteredAsset): FixedAssetForm {
     name: line.description.trim().slice(0, 500),
     cost: line.amount,
     ...defaultAccounts(line.kind),
+    // An intangible asset (213) is depreciated through 2143, a tangible one through 2141.
+    ...(line.account.startsWith('213') ? { accumulatedAccount: '2143' } : {}),
     assetAccount: line.account,
     startMonth: line.invoiceDate.slice(0, 7),
     months: '',

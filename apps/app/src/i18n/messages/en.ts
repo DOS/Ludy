@@ -13611,7 +13611,7 @@ export const en = {
     emptyHint: 'Add a fixed asset or prepaid cost and {brand} depreciates or allocates it each month. The depreciation and Excel buttons work once there is a first asset.',
     needsAsset: 'Add an asset first, then this button works.',
     unregisteredTitle: '{count, plural, one {# purchase line is booked to an asset account but is not in the register} other {# purchase lines are booked to an asset account but are not in the register}}',
-    unregisteredHint: 'Until it is entered, nothing is depreciated or allocated for it, and its cost stays in the books. Enter each line with the months it will be used; nothing is created for you.',
+    unregisteredHint: 'Until it is entered, nothing is depreciated or allocated for it, and its cost stays in the books. Enter each line with the months it will be used; {brand} does not create it for you.',
     unregisteredMore: '{count, plural, one {and # more line} other {and # more lines}}',
     registerLine: 'Add to the register',
     fromLineIntro: 'From the purchase invoice dated {date}: the cost and the asset account are the line\'s. Enter the months of use, which the accountant decides under Circular 45/2013/TT-BTC.',
