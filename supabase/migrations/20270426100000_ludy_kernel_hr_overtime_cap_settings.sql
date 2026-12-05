@@ -6,7 +6,7 @@ SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_kernel.tenant
   ADD COLUMN IF NOT EXISTS hr_overtime_annual_cap_hours integer NOT NULL DEFAULT 200
-    CHECK (hr_overtime_annual_cap_hours IN (200, 300));
+    CHECK (hr_overtime_annual_cap_hours = 200 OR hr_overtime_annual_cap_hours = 300);
 
 CREATE OR REPLACE FUNCTION ludy_kernel.tenant_hr_overtime_cap_settings_guard()
 RETURNS trigger

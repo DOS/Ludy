@@ -21910,6 +21910,7 @@ export const vi = {
       HR_ATTENDANCE_MINUTES_REQUIRED: 'Trạng thái đã chấm công hoặc nửa ngày công phải có số phút công hợp lệ',
       HR_ATTENDANCE_MISSING_CHECKOUT: 'Còn ngày công chưa check-out trong tháng, hãy điều chỉnh trước khi tổng hợp lương',
       HR_ATTENDANCE_CONFLICT: 'Bảng chấm công đã được cập nhật bởi thao tác khác. Vui lòng tải lại trước khi lưu.',
+      HR_HOLIDAY_OVERRIDE_NOT_FOUND: 'Không tìm thấy ngày nghỉ lễ hoặc ngày làm bù tùy chỉnh này',
       HR_ATTENDANCE_CORRECTION_NOT_FOUND: 'Không tìm thấy đơn giải trình chấm công này',
       HR_ATTENDANCE_CORRECTION_INVALID_STATE: 'Trạng thái hiện tại của đơn giải trình chấm công không cho phép thao tác này',
       HR_ATTENDANCE_CORRECTION_DUPLICATE: 'Đã có đơn giải trình chấm công đang xử lý cho ngày này',
@@ -24543,6 +24544,11 @@ export const vi = {
           toggle: 'Bật hoặc tắt áp dụng vùng chấm công GPS/WiFi văn phòng',
           update: 'Cập nhật cấu hình vùng chấm công GPS/WiFi văn phòng',
         },
+        holidays: {
+          delete: 'Xóa ngày nghỉ lễ hoặc ngày làm bù tùy chỉnh của tổ chức',
+          list: 'Xem lịch ngày lễ nhà nước và ngày nghỉ lễ hoặc làm bù tùy chỉnh trong năm',
+          upsert: 'Tạo hoặc cập nhật ngày nghỉ lễ hoặc ngày làm bù tùy chỉnh của tổ chức',
+        },
         list: 'Xem bảng công tháng, bất thường chấm công và trạng thái mã QR văn phòng',
         qr: {
           rotate: 'Tạo hoặc xoay vòng mã QR điểm danh văn phòng cho pháp nhân',
@@ -24635,6 +24641,7 @@ export const vi = {
           get: 'Xem cài đặt duyệt cấp 1 bắt buộc cho đơn làm thêm giờ',
           set: 'Bật hoặc tắt chế độ bắt buộc duyệt cấp 1 trước khi duyệt chốt đơn làm thêm giờ',
         },
+        ytd_summary: 'Tổng hợp giờ làm thêm lũy kế trong năm của nhân sự so với trần năm',
       },
       salary_advance: {
         approve_final: 'Duyệt chính thức đơn tạm ứng lương và đồng bộ vào bảng lương nháp',
@@ -24693,6 +24700,9 @@ export const vi = {
         comp_off: {
           balance: 'Xem số dư quỹ nghỉ bù và lịch sử bút toán gần đây của bạn',
         },
+        holidays: {
+          list: 'Xem lịch nghỉ lễ nhà nước và ngày tùy chỉnh cho pháp nhân của bạn',
+        },
         leave: {
           balance: 'Xem số dư phép năm và dòng nghỉ phép của chính bạn',
           request_cancel: 'Hủy đơn xin nghỉ phép đang chờ duyệt của chính bạn',
@@ -24714,6 +24724,7 @@ export const vi = {
         overtime: {
           cancel: 'Hủy đơn làm thêm giờ đang chờ duyệt của chính bạn',
           list: 'Xem đơn làm thêm giờ của bạn và hàng chờ cấp 1 phòng ban',
+          preview: 'Xem trước loại ngày, ngày lễ/làm bù và mức tác động tới trần OT năm',
           submit: 'Gửi đơn đăng ký làm thêm giờ mới của bạn',
         },
         salary_advance: {

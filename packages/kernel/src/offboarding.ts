@@ -674,6 +674,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
   'hr.policy_acknowledgement': { from: 'ludy_hr.policy_acknowledgement', omit: [] },
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
+  'hr.org_holiday_override': { from: 'ludy_hr.org_holiday_override', omit: [] },
   'hr.recurring_allowance': { from: 'ludy_hr.recurring_allowance', omit: [] },
   'hr.kpi_commission_entry': { from: 'ludy_hr.kpi_commission_entry', omit: [] },
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },

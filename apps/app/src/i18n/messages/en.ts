@@ -21906,6 +21906,7 @@ export const en = {
       HR_ATTENDANCE_MINUTES_REQUIRED: 'Present or half-day attendance requires valid worked minutes',
       HR_ATTENDANCE_MISSING_CHECKOUT: 'Some shifts are missing checkout; adjust them before payroll rollup',
       HR_ATTENDANCE_CONFLICT: 'This attendance entry was modified elsewhere. Refresh before saving.',
+      HR_HOLIDAY_OVERRIDE_NOT_FOUND: 'Holiday or compensatory workday override not found',
       HR_ATTENDANCE_CORRECTION_NOT_FOUND: 'Attendance correction request not found',
       HR_ATTENDANCE_CORRECTION_INVALID_STATE: 'The current state of this attendance correction request does not allow this action',
       HR_ATTENDANCE_CORRECTION_DUPLICATE: 'An active attendance correction request already exists for this date',
@@ -24539,6 +24540,11 @@ export const en = {
           toggle: 'Enable or disable a workplace GPS/WiFi geofence configuration',
           update: 'Update a workplace GPS/WiFi geofence configuration',
         },
+        holidays: {
+          delete: 'Delete an organization holiday or compensatory workday override',
+          list: 'List statutory holidays and organization holiday/compensatory overrides for a year',
+          upsert: 'Create or update an organization holiday or compensatory workday override',
+        },
         list: 'List monthly attendance logs, anomalies, and office QR stamp state',
         qr: {
           rotate: 'Generate or rotate the office QR check-in stamp for a legal entity',
@@ -24631,6 +24637,7 @@ export const en = {
           get: 'View the required L1 overtime approval setting',
           set: 'Toggle mandatory L1 approval before final overtime sign-off',
         },
+        ytd_summary: 'Summarize employee year-to-date overtime hours against the annual cap',
       },
       salary_advance: {
         approve_final: 'Final-approve a salary advance request and sync it into draft payroll runs',
@@ -24689,6 +24696,9 @@ export const en = {
         comp_off: {
           balance: 'View your compensatory leave balance and recent ledger entries',
         },
+        holidays: {
+          list: 'View statutory holidays and organization overrides for your legal entity',
+        },
         leave: {
           balance: 'View your own annual leave balance and leave ledger entries',
           request_cancel: 'Cancel your own pending leave request',
@@ -24710,6 +24720,7 @@ export const en = {
         overtime: {
           cancel: 'Cancel your own pending overtime request',
           list: 'View your overtime requests and department L1 queue',
+          preview: 'Preview day type, holiday override status, and annual overtime cap impact',
           submit: 'Submit a new overtime request for yourself',
         },
         salary_advance: {

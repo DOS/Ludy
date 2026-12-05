@@ -448,11 +448,13 @@ export async function reviewAttendanceAnomalies(
     ...(ytdOtItems.length > 0
       ? {
           annualCapHours: input.annualCapHours ?? ytdOtItems[0]!.annualCapHours,
+          ytdOvertimeAlertsTotal: ytdOtItems.length,
           ytdOvertimeAlerts: ytdOtItems,
         }
       : {}),
     ...(overlapItems.length > 0
       ? {
+          compensatoryWorkdayOverlapsTotal: overlapItems.length,
           compensatoryWorkdayOverlaps: overlapItems,
         }
       : {}),
@@ -496,11 +498,18 @@ export async function reviewAttendanceAnomalies(
   const knownDistances = new Set(
     items.flatMap((i) => (typeof i.distanceMeters === 'number' ? [String(i.distanceMeters)] : [])),
   );
-  const combinedForFigures =
+  const knownPercents = new Set(ytdOtItems.map((i) => String(i.percentOfCap)));
+  const withMeters =
     knownDistances.size === 0
       ? combined
       : combined.replace(/(?<![\p{L}\p{N}.,])(\d+)\s*m(?![\p{L}\p{N}])/giu, (full, digits: string) =>
           knownDistances.has(digits) ? `${digits} meters` : full,
+        );
+  const combinedForFigures =
+    knownPercents.size === 0
+      ? withMeters
+      : withMeters.replace(/(?<![\p{L}\p{N}.,])(\d+(?:[.,]\d+)?)\s*%/gu, (full, digits: string) =>
+          knownPercents.has(digits) ? `${digits} pct` : full,
         );
   if (
     summaryRaw.length === 0 ||
