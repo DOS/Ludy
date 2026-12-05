@@ -12,7 +12,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { currentSchedule, draftProblem, draftToRow, rowInForce, showPercent, suggestedRows, suggestionOffered, type DraftRow, type SuggestMethod } from '../lib/marketplace-vat-rate.ts';
+import { currentSchedule, draftProblem, draftToRow, periodEndHint, rowInForce, showPercent, suggestedRows, suggestionOffered, type DraftRow, type SuggestMethod } from '../lib/marketplace-vat-rate.ts';
 import type { Role } from '../lib/members.ts';
 
 const refresh = async () => {
@@ -45,6 +45,8 @@ function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; e
   const offered = suggestionOffered(entries);
   const suggestion = suggestedRows(entries, suggestMethod);
   const current = rowInForce(entries, today());
+  // The newest row is 8% and none follows it (#6639): tell where the reduced-rate period ends; the row itself is added by a person.
+  const endHint = periodEndHint(entries, today());
   const problem = tried ? draftProblem(draft) : null;
   const entityName = entities.find((e) => e.id === legalEntityId)?.name;
   const save = (next: readonly MarketplaceVatRateRow[]) => set.mutate({ legalEntityId, rows: [...next], idempotencyKey: crypto.randomUUID() });
@@ -82,6 +84,11 @@ function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; e
             </li>
           ))}
         </ul>
+      )}
+      {endHint && (
+        <p role="status" className="mt-3 rounded-md border border-border p-3 text-sm text-foreground" data-testid="marketplace-vat-period-end">
+          {t(endHint.ended ? 'periodEnded' : 'periodEnds', { endsOn: endHint.endsOn, nextFrom: endHint.nextFrom })}
+        </p>
       )}
       {canManage && offered && (
         <div className="mt-3 rounded-md border border-border p-3 text-sm" data-testid="marketplace-vat-suggestion">

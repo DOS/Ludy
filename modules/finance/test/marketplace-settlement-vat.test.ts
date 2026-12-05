@@ -5,7 +5,7 @@ import type { MarketplaceVatRateRow } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import type { SettlementMonth } from '../src/marketplace-settlement-months.ts';
 import type { SettlementVatRate } from '../src/marketplace-settlement-posting.ts';
-import { offeredMonths, resolveVatRates } from '../src/marketplace-settlement-vat.ts';
+import { offeredMonths, reducedRateOutsideDays, resolveVatRates } from '../src/marketplace-settlement-vat.ts';
 import { pickMarketplaceVatRate } from '../src/marketplace-vat-rate.ts';
 
 type StoredRow = { entity: string; effective_from: string; method: 'deduction' | 'none'; vat_percent: string | null };
@@ -137,5 +137,64 @@ describe('resolveVatRates and offeredMonths batching', () => {
     expect(offered.gaps).toEqual(['2026-05']);
     expect(offered.months.map((m) => m.month)).toEqual(['2026-05', '2026-06', '2027-01']);
     expect(queryCount()).toBe(1);
+  });
+});
+
+// #6639: a lone 8% row stays in force for ever, so a delivery after the reduced-rate period (REDUCED_RATE_PERIODS, the one table) is flagged; the rate itself is never changed.
+describe('reducedRateOutsideDays', () => {
+  const eight: SettlementVatRate = { method: 'deduction', vatPercent: '8.00' };
+
+  it('flags an 8% day after the last reduced-rate day, and not the last day itself', () => {
+    expect(reducedRateOutsideDays({ '2026-12-31': eight, '2027-01-01': eight })).toEqual(['2027-01-01']);
+    expect(reducedRateOutsideDays({ '2025-07-01': eight, '2026-12-31': eight })).toEqual([]);
+  });
+
+  it('flags an 8% day in a gap between periods (before 2022-02-01 and between 2022-12-31 and 2023-07-01)', () => {
+    expect(reducedRateOutsideDays({ '2022-01-31': eight, '2022-02-01': eight, '2023-03-15': eight, '2023-07-01': eight })).toEqual(['2022-01-31', '2023-03-15']);
+  });
+
+  it('does not flag another percent, the method none or a day with no row, and reads 8 and 8.00 alike', () => {
+    expect(
+      reducedRateOutsideDays({
+        '2027-01-05': { method: 'deduction', vatPercent: '10.00' },
+        '2027-01-06': { method: 'none' },
+        '2027-01-07': null,
+        '2027-01-08': { method: 'deduction', vatPercent: '8' },
+        '2027-01-09': { method: 'deduction', vatPercent: '8.5' },
+      }),
+    ).toEqual(['2027-01-08']);
+  });
+
+  it('gives the days in order', () => {
+    expect(reducedRateOutsideDays({ '2027-02-01': eight, '2027-01-10': eight })).toEqual(['2027-01-10', '2027-02-01']);
+  });
+});
+
+describe('offeredMonths reports the months whose 8% rate is outside the reduced-rate period (#6639)', () => {
+  const lone8: StoredRow[] = [{ entity: 'e1', effective_from: '2026-03-01', method: 'deduction', vat_percent: '8.00' }];
+  const piece = (rateDate: string) => ({ sales: '108000', sellerDiscount: '0', refund: '0', rateDate });
+  const months: SettlementMonth[] = [
+    { month: '2026-12', date: '2026-12-31', net: '108000', lines: [piece('2026-12-31')] },
+    { month: '2027-01', date: '2027-01-31', net: '108000', lines: [piece('2027-01-01')] },
+  ];
+
+  it('flags only the month after the period when the only row is 8%, and keeps both months offered', async () => {
+    const { ctx } = fakeCtx(lone8);
+    const offered = await offeredMonths(ctx, 'e1', months, false);
+    expect(offered.months.map((m) => m.month)).toEqual(['2026-12', '2027-01']);
+    expect(offered.gaps).toEqual([]);
+    expect(offered.reducedOutside).toEqual(['2027-01']);
+  });
+
+  it('flags nothing once a 10% row from 2027-01-01 is entered', async () => {
+    const { ctx } = fakeCtx([...lone8, { entity: 'e1', effective_from: '2027-01-01', method: 'deduction', vat_percent: '10.00' }]);
+    expect((await offeredMonths(ctx, 'e1', months, false)).reducedOutside).toEqual([]);
+  });
+
+  it('does not flag a month that waits for a rate row (a gap is its own warning)', async () => {
+    const { ctx } = fakeCtx([{ entity: 'e1', effective_from: '2027-01-15', method: 'deduction', vat_percent: '8.00' }]);
+    const offered = await offeredMonths(ctx, 'e1', months, false);
+    expect(offered.gaps).toEqual(['2026-12', '2027-01']);
+    expect(offered.reducedOutside).toEqual([]);
   });
 });

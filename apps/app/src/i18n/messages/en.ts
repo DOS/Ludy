@@ -5798,6 +5798,7 @@ export const en = {
     monthWaiting: '{count} lines have no delivery day yet',
     waitingDelivery: 'Waiting for the delivery day',
     waitingVatRate: 'Waiting for the VAT rate of {months}.',
+    reducedRateOutside: 'The VAT of {months} is split at 8% on a day outside the reduced-rate period. Check the rate rows before you post.',
     setVatRate: 'Enter the VAT rate',
     askVatRate: 'Ask an owner or admin to enter it.',
     spansBooksSwitch: 'Delivery months span an accounting regime or chart-of-accounts version switch: split the settlement across the switch date before posting.',
@@ -11572,6 +11573,8 @@ export const en = {
       rate: 'Enter a rate from 0 to 100 with at most two decimals.',
     },
     oneRateNote: 'One rate per company. Goods at different rates are not split here; talk to your accountant.',
+    periodEnds: 'The 8% reduced-rate period ends on {endsOn}. Add a row from {nextFrom} with the rate that applies after it, or sales delivered later keep being split at 8%.',
+    periodEnded: 'The 8% reduced-rate period ended on {endsOn}. Sales delivered from {nextFrom} are still split at 8% because no later row exists. Add a row from {nextFrom} with the rate that applies.',
   },
   marketplaceConnections: {
     pushHook: {

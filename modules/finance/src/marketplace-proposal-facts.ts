@@ -32,11 +32,16 @@ export interface MarketplaceProposalFacts {
   uncertain: Array<{ key: string; vi: string; en: string }>;
 }
 
+// What the stored settlement payload says beyond its figures: some month's output VAT was split at 8% on a day outside the reduced-rate period (#6639), set when the proposal was built.
+interface PointFlags {
+  reducedRateOutside: boolean;
+}
+
 interface UncertainPoint {
   key: string;
   // The rows of the posting map the point is about (every one must exist in the map).
   rows: readonly MarketplaceRow[];
-  when: (facts: Pick<MarketplaceProposalFacts, 'kind' | 'figures' | 'accounts'>) => boolean;
+  when: (facts: Pick<MarketplaceProposalFacts, 'kind' | 'figures' | 'accounts'>, flags: PointFlags) => boolean;
   vi: string;
   en: string;
 }
@@ -74,6 +79,13 @@ export const MARKETPLACE_UNCERTAIN: readonly UncertainPoint[] = Object.freeze([
     when: (f) => f.kind === 'settlement' && usesRow(f.accounts, 'outputVat'),
     vi: 'Thuế GTGT đầu ra tính theo thuế suất đang hiệu lực của từng hàng; thuế suất 8% hay 10% còn tùy quy định hiện hành.',
     en: 'Output VAT follows the rate in force on each item; whether 8% or 10% applies depends on the current rule.',
+  },
+  {
+    key: 'reduced_rate_outside',
+    rows: ['outputVat'],
+    when: (f, flags) => f.kind === 'settlement' && flags.reducedRateOutside,
+    vi: 'Có tháng giao hàng được tách thuế GTGT đầu ra ở mức 8% nhưng ngày giao nằm ngoài thời gian giảm thuế. Kiểm tra dòng thuế suất trong Cài đặt kế toán trước khi duyệt.',
+    en: 'A delivery month splits output VAT at 8% on a day outside the reduced-rate period. Check the rate rows in the accounting settings before approving.',
   },
   {
     key: 'household_tax',
@@ -151,7 +163,7 @@ export function marketplaceProposalFacts(command: string, payload: unknown): Mar
     if (!parsed.success) return null;
     const p = parsed.data;
     const facts = { kind: 'settlement' as const, figures: figuresOf([['sales', p.sales], ['sellerDiscount', p.sellerDiscount], ['refund', p.refund], ['taxWithheld', p.taxEstimate?.withheld ?? '0']]), lineKinds: [], accounts: accountsOf(p.lines) };
-    return { ...facts, uncertain: uncertainFor(facts) };
+    return { ...facts, uncertain: uncertainFor(facts, { reducedRateOutside: (p.reducedRateOutsideMonths ?? []).length > 0 }) };
   }
   if (command === MARKETPLACE_PAYOUT_COMMAND) {
     const parsed = zMarketplacePayoutProposal.safeParse(payload);
@@ -175,14 +187,14 @@ export function marketplaceProposalFacts(command: string, payload: unknown): Mar
       lineKinds,
       accounts: accountsOf(p.lines),
     };
-    return { ...facts, uncertain: uncertainFor(facts) };
+    return { ...facts, uncertain: uncertainFor(facts, { reducedRateOutside: false }) };
   }
   return null;
 }
 
 /** The points of the closed table whose rows this proposal uses, in table order. */
-function uncertainFor(facts: Pick<MarketplaceProposalFacts, 'kind' | 'figures' | 'accounts'>): MarketplaceProposalFacts['uncertain'] {
-  return MARKETPLACE_UNCERTAIN.filter((point) => point.when(facts)).map(({ key, vi, en }) => ({ key, vi, en }));
+function uncertainFor(facts: Pick<MarketplaceProposalFacts, 'kind' | 'figures' | 'accounts'>, flags: PointFlags): MarketplaceProposalFacts['uncertain'] {
+  return MARKETPLACE_UNCERTAIN.filter((point) => point.when(facts, flags)).map(({ key, vi, en }) => ({ key, vi, en }));
 }
 
 // The read: the stored proposal in the caller's own context. The proposal table's `le_scope` policy hides an entity outside the caller's scope and tenancy hides another org, so both read as not found
