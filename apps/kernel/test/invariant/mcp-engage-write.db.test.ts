@@ -221,7 +221,12 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prokind IN ('f', 'p') AND pg_get_functiondef(p.oid) ~ 'ctx_mcp_engage_write' ORDER BY 1`,
         )
       ).rows;
-      expect(callers.map((r) => r.n)).toEqual(['ludy_kernel.ctx_mcp_engage_write()', 'ludy_kernel.mcp_origin_stamp_insert()', 'ludy_kernel.mcp_origin_stamp_update()']);
+      // The deal grant trigger of #6624 (`mcp_deal_grant`, migration 20270502310000, owner decision 2026-12-05) is the one reviewed addition: it stamps `ludy_crm.deal.ai_grant_id` from the sealed context at insert and checks the
+      // grant on an edit of a deal's title, amount or day. Step 0 of the landing: this list lets it in only when it exists, so it passes on main before the trigger and with it after; the exact four come with the migration.
+      const deal = (await c.query(`SELECT to_regprocedure('ludy_kernel.mcp_deal_grant()') IS NOT NULL AS here`)).rows[0].here as boolean;
+      expect(callers.map((r) => r.n)).toEqual(
+        ['ludy_kernel.ctx_mcp_engage_write()', ...(deal ? ['ludy_kernel.mcp_deal_grant()'] : []), 'ludy_kernel.mcp_origin_stamp_insert()', 'ludy_kernel.mcp_origin_stamp_update()'],
+      );
       // The helper reads the sealed context as the tenant login itself (#4155, item 2): not a definer, with a pinned search path.
       expect((await c.query(`SELECT prosecdef, proconfig FROM pg_proc WHERE oid = 'ludy_kernel.ctx_mcp_engage_write()'::regprocedure`)).rows[0]).toEqual({ prosecdef: false, proconfig: ['search_path=pg_catalog, pg_temp'] });
       // The engage kind is asked about in policies of exactly these tables, through the one function and never by reading the sealed key, and only by read or write checks the engage kind passes.

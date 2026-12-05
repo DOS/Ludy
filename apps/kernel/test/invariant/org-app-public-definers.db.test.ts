@@ -53,6 +53,8 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   ['ludy_ads.autoboost_committed(uuid,date,date)', 'sealed-context helper summing the ledger commitments of one automated Boost rule (requires ctx_org_id; reached only inside Runtime-gated ads autoboost commands and queries)', { reason: '#6511 automated Boost step 1', expires: '2027-01-15' }],
   ['ludy_ads.autoboost_standing_now(uuid)', 'sealed-context helper answering whether a rule still has its standing approval (requires ctx_org_id; reached only inside Runtime-gated ads autoboost commands and queries)', { reason: '#6511 automated Boost step 1', expires: '2027-01-15' }],
   ['ludy_ads.autoboost_within_cap(uuid,numeric,date,date)', 'sealed-context helper judging one boost against the monthly cap under the org lock (requires ctx_org_id; reached only inside the Runtime-gated ads.autoboost.run_one)', { reason: '#6511 automated Boost step 1', expires: '2027-01-15' }],
+  // #6650 / #6655 (Batch 9 Step 0): sealed-context definer checking whether an account number belongs to the current org's own bank accounts.
+  ['ludy_finance.account_number_is_own(text)', 'sealed-context definer (requires ctx_org_id); only reachable inside Runtime-gated finance bank-rule and voucher commands/queries', { reason: '#6650 / #6655 Batch 9 Step 0', expires: '2027-01-15' }],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
