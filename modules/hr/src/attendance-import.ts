@@ -838,7 +838,7 @@ export const attendanceImportPreview = defineQuery({
     const parsed = zHrAttendanceImportPreviewInput.parse(input);
     await assertAttendanceAdmin(ctx);
 
-    const legalEntityId = await resolveEntity(ctx.trx, ctx.orgId, parsed.legalEntityId);
+    const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
     const table =
       parsed.fileType === 'csv'
         ? parseAttendanceCsv(parsed.csvText!)
@@ -888,7 +888,7 @@ export const attendanceImportPreview = defineQuery({
     ]);
 
     const linkedUserIds = employees.map((e) => e.user_id).filter((id): id is string => id !== null);
-    const profiles = linkedUserIds.length > 0 ? await memberProfiles(ctx.trx, linkedUserIds) : new Map();
+    const profiles = await memberProfiles(ctx.trx, linkedUserIds);
 
     const empById = new Map<string, (typeof employees)[number]>();
     const empByEmail = new Map<string, (typeof employees)[number]>();
@@ -909,8 +909,9 @@ export const attendanceImportPreview = defineQuery({
       }
     }
 
+    const now = new Date();
     const validDates = candidates.map((c) => c.workDate).filter((d): d is string => d !== null).sort();
-    const minDate = validDates[0] ?? vietnamToday(ctx.now);
+    const minDate = validDates[0] ?? vietnamToday(now);
     const maxDate = validDates[validDates.length - 1] ?? minDate;
 
     const [existingLogs, holidayOverrides] = await Promise.all([
@@ -930,16 +931,13 @@ export const attendanceImportPreview = defineQuery({
     ]);
 
     const existingLogKeys = new Set(
-      existingLogs.map((l) => {
-        const d = l.work_date instanceof Date ? l.work_date.toISOString().slice(0, 10) : String(l.work_date).slice(0, 10);
-        return `${l.employee_id}:${d}`;
-      }),
+      existingLogs.map((l) => `${l.employee_id}:${String(l.work_date).slice(0, 10)}`),
     );
     const lockedMonthSet = new Set(lockedRuns.map((r) => r.month));
     const seenInFile = new Set<string>();
     const matchedEmployeeIds = new Set<string>();
     const monthCounts = new Map<string, number>();
-    const today = vietnamToday(ctx.now);
+    const today = vietnamToday(now);
 
     const previewRows: HrAttendanceImportPreviewRow[] = [];
     const commitRows: HrAttendanceImportCommitRow[] = [];
@@ -1246,7 +1244,7 @@ export const attendanceImportCommit = defineCommand({
   handler: async (ctx, input: HrAttendanceImportCommitInput): Promise<HrAttendanceImportCommitResult> => {
     const parsed = zHrAttendanceImportCommitInput.parse(input);
     const uid = await assertAttendanceAdmin(ctx);
-    const legalEntityId = await resolveEntity(ctx.trx, ctx.orgId, parsed.legalEntityId);
+    const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
 
     // Serialize concurrent import commits on the legal entity row so SHA-256 and log dedupe never race on 23505.
     await ctx.trx
@@ -1337,10 +1335,7 @@ export const attendanceImportCommit = defineCommand({
       .where('work_date', '<=', dates[dates.length - 1]!)
       .execute();
     const existingSet = new Set(
-      existingLogs.map((l) => {
-        const d = l.work_date instanceof Date ? l.work_date.toISOString().slice(0, 10) : String(l.work_date).slice(0, 10);
-        return `${l.employee_id}:${d}`;
-      }),
+      existingLogs.map((l) => `${l.employee_id}:${String(l.work_date).slice(0, 10)}`),
     );
 
     const seenInCommit = new Set<string>();
@@ -1420,44 +1415,45 @@ export const attendanceImportCommit = defineCommand({
 
     const safeFilename = neutralizeSpreadsheetCell(parsed.sourceFilename).slice(0, 255);
     const periodMonth = parsed.periodMonth ?? targetMonths[0] ?? null;
-    let batch;
-    try {
-      const [insertedBatch] = await ctx.trx
-        .insertInto('ludy_hr.attendance_import_batch')
-        .values({
-          org_id: ctx.orgId,
-          legal_entity_id: legalEntityId,
-          vendor_format: parsed.vendorFormat,
-          source_filename: safeFilename,
-          file_sha256: parsed.fileSha256,
-          period_month: periodMonth,
-          total_rows: parsed.totalRows,
-          matched_employees: uniqueEmpIds.length,
-          imported_logs: importedLogs,
-          skipped_duplicates: skippedDuplicates,
-          anomaly_count: parsed.anomalyCount,
-          error_count: parsed.errorCount,
-          status: 'committed',
-          imported_by: uid,
-          committed_at: ctx.now,
-          updated_at: ctx.now,
-        })
-        .returningAll()
-        .execute();
-      batch = insertedBatch;
-    } catch (error: unknown) {
-      if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505') {
-        throw new DomainError(
-          'HR_ATTENDANCE_IMPORT_DUPLICATE_BATCH',
-          409,
-          'Tệp chấm công này (cùng mã SHA-256) đã được nhập vào hệ thống trước đó',
-        );
+    const batch = await (async () => {
+      try {
+        const [insertedBatch] = await ctx.trx
+          .insertInto('ludy_hr.attendance_import_batch')
+          .values({
+            org_id: ctx.orgId,
+            legal_entity_id: legalEntityId,
+            vendor_format: parsed.vendorFormat,
+            source_filename: safeFilename,
+            file_sha256: parsed.fileSha256,
+            period_month: periodMonth,
+            total_rows: parsed.totalRows,
+            matched_employees: uniqueEmpIds.length,
+            imported_logs: importedLogs,
+            skipped_duplicates: skippedDuplicates,
+            anomaly_count: parsed.anomalyCount,
+            error_count: parsed.errorCount,
+            status: 'committed',
+            imported_by: uid,
+            committed_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .returningAll()
+          .execute();
+        return insertedBatch!;
+      } catch (error: unknown) {
+        if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505') {
+          throw new DomainError(
+            'HR_ATTENDANCE_IMPORT_DUPLICATE_BATCH',
+            409,
+            'Tệp chấm công này (cùng mã SHA-256) đã được nhập vào hệ thống trước đó',
+          );
+        }
+        throw error;
       }
-      throw error;
-    }
+    })();
 
     ctx.audit({
-      batchId: batch!.id,
+      batchId: batch.id,
       legalEntityId,
       vendorFormat: parsed.vendorFormat,
       sourceFilename: auditValue(ATTENDANCE_IMPORT_BATCH, 'source_filename', safeFilename),
@@ -1472,7 +1468,7 @@ export const attendanceImportCommit = defineCommand({
     });
 
     return {
-      batch: toBatchView(batch!),
+      batch: toBatchView(batch),
       importedLogs,
       skippedDuplicates,
     };
@@ -1486,7 +1482,7 @@ export const attendanceImportBatches = defineQuery({
   handler: async (ctx, input: HrAttendanceImportBatchesAsk): Promise<HrAttendanceImportBatchesResult> => {
     const parsed = zHrAttendanceImportBatchesAsk.parse(input);
     await assertAttendanceAdmin(ctx);
-    const legalEntityId = await resolveEntity(ctx.trx, ctx.orgId, parsed.legalEntityId);
+    const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
 
     const rows = await ctx.trx
       .selectFrom('ludy_hr.attendance_import_batch')

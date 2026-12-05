@@ -130,7 +130,7 @@ export async function generateAttendanceImportAnomaliesBrief(
     importAnomalies: input.importAnomalies,
   };
 
-  let result;
+  let result: HrAttendanceImportAnomaliesBriefResult;
   if (input.importAnomalies.length === 0 || !ai.reader) {
     result = await reviewAttendanceAnomalies(baseInput, { generate: null, aiDisabledReason: 'off' });
   } else {

@@ -325,12 +325,14 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
           <p className="text-xs text-muted-foreground">{preview.deterministicSummary}</p>
 
           {preview.duplicateBatch && (
-            <ErrorText data-testid="hr-attendance-import-duplicate-banner">{t('duplicateBatchWarning')}</ErrorText>
+            <div data-testid="hr-attendance-import-duplicate-banner">
+              <ErrorText>{t('duplicateBatchWarning')}</ErrorText>
+            </div>
           )}
           {preview.lockedMonths.length > 0 && (
-            <ErrorText data-testid="hr-attendance-import-locked-banner">
-              {t('lockedMonthsWarning', { months: preview.lockedMonths.join(', ') })}
-            </ErrorText>
+            <div data-testid="hr-attendance-import-locked-banner">
+              <ErrorText>{t('lockedMonthsWarning', { months: preview.lockedMonths.join(', ') })}</ErrorText>
+            </div>
           )}
 
           {lyBrief && (

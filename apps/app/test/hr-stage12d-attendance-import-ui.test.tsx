@@ -91,9 +91,16 @@ describe('HR Stage 12D Attendance Machine Import UI (#6673)', () => {
   });
 
   it('parses real client .xlsx workbook into headers and rows without kernel XML parsing', async () => {
-    const bytes = writeWorkbook('ChamCong', [
-      ['Mã nhân viên', 'Họ và tên', 'Email công ty', 'Ngày chấm công', 'Giờ vào', 'Giờ ra'],
-      ['NV01', 'Nguyễn Văn An', 'an@ludy.test', '2026-11-20', '08:00', '17:30'],
+    const bytes = writeWorkbook([
+      {
+        name: 'ChamCong',
+        widths: [14, 22, 24, 14, 10, 10],
+        headerRows: 1,
+        rows: [
+          ['Mã nhân viên', 'Họ và tên', 'Email công ty', 'Ngày chấm công', 'Giờ vào', 'Giờ ra'],
+          ['NV01', 'Nguyễn Văn An', 'an@ludy.test', '2026-11-20', '08:00', '17:30'],
+        ],
+      },
     ]);
     const parsed = await parseAttendanceXlsxToSheet(bytes);
     expect(parsed.headers).toEqual(['Mã nhân viên', 'Họ và tên', 'Email công ty', 'Ngày chấm công', 'Giờ vào', 'Giờ ra']);
