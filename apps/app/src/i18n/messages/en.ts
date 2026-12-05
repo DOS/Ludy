@@ -19047,6 +19047,7 @@ export const en = {
       manualPctLabel: 'Manual progress (%)',
       ownerLabel: 'Owner',
       ownerUnassigned: 'Unassigned',
+      ownerReassignRestrictedHint: 'Only the goal creator or an organization admin can reassign ownership.',
       hrSectionLabel: 'HR OKR alignment',
       hrObjectiveLabel: 'HR OKR Objective',
       hrObjectiveNone: 'No HR objective linked',

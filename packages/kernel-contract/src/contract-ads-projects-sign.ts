@@ -180,7 +180,8 @@ import {
   zProjectGoalListInput,
   zProjectGoalListResult,
   zProjectGoalMutateResult,
-  zProjectGoalUnlinkInput,
+  zProjectGoalUnlinkByIdInput,
+  zProjectGoalUnlinkByTupleInput,
   zProjectGoalUnlinkResult,
   zProjectGoalUpdateFields,
   validProjectGoalUpdateInput,
@@ -1017,7 +1018,14 @@ export const projectsContract = {
       .output(zProjectGoalMutateResult),
     delete: oc.input(zProjectGoalDeleteInput.extend({ idempotencyKey: zId })).output(zProjectGoalDeleteResult),
     link: oc.input(zProjectGoalLinkInput.extend({ idempotencyKey: zId })).output(zProjectGoalLinkResult),
-    unlink: oc.input(zProjectGoalUnlinkInput.extend({ idempotencyKey: zId })).output(zProjectGoalUnlinkResult),
+    unlink: oc
+      .input(
+        z.union([
+          zProjectGoalUnlinkByIdInput.extend({ idempotencyKey: zId }),
+          zProjectGoalUnlinkByTupleInput.extend({ idempotencyKey: zId }),
+        ]),
+      )
+      .output(zProjectGoalUnlinkResult),
   },
   milestones: {
     list: oc.input(zProjectMilestonesListInput).output(zProjectMilestonesListResult),

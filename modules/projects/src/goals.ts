@@ -109,6 +109,12 @@ function canEditGoalRow(ctx: QueryContext, row: Pick<GoalRow, 'owner_user_id' | 
   return row.owner_user_id === userId || row.created_by === userId;
 }
 
+function canReassignGoalOwner(ctx: QueryContext, row: Pick<GoalRow, 'created_by'>, userId: string): boolean {
+  if (ctx.role === 'owner' || ctx.role === 'admin') return true;
+  if (ctx.role !== 'member') return false;
+  return row.created_by === userId;
+}
+
 export async function readProjectsGoalsEnabled(trx: Trx, orgId: string): Promise<boolean> {
   const row = await trx
     .selectFrom('ludy_kernel.tenant')
@@ -450,6 +456,7 @@ async function computeGoalRollupsAndViews(
       hrOkrKeyResultId: row.hr_okr_key_result_id,
       hrAlignment: resolveGoalHrAlignmentView(row, hrMaps),
       canEdit: canEditGoalRow(ctx, row, userId),
+      canReassignOwner: canReassignGoalOwner(ctx, row, userId),
       links,
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
@@ -798,7 +805,16 @@ export const projectGoalUpdate = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên hoặc chủ sở hữu mục tiêu mới sửa được mục tiêu này');
     }
 
-    if (input.ownerUserId !== undefined && input.ownerUserId !== null) {
+    const ownerChanged = input.ownerUserId !== undefined && input.ownerUserId !== existing.owner_user_id;
+    if (ownerChanged && !canReassignGoalOwner(ctx, existing, userId)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người tạo mục tiêu hoặc quản trị viên mới chuyển quyền phụ trách mục tiêu này',
+      );
+    }
+
+    if (ownerChanged && input.ownerUserId !== null) {
       await assertOrgMembers(ctx.trx, ctx.orgId, [input.ownerUserId]);
     }
 
@@ -845,7 +861,7 @@ export const projectGoalUpdate = defineCommand({
         ...(input.manualProgressPct !== undefined
           ? { manual_progress_pct: formatGoalPct(money(input.manualProgressPct)) }
           : {}),
-        ...(input.ownerUserId !== undefined ? { owner_user_id: input.ownerUserId } : {}),
+        ...(ownerChanged ? { owner_user_id: input.ownerUserId } : {}),
         ...(hrFieldsTouched
           ? {
               hr_okr_objective_id: nextHrObjectiveId,

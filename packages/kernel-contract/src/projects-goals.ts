@@ -88,6 +88,7 @@ export const zProjectGoalView = z.object({
   hrOkrKeyResultId: zId.nullable(),
   hrAlignment: zProjectGoalHrAlignment.nullable(),
   canEdit: z.boolean(),
+  canReassignOwner: z.boolean(),
   links: z.array(zProjectGoalLinkView),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -223,13 +224,21 @@ export const zProjectGoalLinkResult = z.object({
 });
 export type ProjectGoalLinkResult = z.infer<typeof zProjectGoalLinkResult>;
 
+export const zProjectGoalUnlinkByIdInput = z.strictObject({
+  linkId: zId,
+});
+export type ProjectGoalUnlinkByIdInput = z.input<typeof zProjectGoalUnlinkByIdInput>;
+
+export const zProjectGoalUnlinkByTupleInput = z.strictObject({
+  goalId: zId,
+  projectId: zId,
+  milestoneId: zId.nullable().optional(),
+});
+export type ProjectGoalUnlinkByTupleInput = z.input<typeof zProjectGoalUnlinkByTupleInput>;
+
 export const zProjectGoalUnlinkInput = z.union([
-  z.strictObject({ linkId: zId }),
-  z.strictObject({
-    goalId: zId,
-    projectId: zId,
-    milestoneId: zId.nullable().optional(),
-  }),
+  zProjectGoalUnlinkByIdInput,
+  zProjectGoalUnlinkByTupleInput,
 ]);
 export type ProjectGoalUnlinkInput = z.input<typeof zProjectGoalUnlinkInput>;
 

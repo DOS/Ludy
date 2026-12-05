@@ -19050,6 +19050,7 @@ export const vi = {
       manualPctLabel: 'Tiến độ thủ công (%)',
       ownerLabel: 'Người phụ trách',
       ownerUnassigned: 'Chưa phân công',
+      ownerReassignRestrictedHint: 'Chỉ người tạo mục tiêu hoặc quản trị viên mới chuyển quyền phụ trách.',
       hrSectionLabel: 'Liên kết OKR Nhân sự',
       hrObjectiveLabel: 'Mục tiêu OKR Nhân sự',
       hrObjectiveNone: 'Không liên kết OKR Nhân sự',

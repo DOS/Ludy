@@ -45,6 +45,7 @@ vi.mock('../src/i18n/provider.tsx', () => ({
 }));
 
 const {
+  GoalOwnerSelectField,
   MilestoneGoalAlignment,
   ProjectGoalsPanel,
   ProjectHeaderGoalAlignment,
@@ -127,5 +128,40 @@ describe('Projects Wave 13 Slice 1 Goals UI (#6619)', () => {
   it('renders loading fallback cleanly for ProjectGoalsPanel SSR', () => {
     const html = renderToStaticMarkup(wrap('vi', <ProjectGoalsPanel />));
     expect(html).toContain('project-goals-loading');
+  });
+
+  it('locks goal owner reassignment control with explanatory hint when canReassign is false', () => {
+    const members = [
+      { userId: '00000000-0000-4000-8000-000000000001', email: 'lan@example.com', displayName: 'Lan' },
+      { userId: '00000000-0000-4000-8000-000000000002', email: 'minh@example.com', displayName: 'Minh' },
+    ];
+    const lockedVi = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <GoalOwnerSelectField
+          ownerUserId={members[0]!.userId}
+          onChange={() => undefined}
+          canReassign={false}
+          members={members}
+        />,
+      ),
+    );
+    expect(lockedVi).toContain('disabled=""');
+    expect(lockedVi).toContain('project-goal-owner-locked-hint');
+    expect(lockedVi).toContain('Chỉ người tạo mục tiêu hoặc quản trị viên mới chuyển quyền phụ trách.');
+
+    const unlockedEn = renderToStaticMarkup(
+      wrap(
+        'en',
+        <GoalOwnerSelectField
+          ownerUserId={members[0]!.userId}
+          onChange={() => undefined}
+          canReassign={true}
+          members={members}
+        />,
+      ),
+    );
+    expect(unlockedEn).not.toContain('disabled=""');
+    expect(unlockedEn).not.toContain('project-goal-owner-locked-hint');
   });
 });

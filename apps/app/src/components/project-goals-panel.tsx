@@ -132,6 +132,55 @@ export function ProjectsGoalsToggleControl({
   );
 }
 
+export function GoalOwnerSelectField({
+  ownerUserId,
+  onChange,
+  canReassign,
+  members,
+  fallbackOwnerLabel,
+}: {
+  ownerUserId: string;
+  onChange: (nextOwnerUserId: string) => void;
+  canReassign: boolean;
+  members: ReadonlyArray<{ userId: string; email?: string | null; displayName: string | null }>;
+  fallbackOwnerLabel?: string | null;
+}) {
+  const t = useTranslations('projects');
+  const ownerSelectId = useId();
+  const ownerLockHintId = useId();
+  const missingCurrentOwner = Boolean(ownerUserId) && !members.some((m) => m.userId === ownerUserId);
+
+  return (
+    <div className="space-y-1">
+      <Label htmlFor={ownerSelectId}>{t('goals.ownerLabel')}</Label>
+      <NativeSelect
+        id={ownerSelectId}
+        value={ownerUserId}
+        disabled={!canReassign}
+        aria-describedby={!canReassign ? ownerLockHintId : undefined}
+        onChange={(e) => onChange(e.target.value)}
+        className="min-h-11"
+        data-testid="project-goal-owner-select"
+      >
+        <NativeSelectOption value="">{t('goals.ownerUnassigned')}</NativeSelectOption>
+        {missingCurrentOwner && (
+          <NativeSelectOption value={ownerUserId}>{fallbackOwnerLabel || ownerUserId}</NativeSelectOption>
+        )}
+        {members.map((m) => (
+          <NativeSelectOption key={m.userId} value={m.userId}>
+            {m.displayName || m.email || m.userId}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+      {!canReassign && (
+        <p id={ownerLockHintId} className="text-xs text-muted-foreground" data-testid="project-goal-owner-locked-hint">
+          {t('goals.ownerReassignRestrictedHint')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function ProjectGoalsPanel() {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
@@ -160,7 +209,6 @@ export function ProjectGoalsPanel() {
   const statusSelectId = useId();
   const modeSelectId = useId();
   const manualPctInputId = useId();
-  const ownerSelectId = useId();
   const hrObjSelectId = useId();
   const hrKrSelectId = useId();
   const linkProjectSelectId = useId();
@@ -313,6 +361,7 @@ export function ProjectGoalsPanel() {
     const nextOwner = ownerUserId || null;
 
     if (editingGoal) {
+      const ownerChanged = editingGoal.canReassignOwner && nextOwner !== (editingGoal.ownerUserId ?? null);
       const hrObjChanged = hrOkrObjectiveId !== (editingGoal.hrOkrObjectiveId ?? '');
       const hrKrChanged = hrOkrKeyResultId !== (editingGoal.hrOkrKeyResultId ?? '');
       const hrPatch = hrAvailable && (hrObjChanged || hrKrChanged)
@@ -332,7 +381,7 @@ export function ProjectGoalsPanel() {
         status,
         progressMode,
         ...(progressMode === 'manual' ? { manualProgressPct: pct } : {}),
-        ownerUserId: nextOwner,
+        ...(ownerChanged ? { ownerUserId: nextOwner } : {}),
         ...hrPatch,
         idempotencyKey: crypto.randomUUID(),
       });
@@ -838,23 +887,13 @@ export function ProjectGoalsPanel() {
               </div>
             )}
 
-            <div className="space-y-1">
-              <Label htmlFor={ownerSelectId}>{t('goals.ownerLabel')}</Label>
-              <NativeSelect
-                id={ownerSelectId}
-                value={ownerUserId}
-                onChange={(e) => setOwnerUserId(e.target.value)}
-                className="min-h-11"
-                data-testid="project-goal-owner-select"
-              >
-                <NativeSelectOption value="">{t('goals.ownerUnassigned')}</NativeSelectOption>
-                {members.map((m) => (
-                  <NativeSelectOption key={m.userId} value={m.userId}>
-                    {m.displayName || m.email || m.userId}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
+            <GoalOwnerSelectField
+              ownerUserId={ownerUserId}
+              onChange={setOwnerUserId}
+              canReassign={editingGoal === null || editingGoal.canReassignOwner}
+              members={members}
+              fallbackOwnerLabel={editingGoal?.ownerName ?? null}
+            />
 
             {hrAvailable && (
               <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">

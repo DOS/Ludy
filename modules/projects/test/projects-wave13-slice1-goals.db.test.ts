@@ -383,6 +383,42 @@ suite('Projects Pro Wave 13 Slice 1: Unified Goals / OKR Bridge & Org Toggle (#6
       exec(rt, memberB.userId, org.orgId, 'projects.goal.link', { goalId: autoTasksGoalId, projectId: orgProjId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
+    // Non-creator memberA (assigned as owner_user_id by org owner) can edit goal fields
+    // and echo unchanged ownerUserId, but gets a controlled 403 FORBIDDEN on reassignment (never SQL 42501 / 500)
+    await expect(
+      exec(rt, memberA.userId, org.orgId, 'projects.goal.update', {
+        goalId: autoTasksGoalId,
+        ownerUserId: memberB.userId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec(rt, memberA.userId, org.orgId, 'projects.goal.update', {
+        goalId: autoTasksGoalId,
+        ownerUserId: null,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const memberAEdited = await exec<ProjectGoalMutateResult>(rt, memberA.userId, org.orgId, 'projects.goal.update', {
+      goalId: autoTasksGoalId,
+      title: 'Ship Enterprise Goals Q2 (Member Edit)',
+      description: 'Updated permitted fields by assigned member owner',
+      ownerUserId: memberA.userId,
+    });
+    expect(memberAEdited.goal.title).toBe('Ship Enterprise Goals Q2 (Member Edit)');
+    expect(memberAEdited.goal.ownerUserId).toBe(memberA.userId);
+    expect(memberAEdited.goal.canEdit).toBe(true);
+    expect(memberAEdited.goal.canReassignOwner).toBe(false);
+
+    // Creator memberA on autoMsGoalId has canReassignOwner: true and can assign/unassign owner cleanly
+    const memberAList = await query<ProjectGoalListResult>(rt, memberA.userId, org.orgId, 'projects.goal.list');
+    expect(memberAList.goals.find((g) => g.id === autoTasksGoalId)?.canReassignOwner).toBe(false);
+    expect(memberAList.goals.find((g) => g.id === autoMsGoalId)?.canReassignOwner).toBe(true);
+    const reassignedByCreator = await exec<ProjectGoalMutateResult>(rt, memberA.userId, org.orgId, 'projects.goal.update', {
+      goalId: autoMsGoalId,
+      ownerUserId: memberA.userId,
+    });
+    expect(reassignedByCreator.goal.ownerUserId).toBe(memberA.userId);
+
     // Link Org Project + Private Project + Milestone msDoneId (test deduplication when both project & milestone linked!)
     const l1 = await exec<ProjectGoalLinkResult>(rt, memberA.userId, org.orgId, 'projects.goal.link', {
       goalId: autoTasksGoalId,

@@ -35,7 +35,7 @@ BEGIN
   END IF;
   v_user := ludy_kernel.ctx_user_id();
   IF ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
-     OR (ludy_kernel.ctx_verified() ->> 'kind') = 'member_briefing'
+     OR (ludy_kernel.ctx_verified() ->> 'kind') IS NOT DISTINCT FROM 'member_briefing'
      OR ludy_kernel.ctx_org_id() IS DISTINCT FROM NEW.org_id
      OR NOT EXISTS (
        SELECT 1 FROM ludy_kernel.tenant_member m
