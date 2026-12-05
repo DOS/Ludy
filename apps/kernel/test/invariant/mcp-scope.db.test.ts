@@ -133,6 +133,13 @@ const REACHABLE = [
   'sign.mcp.envelope_get:ludy.read',
   'sign.mcp.renewals:ludy.read',
   'sign.mcp.templates:ludy.read',
+  // The six Email reads of a company grant (#6441, epic #3857, ADR-0051; Uy works Email campaigns through MCP), for an owner or admin only, as every Engage read. `email.mcp.senders`: the org's sender domains and what the last DNS check found (a state and four yes-or-no flags), never the proof-of-control token, the DKIM selector or key, or a DNS error text. `email.mcp.templates`: name, kind, slot, locale, state and the day it changed, never the blocks. `email.mcp.topics`: the id and name of each marketing topic. `email.mcp.audiences`: lists and segments with a member COUNT and the segment's structured filter without its free-text search, never a member or an address. `email.mcp.campaigns`: status, topic, audience, time, counts, the approval state and the guard's pause, never a recipient, the blocks, who wrote it or who decided. `email.mcp.campaign_results`: delivered, bounced, complained and unsubscribed counts of one campaign, and clicks only when the org turned click tracking on, never an address, a link target, consent evidence or a token. Step 2 of the two-step landing, now that their queries are registered; pinned in test/invariant/mcp-email-reads.db.test.ts.
+  'email.mcp.senders:ludy.read',
+  'email.mcp.templates:ludy.read',
+  'email.mcp.topics:ludy.read',
+  'email.mcp.audiences:ludy.read',
+  'email.mcp.campaigns:ludy.read',
+  'email.mcp.campaign_results:ludy.read',
   // What a person asked to change on a campaign draft this grant's own app made and a person sent back (#6590, owner decision 2026-12-05): the reviewer's note and the draft's content, only for the asking grant's own sent-back drafts, never who decided; pinned in test/invariant/mcp-email-campaign-revise.db.test.ts.
   'email.mcp.change_requests:ludy.read',
 ];
@@ -178,22 +185,8 @@ const SIGN_READS: readonly string[] = [];
 // test/invariant/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR).
 const SOCIAL_READS: readonly string[] = ['social.mcp.channels:ludy.read', 'social.mcp.change_requests:ludy.read'];
 
-// The Email reads of the connected marketing coworker (#6441, epic #3857; ADR-0051; Uy works Email campaigns through MCP), step 0 of the landing: this list lets the names in before their queries exist, so the base
-// copy of this test does not reject them in the next PR (it lets a name in and does not require it). For a company grant's owner or admin only, as every Engage read. `email.mcp.senders`: the org's sender
-// domains and what the last DNS check found (a state and four yes-or-no flags), never the proof-of-control token, the DKIM selector or key, or a DNS error text. `email.mcp.templates`: name, kind, slot, locale,
-// state and the day it changed, never the blocks. `email.mcp.topics`: the id and name of each marketing topic, so a draft can name one. `email.mcp.audiences`: lists and segments with a member COUNT and the
-// segment's structured filter without its free-text search, never a member or an address. `email.mcp.campaigns`: status, topic, audience, time, counts, the approval state and the guard's pause, never a
-// recipient, the blocks, who wrote it or who decided. `email.mcp.campaign_results`: delivered, bounced, complained and unsubscribed counts of one campaign, and clicks only when the org turned click
-// tracking on, never an address, a link target, consent evidence or a token. Their projection pins land under test/invariant/ with the queries (a test that fails or is skipped before its query exists would
-// fail the invariant job for every later protected PR). Each graduates into REACHABLE once its query is registered, when a missing name starts to fail.
-const EMAIL_READS: readonly string[] = [
-  'email.mcp.senders:ludy.read',
-  'email.mcp.templates:ludy.read',
-  'email.mcp.topics:ludy.read',
-  'email.mcp.audiences:ludy.read',
-  'email.mcp.campaigns:ludy.read',
-  'email.mcp.campaign_results:ludy.read',
-];
+// Graduated into REACHABLE in #6441 step 1; pinned in test/invariant/mcp-email-reads.db.test.ts.
+const EMAIL_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6708 step 1.
 const ADS_READS: readonly string[] = [];
@@ -280,7 +273,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'ads.manage.cancel_approved': 'ludy.ads.draft',
     // Step 1 of 2 for #4148: the twin that creates a team task linked to a thread, run as the approver; the change that adds it is the next PR.
     'kernel.conversation.follow_up_approved': 'ludy.engage.write',
-    // Step 1 of 2 for #6441: the twin that schedules an approved Email campaign to send, run as the approver; the change that adds it is a later PR.
+    // #6441 (#6535): the twin that schedules an approved Email campaign to send, run as the approver.
     'email.campaign.schedule_approved': 'ludy.engage.write',
     // #6576: the twin that books a meeting for a known contact on an event type, run as the approver once approved.
     'crm.booking.create_approved': 'ludy.engage.write',

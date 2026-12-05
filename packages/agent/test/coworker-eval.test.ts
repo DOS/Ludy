@@ -739,6 +739,15 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrApprovalTriage: async () => ({
+      output: {
+        summary:
+          'Tính đến 2026-12-05, có 2 đơn vận hành sạch và 1 đơn cần xem xét riêng (1 đơn ngân hàng MFA bị loại khỏi duyệt nhóm).',
+        cleanHighlights: ['E1: leave_request (2026-12-08) đủ điều kiện duyệt nhóm.'],
+        reviewHighlights: ['E2: profile_change [mfa_bank_excluded] cần duyệt MFA riêng.'],
+      },
+      usage: zeroUsage,
+    }),
     hrCandidateEmailDraft: async () => ({
       output: {
         subject: '[{{company_name}}] Thư mời phỏng vấn vị trí {{role_title}}',
