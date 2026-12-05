@@ -156,6 +156,8 @@ async function resolveHashesMatchedParties(
 
     const candidatePartyIds = [...new Set([...linkedPartyIds, ...dealPartyIds])];
     if (candidatePartyIds.length > 0) {
+      const excludedIds = [...matched.keys()];
+      const remainingSlots = MEETING_FACTS_CONTACTS_MAX - matched.size;
       const { rows: extra } = await sql<MatchedParty>`
         SELECT k.id, k.name
         FROM (
@@ -165,8 +167,9 @@ async function resolveHashesMatchedParties(
             AND p.id = ANY(${candidatePartyIds}::uuid[])
         ) m
         JOIN ludy_kernel.party k ON k.org_id = ${ctx.orgId}::uuid AND k.id = m.kept_id
+        ${excludedIds.length > 0 ? sql`WHERE NOT (k.id = ANY(${excludedIds}::uuid[]))` : sql``}
         ORDER BY k.name, k.id
-        LIMIT ${MEETING_FACTS_CONTACTS_MAX}
+        LIMIT ${remainingSlots}
       `.execute(ctx.trx);
       for (const r of extra) {
         if (matched.size >= MEETING_FACTS_CONTACTS_MAX) break;

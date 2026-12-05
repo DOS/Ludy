@@ -20,7 +20,6 @@ export const BRIEF_BILLS_MAX = 3;
 export const BRIEF_PAYABLE_CURRENCIES_MAX = 5;
 export const BRIEF_SUPPLIER_LINES_MAX = 1 + BRIEF_BILLS_MAX;
 export const BRIEF_INVOICES_MAX = 3;
-export const BRIEF_RECEIVABLE_CURRENCIES_MAX = BRIEF_PAYABLE_CURRENCIES_MAX;
 export const BRIEF_RECEIVABLE_LINES_MAX = 1 + BRIEF_INVOICES_MAX;
 // What goes to the model, and what it may write: two to three sentences ("Vy's two- or three-line summary").
 export const BRIEF_LINES_MAX =
@@ -98,8 +97,8 @@ export const zBriefReceivable = z.strictObject({
   partyId: zId,
   openCount: z.number().int().min(0),
   overdueCount: z.number().int().min(0),
-  openTotals: z.array(zBriefSupplierPayableTotal).max(BRIEF_RECEIVABLE_CURRENCIES_MAX),
-  overdueTotals: z.array(zBriefSupplierPayableTotal).max(BRIEF_RECEIVABLE_CURRENCIES_MAX),
+  openTotals: z.array(zBriefSupplierPayableTotal).max(BRIEF_PAYABLE_CURRENCIES_MAX),
+  overdueTotals: z.array(zBriefSupplierPayableTotal).max(BRIEF_PAYABLE_CURRENCIES_MAX),
   omittedCurrencyCount: z.number().int().min(0).default(0),
   oldestOverdueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
   lastPaidDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),

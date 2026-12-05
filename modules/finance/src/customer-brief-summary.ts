@@ -6,7 +6,7 @@
 import { sql } from 'kysely';
 import {
   BRIEF_INVOICES_MAX,
-  BRIEF_RECEIVABLE_CURRENCIES_MAX,
+  BRIEF_PAYABLE_CURRENCIES_MAX,
   SIGNAL_PARTIAL_VIEW_CODE,
   zBriefCustomerSummaryInput,
   zBriefCustomerSummaryOutput,
@@ -50,15 +50,13 @@ function sortCurrencyTotals(totals: Map<string, DecimalValue>): BriefSupplierPay
     .map(([currency, amount]) => ({ currency, amount: canonical(amount) }));
 }
 
-async function effectiveTermsForGroup(ctx: QueryContext, keptId: string): Promise<number> {
+async function effectiveTermsForGroup(ctx: QueryContext, keptId: string, groupPartyIds: readonly string[]): Promise<number> {
   const orgSetting = await readCollectionSetting(ctx);
-  const keptExpr = sql<string>`coalesce(x.duplicate_of, x.id)`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.customer_collection as c')
-    .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'c.org_id').onRef('x.id', '=', 'c.party_id'))
     .select(['c.party_id', 'c.terms_days', 'c.paused_until'])
     .where('c.org_id', '=', ctx.orgId)
-    .where(sql<boolean>`${keptExpr} = ${keptId}::uuid`)
+    .where(sql<boolean>`c.party_id = ANY(${sql.val([...groupPartyIds])}::uuid[])`)
     .orderBy('c.party_id')
     .execute();
   const merged = mergeGroupRows(rows, keptId);
@@ -89,12 +87,16 @@ export const customerBriefSummaryQuery = defineQuery({
       return zBriefCustomerSummaryOutput.parse({ receivable: null });
     }
 
-    const partyGroup = sql<boolean>`d.party_id IN (
-      SELECT x.id
+    const { rows: groupRows } = await sql<{ id: string }>`
+      SELECT x.id::text AS id
         FROM ludy_kernel.party x
-       WHERE x.org_id = d.org_id
-         AND (x.id = ${keptId}::uuid OR x.duplicate_of = ${keptId}::uuid)
-    )`;
+       WHERE x.org_id = ${ctx.orgId}::uuid
+         AND (x.id = ${keptId}::uuid OR x.duplicate_of = ${keptId}::uuid)`.execute(ctx.trx);
+    const groupPartyIds = groupRows.map((r) => r.id);
+    if (groupPartyIds.length === 0) {
+      return zBriefCustomerSummaryOutput.parse({ receivable: null });
+    }
+
     const notVoided = sql<boolean>`NOT EXISTS (
       SELECT 1
         FROM ludy_finance.purchase_document_void v
@@ -114,7 +116,7 @@ export const customerBriefSummaryQuery = defineQuery({
        WHERE d.org_id = ${ctx.orgId}::uuid
          AND d.direction = 'sale'
          AND d.total >= 0
-         AND ${partyGroup}
+         AND d.party_id = ANY(${sql.val(groupPartyIds)}::uuid[])
          AND ${notVoided}
        ORDER BY d.invoice_date DESC, d.created_at DESC, d.id DESC
        LIMIT ${BRIEF_INVOICES_MAX}`.execute(ctx.trx);
@@ -168,32 +170,30 @@ export const customerBriefSummaryQuery = defineQuery({
       }
     }
 
-    const resolvedTermsDays = termsDays ?? (await effectiveTermsForGroup(ctx, keptId));
+    const resolvedTermsDays = termsDays ?? (await effectiveTermsForGroup(ctx, keptId, groupPartyIds));
 
-    const keptExpr = sql<string>`COALESCE(x.duplicate_of, x.id)`;
     const paidRow = await ctx.trx
       .selectFrom('ludy_finance.journal_line as l')
       .innerJoin('ludy_finance.journal_entry as je', (join) => join.onRef('je.org_id', '=', 'l.org_id').onRef('je.id', '=', 'l.entry_id'))
-      .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'l.org_id').onRef('x.id', '=', 'l.party_id'))
       .select((eb) => eb.fn.max('je.entry_date').as('last_paid_date'))
       .where('l.org_id', '=', ctx.orgId)
       .where('l.account_code', 'like', `${RECEIVABLE_ACCOUNT}%`)
       .where('l.credit', '>', '0')
+      .where(sql<boolean>`l.party_id = ANY(${sql.val(groupPartyIds)}::uuid[])`)
       .where('je.reverses_entry_id', 'is', null)
       .where('je.source_type', 'not in', ['finance.purchase_document', 'finance.opening_balance'])
       .where(latestRevision('je'))
       .where(
         sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry rev WHERE rev.org_id = je.org_id AND rev.reverses_entry_id = je.id)`,
       )
-      .where(sql<boolean>`${keptExpr} = ${keptId}::uuid`)
       .executeTakeFirst();
 
     const sortedOpen = sortCurrencyTotals(openByCurrency);
     const sortedOverdue = sortCurrencyTotals(overdueByCurrency);
     const omittedCurrencyCount = Math.max(
       0,
-      sortedOpen.length - BRIEF_RECEIVABLE_CURRENCIES_MAX,
-      sortedOverdue.length - BRIEF_RECEIVABLE_CURRENCIES_MAX,
+      sortedOpen.length - BRIEF_PAYABLE_CURRENCIES_MAX,
+      sortedOverdue.length - BRIEF_PAYABLE_CURRENCIES_MAX,
     );
 
     const recentInvoices: BriefReceivableInvoice[] = recentRows.map((row) => {
@@ -219,8 +219,8 @@ export const customerBriefSummaryQuery = defineQuery({
         partyId: input.partyId,
         openCount,
         overdueCount,
-        openTotals: sortedOpen.slice(0, BRIEF_RECEIVABLE_CURRENCIES_MAX),
-        overdueTotals: sortedOverdue.slice(0, BRIEF_RECEIVABLE_CURRENCIES_MAX),
+        openTotals: sortedOpen.slice(0, BRIEF_PAYABLE_CURRENCIES_MAX),
+        overdueTotals: sortedOverdue.slice(0, BRIEF_PAYABLE_CURRENCIES_MAX),
         omittedCurrencyCount,
         oldestOverdueDate,
         lastPaidDate: paidRow?.last_paid_date ?? null,
