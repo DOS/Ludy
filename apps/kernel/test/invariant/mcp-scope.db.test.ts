@@ -257,12 +257,18 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // Step 1 of 2 for #6441: the twin that schedules an approved Email campaign to send, run as the approver; the change that adds it is a later PR.
     'email.campaign.schedule_approved': 'ludy.engage.write',
   };
+  // Step 0 two-step allowances for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
+  const PROPOSALS_PENDING: Record<string, string> = {
+    // Step 1 of 2 for #6576: the twin that books a meeting for a known contact on an event type, run as the approver once approved; the change that adds it is the next PR.
+    'crm.booking.create_approved': 'ludy.engage.write',
+  };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
+    const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
-    expect(proposing.filter((c) => !Object.hasOwn(PROPOSALS, c.name)).map((c) => c.name)).toEqual([]);
+    expect(proposing.filter((c) => !Object.hasOwn(allowedProposals, c.name)).map((c) => c.name)).toEqual([]);
     for (const c of proposing) {
       // Exactly the scope and the mode, nothing more (a command that runs for a grant carries the scope alone).
-      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PROPOSALS[c.name], mode: 'proposal' });
+      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: allowedProposals[c.name], mode: 'proposal' });
       expect([c.risk, c.access], c.name).toEqual(['R2', 'proposal']);
       expect(c.permission, c.name).toBeUndefined();
       expect(c.extension, c.name).toBeUndefined();
