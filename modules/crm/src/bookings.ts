@@ -666,7 +666,7 @@ async function hostBooking(ctx: CommandContext, bookingId: string): Promise<{ bo
 export const bookingCreate = defineCommand({
   name: 'crm.booking.create',
   input: zBookingCreate,
-  // It books a slot on the host's calendar and queues confirmation mails to the contact and the host (R2, external).
+  // It books a slot on the host's calendar and queues confirmation mail to the contact (R2, external).
   risk: 'R2',
   sideEffect: 'external',
   access: STAFF,
@@ -739,7 +739,8 @@ export const bookingCreate = defineCommand({
       ...(wantsMeet ? { meet: meet ? 'pending' : 'failed' } : {}),
     });
     if (meet) await ctx.emit('crm.booking.meeting_pending', { booking_id: booking.id });
-    else await queueBookingMails(ctx, 'confirmed', booking, type, held, ctx.actor.type === 'system');
+    // Only the worker has EXECUTE on ludy_kernel.member_emails (lines 222-223): user-actor bookings mail the visitor alone, matching bookingMove and bookingCancel.
+    else await queueBookingMails(ctx, 'confirmed', booking, type, held, false);
     await scheduled(ctx, booking.id, booking.starts_at);
     return { bookingId: booking.id, status: 'confirmed', startsAt: new Date(booking.starts_at).toISOString(), endsAt: new Date(booking.ends_at).toISOString() };
   },
