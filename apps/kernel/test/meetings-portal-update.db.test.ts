@@ -174,7 +174,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
       [orgId, randomUUID(), meetingId, randomUUID()],
     );
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.meeting_notes (org_id, id, meeting_id, content) VALUES ($1, $2, $3, 'GHI-CHU-NOI-BO-SECRET')`,
+      `INSERT INTO ludy_meetings.meeting_note (org_id, id, meeting_id, body) VALUES ($1, $2, $3, 'GHI-CHU-NOI-BO-SECRET')`,
       [orgId, randomUUID(), meetingId],
     );
     await sqlAdmin(
@@ -390,7 +390,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
       meetingPortalUpdateDraft: async () => ({
         output: {
           title: 'Cập nhật tiến độ Dự án Vy Portal (15/10/2026)',
-          bodyMd: 'Nhóm đã hoàn tất thiết kế và thống nhất 1 quyết định cho lịch triển khai tiếp theo.',
+          bodyMd: 'Nhóm đã hoàn tất thiết kế và thống nhất quyết định cho lịch triển khai tiếp theo.',
         },
         usage: zeroUsage,
       }),
@@ -405,7 +405,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     expect(ok).toEqual({
       ai: 'used',
       title: 'Cập nhật tiến độ Dự án Vy Portal (15/10/2026)',
-      bodyMd: 'Nhóm đã hoàn tất thiết kế và thống nhất 1 quyết định cho lịch triển khai tiếp theo.',
+      bodyMd: 'Nhóm đã hoàn tất thiết kế và thống nhất quyết định cho lịch triển khai tiếp theo.',
       tainted: true,
     });
 
