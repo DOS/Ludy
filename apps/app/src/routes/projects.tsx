@@ -2,20 +2,25 @@
 // Projects list and board/list screens (/o/$slug/projects and /o/$slug/projects/$id, issue #2591, ADR-0048).
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { hashKey, useMutation, useQuery } from '@tanstack/react-query';
-import type {
-  FilterAst,
-  ProjectBoard,
-  ProjectBoardInput,
-  ProjectColumn,
-  ProjectCycleFilter,
-  ProjectStatus,
-  ProjectSummary,
-  ProjectTaskCard,
-  ProjectTaskIssueType,
-  ProjectTaskPriority,
-  ProjectTimelineInput,
-  SavedViewSort,
-  TaskChecklistStep,
+import {
+  PROJECT_SORT_FIELDS,
+  type FilterAst,
+  type ProjectBoard,
+  type ProjectBoardInput,
+  type ProjectColumn,
+  type ProjectCycleFilter,
+  type ProjectSavedViewFilters,
+  type ProjectSavedViewMode,
+  type ProjectSavedViewSort,
+  type ProjectSortField,
+  type ProjectStatus,
+  type ProjectSummary,
+  type ProjectTaskCard,
+  type ProjectTaskIssueType,
+  type ProjectTaskPriority,
+  type ProjectTimelineInput,
+  type SavedViewSort,
+  type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
@@ -29,6 +34,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
@@ -62,12 +68,15 @@ import {
   seatOptionLabel,
 } from '../components/project-task-dialog.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
+import { ProjectBulkActionBar } from '../components/project-bulk-action-bar.tsx';
+import { ProjectSavedViewsBar, type ProjectSavedViewState } from '../components/project-saved-views-bar.tsx';
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  PROJECT_LABEL_SWATCH,
   PROJECT_STATUSES,
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
@@ -360,8 +369,11 @@ export function buildProjectBoardInput({
   includeCancelled,
   cycleFilter,
   priorityFilter,
+  priorityFilters,
   issueTypeFilter,
+  issueTypeFilters,
   labelFilter,
+  labelFilters,
   milestoneFilter,
   filters,
   sort,
@@ -371,20 +383,44 @@ export function buildProjectBoardInput({
   includeCancelled: boolean;
   cycleFilter: ProjectCycleFilter;
   priorityFilter?: ProjectTaskPriority | '';
+  priorityFilters?: readonly ProjectTaskPriority[];
   issueTypeFilter?: ProjectTaskIssueType | '';
+  issueTypeFilters?: readonly ProjectTaskIssueType[];
   labelFilter?: string;
+  labelFilters?: readonly string[];
   milestoneFilter?: string;
   filters: FilterAst;
   sort: SavedViewSort | null;
 }): ProjectBoardInput {
+  const effectivePriorities =
+    priorityFilters && priorityFilters.length > 0
+      ? [...priorityFilters]
+      : priorityFilter
+        ? [priorityFilter]
+        : undefined;
+  const effectiveIssueTypes =
+    issueTypeFilters && issueTypeFilters.length > 0
+      ? [...issueTypeFilters]
+      : issueTypeFilter
+        ? [issueTypeFilter]
+        : undefined;
+  const effectiveLabelIds =
+    labelFilters && labelFilters.length > 0 ? [...new Set(labelFilters)] : undefined;
+  const labelParams =
+    effectiveLabelIds !== undefined
+      ? { labelIds: effectiveLabelIds }
+      : labelFilter
+        ? { labelId: labelFilter }
+        : {};
+
   return {
     projectId,
     ...(positionId ? { positionId } : {}),
     ...(includeCancelled ? { includeCancelled: true } : {}),
     ...(cycleFilter.mode !== 'all' ? { cycleFilter } : {}),
-    ...(priorityFilter ? { priority: [priorityFilter] } : {}),
-    ...(issueTypeFilter ? { issueType: [issueTypeFilter] } : {}),
-    ...(labelFilter ? { labelId: labelFilter } : {}),
+    ...(effectivePriorities !== undefined ? { priority: effectivePriorities } : {}),
+    ...(effectiveIssueTypes !== undefined ? { issueType: effectiveIssueTypes } : {}),
+    ...labelParams,
     ...(milestoneFilter ? { milestoneId: milestoneFilter } : {}),
     ...(filters.all.length > 0 ? { filters } : {}),
     ...(sort ? { sort } : {}),
@@ -461,15 +497,66 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const [cycleFilter, setCycleFilter] = useState<ProjectCycleFilter>({ mode: 'all' });
   const [priorityFilter, setPriorityFilter] = useState<ProjectTaskPriority | ''>('');
   const [issueTypeFilter, setIssueTypeFilter] = useState<ProjectTaskIssueType | ''>('');
-  const [labelFilter, setLabelFilter] = useState('');
+  const [labelFilters, setLabelFilters] = useState<string[]>([]);
   const [milestoneFilter, setMilestoneFilter] = useState('');
   const [selectedMetricsCycleId, setSelectedMetricsCycleId] = useState('');
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [savedViewClearKey, setSavedViewClearKey] = useState(0);
+  const [kernelViewClearKey, setKernelViewClearKey] = useState(0);
+  const lastSelectedTaskIdRef = useRef<string | null>(null);
   const filters: FilterAst = taskFilterToAst(bar);
   const searchTerm = useDebounced(bar.search.trim(), 300);
   const applied: FilterAst = taskFilterToAst({ ...bar, search: searchTerm });
-  const applyView = ({ filters: next, sort: nextSort }: ViewState) => {
+  const toProjectSavedViewMode = (mode: ProjectViewMode): ProjectSavedViewMode =>
+    mode === 'list' || mode === 'timeline' ? mode : 'board';
+  const currentSavedViewSort: ProjectSavedViewSort | null =
+    sort && (PROJECT_SORT_FIELDS as readonly string[]).includes(sort.field)
+      ? { field: sort.field as ProjectSortField, dir: sort.dir }
+      : null;
+  const kernelTaskSort: SavedViewSort | null =
+    sort && (sort.field === 'priority' || sort.field === 'story_points') ? null : sort;
+  const effectiveSavedPositionId = view === 'timeline' ? timelinePositionId : positionId;
+  const effectiveSavedIncludeCancelled = view === 'timeline' ? timelineIncludeCancelled : includeCancelled;
+  const currentSavedViewFilters: ProjectSavedViewFilters = {
+    ...(priorityFilter ? { priority: priorityFilter } : {}),
+    ...(issueTypeFilter ? { issueType: issueTypeFilter } : {}),
+    ...(labelFilters.length > 0 ? { labelIds: labelFilters } : {}),
+    ...(milestoneFilter ? { milestoneId: milestoneFilter } : {}),
+    ...(cycleFilter.mode !== 'all' ? { cycleFilter } : {}),
+    ...(effectiveSavedPositionId ? { positionId: effectiveSavedPositionId } : {}),
+    ...(effectiveSavedIncludeCancelled ? { includeCancelled: true } : {}),
+    ...(filters.all.length > 0 ? { bar: filters } : {}),
+  };
+  const applyKernelView = ({ filters: next, sort: nextSort }: ViewState) => {
     setBar(astToTaskFilter(next));
     setSort(nextSort);
+    setSavedViewClearKey((n) => n + 1);
+  };
+  const applySavedView = (next: ProjectSavedViewState) => {
+    const nextPriority = next.filters.priority ?? next.filters.priorities?.[0] ?? '';
+    const nextIssueType = next.filters.issueType ?? next.filters.issueTypes?.[0] ?? '';
+    const nextLabelIds = next.filters.labelIds ?? [];
+    const nextMilestoneId = next.filters.milestoneId ?? '';
+    const nextCycleFilter = next.filters.cycleFilter ?? { mode: 'all' as const };
+    const nextPositionId = next.filters.positionId ?? '';
+    const nextIncludeCancelled = next.filters.includeCancelled ?? false;
+
+    userPickedView.current = true;
+    setView(next.viewMode === 'list' || next.viewMode === 'timeline' ? next.viewMode : 'board');
+    setPriorityFilter(nextPriority);
+    setIssueTypeFilter(nextIssueType);
+    setLabelFilters([...nextLabelIds]);
+    setMilestoneFilter(nextMilestoneId);
+    setCycleFilter(nextCycleFilter);
+    setPositionId(nextPositionId);
+    setIncludeCancelled(nextIncludeCancelled);
+    setTimelinePositionId(nextPositionId);
+    setTimelineIncludeCancelled(nextIncludeCancelled);
+    setBar(astToTaskFilter((next.filters.bar ?? { v: 1, all: [] }) as FilterAst));
+    setSort(next.sort);
+    setSelectedTaskIds([]);
+    setKernelViewClearKey((n) => n + 1);
+    lastSelectedTaskIdRef.current = null;
   };
   const boardQueueRef = useRef(createBoardMutationQueue());
   const activeContextRef = useRef({ slug, id });
@@ -493,10 +580,52 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     setCycleFilter({ mode: 'all' });
     setPriorityFilter('');
     setIssueTypeFilter('');
-    setLabelFilter('');
+    setLabelFilters([]);
     setMilestoneFilter('');
     setSelectedMetricsCycleId('');
+    setSelectedTaskIds([]);
+    setSavedViewClearKey((n) => n + 1);
+    setKernelViewClearKey((n) => n + 1);
+    lastSelectedTaskIdRef.current = null;
   }, [slug, id]);
+
+  useEffect(() => {
+    if (selectedTaskIds.length === 0) return;
+    const dialogOpen =
+      attachOpen ||
+      proposeSourceOpen ||
+      saveTemplateOpen ||
+      columnsOpen ||
+      labelsOpen ||
+      milestonesOpen ||
+      issueTemplatesOpen ||
+      createFromTemplateOpen ||
+      settingsOpen ||
+      githubOpen ||
+      editingTask !== null;
+    if (dialogOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedTaskIds([]);
+        lastSelectedTaskIdRef.current = null;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    selectedTaskIds.length,
+    attachOpen,
+    proposeSourceOpen,
+    saveTemplateOpen,
+    columnsOpen,
+    labelsOpen,
+    milestonesOpen,
+    issueTemplatesOpen,
+    createFromTemplateOpen,
+    settingsOpen,
+    githubOpen,
+    editingTask,
+  ]);
 
   useEffect(() => {
     const onResize = () => {
@@ -516,7 +645,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     cycleFilter,
     priorityFilter,
     issueTypeFilter,
-    labelFilter,
+    labelFilters,
     milestoneFilter,
     filters: applied,
     sort,
@@ -591,10 +720,14 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   }, [cyclesQuery.data, selectedMetricsCycleId]);
   useEffect(() => {
     const boardLabels = boardQuery.data?.labels;
-    if (labelFilter && boardLabels && !boardLabels.some((l) => l.id === labelFilter)) {
-      setLabelFilter('');
+    if (labelFilters.length > 0 && boardLabels) {
+      const validIds = new Set(boardLabels.map((l) => l.id));
+      setLabelFilters((prev) => {
+        const next = prev.filter((item) => validIds.has(item));
+        return next.length === prev.length ? prev : next;
+      });
     }
-  }, [boardQuery.data?.labels, labelFilter]);
+  }, [boardQuery.data?.labels, labelFilters]);
   const cycleMetricsQuery = useQuery({
     ...orpc.projects.cycleMetrics.queryOptions({
       input: {
@@ -662,6 +795,42 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const handleViewChange = (next: ProjectViewMode) => {
     userPickedView.current = true;
     setView(next);
+    if (next !== 'board' && next !== 'list') {
+      setSelectedTaskIds([]);
+      lastSelectedTaskIdRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!boardQuery.data || boardQuery.isPlaceholderData) return;
+    const visibleIds = new Set(boardQuery.data.tasks.map((task) => task.id));
+    setSelectedTaskIds((prev) => {
+      const next = prev.filter((taskId) => visibleIds.has(taskId));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [boardQuery.data, boardQuery.isPlaceholderData]);
+
+  const handleToggleTaskSelect = (
+    taskId: string,
+    opts: { shiftKey: boolean; orderedIds: readonly string[] },
+  ) => {
+    setSelectedTaskIds((prev) => {
+      const anchorId = lastSelectedTaskIdRef.current;
+      if (opts.shiftKey && anchorId !== null) {
+        const startIdx = opts.orderedIds.indexOf(anchorId);
+        const endIdx = opts.orderedIds.indexOf(taskId);
+        if (startIdx >= 0 && endIdx >= 0) {
+          const [from, to] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+          const rangeIds = opts.orderedIds.slice(from, to + 1);
+          const nextSet = new Set(prev);
+          for (const idItem of rangeIds) nextSet.add(idItem);
+          lastSelectedTaskIdRef.current = taskId;
+          return [...nextSet];
+        }
+      }
+      lastSelectedTaskIdRef.current = taskId;
+      return prev.includes(taskId) ? prev.filter((item) => item !== taskId) : [...prev, taskId];
+    });
   };
 
   if (!boardQuery.data) {
@@ -688,7 +857,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     validCycleFilter.mode !== 'all' ||
     Boolean(priorityFilter) ||
     Boolean(issueTypeFilter) ||
-    Boolean(labelFilter) ||
+    labelFilters.length > 0 ||
     Boolean(milestoneFilter);
   const pct = projectCompletionPct(openCount, doneCount);
   const showSeatHint = hasUnseatedTeamMembers(board);
@@ -1076,26 +1245,50 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                 </div>
 
                 {(board.labels?.length ?? 0) > 0 && (
-                  <div className="flex min-w-36 items-center gap-2">
-                    <Label htmlFor="project-label-filter" className="sr-only">
-                      {t('softwareMeta.labelsLabel')}
-                    </Label>
-                    <NativeSelect
-                      id="project-label-filter"
+                  <Popover>
+                    <PopoverTrigger
                       data-testid="project-label-filter"
-                      aria-label={t('softwareMeta.labelsLabel')}
-                      value={labelFilter}
-                      onChange={(e) => setLabelFilter(e.target.value)}
-                      className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+                      render={
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 text-xs md:min-h-8"
+                        />
+                      }
                     >
-                      <NativeSelectOption value="">{t('softwareMeta.filters.labelAll')}</NativeSelectOption>
-                      {(board.labels ?? []).map((label) => (
-                        <NativeSelectOption key={label.id} value={label.id}>
-                          {label.name}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </div>
+                      {labelFilters.length > 0
+                        ? t('softwareMeta.labelsFilterSelected', { count: String(labelFilters.length) })
+                        : t('softwareMeta.filters.labelAll')}
+                    </PopoverTrigger>
+                    <PopoverContent className="max-h-64 w-60 overflow-y-auto" data-testid="project-label-filter-popover">
+                      <PopoverTitle className="text-xs">{t('softwareMeta.labelsLabel')}</PopoverTitle>
+                      <div className="mt-2 space-y-1">
+                        {(board.labels ?? []).map((label) => {
+                          const checked = labelFilters.includes(label.id);
+                          return (
+                            <label
+                              key={label.id}
+                              className="flex min-h-11 cursor-pointer items-center gap-2 text-xs md:min-h-7"
+                            >
+                              <Checkbox
+                                checked={checked}
+                                onCheckedChange={(next) => {
+                                  setLabelFilters((prev) =>
+                                    next === true
+                                      ? [...new Set([...prev, label.id])]
+                                      : prev.filter((item) => item !== label.id),
+                                  );
+                                }}
+                              />
+                              <span className={`size-2 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[label.colorToken]}`} />
+                              <span className="truncate">{label.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
                 )}
 
                 {((board.milestones?.length ?? 0) > 0 || Boolean(milestoneFilter)) && (
@@ -1125,7 +1318,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                   </div>
                 )}
 
-                {(priorityFilter || issueTypeFilter || labelFilter || milestoneFilter) && (
+                {(priorityFilter || issueTypeFilter || labelFilters.length > 0 || milestoneFilter) && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -1133,8 +1326,9 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                     onClick={() => {
                       setPriorityFilter('');
                       setIssueTypeFilter('');
-                      setLabelFilter('');
+                      setLabelFilters([]);
                       setMilestoneFilter('');
+                      setSavedViewClearKey((n) => n + 1);
                     }}
                     data-testid="project-software-filters-clear"
                     className="min-h-11 md:min-h-8"
@@ -1149,6 +1343,19 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
       </div>
 
       <ProjectMeetingsCard projectId={project.id} />
+
+      {(view === 'board' || view === 'list' || view === 'timeline') && (
+        <ProjectSavedViewsBar
+          slug={slug}
+          projectId={project.id}
+          viewMode={toProjectSavedViewMode(view)}
+          filters={currentSavedViewFilters}
+          sort={currentSavedViewSort}
+          onApply={applySavedView}
+          clearKey={savedViewClearKey}
+          archived={project.status === 'archived'}
+        />
+      )}
 
       {view === 'portal' ? (
         <ProjectPortalPanel
@@ -1225,13 +1432,25 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
           )}
 
           <div className="space-y-2">
-            <ViewTabs scope="kernel.task" filters={filters} sort={sort} onApply={applyView} />
+            <ViewTabs
+              scope="kernel.task"
+              filters={filters}
+              sort={kernelTaskSort}
+              onApply={applyKernelView}
+              clearKey={kernelViewClearKey}
+            />
             <TaskFilterBar
               idPrefix="project-tasks-filter"
               bar={bar}
               setBar={setBar}
               sort={sort}
               setSort={setSort}
+              extraSortOptions={[
+                { value: 'priority:desc', label: t('softwareMeta.sort.priorityDesc') },
+                { value: 'priority:asc', label: t('softwareMeta.sort.priorityAsc') },
+                { value: 'story_points:desc', label: t('softwareMeta.sort.storyPointsDesc') },
+                { value: 'story_points:asc', label: t('softwareMeta.sort.storyPointsAsc') },
+              ]}
               positions={seats.map((seat) => ({
                 id: seat.id,
                 label: seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix')),
@@ -1263,6 +1482,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
             pointsEnabled={pointsEnabled}
             githubEnabled={githubEnabled}
             cycleNamesById={new Map((cyclesQuery.data?.cycles ?? []).map((c) => [c.id, `#${c.number} ${c.name}`]))}
+            selectedTaskIds={selectedTaskIds}
+            onToggleTaskSelect={project.canWrite ? handleToggleTaskSelect : undefined}
             onSetTaskPoints={(taskId, storyPoints) => {
               setTaskPoints.mutate({
                 projectId: project.id,
@@ -1321,6 +1542,23 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
               });
             }}
           />
+          {project.canWrite && (
+            <ProjectBulkActionBar
+              slug={slug}
+              projectId={project.id}
+              selectedTaskIds={selectedTaskIds}
+              columns={board.columns ?? []}
+              seats={seats}
+              milestones={board.milestones ?? []}
+              cycles={cyclesQuery.data?.cycles ?? []}
+              labels={board.labels ?? []}
+              cyclesEnabled={cyclesEnabled}
+              onClearSelection={() => {
+                setSelectedTaskIds([]);
+                lastSelectedTaskIdRef.current = null;
+              }}
+            />
+          )}
         </>
       )}
 

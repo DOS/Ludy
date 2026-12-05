@@ -32,6 +32,8 @@ function fakeContact(id: string, overrides: Partial<ContactRecord> = {}): Contac
     address: null,
     email: 'an@example.test',
     phone: '0912345678',
+    jobTitle: null,
+    website: null,
     version: 1,
     createdAt: '2026-11-20T08:00:00.000Z',
     company: null,

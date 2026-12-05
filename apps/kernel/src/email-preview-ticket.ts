@@ -9,6 +9,12 @@ export const EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS = 600;
 export const EMAIL_PREVIEW_TICKET_SKEW_SECONDS = 5;
 export const EMAIL_PREVIEW_TICKET_PURPOSE = 'email_preview';
 
+// The CSP of the sandboxed preview page. A draft an AI app wrote (#6451 review N7) loads no remote image: a tracking pixel in it would tell a stranger's server who opened
+// the preview and when; the person sees the images only in what is really sent, after they approved it.
+export function emailPreviewCsp(frameAncestors: readonly string[], blockRemoteImages: boolean): string {
+  return `sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src ${blockRemoteImages ? 'data:' : 'https: data:'}; base-uri 'none'; form-action 'none'; frame-ancestors ${frameAncestors.join(' ')}`;
+}
+
 export interface EmailPreviewTicketPayload {
   orgId: string;
   userId: string;

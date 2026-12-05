@@ -57,6 +57,7 @@ export function TaskFilterBar({
   sort,
   setSort,
   positions,
+  extraSortOptions = [],
   popover = false,
 }: {
   idPrefix?: string;
@@ -65,6 +66,7 @@ export function TaskFilterBar({
   sort: SavedViewSort | null;
   setSort: (next: SavedViewSort | null) => void;
   positions: readonly TaskFilterPosition[];
+  extraSortOptions?: readonly { value: string; label: string }[];
   // The Tasks screen: the search box stays in view and the status, assignee, due, origin and sort controls sit in one popover behind a button that counts them.
   // Project boards keep every control in the row.
   popover?: boolean;
@@ -168,12 +170,23 @@ export function TaskFilterBar({
         `${idPrefix}-sort`,
         t('filters.sort'),
         taskSortValue(sort),
-        (value) => setSort(taskSortOfValue(value)),
+        (value) =>
+          setSort(
+            taskSortOfValue(
+              value,
+              extraSortOptions.map((o) => o.value),
+            ),
+          ),
         <>
           <NativeSelectOption value="">{t('sort.default')}</NativeSelectOption>
           {TASK_SORT_OPTIONS.map((value) => (
             <NativeSelectOption key={value} value={value}>
               {t(SORT_LABELS[value] ?? 'sort.default')}
+            </NativeSelectOption>
+          ))}
+          {extraSortOptions.map((opt) => (
+            <NativeSelectOption key={opt.value} value={opt.value}>
+              {opt.label}
             </NativeSelectOption>
           ))}
         </>,

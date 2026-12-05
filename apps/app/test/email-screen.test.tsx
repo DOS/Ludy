@@ -57,7 +57,7 @@ await bootstrapDom.teardownScopedDom();
 
 const { EmailTemplatesPanel } = await import('../src/components/email-templates-panel.tsx');
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
-const { EmailCampaignsPanel } = await import('../src/components/email-campaigns-panel.tsx');
+const { EmailCampaignsPanel, CampaignSenderSummary } = await import('../src/components/email-campaigns-panel.tsx');
 const { EmailLintChecklist } = await import('../src/components/email-lint-checklist.tsx');
 const { CsvImportTab, hostedSignupFormUrl, localDateStartIso, parseCsvRecords, parseEmailCsv, parseEmailCsvWithMeta } = await import(
   '../src/routes/email.tsx'
@@ -584,5 +584,20 @@ describe('Email E4 UI panels (#541)', () => {
 
     const campaignEn = renderWithIntl('en', <EmailCampaignsPanel topics={[]} role="owner" />);
     expect(campaignEn).toContain('email-campaign-lint-checklist');
+  });
+
+  it('shows the sender mailbox, the reply-to and the AI mark where a person submits or approves a campaign (#6451 review N2)', () => {
+    const ai = renderWithIntl('en', <CampaignSenderSummary campaign={{ fromLocalPart: 'news', replyTo: 'help@shop.example', aiDrafted: true }} />);
+    expect(ai).toContain('From mailbox');
+    expect(ai).toContain('news');
+    expect(ai).toContain('Reply-to address');
+    expect(ai).toContain('help@shop.example');
+    expect(ai).toContain('AI draft');
+    expect(ai).toContain('An AI app wrote this draft');
+    const person = renderWithIntl('vi', <CampaignSenderSummary campaign={{ fromLocalPart: 'no-reply', replyTo: null, aiDrafted: false }} />);
+    expect(person).toContain('Hộp thư gửi đi');
+    expect(person).toContain('no-reply');
+    expect(person).toContain('Không có (người nhận không phản hồi được)');
+    expect(person).not.toContain('Bản nháp do ứng dụng AI soạn');
   });
 });

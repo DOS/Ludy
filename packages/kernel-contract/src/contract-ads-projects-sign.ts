@@ -156,7 +156,24 @@ import {
   zProjectTaskSetMetadataResult,
   validIssueTemplateUpdateInput,
   PROJECT_ISSUE_TEMPLATE_UPDATE_ISSUE,
+  PROJECT_TASK_BULK_UPDATE_ISSUE,
+  PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE,
+  uniqueBulkTaskIds,
+  validProjectTaskBulkUpdateInput,
   zProjectIssueTemplatesListInput,
+  zProjectSavedViewDeleteInput,
+  zProjectSavedViewDeleteResult,
+  zProjectSavedViewListInput,
+  zProjectSavedViewListResult,
+  zProjectSavedViewRenameInput,
+  zProjectSavedViewRenameResult,
+  zProjectSavedViewSaveNewInput,
+  zProjectSavedViewSaveResult,
+  zProjectSavedViewSaveUpdateInput,
+  zProjectSavedViewSetSharedInput,
+  zProjectSavedViewSetSharedResult,
+  zProjectTaskBulkUpdateFields,
+  zProjectTaskBulkUpdateResult,
   zProjectIssueTemplatesListResult,
   zProjectIssueTemplateCreateInput,
   zProjectIssueTemplateUpdateFields,
@@ -336,6 +353,8 @@ import {
   zAdsCampaignRequestAsked,
   zAdsCampaignRequestCall,
   zAdsCampaignRequestView,
+  zAdsFlightView,
+  zAdsFlightsInput,
   zAdsLaunchCancelCall,
   zAdsLaunchLiveView,
   zAdsLaunchRetryCall,
@@ -738,6 +757,8 @@ export const adsContract = {
   // with change campaign_launch, owners and admins.
   campaignDrafts: oc.input(z.strictObject({ adAccountId: zId.optional() })).output(z.array(zAdsCampaignDraftView)),
   campaignDraft: oc.input(z.strictObject({ draftId: zId })).output(zAdsCampaignDraftView),
+  // The ad flights (drafts, requests waiting for approval, launches going or running) that overlap a range of days, for the Social calendar (W5, #6491). Read only; members read it as they read the drafts.
+  flights: oc.input(zAdsFlightsInput).output(z.array(zAdsFlightView)),
   saveCampaignDraft: oc.input(zAdsCampaignDraftSaveCall).output(zAdsCampaignDraftView),
   discardCampaignDraft: oc.input(zAdsCampaignDraftDiscardCall).output(z.object({ draftId: zId })),
   // Boost a published Social post (W3, #3834): the options (is it possible, with which accounts), the newest boost of each of some posts, and drafting one from a
@@ -886,6 +907,14 @@ export const projectsContract = {
           .refine(validTaskSetMetadataInput, PROJECT_TASK_SET_METADATA_ISSUE),
       )
       .output(zProjectTaskSetMetadataResult),
+    bulkUpdate: oc
+      .input(
+        zProjectTaskBulkUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(uniqueBulkTaskIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE)
+          .refine(validProjectTaskBulkUpdateInput, PROJECT_TASK_BULK_UPDATE_ISSUE),
+      )
+      .output(zProjectTaskBulkUpdateResult),
     listSubIssues: oc.input(zProjectTaskListSubIssuesInput).output(zProjectTaskListSubIssuesResult),
     createSubIssue: oc
       .input(zProjectTaskCreateSubIssueInput.extend({ idempotencyKey: zId }))
@@ -926,6 +955,20 @@ export const projectsContract = {
       )
       .output(zProjectLabelMutateResult),
     delete: oc.input(zProjectLabelDeleteInput.extend({ idempotencyKey: zId })).output(zProjectLabelDeleteResult),
+  },
+  savedView: {
+    list: oc.input(zProjectSavedViewListInput).output(zProjectSavedViewListResult),
+    save: oc
+      .input(
+        z.union([
+          zProjectSavedViewSaveNewInput.extend({ idempotencyKey: zId }),
+          zProjectSavedViewSaveUpdateInput.extend({ idempotencyKey: zId }),
+        ]),
+      )
+      .output(zProjectSavedViewSaveResult),
+    rename: oc.input(zProjectSavedViewRenameInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewRenameResult),
+    setShared: oc.input(zProjectSavedViewSetSharedInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewSetSharedResult),
+    delete: oc.input(zProjectSavedViewDeleteInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewDeleteResult),
   },
   milestones: {
     list: oc.input(zProjectMilestonesListInput).output(zProjectMilestonesListResult),

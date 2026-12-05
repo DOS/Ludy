@@ -346,6 +346,7 @@ export const EXPORT_TABLES = {
   'projects.project_label': { from: 'ludy_projects.project_label', omit: [] },
   'projects.project_member': { from: 'ludy_projects.project_member', omit: [] },
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
+  'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
   'projects.project_task': { from: 'ludy_projects.project_task', omit: [] },
   'projects.project_task_label': { from: 'ludy_projects.project_task_label', omit: [] },
   'projects.task_attachment': { from: 'ludy_projects.task_attachment', omit: [] },

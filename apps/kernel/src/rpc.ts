@@ -17,7 +17,7 @@ import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, nor
 import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
-import type { McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
+import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -194,6 +194,7 @@ import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
+import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
@@ -1017,6 +1018,11 @@ export function createRpcHandler(
   const meetingBriefCoworker = meetingBriefAi(conversationReader?.meetingBrief ? { meetingBrief: conversationReader.meetingBrief.bind(conversationReader) } : null, suggestionBudget());
   // Dy's pre-meeting research brief (#4992, PM2): PM1 facts plus optional confirmed company homepage fetch, sharing the drafts' rate budget.
   const meetingResearchCoworker = meetingResearchAi(conversationReader?.meetingResearch ? { meetingResearch: conversationReader.meetingResearch.bind(conversationReader) } : null, drafts);
+  // Dy's opt-in contact signature extraction (#6496, Phase 1c of #6362): on-demand signature extraction, sharing the drafts' rate budget.
+  const contactProfileCoworker = contactProfileExtractAi(
+    conversationReader?.extractContactProfile ? { extractContactProfile: conversationReader.extractContactProfile.bind(conversationReader) } : null,
+    drafts,
+  );
 
   // Vy's weekly status of one project (#2597): deterministic counts and task titles/comments in the member's own transaction
   // (never reading notes), then one metered model call outside it; refused when any number outside input appears.
@@ -3293,6 +3299,15 @@ export function createRpcHandler(
             const { autoDraft } = await runtime.query<ConversationAutoDraft>('kernel.conversation.auto_draft', {}, { actor, orgId });
             return suggestCompanies(autoDraft ? companyAi : { ...companyAi, reader: null }, orgId, actor.userId, found);
           }),
+        ),
+        profileSuggestions: os.crm.contacts.profileSuggestions.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.contact.profile_suggestions', input, { actor, orgId }))),
+        profileExtract: os.crm.contacts.profileExtract.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            extractContactProfileWithDy(contactProfileCoworker, orgId, actor.userId, input, {
+              readSource: (srcInput) => runtime.query<ContactProfileExtractSourceOutput>('crm.contact.profile_extract_source', srcInput, { actor, orgId }),
+              recordAudit: (auditInput) => runtime.execute('crm.contact.profile_extract.audit', auditInput, { actor, orgId }).then(() => undefined),
+            }),
+          ),
         ),
       },
       contactImport: {
@@ -6847,6 +6862,7 @@ export function createRpcHandler(
       // Campaign drafts (W1, #2295): built and checked here, nothing leaves Ludy; asking for approval is requestChange (campaign_launch).
       campaignDrafts: os.ads.campaignDrafts.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.campaign.drafts', input, { actor, orgId }))),
       campaignDraft: os.ads.campaignDraft.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.campaign.draft', input, { actor, orgId }))),
+      flights: os.ads.flights.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.flights', input, { actor, orgId }))),
       saveCampaignDraft: os.ads.saveCampaignDraft.handler(({ context, input }) =>
         inAds(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -7125,6 +7141,7 @@ export function createRpcHandler(
       exportWorkloadCsv: os.projects.exportWorkloadCsv.handler(projectsQuery('projects.workload.export_csv')),
       task: {
         setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
+        bulkUpdate: os.projects.task.bulkUpdate.handler(projectsCommand('projects.task.bulk_update')),
         listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
         createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),
         setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
@@ -7165,6 +7182,13 @@ export function createRpcHandler(
         create: os.projects.labels.create.handler(projectsCommand('projects.label.create')),
         update: os.projects.labels.update.handler(projectsCommand('projects.label.update')),
         delete: os.projects.labels.delete.handler(projectsCommand('projects.label.delete')),
+      },
+      savedView: {
+        list: os.projects.savedView.list.handler(projectsQuery('projects.saved_view.list')),
+        save: os.projects.savedView.save.handler(projectsCommand('projects.saved_view.save')),
+        rename: os.projects.savedView.rename.handler(projectsCommand('projects.saved_view.rename')),
+        setShared: os.projects.savedView.setShared.handler(projectsCommand('projects.saved_view.set_shared')),
+        delete: os.projects.savedView.delete.handler(projectsCommand('projects.saved_view.delete')),
       },
       milestones: {
         list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),

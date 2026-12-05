@@ -33,6 +33,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_label',
       'project_member',
       'project_milestone',
+      'project_saved_view',
       'project_task',
       'project_task_label',
       'project_triage_item',
@@ -116,6 +117,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_update', table: 'portal_update', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project', table: 'project', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_board', table: 'roadmap_board', legalEntityScoped: false, audit: 'command' },
@@ -126,7 +128,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 106 commands and 56 queries with consistent module prefix', () => {
+  it('exports all 111 commands and 58 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.capacity.upsert',
       'projects.column.create',
@@ -198,9 +200,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.otp_mail_data',
       'projects.roadmap.signal.create',
       'projects.roadmap.signal.delete',
+      'projects.saved_view.delete',
+      'projects.saved_view.rename',
+      'projects.saved_view.save',
+      'projects.saved_view.set_shared',
       'projects.task.add',
       'projects.task.attachment.create',
       'projects.task.attachment.delete',
+      'projects.task.bulk_update',
       'projects.task.create',
       'projects.task.create_sub_issue',
       'projects.task.move_column',
@@ -272,6 +279,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.shipped_mail_data',
       'projects.roadmap.signal.list',
       'projects.roadmap.signal.rollup',
+      'projects.saved_view.list',
       'projects.task.attachment.download_meta',
       'projects.task.attachment.list',
       'projects.task.list_sub_issues',
@@ -317,6 +325,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.task.create' ||
         command.name === 'projects.task.create_sub_issue' ||
         command.name === 'projects.task.move_column' ||
+        command.name === 'projects.task.bulk_update' ||
         command.name === 'projects.column.delete' ||
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||

@@ -197,6 +197,9 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/meetings/src/results.ts': { 'lines <- lines = 0': 'count of draft transcript lines published' },
   'modules/meetings/src/speaker.ts': { 'lines <- renamed.length': 'count of draft transcript lines updated when naming a speaker' },
   'modules/meetings/src/translate-run.ts': { 'lines <- batch.length': 'count of transcript lines queued in this translation batch' },
+  // Not classified before ludy_kernel.party.job_title (#6495) made `jobTitle` a classified column name; neither fact carries the string value, only a boolean presence flag.
+  'modules/hr/src/employees.ts': { 'hasJobTitle <- input.jobTitle !== undefined': 'whether a job title was passed when creating an employee, a boolean' },
+  'modules/hr/src/recruiting.ts': { 'hasJobTitle <- jobTitle !== null': 'whether a job title was set when hiring a candidate, a boolean' },
 };
 
 // An expression with every auditValue(...) call cut out (blanked, so offsets keep).

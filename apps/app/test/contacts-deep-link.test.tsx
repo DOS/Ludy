@@ -77,6 +77,8 @@ const mkContact = (over: Partial<Contact> = {}): Contact => ({
   address: null,
   email: 'a@example.test',
   phone: '0901234567',
+  jobTitle: null,
+  website: null,
   version: 1,
   createdAt: '2026-11-20T09:00:00.000Z',
   company: null,
@@ -154,5 +156,27 @@ describe('Contacts & Companies ?c=<partyId> deep-link (#4994 SG2)', () => {
     const html = await renderContacts({ errorTargetId: missingId, listItems: [mkContact()] });
     expect(html).toContain('Không tìm thấy liên hệ');
     expect(html).toContain('Nguyễn Văn A');
+  });
+
+  it('renders jobTitle and safe https website link in ContactPanel, falling back to plain text for unsafe URLs (#6495)', async () => {
+    const safeContact = mkContact({
+      id: PERSON_ID,
+      jobTitle: 'Giám đốc điều hành',
+      website: 'https://congty.vn/gioi-thieu',
+    });
+    const safeHtml = await renderContacts({ target: safeContact, listItems: [safeContact] });
+    expect(safeHtml).toContain('Giám đốc điều hành');
+    expect(safeHtml).toContain('href="https://congty.vn/gioi-thieu"');
+    expect(safeHtml).toContain('rel="noopener noreferrer"');
+
+    const unsafeContact = mkContact({
+      id: PERSON_ID,
+      jobTitle: 'Trưởng phòng',
+      website: 'javascript:alert(1)',
+    });
+    const unsafeHtml = await renderContacts({ target: unsafeContact, listItems: [unsafeContact] });
+    expect(unsafeHtml).toContain('Trưởng phòng');
+    expect(unsafeHtml).toContain('javascript:alert(1)');
+    expect(unsafeHtml).not.toContain('href="javascript:alert(1)"');
   });
 });
