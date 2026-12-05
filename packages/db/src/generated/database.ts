@@ -2755,27 +2755,6 @@ export interface HrEmployeeProfileChangeRequestTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
-/** ludy_hr.employment_letter_request */
-export interface HrEmploymentLetterRequestTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  legal_entity_id: ColumnType<string, string, NotGranted>;
-  employee_id: ColumnType<string, string, NotGranted>;
-  requester_user_id: ColumnType<string | null, string | null, NotGranted>;
-  letter_kind: ColumnType<string, string | undefined, NotGranted>;
-  include_salary: ColumnType<boolean, boolean | undefined, NotGranted>;
-  purpose: string | null;
-  status: Generated<string>;
-  decision_note: string | null;
-  decided_by: string | null;
-  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  sign_envelope_id: string | null;
-  pdf_file_id: string | null;
-  created_by: ColumnType<string | null, string | null, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
 /** ludy_hr.employee_recognition_discipline */
 export interface HrEmployeeRecognitionDisciplineTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2800,6 +2779,27 @@ export interface HrEmployeeRecognitionDisciplineTable {
   revoke_reason: string | null;
   status: Generated<string>;
   recorded_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.employment_letter_request */
+export interface HrEmploymentLetterRequestTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  requester_user_id: ColumnType<string | null, string | null, NotGranted>;
+  letter_kind: ColumnType<string, string | undefined, NotGranted>;
+  include_salary: ColumnType<boolean, boolean | undefined, NotGranted>;
+  purpose: string | null;
+  status: Generated<string>;
+  decision_note: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  sign_envelope_id: string | null;
+  pdf_file_id: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
