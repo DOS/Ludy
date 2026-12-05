@@ -324,7 +324,7 @@ async function computeLeadTime(trx: Trx, orgId: string, projectId: string): Prom
   durationsHours.sort((a, b) => a - b);
 
   return {
-    completedCount: rows.length,
+    completedCount: durationsHours.length,
     medianHours: percentileHours(durationsHours, 0.5),
     p75Hours: percentileHours(durationsHours, 0.75),
   };

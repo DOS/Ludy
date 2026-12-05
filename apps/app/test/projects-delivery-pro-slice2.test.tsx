@@ -6,7 +6,13 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProjectBoard, ProjectCycle, ProjectCycleListResult, ProjectDeliveryAnalytics } from '@ludy/kernel-contract';
+import type {
+  ProjectBoard,
+  ProjectCycle,
+  ProjectCycleListResult,
+  ProjectDeliveryAnalytics,
+  ProjectSavedView,
+} from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildAnalyticsNoteDraftSeed,
@@ -54,6 +60,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 
 const { QueryClientProvider } = await import('@tanstack/react-query');
 const { ProjectDeliveryAnalyticsPanel } = await import('../src/components/project-delivery-analytics-panel.tsx');
+const { ProjectSavedViewsBar } = await import('../src/components/project-saved-views-bar.tsx');
 const { ProjectDetailView } = await import('../src/routes/projects.tsx');
 
 const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
@@ -199,6 +206,11 @@ describe('Projects Delivery Pro Slice 2 CSV & UI (#6487, ADR-0065)', () => {
     expect(csvFormulaSafeCell('  =HYPERLINK("http://evil")')).toBe('"\'  =HYPERLINK(""http://evil"")"');
     expect(csvFormulaSafeCell('\n  +cmd')).toBe('"\'\n  +cmd"');
     expect(csvFormulaSafeCell('\t  @SUM(1)')).toBe("'\t  @SUM(1)");
+    expect(csvFormulaSafeCell('\u00a0=cmd')).toBe("'\u00a0=cmd");
+    expect(csvFormulaSafeCell('\t\t=1')).toBe("'\t\t=1");
+    expect(csvFormulaSafeCell('\u200b+2')).toBe("'\u200b+2");
+    expect(csvFormulaSafeCell('\v=1')).toBe("'\v=1");
+    expect(csvFormulaSafeCell('\f-1')).toBe("'\f-1");
     expect(csvFormulaSafeCell('normal, "quoted"')).toBe('"normal, ""quoted"""');
 
     const hostileAnalytics = sampleAnalytics({
@@ -368,5 +380,58 @@ describe('Projects Delivery Pro Slice 2 CSV & UI (#6487, ADR-0065)', () => {
     const html = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="analytics" />));
     expect(html).toContain('view-toggle-analytics');
     expect(html).toContain('project-delivery-analytics-panel');
+    expect(html).toContain('project-saved-views-bar');
+    expect(html).not.toContain('project-seat-filter');
+  });
+
+  it('allows saving a new Analytics saved view in ProjectSavedViewsBar even when other saved views exist and filters are empty', () => {
+    const existingViews: ProjectSavedView[] = [
+      {
+        id: '00000000-0000-4000-8000-000000000055',
+        projectId: PROJECT_ID,
+        name: 'Board Default',
+        viewMode: 'board',
+        filters: {},
+        sort: null,
+        shared: false,
+        ownerId: 'u1',
+        mine: true,
+        canChange: true,
+        updatedAt: '2027-03-01T00:00:00.000Z',
+      },
+    ];
+    queryClientState.current.setQueryData(['projects', 'savedView', 'list', { projectId: PROJECT_ID }], {
+      views: existingViews,
+    });
+
+    const analyticsHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectSavedViewsBar
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          viewMode="analytics"
+          filters={{}}
+          sort={null}
+          onApply={() => undefined}
+        />,
+      ),
+    );
+    expect(analyticsHtml).toContain('data-testid="project-saved-view-save"');
+
+    const boardHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectSavedViewsBar
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          viewMode="board"
+          filters={{}}
+          sort={null}
+          onApply={() => undefined}
+        />,
+      ),
+    );
+    expect(boardHtml).not.toContain('data-testid="project-saved-view-save"');
   });
 });

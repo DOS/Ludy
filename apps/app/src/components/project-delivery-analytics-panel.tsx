@@ -90,6 +90,7 @@ export function ProjectDeliveryAnalyticsPanel({
   const [saveNoteOpen, setSaveNoteOpen] = useState(false);
   const [noteTitle, setNoteTitle] = useState('');
   const [noteBody, setNoteBody] = useState('');
+  const [noteSubmitError, setNoteSubmitError] = useState<string | null>(null);
   const [notePrivateOnly, setNotePrivateOnly] = useState(projectVisibility === 'private');
   const [savedNoteId, setSavedNoteId] = useState<string | null>(null);
 
@@ -153,18 +154,34 @@ export function ProjectDeliveryAnalyticsPanel({
     const seed = buildAnalyticsNoteDraftSeed(insightsData, analytics, t('analytics.vy.noteTitlePrefix'));
     setNoteTitle(seed.title);
     setNoteBody(seed.body);
+    setNoteSubmitError(null);
     setNotePrivateOnly(projectVisibility === 'private');
     saveNoteMutation.reset();
     setSaveNoteOpen(true);
   };
 
+  const noteTitleTooLong = noteTitle.trim().length > NOTE_TITLE_MAX;
+  const noteBodyTooLong = noteBody.trim().length > PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX;
+  const noteOverLimit = noteTitleTooLong || noteBodyTooLong;
+
   const handleConfirmSaveNote = (e: FormEvent) => {
     e.preventDefault();
     const cleanTitle = noteTitle.trim();
     const cleanBody = noteBody.trim();
-    if (!cleanTitle || cleanTitle.length > NOTE_TITLE_MAX || cleanBody.length > PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX) {
+    if (!cleanTitle || !cleanBody) {
+      setNoteSubmitError(t('analytics.vy.noteRequiredError'));
       return;
     }
+    if (cleanTitle.length > NOTE_TITLE_MAX || cleanBody.length > PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX) {
+      setNoteSubmitError(
+        t('analytics.vy.noteTooLongError', {
+          titleMax: NOTE_TITLE_MAX,
+          bodyMax: PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX,
+        }),
+      );
+      return;
+    }
+    setNoteSubmitError(null);
     saveNoteMutation.mutate({
       title: cleanTitle,
       body: cleanBody,
@@ -868,7 +885,10 @@ export function ProjectDeliveryAnalyticsPanel({
                 id={noteTitleInputId}
                 value={noteTitle}
                 maxLength={NOTE_TITLE_MAX}
-                onChange={(e) => setNoteTitle(e.target.value)}
+                onChange={(e) => {
+                  setNoteTitle(e.target.value);
+                  setNoteSubmitError(null);
+                }}
                 data-testid="analytics-save-note-title-input"
               />
             </div>
@@ -882,9 +902,19 @@ export function ProjectDeliveryAnalyticsPanel({
                 value={noteBody}
                 rows={6}
                 maxLength={PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX}
-                onChange={(e) => setNoteBody(e.target.value)}
+                onChange={(e) => {
+                  setNoteBody(e.target.value);
+                  setNoteSubmitError(null);
+                }}
                 data-testid="analytics-save-note-body-input"
               />
+              <p className="text-[11px] text-muted-foreground tabular-nums">
+                {t('analytics.vy.noteLengthHint', {
+                  bodyCount: noteBody.length,
+                  bodyMax: PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX,
+                  titleMax: NOTE_TITLE_MAX,
+                })}
+              </p>
             </div>
 
             {projectVisibility === 'private' ? (
@@ -900,6 +930,16 @@ export function ProjectDeliveryAnalyticsPanel({
               </label>
             )}
 
+            {noteOverLimit ? (
+              <ErrorText>
+                {t('analytics.vy.noteTooLongError', {
+                  titleMax: NOTE_TITLE_MAX,
+                  bodyMax: PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX,
+                })}
+              </ErrorText>
+            ) : noteSubmitError ? (
+              <ErrorText>{noteSubmitError}</ErrorText>
+            ) : null}
             {saveNoteMutation.isError && <ErrorText>{errorMessage(saveNoteMutation.error)}</ErrorText>}
 
             <DialogFooter>
@@ -917,9 +957,8 @@ export function ProjectDeliveryAnalyticsPanel({
                 loading={saveNoteMutation.isPending}
                 disabled={
                   noteTitle.trim().length === 0 ||
-                  noteTitle.trim().length > NOTE_TITLE_MAX ||
                   noteBody.trim().length === 0 ||
-                  noteBody.trim().length > PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX
+                  noteOverLimit
                 }
                 data-testid="analytics-confirm-save-note-btn"
               >

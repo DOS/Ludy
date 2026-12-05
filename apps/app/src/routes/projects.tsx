@@ -1168,7 +1168,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
           </TabsList>
         </Tabs>
 
-        {(view === 'board' || view === 'list' || view === 'timeline' || view === 'analytics') && (
+        {(view === 'board' || view === 'list' || view === 'timeline') && (
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex min-w-44 items-center gap-2">
               <Label
@@ -1359,8 +1359,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
           slug={slug}
           projectId={project.id}
           viewMode={toProjectSavedViewMode(view)}
-          filters={currentSavedViewFilters}
-          sort={currentSavedViewSort}
+          filters={view === 'analytics' ? {} : currentSavedViewFilters}
+          sort={view === 'analytics' ? null : currentSavedViewSort}
           onApply={applySavedView}
           clearKey={savedViewClearKey}
           archived={project.status === 'archived'}

@@ -9,14 +9,28 @@ import {
   type ProjectDeliveryInsightsResult,
 } from '@ludy/kernel-contract';
 
+const CSV_LEADING_WS_OR_BOM = /[\s\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000\ufeff]/;
+
+function isCsvFormulaTrigger(s: string): boolean {
+  if (s.length === 0) return false;
+  if (s.charCodeAt(0) <= 0x1f) return true;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]!;
+    if (ch.charCodeAt(0) <= 0x20 || CSV_LEADING_WS_OR_BOM.test(ch)) continue;
+    return ch === '=' || ch === '+' || ch === '-' || ch === '@';
+  }
+  return false;
+}
+
 /**
- * Neutralizes spreadsheet formula injection tokens (=, +, -, @, tab, CR) at cell start
- * (including after leading ASCII spaces) with a leading single quote before RFC-4180 quoting.
+ * Neutralizes spreadsheet formula injection tokens (=, +, -, @, tab, CR, vertical tab, form feed,
+ * and leading ASCII/Unicode whitespace or control characters before them) with a leading single quote
+ * before RFC-4180 quoting.
  */
 export function csvFormulaSafeCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
   let s = String(value);
-  if (/^\s*[=+\-@\t\r]/.test(s)) {
+  if (isCsvFormulaTrigger(s)) {
     s = `'${s}`;
   }
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
