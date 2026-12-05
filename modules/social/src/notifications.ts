@@ -29,8 +29,9 @@ import { RATIO_LABEL } from './domain/outperform.ts';
 import { REMINDED_POST_STATUSES } from './assign-reminders.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-// The connections of finance's apps, which share the channel layer but are not Social channels: bank feeds, e-invoice providers and marketplace seller accounts, by the prefix of their provider id.
-const FINANCE_PROVIDER_PREFIXES = ['bank_', 'einvoice_', 'marketplace_'] as const;
+// The connections of finance's apps that finance itself tells about when they expire, and that are not Social channels: bank feeds and e-invoice providers, by the prefix of their provider id. A marketplace seller
+// account is left out on purpose: nobody else tells it yet, so Social's notice stays until the marketplace slice adds finance's own (it takes `marketplace_` off Social's path at the same time).
+const FINANCE_PROVIDER_PREFIXES = ['bank_', 'einvoice_'] as const;
 export const isFinanceProviderId = (provider: string): boolean => FINANCE_PROVIDER_PREFIXES.some((prefix) => provider.startsWith(prefix));
 // The newest notifications a read returns, and the unread count it reports at most.
 export const NOTIFICATION_LIST_LIMIT = 30;
@@ -173,7 +174,7 @@ async function planFor(ctx: CommandContext, type: string, payload: unknown): Pro
     case 'kernel.channel.expired': {
       const e = z.object({ connection_id: zId, provider: z.string().max(32) }).safeParse(payload);
       // An ad platform's connection is told by the kernel's own notice, which opens the Ads screen (#2219), not Social's channels. A bank feed, an e-invoice provider and a marketplace seller account are
-      // not Social channels either: finance tells a bank feed itself (finance.connection_attention, #6549, opening Settings > Connections; an e-invoice provider's is the next slice, #6557), so a second notice that opens Social's channels is misleading (#6563).
+      // not Social channels either: finance tells a bank feed itself (finance.connection_attention, #6549, opening Settings > Connections; an e-invoice provider's is the next slice, #6557), so a second notice that opens Social's channels is misleading (#6563). A marketplace account is still told here until its own finance notice exists.
       if (!e.success || isAdProviderId(e.data.provider) || isGithubProviderId(e.data.provider) || isFinanceProviderId(e.data.provider)) return null;
       return { kind: 'channel_expired', users: await deciders(ctx), postId: null, connectionId: e.data.connection_id, detail: { provider: e.data.provider } };
     }

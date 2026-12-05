@@ -208,37 +208,47 @@ suite('social in-app notifications on PostgreSQL (#637)', () => {
     expect(await kinds(o, o.member)).toEqual([]);
   });
 
-  // #6563: the channel layer also holds the connections of finance's apps, which are not Social channels. Social's "channel expired" notice opens Social's channels screen, so it would mislead for them.
-  it('does not tell Social that a bank feed, an e-invoice provider or a marketplace account expired, and still tells it for a Social channel', async () => {
+  // #6563: the channel layer also holds the connections of finance's apps, which are not Social channels. Social's "channel expired" notice opens Social's channels screen, so it would mislead for a bank feed
+  // or an e-invoice provider, which finance tells itself. A marketplace account has no finance notice yet, so Social's stays for it.
+  it('does not tell Social that a bank feed or an e-invoice provider expired, and still tells it for a Social channel and a marketplace account', async () => {
     const o = await org();
     const expired = async (connectionId: string) => {
       await worker.execute('kernel.channel.mark_expired', { connectionId, reason: 'token_revoked' }, { actor: system, orgId: o.orgId });
       return admin(async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.channel.expired' AND payload->>'connection_id' = $2`, [o.orgId, connectionId])).rows);
     };
-    const others = new Map<string, { id: string; eventId: string }>();
-    for (const provider of ['bank_sandbox', 'bank_sepay', 'einvoice_sandbox', 'marketplace_lazada']) {
+    const finance = new Map<string, { id: string; eventId: string }>();
+    for (const provider of ['bank_sandbox', 'bank_sepay', 'einvoice_sandbox']) {
       const id = await connection(o.orgId, o.owner, provider);
       const events = await expired(id);
       expect(events).toHaveLength(1);
-      others.set(provider, { id, eventId: (events[0] as { id: string }).id });
+      finance.set(provider, { id, eventId: (events[0] as { id: string }).id });
     }
-    const bank = others.get('bank_sandbox') as { id: string; eventId: string };
+    const bank = finance.get('bank_sandbox') as { id: string; eventId: string };
     // Social's dispatch reads every one of those events and writes nothing.
     expect(await deliver(o)).toBe(0);
     for (const user of [o.owner, o.admin]) expect((await list(o, user)).items).toEqual([]);
 
     // A bank feed is told by finance's own notice, to the same people (an e-invoice provider's is the next slice, #2524).
     expect((await worker.execute<{ sent: number }>('finance.notification.dispatch', { eventId: bank.eventId }, { actor: system, orgId: o.orgId })).sent).toBe(2);
-    const finance = await admin(async (c) => (await c.query<{ user_id: string }>(`SELECT user_id FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'finance.connection_attention' AND subject_id = $2`, [o.orgId, bank.id])).rows);
-    expect(finance.map((n) => n.user_id).sort()).toEqual([o.owner, o.admin].sort());
+    const told = await admin(async (c) => (await c.query<{ user_id: string }>(`SELECT user_id FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'finance.connection_attention' AND subject_id = $2`, [o.orgId, bank.id])).rows);
+    expect(told.map((n) => n.user_id).sort()).toEqual([o.owner, o.admin].sort());
     expect((await list(o, o.owner)).items).toEqual([]);
 
-    // A Social channel is still told by Social.
+    // A Social channel is still told by Social, and so is a marketplace account (nobody else tells it yet).
     const social = await connection(o.orgId, o.owner);
+    const marketplace = await connection(o.orgId, o.owner, 'marketplace_lazada');
     expect(await expired(social)).toHaveLength(1);
-    expect(await deliver(o)).toBe(2);
+    expect(await expired(marketplace)).toHaveLength(1);
+    expect(await deliver(o)).toBe(4);
     for (const user of [o.owner, o.admin]) {
-      expect((await list(o, user)).items).toEqual([expect.objectContaining({ kind: 'channel_expired', connectionId: social, detail: { provider: 'sandbox' } })]);
+      const items = (await list(o, user)).items;
+      expect(items).toHaveLength(2);
+      expect(items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'channel_expired', connectionId: social, detail: { provider: 'sandbox' } }),
+          expect.objectContaining({ kind: 'channel_expired', connectionId: marketplace, detail: { provider: 'marketplace_lazada' } }),
+        ]),
+      );
     }
   });
 
