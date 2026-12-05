@@ -1119,6 +1119,85 @@ export const zSpeakerName = z.strictObject({
 });
 export const zSpeakerNamed = z.strictObject({ meetingId: zId, label: z.string(), name: z.string(), lines: z.number().int().min(1) });
 
+const GENERIC_SPEAKER_LABEL_RE =
+  /^(?:người\s*nói|nguoi\s*noi|speaker|khách(?:\s*mời)?|khach(?:\s*moi)?|guest|unknown|participant|người\s*tham\s*gia|nguoi\s*tham\s*gia|user|attendee|người\s*gọi|nguoi\s*goi|caller)(?:[\s_-]*(?:\d+|[A-Za-z]))?$/iu;
+const SHORT_SPEAKER_CODE_RE = /^s\d+$/iu;
+
+/** Returns true when a speaker label is a generic/unidentified diarization label rather than a person's name. */
+export function isGenericSpeakerLabel(raw: string | null | undefined): boolean {
+  const cleaned = cleanSpeakerName(raw);
+  if (cleaned === '') return false;
+  return GENERIC_SPEAKER_LABEL_RE.test(cleaned) || SHORT_SPEAKER_CODE_RE.test(cleaned);
+}
+
+// Vy guest-aware speaker guessing (#6565 Slice 2): on a click, the recorder's Vy reads draft utterances + known participants (internal members,
+// linked CRM contacts, calendar guests) and returns tainted speaker-name guesses citing draft seconds; human clicks apply via `nameSpeaker`.
+export const SPEAKER_GUESS_MAX = 12;
+export const SPEAKER_GUESS_PARTICIPANTS_MAX = 40;
+export const SPEAKER_GUESS_REASON_MAX = 160;
+export const SPEAKER_GUESS_OUTPUT_TOKENS = 500;
+export const zSpeakerGuessParticipantKind = z.enum(['attendee', 'contact', 'guest']);
+export type SpeakerGuessParticipantKind = z.infer<typeof zSpeakerGuessParticipantKind>;
+export const zSpeakerGuessConfidence = z.enum(['high', 'medium', 'low']);
+export type SpeakerGuessConfidence = z.infer<typeof zSpeakerGuessConfidence>;
+export const zSpeakerGuessStatusInput = z.strictObject({ meetingId: zId });
+export const zSpeakerGuessStatus = z.strictObject({
+  meetingId: zId,
+  available: z.boolean(),
+  reason: z.enum(['off', 'not_recorder', 'not_draft', 'no_targets', 'transcribing', 'forbidden', 'paused', 'budget']).nullable(),
+  estimate: z
+    .strictObject({
+      inputTokens: z.number().int().min(0),
+      outputTokens: z.number().int().min(0),
+      cost: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    })
+    .nullable(),
+});
+export type SpeakerGuessStatus = z.infer<typeof zSpeakerGuessStatus>;
+export const zSpeakerGuessParticipant = z.strictObject({
+  name: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+  kind: zSpeakerGuessParticipantKind,
+  contactId: zId.nullable().optional(),
+});
+export type SpeakerGuessParticipant = z.infer<typeof zSpeakerGuessParticipant>;
+export const zSpeakerGuessFactsInput = z.strictObject({ meetingId: zId });
+export const zSpeakerGuessFacts = z.strictObject({
+  meetingId: zId,
+  language: z.enum(['vi', 'en']),
+  meetingTitle: z.string().max(200).optional(),
+  calendarContext: z.string().max(200).optional(),
+  participants: z.array(zSpeakerGuessParticipant).max(SPEAKER_GUESS_PARTICIPANTS_MAX),
+  segments: z
+    .array(
+      z.strictObject({
+        startSeconds: z.number().min(0),
+        endSeconds: z.number().min(0),
+        speakerLabel: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+        text: z.string(),
+      }),
+    )
+    .max(TRANSCRIPT_SEGMENTS_MAX),
+});
+export type SpeakerGuessFacts = z.infer<typeof zSpeakerGuessFacts>;
+export const zSpeakerGuessInput = z.strictObject({ meetingId: zId });
+export const zSpeakerGuessItem = z.strictObject({
+  label: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+  suggestedName: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+  contactId: zId.nullable(),
+  kind: zSpeakerGuessParticipantKind,
+  confidence: zSpeakerGuessConfidence,
+  seconds: z.number().int().min(0).max(86_400),
+  reason: z.string().min(1).max(SPEAKER_GUESS_REASON_MAX),
+});
+export type SpeakerGuessItem = z.infer<typeof zSpeakerGuessItem>;
+export const zSpeakerGuessAnswer = z.strictObject({
+  state: z.enum(['ready', 'none', 'failed']),
+  errorCode: z.string().max(64).nullable(),
+  guesses: z.array(zSpeakerGuessItem).max(SPEAKER_GUESS_MAX),
+  dropped: z.number().int().min(0),
+});
+export type SpeakerGuessAnswer = z.infer<typeof zSpeakerGuessAnswer>;
+
 // The recorder's rough notes of a meeting (A5, #3163): theirs alone to read and write. Saving an empty text deletes them.
 // The limit is counted in code points (put_to_notes and the database's char_length count so), so an astral character is one: the schema bounds the UTF-16 length loosely (two units a character at most) and counts
 // the rest, as zLabelValue does (#5785). `basedOn` is the `updatedAt` of the note the editor loaded (null when there was none): a save whose note has changed since is refused, NOTES_STALE (#5786). Omitting

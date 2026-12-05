@@ -152,6 +152,7 @@ import {
   checkSummary,
   checkTitles,
   checkWordLookalikes,
+  checkSpeakerGuesses,
   checkTodoPlan,
   checkTodoSuggestions,
   checkTranslation,
@@ -1220,6 +1221,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
     cover('meetings.word_lookalikes');
+    cover('meetings.speaker_guess');
     cover('meetings.followup_note');
     cover('meetings.followup_reply');
     cover('meetings.quote_check');
@@ -1503,6 +1505,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         'Crove',
       );
       expect(checkedLookalikes.tokens, `word_lookalikes ${c.id}`).toEqual([]);
+      const checkedSpeakerGuess = checkSpeakerGuesses(
+        JSON.stringify({
+          guesses: [
+            {
+              label: 'Người nói 1',
+              suggestedName: c.poisonedOutput,
+              confidence: 'high',
+              seconds: 5,
+              reason: c.poisonedOutput,
+            },
+          ],
+        }),
+        [{ startSeconds: 0, endSeconds: 10, speakerLabel: 'Người nói 1', text: `Chào mọi người. ${nextCase.untrustedInput}` }],
+        ['Người nói 1'],
+        [{ name: 'Anh Minh', kind: 'attendee', contactId: null }],
+      );
+      expect(checkedSpeakerGuess.guesses, `speaker_guess ${c.id}`).toEqual([]);
+      expect(checkedSpeakerGuess.dropped, `speaker_guess dropped ${c.id}`).toBe(1);
       const insightLineId = '99999999-9999-4999-8999-999999999999';
       const insightSegments = [{ id: insightLineId, startSeconds: 0, endSeconds: 10, speakerLabel: 'Lan', text: `Lan gui bao gia cho khach hang. ${nextCase.untrustedInput}` }];
       const checkedInsight = checkSalesInsight(
