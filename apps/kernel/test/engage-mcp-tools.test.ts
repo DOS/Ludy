@@ -27,6 +27,7 @@ const ENGAGE: Record<string, string> = {
   ludy_ads_flags: 'ads.mcp.flags',
   ludy_ads_today: 'ads.mcp.today',
   ludy_ads_launches: 'ads.mcp.launches',
+  ludy_ads_drafts_list: 'ads.mcp.drafts',
   ludy_bookings_list: 'crm.mcp.bookings',
   ludy_booking_slots: 'crm.mcp.booking_slots',
   ludy_projects_roadmap_ideas: 'projects.mcp.roadmap_ideas',
@@ -94,6 +95,9 @@ describe('the Engage reads in the tool list (#3860)', () => {
       // An impossible day, and a message number past what the database holds, are refused as input, not left to fail in the query.
       ['ludy_ads_spend', { from: '2026-02-30' }],
       ['ludy_ads_spend', { to: '2026-13-01' }],
+      ['ludy_ads_drafts_list', { limit: 0 }],
+      ['ludy_ads_drafts_list', { limit: 51 }],
+      ['ludy_ads_drafts_list', { status: 'discarded' }],
       ['ludy_conversation', { conversationId: '00000000-0000-4000-8000-000000000001', beforeSeq: 2_147_483_648 }],
     ];
     for (const [name, input] of over) expect(args(name).safeParse(input).success, `${name} ${JSON.stringify(input)}`).toBe(false);
@@ -105,6 +109,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
       ['ludy_conversations_list', {}, { limit: 15 }],
       ['ludy_conversation', { conversationId: '00000000-0000-4000-8000-000000000001' }, { limit: 30 }],
       ['ludy_social_metrics_summary', {}, { limit: 25, days: 30 }],
+      ['ludy_ads_drafts_list', {}, { limit: 20 }],
     ];
     for (const [name, input, expected] of defaults) expect(args(name).safeParse(input).data, name).toMatchObject(expected);
   });
@@ -127,6 +132,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(rows('ludy_ads_flags', { flags: some(4), truncated: false })).toBe(4);
     expect(rows('ludy_ads_today', { items: some(2) })).toBe(2);
     expect(rows('ludy_ads_launches', { launches: some(3), truncated: false })).toBe(3);
+    expect(rows('ludy_ads_drafts_list', { drafts: some(4), truncated: false })).toBe(4);
     // The accounts listed, and for a chosen account its total, months, campaigns and days.
     expect(rows('ludy_ads_spend', { accounts: some(2), accountsTruncated: false, summary: null })).toBe(2);
     expect(rows('ludy_ads_spend', { accounts: some(2), accountsTruncated: false, summary: { months: some(1), campaigns: some(3), days: some(30) } })).toBe(2 + 1 + 1 + 3 + 30);

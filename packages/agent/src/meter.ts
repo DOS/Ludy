@@ -61,6 +61,8 @@ export const AI_FEATURES = {
   'finance.unusual_entries_note': 'finance',
   // The finance coworker's sentences on the quarter card (#5183): code computed every figure and how each moved; the model is told only fixed row names and movement labels (rose, fell, steady, first time, none), never a figure, a date, a code or a name, and a sentence is dropped when it states any of those, a cause, a promise or advice. A read; a person decides.
   'finance.quarter_summary_note': 'finance',
+  // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): code computed every figure and the rate; the model is told only those and the two dates, and its text is refused as a whole when it states anything else, a promise, advice or a done-claim. A read; a person decides.
+  'finance.cit_estimate_note': 'finance',
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): written from the figures and dates code computed, in words only (it states no figure and no date, the card carries them), and refused
   // when it holds a digit, a link, advice about money or a promise.
   'finance.cash_forecast_explain': 'finance',

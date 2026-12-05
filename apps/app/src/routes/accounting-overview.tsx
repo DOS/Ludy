@@ -20,6 +20,7 @@ import { YearEndCard } from '../components/year-end-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
 import { QuarterSummaryCard } from './quarter-summary-card.tsx';
+import { CitEstimateCard } from './cit-estimate-card.tsx';
 import { CardSkeleton, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -241,6 +242,7 @@ export function AccountingOverviewPage() {
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
+  const chosenKind = (entity.entities.find((e) => e.id === entity.legalEntityId) ?? (entity.entities.length === 1 ? entity.entities[0] : undefined))?.kind;
   const [range, setRange] = useState<OverviewRange>('last_30_days');
   const input = { range, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
   const live = useStreamLive();
@@ -301,6 +303,8 @@ export function AccountingOverviewPage() {
               <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
+              {/* A household pays no CIT (#6710); a company's estimate worksheet follows the quarter. */}
+              {chosenKind !== 'household' && <CitEstimateCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
             </>
           )}
         </>
