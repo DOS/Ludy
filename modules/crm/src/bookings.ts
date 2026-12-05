@@ -739,7 +739,7 @@ export const bookingCreate = defineCommand({
       ...(wantsMeet ? { meet: meet ? 'pending' : 'failed' } : {}),
     });
     if (meet) await ctx.emit('crm.booking.meeting_pending', { booking_id: booking.id });
-    else await queueBookingMails(ctx, 'confirmed', booking, type, held);
+    else await queueBookingMails(ctx, 'confirmed', booking, type, held, ctx.actor.type === 'system');
     await scheduled(ctx, booking.id, booking.starts_at);
     return { bookingId: booking.id, status: 'confirmed', startsAt: new Date(booking.starts_at).toISOString(), endsAt: new Date(booking.ends_at).toISOString() };
   },

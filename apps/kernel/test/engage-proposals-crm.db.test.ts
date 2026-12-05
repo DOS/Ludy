@@ -252,8 +252,8 @@ suite('the CRM proposal twins (#3863)', () => {
       "SELECT payload ->> 'recipient' AS recipient, to_address FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'crm.booking.confirmed' AND source_id = $2 ORDER BY payload ->> 'recipient'",
       [h.orgId, approved.bookingId],
     )).rows;
-    expect(mails.map((m) => m.recipient)).toEqual(['host', 'visitor']);
-    expect(mails.find((m) => m.recipient === 'visitor')?.to_address).toBe('khach@example.test');
+    expect(mails.map((m) => m.recipient)).toEqual(['visitor']);
+    expect(mails[0]?.to_address).toBe('khach@example.test');
 
     const sched = (await h.q<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'crm.booking.scheduled' AND payload ->> 'booking_id' = $2", [h.orgId, approved.bookingId])).rows[0]?.n;
     expect(sched).toBe(1);
@@ -343,11 +343,13 @@ suite('the CRM proposal twins (#3863)', () => {
     const memberGrantId = randomUUID();
     await h.q(
       `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
-       VALUES ($1, $2, $3, $4, 'Dy', 'dy.example.org', ARRAY['ludy.read', 'ludy.engage.write'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
+       VALUES ($1, $2, $3, $4, 'Dy', 'dy.example.org', ARRAY['ludy.read', 'ludy.member.read'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
       [h.orgId, memberGrantId, h.owner, `client-${memberGrantId}`, `oauth-${memberGrantId}`],
     );
-    const memberActor: UserActor = { type: 'user', userId: h.owner, aal: 'aal1', mcp: { grantId: memberGrantId, clientId: `client-${memberGrantId}`, clientName: 'Dy', scopes: ['ludy.read', ENGAGE_SCOPE], kind: 'member' } };
-    await expect(h.propose(memberActor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1380) })).rejects.toMatchObject({ status: 403 });
+    const validMemberActor: UserActor = { type: 'user', userId: h.owner, aal: 'aal1', mcp: { grantId: memberGrantId, clientId: `client-${memberGrantId}`, clientName: 'Dy', scopes: ['ludy.read', 'ludy.member.read'], kind: 'member' } };
+    await expect(h.propose(validMemberActor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1380) })).rejects.toMatchObject({ status: 403 });
+    const forgedMemberActor: UserActor = { type: 'user', userId: h.owner, aal: 'aal1', mcp: { grantId: memberGrantId, clientId: `client-${memberGrantId}`, clientName: 'Dy', scopes: ['ludy.read', ENGAGE_SCOPE], kind: 'member' } };
+    await expect(h.propose(forgedMemberActor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1380) })).rejects.toMatchObject({ status: 403 });
 
     // Fresh company grant hits the 20-pending-proposal cap on the 21st call.
     const { actor } = await h.grant([ENGAGE_SCOPE]);
