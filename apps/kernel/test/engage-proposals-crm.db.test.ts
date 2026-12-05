@@ -351,4 +351,18 @@ suite('the CRM proposal twins (#3863)', () => {
     }
     await expect(h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1380) })).rejects.toMatchObject({ code: 'MCP_PROPOSAL_CAP', status: 409 });
   });
+
+  it('booking create (#6576): refuses a viewer or a member who does not host the event type when called directly', async () => {
+    const memberId = await upsertIdentity(h.db, { issuer: 'engage-crm', subject: `member-${randomUUID()}`, email: `member-${randomUUID().slice(0, 8)}@engage-crm.test`, name: 'Member' });
+    await h.q("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [h.orgId, memberId]);
+    const viewerId = await upsertIdentity(h.db, { issuer: 'engage-crm', subject: `viewer-${randomUUID()}`, email: `viewer-${randomUUID().slice(0, 8)}@engage-crm.test`, name: 'Viewer' });
+    await h.q("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')", [h.orgId, viewerId]);
+
+    await expect(
+      h.runtime.execute('crm.booking.create', { eventTypeId, partyId, startsAt: at(day, 1410) }, { actor: h.person(memberId), orgId: h.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_HOST_FORBIDDEN', status: 403 });
+    await expect(
+      h.runtime.execute('crm.booking.create', { eventTypeId, partyId, startsAt: at(day, 1410) }, { actor: h.person(viewerId), orgId: h.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
 });
