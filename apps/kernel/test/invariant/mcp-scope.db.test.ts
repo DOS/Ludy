@@ -183,12 +183,11 @@ const EMAIL_READS: readonly string[] = [
   'email.mcp.change_requests:ludy.read',
 ];
 
-// The Hộp thư read of the org's saved replies (#6609, epic #3857; ADR-0051; Dy reads the business's own approved answers and proposes a reply that reuses their wording), step 0 of the landing: this list lets the
-// name in before its query exists, so the base copy of this test does not reject it in the next PR (it lets a name in and does not require it). For a company grant's owner or admin only, as every Engage read.
-// `kernel.mcp.saved_replies`: per reply (at most 20) its id, title, body (the org's own text, at most 2,000 characters, control characters removed), keywords and use count, all marked tainted; never who wrote it, a
-// timestamp, a conversation, a draft or another org's reply. Its projection pins land in apps/kernel/test/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for
-// every later protected PR). It graduates into REACHABLE once its query is registered, when a missing name starts to fail.
-const INBOX_READS: readonly string[] = ['kernel.mcp.saved_replies:ludy.read'];
+// Step 0 pre-registrations for Inbox/CRM reads landing in Batch 9:
+// - `kernel.mcp.saved_replies` (#6609, epic #3857; ADR-0051): per reply (at most 20) its id, title, body, keywords and use count, all tainted.
+// - `kernel.mcp.party_timeline` (#6625, epic #3857): bounded allowlist of non-sensitive org activity rows on a party (id, at, kind, plainLine summary, actorType, actorOrigin; all tainted).
+// Both are accepted present or absent on main and graduate into REACHABLE when Batch 9 lands.
+const INBOX_READS: readonly string[] = ['kernel.mcp.saved_replies:ludy.read', 'kernel.mcp.party_timeline:ludy.read'];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -201,6 +200,11 @@ const WRITES = ['social.mcp.draft_create:ludy.social.draft', 'social.mcp.draft_r
 // by `ai_grant_id` set only from the sealed context at insert) while it is sent back for changes, and nothing else: no audience, sender, schedule, status or approval, no person's draft, no delete. Every other check of
 // this test applies to the name: R1, internal, owners and admins, and none of permission, extension, agent, member-mode, bootstrap or sealed-input declarations.
 const EMAIL_WRITES: readonly string[] = ['email.mcp.campaign_revise:ludy.engage.write'];
+// Step 0 pre-registrations for Engage R1 write twins landing in Batch 9 or shortly after:
+// - `kernel.mcp.party_fill_contact:ludy.engage.write` (#6626, epic #3857, owner decision 2026-12-05): fills a missing contact email/phone in the sealed Engage write context.
+// - `crm.mcp.deal_update:ludy.engage.write` (#6624, epic #3857, owner decision 2026-12-05): updates title, amount, and expected close of a deal created by this grant.
+// Accepted present or absent on main; every other check of this test (R1, internal, owners and admins, no extra declarations) still applies to both.
+const PENDING_ENGAGE_WRITES: readonly string[] = ['kernel.mcp.party_fill_contact:ludy.engage.write', 'crm.mcp.deal_update:ludy.engage.write'];
 // The R1 write twins of the Engage coworkers (epic #3857, E2, issue #3861; ADR-0051 decisions 10 and 11, owner decision 2026-11-19): each runs the same steps a person's click runs for the app's own
 // command (assign, resolve, reopen, note, link a contact, new contact, new deal, move a deal, save or revise a draft quote, mark a next step done or snoozed, save an ads draft), under
 // `ludy.engage.write` (the ads draft under `ludy.ads.draft`), each in its own sealed write context (test/invariant/mcp-engage-write.db.test.ts pins the database side). This list is exact: all fifteen
@@ -230,13 +234,13 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // A command of mode 'proposal' (the 14 proposal-only twins of E4, #3863) never runs for a grant: it is pinned in the test below and in mcp-proposals.db.test.ts.
     const carrying = commands.filter((c) => (c as { mcp?: unknown }).mcp !== undefined && (c as { mcp: { mode?: string } }).mcp.mode !== 'proposal');
     const named = carrying.map((c) => `${c.name}:${(c as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(named.filter((n) => !EMAIL_WRITES.includes(n))).toStrictEqual([...WRITES, ...ENGAGE_WRITES].sort());
+    expect(named.filter((n) => !EMAIL_WRITES.includes(n) && !PENDING_ENGAGE_WRITES.includes(n))).toStrictEqual([...WRITES, ...ENGAGE_WRITES].sort());
     for (const c of carrying) {
       expect([c.risk, c.sideEffect, c.access], c.name).toEqual(['R1', 'internal', ['owner', 'admin']]);
       const scope = (c as { mcp: { scope: string } }).mcp.scope;
       // Only the scope, in the mode that runs the command (a command of mode 'proposal' is R2 or R3, and is pinned in mcp-proposals.db.test.ts).
       expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope });
-      expect(WRITES.concat(ENGAGE_WRITES, EMAIL_WRITES), c.name).toContain(`${c.name}:${scope}`);
+      expect(WRITES.concat(ENGAGE_WRITES, EMAIL_WRITES, PENDING_ENGAGE_WRITES), c.name).toContain(`${c.name}:${scope}`);
       expect(c.permission, c.name).toBeUndefined();
       expect(c.extension, c.name).toBeUndefined();
       expect(c.agent, c.name).toBeUndefined();
