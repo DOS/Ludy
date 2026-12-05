@@ -91,7 +91,15 @@ Optional auto-update settings:
 - Menu **Đăng xuất** forgets the sign-in on this computer.
 - **macOS meeting capture permissions (when enabled by server):** on macOS 14.2+, recording calls requires allowing **Microphone** and **System Audio Recording Only** (or Screen & System Audio Recording) under **System Settings -> Privacy & Security** when prompted. Recording starts only after you confirm the meeting notice and click start.
 
-Icon colors: grey is signed out, green signed in, red with dot recording, blue an update is ready, solid red a problem.
+Icon colors: grey is signed out, green signed in, red with dot recording, blue an update is ready, solid red a problem (misconfiguration, refused sign-in, shortcut conflict, or failed update check).
+
+## 5. Settings, Desktop Notifications, and Quick Add
+
+Open **Cài đặt...** from the tray / menu bar menu after signing in. Preferences are stored per account and organization in `prefs.json` inside the user data folder; both Desktop Notifications and the global Quick Add shortcut default to **off** until you turn them on.
+
+- **Desktop Notifications:** when enabled, the app checks every 45 seconds while running in the tray and shows an OS notification for new customer messages, pending approvals, or new meeting minutes. Notifications omit client names and sensitive details; click a notification to open the target page in your browser, or use **Mở cài đặt thông báo trên web** to adjust web notification rules.
+- **Quick Add:** open **Lưu nhanh...** from the tray menu or press the global shortcut (`Ctrl+Shift+L` on Windows, `Cmd+Shift+L` on macOS by default; customizable in **Cài đặt...**). You can capture a private note (**Ghi chú riêng tư**) or to-do (**Việc cần làm**); drafts stay in memory only while the window is open and are sent only when you click **Lưu vào Ludy**.
+- **Reconnecting older sessions:** if your sign-in predates `notifications` or `notes` scopes, Settings and the tray show a reconnect button so you can grant those scopes once in your browser.
 
 ## Where the token lives
 
