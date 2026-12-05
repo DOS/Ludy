@@ -21,9 +21,9 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 const KEYS = ['items', 'month'];
 const ITEM_KEYS = ['count', 'key', 'period'];
-const ITEM_NAMES = ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'lock'];
-// Words and figures planted in the books that must never leave.
-const SECRETS = ['Đề xuất bí mật', 'Ông Nam', 'chuyển khoản bí mật', '500000', 'secret supplier'];
+const ITEM_NAMES = ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'];
+// Words and figures planted in the books that must never leave: the proposal's title and memo, the bank line's text and amount, and (#6712) the planted asset's name, its cost and its monthly amount.
+const SECRETS = ['Đề xuất bí mật', 'Ông Nam', 'chuyển khoản bí mật', '500000', 'secret supplier', 'Máy bí mật', '36000000', '1000000'];
 const DROPPED = ['legalEntityId', 'note', 'text', 'direction'];
 
 suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
@@ -74,6 +74,12 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
       [orgId, JSON.stringify({ date: '2026-03-10', memo: 'secret supplier', lines: [] }), owner],
     );
     await rows(`INSERT INTO ludy_finance.bank_line (org_id, bank_account, import_id, position, value_date, description, amount) VALUES ($1, '1121', $2, 1, DATE '2026-03-12', 'chuyển khoản bí mật Ông Nam', 500000)`, [orgId, randomUUID()]);
+    // And, for the depreciation item (#6712, #6652), a fixed asset that started in January 2026 with a name, a cost and a monthly amount of its own and no depreciation line: March's depreciation is open, and the item must say so as a count only.
+    await rt.execute(
+      'finance.fixed_asset.create',
+      { kind: 'fixed_asset', name: 'Máy bí mật', cost: '36000000', assetAccount: '2111', accumulatedAccount: '2141', expenseAccount: '6422', startMonth: '2026-01', months: 36 },
+      { actor: user(member), orgId },
+    );
     const read = async (userId: string, input: unknown = { month: '2026-03' }) => rt.query<Record<string, unknown>>('finance.mcp.month_close', input, { actor: mcp(userId, await grant(userId)), orgId });
     return { orgId, owner, member, branchAdmin, branchMember, entity, grant, read };
   }
@@ -120,10 +126,11 @@ suite('the privacy pin of finance.mcp.month_close (#5346)', () => {
       expect(Number.isInteger(item.count)).toBe(true);
       expect(item.period === null || typeof item.period === 'string').toBe(true);
     }
-    // The planted proposal, the planted bank line and the period that is not locked: one each, as counts.
+    // The planted proposal, the planted bank line, the planted asset's unposted month and the period that is not locked: one each, as counts.
     const count = (key: string) => items.find((i) => i.key === key)?.count;
     expect(count('proposals')).toBe(1);
     expect(count('bank')).toBe(1);
+    expect(count('depreciation')).toBe(1);
     expect(count('lock')).toBe(1);
     const wire = JSON.stringify(seen);
     for (const secret of [...SECRETS, o.entity, o.orgId]) expect(wire, secret).not.toContain(secret);

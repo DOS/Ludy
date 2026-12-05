@@ -83,6 +83,15 @@ describe('Settings cards hold a button, not an open form (#3608)', () => {
     expect(render(<BankAccountNumbersCard canManage={false} />)).toBe('');
   });
 
+  it('bank account numbers: each row says its bank or that none is chosen, with a button to change it (#6709)', () => {
+    client.current.setQueryData(['bankAccountNumbers', 'list'], [...numbers, { ...numbers[0]!, id: 'n2', accountNumber: '0987654321', bankCode: 'VCB' }]);
+    const html = render(<BankAccountNumbersCard canManage />);
+    expect(html).toContain(en.bankAccountNumbers.noBank);
+    expect(html).toContain('Vietcombank');
+    expect(html).toContain(`aria-label="${en.bankAccountNumbers.changeBankOf.replace('{number}', '0987654321')}"`);
+    expect(render(<BankAccountNumbersCard canManage />, 'vi')).toContain(viMessages.bankAccountNumbers.noBank);
+  });
+
   it('chart of accounts: a button for a sub-account, only for who manages', () => {
     const html = render(<ChartOfAccountsCard canManage />);
     expect(html).toContain('role="region"');
@@ -107,7 +116,9 @@ describe('the add dialogs ask for what the person knows first', () => {
     const html = render(<AddBankNumberDialog bankAccounts={chart} entities={[entity] as never} numbers={numbers} onClose={() => undefined} />);
     expect(html.indexOf(en.bankAccountNumbers.number)).toBeLessThan(html.indexOf(en.bankAccountNumbers.bankAccount));
     expect(html).toContain(`aria-label="${en.bankAccountNumbers.addTitle}"`);
-    // Nothing is flagged before anything is typed.
+    // The bank comes after the bank account, from the bank list, and nothing is flagged before anything is typed.
+    expect(html.indexOf(en.bankAccountNumbers.bank + '<')).toBeGreaterThan(html.indexOf(en.bankAccountNumbers.bankAccount));
+    expect(html).toContain('hr-bank-select');
     expect(html).not.toContain('bank-number-duplicate');
   });
 

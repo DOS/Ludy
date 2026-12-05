@@ -14,6 +14,8 @@ export * from './payroll/index.ts';
 export * from './line-totals.ts';
 export * from './banks.ts';
 export * from './vietqr.ts';
+export * from './qr.ts';
+export * from './qr-png.ts';
 export * from './bank-account.ts';
 export * from './bank-line-accounts.ts';
 export * from './labor-contracts.ts';
