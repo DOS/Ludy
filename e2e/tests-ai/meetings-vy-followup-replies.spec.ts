@@ -6,20 +6,20 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { SCENARIO_TOKENS } from '../fake-model/fixtures.ts';
-import { exec, sql } from '../lib/db.ts';
+import { exec } from '../lib/db.ts';
 import { publishOutcome, runsOf, seedMeeting } from '../lib/meetings-seed.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 function seedVerifiedFollowupReply(slug: string, meetingId: string, recipientEmail: string, replyBody: string): void {
   const messageIdHeader = `<fu-${randomUUID()}@ludy.test>`;
   const providerMessageId = `ses-${randomUUID().replaceAll('-', '')}`;
-  const mailId = sql<{ id: string }>(
-    `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
-     SELECT t.org_id, 'transactional', 'meetings.followup', :'meeting'::uuid, 'meetings.followup', :'to', repeat('c', 64), 'Biên bản cuộc họp', '{}'::jsonb, :'msg_id', 'queued'
-       FROM ludy_kernel.tenant t WHERE t.slug = :'slug'
-     RETURNING id`,
-    { slug, meeting: meetingId, to: recipientEmail, msg_id: messageIdHeader },
-  )[0]?.id as string;
+  const mailId = randomUUID();
+  exec(
+    `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+     SELECT t.org_id, :'id'::uuid, 'transactional', 'meetings.followup', :'meeting'::uuid, 'meetings.followup', :'to', repeat('c', 64), 'Biên bản cuộc họp', '{}'::jsonb, :'msg_id', 'queued'
+       FROM ludy_kernel.tenant t WHERE t.slug = :'slug'`,
+    { slug, id: mailId, meeting: meetingId, to: recipientEmail, msg_id: messageIdHeader },
+  );
   exec(
     `UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE id = :'id'::uuid`,
     { id: mailId },

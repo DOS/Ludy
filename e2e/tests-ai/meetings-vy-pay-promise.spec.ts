@@ -12,14 +12,14 @@ import { publishOutcome, runsOf, seedMeeting, waitOutVietnamMidnight } from '../
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 function seedOverdueCustomer(slug: string, name: string, invoiceNo: string): string {
-  const partyId = sql<{ id: string }>(
-    `INSERT INTO ludy_kernel.party (org_id, name, kind)
-     SELECT org_id, :'name', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'
-     RETURNING id`,
-    { slug, name },
-  )[0]?.id as string;
+  const partyId = randomUUID();
   const docId = randomUUID();
   const entryId = randomUUID();
+  exec(
+    `INSERT INTO ludy_kernel.party (org_id, id, name, kind)
+     SELECT org_id, :'party'::uuid, :'name', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`,
+    { slug, party: partyId, name },
+  );
   exec(
     `WITH ctx AS (
        SELECT t.org_id, l.id AS legal_entity_id, ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 60) AS inv_date
