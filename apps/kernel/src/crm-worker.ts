@@ -5,9 +5,11 @@
 // installed (Runtime.installed('crm'), LUDY_MODULES). The definer lists org ids; the deletion runs as the crm.import.expire
 // command in each org's system context. Logs carry ids and codes only.
 import { sql } from 'kysely';
+import { AiBudgetExhaustedError, withAiScope, type AiMeter, type InboxReader, type MeetingBriefFacts } from '@ludy/agent';
 import type { Db } from '@ludy/db';
 import { IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
+import type { BookingPrepDue, BookingPrepSource } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -64,4 +66,82 @@ export async function raiseCrmNextSteps(deps: { runtime: Runtime; workerDb: Db }
     after = last.org_id;
   }
   return { orgs, raised };
+}
+
+// Dy's brief before a customer booking (#6512): every 15 minutes the worker prepares the confirmed bookings with a known contact that start within 18 hours, in the orgs that turned it on, once per
+// start time. The definer lists the orgs; each org's pass runs as system commands and queries (crm.booking_prep.*), which hold every rule (the switch, the booking still confirmed and unmoved, once).
+// A missed tick needs no catch-up: the next one finds what is due. Dy's words are one model call per booking with an open deal, through the AI budget meter (feature crm.meeting_brief); with no model,
+// no budget, a failing call or words the checks refuse, the booking is stored with the facts alone and is not asked again. No customer message is read or sent to the model, and logs carry ids and codes only.
+export const CRM_BOOKING_PREP_CRON = '*/15 * * * *';
+const PREP_ORGS_BATCH = 100;
+const PREP_MAX_BATCHES = 20;
+const PREP_ACTOR = { type: 'system' as const, component: 'crm.booking_prep' };
+
+export interface BookingPrepDeps {
+  runtime: Runtime;
+  workerDb: Db;
+  // The model that writes the words; null runs without AI (every booking is prepared as facts alone).
+  reader: Pick<InboxReader, 'meetingBrief'> | null;
+  // The AI budget meter (#2382) the call counts against, as the system.
+  meter: AiMeter | null;
+}
+
+// Dy's words for one booking, or null: no model, no open deal, the budget spent, a failed call or words the checks refused. Never throws.
+async function wordBookingPrep(deps: BookingPrepDeps, orgId: string, source: BookingPrepSource): Promise<{ summary: string; points: string[] } | null> {
+  if (!deps.reader || !deps.meter || !source.brief) return null;
+  // The brief is written from the deal facts alone: no customer message reaches the model.
+  const facts: MeetingBriefFacts = { ...source.brief, messages: [] };
+  const reader = deps.reader;
+  const meter = deps.meter;
+  try {
+    const result = await withAiScope({ orgId, meter }, () => reader.meetingBrief(facts));
+    if (result.kind === 'none') {
+      console.warn(`[crm-booking-prep] words refused: ${result.code}`);
+      return null;
+    }
+    const { summary, points } = result.brief;
+    // The table's own net (a summary of at most 600 characters, 2 to 3 points of at most 300): words that do not fit are not stored.
+    if (summary.length > 600 || points.length < 2 || points.length > 3 || points.some((p) => p.length > 300)) return null;
+    return { summary, points };
+  } catch (error: unknown) {
+    console.warn('[crm-booking-prep] words failed', error instanceof AiBudgetExhaustedError ? 'budget' : error instanceof Error ? error.name : 'error');
+    return null;
+  }
+}
+
+// One pass: every org with the switch on and a booking to prepare, in org id order. Returns the orgs it ran in and the bookings it stored.
+export async function sweepBookingPrep(deps: BookingPrepDeps): Promise<{ orgs: number; prepared: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let prepared = 0;
+  for (let batch = 0; batch < PREP_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.booking_prep_orgs(${after}::uuid, ${PREP_ORGS_BATCH}::int) ORDER BY org_id`.execute(deps.workerDb);
+    for (const row of rows) {
+      const options = { actor: PREP_ACTOR, orgId: row.org_id };
+      try {
+        // An app that is off for the org (ADR-0053) has nothing to do here.
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const due = await deps.runtime.query<BookingPrepDue[]>('crm.booking_prep.due', {}, options);
+        for (const booking of due) {
+          try {
+            const source = await deps.runtime.query<BookingPrepSource | null>('crm.booking_prep.source', { bookingId: booking.bookingId, startsAt: booking.startsAt }, options);
+            if (!source) continue;
+            // A contact nobody knows yet has nothing to prepare: no model call, and the booking is marked so it is not looked at again.
+            const words = source.known ? await wordBookingPrep(deps, row.org_id, source) : null;
+            const stored = await deps.runtime.execute<{ stored: boolean }>('crm.booking_prep.store', { bookingId: booking.bookingId, startsAt: booking.startsAt, known: source.known, words }, options);
+            if (stored.stored) prepared += 1;
+          } catch (error) {
+            console.warn(`[crm-booking-prep] booking ${booking.bookingId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+          }
+        }
+        orgs += 1;
+      } catch (error) {
+        console.warn(`[crm-booking-prep] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < PREP_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, prepared };
 }

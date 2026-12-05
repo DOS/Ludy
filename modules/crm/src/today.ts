@@ -3,12 +3,14 @@
 // shares (packages/kernel-contract/src/today.ts). It reads three things and writes nothing:
 //   - the member's open next steps from the stale-deal rule (a deal nobody changed for N days: a flag; a deal past its expected close: a deadline),
 //   - the member's own open deals whose expected close is today (a deadline, at the end of the day),
-//   - the member's own bookings today that have not ended (a deadline at the booking's start).
+//   - the member's own bookings today that have not ended (a deadline at the booking's start), and tomorrow (the wake rule's day). A booking Dy has prepared a brief for (#6512, only when the org turned
+//     it on) says so in its title, a key with a time: the brief itself stays on the booking, read under the member's own rules.
 // "The member's own" is the screens' rule: the deals they own and the next steps raised for them (for an owner or admin also those of deals nobody
 // owns), and the bookings of the types they lead or hold on their calendar. Another member's deals and bookings never appear.
 // Nothing a person typed goes into an item: no deal title, no contact's name, no event type's title, no visitor's words. A title is a message key with
 // numbers (days, a clock time), and the screen where the item is acted on is `href`, an in-app path relative to the org's screens (MODULE_SCREENS.crm).
 // The amount is the deal's, a decimal string in VND.
+import { sql } from 'kysely';
 import { vietnamToday, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { z } from 'zod';
@@ -113,26 +115,41 @@ export const crmToday = defineQuery({
     // The member's own bookings today that have not ended: the types they lead or hold on their calendar.
     const from = new Date(`${today}T00:00:00${VIETNAM_OFFSET}`);
     const to = new Date(from.getTime() + DAY_MS);
-    const bookings = await bookingsOfDay(ctx, me, from, to);
-    for (const booking of bookings.slice(0, BOOKING_ITEMS)) {
+    const bookings = (await bookingsOfDay(ctx, me, from, to)).slice(0, BOOKING_ITEMS);
+    const tomorrowFrom = to;
+    const tomorrow = (await bookingsOfDay(ctx, me, tomorrowFrom, new Date(tomorrowFrom.getTime() + DAY_MS))).slice(0, BOOKING_ITEMS);
+    // The bookings of these two days that carry a brief made for their current start time (one read for both lists).
+    const briefIds = [...bookings, ...tomorrow].map((b) => b.id);
+    const prepared = new Set<string>(
+      briefIds.length === 0
+        ? []
+        : (
+            await ctx.trx
+              .selectFrom('ludy_crm.booking')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('id', 'in', briefIds)
+              .where(sql<boolean>`prep_state IS NOT NULL AND prep_starts_at = starts_at`)
+              .execute()
+          ).map((r) => r.id),
+    );
+    for (const booking of bookings) {
       items.push({
         kind: 'deadline',
         app: 'crm',
         id: `booking:${booking.id}`,
-        title: { key: 'crm.booking', params: { time: clockTime(new Date(booking.startsAt)) } },
+        title: { key: prepared.has(booking.id) ? 'crm.bookingPrepared' : 'crm.booking', params: { time: clockTime(new Date(booking.startsAt)) } },
         dueAt: booking.startsAt,
         href: '/bookings',
       });
     }
     // The member's own bookings tomorrow (Engage's wake rule "a booking tomorrow", #3862: the same rule tells a coworker, with a day's notice).
-    const tomorrowFrom = to;
-    const tomorrow = await bookingsOfDay(ctx, me, tomorrowFrom, new Date(tomorrowFrom.getTime() + DAY_MS));
-    for (const booking of tomorrow.slice(0, BOOKING_ITEMS)) {
+    for (const booking of tomorrow) {
       items.push({
         kind: 'deadline',
         app: 'crm',
         id: `booking-tomorrow:${booking.id}`,
-        title: { key: 'crm.bookingTomorrow', params: { time: clockTime(new Date(booking.startsAt)) } },
+        title: { key: prepared.has(booking.id) ? 'crm.bookingTomorrowPrepared' : 'crm.bookingTomorrow', params: { time: clockTime(new Date(booking.startsAt)) } },
         dueAt: booking.startsAt,
         href: '/bookings',
       });
