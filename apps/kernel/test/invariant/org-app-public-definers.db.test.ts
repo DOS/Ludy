@@ -344,6 +344,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.mail_event_enqueue(text,jsonb)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_call_audit(uuid,uuid,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_drafts_charge(uuid,uuid,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_email_latest_decisions()', 'sealed-context definer answering the latest review decision of the asking MCP grant\'s own AI Email campaign drafts (#6590; no parameter, org, grant and grantor from ctx_verified, an MCP context only, empty otherwise)'],
   ['ludy_kernel.mcp_entry_refusal_audit(uuid,uuid,uuid,text,text,integer,integer,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_account_email(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_approve(text,text,text,text[],text,timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
