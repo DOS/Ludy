@@ -320,8 +320,8 @@ suite('Vy guest-aware speaker guessing on PostgreSQL (#6565 Slice 2)', () => {
 
     const contactPartyId = randomUUID();
     await sqlAdmin(
-      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, created_by) VALUES ($1, $2, 'person', 'Anh Minh', $3)`,
-      [orgId, contactPartyId, users.recorder],
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'Anh Minh')`,
+      [orgId, contactPartyId],
     );
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4, $5)`,
