@@ -92,10 +92,11 @@ export const PROTECTED_PATHS = [
   [/^apps\/extension\/src\/(ludy-address|state|signin|connected)\.ts$/, 'extension origin validation, token origin lock, and PKCE sign-in trust boundary'],
   [/^apps\/extension\/test\/manifest-policy\.test\.ts$/, 'extension manifest permission policy tests'],
   [/^apps\/app\/src\/lib\/extension-connect\.ts$/, 'extension and desktop connect redirect allow-list'],
-  [/^apps\/desktop\/src\/(main|token-store|updater|update-feed|authenticode|codesign|loopback|exchange|config|shell|server-api|smoke|pkce|prefs)\.ts$/, 'desktop credential, config, and update trust boundary'],
-  [/^apps\/desktop\/src\/capture\/(preload\.cjs|ui-bundle\.ts|session-handlers\.ts)$/, 'desktop capture preload, session permission, and local UI trust boundary'],
+  [/^apps\/desktop\/src\/(main|token-store|updater|update-feed|authenticode|codesign|loopback|exchange|config|shell|server-api|smoke|pkce|prefs|redact|connect-url|session-check|squirrel)\.ts$/, 'desktop credential, config, and update trust boundary'],
+  [/^apps\/desktop\/src\/capture\/(preload\.cjs|ui-bundle\.ts|session-handlers\.ts|recording-store\.ts|recording-sweep\.ts)$/, 'desktop capture preload, session permission, store/sweep, and local UI trust boundary'],
+  [/^apps\/desktop\/native\/ludy-wasapi-loopback\.cpp$/, 'desktop native Win32 WASAPI loopback helper'],
   [/^apps\/desktop\/entitlements\/darwin[^/]*\.plist$/, 'desktop macOS Hardened Runtime entitlements'],
-  [/^apps\/desktop\/scripts\/(package|package-mac|signing|macos-signing|build|fuses)\.mjs$/, 'desktop build and installer packaging'],
+  [/^apps\/desktop\/scripts\/(package|package-mac|signing|macos-signing|build|fuses|build-native|smoke-windows)\.mjs$/, 'desktop build and installer packaging'],
   // Schema: every migration change (G6 lists GRANT/POLICY/DEFINER/ROLE; any SQL can drop a trigger or
   // replace a function, so all of them count).
   [/^supabase\/migrations\//, 'migration'],

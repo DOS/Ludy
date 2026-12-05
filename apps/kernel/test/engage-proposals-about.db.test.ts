@@ -141,6 +141,16 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     ]);
     expect(card.engage?.fields.find((f) => f.key === 'startsAt')?.value).toBe(at(day, 660));
     expect(card.engage?.fields.find((f) => f.key === 'note')?.value).toBe('Trao đổi hợp đồng');
+
+    // Merged duplicate parties are excluded from bookingCreateAbout (#6613).
+    const mergedId = (
+      await h.q<{ id: string }>(
+        "INSERT INTO ludy_kernel.party (org_id, name, kind, email, duplicate_of) VALUES ($1, 'Trùng', 'person', 'dup@example.test', $2) RETURNING id",
+        [h.orgId, partyId],
+      )
+    ).rows[0]?.id as string;
+    const mergedCard = await cardOf('crm.booking.create_approved', { eventTypeId, partyId: mergedId, startsAt: at(day, 660) });
+    expect(mergedCard.about).toEqual([{ label: 'eventType', value: 'Tư vấn thuế' }]);
   });
 
   it('quote send: the number, state, total and customer, and the customer\'s own email beside the address the AI proposes', async () => {
@@ -315,6 +325,7 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
       { label: 'campaign', value: 'Khuyến mãi cuối năm' },
       { label: 'campaignSubject', value: expect.stringContaining('Ưu đãi cuối năm cho bạn') },
       { label: 'campaignState', value: 'draft' },
+      { label: 'campaignRevision', value: '1' },
       { label: 'campaignAudience', value: 'Tệp khách quen' },
       { label: 'campaignTopic', value: 'Bản tin tháng' },
     ]);
