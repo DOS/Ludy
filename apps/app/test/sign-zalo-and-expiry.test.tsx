@@ -478,11 +478,11 @@ describe('eSign Slice 11B-b: Zalo OA remind/completed, Vy draft, org default exp
 
     const vyDraft: SignInviteDraftResult = {
       ai: 'used',
+      tainted: true,
       subject: 'Nhắc ký hợp đồng',
       message: 'Kính mong Anh/Chị sắp xếp ký sớm giúp chúng tôi.',
       tone: 'formal',
       language: 'vi',
-      budgetState: 'ok',
     };
 
     const remindHtml = renderLocale(
