@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- HR Stage 11C (#6515, S11-3):
--- Restate ludy_kernel.org_purge verbatim from 20270425110000_ludy_kernel_org_purge_projects_saved_views.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270429160000_ludy_kernel_org_purge_stage11a.sql
 -- deleting ludy_hr.employee_profile_change_request and ludy_hr.employment_letter_request inside the ludy.org_purge
 -- GUC window ahead of ludy_hr.payroll_employee.
 SET LOCAL lock_timeout = '2s';
@@ -43,7 +43,7 @@ DECLARE
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',
-    'ludy_sign.brand_settings', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
+    'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
@@ -177,6 +177,12 @@ BEGIN
   DELETE FROM ludy_hr.salary_advance_request r WHERE r.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.salary_advance_request', v_n);
+  DELETE FROM ludy_hr.leave_carryover_entry lce WHERE lce.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.leave_carryover_entry', v_n);
+  DELETE FROM ludy_hr.employee_recognition_discipline erd WHERE erd.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_recognition_discipline', v_n);
   DELETE FROM ludy_hr.payroll_adjustment_item a WHERE a.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_adjustment_item', v_n);
@@ -195,6 +201,9 @@ BEGIN
   DELETE FROM ludy_hr.attendance_correction_request acr WHERE acr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.attendance_correction_request', v_n);
+  DELETE FROM ludy_hr.org_holiday_override oho WHERE oho.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.org_holiday_override', v_n);
   DELETE FROM ludy_hr.business_trip_request b WHERE b.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.business_trip_request', v_n);
