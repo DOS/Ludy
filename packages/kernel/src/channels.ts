@@ -12,7 +12,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { AD_PROVIDERS, isAdProviderId, isAdWriteProviderId, zId } from '@ludy/kernel-contract';
+import { AD_PROVIDERS, isAdProviderId, isAdWriteProviderId, likePattern, OTHER_MODULE_PROVIDER_PREFIXES, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireChannelLocks, acquireChannelLocksForStoredRow } from './advisory-lock.ts';
@@ -755,23 +755,14 @@ export const channelsList = defineQuery({
     let q = ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'provider', 'external_account_id', 'display_name', 'scopes', 'status', 'status_reason', 'connected_by', 'expires_at', 'connected_at', 'chat_state', 'chat_error', 'chat_changed_at', 'chat_business', 'refresh_last_error', 'refresh_failures', 'refresh_next_at'])
-      .where('org_id', '=', ctx.orgId)
-      // Social and messaging channels only: a bank feed's connection (provider bank_..., ADR-0039) is the finance
-      // module's, listed with its accounts by finance.bank_feed.accounts. Left out before the limit, so they never
-      // crowd a channel out.
-      .where('provider', 'not like', 'bank\\_%')
+      .where('org_id', '=', ctx.orgId);
+    // Social and messaging channels only: the connections of other modules are left out before the limit, so they never crowd a channel out (the one list of their provider prefixes, with the reason for each, is
+    // OTHER_MODULE_PROVIDER_PREFIXES in @ludy/kernel-contract, shared with Social's own channel lists).
+    for (const prefix of OTHER_MODULE_PROVIDER_PREFIXES) q = q.where('provider', 'not like', likePattern(prefix));
+    q = q
       // Nor an ad account's (AD_PROVIDERS, ADR-0040 / ADR-0043): the ads module lists it with its settings; using the
       // explicit list instead of `%\_ads` keeps any Social provider whose id ends in `_ads` visible (#2249).
       .where('provider', 'not in', [...AD_PROVIDERS])
-      // Nor an e-invoice provider's (provider einvoice_..., ADR-0044): its external account id holds the seller's tax code and the legal entity, which only the
-      // finance module's list shows, to the members of that entity.
-      .where('provider', 'not like', 'einvoice\\_%')
-      // Nor a marketplace seller account's (provider marketplace_..., ADR-0045 point 7): its external account id names the legal entity, which only the finance module's list shows.
-      .where('provider', 'not like', 'marketplace\\_%')
-      // Nor an accounting software connection's (provider accounting_..., #3875): the finance module lists it; the entity it is for is in its external account id.
-      .where('provider', 'not like', 'accounting\\_%')
-      // Nor a Projects GitHub App or PAT connection (ADR-0060, #5158): configured under Project Settings -> GitHub, never Social/Inbox.
-      .where('provider', 'not like', 'github\\_%')
       // Nor the Inbox's email connection (#2439): it is made by the first customer mail and is not a place to publish. The screen that limits which
       // channels a member may read (includeEmail) lists it, since reading email is one of those channels.
       .where('provider', input.includeEmail ? 'is not' : '<>', input.includeEmail ? null : 'email')

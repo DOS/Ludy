@@ -71,7 +71,7 @@ import { misaAmisConnectionCommands, misaAmisConnectionQueries } from './misa-am
 import { misaAmisItemLookupCommands, misaAmisItemLookupQueries } from './misa-amis-item-lookup.ts';
 import { misaAmisMatchCommands, misaAmisMatchQueries } from './misa-amis-match.ts';
 import { misaAmisPushCommands, misaAmisPushQueries } from './misa-amis-push.ts';
-export { MISA_AMIS_CHANNEL_PROVIDER, MISA_ASP_CHANNEL_PROVIDER, misaChannelProvider } from './misa-amis-connections.ts';
+export { MISA_AMIS_CHANNEL_PROVIDER, MISA_ASP_CHANNEL_PROVIDER, isMisaChannelProvider, misaChannelProvider } from './misa-amis-connections.ts';
 import { einvoiceCommands, einvoiceQueries } from './einvoice-drafts.ts';
 import { marketplaceBalanceQueries } from './marketplace-balance.ts';
 import { marketplaceFactsQueries } from './marketplace-facts.ts';

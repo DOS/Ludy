@@ -14,7 +14,7 @@ import { REFRESH_SWEEP_MS, refreshChannels } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
+import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { sweepFeeds } from './feeds.ts';
@@ -4208,13 +4208,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   },
                 );
               }
-              // An e-invoice provider connection that expired (its credential refused, or the member who connected it left; #6557): finance's dispatch tells the owners and admins. The kernel's own dispatch
+              // An e-invoice provider connection that expired (its credential refused, or the member who connected it left; #6557) or a MISA accounting connection that expired (#6694): finance's dispatch tells the owners and admins and the accountants. The kernel's own dispatch
               // of `kernel.channel.expired` tells ad providers only and the bank feed branch above is for `bank_*`, so this is its own route. Ids only in the job; a retry writes nothing twice.
               if (
                 finance &&
                 row.type === 'kernel.channel.expired' &&
                 typeof row.payload.provider === 'string' &&
-                String(row.payload.provider).startsWith('einvoice_') &&
+                (String(row.payload.provider).startsWith('einvoice_') || isMisaChannelProvider(String(row.payload.provider))) &&
                 typeof row.payload.connection_id === 'string'
               ) {
                 await boss.send(
@@ -4224,7 +4224,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     financeConnectionNotice?: boolean;
                   },
                   {
-                    singletonKey: jobKey(row.org_id, QUEUES.notify, `einvoice-expired:${row.event_id}`),
+                    singletonKey: jobKey(row.org_id, QUEUES.notify, `${String(row.payload.provider).startsWith('einvoice_') ? 'einvoice' : 'misa'}-expired:${row.event_id}`),
                     retryLimit: NOTIFY_RETRY_LIMIT,
                     retryDelay: 20,
                     retryBackoff: true,
