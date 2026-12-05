@@ -18,7 +18,7 @@ import { InboxReader } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { LocalDiskStore, Runtime } from '@ludy/kernel-runtime';
+import { LocalDiskStore, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { memberMeter } from '../src/ai-meter.ts';
 import { createAuthenticator } from '../src/auth.ts';
@@ -201,7 +201,7 @@ suite('projects delivery analytics & Vy insights notes isolation on PG17 (#6487)
     const store = new LocalDiskStore(blobDir);
     const reader = new InboxReader({ baseURL: 'http://model.invalid/v1', apiKey: null, model: 'test-model', maxRetries: 0 });
     const authenticate = createAuthenticator(configOn, db);
-    const aiMeter = (actor: ReturnType<typeof asUser>) => memberMeter(rt, actor);
+    const aiMeter = (actor: UserActor) => memberMeter(rt, actor, {});
 
     apps = {
       on: createHttpApp({
@@ -344,9 +344,11 @@ suite('projects delivery analytics & Vy insights notes isolation on PG17 (#6487)
          VALUES ($1, $2, $3, $4)`,
         [org.orgId, projectId, secretTaskId, owner.userId],
       );
+      await c.query(`UPDATE ludy_kernel.task SET status = 'todo' WHERE org_id = $1 AND id = $2`, [org.orgId, doneTaskId]);
       await c.query(
         `UPDATE ludy_kernel.task
-            SET created_at = '2026-09-01T00:00:00Z',
+            SET status = 'done',
+                created_at = '2026-09-01T00:00:00Z',
                 done_at = '2026-09-01T06:00:00Z'
           WHERE org_id = $1 AND id = $2`,
         [org.orgId, doneTaskId],

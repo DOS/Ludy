@@ -321,27 +321,21 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
 
     // Seed exact timestamps for deterministic lead time (t1: 4h, tCarry: 8h, tMid: 12h), stalled PR (10 days old)
     await withAdmin(async (c) => {
-      await c.query(
-        `UPDATE ludy_kernel.task
-            SET created_at = '2026-09-01T00:00:00Z',
-                done_at = '2026-09-01T04:00:00Z'
-          WHERE org_id = $1 AND id = $2`,
-        [orgId, t1],
-      );
-      await c.query(
-        `UPDATE ludy_kernel.task
-            SET created_at = '2026-09-10T00:00:00Z',
-                done_at = '2026-09-10T08:00:00Z'
-          WHERE org_id = $1 AND id = $2`,
-        [orgId, tCarry],
-      );
-      await c.query(
-        `UPDATE ludy_kernel.task
-            SET created_at = '2026-09-20T00:00:00Z',
-                done_at = '2026-09-20T12:00:00Z'
-          WHERE org_id = $1 AND id = $2`,
-        [orgId, tMid],
-      );
+      for (const [taskId, createdAt, doneAt] of [
+        [t1, '2026-09-01T00:00:00Z', '2026-09-01T04:00:00Z'],
+        [tCarry, '2026-09-10T00:00:00Z', '2026-09-10T08:00:00Z'],
+        [tMid, '2026-09-20T00:00:00Z', '2026-09-20T12:00:00Z'],
+      ] as const) {
+        await c.query(`UPDATE ludy_kernel.task SET status = 'todo' WHERE org_id = $1 AND id = $2`, [orgId, taskId]);
+        await c.query(
+          `UPDATE ludy_kernel.task
+              SET status = 'done',
+                  created_at = $3::timestamptz,
+                  done_at = $4::timestamptz
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, taskId, createdAt, doneAt],
+        );
+      }
       await c.query(
         `INSERT INTO ludy_projects.github_task_link
           (org_id, project_id, task_id, repo_full_name, kind, external_number, external_url, external_title, external_state, link_source, last_remote_event_at, updated_at)
