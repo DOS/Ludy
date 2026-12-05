@@ -740,12 +740,11 @@ suite('eSign Slice 11a auto-reminder cadence, sweep, custom remind & Today stall
     expect(sweepTooSoon.remindedSigners).toBe(0);
 
     // Add mail_suppression for signer1; at t2 = t0 + 2 days, 2nd cadence reminder still stamps count=2 & last_auto_reminded_at!
-    const emailHash = sha256Hex(Buffer.from('one@example.com', 'utf8'));
     await adminPool!.query(
-      `INSERT INTO ludy_kernel.mail_suppression (org_id, email_hash, reason, created_at)
-       VALUES ($1::uuid, $2, 'bounced', now())
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1::uuid, ludy_kernel.mail_address_hash('one@example.com'), 'all', 'hard_bounce')
        ON CONFLICT DO NOTHING`,
-      [orgA, emailHash],
+      [orgA],
     );
     const t2 = new Date(t0.getTime() + 2 * DAY_MS);
     const sweep2 = await workerRuntime.execute<{
