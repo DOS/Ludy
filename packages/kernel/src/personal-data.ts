@@ -2967,6 +2967,8 @@ export const personalDataErase = defineCommand({
     };
     let keptParties = 0;
     const forgottenPartyIds: string[] = [];
+    // Parties matched only by a contact point whose name this erasure replaced (the person-party with nothing else the books or the record keep).
+    const forgottenCpPartyIds: string[] = [];
     const documentedPartyIds: string[] = [];
     const parties: MatchedPartyRow[] = [];
     const partyIdList: string[] = [];
@@ -2987,6 +2989,7 @@ export const personalDataErase = defineCommand({
             // The company a person works at (#2438) is a fact about the person, not a line of the books: it goes with the contact details, for a party the books name
             // (which keeps its name and tax code) as for one they do not (which loses its name too).
             company_id: null,
+            erased_at: ctx.now,
             ...(forget ? { tax_code: null, name: ERASED_PARTY_NAME } : {}),
             version: eb('version', '+', 1),
             updated_at: ctx.now,
@@ -3245,7 +3248,7 @@ export const personalDataErase = defineCommand({
       if (extraCpPartyIds.length > 0) {
         const { rows: erasedCpParties } = await sql<{ id: string }>`
           UPDATE ludy_kernel.party p
-             SET name = ${ERASED_PARTY_NAME}, updated_at = ${ctx.now}
+             SET name = ${ERASED_PARTY_NAME}, erased_at = ${ctx.now}, updated_at = ${ctx.now}
            WHERE p.org_id = ${ctx.orgId}::uuid
              AND p.id = ANY(${extraCpPartyIds}::uuid[])
              AND p.kind = 'person'
@@ -3265,6 +3268,7 @@ export const personalDataErase = defineCommand({
              AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = p.org_id AND l.party_id = p.id)
            RETURNING p.id`.execute(ctx.trx);
         add('ludy_kernel.party.name', erasedCpParties.length);
+        forgottenCpPartyIds.push(...erasedCpParties.map((p) => p.id));
       }
     }
     const clearedMentionCount = shortNumber
@@ -3321,7 +3325,11 @@ export const personalDataErase = defineCommand({
 
     // Bookings the visitor made on a public booking page (#1318), matched by their email or phone: the visitor's name,
     // email, phone and note all go (the booking keeps its time and its link to the calendar event).
-    const bookingMatch = sql<boolean>`(${match('email', 'b.email') ?? never} OR ${match('phone', 'b.phone') ?? never})`;
+    // A booking linked to a contact this erasure forgot (its name replaced, so the books keep nothing of it) also loses the guest's fields when its own email and phone do not match the probe: the link
+    // is the proof it is that contact's. This holds for any forgotten contact, a matched company no document names included (its name is replaced too). A contact the books or the record keep (a party a document
+    // names, a contact left with another live contact point, a company found only by one contact point) is not forgotten, so its bookings keep their guests.
+    const forgottenLinked = [...new Set([...forgottenPartyIds, ...forgottenCpPartyIds])];
+    const bookingMatch = sql<boolean>`(${match('email', 'b.email') ?? never} OR ${match('phone', 'b.phone') ?? never}${forgottenLinked.length > 0 ? sql` OR b.party_id = ANY(${forgottenLinked}::uuid[])` : sql``})`;
     const { rows: bookings } = await sql<{ visitor_name: boolean; email: boolean; phone: boolean; note: boolean; prep_summary: boolean; prep_points: boolean }>`
       UPDATE ludy_crm.booking b SET visitor_name = NULL, email = NULL, phone = NULL, note = NULL, prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN b.prep_state = 'ai' THEN 'plain' ELSE b.prep_state END
         FROM ludy_crm.booking o
