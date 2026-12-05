@@ -79,6 +79,7 @@ import { lockMeetingMedia, recordSealedMedia } from './media-record.ts';
 import { createMeetingRow } from './meeting-core.ts';
 import { importCommands } from './import.ts';
 import { sampleCommands, sampleQueries } from './sample.ts';
+import { portalUpdateQueries } from './portal-update.ts';
 import { meetingMinutesEsignGet, meetingMinutesEsignSet } from './minutes-esign.ts';
 import { minutesLinkCommands, minutesLinkQueries } from './minutes-link.ts';
 import { meetingsHrAttachCommands, meetingsHrAttachQueries } from './hr-attach.ts';
@@ -1390,4 +1391,5 @@ export const meetingsQueries = [
   ...transcriptExportQueries,
   ...speakingStyleQueries,
   ...sampleQueries,
+  ...portalUpdateQueries,
 ];

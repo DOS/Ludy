@@ -97,6 +97,9 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
   const supplierPayable = of('supplier_payable');
   const supplierBills = of('supplier_bill');
   const hasSupplier = facts.supplier !== null && (supplierPayable.length > 0 || supplierBills.length > 0);
+  const customerReceivable = of('customer_receivable');
+  const customerInvoices = of('customer_invoice');
+  const hasReceivable = facts.receivable !== null && (customerReceivable.length > 0 || customerInvoices.length > 0);
   const formatMoney = (amount: string, currency: string): string => f.money(amount, currency);
   return (
     <div className="space-y-3 text-sm">
@@ -195,7 +198,77 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           </ol>
         </section>
       )}
-      {facts.customer && deals.length === 0 && !hasSupplier && (
+      {hasReceivable && facts.receivable && (
+        <section className="space-y-1" data-testid="brief-receivable">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('receivable', { name: facts.customer.name }) : t('receivableNoName')}</h3>
+            <Link to="/o/$slug/customers" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-customer-receivables-link">
+              {t('openCustomers')}
+            </Link>
+          </div>
+          {facts.receivable.openCount === 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="brief-receivable-settled">
+              {t('receivableNoOpen')}
+              {facts.receivable.lastPaidDate !== null ? ` (${t('receivableLastPaid', { date: f.date(facts.receivable.lastPaidDate) })})` : ''}
+            </p>
+          )}
+          <ol className="space-y-1">
+            {customerReceivable[0] && (
+              <li key={customerReceivable[0].n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                <FactNumber n={customerReceivable[0].n} />
+                <span className="font-medium">
+                  {t('receivableOpen', {
+                    totals: facts.receivable.openTotals.map((total) => formatMoney(total.amount, total.currency)).join(', '),
+                    count: facts.receivable.openCount,
+                  })}
+                </span>
+                {facts.receivable.omittedCurrencyCount > 0 && (
+                  <Badge variant="outline" data-testid="brief-receivable-omitted-currencies">
+                    {t('receivableOmittedCurrencies', { count: facts.receivable.omittedCurrencyCount })}
+                  </Badge>
+                )}
+                {facts.receivable.overdueCount > 0 && facts.receivable.overdueTotals.length > 0 && (
+                  <Badge variant="warning" data-testid="brief-receivable-overdue">
+                    {t('receivableOverdue', {
+                      count: facts.receivable.overdueCount,
+                      totals: facts.receivable.overdueTotals.map((total) => formatMoney(total.amount, total.currency)).join(', '),
+                    })}
+                  </Badge>
+                )}
+                {facts.receivable.oldestOverdueDate !== null && (
+                  <span className="text-xs text-muted-foreground" data-testid="brief-receivable-oldest-overdue">
+                    {t('receivableOldestOverdue', { date: f.date(facts.receivable.oldestOverdueDate) })}
+                  </span>
+                )}
+                {facts.receivable.lastPaidDate !== null && (
+                  <span className="text-xs text-muted-foreground" data-testid="brief-receivable-last-paid">
+                    {t('receivableLastPaid', { date: f.date(facts.receivable.lastPaidDate) })}
+                  </span>
+                )}
+              </li>
+            )}
+            {customerInvoices.map((line, index) => {
+              const inv = facts.receivable?.recentInvoices[index];
+              if (!inv) return null;
+              const badgeVariant = inv.status === 'paid' ? 'success' : inv.status === 'overdue' ? 'warning' : 'outline';
+              const statusLabel = inv.status === 'paid' ? t('invoicePaid') : inv.status === 'overdue' ? t('invoiceOverdue') : t('invoiceOpen');
+              return (
+                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                  <FactNumber n={line.n} />
+                  <Link to="/o/$slug/documents" params={{ slug }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-receivable-invoice-link">
+                    {inv.number !== '' ? inv.number : t('receivableInvoiceNoNumber')}
+                  </Link>
+                  <span className="text-xs text-muted-foreground">{f.date(inv.issuedOn)}</span>
+                  <span className="text-xs text-muted-foreground">{t('receivableDueOn', { date: f.date(inv.dueOn) })}</span>
+                  <span>{formatMoney(inv.total, inv.currency)}</span>
+                  <Badge variant={badgeVariant}>{statusLabel}</Badge>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
+      {facts.customer && deals.length === 0 && !hasSupplier && !hasReceivable && (
         <Link to="/o/$slug/contacts" params={{ slug }} className={`text-sm text-link underline ${PHONE_TARGET}`} title={t('openContacts')} data-testid="brief-customer-link">
           {facts.customer.name}
         </Link>

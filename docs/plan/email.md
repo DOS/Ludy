@@ -114,6 +114,7 @@ Every module sends mail: the kernel sends invites, Finance will send invoices an
 - The marketing footer is fixed: the org's legal name and address, why the recipient gets the mail (the topic), the unsubscribe and preference links in Vietnamese and English.
 - Preview: the rendered HTML only inside a sandboxed iframe on the user-content origin (no `allow-scripts`, no `allow-same-origin`), per kernel plan §7.6.
 - Images: recipients' mail clients fetch remote images, so images need a public URL. They are served from the org's files through long-lived unguessable URLs on the user-content origin, only for files marked public by inserting them into a template. A deployment with no public URL (a laptop) embeds them inline instead.
+- **Remote images outside the org's files (#6481).** An image block can name any https address, and a reader's mail client then tells that server who opened the mail. The lint warns for every campaign image block (`REMOTE_IMAGE`, a warning, naming the server and not the query string). The preview of a draft or template an AI app wrote loads no remote image (its page's CSP is `img-src data:`, pinned at the route), and a test mail of an AI-drafted campaign shows each image as its description. A person's own campaign keeps its images in the preview and the test mail.
 
 ### 3.6 Contacts, consent and audiences (module)
 

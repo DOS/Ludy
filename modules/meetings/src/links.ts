@@ -393,7 +393,7 @@ async function namedByTranscript(ctx: QueryContext, meetingId: string, linkedPar
 // cannot read the CRM, or a deployment or org without it, gets none, and the transcript part still answers. It needs no transcript and no model.
 async function invitedContacts(ctx: QueryContext, meetingId: string): Promise<MeetingFactsContact[]> {
   try {
-    const answer = await ctx.query<MeetingFactsOutput>('crm.contact.meeting_facts', { targetKind: 'meeting', targetId: meetingId });
+    const answer = await ctx.query<MeetingFactsOutput>('crm.contact.meeting_facts', { targetKind: 'meeting', targetId: meetingId, includeLinked: false });
     return answer.status === 'ok' ? answer.value.contacts : [];
   } catch (error: unknown) {
     if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF')) return [];
