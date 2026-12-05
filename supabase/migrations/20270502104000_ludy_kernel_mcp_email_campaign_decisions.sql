@@ -17,7 +17,7 @@ DECLARE
   v_grant uuid;
   v_grantor uuid;
 BEGIN
-  IF v_ctx IS NULL OR v_ctx ->> 'actor' IS DISTINCT FROM 'agent'
+  IF v_ctx IS NULL OR v_ctx ->> 'actor' IS DISTINCT FROM 'agent' OR v_ctx ->> 'kind' IS NULL OR v_ctx ->> 'kind' NOT LIKE 'mcp\_%'
      OR v_ctx ->> 'org' IS NULL OR v_ctx ->> 'agent' IS NULL OR v_ctx ->> 'grantor' IS NULL THEN
     RETURN;
   END IF;

@@ -20,6 +20,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import { contextToken } from './fixtures/context-token.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -419,6 +420,29 @@ suite('Uy revises its own sent-back Email campaign draft, and only that (#6590)'
       await seed({ grant: g, rejections: ['x'] });
       expect(await inWrite(other, (_attempt, read) => read(LATEST))).toEqual([]);
       expect(await inWrite(g, (_attempt, read) => read('SELECT id FROM ludy_email.campaign_approval'))).toEqual([]);
+    });
+
+    it('answers nothing to a person\'s session or a system context, even when the asked org has a sent-back draft of the grantor', async () => {
+      const g = await grantOf();
+      await seed({ grant: g, rejections: ['x'] });
+      for (const [role, enter] of [
+        ['ludy_app', (c: pg.Client) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgA, contextToken(users.owner!, orgA)])],
+        ['ludy_worker', (c: pg.Client) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA])],
+      ] as const) {
+        const url = new URL(adminUrl);
+        url.username = dbIds!.roleName(role);
+        url.password = role === 'ludy_app' ? 'test-app-pw' : 'test-worker-pw';
+        const c = createDbClient({ connectionString: url.toString() }, dbIds);
+        await c.connect();
+        try {
+          await c.query('BEGIN');
+          await enter(c);
+          expect((await c.query(LATEST)).rows, role).toEqual([]);
+        } finally {
+          await c.query('ROLLBACK').catch(() => {});
+          await c.end();
+        }
+      }
     });
 
     it('answers nothing outside an agent context, and is executable by the tenant role only', async () => {
