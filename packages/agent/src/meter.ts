@@ -182,6 +182,8 @@ export const AI_FEATURES = {
   'meetings.label_suggest': 'meetings',
   // The recorder's Vy suggesting up to five misheard look-alike tokens from the same draft transcript (#6190): one short foreground call over the draft, verified against exact transcript tokens, through their own meter.
   'meetings.word_lookalikes': 'meetings',
+  // The recorder's Vy guessing generic/unidentified speaker labels from draft transcript lines and known participants (#6565 Slice 2): one foreground call, tainted proposals only, through their own meter.
+  'meetings.speaker_guess': 'meetings',
   // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337): one foreground call, counts only stored, through the member's own meter.
   'meetings.quote_check': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.

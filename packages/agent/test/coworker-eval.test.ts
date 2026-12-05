@@ -108,6 +108,18 @@ function createStubRuntime() {
         text = JSON.stringify({ labels: ['Ke hoach ban hang'] });
       } else if (feature === 'meetings.word_lookalikes') {
         text = JSON.stringify({ tokens: ['Cơ rốp'] });
+      } else if (feature === 'meetings.speaker_guess') {
+        text = JSON.stringify({
+          guesses: [
+            {
+              label: 'Người nói 1',
+              suggestedName: 'Anh Minh',
+              confidence: 'high',
+              seconds: 2,
+              reason: 'Người nói tự giới thiệu tên Minh ở đầu cuộc họp.',
+            },
+          ],
+        });
       } else if (feature === 'meetings.open_points') {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
       } else if (feature === 'meetings.decision_conflict') {
