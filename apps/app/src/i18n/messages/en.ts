@@ -24423,6 +24423,13 @@ export const en = {
         write_ready: 'Read which ad accounts are linked for reading, to make a connection to run ads',
         write_target: 'Read the ad account a connection to run ads is made for',
       },
+      autoboost: {
+        disable: 'Switch the automated Boost off for an ad account',
+        enable: 'Turn on the automated Boost within a monthly spending cap (an approved request)',
+        prepare_enable: 'Prepare the request to turn on the automated Boost',
+        run_one: 'Boost one qualifying post within the monthly cap',
+        state: 'Read the automated Boost rule, its cap and what is left of it',
+      },
       boost: {
         draft: 'Make a draft to boost a published post',
         options: 'Read whether a post can be boosted and with which ad accounts',

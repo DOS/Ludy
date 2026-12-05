@@ -253,6 +253,7 @@ export * from './meeting-zalo-draft.ts';
 export * from './meeting-platform.ts';
 export * from './projects.ts';
 export * from './ads.ts';
+export * from './ads-autoboost.ts';
 export * from './ads-boost.ts';
 export * from './ads-campaign.ts';
 export * from './ads-manage.ts';
