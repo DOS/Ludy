@@ -187,6 +187,7 @@ function sampleDraft(): PaymentReminderDraft {
       closing: 'Trân trọng.',
     },
     payTo: [{ id: '0195a1b2-c3d4-7000-8000-000000000021', bank: 'VCB', number: '0123456789', holder: 'Công ty Mẫu' }],
+    memo: 'LNABCD2345',
   };
 }
 
@@ -233,6 +234,41 @@ function textareaTag(html: string, id: string): string {
 function aiTextInvalidError(message = 'Invalid AI wording'): Error & { code: string } {
   return Object.assign(new Error(message), { code: 'REMINDER_AI_TEXT_INVALID' });
 }
+
+describe('DraftCard transfer note and QR (#6709)', () => {
+  beforeEach(() => {
+    client.current.clear();
+    client.current.setDefaultOptions({});
+  });
+
+  const account = '0195a1b2-c3d4-7000-8000-000000000021';
+
+  it('shows the transfer note of the reminder with the chosen account, in both languages, and no QR while the account has none', () => {
+    const vi = renderDraft();
+    expect(vi).toContain('data-testid="reminder-transfer-note"');
+    expect(vi).toMatch(/data-testid="reminder-memo"[^>]*>LNABCD2345</);
+    expect(vi).toContain('Nội dung chuyển khoản');
+    expect(vi).not.toContain('data-testid="reminder-qr"');
+    const en = renderDraft({}, 'en');
+    expect(en).toContain('Transfer note');
+    expect(en).toMatch(/data-testid="reminder-memo"[^>]*>LNABCD2345</);
+  });
+
+  it('draws the QR of the chosen account when its payload is there, and nothing when the person leaves the account out', () => {
+    const draft = { ...sampleDraft(), payTo: [{ id: account, bank: 'VCB', number: '0123456789', holder: 'Công ty Mẫu', qr: '00020101021238540010A00000072701240006970001011001234567890208QRIBFTTA5303704540715000005802VN62140810LNABCD2345630434AA' }] };
+    const html = renderDraft({ draft });
+    expect(html).toContain('data-testid="reminder-qr"');
+    expect(html).toContain('role="img"');
+    expect(html).toContain('Mã QR chuyển khoản');
+    // No account in the message: no note and no QR, since the mail names the note only with an account.
+    const skipped = renderDraft({ draft, edit: { payToId: null } });
+    expect(skipped).not.toContain('data-testid="reminder-transfer-note"');
+    expect(skipped).not.toContain('data-testid="reminder-qr"');
+    // No recorded account at all: nothing either.
+    const none = renderDraft({ draft: { ...sampleDraft(), payTo: [] } });
+    expect(none).not.toContain('data-testid="reminder-transfer-note"');
+  });
+});
 
 describe('DraftCard (#2491)', () => {
   beforeEach(() => {

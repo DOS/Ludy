@@ -28,12 +28,22 @@ export const zFixedAssetCreate = z.object({
 });
 export type FixedAssetCreate = z.infer<typeof zFixedAssetCreate>;
 
+// Why a fixed asset leaves the books (#6711): disposed of (thanh ly) or written off (xoa so) makes Ly propose the disposal voucher; any other end (a schedule stopped for another reason) proposes nothing.
+export const FIXED_ASSET_DISPOSALS = ['disposed', 'written_off'] as const;
+export const zFixedAssetDisposal = z.enum(FIXED_ASSET_DISPOSALS);
+export type FixedAssetDisposal = z.infer<typeof zFixedAssetDisposal>;
+
 export const zFixedAssetEnd = z.object({
   assetId: zId,
   // The last month that still counts.
   month: zMonth,
   reason: z.string().trim().min(1).max(500),
+  // Set when the asset is disposed of or written off: Ly then proposes the disposal journal voucher for a person to approve (fixed assets only).
+  disposal: zFixedAssetDisposal.optional(),
 });
+// What the end gives back: the asset, and the disposal voucher proposal when one was asked for.
+export const zFixedAssetEndResult = z.object({ assetId: zId, proposalId: zId.nullable() });
+export type FixedAssetEndResult = z.infer<typeof zFixedAssetEndResult>;
 
 export const zFixedAsset = z.object({
   id: zId,
