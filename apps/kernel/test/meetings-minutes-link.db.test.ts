@@ -623,6 +623,59 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect(afterEntitled.rows[0]?.first_viewed_at).not.toBeNull();
   });
 
+  it('excludes disabled user accounts (u.disabled_at IS NULL) in public_page_org and minutes_link_view (#6591)', async () => {
+    await setSwitch(true);
+    const disabledUser = await upsertIdentity(db, {
+      issuer: 'mlink-6591',
+      subject: 'disabled-creator',
+      email: 'disabled6591@mlink.test',
+      name: 'Disabled Creator',
+    });
+    users.disabled6591 = disabledUser;
+    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, disabledUser]);
+    const disabledMeetingId = await published('Họp kiểm tra tài khoản bị vô hiệu hóa', 'disabled6591');
+    const disabledLink = await makeLink(disabledMeetingId, 'disabled6591');
+
+    expect(
+      (await appPool.query<{ org_id: string | null }>("SELECT ludy_meetings.public_page_org('minutes_link', $1) AS org_id", [disabledLink.token])).rows[0]?.org_id,
+    ).toBe(orgId);
+
+    try {
+      await sqlAdmin('UPDATE ludy_kernel.user_account SET disabled_at = pg_catalog.now() WHERE id = $1', [disabledUser]);
+      expect(
+        (await sqlAdmin('SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, disabledUser])).rows,
+      ).toHaveLength(1);
+      expect(
+        (await appPool.query<{ org_id: string | null }>("SELECT ludy_meetings.public_page_org('minutes_link', $1) AS org_id", [disabledLink.token])).rows[0]?.org_id,
+      ).toBeNull();
+      expect(
+        (await appPool.query<{ page: unknown }>('SELECT page FROM ludy_meetings.minutes_link_view($1)', [disabledLink.token])).rows,
+      ).toHaveLength(0);
+      expect(
+        (await sqlAdmin<{ views: number; first_viewed_at: Date | null }>(
+          'SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2',
+          [orgId, disabledLink.linkId],
+        )).rows[0],
+      ).toEqual({ views: 0, first_viewed_at: null });
+
+      await sqlAdmin('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [disabledUser]);
+      expect(
+        (await appPool.query<{ org_id: string | null }>("SELECT ludy_meetings.public_page_org('minutes_link', $1) AS org_id", [disabledLink.token])).rows[0]?.org_id,
+      ).toBe(orgId);
+      const restored = await appPool.query<{ page: unknown }>('SELECT page FROM ludy_meetings.minutes_link_view($1)', [disabledLink.token]);
+      expect(restored.rows).toHaveLength(1);
+      expect(restored.rows[0]?.page).toMatchObject({ title: 'Họp kiểm tra tài khoản bị vô hiệu hóa', orgName: 'Công ty Chia Sẻ' });
+      const afterRestore = await sqlAdmin<{ views: number; first_viewed_at: Date | null }>(
+        'SELECT views, first_viewed_at FROM ludy_meetings.minutes_link WHERE org_id = $1 AND id = $2',
+        [orgId, disabledLink.linkId],
+      );
+      expect(afterRestore.rows[0]?.views).toBe(1);
+      expect(afterRestore.rows[0]?.first_viewed_at).not.toBeNull();
+    } finally {
+      await sqlAdmin('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [disabledUser]);
+    }
+  });
+
   it('answers an org whose Meetings is not entitled with the same opaque 404 as an unknown token over HTTP, before the definer runs, and counts no view (#5851)', async () => {
     await setSwitch(true);
     const id = await published('Họp kiểm tra cổng của đường dẫn công khai');
