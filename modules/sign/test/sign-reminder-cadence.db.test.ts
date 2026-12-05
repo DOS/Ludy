@@ -606,6 +606,9 @@ suite('eSign Slice 11a auto-reminder cadence, sweep, custom remind & Today stall
           [orgA, signer1Id],
         ),
       ).rejects.toThrow(/SIGNER_SYSTEM_ONLY/);
+      await guardClient.query('ROLLBACK');
+      await guardClient.query('BEGIN');
+      await guardClient.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgA, tok]);
       await expect(
         guardClient.query(
           `UPDATE ludy_sign.signer SET last_auto_reminded_at = now() WHERE org_id = $1::uuid AND id = $2::uuid`,
@@ -614,6 +617,7 @@ suite('eSign Slice 11a auto-reminder cadence, sweep, custom remind & Today stall
       ).rejects.toThrow(/SIGNER_SYSTEM_ONLY/);
       await guardClient.query('ROLLBACK');
     } finally {
+      await guardClient.query('ROLLBACK').catch(() => {});
       guardClient.release();
     }
 
