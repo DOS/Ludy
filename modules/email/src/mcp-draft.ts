@@ -44,7 +44,7 @@ export const mcpEmailCampaignDraftSave = defineCommand({
   handler: (ctx, input): Promise<EmailCampaign> => insertCampaignDraftRow(ctx, { ...input, aiDrafted: true }),
 });
 
-// The marketing template an AI app saves (#6441; migrations 20270424130000 and 20270424140000): a NEW unpublished template of kind campaign (never a transactional slot, which would override a system mail), marked
+// The marketing template an AI app saves (#6441; migrations 20270425150000 and 20270425160000): a NEW unpublished template of kind campaign (never a transactional slot, which would override a system mail), marked
 // `ai_drafted` (the screen shows it as the AI's), by the person who connected the app. It is the template the screen writes (insertTemplateDraftRow: the same lint, limits and unpublished start). It never publishes
 // or archives a template and edits none, a person's or its own: a person reads it in Ludy and publishes it, and only a published version can be used by a campaign. A NEW template each time.
 export const zMcpEmailTemplateDraftSave = zEmailTemplateCreateCall.omit({ idempotencyKey: true, kind: true, slot: true });
