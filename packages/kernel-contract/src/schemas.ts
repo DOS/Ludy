@@ -1455,9 +1455,18 @@ const zVatSide = z.object({
 export const INPUT_VAT_CHECK_OUTCOMES = ['paid_by_bank', 'not_deductible', 'cleared'] as const;
 export const zInputVatCheckOutcome = z.enum(INPUT_VAT_CHECK_OUTCOMES);
 export const PAYMENT_METHOD_KINDS = ['bank', 'cash', 'unknown'] as const;
+export const zVatSuggestedVoucher = z.object({
+  id: zId,
+  code: z.string(),
+  date: zLocalDate,
+  amount: zMoney,
+  description: z.string(),
+});
+export type VatSuggestedVoucher = z.infer<typeof zVatSuggestedVoucher>;
 export const PAYMENT_CHECK_REASONS = ['single', 'same_day_total'] as const;
 export const zVatPaymentCheck = z.object({
   documentId: zId,
+  partyId: zId.optional(),
   paymentMethod: z.string().nullable(),
   methodKind: z.enum(PAYMENT_METHOD_KINDS),
   threshold: zMoney,
@@ -1472,6 +1481,7 @@ export const zVatPaymentCheck = z.object({
       markedAt: z.string(),
     })
     .nullable(),
+  suggestedVoucher: zVatSuggestedVoucher.nullable().optional(),
 });
 export const zVatPaymentChecks = z.object({
   items: z.array(zVatPaymentCheck),

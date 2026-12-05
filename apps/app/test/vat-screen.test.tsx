@@ -1,14 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Amounts on the VAT screen (DESIGN.md §4.3, #2001): a money column is right-aligned with tabular figures, its header
 // included, so the digits of a column line up under it.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 
-vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, apiFetch: () => undefined, getCurrentOrg: () => null, errorMessage: String }));
+vi.mock('../src/lib/api.ts', () => ({
+  orpc: {
+    vouchers: {
+      list: {
+        infiniteOptions: () => ({ queryKey: ['vouchers', 'list'], queryFn: async () => ({ items: [], more: false }), initialPageParam: undefined, getNextPageParam: () => undefined }),
+      },
+    },
+    vat: { period: { key: () => ['vat', 'period'] } },
+  },
+  client: { vat: { markPayment: vi.fn() } },
+  queryClient: { invalidateQueries: vi.fn() },
+  apiFetch: () => undefined,
+  getCurrentOrg: () => null,
+  errorMessage: String,
+}));
 
-const { InvoiceTable, LateSales, ResultStrip, SupplementaryItems } = await import('../src/routes/vat.tsx');
+const { InvoiceTable, LateSales, PaymentChecks, ResultStrip, SupplementaryItems, selectedVoucherForCheck } = await import('../src/routes/vat.tsx');
 
 const invoice = {
   id: '0192f0aa-1111-7222-8333-944445555666',
@@ -155,5 +170,62 @@ describe('VAT correction note (#916)', () => {
     const html = render(<InvoiceTable invoices={[adjusting]} partyLabel="Seller" />, 'en');
     expect(html).toContain('Adjusts invoice C26TAA-100');
     expect(html).toContain('by the period of the adjustment invoice date');
+  });
+});
+
+// #6645: pre-filled suggested bank voucher, bulk mark button, and supplier-filtered picker.
+describe('VAT payment proof prefill and picker (#6645)', () => {
+  const suggested = {
+    id: '0192f0aa-1111-7222-8333-944445555101',
+    code: 'BN00042',
+    date: '2026-10-08',
+    amount: '13750000',
+    description: 'Thanh toán HĐ 123',
+  };
+  const checkItem = {
+    documentId: invoice.id,
+    partyId: '0192f0aa-1111-7222-8333-944445555202',
+    paymentMethod: 'TM',
+    methodKind: 'cash' as const,
+    threshold: '5000000',
+    total: '13750000',
+    vatAmount: '1250000',
+    reason: 'single' as const,
+    mark: null,
+    suggestedVoucher: suggested,
+  };
+
+  it('pre-selects suggestedVoucher on unmarked rows and respects manual overrides', () => {
+    expect(selectedVoucherForCheck(checkItem, {})).toBe(suggested.id);
+    expect(selectedVoucherForCheck(checkItem, { [invoice.id]: '' })).toBe('');
+    expect(selectedVoucherForCheck(checkItem, { [invoice.id]: 'other-voucher' })).toBe('other-voucher');
+    expect(selectedVoucherForCheck({ ...checkItem, mark: { outcome: 'paid_by_bank', voucherId: 'saved-v', note: null, markedAt: '2026-10-09T00:00:00Z' } }, {})).toBe('saved-v');
+  });
+
+  it('renders pre-selected suggested voucher, one-click bulk mark button, and supplier filter toggle', () => {
+    const qc = new QueryClient();
+    const report = {
+      input: { documents: [{ ...invoice, postingDate: '2026-10-05', saleDate: null, subtotal: '12500000', vatAmount: '1250000', total: '13750000', correction: null }] },
+      paymentChecks: { items: [checkItem], vatAtRisk: '1250000', notDeductibleVat: '0', unchecked: 1, suggested25: '1250000' },
+    } as never;
+
+    const htmlVi = render(
+      <QueryClientProvider client={qc}>
+        <PaymentChecks data={report} canMark={true} legalEntityId={undefined} />
+      </QueryClientProvider>,
+      'vi',
+    );
+    expect(htmlVi).toContain('Đánh dấu tất cả dòng đã có chứng từ (1)');
+    expect(htmlVi).toContain('BN00042');
+    expect(htmlVi).toContain('Xem tất cả báo Nợ');
+
+    const htmlEn = render(
+      <QueryClientProvider client={qc}>
+        <PaymentChecks data={report} canMark={true} legalEntityId={undefined} />
+      </QueryClientProvider>,
+      'en',
+    );
+    expect(htmlEn).toContain('Mark all rows with a voucher (1)');
+    expect(htmlEn).toContain('Show all bank vouchers');
   });
 });
