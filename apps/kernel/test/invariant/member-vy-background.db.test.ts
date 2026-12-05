@@ -135,6 +135,9 @@ type PendingMcpSealedClosedPolicyEntry = McpSealedClosedPolicyEntry & {
 };
 const MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   { t: "ludy_hr.approval_delegation", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_hr.attendance_import_batch", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_hr.candidate_email_delivery", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_hr.employee_document", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.employee_profile_change_request", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.employee_recognition_discipline", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.employment_letter_request", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
@@ -150,11 +153,7 @@ const MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
 ];
 // Two-step pending mcp_sealed_closed policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into MCP_SEALED_CLOSED_POLICIES in Step 3).
-const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyEntry[] = [
-  { t: "ludy_hr.attendance_import_batch", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2026-12-31" },
-  { t: "ludy_hr.candidate_email_delivery", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2026-12-31" },
-  { t: "ludy_hr.employee_document", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2026-12-31" },
-];
+const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyEntry[] = [];
 const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   ...MCP_SEALED_CLOSED_POLICIES,
   ...PENDING_MCP_SEALED_CLOSED_POLICIES,
@@ -207,6 +206,8 @@ const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[
   { t: "ludy_projects.project_task_label", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_issue_template", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_saved_view", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_custom_field", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_task_field_value", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.task_attachment", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
 // Two-step pending briefing_sealed_closed policies for tables whose Step 0 registration precedes their migration:
@@ -215,8 +216,6 @@ const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPoli
   { t: "ludy_projects.project_automation_proposal", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_automation_rule", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_automation_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "ludy_projects.project_custom_field", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "ludy_projects.project_task_field_value", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,
@@ -228,6 +227,9 @@ type PendingMemberVySealedClosedPolicyEntry = MemberVySealedClosedPolicyEntry & 
 };
 const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   { t: "ludy_hr.approval_delegation", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_hr.attendance_import_batch", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_hr.candidate_email_delivery", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_hr.employee_document", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.employee_profile_change_request", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.employee_recognition_discipline", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.employment_letter_request", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
@@ -239,11 +241,7 @@ const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry
 ];
 // Two-step pending member_vy_sealed_closed policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 3).
-const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [
-  { t: "ludy_hr.attendance_import_batch", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2026-12-31" },
-  { t: "ludy_hr.candidate_email_delivery", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2026-12-31" },
-  { t: "ludy_hr.employee_document", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2026-12-31" },
-];
+const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,
   ...PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES,

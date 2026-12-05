@@ -14,6 +14,7 @@ import {
   JOURNAL_VOUCHER_KIND,
   journalVoucherCode,
   zJournalVoucherProposal,
+  zCitProposalRequest,
   zJournalVoucherRequest,
   zSurplusResolutionRequest,
   type JournalVoucherProposal,
@@ -25,6 +26,7 @@ import { journalIsBalanced } from '@ludy/l10n-vn';
 import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
+import { checkCitVoucher, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
 import {
   JOURNAL_VOUCHER_LABEL,
   JOURNAL_VOUCHER_SOURCE,
@@ -78,8 +80,9 @@ export async function checkJournalVoucherLines(
 
 export const prepareJournalVoucher = defineCommand({
   name: 'finance.journal_voucher.prepare',
-  // A voucher as entered, or the resolution of the surplus of a count (#3712 slice 2a): that one names a count and an account, and the lines come from the books (stock-surplus.ts).
-  input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest]),
+  // A voucher as entered, or the resolution of the surplus of a count (#3712 slice 2a): that one names a count and an account, and the lines come from the books (stock-surplus.ts); or the year-end CIT entry (#6710 slice 2):
+  // that one names a year, and the lines and the amount come from the books (cit-proposal.ts).
+  input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest, zCitProposalRequest]),
   risk: 'R1',
   sideEffect: 'internal',
   access: REQUESTERS,
@@ -90,6 +93,8 @@ export const prepareJournalVoucher = defineCommand({
       const asked = await surplusVoucherRequest(ctx, raw);
       input = asked.request;
       surplusCountId = asked.surplusCountId;
+    } else if ('cit' in raw) {
+      input = await citVoucherRequest(ctx, raw);
     } else {
       input = raw;
     }
@@ -99,6 +104,8 @@ export const prepareJournalVoucher = defineCommand({
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     // A month-end accrual of platform fees (a key in the description, slice F of #2516): one standing at a time, one waiting per platform and month.
     await refuseSecondFeeAccrual(ctx, legalEntityId, input.description);
+    // The year-end CIT entry (a key in the description, #6710): one standing at a time, one waiting per entity and year.
+    await refuseSecondCitEntry(ctx, legalEntityId, input.description);
     // A month already locked (in that entity) is refused now, while the user is still on the form; the posting guard
     // refuses it again when the proposal is approved, with a lock made since.
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
@@ -233,6 +240,9 @@ export const recordJournalVoucher = defineCommand({
     await checkJournalVoucherLines(ctx, lines, true, { legalEntityId: payload.legalEntityId, date: payload.date });
     // Asked again at the approval: an accrual posted since the request, or another proposal of the same accrual, refuses this one.
     if (payload.legalEntityId) await refuseSecondFeeAccrual(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
+    // The same for the year-end CIT entry, which must also be exactly what the books say now (cit-proposal.ts): a stale amount or a hand-made voucher with the key is refused.
+    if (payload.legalEntityId) await refuseSecondCitEntry(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
+    await checkCitVoucher(ctx, payload);
     if (journalVoucherTotal(lines) !== payload.total) {
       throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của phiếu', { problems: ['TOTAL_MISMATCH'] });
     }

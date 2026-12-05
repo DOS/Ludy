@@ -116,6 +116,7 @@ import { checkLaborReadiness, type LaborCheckAi, type LaborCheckPorts } from './
 import { generateRecruitingBrief, type RecruitingBriefAi, type RecruitingBriefPorts } from './recruiting-coworker-ai.ts';
 import {
   generateAttendanceAnomaliesBrief,
+  generateAttendanceImportAnomaliesBrief,
   type AttendanceAnomaliesAi,
   type AttendanceAnomaliesPorts,
 } from './attendance-coworker-ai.ts';
@@ -136,6 +137,11 @@ import {
   type HrPayslipDeliveryPorts,
 } from './hr-payslip-delivery-ai.ts';
 import {
+  generateCandidateEmailDraft,
+  hrCandidateEmailAi,
+  type HrCandidateEmailDraftPorts,
+} from './hr-candidate-email-ai.ts';
+import {
   hrAssetClearanceAi,
   summarizeEmployeeAssetClearance,
   type HrAssetClearancePorts,
@@ -145,6 +151,11 @@ import {
   summarizeEmployeeCertificates,
   type HrCertificatesPorts,
 } from './hr-certificates-ai.ts';
+import {
+  hrEmployeeDocumentsAi,
+  summarizeEmployeeDocumentsChecklist,
+  type HrEmployeeDocumentsPorts,
+} from './hr-employee-documents-ai.ts';
 import {
   hrRecognitionDisciplineAi,
   summarizeEmployeeRecognitionDiscipline,
@@ -193,8 +204,10 @@ import type {
   HrAddendumCheckSource,
   HrAssetClearanceAiSource,
   HrCandidateCvMeta,
+  HrCandidateEmailDraftSource,
   HrCertificateComplianceSource,
   HrContractRenewalCheckSource,
+  HrEmployeeDocumentChecklistAiSource,
   HrExecutiveDigestSource,
   HrInviteDraftContext,
   HrLaborCheckSnapshot,
@@ -268,7 +281,8 @@ import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
 import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entries-ai.ts';
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
-import type { FinanceQuarterSummary } from '@ludy/kernel-contract';
+import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
+import type { FinanceCitEstimate, FinanceQuarterSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -836,6 +850,8 @@ export function createRpcHandler(
   const financeUnusualEntriesAi = unusualEntriesAi(conversationReader?.unusualEntriesNotes ? { unusualEntriesNotes: conversationReader.unusualEntriesNotes.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's sentences on the quarter card (#5183): the same reader and model, a budget of its own; told fixed row names and movement labels, never a figure, a date, a code or a name.
   const financeQuarterSummaryAi = quarterSummaryAi(conversationReader?.quarterSummaryNotes ? { quarterSummaryNotes: conversationReader.quarterSummaryNotes.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): the same reader and model, a budget of its own; told the worksheet's figures, its one rate and its two dates only.
+  const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
   const financePayrollMatchAi = payrollMatchAi(conversationReader?.payrollMatchSentence ? { payrollMatchSentence: conversationReader.payrollMatchSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's one sentence on why a money-in bank line may match a completed eSign deposit request (#4723): non-PII facts only.
@@ -999,6 +1015,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const employeeDocumentsAi = hrEmployeeDocumentsAi(
+    conversationReader?.hrEmployeeDocumentChecklistSummary
+      ? {
+          hrEmployeeDocumentChecklistSummary:
+            conversationReader.hrEmployeeDocumentChecklistSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const recognitionDisciplineAi = hrRecognitionDisciplineAi(
     conversationReader?.hrRecognitionDisciplineSummary
       ? {
@@ -1011,6 +1036,14 @@ export function createRpcHandler(
     conversationReader?.hrApprovalTriage
       ? {
           hrApprovalTriage: conversationReader.hrApprovalTriage.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const candidateEmailAi = hrCandidateEmailAi(
+    conversationReader?.hrCandidateEmailDraft
+      ? {
+          hrCandidateEmailDraft: conversationReader.hrCandidateEmailDraft.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -1427,6 +1460,11 @@ export function createRpcHandler(
     read: (input) => runtime.query<HrScorecardSummarySnapshot>('hr.recruiting.scorecard.summary_read', input, { actor, orgId }),
     record: (input) => runtime.execute('hr.recruiting.scorecard.summary_audit', input, { actor, orgId }),
   });
+  const hrCandidateEmailDraftPorts = (orgId: string, actor: UserActor): HrCandidateEmailDraftPorts => ({
+    read: (input) => runtime.query<HrCandidateEmailDraftSource>('hr.recruiting.email.draft_read', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+    record: (input) => runtime.execute('hr.recruiting.email.draft_audit', input, { actor, orgId }),
+  });
   const hrStage8dPorts = (orgId: string, actor: UserActor): HrStage8dPorts => ({
     readOneOnOneSource: (input) => runtime.query<HrOneOnOneAiSource>('hr.one_on_one.ai_source', input, { actor, orgId }),
     recordOneOnOneAudit: (input) => runtime.execute('hr.one_on_one.draft_audit', input, { actor, orgId }),
@@ -1442,6 +1480,15 @@ export function createRpcHandler(
   const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
     readSource: (input) => runtime.query<HrCertificateComplianceSource>('hr.certificates.compliance_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.certificates.compliance_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrEmployeeDocumentsPorts = (orgId: string, actor: UserActor): HrEmployeeDocumentsPorts => ({
+    readSource: (input) =>
+      runtime.query<HrEmployeeDocumentChecklistAiSource>('hr.employee_document.checklist_ai_source', input, {
+        actor,
+        orgId,
+      }),
+    recordAudit: (input) => runtime.execute('hr.employee_document.checklist_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrRecognitionDisciplinePorts = (orgId: string, actor: UserActor): HrRecognitionDisciplinePorts => ({
@@ -2073,6 +2120,10 @@ export function createRpcHandler(
         certificates: {
           list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
         },
+        employeeDocuments: {
+          list: os.hr.self.employeeDocuments.list.handler(hrQuery('hr.self.employee_document.list')),
+          submit: os.hr.self.employeeDocuments.submit.handler(hrCommand('hr.self.employee_document.submit')),
+        },
         recognitionDiscipline: {
           list: os.hr.self.recognitionDiscipline.list.handler(hrQuery('hr.self.recognition_discipline.list')),
           submitKudos: os.hr.self.recognitionDiscipline.submitKudos.handler(hrCommand('hr.self.kudos.submit')),
@@ -2174,6 +2225,28 @@ export function createRpcHandler(
           list: os.hr.attendance.holidays.list.handler(hrQuery('hr.attendance.holidays.list')),
           upsert: os.hr.attendance.holidays.upsert.handler(hrCommand('hr.attendance.holidays.upsert')),
           delete: os.hr.attendance.holidays.delete.handler(hrCommand('hr.attendance.holidays.delete')),
+        },
+        import: {
+          preview: os.hr.attendance.import.preview.handler(hrQuery('hr.attendance.import.preview')),
+          commit: os.hr.attendance.import.commit.handler(hrCommand('hr.attendance.import.commit')),
+          batches: os.hr.attendance.import.batches.handler(hrQuery('hr.attendance.import.batches')),
+          anomaliesBrief: os.hr.attendance.import.anomaliesBrief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateAttendanceImportAnomaliesBrief(
+                attendanceAnomaliesAi,
+                async () => {
+                  await runtime.query(
+                    'hr.attendance.import.batches',
+                    { ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}), limit: 1 },
+                    { actor, orgId },
+                  );
+                },
+                orgId,
+                actor.userId,
+                input,
+              ),
+            ),
+          ),
         },
       },
       onboarding: {
@@ -2305,6 +2378,27 @@ export function createRpcHandler(
             summarizeEmployeeCertificates(
               certificatesAi,
               hrCertificatesPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+      },
+      employeeDocuments: {
+        list: os.hr.employeeDocuments.list.handler(hrQuery('hr.employee_document.list')),
+        upsert: os.hr.employeeDocuments.upsert.handler(hrCommand('hr.employee_document.upsert')),
+        verify: os.hr.employeeDocuments.verify.handler(hrCommand('hr.employee_document.verify')),
+        revoke: os.hr.employeeDocuments.revoke.handler(hrCommand('hr.employee_document.revoke')),
+        checklist: os.hr.employeeDocuments.checklist.handler(hrQuery('hr.employee_document.checklist')),
+        checklistSummary: os.hr.employeeDocuments.checklistSummary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeDocumentsChecklist(
+              employeeDocumentsAi,
+              hrEmployeeDocumentsPorts(orgId, actor),
               runtime,
               orgId,
               actor,
@@ -2687,6 +2781,22 @@ export function createRpcHandler(
             return draft;
           }),
         ),
+        email: {
+          list: os.hr.recruiting.email.list.handler(hrQuery('hr.recruiting.email.list')),
+          send: os.hr.recruiting.email.send.handler(hrCommand('hr.recruiting.email.send')),
+          draft: os.hr.recruiting.email.draft.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateCandidateEmailDraft(
+                candidateEmailAi,
+                hrCandidateEmailDraftPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+              ),
+            ),
+          ),
+        },
       },
       minutesCopy: {
         list: os.hr.minutesCopy.list.handler(hrQuery('hr.minutes_copy.list')),
@@ -5469,6 +5579,18 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeCitEstimate: {
+      get: os.financeCitEstimate.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceCitEstimate>('finance.cit.estimate', input, { actor, orgId }))),
+      // The text is asked of the model outside any transaction, from the figures the worksheet read in the member's own one (their legal entities only); the model is told the worksheet's own result and nothing else.
+      explain: os.financeCitEstimate.explain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...ask } = input;
+          if (!financeCitEstimateAi.reader) return { ai: 'off' as const, text: null };
+          const estimate = await runtime.query<FinanceCitEstimate>('finance.cit.estimate', ask, { actor, orgId });
+          return explainCitEstimate(financeCitEstimateAi, orgId, actor.userId, estimate, lang ?? 'vi');
+        }),
+      ),
+    },
     supplierBank: {
       list: os.supplierBank.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.supplier_bank_account.list', input, { actor, orgId }))),
       add: os.supplierBank.add.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_bank_account.add', input, { actor, orgId }))),
@@ -7360,6 +7482,7 @@ export function createRpcHandler(
       task: {
         setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
         bulkUpdate: os.projects.task.bulkUpdate.handler(projectsCommand('projects.task.bulk_update')),
+        setCustomField: os.projects.task.setCustomField.handler(projectsCommand('projects.task.set_custom_field')),
         listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
         createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),
         setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
@@ -7407,6 +7530,12 @@ export function createRpcHandler(
         rename: os.projects.savedView.rename.handler(projectsCommand('projects.saved_view.rename')),
         setShared: os.projects.savedView.setShared.handler(projectsCommand('projects.saved_view.set_shared')),
         delete: os.projects.savedView.delete.handler(projectsCommand('projects.saved_view.delete')),
+      },
+      customFields: {
+        list: os.projects.customFields.list.handler(projectsQuery('projects.custom_field.list')),
+        create: os.projects.customFields.create.handler(projectsCommand('projects.custom_field.create')),
+        update: os.projects.customFields.update.handler(projectsCommand('projects.custom_field.update')),
+        archive: os.projects.customFields.archive.handler(projectsCommand('projects.custom_field.archive')),
       },
       settings: {
         get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),

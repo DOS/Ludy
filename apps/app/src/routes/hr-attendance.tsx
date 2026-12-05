@@ -26,6 +26,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
+import { HrAttendanceImportPanel } from '../components/hr-attendance-import-panel.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
 import { HrApprovalHubPanel } from '../components/hr-approval-hub-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
@@ -217,6 +218,7 @@ export function HrAttendancePage() {
   const [rollupResult, setRollupResult] = useState<HrAttendanceRollupResult | null>(null);
 
   const [adjustOpen, setAdjustOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [editingRow, setEditingRow] = useState<HrAdminAttendanceRow | null>(null);
   const [adjEmpId, setAdjEmpId] = useState('');
   const [adjDate, setAdjDate] = useState(() => vietnamToday(new Date()));
@@ -1016,22 +1018,42 @@ export function HrAttendancePage() {
       </Card>
 
       {/* Attendance Logs & Manual Adjustment */}
+      {importOpen && (
+        <HrAttendanceImportPanel
+          legalEntityId={activeEntityId}
+          onCommitted={refreshAttendance}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
+
       <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-logs-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold">{t('logsTitle', { count: String(logs.length) })}</h2>
               <p className="text-xs text-muted-foreground">{t('noLateFineNote')}</p>
             </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className={PHONE_TARGET}
-            onClick={openNewAdjust}
-            data-testid="hr-attendance-add-adjust"
-          >
-            {t('addAdjustBtn')}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={() => setImportOpen((prev) => !prev)}
+              data-testid="hr-attendance-open-import"
+            >
+              {t('import.openBtn')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={openNewAdjust}
+              data-testid="hr-attendance-add-adjust"
+            >
+              {t('addAdjustBtn')}
+            </Button>
+          </div>
         </div>
 
         {adjustOpen && (

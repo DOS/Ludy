@@ -14,6 +14,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import { kernelManifest, memberProfiles } from '@ludy/kernel';
 import {
+  HR_EMPLOYEE_DOCUMENT_ERASED_TITLE,
   HR_ERASED_NAME,
   HR_RETENTION_YEARS,
   auditValue,
@@ -957,6 +958,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', ['change_summary', 'previous_title', 'new_title', 'void_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'acknowledged_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_certificate', ['title', 'issuer', 'certificate_no', 'note', 'revoke_reason', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_document', ['erased_at', 'status', 'title', 'file_id', 'issuer', 'notes', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_recognition_discipline', ['status', 'revoked_at', 'revoked_by', 'title', 'summary', 'hearing_reference', 'revoke_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_key_result', ['last_checkin_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_objective', ['title', 'owner_employee_id', 'status', 'updated_at']),
@@ -1373,6 +1375,31 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
+    const erasedDocuments = await ctx.trx
+      .updateTable('ludy_hr.employee_document')
+      .set({
+        erased_at: sql`COALESCE(erased_at, ${ctx.now})`,
+        status: 'revoked',
+        title: HR_EMPLOYEE_DOCUMENT_ERASED_TITLE,
+        file_id: null,
+        issuer: null,
+        notes: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('erased_at', 'is', null),
+          eb('status', '!=', 'revoked'),
+          eb('title', '!=', HR_EMPLOYEE_DOCUMENT_ERASED_TITLE),
+          eb('file_id', 'is not', null),
+          eb('issuer', 'is not', null),
+          eb('notes', 'is not', null),
+        ]),
+      )
+      .returning('id')
+      .execute();
     const erasedRecognitionDiscipline = await ctx.trx
       .updateTable('ludy_hr.employee_recognition_discipline')
       .set({
@@ -1618,6 +1645,7 @@ export const employeeErase = defineCommand({
       erasedAddendums: erasedAddendums.length,
       erasedAssetHandovers: erasedAssets.length,
       erasedCertificates: erasedCertificates.length,
+      erasedDocuments: erasedDocuments.length,
       revokedKudos: revokedKudos.length,
       erasedRecognitionDiscipline: erasedRecognitionDiscipline.length,
       erasedOkrKeyResults: erasedOkrKeyResults.length,
@@ -1662,6 +1690,7 @@ export const employeeErase = defineCommand({
         'contract addendum summaries, titles and void reasons',
         'asset handover serial numbers and notes',
         'employee certificate details and notes',
+        'employee documents and file references',
         'employee recognition and discipline details and notes',
         'okr individual objective titles, ownership and check-in notes',
         'shift assignment notes and swap notes',

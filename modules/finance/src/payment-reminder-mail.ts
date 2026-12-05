@@ -64,6 +64,8 @@ export const zPaymentReminderMail = z.object({
   foreignTotals: z.array(zPaymentReminderForeignTotal).max(100).optional(),
   allForeignAmounts: z.boolean().optional(),
   payTo: zPaymentReminderPayTo.nullable(),
+  // The transfer note (#6709, reminder-memo.ts: `LN` and eight characters of a bank-safe alphabet), printed with the account when there is one. A mail made before it has none.
+  memo: z.string().regex(/^LN[A-HJ-NP-Z2-9]{8}$/).optional(),
 });
 export type PaymentReminderMail = z.infer<typeof zPaymentReminderMail>;
 export type PaymentReminderInvoice = z.infer<typeof zPaymentReminderInvoice>;
@@ -85,6 +87,7 @@ const LABELS = {
     bank: 'Ngân hàng',
     number: 'Số tài khoản',
     holder: 'Chủ tài khoản',
+    memo: 'Nội dung chuyển khoản',
     signoff: 'Trân trọng,',
     footer: (brand: string) => `Thư này được gửi qua ${brand}. Quý khách có thể trả lời thư này.`,
   },
@@ -104,6 +107,7 @@ const LABELS = {
     bank: 'Bank',
     number: 'Account number',
     holder: 'Account holder',
+    memo: 'Transfer note',
     signoff: 'Kind regards,',
     footer: (brand: string) => `This message was sent through ${brand}. You can reply to it.`,
   },
@@ -184,7 +188,14 @@ export function renderPaymentReminderMail(raw: unknown, context: { replyTo: stri
       : foreignSummary
         ? `${t.totalBooked}: ${totalText} (${t.includesForeign(foreignSummary)})`
         : `${t.totalBooked}: ${totalText}`;
-  const payLines = mail.payTo ? [`${t.bank}: ${oneLine(mail.payTo.bank)}`, `${t.number}: ${oneLine(mail.payTo.number, 40)}`, `${t.holder}: ${oneLine(mail.payTo.holder)}`] : [];
+  const payLines = mail.payTo
+    ? [
+        `${t.bank}: ${oneLine(mail.payTo.bank)}`,
+        `${t.number}: ${oneLine(mail.payTo.number, 40)}`,
+        `${t.holder}: ${oneLine(mail.payTo.holder)}`,
+        ...(mail.memo ? [`${t.memo}: ${mail.memo}`] : []),
+      ]
+    : [];
 
   const text = [
     mail.greeting,

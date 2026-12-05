@@ -1449,6 +1449,19 @@ export const HR_SCORECARD_RECOMMENDATIONS = ['strong_yes', 'yes', 'neutral', 'no
 export type HrScorecardRecommendation = (typeof HR_SCORECARD_RECOMMENDATIONS)[number];
 export const HR_JOB_OFFER_STATUSES = ['draft', 'approved', 'sent', 'accepted', 'declined', 'voided'] as const;
 export type HrJobOfferStatus = (typeof HR_JOB_OFFER_STATUSES)[number];
+export const HR_CANDIDATE_EMAIL_TEMPLATE_KINDS = ['interview_invite', 'rejection_thankyou', 'offer_letter'] as const;
+export type HrCandidateEmailTemplateKind = (typeof HR_CANDIDATE_EMAIL_TEMPLATE_KINDS)[number];
+export const HR_CANDIDATE_EMAIL_STATUSES = ['queued', 'sent', 'delivered', 'bounced', 'suppressed', 'failed'] as const;
+export type HrCandidateEmailStatus = (typeof HR_CANDIDATE_EMAIL_STATUSES)[number];
+export type HrCandidateEmailDeliveryTable = Refine<
+  G.HrCandidateEmailDeliveryTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    template_kind: ColumnType<HrCandidateEmailTemplateKind, HrCandidateEmailTemplateKind, G.NotGranted>;
+    status: ColumnType<HrCandidateEmailStatus, HrCandidateEmailStatus | undefined, G.NotGranted>;
+  },
+  'legal_entity_id'
+>;
 export const HR_INTERVIEW_BOOKING_LINK_STATUSES = ['active', 'booked', 'cancelled', 'expired'] as const;
 export type HrInterviewBookingLinkStatus = (typeof HR_INTERVIEW_BOOKING_LINK_STATUSES)[number];
 // Departments per legal entity (#3412): optional team structure with default pay_function.
@@ -1612,6 +1625,19 @@ export type HrCompOffEntryTable = Refine<
   {
     source_kind: ColumnType<HrCompOffSourceKind, HrCompOffSourceKind, never>;
     status: Generated<HrCompOffStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_ATTENDANCE_IMPORT_VENDOR_FORMATS = ['ronald_jack', 'zkteco', 'misa', 'generic'] as const;
+export type HrAttendanceImportVendorFormat = (typeof HR_ATTENDANCE_IMPORT_VENDOR_FORMATS)[number];
+export const HR_ATTENDANCE_IMPORT_BATCH_STATUSES = ['preview', 'committed', 'rejected'] as const;
+export type HrAttendanceImportBatchStatus = (typeof HR_ATTENDANCE_IMPORT_BATCH_STATUSES)[number];
+export type HrAttendanceImportBatchTable = Refine<
+  G.HrAttendanceImportBatchTable,
+  {
+    vendor_format: ColumnType<HrAttendanceImportVendorFormat, HrAttendanceImportVendorFormat, never>;
+    status: Generated<HrAttendanceImportBatchStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -1796,6 +1822,26 @@ export type HrEmployeeCertificateTable = Refine<
   {
     category: Generated<HrCertificateCategory>;
     status: Generated<HrCertificateStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_DOCUMENT_KINDS = [
+  'cccd_id',
+  'degree_certificate',
+  'health_check',
+  'tax_commitment_08',
+  'prior_decision',
+  'other',
+] as const;
+export type HrDocumentKind = (typeof HR_DOCUMENT_KINDS)[number];
+export const HR_DOCUMENT_STATUSES = ['valid', 'pending_review', 'expired', 'revoked'] as const;
+export type HrDocumentStatus = (typeof HR_DOCUMENT_STATUSES)[number];
+export type HrEmployeeDocumentTable = Refine<
+  G.HrEmployeeDocumentTable,
+  {
+    document_kind: HrDocumentKind;
+    status: Generated<HrDocumentStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2300,6 +2346,25 @@ export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number]
 export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'timeline', 'analytics'] as const;
 export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
 
+export const PROJECT_CUSTOM_FIELD_TYPES = [
+  'text',
+  'number',
+  'money',
+  'date',
+  'select',
+  'multi_select',
+  'url',
+  'checkbox',
+] as const;
+export type ProjectCustomFieldType = (typeof PROJECT_CUSTOM_FIELD_TYPES)[number];
+
+export type ProjectsProjectCustomFieldTable = Refine<
+  G.ProjectsProjectCustomFieldTable,
+  {
+    field_type: ColumnType<ProjectCustomFieldType, ProjectCustomFieldType, G.NotGranted>;
+  }
+>;
+
 export type ProjectsProjectGoalTable = Refine<
   G.ProjectsProjectGoalTable,
   {
@@ -2722,11 +2787,13 @@ type Refined = Tables<{
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
+  'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
+  'ludy_hr.candidate_email_delivery': HrCandidateEmailDeliveryTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
@@ -2734,6 +2801,7 @@ type Refined = Tables<{
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_document': HrEmployeeDocumentTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
@@ -2797,6 +2865,7 @@ type Refined = Tables<{
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
+  'ludy_projects.project_custom_field': ProjectsProjectCustomFieldTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
@@ -2806,6 +2875,7 @@ type Refined = Tables<{
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
+  'ludy_projects.project_task_field_value': G.ProjectsProjectTaskFieldValueTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;

@@ -8,6 +8,7 @@ import {
   type ProjectBoard,
   type ProjectBoardInput,
   type ProjectColumn,
+  type ProjectCustomFieldFilter,
   type ProjectCycleFilter,
   type ProjectSavedViewFilters,
   type ProjectSavedViewMode,
@@ -42,6 +43,7 @@ import { ProjectBoardView, type BoardColumnStatus } from '../components/project-
 import { ProjectTimelineView } from '../components/project-timeline.tsx';
 import { ProjectAcceptanceSignHandoff } from '../components/project-acceptance-sign-handoff.tsx';
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
+import { ProjectCustomFieldsDialog, ProjectCustomFieldsFilterPopover } from '../components/project-custom-fields-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
 import { ProjectDeliveryAnalyticsPanel } from '../components/project-delivery-analytics-panel.tsx';
 import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
@@ -469,6 +471,7 @@ export function buildProjectSavedViewFilters({
   labelFilters,
   milestoneFilter,
   cycleFilter,
+  customFieldFilters,
   positionId,
   includeCancelled,
   filters,
@@ -478,6 +481,7 @@ export function buildProjectSavedViewFilters({
   labelFilters: readonly string[];
   milestoneFilter: string;
   cycleFilter: ProjectCycleFilter;
+  customFieldFilters?: readonly ProjectCustomFieldFilter[];
   positionId: string;
   includeCancelled: boolean;
   filters: FilterAst;
@@ -502,6 +506,7 @@ export function buildProjectSavedViewFilters({
     ...(uniqueLabelIds.length > 0 ? { labelIds: uniqueLabelIds } : {}),
     ...(milestoneFilter ? { milestoneId: milestoneFilter } : {}),
     ...(cycleFilter.mode !== 'all' ? { cycleFilter } : {}),
+    ...(customFieldFilters && customFieldFilters.length > 0 ? { customFields: [...customFieldFilters] } : {}),
     ...(positionId ? { positionId } : {}),
     ...(includeCancelled ? { includeCancelled: true } : {}),
     ...(filters.all.length > 0 ? { bar: filters } : {}),
@@ -520,6 +525,7 @@ export function buildProjectBoardInput({
   labelFilter,
   labelFilters,
   milestoneFilter,
+  customFieldFilters,
   filters,
   sort,
 }: {
@@ -534,6 +540,7 @@ export function buildProjectBoardInput({
   labelFilter?: string;
   labelFilters?: readonly string[];
   milestoneFilter?: string;
+  customFieldFilters?: readonly ProjectCustomFieldFilter[];
   filters: FilterAst;
   sort: SavedViewSort | null;
 }): ProjectBoardInput {
@@ -567,6 +574,7 @@ export function buildProjectBoardInput({
     ...(effectiveIssueTypes !== undefined ? { issueType: effectiveIssueTypes } : {}),
     ...labelParams,
     ...(milestoneFilter ? { milestoneId: milestoneFilter } : {}),
+    ...(customFieldFilters && customFieldFilters.length > 0 ? { customFields: [...customFieldFilters] } : {}),
     ...(filters.all.length > 0 ? { filters } : {}),
     ...(sort ? { sort } : {}),
   };
@@ -635,6 +643,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const [issueTemplatesOpen, setIssueTemplatesOpen] = useState(false);
   const [createFromTemplateOpen, setCreateFromTemplateOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [customFieldsOpen, setCustomFieldsOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<ProjectTaskCard | null>(null);
   const [moveError, setMoveError] = useState<unknown>(null);
@@ -645,6 +654,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const [issueTypeFilters, setIssueTypeFilters] = useState<ProjectTaskIssueType[]>([]);
   const [labelFilters, setLabelFilters] = useState<string[]>([]);
   const [milestoneFilter, setMilestoneFilter] = useState('');
+  const [customFieldFilters, setCustomFieldFilters] = useState<ProjectCustomFieldFilter[]>([]);
   const [selectedMetricsCycleId, setSelectedMetricsCycleId] = useState('');
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   const [savedViewClearKey, setSavedViewClearKey] = useState(0);
@@ -669,6 +679,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     labelFilters,
     milestoneFilter,
     cycleFilter,
+    customFieldFilters,
     positionId: effectiveSavedPositionId,
     includeCancelled: effectiveSavedIncludeCancelled,
     filters,
@@ -684,6 +695,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     const nextLabelIds = next.filters.labelIds ?? [];
     const nextMilestoneId = next.filters.milestoneId ?? '';
     const nextCycleFilter = next.filters.cycleFilter ?? { mode: 'all' as const };
+    const nextCustomFieldFilters = next.filters.customFields ?? [];
     const nextPositionId = next.filters.positionId ?? '';
     const nextIncludeCancelled = next.filters.includeCancelled ?? false;
 
@@ -698,6 +710,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     setLabelFilters([...nextLabelIds]);
     setMilestoneFilter(nextMilestoneId);
     setCycleFilter(nextCycleFilter);
+    setCustomFieldFilters([...nextCustomFieldFilters]);
     setPositionId(nextPositionId);
     setIncludeCancelled(nextIncludeCancelled);
     setTimelinePositionId(nextPositionId);
@@ -726,12 +739,14 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     setMilestonesOpen(false);
     setIssueTemplatesOpen(false);
     setCreateFromTemplateOpen(false);
+    setCustomFieldsOpen(false);
     setGithubOpen(false);
     setCycleFilter({ mode: 'all' });
     setPriorityFilters([]);
     setIssueTypeFilters([]);
     setLabelFilters([]);
     setMilestoneFilter('');
+    setCustomFieldFilters([]);
     setSelectedMetricsCycleId('');
     setSelectedTaskIds([]);
     setSavedViewClearKey((n) => n + 1);
@@ -751,6 +766,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
       issueTemplatesOpen ||
       createFromTemplateOpen ||
       settingsOpen ||
+      customFieldsOpen ||
       githubOpen ||
       editingTask !== null;
     if (dialogOpen) return;
@@ -773,6 +789,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     issueTemplatesOpen,
     createFromTemplateOpen,
     settingsOpen,
+    customFieldsOpen,
     githubOpen,
     editingTask,
   ]);
@@ -797,6 +814,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     issueTypeFilters,
     labelFilters,
     milestoneFilter,
+    customFieldFilters,
     filters: applied,
     sort,
   });
@@ -878,6 +896,16 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
       });
     }
   }, [boardQuery.data?.labels, labelFilters]);
+  useEffect(() => {
+    const boardCustomFields = boardQuery.data?.customFields;
+    if (customFieldFilters.length > 0 && boardCustomFields) {
+      const validIds = new Set(boardCustomFields.map((cf) => cf.id));
+      setCustomFieldFilters((prev) => {
+        const next = prev.filter((item) => validIds.has(item.fieldId));
+        return next.length === prev.length ? prev : next;
+      });
+    }
+  }, [boardQuery.data?.customFields, customFieldFilters]);
   const cycleMetricsQuery = useQuery({
     ...orpc.projects.cycleMetrics.queryOptions({
       input: {
@@ -1008,7 +1036,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     priorityFilters.length > 0 ||
     issueTypeFilters.length > 0 ||
     labelFilters.length > 0 ||
-    Boolean(milestoneFilter);
+    Boolean(milestoneFilter) ||
+    customFieldFilters.length > 0;
   const pct = projectCompletionPct(openCount, doneCount);
   const showSeatHint = hasUnseatedTeamMembers(board);
 
@@ -1484,7 +1513,15 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                     </div>
                   )}
 
-                  {(priorityFilters.length > 0 || issueTypeFilters.length > 0 || labelFilters.length > 0 || milestoneFilter) && (
+                  {(board.customFields?.length ?? 0) > 0 && (
+                    <ProjectCustomFieldsFilterPopover
+                      fields={board.customFields ?? []}
+                      value={customFieldFilters}
+                      onChange={setCustomFieldFilters}
+                    />
+                  )}
+
+                  {(priorityFilters.length > 0 || issueTypeFilters.length > 0 || labelFilters.length > 0 || milestoneFilter || customFieldFilters.length > 0) && (
                     <Button
                       type="button"
                       variant="ghost"
@@ -1494,6 +1531,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                         setIssueTypeFilters([]);
                         setLabelFilters([]);
                         setMilestoneFilter('');
+                        setCustomFieldFilters([]);
                         setSavedViewClearKey((n) => n + 1);
                       }}
                       data-testid="project-software-filters-clear"
@@ -1653,6 +1691,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
             labels={board.labels ?? []}
             milestones={board.milestones ?? []}
             issueTemplates={board.issueTemplates ?? []}
+            customFields={board.customFields ?? []}
             canEdit={project.canWrite}
             includeCancelled={effectiveIncludeCancelled}
             creatingTask={createTask.isPending}
@@ -1731,6 +1770,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
               milestones={board.milestones ?? []}
               cycles={cyclesQuery.data?.cycles ?? []}
               labels={board.labels ?? []}
+              customFields={board.customFields ?? []}
               cyclesEnabled={cyclesEnabled}
               onClearSelection={() => {
                 setSelectedTaskIds([]);
@@ -1778,6 +1818,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         cycles={cyclesQuery.data?.cycles ?? []}
         labels={board.labels ?? []}
         milestones={board.milestones ?? []}
+        customFields={board.customFields ?? []}
         open={editingTask !== null}
         onOpenChange={(next) => {
           if (!next) setEditingTask(null);
@@ -1801,6 +1842,16 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
           setSettingsOpen(false);
           setGithubOpen(true);
         }}
+        onOpenCustomFields={() => {
+          setSettingsOpen(false);
+          setCustomFieldsOpen(true);
+        }}
+      />
+      <ProjectCustomFieldsDialog
+        open={customFieldsOpen}
+        onOpenChange={setCustomFieldsOpen}
+        projectId={project.id}
+        canManage={project.canManage && project.status !== 'archived'}
       />
       <ProjectGithubSettingsDialog
         open={githubOpen}

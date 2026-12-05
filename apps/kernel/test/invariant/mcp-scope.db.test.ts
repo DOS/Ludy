@@ -88,6 +88,10 @@ const REACHABLE = [
   // grant's owner or admin only. Its projection pins (an id and a plain-line name per Page; no connection, token, platform id, status or other provider's channel; another org's Pages never) are in the DB test
   // engage-mcp-results.db.test.ts.
   'ads.mcp.pages:ludy.read',
+  // The Ads draft read for Uy (#6708, owner decision 2026-12-05; graduated from ADS_READS in step 1): for a company grant's owner or admin only, lists non-discarded campaign drafts (`draft`, `waiting`, `approved`)
+  // with currency, decimal budgets, `hasProposal`, and `{ code, severity, field }` validation issues, `tainted: true`; omits `created_by`, `targeting`, `variants`, `link_url`, `media_file_id`, `proposal_id`,
+  // `ad_campaign_request` prompts, credentials, platform account IDs, and discarded drafts. Pinned in test/invariant/mcp-ads-drafts.db.test.ts.
+  'ads.mcp.drafts:ludy.read',
   // The kernel read of the org chart's active seats (#4369, follow-up of #4148; step 3 of the three-step landing, #4412 and #4413 before it): the ids a proposed follow-up task names as `assigneePositionId`, for a
   // company grant's owner or admin only. Its projection pins (an id and a plain-line title per seat; no holder, role, module, job description or reporting line; paused and archived seats and other orgs' never) are
   // in the DB test engage-mcp-results.db.test.ts. Named `kernel.mcp.*` like the conversation reads, so the check below that keeps the screens' own `kernel.*` queries out of a grant's reach still holds.
@@ -100,12 +104,14 @@ const REACHABLE = [
   // actorOrigin; all tainted) for a company grant's owner or admin holding `ludy.engage.write` only; never private notes, member names/emails, raw actor ids, unlisted kinds, or another org's records.
   // Pinned in test/invariant/mcp-party-timeline.db.test.ts.
   'kernel.mcp.party_timeline:ludy.read',
-  // The CRM records: deals and quotes for every role (the CRM tables carry the org policy only, so a member-bound grant reads the whole org's, as that member does in the app); the bookings, a guest's
-  // contact details, for a company grant only. Pinned in engage-mcp-crm.db.test.ts.
+  // The CRM records: deals, quotes and sales orders for every role (the CRM tables carry the org policy only, so a member-bound grant reads the whole org's, as that member does in the app); the bookings, a guest's
+  // contact details, for a company grant only. Pinned in engage-mcp-crm.db.test.ts and mcp-sales-orders.db.test.ts.
   'crm.mcp.deals:ludy.read',
   'crm.mcp.deal:ludy.read',
   'crm.mcp.quotes:ludy.read',
   'crm.mcp.quote:ludy.read',
+  'crm.mcp.sales_orders:ludy.read',
+  'crm.mcp.sales_order:ludy.read',
   'crm.mcp.bookings:ludy.read',
   // The free times of the booking event types (#6490), for a company grant's owner or admin only: per active type its id, slug, title, duration, assignment, location kind, the lead host's zone and at most three
   // free slots, the slots the public booking page offers; never a host or co-host id, a location value, a description, a booking, a guest or a busy event. Pinned in engage-mcp-crm.db.test.ts.
@@ -191,7 +197,13 @@ const EMAIL_READS: readonly string[] = [
   'email.mcp.change_requests:ludy.read',
 ];
 
+// Graduated into REACHABLE in #6708 step 1.
+const ADS_READS: readonly string[] = [];
+
 // Graduated into REACHABLE in #6625 step 1.
+
+// Graduated into REACHABLE in #6707 step 1; pinned in test/invariant/mcp-sales-orders.db.test.ts.
+const CRM_READS: readonly string[] = [];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -302,7 +314,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);

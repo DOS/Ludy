@@ -36,6 +36,11 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'attendance_log_id', 'kind', 'attendance_date', 'requested_check_in', 'requested_check_out', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
         { reason: 'pii', decision_note: 'pii' },
       ),
+      // Attendance machine Excel/CSV punch import batches (#6673 Stage 12D): biometric-free batch metadata & SHA-256 idempotency.
+      attendance_import_batch: columns(
+        ['org_id', 'id', 'legal_entity_id', 'vendor_format', 'file_sha256', 'period_month', 'total_rows', 'matched_employees', 'imported_logs', 'skipped_duplicates', 'anomaly_count', 'error_count', 'status', 'imported_by', 'committed_at', 'created_at', 'updated_at'],
+        { source_filename: 'pii' },
+      ),
       // Daily attendance check-in/out logs (#4447 Stage 5C, #5423 Stage 8B): note is optional free-text cleared on employee erasure; geofence columns store pass/out-of-zone summary only (zero coordinates or BSSID).
       attendance_log: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'geofence_id', 'geofence_status', 'geofence_distance_meters', 'wifi_verified', 'checkout_geofence_status', 'checkout_distance_meters', 'checkout_wifi_verified', 'exception_status', 'exception_decided_by', 'exception_decided_at', 'created_by', 'created_at', 'updated_at'],
@@ -92,6 +97,33 @@ export const hrManifest = defineModule({
           cv_filename: 'pii',
           expected_wage: 'sensitive',
           agreed_wage: 'sensitive',
+        },
+      ),
+      // Lightweight recruiting candidate email delivery log (#6672 Stage 12C): owner/admin only; recipient_email, subject, body_preview, and failure_reason scrubbed on candidate PDPL erase.
+      candidate_email_delivery: columns(
+        [
+          'org_id',
+          'legal_entity_id',
+          'id',
+          'candidate_id',
+          'opening_id',
+          'template_kind',
+          'include_booking_link',
+          'outbox_id',
+          'provider_message_id',
+          'status',
+          'sent_by',
+          'sent_at',
+          'erased_at',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          recipient_email: 'contact',
+          subject: 'pii',
+          body_preview: 'pii',
+          failure_reason: 'pii',
         },
       ),
       // Append-only stage-entry transition history for recruiting funnel BI (#4487): internal IDs and stage codes only, readable by owners and admins only.
@@ -160,6 +192,27 @@ export const hrManifest = defineModule({
       employee_certificate: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', issuer: 'pii', certificate_no: 'pii', note: 'pii', revoke_reason: 'pii' },
+      ),
+      // Employee document vault & onboarding mandatory file checklist (#6670 Stage 12A S12-1): owners/admins manage, linked active employee submits/updates pending uploads.
+      employee_document: columns(
+        [
+          'org_id',
+          'legal_entity_id',
+          'id',
+          'employee_id',
+          'uploaded_by',
+          'document_kind',
+          'file_id',
+          'issued_on',
+          'expires_on',
+          'status',
+          'reviewed_by',
+          'reviewed_at',
+          'erased_at',
+          'created_at',
+          'updated_at',
+        ],
+        { title: 'pii', issuer: 'pii', notes: 'pii' },
       ),
       // Employee self-service profile and bank-account change requests (#6515 Stage 11C S11-3): linked employee submits/cancels, HR owner/admin reviews (with step-up MFA on bank_account approval).
       employee_profile_change_request: columns(
@@ -553,6 +606,7 @@ export const hrManifest = defineModule({
     { type: 'hr.approval_delegation', table: 'approval_delegation', legalEntityScoped: true, audit: 'command' },
     // Daily attendance logs, correction requests, and office QR config (#4447 Stage 5C, #6009 Stage 9A).
     { type: 'hr.attendance_correction_request', table: 'attendance_correction_request', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.attendance_import_batch', table: 'attendance_import_batch', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_log', table: 'attendance_log', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_qr_config', table: 'attendance_qr_config', legalEntityScoped: true, audit: 'command' },
     // Employee business trip requests and post-trip expense reimbursements (#4527 Stage 6B, #5420 Stage 8A).
@@ -560,6 +614,7 @@ export const hrManifest = defineModule({
     { type: 'hr.business_trip_request', table: 'business_trip_request', legalEntityScoped: true, audit: 'command' },
     // Lightweight recruiting candidates and job openings (#3425): edited by owners and admins, audited as commands.
     { type: 'hr.candidate', table: 'candidate', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.candidate_email_delivery', table: 'candidate_email_delivery', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.comp_off_entry', table: 'comp_off_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.contract_addendum', table: 'contract_addendum', legalEntityScoped: true, audit: 'command' },
     // Departments per legal entity (#3412): edited and archived by commands, so it is their audit target.
@@ -567,6 +622,7 @@ export const hrManifest = defineModule({
     { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_certificate', table: 'employee_certificate', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employee_document', table: 'employee_document', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_profile_change_request', table: 'employee_profile_change_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_recognition_discipline', table: 'employee_recognition_discipline', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employment_letter_request', table: 'employment_letter_request', legalEntityScoped: true, audit: 'command' },

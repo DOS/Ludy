@@ -65,6 +65,10 @@ import { SeveranceCalculatorPanel } from '../components/hr-severance-panel.tsx';
 import { HrAddendumPanel, HrAssetsLedgerPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
 import { HrCertificatesWorkspace, HrEmployeeCertificatesPanel } from '../components/hr-certificates-panels.tsx';
 import {
+  HrEmployeeDocumentsPanel,
+  HrEmployeeDocumentsWorkspace,
+} from '../components/hr-employee-documents-panels.tsx';
+import {
   HrEmployeeRecognitionDisciplinePanel,
   HrRecognitionDisciplineWorkspace,
 } from '../components/hr-recognition-discipline-panels.tsx';
@@ -1919,6 +1923,7 @@ export function Detail({
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [certificatesOpen, setCertificatesOpen] = useState(false);
+  const [documentsOpen, setDocumentsOpen] = useState(false);
   const [recognitionDisciplineOpen, setRecognitionDisciplineOpen] = useState(false);
   const [offboardingOpen, setOffboardingOpen] = useState(false);
   const [localRenewal, setLocalRenewal] = useState<{ employeeId: string; mode?: HrContractRenewalMode } | null>(null);
@@ -2412,6 +2417,16 @@ export function Detail({
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
+              aria-pressed={documentsOpen}
+              onClick={() => setDocumentsOpen((v) => !v)}
+              data-testid="hr-documents-toggle"
+            >
+              {t('documents.toggle')}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
               aria-pressed={recognitionDisciplineOpen}
               onClick={() => setRecognitionDisciplineOpen((v) => !v)}
               data-testid="hr-recognition-discipline-toggle"
@@ -2456,6 +2471,7 @@ export function Detail({
           {timelineOpen && <HrCareerTimelinePanel employeeId={e.id} />}
           {assetsOpen && <HrAssetsPanel employeeId={e.id} active={active} />}
           {certificatesOpen && <HrEmployeeCertificatesPanel employeeId={e.id} active={active} />}
+          {documentsOpen && <HrEmployeeDocumentsPanel employeeId={e.id} active={active} />}
           {recognitionDisciplineOpen && (
             <HrEmployeeRecognitionDisciplinePanel employeeId={e.id} active={active} />
           )}
@@ -3133,6 +3149,7 @@ export function HrEmployeesPage() {
         <>
           <HrAssetsLedgerPanel onOpenEmployee={(id) => setOpen(id)} />
           <HrCertificatesWorkspace employees={allRows} entities={entities} />
+          <HrEmployeeDocumentsWorkspace employees={allRows} entities={entities} />
           <HrRecognitionDisciplineWorkspace employees={allRows} entities={entities} />
           <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
           <HrOkrPanel mode="manager" />

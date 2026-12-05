@@ -21,6 +21,14 @@ import {
   zContactProfileSuggestions,
 } from './contact-profile.ts';
 import {
+  zHrCandidateEmailDeliveryView,
+  zHrCandidateEmailDraftAsk,
+  zHrCandidateEmailDraftResult,
+  zHrCandidateEmailList,
+  zHrCandidateEmailSend,
+  zHrCandidateEmailSendResult,
+} from './hr-stage12c.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -333,6 +341,14 @@ import {
   zHrAttendanceCorrectionRef,
   zHrAttendanceCorrectionView,
   zHrAttendanceExceptionDecide,
+  zHrAttendanceImportAnomaliesBriefAsk,
+  zHrAttendanceImportAnomaliesBriefResult,
+  zHrAttendanceImportBatchesAsk,
+  zHrAttendanceImportBatchesResult,
+  zHrAttendanceImportCommitInput,
+  zHrAttendanceImportCommitResult,
+  zHrAttendanceImportPreviewInput,
+  zHrAttendanceImportPreviewResult,
   zHrAttendanceList,
   zHrAttendanceListResult,
   zHrAttendanceLogView,
@@ -523,6 +539,21 @@ import {
   zHrSelfCertificateListAsk,
   zHrSelfCertificateListResult,
 } from './hr-certificates.ts';
+import {
+  zHrEmployeeDocumentChecklistAsk,
+  zHrEmployeeDocumentChecklistResult,
+  zHrEmployeeDocumentChecklistSummaryAsk,
+  zHrEmployeeDocumentChecklistSummaryResult,
+  zHrEmployeeDocumentList,
+  zHrEmployeeDocumentListResult,
+  zHrEmployeeDocumentRevoke,
+  zHrEmployeeDocumentUpsert,
+  zHrEmployeeDocumentVerify,
+  zHrEmployeeDocumentWriteResult,
+  zHrSelfEmployeeDocumentListAsk,
+  zHrSelfEmployeeDocumentListResult,
+  zHrSelfEmployeeDocumentSubmit,
+} from './hr-employee-documents.ts';
 import {
   zHrDisciplineExpunge,
   zHrRecognitionDisciplineCreate,
@@ -968,6 +999,10 @@ export const hrContract = {
     certificates: {
       list: oc.input(zHrSelfCertificateListAsk).output(zHrSelfCertificateListResult),
     },
+    employeeDocuments: {
+      list: oc.input(zHrSelfEmployeeDocumentListAsk).output(zHrSelfEmployeeDocumentListResult),
+      submit: oc.input(zHrSelfEmployeeDocumentSubmit).output(zHrEmployeeDocumentWriteResult),
+    },
     recognitionDiscipline: {
       list: oc.input(zHrSelfRecognitionDisciplineAsk).output(zHrSelfRecognitionDisciplineResult),
       submitKudos: oc.input(zHrSelfKudosSubmit).output(zHrRecognitionDisciplineWriteResult),
@@ -1058,6 +1093,12 @@ export const hrContract = {
       upsert: oc.input(zHrOrgHolidayUpsert).output(zHrOrgHolidayOverrideView),
       delete: oc.input(zHrOrgHolidayDelete).output(zHrOrgHolidayDeleteResult),
     },
+    import: {
+      preview: oc.input(zHrAttendanceImportPreviewInput).output(zHrAttendanceImportPreviewResult),
+      commit: oc.input(zHrAttendanceImportCommitInput).output(zHrAttendanceImportCommitResult),
+      batches: oc.input(zHrAttendanceImportBatchesAsk).output(zHrAttendanceImportBatchesResult),
+      anomaliesBrief: oc.input(zHrAttendanceImportAnomaliesBriefAsk).output(zHrAttendanceImportAnomaliesBriefResult),
+    },
   },
   onboarding: {
     list: oc.input(zHrOnboardingList).output(z.array(zHrOnboardingSubmissionView)),
@@ -1132,6 +1173,16 @@ export const hrContract = {
     complianceSummary: oc
       .input(zHrCertificateComplianceSummaryAsk)
       .output(zHrCertificateComplianceSummaryResult),
+  },
+  employeeDocuments: {
+    list: oc.input(zHrEmployeeDocumentList).output(zHrEmployeeDocumentListResult),
+    upsert: oc.input(zHrEmployeeDocumentUpsert).output(zHrEmployeeDocumentWriteResult),
+    verify: oc.input(zHrEmployeeDocumentVerify).output(zHrEmployeeDocumentWriteResult),
+    revoke: oc.input(zHrEmployeeDocumentRevoke).output(zHrEmployeeDocumentWriteResult),
+    checklist: oc.input(zHrEmployeeDocumentChecklistAsk).output(zHrEmployeeDocumentChecklistResult),
+    checklistSummary: oc
+      .input(zHrEmployeeDocumentChecklistSummaryAsk)
+      .output(zHrEmployeeDocumentChecklistSummaryResult),
   },
   recognitionDiscipline: {
     list: oc.input(zHrRecognitionDisciplineList).output(zHrRecognitionDisciplineListResult),
@@ -1361,6 +1412,11 @@ export const hrContract = {
     brief: oc.input(zHrRecruitingBriefAsk).output(zHrRecruitingBriefResult),
     analytics: oc.input(zHrRecruitingAnalyticsQuery).output(zHrRecruitingAnalyticsResult),
     inviteDraft: oc.input(zHrInviteDraftAsk).output(zHrInviteDraftResult),
+    email: {
+      list: oc.input(zHrCandidateEmailList).output(z.array(zHrCandidateEmailDeliveryView)),
+      send: oc.input(zHrCandidateEmailSend).output(zHrCandidateEmailSendResult),
+      draft: oc.input(zHrCandidateEmailDraftAsk).output(zHrCandidateEmailDraftResult),
+    },
   },
   // ADR-0063 (#5914): frozen HR copies of published interview or 1:1 meeting minutes (owner/admin only, sensitive reads).
   minutesCopy: {
