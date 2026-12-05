@@ -2516,8 +2516,8 @@ export interface HrAttendanceImportBatchTable {
   anomaly_count: Generated<number>;
   error_count: Generated<number>;
   status: Generated<string>;
-  imported_by: ColumnType<string | null, string | null | undefined, NotGranted>;
-  committed_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  imported_by: ColumnType<string | null, string | null, NotGranted>;
+  committed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
