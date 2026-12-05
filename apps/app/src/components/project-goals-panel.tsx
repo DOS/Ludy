@@ -350,7 +350,7 @@ export function ProjectGoalsPanel() {
 
     const trimmedQuarter = quarter.trim();
     if (trimmedQuarter && !PROJECT_GOAL_QUARTER_RE.test(trimmedQuarter)) {
-      setFormValidationError(t('goals.quarterLabel'));
+      setFormValidationError(t('goals.quarterInvalid'));
       return;
     }
 
@@ -583,13 +583,13 @@ export function ProjectGoalsPanel() {
                         <span className="text-muted-foreground tabular-nums">
                           {goal.progressMode === 'auto_tasks'
                             ? t('goals.progressTasksCount', {
-                                done: String(goal.visibleDoneCount),
-                                total: String(goal.visibleTotalCount),
+                                done: goal.visibleDoneCount,
+                                total: goal.visibleTotalCount,
                               })
                             : goal.progressMode === 'auto_milestones'
                               ? t('goals.progressMilestonesCount', {
-                                  done: String(goal.visibleDoneCount),
-                                  total: String(goal.visibleTotalCount),
+                                  done: goal.visibleDoneCount,
+                                  total: goal.visibleTotalCount,
                                 })
                               : t('goals.progressManualLabel')}
                         </span>

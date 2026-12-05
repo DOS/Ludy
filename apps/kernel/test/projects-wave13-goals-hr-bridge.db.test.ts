@@ -220,6 +220,22 @@ suite('Projects Wave 13 Slice 1: Real HR OKR Contract Bridge & Toggle-Off Fallba
     expect(updated.goal.hrOkrObjectiveId).toBe(companyObjId);
     expect(updated.goal.hrOkrKeyResultId).toBe(companyKrId);
 
+    // Pure detach of only hrOkrKeyResultId: null works while HR is OFF, keeping hrOkrObjectiveId
+    const krDetached = await exec<ProjectGoalMutateResult>(owner, 'projects.goal.update', {
+      goalId: companyGoalId,
+      hrOkrKeyResultId: null,
+    });
+    expect(krDetached.goal.hrOkrObjectiveId).toBe(companyObjId);
+    expect(krDetached.goal.hrOkrKeyResultId).toBeNull();
+
+    // Full detach of hrOkrObjectiveId: null while HR is OFF also clears cleanly
+    const objDetached = await exec<ProjectGoalMutateResult>(owner, 'projects.goal.update', {
+      goalId: companyGoalId,
+      hrOkrObjectiveId: null,
+    });
+    expect(objDetached.goal.hrOkrObjectiveId).toBeNull();
+    expect(objDetached.goal.hrOkrKeyResultId).toBeNull();
+
     const standalone = await exec<ProjectGoalMutateResult>(owner, 'projects.goal.create', {
       title: 'Standalone Goal While HR Off',
     });

@@ -42,6 +42,7 @@ import {
   assertCanManage,
   assertNotArchived,
   assertOrgMembers,
+  canManageProject,
   descriptionOf,
   loadProject,
   memberProfilesMap,
@@ -399,7 +400,7 @@ async function computeGoalRollupsAndViews(
       canUnlink:
         row.status !== 'archived' &&
         l.project_status !== 'archived' &&
-        (ctx.role === 'owner' || ctx.role === 'admin' || (ctx.role === 'member' && l.project_owner_user_id === userId)),
+        canManageProject(ctx.role, userId, l.project_owner_user_id),
       createdAt: new Date(l.created_at).toISOString(),
     }));
 
@@ -583,7 +584,7 @@ export const projectsSettingsGoalsToggle = defineCommand({
         .updateTable('ludy_kernel.tenant')
         .set({ projects_goals_enabled: input.enabled })
         .where('org_id', '=', ctx.orgId)
-        .execute();
+        .executeTakeFirst();
     }
     ctx.audit({ goalsEnabled: input.enabled, previous });
     return {
@@ -752,12 +753,15 @@ export const projectGoalCreate = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow();
 
+    const auditedQuarter = input.quarter ?? null;
+    const auditedStatus = input.status ?? 'active';
+    const auditedProgressMode = input.progressMode ?? 'auto_tasks';
     ctx.audit({
       goalId: created.id,
       title: auditValue(PROJECT_GOAL, 'title', input.title),
-      quarter: input.quarter ?? null,
-      status: input.status ?? 'active',
-      progressMode: input.progressMode ?? 'auto_tasks',
+      quarter: auditedQuarter,
+      status: auditedStatus,
+      progressMode: auditedProgressMode,
       hrOkrObjectiveId: bridge.objectiveId,
       hrOkrKeyResultId: bridge.keyResultId,
     });
@@ -805,7 +809,8 @@ export const projectGoalUpdate = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên hoặc chủ sở hữu mục tiêu mới sửa được mục tiêu này');
     }
 
-    const ownerChanged = input.ownerUserId !== undefined && input.ownerUserId !== existing.owner_user_id;
+    const nextOwnerUserId = input.ownerUserId;
+    const ownerChanged = nextOwnerUserId !== undefined && nextOwnerUserId !== existing.owner_user_id;
     if (ownerChanged && !canReassignGoalOwner(ctx, existing, userId)) {
       throw new DomainError(
         'FORBIDDEN',
@@ -814,8 +819,8 @@ export const projectGoalUpdate = defineCommand({
       );
     }
 
-    if (ownerChanged && input.ownerUserId !== null) {
-      await assertOrgMembers(ctx.trx, ctx.orgId, [input.ownerUserId]);
+    if (nextOwnerUserId !== undefined && nextOwnerUserId !== existing.owner_user_id && nextOwnerUserId !== null) {
+      await assertOrgMembers(ctx.trx, ctx.orgId, [nextOwnerUserId]);
     }
 
     let nextHrObjectiveId = existing.hr_okr_objective_id;
@@ -840,9 +845,13 @@ export const projectGoalUpdate = defineCommand({
           nextHrObjectiveId = existing.hr_okr_objective_id;
         }
       }
-      const bridgeChanged =
-        nextHrObjectiveId !== existing.hr_okr_objective_id || nextHrKeyResultId !== existing.hr_okr_key_result_id;
-      if (bridgeChanged && (nextHrObjectiveId !== null || nextHrKeyResultId !== null)) {
+      const objectiveChanged = nextHrObjectiveId !== existing.hr_okr_objective_id;
+      const keyResultChanged = nextHrKeyResultId !== existing.hr_okr_key_result_id;
+      const needsHrValidation =
+        (objectiveChanged && nextHrObjectiveId !== null) ||
+        (keyResultChanged && nextHrKeyResultId !== null) ||
+        (objectiveChanged && nextHrKeyResultId !== null);
+      if (needsHrValidation) {
         const bridge = await resolveHrOkrBridgeIds(ctx, nextHrObjectiveId, nextHrKeyResultId);
         nextHrObjectiveId = bridge.objectiveId;
         nextHrKeyResultId = bridge.keyResultId;
@@ -861,7 +870,9 @@ export const projectGoalUpdate = defineCommand({
         ...(input.manualProgressPct !== undefined
           ? { manual_progress_pct: formatGoalPct(money(input.manualProgressPct)) }
           : {}),
-        ...(ownerChanged ? { owner_user_id: input.ownerUserId } : {}),
+        ...(nextOwnerUserId !== undefined && nextOwnerUserId !== existing.owner_user_id
+          ? { owner_user_id: nextOwnerUserId }
+          : {}),
         ...(hrFieldsTouched
           ? {
               hr_okr_objective_id: nextHrObjectiveId,
@@ -872,13 +883,15 @@ export const projectGoalUpdate = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
-      .execute();
+      .executeTakeFirst();
 
+    const auditedStatus = input.status ?? existing.status;
+    const auditedProgressMode = input.progressMode ?? existing.progress_mode;
     ctx.audit({
       goalId: existing.id,
       ...(input.title !== undefined ? { title: auditValue(PROJECT_GOAL, 'title', input.title) } : {}),
-      status: input.status ?? existing.status,
-      progressMode: input.progressMode ?? existing.progress_mode,
+      status: auditedStatus,
+      progressMode: auditedProgressMode,
       hrOkrObjectiveId: nextHrObjectiveId,
       hrOkrKeyResultId: nextHrKeyResultId,
     });
@@ -1028,7 +1041,7 @@ export const projectGoalUnlink = defineCommand({
   writes: [tableWrite(TABLES, 'ludy_projects', 'project_goal_link', ['org_id', 'id', 'project_id'])],
   target: (input) =>
     'linkId' in input
-      ? { type: 'projects.project_goal', id: input.linkId }
+      ? { type: 'projects.project_goal_link', id: input.linkId }
       : { type: 'projects.project_goal', id: input.goalId },
   handler: async (ctx, input): Promise<ProjectGoalUnlinkResult> => {
     const userId = userOf(ctx.actor);
@@ -1058,6 +1071,18 @@ export const projectGoalUnlink = defineCommand({
 
     const project = await loadProject(ctx.trx, ctx.orgId, linkRow.project_id, true);
     assertCanManage(ctx, project, userId);
+    assertNotArchived(project);
+
+    const goal = await ctx.trx
+      .selectFrom('ludy_projects.project_goal')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', linkRow.goal_id)
+      .executeTakeFirst();
+    if (!goal) throw goalNotFound();
+    if (goal.status === 'archived') {
+      throw new DomainError('PROJECT_GOAL_ARCHIVED', 409, 'Không thể gỡ liên kết của mục tiêu đã lưu trữ');
+    }
 
     await ctx.trx
       .deleteFrom('ludy_projects.project_goal_link')

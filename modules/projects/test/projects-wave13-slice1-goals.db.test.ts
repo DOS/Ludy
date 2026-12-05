@@ -297,26 +297,29 @@ suite('Projects Pro Wave 13 Slice 1: Unified Goals / OKR Bridge & Org Toggle (#6
     });
 
     // Milestones on Org Project (1 completed, 1 open, 1 archived)
-    const { milestoneId: msDoneId } = await exec<ProjectMilestoneMutateResult>(rt, memberA.userId, org.orgId, 'projects.milestone.create', {
+    const { milestone: msDone } = await exec<ProjectMilestoneMutateResult>(rt, memberA.userId, org.orgId, 'projects.milestone.create', {
       projectId: orgProjId,
       name: 'M1 Done',
     });
+    const msDoneId = msDone.id;
     await exec(rt, memberA.userId, org.orgId, 'projects.milestone.update', {
       projectId: orgProjId,
       milestoneId: msDoneId,
       status: 'completed',
     });
-    const { milestoneId: msOpenId } = await exec<ProjectMilestoneMutateResult>(rt, memberA.userId, org.orgId, 'projects.milestone.create', {
+    const { milestone: msOpen } = await exec<ProjectMilestoneMutateResult>(rt, memberA.userId, org.orgId, 'projects.milestone.create', {
       projectId: orgProjId,
       name: 'M2 Open',
     });
-    const { milestoneId: msArchivedId } = await exec<ProjectMilestoneMutateResult>(
+    const msOpenId = msOpen.id;
+    const { milestone: msArchived } = await exec<ProjectMilestoneMutateResult>(
       rt,
       memberA.userId,
       org.orgId,
       'projects.milestone.create',
       { projectId: orgProjId, name: 'M3 Archived' },
     );
+    const msArchivedId = msArchived.id;
     await exec(rt, memberA.userId, org.orgId, 'projects.milestone.update', {
       projectId: orgProjId,
       milestoneId: msArchivedId,
@@ -435,7 +438,7 @@ suite('Projects Pro Wave 13 Slice 1: Unified Goals / OKR Bridge & Org Toggle (#6
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Owner links privProjId
-    await exec<ProjectGoalLinkResult>(rt, owner.userId, org.orgId, 'projects.goal.link', {
+    const lPriv = await exec<ProjectGoalLinkResult>(rt, owner.userId, org.orgId, 'projects.goal.link', {
       goalId: autoTasksGoalId,
       projectId: privProjId,
     });
@@ -476,6 +479,19 @@ suite('Projects Pro Wave 13 Slice 1: Unified Goals / OKR Bridge & Org Toggle (#6
     expect(memberBAutoTasks.computedProgressPct).toBe('66.67');
     expect(memberBAutoTasks.links.every((l) => l.projectId === orgProjId)).toBe(true);
 
+    const adminList = await query<ProjectGoalListResult>(rt, admin.userId, org.orgId, 'projects.goal.list');
+    const adminAutoTasks = adminList.goals.find((g) => g.id === autoTasksGoalId)!;
+    expect(adminAutoTasks.links.every((l) => l.canUnlink)).toBe(true);
+
+    // memberA owns orgProjId (canUnlink: true), does NOT own privProjId (canUnlink: false & unlink -> 403 FORBIDDEN)
+    const memberAListForUnlink = await query<ProjectGoalListResult>(rt, memberA.userId, org.orgId, 'projects.goal.list');
+    const memberAAutoTasks = memberAListForUnlink.goals.find((g) => g.id === autoTasksGoalId)!;
+    expect(memberAAutoTasks.links.find((l) => l.projectId === orgProjId)?.canUnlink).toBe(true);
+    expect(memberAAutoTasks.links.find((l) => l.projectId === privProjId)?.canUnlink).toBe(false);
+    await expect(
+      exec(rt, memberA.userId, org.orgId, 'projects.goal.unlink', { linkId: lPriv.linkId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
     // Filtering by hidden private project returns empty to memberB
     const memberBPrivFilter = await query<ProjectGoalListResult>(rt, memberB.userId, org.orgId, 'projects.goal.list', {
       projectId: privProjId,
@@ -508,6 +524,19 @@ suite('Projects Pro Wave 13 Slice 1: Unified Goals / OKR Bridge & Org Toggle (#6
       milestoneId: null,
     });
     expect(unlinkedProj.linkId).toBe(l1.linkId);
+
+    // Archiving a goal sets canUnlink: false and server rejects unlink on archived goal (409 PROJECT_GOAL_ARCHIVED)
+    await exec<ProjectGoalMutateResult>(rt, owner.userId, org.orgId, 'projects.goal.update', {
+      goalId: autoTasksGoalId,
+      status: 'archived',
+    });
+    const archivedView = await query<ProjectGoalListResult>(rt, owner.userId, org.orgId, 'projects.goal.list', {
+      includeArchived: true,
+    });
+    expect(archivedView.goals.find((g) => g.id === autoTasksGoalId)?.links.every((l) => !l.canUnlink)).toBe(true);
+    await expect(
+      exec(rt, owner.userId, org.orgId, 'projects.goal.unlink', { linkId: lPriv.linkId }),
+    ).rejects.toMatchObject({ code: 'PROJECT_GOAL_ARCHIVED', status: 409 });
 
     // Delete goal removes goal and cascades remaining links cleanly
     const deleted = await exec<ProjectGoalDeleteResult>(rt, owner.userId, org.orgId, 'projects.goal.delete', {

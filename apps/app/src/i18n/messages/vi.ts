@@ -19043,6 +19043,7 @@ export const vi = {
       descLabel: 'Mô tả',
       descPlaceholder: 'Ghi chú tiêu chí hoàn thành hoặc phạm vi mục tiêu...',
       quarterLabel: 'Quý (YYYY-QN)',
+      quarterInvalid: 'Hãy nhập quý theo dạng YYYY-Q1 đến YYYY-Q4 (ví dụ: 2027-Q2).',
       quarterPlaceholder: '2027-Q2',
       targetDateLabel: 'Hạn mục tiêu',
       statusLabel: 'Trạng thái',

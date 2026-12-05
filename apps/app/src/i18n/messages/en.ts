@@ -19040,6 +19040,7 @@ export const en = {
       descLabel: 'Description',
       descPlaceholder: 'Optional notes, success definition, or scope...',
       quarterLabel: 'Quarter (YYYY-QN)',
+      quarterInvalid: 'Use quarter format YYYY-Q1 to YYYY-Q4 (for example, 2027-Q2).',
       quarterPlaceholder: '2027-Q2',
       targetDateLabel: 'Target date',
       statusLabel: 'Status',
