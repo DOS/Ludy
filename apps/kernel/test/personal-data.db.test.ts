@@ -1406,8 +1406,8 @@ suite('finding a person in the org (#923)', () => {
       await c.query("SET LOCAL session_replication_role = 'replica'");
       await c.query(
         `INSERT INTO ludy_finance.einvoice_draft (org_id, id, legal_entity_id, state, provider_ref, issued_number, issued_at, submitted_at, invoice_date, sale_date, buyer_kind, buyer_tax_code, buyer_name, subtotal, vat_amount, total, late_reason)
-         VALUES ($1, $2, $5, 'issued', 'sbx-notice-1', '0000011', pg_catalog.now(), pg_catalog.now(), '2026-11-10', NULL, 'business', '0312345678', 'Công ty Bên Mua', 100000, 10000, 110000, NULL),
-                ($1, $3, $5, 'issued', 'sbx-notice-2', '0000012', pg_catalog.now(), pg_catalog.now(), '2026-11-10', NULL, 'business', '0398765432', 'Công ty Khác', 100000, 10000, 110000, NULL),
+         VALUES ($1, $2, $5, 'issued', 'sbx-notice-1', '0000011', pg_catalog.now(), pg_catalog.now(), '2026-11-10', NULL, 'business', '0401122334', 'Công ty Bên Mua', 100000, 10000, 110000, NULL),
+                ($1, $3, $5, 'issued', 'sbx-notice-2', '0000012', pg_catalog.now(), pg_catalog.now(), '2026-11-10', NULL, 'business', '0401122335', 'Công ty Khác', 100000, 10000, 110000, NULL),
                 ($1, $4, $5, 'issued', 'sbx-notice-3', '0000013', pg_catalog.now(), pg_catalog.now(), '2026-11-10', '2026-11-01', 'consumer', NULL, NULL, 100000, 10000, 110000, 'Khách báo muộn, liên hệ buyer-late@pdpl.test')`,
         [org.orgId, matchedDraft, otherDraft, lateDraft, orgEntity],
       );
@@ -1419,7 +1419,7 @@ suite('finding a person in the org (#923)', () => {
       await c.query('COMMIT');
     });
 
-    const found = await find('0312345678');
+    const found = await find('0401122334');
     expect(found.matches.map((m) => [m.column, m.rowId]).sort()).toEqual(
       [['ludy_finance.einvoice_draft.buyer_tax_code', matchedDraft], ['ludy_finance.einvoice_notice.correct_text', noticeId]].sort(),
     );
@@ -1428,8 +1428,9 @@ suite('finding a person in the org (#923)', () => {
     expect(found.matches.some((m) => m.rowId === otherNoticeId)).toBe(false);
 
     // The erasure reports both as kept and changes nothing: no tenant role may update or delete a notice.
-    const erased = await erase('0312345678');
-    expect(erased.erased).toEqual([]);
+    const erased = await erase('0401122334');
+    // Nothing of the draft or its notice is erased (other tests of this file leave rows that a probe of this size could reach only by chance, so the list is not asserted empty).
+    expect(erased.erased.filter((e) => e.column.startsWith('ludy_finance.einvoice_'))).toEqual([]);
     expect(erased.kept).toEqual(
       expect.arrayContaining([
         { column: 'ludy_finance.einvoice_draft.buyer_tax_code', rows: 1, reason: PERSONAL_DATA_COLUMNS['ludy_finance.einvoice_draft.buyer_tax_code'].reason },
