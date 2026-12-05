@@ -16,8 +16,10 @@ import {
   SIGN_REMINDER_REPEAT_DAYS_MIN,
   tableWrite,
   zId,
+  zSignEnvelopeExtendExpiryInput,
   zSignReminderSettingsResetInput,
   zSignReminderSettingsSaveInput,
+  type SignEnvelopeExtendExpiryResult,
   type SignEnvelopeReminderScheduleSetResult,
   type SignReminderSettings,
   type SignReminderSettingsGetResult,
@@ -29,12 +31,13 @@ import { appendSigningEvent } from './events.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
-import { SIGNING_EVENT_WRITE, SIGN_READERS, SIGN_WRITERS } from './shared.ts';
+import { SIGNING_EVENT_WRITE, SIGN_READERS, SIGN_WRITERS, assertValidEnvelopeExpiry } from './shared.ts';
 
 const REMINDER_ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
 const DEFAULT_FIRST_REMINDER_DAYS = 3;
 const DEFAULT_REPEAT_EVERY_DAYS = 3;
 const DEFAULT_MAX_REMINDERS = 3;
+const DAY_MS = 86_400_000;
 
 export const DEFAULT_SIGN_REMINDER_SETTINGS: SignReminderSettings = {
   autoRemindEnabled: false,
@@ -42,6 +45,9 @@ export const DEFAULT_SIGN_REMINDER_SETTINGS: SignReminderSettings = {
   repeatEveryDays: DEFAULT_REPEAT_EVERY_DAYS,
   maxReminders: DEFAULT_MAX_REMINDERS,
   defaultReminderNote: null,
+  defaultExpiryDays: null,
+  autoRemindBeforeExpiryDefault: true,
+  zaloRemindEnabled: true,
   version: 0,
   updatedAt: null,
 };
@@ -54,6 +60,12 @@ export interface EnvelopeReminderCadenceDefaults {
   reminder_custom_note: string | null;
 }
 
+export interface OrgReminderDefaults extends EnvelopeReminderCadenceDefaults {
+  default_expiry_days: number | null;
+  auto_remind_before_expiry_default: boolean;
+  zalo_remind_enabled: boolean;
+}
+
 const DEFAULT_ENVELOPE_CADENCE: EnvelopeReminderCadenceDefaults = {
   auto_remind_cadence_enabled: false,
   reminder_first_days: DEFAULT_FIRST_REMINDER_DAYS,
@@ -62,6 +74,37 @@ const DEFAULT_ENVELOPE_CADENCE: EnvelopeReminderCadenceDefaults = {
   reminder_custom_note: null,
 };
 
+const DEFAULT_ORG_REMINDER_DEFAULTS: OrgReminderDefaults = {
+  ...DEFAULT_ENVELOPE_CADENCE,
+  default_expiry_days: null,
+  auto_remind_before_expiry_default: true,
+  zalo_remind_enabled: true,
+};
+
+export function envelopeCadenceColumnsOf(defaults: EnvelopeReminderCadenceDefaults): EnvelopeReminderCadenceDefaults {
+  return {
+    auto_remind_cadence_enabled: defaults.auto_remind_cadence_enabled,
+    reminder_first_days: defaults.reminder_first_days,
+    reminder_repeat_days: defaults.reminder_repeat_days,
+    reminder_max_count: defaults.reminder_max_count,
+    reminder_custom_note: defaults.reminder_custom_note,
+  };
+}
+
+export function resolveDefaultEnvelopeExpiry(
+  inputExpiresAt: string | null | undefined,
+  defaultExpiryDays: number | null,
+  now: Date,
+): Date | null {
+  if (inputExpiresAt !== undefined) {
+    return inputExpiresAt === null ? null : new Date(inputExpiresAt);
+  }
+  if (defaultExpiryDays !== null) {
+    return new Date(now.getTime() + defaultExpiryDays * DAY_MS);
+  }
+  return null;
+}
+
 const SIGN_REMINDER_SETTINGS_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 'reminder_settings', [
   'org_id',
   'auto_remind_enabled',
@@ -69,6 +112,9 @@ const SIGN_REMINDER_SETTINGS_WRITE = tableWrite(signManifest.tables, 'ludy_sign'
   'repeat_every_days',
   'max_reminders',
   'default_reminder_note',
+  'default_expiry_days',
+  'auto_remind_before_expiry_default',
+  'zalo_remind_enabled',
   'version',
   'updated_by',
   'created_at',
@@ -84,6 +130,18 @@ const ENVELOPE_REMINDER_SCHEDULE_WRITE = tableWrite(signManifest.tables, 'ludy_s
   'reminder_max_count',
   'reminder_custom_note',
   'version',
+  'updated_at',
+]);
+
+const ENVELOPE_EXTEND_EXPIRY_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 'envelope', [
+  'expires_at',
+  'auto_remind_before_expiry',
+  'version',
+  'updated_at',
+]);
+
+const SIGNER_PRE_EXPIRY_RESET_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 'signer', [
+  'pre_expiry_reminded_at',
   'updated_at',
 ]);
 
@@ -131,6 +189,9 @@ function toReminderSettings(row: {
   repeat_every_days: number;
   max_reminders: number;
   default_reminder_note: string | null;
+  default_expiry_days: number | null;
+  auto_remind_before_expiry_default: boolean;
+  zalo_remind_enabled: boolean;
   version: number;
   updated_at: Date | string;
 }): SignReminderSettings {
@@ -140,19 +201,23 @@ function toReminderSettings(row: {
     repeatEveryDays: row.repeat_every_days,
     maxReminders: row.max_reminders,
     defaultReminderNote: row.default_reminder_note,
+    defaultExpiryDays: row.default_expiry_days,
+    autoRemindBeforeExpiryDefault: row.auto_remind_before_expiry_default,
+    zaloRemindEnabled: row.zalo_remind_enabled,
     version: row.version,
     updatedAt: (row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at)).toISOString(),
   };
 }
 
 /**
- * Reads org reminder defaults to apply when creating or instantiating a new envelope.
- * Only inherits cadence settings when auto_remind_enabled is true; otherwise returns disabled defaults.
+ * Reads org reminder and expiry defaults to apply when creating or instantiating a new envelope.
+ * Only inherits cadence settings when auto_remind_enabled is true; default expiry, pre-expiry reminder,
+ * and Zalo preference always reflect the saved org row when present.
  */
 export async function readOrgReminderDefaults(
   trx: Transaction<Database>,
   orgId: string,
-): Promise<EnvelopeReminderCadenceDefaults> {
+): Promise<OrgReminderDefaults> {
   const row = await trx
     .selectFrom('ludy_sign.reminder_settings')
     .select([
@@ -161,20 +226,31 @@ export async function readOrgReminderDefaults(
       'repeat_every_days',
       'max_reminders',
       'default_reminder_note',
+      'default_expiry_days',
+      'auto_remind_before_expiry_default',
+      'zalo_remind_enabled',
     ])
     .where('org_id', '=', orgId)
     .orderBy('created_at')
     .orderBy('id')
     .executeTakeFirst();
-  if (!row || !row.auto_remind_enabled) {
-    return { ...DEFAULT_ENVELOPE_CADENCE };
+  if (!row) {
+    return { ...DEFAULT_ORG_REMINDER_DEFAULTS };
   }
+  const cadence = row.auto_remind_enabled
+    ? {
+        auto_remind_cadence_enabled: true,
+        reminder_first_days: row.first_reminder_days,
+        reminder_repeat_days: row.repeat_every_days,
+        reminder_max_count: row.max_reminders,
+        reminder_custom_note: row.default_reminder_note,
+      }
+    : { ...DEFAULT_ENVELOPE_CADENCE };
   return {
-    auto_remind_cadence_enabled: true,
-    reminder_first_days: row.first_reminder_days,
-    reminder_repeat_days: row.repeat_every_days,
-    reminder_max_count: row.max_reminders,
-    reminder_custom_note: row.default_reminder_note,
+    ...cadence,
+    default_expiry_days: row.default_expiry_days,
+    auto_remind_before_expiry_default: row.auto_remind_before_expiry_default,
+    zalo_remind_enabled: row.zalo_remind_enabled,
   };
 }
 
@@ -192,6 +268,9 @@ export const signReminderSettingsGet = defineQuery({
         'repeat_every_days',
         'max_reminders',
         'default_reminder_note',
+        'default_expiry_days',
+        'auto_remind_before_expiry_default',
+        'zalo_remind_enabled',
         'version',
         'updated_at',
       ])
@@ -227,10 +306,29 @@ export const signReminderSettingsSave = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_sign.reminder_settings')
-      .select(['id', 'version'])
+      .select([
+        'id',
+        'version',
+        'default_expiry_days',
+        'auto_remind_before_expiry_default',
+        'zalo_remind_enabled',
+      ])
       .where('org_id', '=', ctx.orgId)
       .forUpdate()
       .executeTakeFirst();
+
+    const defaultExpiryDays =
+      input.defaultExpiryDays !== undefined
+        ? input.defaultExpiryDays
+        : (existing?.default_expiry_days ?? null);
+    const autoRemindBeforeExpiryDefault =
+      input.autoRemindBeforeExpiryDefault !== undefined
+        ? input.autoRemindBeforeExpiryDefault
+        : (existing?.auto_remind_before_expiry_default ?? true);
+    const zaloRemindEnabled =
+      input.zaloRemindEnabled !== undefined
+        ? input.zaloRemindEnabled
+        : (existing?.zalo_remind_enabled ?? true);
 
     const nextVersion = existing ? existing.version + 1 : 1;
     const saved = existing
@@ -242,6 +340,9 @@ export const signReminderSettingsSave = defineCommand({
             repeat_every_days: input.repeatEveryDays,
             max_reminders: input.maxReminders,
             default_reminder_note: defaultNote,
+            default_expiry_days: defaultExpiryDays,
+            auto_remind_before_expiry_default: autoRemindBeforeExpiryDefault,
+            zalo_remind_enabled: zaloRemindEnabled,
             version: nextVersion,
             updated_by: userId,
             updated_at: ctx.now,
@@ -254,6 +355,9 @@ export const signReminderSettingsSave = defineCommand({
             'repeat_every_days',
             'max_reminders',
             'default_reminder_note',
+            'default_expiry_days',
+            'auto_remind_before_expiry_default',
+            'zalo_remind_enabled',
             'version',
             'updated_at',
           ])
@@ -267,6 +371,9 @@ export const signReminderSettingsSave = defineCommand({
             repeat_every_days: input.repeatEveryDays,
             max_reminders: input.maxReminders,
             default_reminder_note: defaultNote,
+            default_expiry_days: defaultExpiryDays,
+            auto_remind_before_expiry_default: autoRemindBeforeExpiryDefault,
+            zalo_remind_enabled: zaloRemindEnabled,
             version: 1,
             updated_by: userId,
             created_at: ctx.now,
@@ -278,6 +385,9 @@ export const signReminderSettingsSave = defineCommand({
             'repeat_every_days',
             'max_reminders',
             'default_reminder_note',
+            'default_expiry_days',
+            'auto_remind_before_expiry_default',
+            'zalo_remind_enabled',
             'version',
             'updated_at',
           ])
@@ -290,6 +400,9 @@ export const signReminderSettingsSave = defineCommand({
       repeatEveryDays: saved.repeat_every_days,
       maxReminders: saved.max_reminders,
       hasDefaultNote: saved.default_reminder_note !== null,
+      defaultExpiryDays: saved.default_expiry_days,
+      autoRemindBeforeExpiryDefault: saved.auto_remind_before_expiry_default,
+      zaloRemindEnabled: saved.zalo_remind_enabled,
       version: saved.version,
     });
 
@@ -459,5 +572,169 @@ export const envelopeReminderScheduleSet = defineCommand({
   },
 });
 
-export const signReminderCommands = [signReminderSettingsSave, signReminderSettingsReset, envelopeReminderScheduleSet];
+export const envelopeExtendExpiry = defineCommand({
+  name: 'sign.envelope.extend_expiry',
+  input: zSignEnvelopeExtendExpiryInput.omit({ idempotencyKey: true }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: SIGN_WRITERS,
+  target: (input) => ({ type: 'sign.envelope', id: input.envelopeId }),
+  writes: [ENVELOPE_EXTEND_EXPIRY_WRITE, SIGNER_PRE_EXPIRY_RESET_WRITE, SIGNING_EVENT_WRITE],
+  handler: async (ctx, input): Promise<SignEnvelopeExtendExpiryResult> => {
+    const userId = requireUserActor(ctx);
+    if (input.expiresAt !== undefined && input.addDays !== undefined) {
+      throw new DomainError('SIGN_INVALID_EXPIRY', 422, 'Specify either expiresAt or addDays, not both');
+    }
+    if (
+      input.expiresAt === undefined &&
+      input.addDays === undefined &&
+      input.autoRemindBeforeExpiry === undefined
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_EXPIRY',
+        422,
+        'Specify at least one of expiresAt, addDays, or autoRemindBeforeExpiry',
+      );
+    }
+
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'source_sha256',
+        'created_by',
+        'version',
+        'expires_at',
+        'auto_remind_before_expiry',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, row);
+    await assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
+
+    if (row.created_by !== userId && ctx.role !== 'owner' && ctx.role !== 'admin') {
+      throw new DomainError(
+        'SIGN_FORBIDDEN',
+        403,
+        'Only the envelope creator, owner, or admin can extend envelope expiry',
+      );
+    }
+    if (row.status !== 'sent' && row.status !== 'in_progress') {
+      throw new DomainError(
+        'SIGN_ENVELOPE_NOT_ACTIVE',
+        409,
+        'Expiry can only be extended on sent or in_progress envelopes',
+      );
+    }
+    if (row.expires_at !== null && row.expires_at.getTime() <= ctx.now.getTime()) {
+      throw new DomainError('SIGN_ENVELOPE_EXPIRED', 409, 'Cannot extend expiry on an already-expired envelope');
+    }
+    if (input.expectedVersion !== undefined && row.version !== input.expectedVersion) {
+      throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Envelope was modified concurrently', {
+        version: row.version,
+      });
+    }
+
+    let nextExpiresAt: Date | null;
+    if (input.addDays !== undefined) {
+      const base =
+        row.expires_at && row.expires_at.getTime() > ctx.now.getTime()
+          ? row.expires_at.getTime()
+          : ctx.now.getTime();
+      nextExpiresAt = new Date(base + input.addDays * DAY_MS);
+    } else if (input.expiresAt !== undefined) {
+      nextExpiresAt = input.expiresAt === null ? null : new Date(input.expiresAt);
+    } else {
+      nextExpiresAt = row.expires_at;
+    }
+    assertValidEnvelopeExpiry(nextExpiresAt, ctx.now);
+    const nextAutoRemindBeforeExpiry = input.autoRemindBeforeExpiry ?? row.auto_remind_before_expiry;
+
+    const nextVersion = row.version + 1;
+    const updated = await ctx.trx
+      .updateTable('ludy_sign.envelope')
+      .set({
+        expires_at: nextExpiresAt,
+        auto_remind_before_expiry: nextAutoRemindBeforeExpiry,
+        version: nextVersion,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .returning(['expires_at', 'auto_remind_before_expiry', 'version'])
+      .executeTakeFirstOrThrow();
+
+    if (
+      nextExpiresAt === null ||
+      row.expires_at === null ||
+      nextExpiresAt.getTime() > row.expires_at.getTime()
+    ) {
+      await ctx.trx
+        .updateTable('ludy_sign.signer')
+        .set({ pre_expiry_reminded_at: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('status', 'in', ['waiting', 'pending', 'viewed'])
+        .where('pre_expiry_reminded_at', 'is not', null)
+        .executeTakeFirst();
+    }
+
+    const envelopeId = row.id;
+    const autoRemindBeforeExpiry = updated.auto_remind_before_expiry;
+    const version = updated.version;
+    const previousExpiresAtIso = row.expires_at ? row.expires_at.toISOString() : null;
+    const nextExpiresAtIso = updated.expires_at ? updated.expires_at.toISOString() : null;
+
+    await appendSigningEvent(ctx.trx, {
+      orgId: ctx.orgId,
+      envelopeId,
+      eventType: 'reminder_schedule_updated',
+      actorType: 'user',
+      actorId: userId,
+      actorLabel: actorLabelOf(ctx),
+      documentSha256: row.source_sha256,
+      payloadJson: {
+        kind: 'expiry_extended',
+        previousExpiresAt: previousExpiresAtIso,
+        expiresAt: nextExpiresAtIso,
+        autoRemindBeforeExpiry,
+        version,
+      },
+      occurredAt: ctx.now,
+    });
+
+    ctx.audit({
+      envelopeId,
+      previousExpiresAt: previousExpiresAtIso,
+      expiresAt: nextExpiresAtIso,
+      autoRemindBeforeExpiry,
+      version,
+    });
+
+    return {
+      envelopeId,
+      version,
+      expiresAt: nextExpiresAtIso,
+      autoRemindBeforeExpiry,
+      previousExpiresAt: previousExpiresAtIso,
+    };
+  },
+});
+
+export const signReminderCommands = [
+  signReminderSettingsSave,
+  signReminderSettingsReset,
+  envelopeReminderScheduleSet,
+  envelopeExtendExpiry,
+];
 export const signReminderQueries = [signReminderSettingsGet];

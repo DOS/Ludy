@@ -253,6 +253,35 @@ describe('ProposalSurface and CoworkerAttribution (#4643)', () => {
     expect(manualPendingVoucher).toContain('border-dashed');
     expect(manualPendingVoucher).toContain('Thành viên lập');
     expect(manualPendingVoucher).not.toContain('Đồng nghiệp AI');
+    expect(manualPendingVoucher).not.toContain('data-testid="voucher-counterparty-account-mask"');
+
+    const manualMaskedVi = renderTree(
+      <VoucherCard
+        voucher={sampleVoucher({ matchedBy: { kind: 'manual' }, counterpartyAccountMask: '********4455' })}
+        code={null}
+        slug="acme"
+        accountName={(c) => `TK ${c}`}
+        attribution={{ pending: true }}
+      />,
+      'vi',
+    );
+    expect(manualMaskedVi).toContain('data-testid="voucher-counterparty-account-mask"');
+    expect(manualMaskedVi).toContain('tabular-nums');
+    expect(manualMaskedVi).toContain('Quy tắc tự động sẽ học theo số tài khoản đối tác ********4455');
+    expect(manualMaskedVi).toContain('2.500.000');
+
+    const manualMaskedEn = renderTree(
+      <VoucherCard
+        voucher={sampleVoucher({ matchedBy: { kind: 'manual' }, counterpartyAccountMask: '********4455' })}
+        code={null}
+        slug="acme"
+        accountName={(c) => `TK ${c}`}
+        attribution={{ pending: true }}
+      />,
+      'en',
+    );
+    expect(manualMaskedEn).toContain('data-testid="voucher-counterparty-account-mask"');
+    expect(manualMaskedEn).toContain('Approval teaches rule for counterparty account ********4455');
 
     const postedVoucher = renderTree(
       <VoucherCard

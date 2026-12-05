@@ -258,6 +258,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage11d.sql',
       // #6513 (HR Stage 11A S11-1): org_purge restates the full table list with ludy_hr.org_holiday_override deleted inside the ludy.org_purge GUC window.
       'ludy_kernel_org_purge_stage11a.sql',
+      // #6515 (Stage 11C): org_purge restates the full table list with employee_profile_change_request and employment_letter_request ahead of payroll_employee.
+      'ludy_kernel_org_purge_stage11c.sql',
     ]);
   });
 });

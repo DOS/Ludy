@@ -767,12 +767,14 @@ export const zBankMatchedBy = z.object({
 });
 export type BankMatchedBy = z.infer<typeof zBankMatchedBy>;
 
-// A learned bank-line rule as Settings lists it (#2402): the party its key points at, who confirmed it (their name while they are a
-// member), when, and the voucher whose approval taught it. The key itself is never returned: only its keyed hash is stored.
+// A learned bank-line rule as Settings lists it (#2402, #6432): the party its key points at, the masked counterparty
+// account tail for an account rule (when recorded), who confirmed it (their name while they are a member), when, and the
+// voucher whose approval taught it. The key itself is never returned: only its keyed hash is stored.
 export const BANK_PARTY_RULE_KINDS = ['text', 'account'] as const;
 export const zBankPartyRule = z.object({
   id: zId,
   kind: z.enum(BANK_PARTY_RULE_KINDS),
+  accountMask: z.string().nullable(),
   party: z.object({ partyId: zId, name: z.string() }),
   confirmedBy: z.string().nullable(),
   confirmedAt: z.string(),
@@ -809,6 +811,8 @@ export const zCashVoucherProposal = z.object({
   // How the voucher's party was found when it was made from a bank line (#2385): the matcher's suggestion or the person's
   // own choice, as the server checked it when the voucher was asked for.
   matchedBy: zBankMatchedBy.optional(),
+  // Masked counterparty account tail shown before approval when approving teaches an `account` rule (#6432).
+  counterpartyAccountMask: z.string().regex(/^[*]{4,8}[0-9]{2,4}$/).optional(),
   // The warnings the server raised when the voucher was asked for (#2419): an unusual amount of a payment. Absent when
   // there is none; an anomaly flag keeps the proposal out of a bulk approval, as on an invoice (#2380).
   checks: z.array(zCheck).max(10).optional(),
@@ -887,7 +891,7 @@ export type InboxOriginal = z.infer<typeof zInboxOriginal>;
 // What an AI coworker asks for in the Engage lines (E4 #3863), as the card shows it: the twin's command and the stored payload's fields, in order, each a name and a text. Every value is the AI's and is not
 // trusted: the card marks it so and renders it as plain text. The proposal's own `requestedByMcp` says which app asked.
 export const zEngageProposalField = z.object({ key: z.string(), value: z.string(), long: z.boolean() });
-// `about` says who and what the ask is about, read from the records themselves (the channel, the customer, the customer's message, the guest and time of a booking, the quote and its customer, the post and its channels, the launch and its budget), so an approver does not have to read ids.
+// `about` says who and what the ask is about, read from the records themselves (the channel, the customer, the customer's message, the guest and time of a booking, the quote and its customer, the post and its channels, the launch and its budget, the Email campaign with its audience), so an approver does not have to read ids.
 export const zEngageProposalAbout = z.object({
   label: z.enum([
     'channel',
@@ -914,6 +918,12 @@ export const zEngageProposalAbout = z.object({
     'changeTo',
     'assignee',
     'assigneeState',
+    'campaign',
+    'campaignSubject',
+    'campaignState',
+    'campaignAudience',
+    'campaignTopic',
+    'campaignAi',
   ]),
   value: z.string(),
 });

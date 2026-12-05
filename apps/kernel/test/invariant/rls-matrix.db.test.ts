@@ -153,9 +153,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 11 HR (#6515, Step 0): ESS profile/bank change requests and employment/income letter requests (org_id, le_scope, apply_tenant_rls).
-  'ludy_hr.employee_profile_change_request',
-  'ludy_hr.employment_letter_request',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
@@ -3364,7 +3361,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6515 (Stage 11C, Step 0): employee self-service profile/bank-change request (owner/admin and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6515 (Stage 11C, S11-3): employee self-service profile and payroll bank change requests (owner/admin and linked member in a user context; system, agent, MCP, and member_vy contexts read and write none).
   'ludy_hr.employee_profile_change_request': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -3376,6 +3373,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           id: randomUUID(),
           employee_id: employee,
           request_kind: 'contact',
+          proposed_phone: '0900000001',
           status: 'pending',
         },
       };
@@ -3400,7 +3398,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6515 (Stage 11C, Step 0): employee employment/income verification letter request (owner/admin and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6515 (Stage 11C, S11-3): employee self-service employment and income verification letter requests (owner/admin and linked member in a user context; system, agent, MCP, and member_vy contexts read and write none).
   'ludy_hr.employment_letter_request': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {

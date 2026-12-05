@@ -370,61 +370,147 @@ export async function sendDesktopRecordingStopped(
   if (!response.ok) throw await readFailure(response);
 }
 
-async function retryWhileBusy<T>(run: () => Promise<T>): Promise<T> {
+export interface UploadMediaOptions {
+  signal?: AbortSignal;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  maxRetries?: number;
+}
+
+function combineRequestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+}
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isBusyStatus(error: unknown): boolean {
+  return error instanceof DesktopApiError && (error.status === 429 || error.status === 503);
+}
+
+function isTransientUploadError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return false;
+  if (error instanceof DesktopApiError) {
+    return error.status === 0 || error.status === 408 || error.status === 429 || (error.status >= 500 && error.status <= 599);
+  }
+  if (error instanceof Error && error.name === 'AbortError') return false;
+  return true;
+}
+
+async function retryWhileBusy<T>(
+  run: () => Promise<T>,
+  options?: UploadMediaOptions & { shouldRetry?: (error: unknown) => boolean },
+): Promise<T> {
+  const maxRetries = options?.maxRetries ?? 4;
+  const sleep = options?.sleep ?? defaultSleep;
+  const shouldRetry = options?.shouldRetry ?? isBusyStatus;
   for (let attempt = 0; ; attempt += 1) {
+    if (options?.signal?.aborted) {
+      throw options.signal.reason instanceof Error ? options.signal.reason : new DOMException('Aborted', 'AbortError');
+    }
     try {
       return await run();
     } catch (error) {
-      if (!(error instanceof DesktopApiError) || (error.status !== 429 && error.status !== 503) || attempt >= 4) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
+      if (options?.signal?.aborted || !shouldRetry(error) || attempt >= maxRetries) throw error;
+      await sleep(1000 * 2 ** attempt, options?.signal);
     }
   }
 }
 
 type DesktopMediaInput = { meetingId: string; bytes: Uint8Array; mimeType: string; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason };
 
-export async function uploadDesktopMedia(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMediaInput): Promise<{ fileId: string }> {
+export async function uploadDesktopMedia(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  input: DesktopMediaInput,
+  options?: UploadMediaOptions,
+): Promise<{ fileId: string }> {
   // The request body is a copy of the audio; it is wiped when the upload (all its tries) is over, where the runtime lets it be.
   const bodyBytes = Uint8Array.from(input.bytes);
   try {
-    return await uploadPreparedMedia(fetchImpl, ludyUrl, token, input, bodyBytes);
+    return await uploadPreparedMedia(fetchImpl, ludyUrl, token, input, bodyBytes, options);
   } finally {
     bodyBytes.fill(0);
   }
 }
 
-async function uploadPreparedMedia(fetchImpl: FetchLike, ludyUrl: string, token: string, input: DesktopMediaInput, bodyBytes: Uint8Array<ArrayBuffer>): Promise<{ fileId: string }> {
+async function uploadPreparedMedia(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  input: DesktopMediaInput,
+  bodyBytes: Uint8Array<ArrayBuffer>,
+  options?: UploadMediaOptions,
+): Promise<{ fileId: string }> {
   const base = input.mimeType.split(';')[0]?.trim() ?? '';
   const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'audio/webm';
   const ext = type.endsWith('/ogg') ? 'ogg' : 'webm';
 
   if (input.uploads === 'presigned') {
-    const grantRes = await fetchImpl(`${ludyUrl}/api/files/uploads`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ purpose: 'meeting_audio' }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    if (!grantRes.ok) throw await readFailure(grantRes);
-    const grant = (await grantRes.json()) as { uploadId: string; url: string; fields: Record<string, string> };
+    const grant = await retryWhileBusy(
+      async () => {
+        const grantRes = await fetchImpl(`${ludyUrl}/api/files/uploads`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ purpose: 'meeting_audio' }),
+          redirect: 'error',
+          signal: combineRequestSignal(REQUEST_TIMEOUT_MS, options?.signal),
+        });
+        if (!grantRes.ok) throw await readFailure(grantRes);
+        return (await grantRes.json()) as { uploadId: string; url: string; fields: Record<string, string> };
+      },
+      { ...options, shouldRetry: (err) => isTransientUploadError(err, options?.signal) },
+    );
     const target = assertGrantUrl(grant.url, ludyUrl);
-    const form = new FormData();
-    for (const [k, v] of Object.entries(grant.fields)) form.append(k, v);
-    form.append('file', new Blob([bodyBytes], { type }), `meeting-${input.meetingId}.${ext}`);
-    const stored = await fetchImpl(target.toString(), { method: 'POST', body: form, redirect: 'error', signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) }).catch(() => null);
-    if (!stored?.ok) throw new DesktopApiError('STORAGE_UPLOAD_FAILED', stored?.status ?? 0, 'Không tải được tệp lên kho lưu trữ');
+    await retryWhileBusy(
+      async () => {
+        const form = new FormData();
+        for (const [k, v] of Object.entries(grant.fields)) form.append(k, v);
+        form.append('file', new Blob([bodyBytes], { type }), `meeting-${input.meetingId}.${ext}`);
+        let stored: Response;
+        try {
+          stored = await fetchImpl(target.toString(), {
+            method: 'POST',
+            body: form,
+            redirect: 'error',
+            signal: combineRequestSignal(UPLOAD_TIMEOUT_MS, options?.signal),
+          });
+        } catch (error) {
+          if (options?.signal?.aborted) throw error;
+          throw new DesktopApiError('STORAGE_UPLOAD_FAILED', 0, 'Không tải được tệp lên kho lưu trữ');
+        }
+        if (!stored.ok) {
+          throw new DesktopApiError('STORAGE_UPLOAD_FAILED', stored.status, 'Không tải được tệp lên kho lưu trữ');
+        }
+      },
+      { ...options, shouldRetry: (err) => isTransientUploadError(err, options?.signal) },
+    );
     return retryWhileBusy(async () => {
       const finRes = await fetchImpl(`${ludyUrl}/api/meetings/${encodeURIComponent(input.meetingId)}/media`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({ uploadId: grant.uploadId, kind: 'audio', lengthSeconds: input.lengthSeconds, ...(input.stopReason ? { stopReason: input.stopReason } : {}) }),
         redirect: 'error',
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: combineRequestSignal(REQUEST_TIMEOUT_MS, options?.signal),
       });
       if (!finRes.ok) throw await readFailure(finRes);
       return (await finRes.json()) as { fileId: string };
-    });
+    }, options);
   }
 
   const query = new URLSearchParams({ kind: 'audio', lengthSeconds: String(input.lengthSeconds) });
@@ -435,11 +521,11 @@ async function uploadPreparedMedia(fetchImpl: FetchLike, ludyUrl: string, token:
       headers: { authorization: `Bearer ${token}`, 'content-type': type, 'content-length': String(bodyBytes.byteLength) },
       body: bodyBytes,
       redirect: 'error',
-      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+      signal: combineRequestSignal(UPLOAD_TIMEOUT_MS, options?.signal),
     });
     if (!res.ok) throw await readFailure(res);
     return (await res.json()) as { fileId: string };
-  });
+  }, options);
 }
 
 export async function fetchDesktopNotifications(
