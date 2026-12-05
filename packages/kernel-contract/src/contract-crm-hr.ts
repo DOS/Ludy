@@ -307,6 +307,12 @@ import {
   zHrCompOffEntryView,
   zHrCompOffList,
   zHrCompOffListResult,
+  zHrOrgHolidayDelete,
+  zHrOrgHolidayDeleteResult,
+  zHrOrgHolidayListAsk,
+  zHrOrgHolidayListResult,
+  zHrOrgHolidayOverrideView,
+  zHrOrgHolidayUpsert,
   zHrSelfAttendanceCheckIn,
   zHrSelfAttendanceCheckOut,
   zHrSelfAttendanceCorrectionList,
@@ -316,6 +322,8 @@ import {
   zHrSelfAttendanceListResult,
   zHrSelfCompOffBalanceAsk,
   zHrSelfCompOffBalanceResult,
+  zHrSelfHolidayListAsk,
+  zHrSelfHolidayListResult,
   zHrWorkplaceGeofenceCreate,
   zHrWorkplaceGeofenceList,
   zHrWorkplaceGeofenceListResult,
@@ -344,8 +352,12 @@ import {
   zHrOvertimeSettings,
   zHrOvertimeSettingsGet,
   zHrOvertimeSettingsSet,
+  zHrOvertimeYtdSummaryAsk,
+  zHrOvertimeYtdSummaryResult,
   zHrSelfOvertimeList,
   zHrSelfOvertimeListResult,
+  zHrSelfOvertimePreview,
+  zHrSelfOvertimePreviewResult,
   zHrSelfOvertimeSubmit,
   zHrSelfOvertimeSubmitResult,
 } from './hr-overtime.ts';
@@ -846,8 +858,12 @@ export const hrContract = {
     },
     overtime: {
       list: oc.input(zHrSelfOvertimeList).output(zHrSelfOvertimeListResult),
+      preview: oc.input(zHrSelfOvertimePreview).output(zHrSelfOvertimePreviewResult),
       submit: oc.input(zHrSelfOvertimeSubmit).output(zHrSelfOvertimeSubmitResult),
       cancel: oc.input(zHrOvertimeRef).output(zHrOvertimeActionResult),
+    },
+    holidays: {
+      list: oc.input(zHrSelfHolidayListAsk).output(zHrSelfHolidayListResult),
     },
     salaryAdvance: {
       list: oc.input(zHrSelfAdvanceList).output(zHrSelfAdvanceListResult),
@@ -950,6 +966,11 @@ export const hrContract = {
     },
     anomaliesBrief: oc.input(zHrAttendanceAnomaliesAsk).output(zHrAttendanceAnomaliesBrief),
     rollupToPayroll: oc.input(zHrAttendanceRollupToPayroll).output(zHrAttendanceRollupResult),
+    holidays: {
+      list: oc.input(zHrOrgHolidayListAsk).output(zHrOrgHolidayListResult),
+      upsert: oc.input(zHrOrgHolidayUpsert).output(zHrOrgHolidayOverrideView),
+      delete: oc.input(zHrOrgHolidayDelete).output(zHrOrgHolidayDeleteResult),
+    },
   },
   onboarding: {
     list: oc.input(zHrOnboardingList).output(z.array(zHrOnboardingSubmissionView)),
@@ -966,6 +987,7 @@ export const hrContract = {
       get: oc.input(zHrOvertimeSettingsGet).output(zHrOvertimeSettings),
       set: oc.input(zHrOvertimeSettingsSet).output(zHrOvertimeSettings),
     },
+    ytdSummary: oc.input(zHrOvertimeYtdSummaryAsk).output(zHrOvertimeYtdSummaryResult),
   },
   salaryAdvances: {
     list: oc.input(zHrAdvanceList).output(z.array(zHrAdvanceRequestView)),

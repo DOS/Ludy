@@ -61,3 +61,145 @@ export function isFixedHoliday(date: string): boolean {
   const monthDay = date.slice(5, 10);
   return FIXED_HOLIDAYS.some((h) => h.monthDay === monthDay);
 }
+
+export const HR_HOLIDAY_OVERRIDE_KINDS = ['holiday', 'compensatory_workday'] as const;
+export type HrHolidayOverrideKind = (typeof HR_HOLIDAY_OVERRIDE_KINDS)[number];
+
+export interface OrgHolidayOverrideEntry {
+  id?: string | undefined;
+  overrideDate: string;
+  kind: HrHolidayOverrideKind;
+  label: string;
+  note?: string | null | undefined;
+}
+
+export interface EffectiveHolidayEntry {
+  date: string;
+  name: string;
+  kind: HrHolidayOverrideKind;
+  source: 'statutory' | 'org_holiday' | 'org_compensatory_workday';
+  overrideId: string | null;
+  note: string | null;
+}
+
+const nextIsoDate = (date: string): string =>
+  new Date(new Date(`${date}T00:00:00Z`).getTime() + 86_400_000).toISOString().slice(0, 10);
+
+function findOverrideForDate(
+  date: string,
+  overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
+): Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'> | undefined {
+  if (!overrides || overrides.length === 0) return undefined;
+  return overrides.find((o) => o.overrideDate === date);
+}
+
+/** True when `date` (YYYY-MM-DD) is an effective holiday for HR after applying org overrides (`holiday` vs `compensatory_workday`). */
+export function isEffectiveHoliday(
+  date: string,
+  overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
+): boolean {
+  const ov = findOverrideForDate(date, overrides);
+  if (ov) return ov.kind === 'holiday';
+  return isVietnamHoliday(date);
+}
+
+/** True when `date` (YYYY-MM-DD) is explicitly marked as an org compensatory workday (`lam bu`). */
+export function isCompensatoryWorkday(
+  date: string,
+  overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
+): boolean {
+  const ov = findOverrideForDate(date, overrides);
+  return ov?.kind === 'compensatory_workday';
+}
+
+/** Resolves the effective HR overtime day kind (`holiday`, `weekly_rest_day`, or `normal_day`) respecting org overrides. */
+export function resolveEffectiveDayKind(
+  date: string,
+  overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
+): 'holiday' | 'weekly_rest_day' | 'normal_day' {
+  if (isEffectiveHoliday(date, overrides)) return 'holiday';
+  if (isCompensatoryWorkday(date, overrides)) return 'normal_day';
+  const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
+  return dow === 0 ? 'weekly_rest_day' : 'normal_day';
+}
+
+/** True when `date` (YYYY-MM-DD) counts as a scheduled workday under the given workweek and org overrides. */
+export function isEffectiveWorkday(
+  date: string,
+  overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
+  workweek: 'mon_fri' | 'mon_sat' | 'all_days' = 'mon_sat',
+): boolean {
+  if (isEffectiveHoliday(date, overrides)) return false;
+  if (isCompensatoryWorkday(date, overrides)) return true;
+  if (workweek === 'all_days') return true;
+  const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
+  if (dow === 0) return false;
+  if (workweek === 'mon_fri' && dow === 6) return false;
+  return true;
+}
+
+/** Counts effective working days within `[startOn, endOn]` (inclusive), excluding holidays and non-working rest days while counting `compensatory_workday`. */
+export function countEffectiveLeaveWorkdays(
+  startOn: string,
+  endOn: string,
+  overrides?: readonly Pick<OrgHolidayOverrideEntry, 'overrideDate' | 'kind'>[],
+  workweek: 'mon_fri' | 'mon_sat' | 'all_days' = 'mon_sat',
+): {
+  workdays: number;
+  totalDays: number;
+  excludedHolidayCount: number;
+  compensatoryWorkdayCount: number;
+} {
+  if (endOn < startOn) {
+    return { workdays: 0, totalDays: 0, excludedHolidayCount: 0, compensatoryWorkdayCount: 0 };
+  }
+  let workdays = 0;
+  let totalDays = 0;
+  let excludedHolidayCount = 0;
+  let compensatoryWorkdayCount = 0;
+  let cursor = startOn;
+  while (cursor <= endOn && totalDays < 366) {
+    totalDays += 1;
+    if (isEffectiveHoliday(cursor, overrides)) {
+      excludedHolidayCount += 1;
+    } else if (isCompensatoryWorkday(cursor, overrides)) {
+      workdays += 1;
+      compensatoryWorkdayCount += 1;
+    } else if (isEffectiveWorkday(cursor, overrides, workweek)) {
+      workdays += 1;
+    }
+    cursor = nextIsoDate(cursor);
+  }
+  return { workdays, totalDays, excludedHolidayCount, compensatoryWorkdayCount };
+}
+
+/** Merges Vietnamese statutory holidays for `year` with org holiday/compensatory overrides, sorted by date. */
+export function listEffectiveHolidaysForYear(
+  year: number,
+  overrides: readonly OrgHolidayOverrideEntry[] = [],
+): EffectiveHolidayEntry[] {
+  const byDate = new Map<string, EffectiveHolidayEntry>();
+  for (const h of vietnamHolidays(year)) {
+    byDate.set(h.date, {
+      date: h.date,
+      name: h.name,
+      kind: 'holiday',
+      source: 'statutory',
+      overrideId: null,
+      note: null,
+    });
+  }
+  const prefix = `${String(year).padStart(4, '0')}-`;
+  for (const ov of overrides) {
+    if (!ov.overrideDate.startsWith(prefix)) continue;
+    byDate.set(ov.overrideDate, {
+      date: ov.overrideDate,
+      name: ov.label,
+      kind: ov.kind,
+      source: ov.kind === 'holiday' ? 'org_holiday' : 'org_compensatory_workday',
+      overrideId: ov.id ?? null,
+      note: ov.note ?? null,
+    });
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}

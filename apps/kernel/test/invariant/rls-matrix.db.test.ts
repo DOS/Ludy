@@ -232,6 +232,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.okr_objective', () => 'false'], // HR, as above.
   ['ludy_hr.onboarding_submission', () => 'false'], // HR, as above.
   ['ludy_hr.one_on_one_note', () => 'false'], // HR, as above.
+  ['ludy_hr.org_holiday_override', () => 'false'], // HR, as above.
   ['ludy_hr.overtime_request', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
@@ -425,6 +426,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.okr_objective', 'false'],
   ['ludy_hr.onboarding_submission', 'false'],
   ['ludy_hr.one_on_one_note', 'false'],
+  ['ludy_hr.org_holiday_override', 'false'],
   ['ludy_hr.overtime_request', 'false'],
   ['ludy_hr.payroll_adjustment_item', 'false'],
   // The bank bulk-salary layout an org sets once (#2532): owners and admins alone, like the pay it exports.
@@ -3466,6 +3468,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, manager_member_id: o.owner, note_date: `${payrollMonth()}-02`, summary: 'RLS matrix' },
       };
     },
+  },
+  // #6513 (HR Stage 11A S11-1): org-level holiday and compensatory workday override per legal entity (owner/admin write, linked employee and L1 manager read in a user context; system and agent contexts read and write none).
+  'ludy_hr.org_holiday_override': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        override_date: hrShiftDate(),
+        kind: 'holiday',
+        label: 'RLS matrix holiday override',
+      },
+    }),
   },
   // #4448: employee overtime request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
   'ludy_hr.overtime_request': {

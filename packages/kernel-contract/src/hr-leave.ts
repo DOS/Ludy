@@ -277,6 +277,9 @@ export const zHrSelfLeaveSubmitResult = z.object({
   requestId: zId,
   status: z.enum(['pending_l1', 'pending_final']),
   overlapCount: z.number().int().nonnegative(),
+  effectiveWorkdays: z.number().int().nonnegative().optional(),
+  excludedHolidayCount: z.number().int().nonnegative().optional(),
+  compensatoryWorkdayCount: z.number().int().nonnegative().optional(),
 });
 export type HrSelfLeaveSubmitResult = z.infer<typeof zHrSelfLeaveSubmitResult>;
 

@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { isValidScheduledHoursPerDay, isVietnamHoliday, weekdayOf, zHrPayrollInputs, zHrScheduledHoursPerDay } from '@ludy/kernel-contract';
+import {
+  countEffectiveLeaveWorkdays,
+  isCompensatoryWorkday,
+  isEffectiveHoliday,
+  isValidScheduledHoursPerDay,
+  isVietnamHoliday,
+  listEffectiveHolidaysForYear,
+  resolveEffectiveDayKind,
+  weekdayOf,
+  zHrPayrollInputs,
+  zHrScheduledHoursPerDay,
+  type OrgHolidayOverrideEntry,
+} from '@ludy/kernel-contract';
 import { parseTimekeepingSheet } from '@ludy/l10n-vn';
 import {
   WORKPLACE_GEOFENCE_LIST_LIMIT,
@@ -846,5 +858,98 @@ describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
       }),
     ).toBeNull();
     expect(WORKPLACE_GEOFENCE_LIST_LIMIT).toBe(200);
+  });
+
+  it('applies org holiday & compensatory workday overrides across effective calendar, anomalies, leave days, and payroll rollup (#6513)', () => {
+    const overrides: OrgHolidayOverrideEntry[] = [
+      {
+        id: '00000000-0000-7000-8000-000000000901',
+        overrideDate: '2026-11-18', // Wednesday -> org holiday
+        kind: 'holiday',
+        label: 'Company Founding Day',
+        note: null,
+      },
+      {
+        id: '00000000-0000-7000-8000-000000000902',
+        overrideDate: '2026-11-22', // Sunday -> compensatory workday
+        kind: 'compensatory_workday',
+        label: 'Compensatory shift for 2026-11-18',
+        note: null,
+      },
+    ];
+
+    expect(isEffectiveHoliday('2026-11-18', overrides)).toBe(true);
+    expect(isCompensatoryWorkday('2026-11-22', overrides)).toBe(true);
+    expect(resolveEffectiveDayKind('2026-11-18', overrides)).toBe('holiday');
+    expect(resolveEffectiveDayKind('2026-11-22', overrides)).toBe('normal_day');
+
+    const effective2026 = listEffectiveHolidaysForYear(2026, overrides);
+    expect(effective2026.some((h) => h.date === '2026-11-18' && h.isOverride && h.kind === 'holiday')).toBe(true);
+    expect(effective2026.some((h) => h.date === '2026-11-22' && h.isOverride && h.kind === 'compensatory_workday')).toBe(
+      true,
+    );
+
+    // 2026-11-18..2026-11-22: Wed(hol), Thu(work), Fri(work), Sat(work), Sun(compensatory workday) -> 4 workdays, 1 holiday
+    const leaveSpan = countEffectiveLeaveWorkdays('2026-11-18', '2026-11-22', overrides);
+    expect(leaveSpan).toEqual({
+      spanDays: 5,
+      workdays: 4,
+      excludedHolidays: 1,
+      compensatoryWorkdays: 1,
+    });
+
+    // Anomalies: org holiday flagged as holiday_work; compensatory Sunday is normal workday (not weekend_work)
+    expect(
+      detectAttendanceAnomalies({
+        workDate: '2026-11-18',
+        today: '2026-11-23',
+        checkedInAt: new Date('2026-11-18T01:30:00Z'),
+        checkedOutAt: new Date('2026-11-18T10:30:00Z'),
+        workedMinutes: 540,
+        status: 'present',
+        holidayOverrides: overrides,
+      }),
+    ).toEqual(['holiday_work']);
+    expect(
+      detectAttendanceAnomalies({
+        workDate: '2026-11-22',
+        today: '2026-11-23',
+        checkedInAt: new Date('2026-11-22T01:30:00Z'),
+        checkedOutAt: new Date('2026-11-22T10:30:00Z'),
+        workedMinutes: 540,
+        status: 'present',
+        holidayOverrides: overrides,
+      }),
+    ).toEqual([]);
+
+    // Payroll rollup: compensatory Sunday credits 1 normal worked day and org holiday gives 300% holiday OT
+    const rollup = computeEmployeeAttendanceRollup({
+      month: '2026-11',
+      workingDays: '26',
+      payBasis: 'monthly',
+      existingInputs: zHrPayrollInputs.parse({}),
+      paidLeaveDays: '0',
+      holidayOverrides: overrides,
+      entries: [
+        {
+          workDate: '2026-11-18',
+          checkedInAt: new Date('2026-11-18T01:00:00Z'),
+          checkedOutAt: new Date('2026-11-18T05:00:00Z'),
+          workedMinutes: 240,
+          status: 'half_day',
+        },
+        {
+          workDate: '2026-11-22',
+          checkedInAt: new Date('2026-11-22T01:30:00Z'),
+          checkedOutAt: new Date('2026-11-22T10:30:00Z'),
+          workedMinutes: 540,
+          status: 'present',
+        },
+      ],
+    });
+    expect(rollup.workedDays).toBe('1');
+    expect(rollup.overtime).toEqual([
+      { dayKind: 'holiday', period: 'day', hours: '4' },
+    ]);
   });
 });
