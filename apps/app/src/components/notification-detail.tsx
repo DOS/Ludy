@@ -84,6 +84,8 @@ export function useNotificationLine(wantsTrackerWords = false) {
         // Some of the lines are references that came back with another date or amount (#2197): the text says so, with the number.
         return conflicts > 0 ? t('text.bank_attention_conflicts', { account: n.detail.bankAccount ?? '', lines, conflicts }) : t('text.bank_attention', { account: n.detail.bankAccount ?? '', lines });
       }
+      case 'finance.connection_attention':
+        return t('text.connection_attention');
       case 'finance.portal_attention': {
         const period = formatPeriod(n.detail.period, t);
         if (n.detail.failed === 'true') return t('text.portal_failed', { period });
@@ -205,6 +207,8 @@ export function useNotificationTitle() {
         return titles('kernel_personal_data_notice');
       case 'finance.bank_attention':
         return titles('finance_bank_attention');
+      case 'finance.connection_attention':
+        return titles('finance_connection_attention');
       case 'finance.portal_attention':
         return titles('finance_portal_attention');
       case 'finance.period_closing':

@@ -11,7 +11,8 @@ export const NOTIFICATION_KINDS = {
   // to a posted invoice that differs from it or is not verified (#2335).
   // A conversation that is New and needs an answer (CV3, #2306): told to the assignee, else the available members who read it, else owners and admins.
   kernel: ['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new'],
-  finance: ['finance.bank_attention', 'finance.portal_attention', 'finance.period_closing'],
+  // A connection of the books that needs a person (#6549): a bank feed connection that expired.
+  finance: ['finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.connection_attention'],
   // A to-do's reminder (#1675): it holds no text, the to-do shows in My work.
   notes: ['notes.todo_due'],
   // An ad account whose connection stopped, so its updates are paused until an owner or admin connects it again (#2219).
@@ -106,6 +107,9 @@ export function notificationTarget(item: {
     }
     case 'finance.period_closing':
       return { to: 'ledger' };
+    // A bank feed connection that expired opens the bank screen, where it is connected again (#6549).
+    case 'finance.connection_attention':
+      return { to: 'bank' };
     case 'notes.todo_due':
       return { to: 'myWork' };
     case 'projects.weekly_status':
