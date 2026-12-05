@@ -549,7 +549,8 @@ suite('eSign Slice 3c: Vy Today & 24h pre-expiry reminder on PostgreSQL 17 (#381
     ).rejects.toThrow();
 
     // Direct tenant-user write to pre_expiry_reminded_at is blocked by signer_guard() (SIGNER_SYSTEM_ONLY),
-    // and direct tenant-user write to auto_remind_before_expiry on a sent envelope is blocked by envelope_guard() (ENVELOPE_FROZEN).
+    // frozen fields on a sent envelope stay blocked by envelope_guard() (ENVELOPE_FROZEN), and non-creator
+    // members cannot mutate auto_remind_before_expiry on a sent envelope (SIGN_FORBIDDEN).
     const active = await prepareAndSendEnvelope({
       orgId: orgA,
       creatorId: ownerA,
@@ -569,7 +570,7 @@ suite('eSign Slice 3c: Vy Today & 24h pre-expiry reminder on PostgreSQL 17 (#381
         await guardClient.query('RELEASE SAVEPOINT sign_3c_guard');
       };
       await expectGuardFailure(
-        'UPDATE ludy_sign.envelope SET auto_remind_before_expiry = false WHERE org_id = $1 AND id = $2',
+        "UPDATE ludy_sign.envelope SET title = 'Tampered Title' WHERE org_id = $1 AND id = $2",
         [orgA, active.envelopeId],
         /ENVELOPE_FROZEN/,
       );
@@ -577,6 +578,15 @@ suite('eSign Slice 3c: Vy Today & 24h pre-expiry reminder on PostgreSQL 17 (#381
         'UPDATE ludy_sign.signer SET pre_expiry_reminded_at = now() WHERE org_id = $1 AND id = $2',
         [orgA, active.signerIds[0]!],
         /SIGNER_SYSTEM_ONLY/,
+      );
+      await guardClient.query('ROLLBACK');
+
+      await guardClient.query('BEGIN');
+      await enterUser(guardClient, memberA, orgA);
+      await expectGuardFailure(
+        'UPDATE ludy_sign.envelope SET auto_remind_before_expiry = false WHERE org_id = $1 AND id = $2',
+        [orgA, active.envelopeId],
+        /SIGN_FORBIDDEN/,
       );
     } finally {
       await guardClient.query('ROLLBACK').catch(() => {});
