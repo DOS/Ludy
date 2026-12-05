@@ -775,7 +775,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     const signGen = `content:${signSha}`;
     await sqlAdmin(
       `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
-       VALUES ($1, $2, $3, $4, $5, 'contract.pdf', 'application/pdf', 1024, 'sign_source', $6)`,
+       VALUES ($1, $2, $3, $4, $5, 'contract.pdf', 'application/pdf', 1024, 'sign_document', $6)`,
       [orgId, signFileId, signSha, signKey, signGen, users.owner],
     );
 
