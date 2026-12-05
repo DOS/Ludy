@@ -156,7 +156,24 @@ import {
   zProjectTaskSetMetadataResult,
   validIssueTemplateUpdateInput,
   PROJECT_ISSUE_TEMPLATE_UPDATE_ISSUE,
+  PROJECT_TASK_BULK_UPDATE_ISSUE,
+  PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE,
+  uniqueBulkTaskIds,
+  validProjectTaskBulkUpdateInput,
   zProjectIssueTemplatesListInput,
+  zProjectSavedViewDeleteInput,
+  zProjectSavedViewDeleteResult,
+  zProjectSavedViewListInput,
+  zProjectSavedViewListResult,
+  zProjectSavedViewRenameInput,
+  zProjectSavedViewRenameResult,
+  zProjectSavedViewSaveNewInput,
+  zProjectSavedViewSaveResult,
+  zProjectSavedViewSaveUpdateInput,
+  zProjectSavedViewSetSharedInput,
+  zProjectSavedViewSetSharedResult,
+  zProjectTaskBulkUpdateFields,
+  zProjectTaskBulkUpdateResult,
   zProjectIssueTemplatesListResult,
   zProjectIssueTemplateCreateInput,
   zProjectIssueTemplateUpdateFields,
@@ -890,6 +907,14 @@ export const projectsContract = {
           .refine(validTaskSetMetadataInput, PROJECT_TASK_SET_METADATA_ISSUE),
       )
       .output(zProjectTaskSetMetadataResult),
+    bulkUpdate: oc
+      .input(
+        zProjectTaskBulkUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(uniqueBulkTaskIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE)
+          .refine(validProjectTaskBulkUpdateInput, PROJECT_TASK_BULK_UPDATE_ISSUE),
+      )
+      .output(zProjectTaskBulkUpdateResult),
     listSubIssues: oc.input(zProjectTaskListSubIssuesInput).output(zProjectTaskListSubIssuesResult),
     createSubIssue: oc
       .input(zProjectTaskCreateSubIssueInput.extend({ idempotencyKey: zId }))
@@ -930,6 +955,20 @@ export const projectsContract = {
       )
       .output(zProjectLabelMutateResult),
     delete: oc.input(zProjectLabelDeleteInput.extend({ idempotencyKey: zId })).output(zProjectLabelDeleteResult),
+  },
+  savedView: {
+    list: oc.input(zProjectSavedViewListInput).output(zProjectSavedViewListResult),
+    save: oc
+      .input(
+        z.union([
+          zProjectSavedViewSaveNewInput.extend({ idempotencyKey: zId }),
+          zProjectSavedViewSaveUpdateInput.extend({ idempotencyKey: zId }),
+        ]),
+      )
+      .output(zProjectSavedViewSaveResult),
+    rename: oc.input(zProjectSavedViewRenameInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewRenameResult),
+    setShared: oc.input(zProjectSavedViewSetSharedInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewSetSharedResult),
+    delete: oc.input(zProjectSavedViewDeleteInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewDeleteResult),
   },
   milestones: {
     list: oc.input(zProjectMilestonesListInput).output(zProjectMilestonesListResult),

@@ -570,6 +570,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_label',
           'project_member',
           'project_milestone',
+          'project_saved_view',
           'project_task',
           'project_task_label',
           'project_triage_item',
@@ -874,6 +875,12 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         [orgId, privateProjectId, targetUid],
       );
       expect(insTriage).toMatchObject({ ok: false, code: '42501' });
+      const insSavedView = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_saved_view (org_id, project_id, user_id, name, view_mode, filters, shared) VALUES ($1, $2, $3, 'Hijack view', 'board', '{}'::jsonb, true)`,
+        [orgId, privateProjectId, targetUid],
+      );
+      expect(insSavedView).toMatchObject({ ok: false, code: '42501' });
       expect(
         await attemptSql(
           actor,
@@ -2241,5 +2248,141 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
       { portalLinkId: createdByInvited.link.id },
       { actor: asUser(users.creator), orgId, idempotencyKey: randomUUID() },
     );
+  });
+
+  it('isolates private project saved views under #2604 project_visibility and user-or-system RLS (#6486, ADR-0065)', async () => {
+    const sharedSaved = await appRt.execute<{ viewId: string }>(
+      'projects.saved_view.save',
+      {
+        projectId: privateProjectId,
+        name: 'Private project shared view',
+        viewMode: 'list',
+        filters: { priority: 'high' },
+        shared: true,
+      },
+      { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+    );
+    const personalSaved = await appRt.execute<{ viewId: string }>(
+      'projects.saved_view.save',
+      {
+        projectId: privateProjectId,
+        name: 'Invited member private view',
+        viewMode: 'board',
+        filters: { issueType: 'bug' },
+        shared: false,
+      },
+      { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+    );
+
+    try {
+      // Project creator and invited viewer see the shared view on the private project, never invitedMember's private view.
+      const creatorList = await appRt.query<{ views: Array<{ id: string }> }>(
+        'projects.saved_view.list',
+        { projectId: privateProjectId },
+        { actor: asUser(users.creator), orgId },
+      );
+      expect(creatorList.views.some((v) => v.id === sharedSaved.viewId)).toBe(true);
+      expect(creatorList.views.some((v) => v.id === personalSaved.viewId)).toBe(false);
+
+      const viewerList = await appRt.query<{ views: Array<{ id: string }> }>(
+        'projects.saved_view.list',
+        { projectId: privateProjectId },
+        { actor: asUser(users.invitedViewer), orgId },
+      );
+      expect(viewerList.views.some((v) => v.id === sharedSaved.viewId)).toBe(true);
+      expect(viewerList.views.some((v) => v.id === personalSaved.viewId)).toBe(false);
+
+      // Org owner and admin pass #2604 project_visibility for shared views, while personal private views stay hidden.
+      for (const uid of [users.owner, users.admin]) {
+        const list = await appRt.query<{ views: Array<{ id: string }> }>(
+          'projects.saved_view.list',
+          { projectId: privateProjectId },
+          { actor: asUser(uid), orgId },
+        );
+        expect(list.views.some((v) => v.id === sharedSaved.viewId)).toBe(true);
+        expect(list.views.some((v) => v.id === personalSaved.viewId)).toBe(false);
+      }
+
+      // Uninvited plain member and plain viewer get 404 PROJECT_NOT_FOUND on RPC.
+      for (const uid of [users.nonMemberMember, users.nonMemberViewer]) {
+        await expect(
+          appRt.query('projects.saved_view.list', { projectId: privateProjectId }, { actor: asUser(uid), orgId }),
+        ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+      }
+
+      // Direct SQL RLS hides all private-project saved views from non-members, Vy, agents, and MCP;
+      // org owner/admin read shared views only and cannot read/update/delete another user's private view.
+      const zeroRowActors = [
+        userActor('nonMemberMember', () => orgId, () => users.nonMemberMember),
+        userActor('nonMemberViewer', () => orgId, () => users.nonMemberViewer),
+        vyActor('vyInvited', () => vyInvited),
+        vyActor('vyNonMember', () => vyNonMember),
+        orgAgentActor('assignedAgent', () => assignedAgent),
+        orgAgentActor('unassignedAgent', () => unassignedAgent),
+        mcpActor('mcpInvited', () => mcpInvitedGrantId),
+        mcpActor('mcpNonMember', () => mcpNonMemberGrantId),
+      ];
+      for (const actor of zeroRowActors) {
+        const rows = await inContext(actor, (c) =>
+          c.query(`SELECT id FROM ludy_projects.project_saved_view WHERE org_id = $1 AND project_id = $2`, [orgId, privateProjectId]),
+        );
+        expect(rows.rowCount, `${actor.name} project_saved_view rows`).toBe(0);
+      }
+
+      for (const uid of [users.owner, users.admin]) {
+        const adminActor = userActor('adminOrOwner', () => orgId, () => uid);
+        const visibleRows = await inContext(adminActor, (c) =>
+          c.query<{ id: string }>(
+            `SELECT id FROM ludy_projects.project_saved_view WHERE org_id = $1 AND project_id = $2`,
+            [orgId, privateProjectId],
+          ),
+        );
+        expect(visibleRows.rows.map((r) => r.id)).toEqual([sharedSaved.viewId]);
+        expect(
+          await attemptSql(
+            adminActor,
+            `UPDATE ludy_projects.project_saved_view SET name = 'Tampered' WHERE org_id = $1 AND id = $2`,
+            [orgId, personalSaved.viewId],
+          ),
+        ).toEqual({ ok: true, rowCount: 0 });
+        expect(
+          await attemptSql(
+            adminActor,
+            `DELETE FROM ludy_projects.project_saved_view WHERE org_id = $1 AND id = $2`,
+            [orgId, personalSaved.viewId],
+          ),
+        ).toEqual({ ok: true, rowCount: 0 });
+      }
+
+      // Uninvited plain member cannot mutate or delete shared or private saved views on the private project via SQL.
+      for (const uid of [users.nonMemberMember, users.nonMemberViewer]) {
+        const actor = userActor('uninvited', () => orgId, () => uid);
+        expect(
+          await attemptSql(
+            actor,
+            `UPDATE ludy_projects.project_saved_view SET name = 'Tampered' WHERE org_id = $1 AND id = $2`,
+            [orgId, sharedSaved.viewId],
+          ),
+        ).toEqual({ ok: true, rowCount: 0 });
+        expect(
+          await attemptSql(
+            actor,
+            `DELETE FROM ludy_projects.project_saved_view WHERE org_id = $1 AND id = $2`,
+            [orgId, sharedSaved.viewId],
+          ),
+        ).toEqual({ ok: true, rowCount: 0 });
+      }
+    } finally {
+      await appRt.execute(
+        'projects.saved_view.delete',
+        { viewId: sharedSaved.viewId },
+        { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+      );
+      await appRt.execute(
+        'projects.saved_view.delete',
+        { viewId: personalSaved.viewId },
+        { actor: asUser(users.invitedMember), orgId, idempotencyKey: randomUUID() },
+      );
+    }
   });
 });

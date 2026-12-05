@@ -128,9 +128,10 @@ export function taskSortValue(sort: SavedViewSort | null | undefined): string {
   return sort ? `${sort.field}:${sort.dir}` : '';
 }
 
-export function taskSortOfValue(value: string): SavedViewSort | null {
+export function taskSortOfValue(value: string, extraAllowedValues?: readonly string[]): SavedViewSort | null {
   const [field, dir] = value.split(':');
-  return field && (dir === 'asc' || dir === 'desc') && TASK_SORT_OPTIONS.includes(value) ? { field, dir } : null;
+  const allowed = TASK_SORT_OPTIONS.includes(value) || (extraAllowedValues?.includes(value) ?? false);
+  return field && (dir === 'asc' || dir === 'desc') && allowed ? { field, dir } : null;
 }
 
 export type TaskFilterTranslator = ReturnType<typeof useTranslations<'tasks'>>;

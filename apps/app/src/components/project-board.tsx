@@ -823,6 +823,8 @@ function TaskBoardCard({
   parentTitle,
   dragging,
   dropEdge,
+  selected = false,
+  onToggleSelect,
   canMoveUp,
   canMoveDown,
   isSecondInColumn,
@@ -853,6 +855,8 @@ function TaskBoardCard({
   parentTitle?: string | undefined;
   dragging: boolean;
   dropEdge: 'before' | 'after' | null;
+  selected?: boolean | undefined;
+  onToggleSelect?: ((shiftKey: boolean) => void) | undefined;
   canMoveUp: boolean;
   canMoveDown: boolean;
   isSecondInColumn: boolean;
@@ -900,10 +904,34 @@ function TaskBoardCard({
       onDrop={onDropOnCard}
       className={`group rounded-lg border border-border bg-card p-3 transition-colors hover:border-foreground/25 ${
         draggable ? 'cursor-grab active:cursor-grabbing' : ''
-      } ${dragging ? 'opacity-40' : ''} ${dropRing}`}
+      } ${dragging ? 'opacity-40' : ''} ${selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''} ${dropRing}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          {canEdit && onToggleSelect && (
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={selected}
+              aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
+              data-testid="task-bulk-select"
+              data-task-id={task.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect(e.shiftKey);
+              }}
+              className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+            >
+              <span
+                aria-hidden="true"
+                className={`grid size-4 place-items-center rounded-[4px] border transition-colors ${
+                  selected ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-background'
+                }`}
+              >
+                {selected && <span className="text-[10px] leading-none font-bold">✓</span>}
+              </span>
+            </button>
+          )}
           {githubEnabled && task.taskKey && (
             <Badge
               variant="outline"
@@ -1103,6 +1131,8 @@ export function ProjectBoardView({
   pointsEnabled = false,
   githubEnabled = false,
   cycleNamesById,
+  selectedTaskIds = [],
+  onToggleTaskSelect,
   onSetTaskPoints,
   onMoveStatus,
   onMoveColumn,
@@ -1129,6 +1159,8 @@ export function ProjectBoardView({
   pointsEnabled?: boolean;
   githubEnabled?: boolean;
   cycleNamesById?: ReadonlyMap<string, string>;
+  selectedTaskIds?: readonly string[] | undefined;
+  onToggleTaskSelect?: ((taskId: string, opts: { shiftKey: boolean; orderedIds: readonly string[] }) => void) | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
   onMoveStatus: (taskId: string, nextStatus: TaskStatus, placement?: TaskPlacement) => void;
   onMoveColumn?: ((taskId: string, column: ProjectColumn, placement?: TaskPlacement) => void) | undefined;
@@ -1176,6 +1208,9 @@ export function ProjectBoardView({
   const taskTitleById = new Map(tasks.map((item) => [item.id, taskTitleText(item)]));
   const hasAnyHierarchy = tasks.some((item) => Boolean(item.parentTaskId) || (item.subIssueCount ?? 0) > 0);
   const displayListRows = arrangeListTasksByHierarchy(listTasks, subIssueListMode);
+  const selectedSet = new Set(selectedTaskIds);
+  const orderedBoardIds = buckets.flatMap((bucket) => bucket.tasks.map((item) => item.id));
+  const orderedListIds = displayListRows.map(({ task }) => task.id);
   const showReorder = canEdit && onReorderTask !== undefined;
 
   const requestMoveStatus = (taskId: string, nextStatus: TaskStatus, placement?: TaskPlacement) => {
@@ -1438,6 +1473,13 @@ export function ProjectBoardView({
                           parentTitle={task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined}
                           dragging={draggingId === task.id}
                           dropEdge={dropTarget?.anchorId === task.id ? dropTarget.place : null}
+                          selected={selectedSet.has(task.id)}
+                          onToggleSelect={
+                            onToggleTaskSelect
+                              ? (shiftKey) =>
+                                  onToggleTaskSelect(task.id, { shiftKey, orderedIds: orderedBoardIds })
+                              : undefined
+                          }
                           canMoveUp={!customSortActive && prev !== undefined}
                           canMoveDown={!customSortActive && next !== undefined}
                           isSecondInColumn={idx === 1}
@@ -1534,6 +1576,7 @@ export function ProjectBoardView({
                 const next = idx < displayListRows.length - 1 ? displayListRows[idx + 1]?.task : undefined;
                 const parentTitle = task.parentTaskId ? taskTitleById.get(task.parentTaskId) : undefined;
                 const indentedChild = isChildRow && subIssueListMode === 'grouped';
+                const rowSelected = selectedSet.has(task.id);
                 return (
                   <li
                     key={task.id}
@@ -1541,10 +1584,39 @@ export function ProjectBoardView({
                     data-task-id={task.id}
                     className={`flex flex-col gap-2.5 p-3.5 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
                       indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
-                    }`}
+                    } ${rowSelected ? 'bg-primary/5 ring-1 ring-inset ring-primary/50' : ''}`}
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
+                        {canEdit && onToggleTaskSelect && (
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={rowSelected}
+                            aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
+                            data-testid="task-bulk-select"
+                            data-task-id={task.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleTaskSelect(task.id, {
+                                shiftKey: e.shiftKey,
+                                orderedIds: orderedListIds,
+                              });
+                            }}
+                            className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`grid size-4 place-items-center rounded-[4px] border transition-colors ${
+                                rowSelected
+                                  ? 'border-primary bg-primary text-primary-foreground'
+                                  : 'border-input bg-background'
+                              }`}
+                            >
+                              {rowSelected && <span className="text-[10px] leading-none font-bold">✓</span>}
+                            </span>
+                          </button>
+                        )}
                         {indentedChild && (
                           <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />
                         )}

@@ -7141,6 +7141,7 @@ export function createRpcHandler(
       exportWorkloadCsv: os.projects.exportWorkloadCsv.handler(projectsQuery('projects.workload.export_csv')),
       task: {
         setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
+        bulkUpdate: os.projects.task.bulkUpdate.handler(projectsCommand('projects.task.bulk_update')),
         listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
         createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),
         setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
@@ -7181,6 +7182,13 @@ export function createRpcHandler(
         create: os.projects.labels.create.handler(projectsCommand('projects.label.create')),
         update: os.projects.labels.update.handler(projectsCommand('projects.label.update')),
         delete: os.projects.labels.delete.handler(projectsCommand('projects.label.delete')),
+      },
+      savedView: {
+        list: os.projects.savedView.list.handler(projectsQuery('projects.saved_view.list')),
+        save: os.projects.savedView.save.handler(projectsCommand('projects.saved_view.save')),
+        rename: os.projects.savedView.rename.handler(projectsCommand('projects.saved_view.rename')),
+        setShared: os.projects.savedView.setShared.handler(projectsCommand('projects.saved_view.set_shared')),
+        delete: os.projects.savedView.delete.handler(projectsCommand('projects.saved_view.delete')),
       },
       milestones: {
         list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),
