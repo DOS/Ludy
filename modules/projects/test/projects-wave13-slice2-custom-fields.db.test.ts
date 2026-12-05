@@ -5,7 +5,7 @@
 //      Saved Views filters.customFields & cross-project validation, atomic bulk_update with TASK_CHECKED_OUT & le_scope
 //   3) #2604 private project isolation + Client Portal fail-closed show_in_portal isolation (portal_link_open / portal_link_view)
 //   4) Offboarding export, PDPL find/erase (name, options, text_value, saved view filters.customFields), org_purge
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -21,7 +21,7 @@ import {
   type ProjectCustomFieldArchiveResult,
   type ProjectCustomFieldMutateResult,
   type ProjectCustomFieldsListResult,
-  type ProjectPortalLinkCreateResult,
+  type ProjectPortalLinkMutateResult,
   type ProjectSavedViewListResult,
   type ProjectSavedViewSaveResult,
   type ProjectTaskBulkUpdateResult,
@@ -547,6 +547,7 @@ suite('Projects Wave 13 Slice 2: Custom Fields (#6620, Refs #6617)', () => {
     const { taskId: privTask } = await exec<{ taskId: string }>(invitedMember.userId, org.orgId, 'projects.task.create', {
       projectId: privProj,
       title: 'Private Deliverable',
+      assigneePositionId: null,
     });
     await exec(invitedMember.userId, org.orgId, 'projects.task.set_custom_field', {
       projectId: privProj,
@@ -594,6 +595,7 @@ suite('Projects Wave 13 Slice 2: Custom Fields (#6620, Refs #6617)', () => {
     const { taskId: portalTask } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId: pubProj,
       title: 'Homepage Handover',
+      assigneePositionId: null,
     });
     await exec(owner.userId, org.orgId, 'projects.task.set_custom_field', {
       projectId: pubProj,
@@ -614,17 +616,19 @@ suite('Projects Wave 13 Slice 2: Custom Fields (#6620, Refs #6617)', () => {
       value: { textValue: 'https://ludy.vn/preview/homepage' },
     });
 
-    const createdPortal = await exec<ProjectPortalLinkCreateResult>(owner.userId, org.orgId, 'projects.portal.link.create', {
+    const portalToken = randomBytes(32).toString('base64url');
+    const tokenHash = sha256Hex(portalToken);
+    const createdPortal = await exec<ProjectPortalLinkMutateResult>(owner.userId, org.orgId, 'projects.portal.link.create', {
       projectId: pubProj,
       label: 'Client Portal Q4',
       expiresInDays: 14,
+      tokenHash,
     });
     await exec(owner.userId, org.orgId, 'projects.portal.task.add', {
       portalLinkId: createdPortal.link.id,
       taskId: portalTask,
     });
 
-    const tokenHash = sha256Hex(createdPortal.token);
     const { rows: portalRows } = await appPool!.query<{ page: unknown }>(
       `SELECT page FROM ludy_projects.portal_link_view($1)`,
       [tokenHash],
@@ -683,6 +687,7 @@ suite('Projects Wave 13 Slice 2: Custom Fields (#6620, Refs #6617)', () => {
     const { taskId } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
       projectId: proj,
       title: 'PDPL Task',
+      assigneePositionId: null,
     });
     await exec(owner.userId, org.orgId, 'projects.task.set_custom_field', {
       projectId: proj,
