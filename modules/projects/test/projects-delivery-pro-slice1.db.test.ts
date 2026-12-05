@@ -521,7 +521,7 @@ suite('Projects Delivery Pro Slice 1 (#6486, ADR-0065)', () => {
       );
       await c.query(
         `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-         VALUES ($1, $2, 'bookkeeper', $3, $4)`,
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [org.orgId, viewer.userId, leB, owner.userId],
       );
       seatBId = (
