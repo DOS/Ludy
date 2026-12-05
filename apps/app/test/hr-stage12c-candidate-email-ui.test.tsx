@@ -153,11 +153,11 @@ describe('HR Stage 12C 1-click candidate recruiting email UI (#6672)', () => {
     );
     expect(openVi).toContain('hr-candidate-email-drawer');
     expect(openVi).toContain('hr-candidate-email-template');
-    expect(openVi).toContain('hr-candidate-email-ly-btn');
-    expect(openVi).toContain('hr-candidate-email-live-preview');
-    expect(openVi).toContain('hr-candidate-email-send-btn');
+    expect(openVi).toContain('hr-candidate-email-ly-draft');
+    expect(openVi).toContain('hr-candidate-email-preview');
+    expect(openVi).toContain('hr-candidate-email-send');
     expect(openVi).toContain('/-/interview#0123456789abcdef0123456789abcdef');
-    expect(openVi).toContain(viMessages.hrRecruiting.stage12c.email.sendBtn);
+    expect(openVi).toContain(viMessages.hrRecruiting.stage12c.email.sendButton);
 
     const openEn = wrap(
       <CandidateEmailPanel
@@ -168,8 +168,8 @@ describe('HR Stage 12C 1-click candidate recruiting email UI (#6672)', () => {
       'en',
     );
     expect(openEn).toContain(en.hrRecruiting.stage12c.email.title);
-    expect(openEn).toContain(en.hrRecruiting.stage12c.email.lyDraftBtn);
-    expect(openEn).toContain(en.hrRecruiting.stage12c.email.livePreviewTitle);
+    expect(openEn).toContain(en.hrRecruiting.stage12c.email.lyDraftButton);
+    expect(openEn).toContain(en.hrRecruiting.stage12c.email.previewTitle);
 
     const missingEmailVi = wrap(
       <CandidateEmailPanel
@@ -209,12 +209,12 @@ describe('HR Stage 12C 1-click candidate recruiting email UI (#6672)', () => {
       expect(msg.commands.hr.recruiting.email.list).toBeTruthy();
       expect(msg.commands.hr.recruiting.email.send).toBeTruthy();
       expect(msg.commands.hr.recruiting.email.draft).toBeTruthy();
-      expect(msg.audit.entities.hr.candidate_email_delivery).toBeTruthy();
+      expect(msg.audit.objects.hr.candidate_email_delivery).toBeTruthy();
       for (const kind of HR_CANDIDATE_EMAIL_TEMPLATE_KINDS) {
         expect(msg.hrRecruiting.stage12c.email.templates[kind]).toBeTruthy();
       }
       for (const status of HR_CANDIDATE_EMAIL_STATUSES) {
-        expect(msg.hrRecruiting.stage12c.email.status[status]).toBeTruthy();
+        expect(msg.hrRecruiting.stage12c.email.statuses[status]).toBeTruthy();
       }
       for (const code of [
         'HR_CANDIDATE_EMAIL_MISSING',

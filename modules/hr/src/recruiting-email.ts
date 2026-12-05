@@ -32,6 +32,7 @@ import { normalizeCandidateEmail } from '@ludy/l10n-vn';
 import { MANAGERS, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import {
+  CANDIDATE,
   candidateErased,
   candidateNotFound,
   lockCandidate,
@@ -128,9 +129,10 @@ function mapMailStatusToDelivery(
 }
 
 async function verifyCandidateBookingPath(
-  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'now'>,
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   candidate: { id: string; legal_entity_id: string },
   bookingUrl: string,
+  now: Date = new Date(),
 ): Promise<string> {
   const path = extractVerifiedBookingPath(bookingUrl);
   if (!path) {
@@ -157,7 +159,7 @@ async function verifyCandidateBookingPath(
     .where('candidate_id', '=', candidate.id)
     .where('token_hash', '=', tokenHash)
     .where('status', '=', 'active')
-    .where('expires_at', '>', ctx.now)
+    .where('expires_at', '>', now)
     .executeTakeFirst();
   if (!activeLink) {
     throw new DomainError(
@@ -195,6 +197,7 @@ function buildBodyPreview(body: string, bookingPath: string | null): string {
   } else {
     preview = preview.replaceAll('{{booking_link}}', '');
   }
+  preview = preview.replace(/\/-\/interview#[A-Za-z0-9_-]{32,128}/g, '/-/interview#[1-time-link]');
   return preview.replace(/\n{3,}/g, '\n\n').trim().slice(0, 8000);
 }
 
@@ -208,8 +211,17 @@ export const candidateEmailList = defineQuery({
       ? { type: 'hr.candidate', id: input.candidateId }
       : input.openingId
         ? { type: 'hr.job_opening', id: input.openingId }
-        : undefined,
+        : null,
   handler: async (ctx, input): Promise<HrCandidateEmailDeliveryView[]> => {
+    if (input.candidateId) {
+      const candidateExists = await ctx.trx
+        .selectFrom('ludy_hr.candidate')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.candidateId)
+        .executeTakeFirst();
+      if (!candidateExists) throw candidateNotFound();
+    }
     let q = ctx.trx
       .selectFrom('ludy_hr.candidate_email_delivery')
       .select([
@@ -394,7 +406,7 @@ export const candidateEmailSend = defineCommand({
 
     let bookingPath: string | null = null;
     if (input.bookingUrl) {
-      bookingPath = await verifyCandidateBookingPath(ctx, candidate, input.bookingUrl);
+      bookingPath = await verifyCandidateBookingPath(ctx, candidate, input.bookingUrl, ctx.now);
     } else if (input.includeBookingLink && opening?.public_enabled) {
       bookingPath = `/careers/${encodeURIComponent(orgSlug)}`;
     }

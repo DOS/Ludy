@@ -129,7 +129,9 @@ export function renderLiveEmailBodyPreview(args: {
   if (trimmedBody.includes('{{booking_link}}')) {
     return trimmedBody.replaceAll('{{booking_link}}', linkLabel);
   }
-  return trimmedBooking ? `${trimmedBody}\n\n${linkLabel}` : trimmedBody;
+  return trimmedBooking && !trimmedBody.includes(trimmedBooking)
+    ? `${trimmedBody}\n\n${linkLabel}`
+    : trimmedBody;
 }
 
 export function CandidateEmailPanel({

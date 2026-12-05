@@ -238,7 +238,10 @@ BEGIN
 
   PERFORM pg_catalog.set_config('ludy.hr_candidate_email_settle', p_org_id::text, true);
   UPDATE ludy_hr.candidate_email_delivery
-     SET status = p_status,
+     SET status = CASE
+           WHEN status = 'delivered' AND p_status = 'sent' THEN status
+           ELSE p_status
+         END,
          failure_reason = CASE
            WHEN erased_at IS NOT NULL OR p_status IN ('sent', 'delivered') THEN NULL
            ELSE NULLIF(pg_catalog.btrim(p_failure_reason), '')

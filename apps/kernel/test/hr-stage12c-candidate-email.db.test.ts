@@ -11,7 +11,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { AiBudgetExhaustedError, createHrCandidateEmailDraftGenerator, type InboxReader } from '@ludy/agent';
+import { AiBudgetExhaustedError, InboxReader, type AiConfig } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -471,17 +471,25 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
     expect(lateList[0]?.failureReason).toBe('MAIL_SUPPRESSED');
 
     // 5. Metered Ly `hr.candidate_email_draft`: zero real PII sent to LLM, leak guard, budget exhaustion, AI-off fallback.
-    let capturedPromptPayload = '';
-    const promptSpyReader: Pick<InboxReader, 'hrCandidateEmailDraft'> = {
-      hrCandidateEmailDraft: createHrCandidateEmailDraftGenerator(async (promptInput) => {
-        capturedPromptPayload = JSON.stringify(promptInput);
-        return {
-          subjectTemplate: 'Thư mời phỏng vấn {{role_title}} tại {{company_name}}',
-          bodyTemplate:
-            'Chào {{candidate_name}},\n\nMời bạn chọn lịch tại {{booking_link}} để trao đổi cùng {{company_name}}.',
-        };
-      }),
+    const aiConfig: AiConfig = {
+      baseURL: 'https://ai.example/v1',
+      apiKey: 'test-key',
+      model: 'test-model',
     };
+    let capturedPromptPayload = '';
+    const promptSpyReader = new InboxReader(aiConfig, {
+      hrCandidateEmailDraft: async ({ prompt }) => {
+        capturedPromptPayload = prompt;
+        return {
+          output: {
+            subject: 'Thư mời phỏng vấn {{role_title}} tại {{company_name}}',
+            body:
+              'Chào {{candidate_name}},\n\nMời bạn chọn lịch tại {{booking_link}} để trao đổi cùng {{company_name}}.',
+          },
+          usage: { inputTokens: 10, outputTokens: 20 },
+        };
+      },
+    });
     const portsFor = (ask: HrCandidateEmailDraftAsk) => ({
       read: () =>
         o1.query<HrCandidateEmailDraftSource>(o1.admin, 'hr.recruiting.email.draft_read', {
@@ -522,7 +530,7 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
         lang: 'vi',
         withAi: true,
       },
-      { admit: async () => ({ allowed: true }), record: async () => {} },
+      { admit: async () => 'resv-1', record: async () => {} },
     );
     expect(aiDraft.ai).toEqual({ ok: true, reason: 'ok' });
     expect(aiDraft.autoRejected).toBe(false);
@@ -549,12 +557,15 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
     expect(offDraft.subjectPreview).toContain('Kỹ sư Backend Go');
 
     // Leak guard refuses LLM response echoing candidate name
-    const leakyReader: Pick<InboxReader, 'hrCandidateEmailDraft'> = {
-      hrCandidateEmailDraft: createHrCandidateEmailDraftGenerator(async () => ({
-        subjectTemplate: 'Mời Nguyễn Minh Anh',
-        bodyTemplate: 'Chào {{candidate_name}}',
-      })),
-    };
+    const leakyReader = new InboxReader(aiConfig, {
+      hrCandidateEmailDraft: async () => ({
+        output: {
+          subject: 'Mời Nguyễn Minh Anh',
+          body: 'Chào {{candidate_name}}',
+        },
+        usage: { inputTokens: 10, outputTokens: 20 },
+      }),
+    });
     const refusedDraft = await generateCandidateEmailDraft(
       hrCandidateEmailAi(leakyReader, createDraftBudget()),
       portsFor({ candidateId: cand.candidateId, templateKind: 'interview_invite', lang: 'vi' }),
@@ -562,7 +573,7 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
       o1.orgId,
       asUser(o1.admin),
       { candidateId: cand.candidateId, templateKind: 'interview_invite', lang: 'vi', withAi: true },
-      { admit: async () => ({ allowed: true }), record: async () => {} },
+      { admit: async () => 'resv-2', record: async () => {} },
     );
     expect(refusedDraft.ai).toEqual({ ok: false, reason: 'refused' });
     expect(refusedDraft.autoRejected).toBe(false);
