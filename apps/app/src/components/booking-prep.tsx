@@ -32,7 +32,7 @@ export function BookingPrepBody({ prep, slug }: { prep: BookingPrep; slug: strin
   return (
     <section className="mt-2 space-y-2 rounded-lg border border-border p-2 text-xs" aria-label={t('title')} data-testid="booking-prep">
       <p className="font-medium text-foreground">{t('title')}</p>
-      <p className="text-muted-foreground" role="status" data-testid="booking-prep-state" data-state={prep.state}>
+      <p className="text-muted-foreground" data-testid="booking-prep-state" data-state={prep.state}>
         {t(`state.${prep.state}`)}
         {prep.preparedAt !== null && ` ${t('preparedAt', { when: formatDateTime(prep.preparedAt, locale) })}`}
       </p>

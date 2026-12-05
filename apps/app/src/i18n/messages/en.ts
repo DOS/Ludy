@@ -10483,7 +10483,7 @@ export const en = {
     // Dy's brief before a customer booking (#6512): what Dy prepared, and the facts as counts with links.
     prepSetting: {
       title: "Dy prepares a brief before customer bookings",
-      hint: 'When on, Dy prepares each confirmed booking with a known contact in the 18 hours before it starts: a short summary and points to raise, written from the contact\'s open deal and latest sent quote. The host sees it on the booking. It reads only, sends nothing to the customer, and uses your AI budget. Turn it off at any time; what was prepared stays.',
+      hint: 'When on, Dy prepares each confirmed booking with a known contact in the 18 hours before it starts: a short summary and points to raise, written from the contact\'s open deal and latest sent quote. The contact\'s and the guest\'s names, and the deal and quote details, go to your AI endpoint; no email, phone or customer message does. The host sees it on the booking. It reads only, sends nothing to the customer, and uses your AI budget. Turn it off at any time; what was prepared stays.',
     },
     prep: {
       title: 'Dy has prepared for this meeting',

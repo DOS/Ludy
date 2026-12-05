@@ -128,7 +128,7 @@ export async function sweepBookingPrep(deps: BookingPrepDeps): Promise<{ orgs: n
             if (!source) continue;
             // A contact nobody knows yet has nothing to prepare: no model call, and the booking is marked so it is not looked at again.
             const words = source.known ? await wordBookingPrep(deps, row.org_id, source) : null;
-            const stored = await deps.runtime.execute<{ stored: boolean }>('crm.booking_prep.store', { bookingId: booking.bookingId, startsAt: booking.startsAt, known: source.known, words }, options);
+            const stored = await deps.runtime.execute<{ stored: boolean }>('crm.booking_prep.store', { bookingId: booking.bookingId, startsAt: booking.startsAt, partyId: source.partyId, known: source.known, words }, options);
             if (stored.stored) prepared += 1;
           } catch (error) {
             console.warn(`[crm-booking-prep] booking ${booking.bookingId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');

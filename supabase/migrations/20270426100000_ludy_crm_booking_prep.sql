@@ -26,7 +26,7 @@ ALTER TABLE ludy_crm.booking ADD CONSTRAINT booking_prep_check CHECK (
   (prep_state IS NULL) = (prep_at IS NULL)
   AND (prep_state IS NULL) = (prep_starts_at IS NULL)
   AND (prep_state IS NULL OR prep_state IN ('plain', 'ai', 'none'))
-  AND (prep_state = 'ai' OR (prep_summary IS NULL AND prep_points IS NULL))
+  AND (prep_state IS NOT DISTINCT FROM 'ai' OR (prep_summary IS NULL AND prep_points IS NULL))
   AND (prep_summary IS NULL OR pg_catalog.length(prep_summary) BETWEEN 1 AND 600)
   AND (prep_points IS NULL OR (pg_catalog.jsonb_typeof(prep_points) = 'array' AND pg_catalog.jsonb_array_length(prep_points) BETWEEN 1 AND 3))
 );

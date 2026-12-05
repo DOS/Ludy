@@ -13,6 +13,7 @@ const settingKey = () => orpc.crm.bookings.prepSettings.queryKey({ input: {} });
 export function BookingPrepSetting() {
   const t = useTranslations('bookings.prepSetting');
   const labelId = useId();
+  const hintId = useId();
   const current = useQuery(orpc.crm.bookings.prepSettings.queryOptions({ input: {} }));
   const set = useMutation(
     orpc.crm.bookings.setPrepSettings.mutationOptions({
@@ -33,10 +34,13 @@ export function BookingPrepSetting() {
           checked={current.data?.enabled === true}
           disabled={current.isPending || set.isPending}
           aria-labelledby={labelId}
+          aria-describedby={hintId}
           onCheckedChange={(checked) => set.mutate({ enabled: checked })}
         />
       </div>
-      <p className="text-xs text-muted-foreground">{t('hint')}</p>
+      <p id={hintId} className="text-xs text-muted-foreground">
+        {t('hint')}
+      </p>
       {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
     </div>
   );

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AiBudgetExhaustedError, InboxReader, type AiMeter, type MeetingBriefGenerator } from '@ludy/agent';
+import { AiBudgetExhaustedError, InboxReader, metered, type AiMeter, type MeetingBriefGenerator } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -64,10 +64,12 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
   // The generator the reader asks (counted, so a test sees how often and what the model was told).
   function model(output: { summary: string; points: string[] } = WORDS) {
     const asked: Array<Parameters<MeetingBriefGenerator>[0]> = [];
-    const meetingBrief: MeetingBriefGenerator = async (args) => {
-      asked.push(args);
-      return { output, usage: { inputTokens: 5, outputTokens: 5 } };
-    };
+    // The call goes through the AI budget meter's door, as the reader's default generator does (#2382): the meter counts its cost and refuses it before the model is asked when the budget is spent.
+    const meetingBrief: MeetingBriefGenerator = (args) =>
+      metered('crm.meeting_brief', async () => {
+        asked.push(args);
+        return { output, usage: { inputTokens: 5, outputTokens: 5 } };
+      });
     return { asked, reader: new InboxReader(CONFIG, { meetingBrief }) };
   }
 
@@ -191,6 +193,10 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     const deal = await o.deal(booking.partyId);
     // A private mail and a phone number the model must never see.
     await o.mail(booking.partyId, 'Tin riêng: bên chị chỉ có ngân sách nhỏ');
+    // A store for another contact than the one the facts were read for (a merge during the model call) writes nothing.
+    const startsIso = (await rows<{ s: string }>("SELECT to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS s FROM ludy_crm.booking WHERE org_id = $1 AND id = $2", [o.orgId, booking.id]))[0]!.s;
+    expect(await worker.execute('crm.booking_prep.store', { bookingId: booking.id, startsAt: startsIso, partyId: randomUUID(), known: true, words: WORDS }, { actor: SYSTEM, orgId: o.orgId })).toEqual({ stored: false });
+    expect((await o.stored(booking.id)).prep_state).toBeNull();
     const { asked, reader } = model();
     expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 1 });
     expect(asked).toHaveLength(1);
@@ -335,7 +341,7 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     for (const user of [o.owner, o.host]) {
       await expect(o.query(user, 'crm.booking_prep.due', {})).rejects.toMatchObject({ code: 'FORBIDDEN' });
       await expect(o.query(user, 'crm.booking_prep.source', { bookingId: booking.id, startsAt: new Date().toISOString() })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      await expect(o.exec(user, 'crm.booking_prep.store', { bookingId: booking.id, startsAt: new Date().toISOString(), known: true, words: null })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(o.exec(user, 'crm.booking_prep.store', { bookingId: booking.id, startsAt: new Date().toISOString(), partyId: randomUUID(), known: true, words: null })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }
   });
 

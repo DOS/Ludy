@@ -146,6 +146,8 @@ export const bookingPrepDue = defineQuery({
 export interface BookingPrepSource {
   bookingId: string;
   startsAt: string;
+  // The contact the facts were read for: the store refuses when the booking has another one by then (a merge during the model call).
+  partyId: string;
   // Whether anything is known of the contact besides this booking (an open deal, another confirmed booking, a conversation). A booking with a contact nobody knows yet has nothing to prepare.
   known: boolean;
   brief: {
@@ -165,13 +167,13 @@ export const bookingPrepSource = defineQuery({
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking as b')
       .innerJoin('ludy_crm.event_type as e', (j) => j.onRef('e.org_id', '=', 'b.org_id').onRef('e.id', '=', 'b.event_type_id'))
-      .select(['b.id', 'b.starts_at', 'b.status', 'b.party_id', 'b.time_zone', 'b.visitor_name', 'b.prep_starts_at', 'e.title'])
+      .select(['b.id', 'b.starts_at', 'b.status', 'b.party_id', 'b.time_zone', 'b.visitor_name', 'e.title', sql<boolean>`b.prep_starts_at IS NOT DISTINCT FROM b.starts_at`.as('prepared')])
       .where('b.org_id', '=', ctx.orgId)
       .where('b.id', '=', input.bookingId)
       .executeTakeFirst();
     if (!booking || booking.status !== 'confirmed' || booking.party_id === null) return null;
     const startsAt = new Date(booking.starts_at).getTime();
-    if (startsAt !== Date.parse(input.startsAt) || startsAt <= Date.now() || (booking.prep_starts_at !== null && new Date(booking.prep_starts_at).getTime() === startsAt)) return null;
+    if (startsAt !== Date.parse(input.startsAt) || startsAt <= Date.now() || booking.prepared) return null;
     const party = await ctx.trx.selectFrom('ludy_kernel.party').select('name').where('org_id', '=', ctx.orgId).where('id', '=', booking.party_id).executeTakeFirst();
     const facts = await dealFacts(ctx, booking.party_id);
     // Existence only, never a count or a word: another confirmed booking of the contact, or a conversation with them (the worker's context reads no message here).
@@ -180,7 +182,7 @@ export const bookingPrepSource = defineQuery({
            OR EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND c.party_id = ${booking.party_id}::uuid)) AS known`.execute(ctx.trx);
     const known = facts.count > 0 || seen.rows[0]?.known === true;
     const deal = facts.items[0];
-    if (!deal || !party) return { bookingId: booking.id, startsAt: new Date(startsAt).toISOString(), known, brief: null };
+    if (!deal || !party) return { bookingId: booking.id, startsAt: new Date(startsAt).toISOString(), partyId: booking.party_id, known, brief: null };
     const steps = await sql<{ reason: BookingPrepStep; since_on: string }>`
       SELECT n.reason, n.since_on::text AS since_on
       FROM ludy_crm.deal_next_step n
@@ -190,6 +192,7 @@ export const bookingPrepSource = defineQuery({
     return {
       bookingId: booking.id,
       startsAt: new Date(startsAt).toISOString(),
+      partyId: booking.party_id,
       known,
       brief: {
         meeting: { title: booking.title, startsOn: zonedDate(booking.time_zone, startsAt), startsTime: timeOf(booking.time_zone, startsAt), timeZone: booking.time_zone, guestName: booking.visitor_name },
@@ -208,6 +211,8 @@ export const bookingPrepStore = defineCommand({
   input: z.strictObject({
     bookingId: zId,
     startsAt: z.iso.datetime(),
+    // The contact `source` read the facts for.
+    partyId: zId,
     // false: nothing is known of the contact yet, so the booking is marked prepared (not looked at again) and shows nothing.
     known: z.boolean(),
     words: z.strictObject({ summary: z.string().min(1).max(600), points: z.array(z.string().min(1).max(300)).min(2).max(3) }).nullable(),
@@ -218,16 +223,17 @@ export const bookingPrepStore = defineCommand({
   handler: async (ctx, input): Promise<{ stored: boolean }> => {
     const setting = await ctx.trx.selectFrom('ludy_crm.deal_setting').select('booking_prep_on').where('org_id', '=', ctx.orgId).executeTakeFirst();
     if (setting?.booking_prep_on !== true) return { stored: false };
-    const booking = await ctx.trx.selectFrom('ludy_crm.booking').select(['id', 'status', 'starts_at', 'party_id', 'prep_starts_at']).where('org_id', '=', ctx.orgId).where('id', '=', input.bookingId).forUpdate().executeTakeFirst();
-    if (!booking || booking.status !== 'confirmed' || booking.party_id === null) return { stored: false };
+    const booking = await ctx.trx.selectFrom('ludy_crm.booking').select(['id', 'status', 'starts_at', 'party_id', sql<boolean>`prep_starts_at IS NOT DISTINCT FROM starts_at`.as('prepared')]).where('org_id', '=', ctx.orgId).where('id', '=', input.bookingId).forUpdate().executeTakeFirst();
+    if (!booking || booking.status !== 'confirmed' || booking.party_id === null || booking.party_id !== input.partyId) return { stored: false };
     const startsAt = new Date(booking.starts_at).getTime();
     if (startsAt !== Date.parse(input.startsAt) || startsAt <= ctx.now.getTime()) return { stored: false };
-    if (booking.prep_starts_at !== null && new Date(booking.prep_starts_at).getTime() === startsAt) return { stored: false };
+    if (booking.prepared) return { stored: false };
     const state = !input.known ? 'none' : input.words ? 'ai' : 'plain';
     await ctx.trx
       .updateTable('ludy_crm.booking')
       .set({
-        prep_starts_at: new Date(startsAt),
+        // From the row's own time, so no precision is lost to a JS Date: the due and prepared checks compare the two in SQL.
+        prep_starts_at: sql`starts_at`,
         prep_at: ctx.now,
         prep_state: state,
         prep_summary: input.known ? (input.words?.summary ?? null) : null,
@@ -254,7 +260,7 @@ export const bookingPrepGet = defineQuery({
     const userId = userOf(ctx.actor);
     const stored = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['prep_at', 'prep_state', 'prep_summary', 'prep_points', 'prep_starts_at'])
+      .select(['prep_at', 'prep_state', 'prep_summary', 'prep_points', sql<boolean>`prep_starts_at IS NOT DISTINCT FROM starts_at`.as('same_start')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', booking.id)
       .executeTakeFirstOrThrow();
@@ -276,7 +282,7 @@ export const bookingPrepGet = defineQuery({
     if (!party) return none('off', null);
     const contact = { id: party.id, name: party.name };
     // A brief made for another start time (the booking was moved since) is not this booking's.
-    const current = stored.prep_state !== null && stored.prep_starts_at !== null && new Date(stored.prep_starts_at).getTime() === Date.parse(booking.startsAt);
+    const current = stored.prep_state !== null && stored.same_start;
     const upcoming = booking.status === 'confirmed' && Date.parse(booking.startsAt) > Date.now();
     // A booking prepared as 'none' (a contact nobody knew yet) shows nothing.
     if (current && stored.prep_state === 'none') return none('off', contact);
