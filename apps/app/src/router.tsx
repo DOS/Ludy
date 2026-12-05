@@ -1,3 +1,4 @@
+import './zod-jitless.ts';
 import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, type ErrorComponentProps } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';

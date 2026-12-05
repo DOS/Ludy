@@ -255,7 +255,7 @@ describe('MeetingsPage lazy today.facts gate (#6546)', () => {
     client.resolveQueries = true;
 
     const body = domHarness.installScopedDom();
-    (globalThis as unknown as { location: { search: string } }).location = { search: '' };
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/o/acme/meetings', search: '' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);

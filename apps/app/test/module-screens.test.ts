@@ -570,7 +570,7 @@ describe('meetings route lazy loading (#6546)', () => {
     for (const id of meetingRouteIds) {
       const route = router.routesById[id];
       expect(route, id).toBeDefined();
-      expect(typeof (route.options.component as { preload?: unknown } | undefined)?.preload, id).toBe('function');
+      expect((route.options.component as { name?: string } | undefined)?.name, id).toBe('Lazy');
     }
     const routerSrc = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
     for (const file of [
@@ -582,6 +582,7 @@ describe('meetings route lazy loading (#6546)', () => {
       './routes/meeting-platform-oauth.tsx',
     ]) {
       expect(routerSrc).not.toMatch(new RegExp(`from '${file.replaceAll('.', '\\.')}'`));
+      expect(routerSrc).toContain(`import('${file}')`);
     }
   });
 });
