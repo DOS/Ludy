@@ -437,7 +437,7 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect(await guest(company.booking.id)).toEqual({ visitor_name: 'Khách đặt hộ', email: expect.stringContaining('other-'), phone: '0900000111', note: 'Ghi chú riêng' });
   });
 
-  it("clears the guest fields of bookings linked to an undocumented contact matched directly by its tax code, and keeps those of a contact the books name (#6573)", async () => {
+  it("clears the guest fields of bookings linked to a contact matched directly by its tax code, whether the books name it or not, and leaves the books their name and tax code (#6573, #6556)", async () => {
     const o = await org();
     const asMfa = { type: 'user' as const, userId: o.owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
     const guest = async (bookingId: string) =>
@@ -453,11 +453,12 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
       return { booking, partyId };
     };
     const erase = (value: string) => app.execute('kernel.personal_data.erase', { value }, { actor: asMfa, orgId: o.orgId, idempotencyKey: randomUUID() });
+    const NONE = { visitor_name: null, email: null, phone: null, note: null };
     const forgotten = taxCode('010010911');
     const gone = await withTaxCode(forgotten);
     await erase(forgotten);
-    expect(await guest(gone.booking.id)).toEqual({ visitor_name: null, email: null, phone: null, note: null });
-    // A contact a voucher of the books names is kept (its name stays), so its bookings keep their guest fields.
+    expect(await guest(gone.booking.id)).toEqual(NONE);
+    // A contact a voucher of the books names is kept (its name and tax code stay: Accounting Law 88/2015, Art. 41), but a booking is not a document: its guest fields go too.
     const named = taxCode('010010912');
     const kept = await withTaxCode(named);
     // A recorded purchase document names the party (its ledger checks are switched off for this one insert, as in personal-data.db.test.ts).
@@ -468,7 +469,37 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
       await c.query('COMMIT');
     });
     await erase(named);
-    expect(await guest(kept.booking.id)).toEqual({ visitor_name: 'Khách đặt hộ', email: expect.stringContaining('other-'), phone: '0900000111', note: 'Ghi chú riêng' });
+    expect(await guest(kept.booking.id)).toEqual(NONE);
+    expect((await rows<{ name: string; tax_code: string | null }>('SELECT name, tax_code FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, kept.partyId]))[0]).toEqual({ name: 'Lê Văn Minh', tax_code: named });
+    // A person found only through a contact point and named by a document is kept the same way: the books keep the name, the booking loses its guest.
+    const booking = await o.book();
+    const alt = `cp-${randomUUID().slice(0, 8)}@prep.test`;
+    const cpParty = randomUUID();
+    await rows('INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, $3, $4)', [o.orgId, cpParty, 'person', 'Phạm Thị Hoa']);
+    await rows("INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust) VALUES ($1, $2, $3, 'email', $4, 'external')", [o.orgId, randomUUID(), cpParty, alt]);
+    await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Khách đặt hộ', email = $4, phone = '0900000111', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, booking.id, cpParty, `other-${randomUUID().slice(0, 8)}@prep.test`]);
+    await rows("INSERT INTO ludy_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, party_id) VALUES ($1, 'cash_payment', 2, '2026-09-30', '1111', 'x', '1', $2)", [o.orgId, cpParty]);
+    await erase(alt);
+    expect(await guest(booking.id)).toEqual(NONE);
+    expect((await rows<{ name: string }>('SELECT name FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, cpParty]))[0]?.name).toBe('Phạm Thị Hoa');
+  });
+
+  it("shows a booking linked to a contact the value matches in the finder, and puts the event type's title back on its calendar event when it is erased (#6556)", async () => {
+    const o = await org();
+    const asMfa = { type: 'user' as const, userId: o.owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const title = async (bookingId: string) =>
+      (await rows<{ title: string }>('SELECT ev.title FROM ludy_kernel.calendar_event ev JOIN ludy_crm.booking b ON b.org_id = ev.org_id AND b.calendar_event_id = ev.id WHERE b.org_id = $1 AND b.id = $2', [o.orgId, bookingId]))[0]!.title;
+    const booking = await o.book();
+    expect(await title(booking.id)).toBe('Tư vấn thuế: Nguyễn Văn Khách');
+    // The contact holds an email the booking does not: the finder reaches the booking only by its link.
+    const value = `lien-he-${randomUUID().slice(0, 8)}@prep.test`;
+    await rows('UPDATE ludy_kernel.party SET email = $3 WHERE org_id = $1 AND id = $2', [o.orgId, booking.partyId, value]);
+    const found = await app.execute<{ matches: Array<{ column: string; handling: string; rowId: string | null }> }>('kernel.personal_data.find', { value }, { actor: asMfa, orgId: o.orgId });
+    expect(found.matches).toContainEqual(expect.objectContaining({ column: 'ludy_crm.booking.visitor_name', handling: 'erase', rowId: booking.id }));
+    // Erased by the contact's email, the booking loses its guest and the event its visitor's name.
+    await app.execute('kernel.personal_data.erase', { value }, { actor: asMfa, orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(await title(booking.id)).toBe('Tư vấn thuế');
+    expect((await rows<{ visitor_name: string | null }>('SELECT visitor_name FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, booking.id]))[0]?.visitor_name).toBeNull();
   });
 
   it('never asks the model twice for one start time, whatever became of the store: a refused store falls back to the facts, a failing one is not re-asked', async () => {
