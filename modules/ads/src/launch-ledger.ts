@@ -82,6 +82,8 @@ export interface QueuedLaunch {
   endOn: string;
   amount: string;
   approverId: string;
+  // Ads W6: set only by the system's run of an automatic boost rule; the database judges it (ludy_ads.autoboost_authorizes).
+  autoboostRuleId?: string;
 }
 
 // Writes the ledger row of an approved plan. The database accepts it only inside the execution of that plan's approved proposal, for the approved draft, while the
@@ -102,6 +104,7 @@ export async function queueLaunch(ctx: Db, launch: QueuedLaunch): Promise<{ id: 
       end_on: launch.endOn,
       amount: launch.amount,
       created_by: launch.approverId,
+      ...(launch.autoboostRuleId ? { autoboost_rule_id: launch.autoboostRuleId } : {}),
     })
     .returning(['id', 'tag'])
     .executeTakeFirstOrThrow();

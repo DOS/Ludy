@@ -143,9 +143,6 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #6511 (Ads W6 automated Boost, step 0): the rule of an ad account (one per account, frozen values, standing approval) and the post rows that make each post boost once. Land before their tables.
-  'ludy_ads.ad_autoboost_post',
-  'ludy_ads.ad_autoboost_rule',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
