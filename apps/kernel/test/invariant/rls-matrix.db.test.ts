@@ -9335,7 +9335,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           const nextPrivRow = (
             target: typeof priv,
             actorUserId: string,
-            extra?: { labelId?: string; fieldId?: string; goalId?: string },
+            extra?: { labelId?: string | undefined; fieldId?: string | undefined; goalId?: string | undefined },
           ): Values => {
             const nextId = randomUUID();
             return {
