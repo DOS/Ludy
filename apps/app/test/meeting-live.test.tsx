@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { LiveStatus } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -101,8 +103,12 @@ describe('MeetingLive', () => {
     expect(killed).toContain('Việc ghi âm vẫn tiếp tục.');
     const other = render(status({ state: 'stopped', errorCode: 'RUN_FAILED' }));
     expect(other).toContain('Ghi chú trực tiếp đã dừng.');
-    expect(other).toContain('RUN_FAILED');
+    expect(other).toContain(viMessages.meetings.live.codes.default);
+    expect(other).not.toContain('RUN_FAILED');
     expect(other).toContain('Việc ghi âm vẫn tiếp tục.');
+    const timeoutEn = render(status({ state: 'stopped', errorCode: 'TRANSCRIBE_TIMEOUT' }), {}, 'en');
+    expect(timeoutEn).toContain(en.meetings.live.codes.TRANSCRIBE_TIMEOUT);
+    expect(timeoutEn).not.toContain('TRANSCRIBE_TIMEOUT');
     expect(render(status({ state: 'stopped', errorCode: 'AI_STOPPED' }), {}, 'en')).toContain('The recording itself continues.');
   });
 

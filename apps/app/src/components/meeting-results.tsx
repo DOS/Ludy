@@ -33,6 +33,7 @@ import { MeetingTranslation } from './meeting-translation.tsx';
 import { MeetingCatchUp } from './meeting-catch-up.tsx';
 import { MeetingNotesMinutes } from './meeting-notes-minutes.tsx';
 import { MinutesVersionPublisher, MinutesVersionSwitch } from './meeting-minutes-version.tsx';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingVoiceCues } from './meeting-voice-cues.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { TalkTimeLine } from './meeting-talk-time.tsx';
@@ -614,7 +615,7 @@ export function SaveSummaryAsNote({
           {slug ? (
             <>
               {' '}
-              <Link to="/o/$slug/notes" params={{ slug }} search={{ note: savedNoteId }} className="text-link underline">
+              <Link to="/o/$slug/notes" params={{ slug }} search={{ note: savedNoteId }} className={`text-link underline ${PHONE_TARGET}`}>
                 {t('openSavedNote')}
               </Link>
             </>

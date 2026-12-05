@@ -52,7 +52,7 @@ export function MeetingBrief({ slug, emptyNote = false, ...which }: { slug: stri
         {data.previous && (
           <CardDescription className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>{t('from', { title: data.previous.title, date: vnDateOf(data.previous.startedAt) })}</span>
-            <Link to="/o/$slug/meetings/$id" params={{ slug, id: data.previous.meetingId }} className="font-medium text-link underline" data-testid="brief-open-previous">
+            <Link to="/o/$slug/meetings/$id" params={{ slug, id: data.previous.meetingId }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-open-previous">
               {t('openPrevious')}
             </Link>
           </CardDescription>
@@ -74,7 +74,7 @@ export function BriefBody({ slug, facts, target: input, showSource = false }: { 
       {showSource && facts.previous && (
         <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="brief-source">
           <span>{t('from', { title: facts.previous.title, date: vnDateOf(facts.previous.startedAt) })}</span>
-          <Link to="/o/$slug/meetings/$id" params={{ slug, id: facts.previous.meetingId }} className="font-medium text-link underline" data-testid="brief-open-previous">
+          <Link to="/o/$slug/meetings/$id" params={{ slug, id: facts.previous.meetingId }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-open-previous">
             {t('openPrevious')}
           </Link>
         </p>
@@ -134,7 +134,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               return (
                 <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
                   <FactNumber n={line.n} />
-                  <Link to="/o/$slug/deals" params={{ slug }} className="font-medium text-link underline" title={t('openDeals')} data-testid="brief-deal-link">
+                  <Link to="/o/$slug/deals" params={{ slug }} className={`font-medium text-link underline ${PHONE_TARGET}`} title={t('openDeals')} data-testid="brief-deal-link">
                     {deal.title}
                   </Link>
                   {deal.stage !== '' && <Badge variant="outline">{deal.stage}</Badge>}
@@ -196,7 +196,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
         </section>
       )}
       {facts.customer && deals.length === 0 && !hasSupplier && (
-        <Link to="/o/$slug/contacts" params={{ slug }} className="text-sm text-link underline" title={t('openContacts')} data-testid="brief-customer-link">
+        <Link to="/o/$slug/contacts" params={{ slug }} className={`text-sm text-link underline ${PHONE_TARGET}`} title={t('openContacts')} data-testid="brief-customer-link">
           {facts.customer.name}
         </Link>
       )}

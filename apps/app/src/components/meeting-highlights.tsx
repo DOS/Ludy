@@ -75,7 +75,7 @@ export function MeetingHighlights({ meetingId, isRecorder, onJump }: { meetingId
             return (
               <li key={h.id} className="space-y-1 py-2 text-sm" data-testid="highlight">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <button type="button" className="font-mono underline" aria-label={t('jump', { time })} onClick={() => onJump(h.startSeconds)}>
+                  <button type="button" className="font-mono underline max-md:inline-flex max-md:min-h-11 max-md:items-center" aria-label={t('jump', { time })} onClick={() => onJump(h.startSeconds)}>
                     {time}
                   </button>
                   <span>{t('markedBy', { who })}</span>

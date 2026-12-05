@@ -11,6 +11,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { ErrorText } from './ui.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 export function ProjectMeetingsCard({ projectId }: { projectId: string }) {
   const t = useTranslations('meetings');
@@ -35,7 +36,7 @@ export function ProjectMeetingsCard({ projectId }: { projectId: string }) {
         <ul className="space-y-1 text-sm">
           {rows.map((m) => (
             <li key={m.meetingId} className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1" data-testid="project-meeting">
-              <Link to="/o/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className="font-medium text-link underline-offset-4 hover:underline">
+              <Link to="/o/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}>
                 {m.title}
               </Link>
               {m.startedAt && <span className="text-xs text-muted-foreground">{f.date(m.startedAt)}</span>}
