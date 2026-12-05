@@ -27291,6 +27291,7 @@ export const vi = {
         },
         events: 'Xem chuỗi nhật ký ký của hồ sơ',
         expire_sweep: 'Đánh dấu hết hạn các hồ sơ ký quá hạn (hệ thống)',
+        extend_expiry: 'Gia hạn thời hạn ký hồ sơ',
         get: 'Xem chi tiết hồ sơ ký, người nhận và các ô ký',
         inspect_complete: 'Ghi kết quả kiểm tra tệp PDF của hồ sơ ký (hệ thống)',
         inspect_job_data: 'Đọc dữ liệu đầu vào để kiểm tra PDF hồ sơ ký (hệ thống)',
