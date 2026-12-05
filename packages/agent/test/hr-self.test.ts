@@ -939,4 +939,41 @@ describe('HR Stage 6A cited HR policy Q&A (hr.policy_qa, #4526)', () => {
       advanceReasonKind: 'general',
     });
   });
+
+  it('applies org compensatory workday, holiday leave exclusion, and YTD OT cap warnings (#6513)', () => {
+    // 2026-11-22 is a Sunday marked as compensatory workday -> OT stays weekday + warns
+    const otComp = parseSelfHrRequestDeterministic({
+      text: 'OT ngày 2026-11-22 3 giờ xử lý sự cố',
+      language: 'vi',
+      referenceDate: '2026-11-20',
+      isCompensatoryWorkday: (d) => d === '2026-11-22',
+      ytdOvertimeHours: '199',
+      annualCapHours: 200,
+    });
+    expect(otComp).toMatchObject({
+      kind: 'overtime',
+      workDate: '2026-11-22',
+      dayType: 'weekday',
+      capStatus: 'exceeded',
+      compensatoryOverlap: true,
+    });
+    if (otComp.kind === 'overtime') {
+      expect(otComp.warnings?.length).toBeGreaterThanOrEqual(2);
+    }
+
+    // Leave spanning org holiday on 2026-11-18 excludes holiday from workday count
+    const leaveSpan = parseSelfHrRequestDeterministic({
+      text: 'annual leave 2026-11-18 to 2026-11-20',
+      language: 'en',
+      referenceDate: '2026-11-15',
+      isHoliday: (d) => d === '2026-11-18',
+    });
+    expect(leaveSpan).toMatchObject({
+      kind: 'leave',
+      startOn: '2026-11-18',
+      endOn: '2026-11-20',
+      days: '2',
+      excludedHolidayCount: 1,
+    });
+  });
 });

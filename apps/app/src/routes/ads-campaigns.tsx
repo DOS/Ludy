@@ -22,7 +22,7 @@ import { PostPicker } from '../components/ads-post-picker.tsx';
 import { CardSkeleton, Empty, ErrorText, Field, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { formFromPost, launchStateBadge, objectiveText, type CampaignsSearch, type PostStart } from '../lib/ads-campaigns.ts';
+import { formForDay, formFromPost, launchStateBadge, objectiveText, type CampaignsSearch, type PostStart } from '../lib/ads-campaigns.ts';
 import { getConfig } from '../lib/auth.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
@@ -81,10 +81,12 @@ export function AdsCampaignsPage() {
   const pages: PageChoice[] = (channels.data ?? []).filter((c) => c.provider === 'facebook_page' && c.status === 'active').map((c) => ({ id: c.id, name: c.displayName }));
 
   // A post the campaign starts from, and the words the AI coworker is asked with (the post's words go in first; the member edits them).
+  // A day picked on the Social calendar (?start=, W5 slice 2, #6575) opens a new plan that starts that day; with ?ask=1 the words for the AI coworker start with it too.
   const [start, setStart] = useState<PostStart | null>(null);
-  const [brief, setBrief] = useState('');
+  const [brief, setBrief] = useState(() => (search.start && search.ask === true && !search.draft ? t('campaigns.askForDay', { date: f.date(search.start) }) : ''));
   const [fresh, setFresh] = useState(0);
-  const seed = useMemo(() => (start ? formFromPost(start, 'traffic') : null), [start]);
+  const dayStart = search.draft ? null : (search.start ?? null);
+  const seed = useMemo(() => (start ? formFromPost(start, 'traffic') : dayStart ? formForDay(dayStart) : null), [start, dayStart]);
 
   const go = (next: CampaignsSearch) => void navigate({ to: '/o/$slug/ads/campaigns', params: { slug }, search: next });
   const openThe = (draftId: string) => go({ draft: draftId });
@@ -150,7 +152,7 @@ export function AdsCampaignsPage() {
               )}
             </Field>
           )}
-          {aiOn && <CampaignAsk key={account.id} account={account} brief={brief} onBrief={setBrief} sourcePostId={start?.sourcePostId ?? null} requests={requests.data ?? []} onOpenDraft={openThe} />}
+          {aiOn && <CampaignAsk key={account.id} account={account} focusBrief={search.ask === true && !search.draft} brief={brief} onBrief={setBrief} sourcePostId={start?.sourcePostId ?? null} requests={requests.data ?? []} onOpenDraft={openThe} />}
           {/* The posts the marketing coworker suggests boosting (W3, #3834): a suggestion only. */}
           <BoostSuggestions slug={slug} />
           {canManage && <ManageSuggestions adAccountId={account.id} canManage={canManage} />}
@@ -225,7 +227,7 @@ export function AdsCampaignsPage() {
               <Card className="block p-4">
                 <CampaignBuilder
                   // The same builder follows its draft through saves (it keeps what the person typed); a draft that changes state, or another draft, is another builder.
-                  key={open ? `${open.id}:${open.status}:${open.pendingProposalId ?? ''}` : `new:${account.id}:${fresh}`}
+                  key={open ? `${open.id}:${open.status}:${open.pendingProposalId ?? ''}` : `new:${account.id}:${fresh}:${dayStart ?? ''}`}
                   slug={slug}
                   account={list.find((a) => a.id === open?.adAccountId) ?? account}
                   draft={open}

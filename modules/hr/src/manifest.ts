@@ -324,6 +324,19 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'manager_member_id', 'okr_objective_id', 'quarter', 'note_date', 'created_by', 'created_at', 'updated_at'],
         { summary: 'pii', action_items: 'pii', employee_reflection: 'pii' },
       ),
+      // Org-level holiday & compensatory workday calendar overrides per legal entity (#6513 Stage 11A S11-1, Refs #6385).
+      org_holiday_override: columns([
+        'org_id',
+        'id',
+        'legal_entity_id',
+        'override_date',
+        'kind',
+        'label',
+        'note',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ]),
       // 2-level overtime requests feeding draft payroll runs (#4448 Stage 5B, #6009 Stage 9A comp-off toggle).
       overtime_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'work_date', 'hours', 'day_type', 'is_night', 'credit_to_comp_off', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
@@ -523,6 +536,7 @@ export const hrManifest = defineModule({
     { type: 'hr.okr_objective', table: 'okr_objective', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.onboarding_submission', table: 'onboarding_submission', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.one_on_one_note', table: 'one_on_one_note', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.org_holiday_override', table: 'org_holiday_override', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.overtime_request', table: 'overtime_request', legalEntityScoped: true, audit: 'command' },
     // Retro pay and offset deduction payroll adjustment items (#4527 Stage 6B).
     { type: 'hr.payroll_adjustment_item', table: 'payroll_adjustment_item', legalEntityScoped: true, audit: 'command' },
