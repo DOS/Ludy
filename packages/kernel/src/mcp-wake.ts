@@ -10,7 +10,21 @@
 // - Only a user, and no MCP grant, sets any of it: the handlers say so themselves, and a test reads them.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { MINUTES_PUBLISHED_EVENT, MINUTES_WAKE_TYPE, mcpWakeUrlProblem, zMcpWakeGetInput, zMcpWakeGrantRef, zMcpWakeSet, zMinutesPublishedEvent, type McpWakeView } from '@ludy/kernel-contract';
+import {
+  MINUTES_PUBLISHED_EVENT,
+  MINUTES_WAKE_TYPE,
+  PROJECTS_AUTOMATION_WAKE_TYPE,
+  PROJECT_AUTOMATION_TASK_STATUSES,
+  PROJECT_AUTOMATION_WAKE_EVENT,
+  PROJECT_TASK_PRIORITIES,
+  mcpWakeUrlProblem,
+  zMcpWakeGetInput,
+  zMcpWakeGrantRef,
+  zMcpWakeSet,
+  zMinutesPublishedEvent,
+  zProjectAutomationTriggerEvent,
+  type McpWakeView,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa } from '@ludy/kernel-runtime';
 
@@ -196,7 +210,10 @@ export const zMcpWakeEnqueue = z.strictObject({
   id: zWakeEventId,
   grantId: zMcpWakeGrantRef.shape.grantId,
   // The fixed types, or a line's (`engage.conversation_unanswered`): the body check of the database says which are registered.
-  type: z.union([z.enum(['signal.fired', 'schedule.due', 'ping', MINUTES_WAKE_TYPE]), z.string().regex(/^(social|engage|ads)(\.[a-z_]+){1,3}$/)]),
+  type: z.union([
+    z.enum(['signal.fired', 'schedule.due', 'ping', MINUTES_WAKE_TYPE, PROJECTS_AUTOMATION_WAKE_TYPE]),
+    z.string().regex(/^(social|engage|ads)(\.[a-z_]+){1,3}$/),
+  ]),
   body: z.record(z.string(), z.unknown()),
   // The signal keys this event carries: noted as seen in the same transaction that stores it.
   keys: z.array(zWakeKey).max(20).optional(),
@@ -389,6 +406,80 @@ export const mcpWakeMinutesTargets = defineCommand({
   },
 });
 
+const zProjectsAutomationWakePayload = z.strictObject({
+  runId: z.uuid(),
+  projectId: z.uuid(),
+  ruleId: z.uuid(),
+  taskId: z.uuid().nullable().optional(),
+  grantId: z.uuid().nullable().optional(),
+  triggerEvent: zProjectAutomationTriggerEvent,
+  priority: z.enum(PROJECT_TASK_PRIORITIES).nullable().optional(),
+  status: z.enum(PROJECT_AUTOMATION_TASK_STATUSES).nullable().optional(),
+  triggeredAt: z.string(),
+});
+
+export interface McpWakeProjectsTargets {
+  projectId: string;
+  ruleId: string;
+  taskId: string | null;
+  triggerEvent: z.infer<typeof zProjectAutomationTriggerEvent>;
+  priority: (typeof PROJECT_TASK_PRIORITIES)[number] | null;
+  status: (typeof PROJECT_AUTOMATION_TASK_STATUSES)[number] | null;
+  triggeredAt: string;
+  grants: string[];
+  dropped: boolean;
+}
+
+export const mcpWakeProjectsTargets = defineCommand({
+  name: 'kernel.mcp.wake.projects_targets',
+  input: zMcpWakeMinutesTargets,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<McpWakeProjectsTargets | null> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới tìm các quyền kết nối cần báo thức tự động');
+    }
+    const event = await ctx.trx
+      .selectFrom('ludy_kernel.outbox_event')
+      .select(['type', 'payload', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.eventId)
+      .executeTakeFirst();
+    if (!event || event.type !== PROJECT_AUTOMATION_WAKE_EVENT) return null;
+    const parsed = zProjectsAutomationWakePayload.parse(event.payload);
+    const stale = Date.parse(input.now) - event.created_at.getTime() > MINUTES_WAKE_MAX_AGE_MS;
+    const grants = stale
+      ? []
+      : parsed.grantId
+        ? [parsed.grantId]
+        : (
+            await sql<{ grant_id: string }>`
+              SELECT grant_id FROM ludy_kernel.mcp_wake_company_targets(${ctx.orgId}::uuid, ${MINUTES_WAKE_GRANTS_MAX}::int)`.execute(
+              ctx.trx,
+            )
+          ).rows.map((r) => r.grant_id);
+    ctx.audit({
+      eventId: input.eventId,
+      dropped: stale,
+      ...(stale ? { cause: 'stale' } : {}),
+      grants: grants.length,
+      capped: grants.length >= MINUTES_WAKE_GRANTS_MAX,
+    });
+    return {
+      projectId: parsed.projectId,
+      ruleId: parsed.ruleId,
+      taskId: parsed.taskId ?? null,
+      triggerEvent: parsed.triggerEvent,
+      priority: parsed.priority ?? null,
+      status: parsed.status ?? null,
+      triggeredAt: parsed.triggeredAt,
+      grants,
+      dropped: stale,
+    };
+  },
+});
+
 // Which of a line source's item keys are new for the grant (#3862): the keys are noted as seen by the event that carries them (kernel.mcp.wake.enqueue), so a failure between the two sends the event again.
 export const mcpWakeLineCheck = defineCommand({
   name: 'kernel.mcp.wake.line_check',
@@ -415,5 +506,5 @@ export const mcpWakeLinePlan = defineQuery({
   },
 });
 
-export const mcpWakeCommands = [mcpWakeSet, mcpWakeRotate, mcpWakeClear, mcpWakeTest, mcpWakeEnqueue, mcpWakeTouch, mcpWakeRecord, mcpWakeSignalsCheck, mcpWakeLineCheck, mcpWakeMinutesTargets];
+export const mcpWakeCommands = [mcpWakeSet, mcpWakeRotate, mcpWakeClear, mcpWakeTest, mcpWakeEnqueue, mcpWakeTouch, mcpWakeRecord, mcpWakeSignalsCheck, mcpWakeLineCheck, mcpWakeMinutesTargets, mcpWakeProjectsTargets];
 export const mcpWakeQueries = [mcpWakeGet, mcpWakeDelivery, mcpWakeTarget, mcpWakeLinePlan];

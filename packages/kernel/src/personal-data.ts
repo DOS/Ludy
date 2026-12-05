@@ -26,6 +26,11 @@ import {
   NOTE_TITLE_MAX,
   NOTEBOOK_NAME_MAX,
   NOTEBOOK_STACK_MAX,
+  PROJECT_AUTOMATION_DECISION_NOTE_MAX,
+  PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX,
+  PROJECT_AUTOMATION_REASON_MAX,
+  PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX,
+  PROJECT_AUTOMATION_RULE_NAME_MAX,
   PROJECT_COLUMN_NAME_MAX,
   PROJECT_CUSTOM_FIELD_NAME_MAX,
   PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
@@ -878,6 +883,36 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Template task titles and descriptions in a project template, which may mention a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_automation_rule.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An automation rule's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_automation_rule.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An automation rule's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_automation_proposal.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An automation proposal's title, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_automation_proposal.reason': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An automation proposal's reason text, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_automation_proposal.payload': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Text values stored in a pending or decided automation proposal payload, which may mention a person: matching strings are replaced with a redaction marker',
+  },
+  'ludy_projects.project_automation_proposal.decision_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A human reviewer's decision note on an automation proposal, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_column.name': {
     kind: 'free_text',
@@ -1900,6 +1935,48 @@ const projectSavedViewFiltersMatch = (probe: Probe, column: RawBuilder<unknown>)
      WHERE ${freeTextMatch(probe, sql`(s.val #>> '{}')`)}
   )`;
 
+const projectAutomationProposalPayloadRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH transformed AS (
+      SELECT COALESCE(
+        (
+          SELECT pg_catalog.jsonb_object_agg(
+            kv.key,
+            CASE
+              WHEN pg_catalog.jsonb_typeof(kv.value) = 'string'
+                AND ${freeTextMatch(probe, sql`(kv.value #>> '{}')`)}
+              THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(kv.value #>> '{}')`, mark)})
+              WHEN pg_catalog.jsonb_typeof(kv.value) = 'array'
+              THEN COALESCE(
+                (
+                  SELECT pg_catalog.jsonb_agg(
+                    CASE
+                      WHEN pg_catalog.jsonb_typeof(el.val) = 'string'
+                        AND ${freeTextMatch(probe, sql`(el.val #>> '{}')`)}
+                      THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(el.val #>> '{}')`, mark)})
+                      ELSE el.val
+                    END
+                    ORDER BY el.ord
+                  )
+                  FROM pg_catalog.jsonb_array_elements(kv.value) WITH ORDINALITY AS el(val, ord)
+                ),
+                '[]'::jsonb
+              )
+              ELSE kv.value
+            END
+          )
+          FROM pg_catalog.jsonb_each(${column}) AS kv(key, value)
+        ),
+        '{}'::jsonb
+      ) AS next_val
+    )
+    SELECT CASE
+             WHEN pg_catalog.octet_length(next_val::text) <= 16384 THEN next_val
+             ELSE '{}'::jsonb
+           END
+      FROM transformed
+  )`;
+
 const projectSavedViewFiltersRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
   (
     WITH transformed AS (
@@ -2366,7 +2443,7 @@ async function findPersonalData(
         ? cpMatchExpr
         : key === 'ludy_projects.project.template_tasks'
           ? templateTasksMatch(probe, ref)
-          : key === 'ludy_projects.project_saved_view.filters'
+          : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
             ? projectSavedViewFiltersMatch(probe, ref)
             : key === 'ludy_projects.project_custom_field.options'
               ? projectCustomFieldOptionsMatch(probe, ref)
@@ -2777,6 +2854,12 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_milestone.description',
   'ludy_projects.project_goal.title',
   'ludy_projects.project_goal.description',
+  'ludy_projects.project_automation_rule.name',
+  'ludy_projects.project_automation_rule.description',
+  'ludy_projects.project_automation_proposal.title',
+  'ludy_projects.project_automation_proposal.reason',
+  'ludy_projects.project_automation_proposal.payload',
+  'ludy_projects.project_automation_proposal.decision_note',
   'ludy_projects.project_saved_view.name',
   'ludy_projects.project_saved_view.filters',
   'ludy_projects.project_custom_field.name',
@@ -4848,6 +4931,103 @@ export const personalDataErase = defineCommand({
            AND ${customFieldValueMatch}
          RETURNING ptfv.id`.execute(ctx.trx);
       add('ludy_projects.project_task_field_value.text_value', customFieldValues.length);
+
+      const ruleNameMatch = freeTextMatch(probe, sql.ref('par.name'));
+      const ruleDescriptionMatch = freeTextMatch(probe, sql.ref('par.description'));
+      const { rows: automationRules } = await sql<{ name: boolean; description: boolean }>`
+        WITH matched AS (
+          SELECT par.org_id,
+                 par.id,
+                 ${ruleNameMatch} AS name_matched,
+                 (par.description IS NOT NULL AND coalesce(${ruleDescriptionMatch}, false)) AS description_matched,
+                 CASE
+                   WHEN ${ruleNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('par.name'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_RULE_NAME_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE par.name
+                 END AS next_name,
+                 CASE
+                   WHEN par.description IS NOT NULL AND coalesce(${ruleDescriptionMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('par.description'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX}::int)
+                   ELSE par.description
+                 END AS next_description
+            FROM ludy_projects.project_automation_rule par
+           WHERE par.org_id = ${ctx.orgId}::uuid
+             AND (${ruleNameMatch} OR (par.description IS NOT NULL AND coalesce(${ruleDescriptionMatch}, false)))
+        )
+        UPDATE ludy_projects.project_automation_rule par
+           SET name = m.next_name,
+               description = m.next_description,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE par.org_id = m.org_id
+           AND par.id = m.id
+         RETURNING m.name_matched AS name, m.description_matched AS description`.execute(ctx.trx);
+      add('ludy_projects.project_automation_rule.name', automationRules.filter((r) => r.name).length);
+      add('ludy_projects.project_automation_rule.description', automationRules.filter((r) => r.description).length);
+
+      const proposalTitleMatch = freeTextMatch(probe, sql.ref('pap.title'));
+      const proposalReasonMatch = freeTextMatch(probe, sql.ref('pap.reason'));
+      const proposalPayloadMatch = projectSavedViewFiltersMatch(probe, sql.ref('pap.payload'));
+      const proposalDecisionNoteMatch = freeTextMatch(probe, sql.ref('pap.decision_note'));
+      const { rows: automationProposals } = await sql<{
+        title: boolean;
+        reason: boolean;
+        payload: boolean;
+        decision_note: boolean;
+      }>`
+        WITH matched AS (
+          SELECT pap.org_id,
+                 pap.id,
+                 (pap.title IS NOT NULL AND coalesce(${proposalTitleMatch}, false)) AS title_matched,
+                 (pap.reason IS NOT NULL AND coalesce(${proposalReasonMatch}, false)) AS reason_matched,
+                 coalesce(${proposalPayloadMatch}, false) AS payload_matched,
+                 (pap.decision_note IS NOT NULL AND coalesce(${proposalDecisionNoteMatch}, false)) AS decision_note_matched,
+                 CASE
+                   WHEN pap.title IS NOT NULL AND coalesce(${proposalTitleMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pap.title'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX}::int)
+                   ELSE pap.title
+                 END AS next_title,
+                 CASE
+                   WHEN pap.reason IS NOT NULL AND coalesce(${proposalReasonMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pap.reason'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_REASON_MAX}::int)
+                   ELSE pap.reason
+                 END AS next_reason,
+                 CASE
+                   WHEN coalesce(${proposalPayloadMatch}, false)
+                     THEN ${projectAutomationProposalPayloadRedact(probe, sql.ref('pap.payload'), REDACTED_MARK)}
+                   ELSE pap.payload
+                 END AS next_payload,
+                 CASE
+                   WHEN pap.decision_note IS NOT NULL AND coalesce(${proposalDecisionNoteMatch}, false)
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pap.decision_note'), REDACTED_MARK)}, ${PROJECT_AUTOMATION_DECISION_NOTE_MAX}::int)
+                   ELSE pap.decision_note
+                 END AS next_decision_note
+            FROM ludy_projects.project_automation_proposal pap
+           WHERE pap.org_id = ${ctx.orgId}::uuid
+             AND (
+               (pap.title IS NOT NULL AND coalesce(${proposalTitleMatch}, false))
+               OR (pap.reason IS NOT NULL AND coalesce(${proposalReasonMatch}, false))
+               OR coalesce(${proposalPayloadMatch}, false)
+               OR (pap.decision_note IS NOT NULL AND coalesce(${proposalDecisionNoteMatch}, false))
+             )
+        )
+        UPDATE ludy_projects.project_automation_proposal pap
+           SET title = m.next_title,
+               reason = m.next_reason,
+               payload = m.next_payload,
+               decision_note = m.next_decision_note,
+               updated_at = ${ctx.now}
+          FROM matched m
+         WHERE pap.org_id = m.org_id
+           AND pap.id = m.id
+         RETURNING m.title_matched AS title, m.reason_matched AS reason, m.payload_matched AS payload, m.decision_note_matched AS decision_note`.execute(ctx.trx);
+      add('ludy_projects.project_automation_proposal.title', automationProposals.filter((p) => p.title).length);
+      add('ludy_projects.project_automation_proposal.reason', automationProposals.filter((p) => p.reason).length);
+      add('ludy_projects.project_automation_proposal.payload', automationProposals.filter((p) => p.payload).length);
+      add('ludy_projects.project_automation_proposal.decision_note', automationProposals.filter((p) => p.decision_note).length);
 
       const templateNameMatch = freeTextMatch(probe, sql.ref('pit.name'));
       const templatePrefixMatch = freeTextMatch(probe, sql.ref('pit.title_prefix'));

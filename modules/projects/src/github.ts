@@ -1470,6 +1470,16 @@ export const projectGithubApplyInboundEvent = defineCommand({
       }
     }
 
+    if (input.eventKind === 'pull_request' && input.action === 'closed' && input.merged === true) {
+      for (const mergedTaskId of new Set(linkedTaskIds)) {
+        await ctx.emit('projects.github.pr_merged', {
+          projectId: project.id,
+          taskId: mergedTaskId,
+          externalNumber: input.externalNumber ?? null,
+        });
+      }
+    }
+
     const status = deferredTaskIds.length > 0 && transitionedTaskIds.length === 0 ? 'deferred' : 'applied';
     ctx.audit({
       projectId: project.id,

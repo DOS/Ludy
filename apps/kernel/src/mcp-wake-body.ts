@@ -6,7 +6,13 @@
 // (test/invariant/mcp-wake.test.ts) feeds this function hostile input.
 import { z } from 'zod';
 import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BANK_CHANGED_READ } from '@ludy/kernel';
-import { MINUTES_WAKE_TYPE } from '@ludy/kernel-contract';
+import {
+  MINUTES_WAKE_TYPE,
+  PROJECTS_AUTOMATION_WAKE_TYPE,
+  PROJECT_AUTOMATION_TASK_STATUSES,
+  PROJECT_TASK_PRIORITIES,
+  zProjectAutomationTriggerEvent,
+} from '@ludy/kernel-contract';
 
 // The rules the kernel runs: a new rule is a change here, in the database function and in the invariant test.
 export const WAKE_RULES = [DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BANK_CHANGED_READ] as const;
@@ -43,6 +49,20 @@ const zEvent = z.discriminatedUnion('type', [
   z.strictObject({ ...head, type: z.literal('ping'), data: z.strictObject({}) }),
   // The minutes of an org-visible meeting were published (#3803): the meeting's id and the instant, nothing a person typed. The agent reads the minutes with ludy_meeting_minutes.
   z.strictObject({ ...head, type: z.literal(MINUTES_WAKE_TYPE), data: z.strictObject({ meeting_id: zId, published_at: zInstant }) }),
+  // Projects automation wake (#6621, ADR-0066 D-3): strictly IDs, fixed enums, and ISO instant (zero titles, text, or PII).
+  z.strictObject({
+    ...head,
+    type: z.literal(PROJECTS_AUTOMATION_WAKE_TYPE),
+    data: z.strictObject({
+      project_id: zId,
+      task_id: zId.optional(),
+      rule_id: zId,
+      trigger_event: zProjectAutomationTriggerEvent,
+      priority: z.enum(PROJECT_TASK_PRIORITIES).optional(),
+      status: z.enum(PROJECT_AUTOMATION_TASK_STATUSES).optional(),
+      triggered_at: zInstant,
+    }),
+  }),
 ]);
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -83,7 +103,7 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
 
 const LINE_TYPE = /^[a-z]+(\.[a-z_]+){1,3}$/;
 const FIELD_NAME = /^[a-z][a-z_]{0,30}$/;
-const FIXED_TYPES: readonly string[] = ['signal.fired', 'schedule.due', 'ping', MINUTES_WAKE_TYPE];
+const FIXED_TYPES: readonly string[] = ['signal.fired', 'schedule.due', 'ping', MINUTES_WAKE_TYPE, PROJECTS_AUTOMATION_WAKE_TYPE];
 
 // Whether a registry entry is well formed: the type in the namespace of the scope's line and not a fixed type, one to twelve fields, each of a known kind.
 export function lineTypeProblem(type: string, entry: LineWakeEventType): string | null {

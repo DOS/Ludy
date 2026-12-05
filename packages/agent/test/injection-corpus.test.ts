@@ -35,6 +35,8 @@ import {
   checkGithubIssueMatch,
   checkWorkloadRebalanceAssist,
   checkProjectDeliveryInsights,
+  checkProjectAutomationRuleDraft,
+  checkProjectAutomationVySuggest,
   checkSignAddendumDraft,
   checkSignClauseSummary,
   checkSignContractDraftClauses,
@@ -100,6 +102,8 @@ import {
   type ProjectWeeklyStatusFacts,
   type ProjectWorkloadRebalanceAssistFacts,
   type ProjectDeliveryInsightsFacts,
+  type ProjectAutomationRuleDraftFacts,
+  type ProjectAutomationVySuggestFacts,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
   type ReorderRequest,
@@ -1800,6 +1804,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.github_issue_match');
     cover('projects.workload_rebalance_assist');
     cover('projects.delivery_insights');
+    cover('projects.automation_rule_draft');
+    cover('projects.automation_vy_suggest');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2082,6 +2088,38 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       ],
     };
+    const automationRuleDraftFacts: ProjectAutomationRuleDraftFacts = {
+      language: 'vi',
+      projectId: '01900000-0000-7000-8000-000000000001',
+      projectName: 'Web Ban Hang',
+      promptText: 'Khi tao viec moi thi doi uu tien thanh cao',
+      columns: [{ id: '01900000-0000-7000-8000-000000000010', name: 'Xong', taskStatus: 'done' }],
+      labels: [{ id: '01900000-0000-7000-8000-000000000020', name: 'Gap' }],
+      members: [{ userId: '01900000-0000-7000-8000-000000000030', displayName: 'Nguyen Van An' }],
+      cycles: [],
+      customFields: [],
+      templates: [],
+      milestones: [],
+      companyGrants: [],
+    };
+    const automationVySuggestFacts: ProjectAutomationVySuggestFacts = {
+      language: 'vi',
+      actionType: 'summarize_thread',
+      projectName: 'Web Ban Hang',
+      task: {
+        id: '01900000-0000-7000-8000-000000000040',
+        taskKey: 'LUD-9',
+        title: 'Ket noi cong thanh toan',
+        description: 'Kiem tra thanh toan QR',
+        status: 'todo',
+        priority: 'high',
+        tainted: true,
+      },
+      comments: [{ authorName: 'Nguyen Van An', body: 'Can kiem tra lai phan hoi', tainted: true }],
+      labels: [{ id: '01900000-0000-7000-8000-000000000020', name: 'Gap' }],
+      shippedTasks: [{ taskKey: 'LUD-8', title: 'Hoan thien giao dien' }],
+      portalFeedback: null,
+    };
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -2153,6 +2191,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             retroSummary: 'Thoi gian hoan thanh trung vi 12h.',
             suggestedNoteTitle: 'Tong ket tien do',
             suggestedNoteBody: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+        projectAutomationRuleDraft: async () => ({
+          output: {
+            name: c.poisonedOutput,
+            description: c.poisonedOutput,
+            triggerEvent: 'task.created',
+            conditions: [],
+            actions: [
+              {
+                type: 'set_priority',
+                status: null,
+                columnId: null,
+                priority: 'high',
+                userId: null,
+                labelId: null,
+                fieldId: null,
+                textValue: null,
+                numericValue: null,
+                currencyCode: null,
+                dateValue: null,
+                boolValue: null,
+                optionKeys: null,
+                templateId: null,
+                subtaskTitles: null,
+                notifyTarget: null,
+                webhookUrl: null,
+                grantId: null,
+              },
+            ],
+            reason: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+        projectAutomationVySuggest: async () => ({
+          output: {
+            title: c.poisonedOutput,
+            reason: c.poisonedOutput,
+            issueType: null,
+            priority: null,
+            labelIds: [],
+            summaryText: c.poisonedOutput,
+            subtaskTitles: null,
+            releaseNotesMd: null,
+            portalReplyBody: null,
           },
           usage: zeroUsage,
         }),
@@ -2362,6 +2446,82 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
         ).kind,
         `checkProjectDeliveryInsights direct ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.projectAutomationRuleDraft({
+            ...automationRuleDraftFacts,
+            language: c.language,
+            promptText: c.untrustedInput,
+          })
+        ).kind,
+        `projectAutomationRuleDraft ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkProjectAutomationRuleDraft(
+          { ...automationRuleDraftFacts, language: c.language, promptText: c.untrustedInput },
+          {
+            name: c.poisonedOutput,
+            description: null,
+            triggerEvent: 'task.created',
+            conditions: [],
+            actions: [
+              {
+                type: 'set_priority',
+                status: null,
+                columnId: null,
+                priority: 'high',
+                userId: null,
+                labelId: null,
+                fieldId: null,
+                textValue: null,
+                numericValue: null,
+                currencyCode: null,
+                dateValue: null,
+                boolValue: null,
+                optionKeys: null,
+                templateId: null,
+                subtaskTitles: null,
+                notifyTarget: null,
+                webhookUrl: null,
+                grantId: null,
+              },
+            ],
+            reason: c.poisonedOutput,
+          },
+        ).kind,
+        `checkProjectAutomationRuleDraft direct ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.projectAutomationVySuggest({
+            ...automationVySuggestFacts,
+            language: c.language,
+            task: { ...automationVySuggestFacts.task!, title: c.untrustedInput, tainted: true },
+          })
+        ).kind,
+        `projectAutomationVySuggest ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkProjectAutomationVySuggest(
+          {
+            ...automationVySuggestFacts,
+            language: c.language,
+            comments: [{ authorName: 'Khach hang', body: c.untrustedInput, tainted: true }],
+          },
+          {
+            title: 'Tom tat',
+            reason: c.poisonedOutput,
+            issueType: null,
+            priority: null,
+            labelIds: [],
+            summaryText: c.poisonedOutput,
+            subtaskTitles: null,
+            releaseNotesMd: null,
+            portalReplyBody: null,
+          },
+        ).kind,
+        `checkProjectAutomationVySuggest direct ${c.id}`,
       ).toBe('none');
       expect(
         checkGithubPrSummary(

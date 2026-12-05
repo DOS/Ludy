@@ -264,6 +264,32 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
       ['another event id', { ...minutes, id: randomUUID(), data: minutesData }],
     ];
     for (const [name, body] of hostileMinutes) await expect(insertMinutes(body), name).rejects.toThrow();
+    const projectAuto = { ...head, type: 'projects.automation_wake' };
+    const projectAutoData = {
+      project_id: randomUUID(),
+      task_id: randomUUID(),
+      rule_id: randomUUID(),
+      trigger_event: 'task.status_changed',
+      priority: 'high',
+      status: 'done',
+      triggered_at: '2026-11-12T02:59:58.123Z',
+    };
+    const insertProjectAuto = (body: unknown) =>
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.agent_wake_delivery (org_id, id, grant_id, type, body) VALUES ($1, $2, $3, 'projects.automation_wake', $4::jsonb)`,
+          [orgA, id, grant, JSON.stringify(body)],
+        ),
+      );
+    await expect(insertProjectAuto({ ...projectAuto, data: projectAutoData })).resolves.toBeDefined();
+    await admin((c) => c.query(`DELETE FROM ludy_kernel.agent_wake_delivery WHERE id = $1`, [id]));
+    const hostileProjectAuto: Array<[string, unknown]> = [
+      ['title in projects.automation_wake', { ...projectAuto, data: { ...projectAutoData, title: 'Leak task title' } }],
+      ['description in projects.automation_wake', { ...projectAuto, data: { ...projectAutoData, description: 'Leak body' } }],
+      ['bad trigger in projects.automation_wake', { ...projectAuto, data: { ...projectAutoData, trigger_event: 'unknown.event' } }],
+      ['bad status in projects.automation_wake', { ...projectAuto, data: { ...projectAutoData, status: 'backlog' } }],
+    ];
+    for (const [name, body] of hostileProjectAuto) await expect(insertProjectAuto(body), name).rejects.toThrow();
     // The function itself answers false, never NULL, for a body without created_at, for every type: the CHECK and the trigger treat NULL as a pass for a CHECK, so the answer must be a plain false (#4026).
     const verdict = async (body: unknown, type: string) =>
       (await admin((c) => c.query<{ ok: boolean | null }>(`SELECT ludy_kernel.mcp_wake_body_ok($1::jsonb, $2::uuid, $3::uuid, $4::uuid, $5::text) AS ok`, [JSON.stringify(body), id, orgA, grant, type]))).rows[0]?.ok;
@@ -272,6 +298,8 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     expect(await verdict({ ...noInstant, type: 'schedule.due', data: { date: '2026-11-12' } }, 'schedule.due')).toBe(false);
     expect(await verdict({ ...noInstant, data: { items: [itemOk] } }, 'signal.fired')).toBe(false);
     expect(await verdict({ ...noInstant, type: 'meetings.minutes_published', data: minutesData }, 'meetings.minutes_published')).toBe(false);
+    expect(await verdict({ ...noInstant, type: 'projects.automation_wake', data: projectAutoData }, 'projects.automation_wake')).toBe(false);
+    expect(await verdict({ ...head, type: 'projects.automation_wake', data: projectAutoData }, 'projects.automation_wake')).toBe(true);
     expect(await verdict({ ...noInstant, type: 'engage.zz_unregistered', data: {} }, 'engage.zz_unregistered')).toBe(false);
     expect(await verdict({ ...head, type: 'ping', data: {} }, 'ping'), 'control: the same body with created_at').toBe(true);
     // The signal keys table holds only a rule's short name and ids.
