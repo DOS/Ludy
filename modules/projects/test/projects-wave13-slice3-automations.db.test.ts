@@ -416,8 +416,8 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
       const fv = await c.query<{ numeric_value: string | null; currency_code: string | null }>(
         `SELECT numeric_value::text AS numeric_value, currency_code
          FROM ludy_projects.project_task_field_value
-         WHERE org_id = $1 AND project_task_id = $2 AND field_id = $3`,
-        [org.orgId, pt.rows[0]!.id, budgetField.id],
+         WHERE org_id = $1 AND task_id = $2 AND field_id = $3`,
+        [org.orgId, t1, budgetField.id],
       );
       expect(fv.rows[0]?.numeric_value).toBe('2500000.5000');
       expect(fv.rows[0]?.currency_code).toBe('VND');
