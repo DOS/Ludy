@@ -43,6 +43,7 @@ import { ProjectTimelineView } from '../components/project-timeline.tsx';
 import { ProjectAcceptanceSignHandoff } from '../components/project-acceptance-sign-handoff.tsx';
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
+import { ProjectDeliveryAnalyticsPanel } from '../components/project-delivery-analytics-panel.tsx';
 import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
 import {
   CreateProjectTaskWithTemplateDialog,
@@ -465,14 +466,15 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const t = useTranslations('projects');
   const tn = useTranslations('notes');
 
-  const initialTriageView =
-    initialView === undefined &&
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).get('view') === 'triage';
-  const userPickedView = useRef(Boolean(initialView) || initialTriageView);
+  const urlView =
+    initialView === undefined && typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('view')
+      : null;
+  const initialRequestedView: ProjectViewMode | undefined =
+    initialView ?? (urlView === 'triage' || urlView === 'analytics' ? urlView : undefined);
+  const userPickedView = useRef(Boolean(initialRequestedView));
   const [view, setView] = useState<ProjectViewMode>(() => {
-    if (initialView) return initialView;
-    if (initialTriageView) return 'triage';
+    if (initialRequestedView) return initialRequestedView;
     return typeof window === 'undefined' ? 'board' : defaultProjectView(window.innerWidth);
   });
   const [positionId, setPositionId] = useState<string>('');
@@ -508,7 +510,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const searchTerm = useDebounced(bar.search.trim(), 300);
   const applied: FilterAst = taskFilterToAst({ ...bar, search: searchTerm });
   const toProjectSavedViewMode = (mode: ProjectViewMode): ProjectSavedViewMode =>
-    mode === 'list' || mode === 'timeline' ? mode : 'board';
+    mode === 'list' || mode === 'timeline' || mode === 'analytics' ? mode : 'board';
   const currentSavedViewSort: ProjectSavedViewSort | null =
     sort && (PROJECT_SORT_FIELDS as readonly string[]).includes(sort.field)
       ? { field: sort.field as ProjectSortField, dir: sort.dir }
@@ -542,7 +544,11 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     const nextIncludeCancelled = next.filters.includeCancelled ?? false;
 
     userPickedView.current = true;
-    setView(next.viewMode === 'list' || next.viewMode === 'timeline' ? next.viewMode : 'board');
+    setView(
+      next.viewMode === 'list' || next.viewMode === 'timeline' || next.viewMode === 'analytics'
+        ? next.viewMode
+        : 'board',
+    );
     setPriorityFilter(nextPriority);
     setIssueTypeFilter(nextIssueType);
     setLabelFilters([...nextLabelIds]);
@@ -1151,6 +1157,10 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                 </Badge>
               )}
             </TabsTrigger>
+            <TabsTrigger value="analytics" data-testid="view-toggle-analytics" className="h-auto min-h-11 flex-none gap-1.5 px-2.5 sm:min-h-9">
+              <ProjectIcon name="trendingUp" className="size-3.5" />
+              <span>{t('detail.viewAnalytics')}</span>
+            </TabsTrigger>
             <TabsTrigger value="portal" data-testid="view-toggle-portal" className="h-auto min-h-11 flex-none gap-1.5 px-2.5 sm:min-h-9">
               <ProjectIcon name="link" className="size-3.5" />
               <span>{t('detail.viewPortal')}</span>
@@ -1344,13 +1354,13 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
 
       <ProjectMeetingsCard projectId={project.id} />
 
-      {(view === 'board' || view === 'list' || view === 'timeline') && (
+      {(view === 'board' || view === 'list' || view === 'timeline' || view === 'analytics') && (
         <ProjectSavedViewsBar
           slug={slug}
           projectId={project.id}
           viewMode={toProjectSavedViewMode(view)}
-          filters={currentSavedViewFilters}
-          sort={currentSavedViewSort}
+          filters={view === 'analytics' ? {} : currentSavedViewFilters}
+          sort={view === 'analytics' ? null : currentSavedViewSort}
           onApply={applySavedView}
           clearKey={savedViewClearKey}
           archived={project.status === 'archived'}
@@ -1370,6 +1380,18 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         />
       ) : view === 'triage' ? (
         <ProjectTriagePanel key={project.id} orgSlug={slug} projectId={project.id} />
+      ) : view === 'analytics' ? (
+        <ProjectDeliveryAnalyticsPanel
+          key={project.id}
+          slug={slug}
+          projectId={project.id}
+          projectStatus={project.status}
+          projectVisibility={project.visibility}
+          canWrite={project.canWrite}
+          cycles={cyclesQuery.data?.cycles ?? []}
+          selectedCycleId={validMetricsCycleId}
+          onSelectCycleId={setSelectedMetricsCycleId}
+        />
       ) : view === 'time' ? (
         <ProjectTimeTab
           slug={slug}

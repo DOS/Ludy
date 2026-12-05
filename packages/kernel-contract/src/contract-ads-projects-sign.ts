@@ -184,6 +184,10 @@ import {
   PROJECT_ISSUE_TRIAGE_SUGGEST_SOURCE_ISSUE,
   zProjectIssueTriageSuggestFields,
   zProjectIssueTriageSuggestResult,
+  zProjectDeliveryAnalyticsInput,
+  zProjectDeliveryAnalytics,
+  zProjectDeliveryInsightsInput,
+  zProjectDeliveryInsightsResult,
   zProjectTaskListSubIssuesInput,
   zProjectTaskListSubIssuesResult,
   zProjectTaskCreateSubIssueInput,
@@ -1152,6 +1156,10 @@ export const projectsContract = {
     updateDraftWithVy: oc
       .input(zProjectPortalUpdateDraftWithVyInput)
       .output(zProjectPortalUpdateDraftWithVyResult),
+  },
+  deliveryAnalytics: oc.input(zProjectDeliveryAnalyticsInput).output(zProjectDeliveryAnalytics),
+  delivery: {
+    insights: oc.input(zProjectDeliveryInsightsInput).output(zProjectDeliveryInsightsResult),
   },
 };
 

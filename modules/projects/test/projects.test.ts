@@ -128,7 +128,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 113 commands and 59 queries with consistent module prefix', () => {
+  it('exports all 113 commands and 61 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.capacity.upsert',
       'projects.column.create',
@@ -271,6 +271,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.feedback.list',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',
+      'projects.project.delivery_analytics',
+      'projects.project.delivery_insights_source',
       'projects.project.get',
       'projects.project.list',
       'projects.roadmap.ai_changelog_source',
