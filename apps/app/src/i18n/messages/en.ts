@@ -23686,6 +23686,7 @@ export const en = {
       STATEMENT_MAPPING_CHANGED: "The statement's account number is no longer mapped to this bank account; check Settings, then read the file again.",
       STATEMENT_CONFLICTS_CHANGED: 'The books just took lines whose reference is also in this statement but with another date or amount; look at the lines, press Read again on this file, then import.',
       BANK_ACCOUNT_NUMBER_TAKEN: 'This account number is already on another bank account of the organization; remove it there first.',
+      BANK_CODE_UNKNOWN: 'This bank is not in the list; choose a bank from the list.',
       BANK_ACCOUNT_NUMBER_INVALID: 'An account number has digits only (6 to 20 of them); spaces, dots and dashes between groups are ignored.',
       BANK_ACCOUNT_NUMBER_NOT_FOUND: 'This account number was not found.',
       BANK_ACCOUNT_NUMBER_LIMIT: 'The organization has recorded as many account numbers as allowed (500); remove the ones no longer used before adding more.',

@@ -23690,6 +23690,7 @@ export const vi = {
       STATEMENT_TOO_LARGE: 'Sao kê có quá nhiều dữ liệu để chờ nhập; hãy chia thành nhiều tệp theo tháng',
       STATEMENT_MAPPING_CHANGED: 'Số tài khoản của sao kê không còn liên kết với tài khoản ngân hàng này; hãy kiểm tra Cài đặt rồi đọc lại tệp',
       BANK_ACCOUNT_NUMBER_TAKEN: 'Số tài khoản này đã gắn với một tài khoản ngân hàng khác của tổ chức; hãy gỡ số đó ở tài khoản kia trước',
+      BANK_CODE_UNKNOWN: 'Ngân hàng này chưa có trong danh sách; hãy chọn một ngân hàng trong danh sách',
       BANK_ACCOUNT_NUMBER_INVALID: 'Số tài khoản chỉ gồm chữ số (6 đến 20 chữ số); khoảng trắng, dấu chấm và dấu gạch ngang giữa các nhóm số được bỏ qua',
       BANK_ACCOUNT_NUMBER_NOT_FOUND: 'Không tìm thấy số tài khoản này',
       BANK_ACCOUNT_NUMBER_LIMIT: 'Tổ chức đã ghi đủ số tài khoản cho phép (500); hãy gỡ bớt số không dùng trước khi ghi thêm',
