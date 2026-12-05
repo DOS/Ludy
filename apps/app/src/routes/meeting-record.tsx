@@ -280,7 +280,9 @@ function LiveScratchpad({
             void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
             void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
           })
-          .catch(() => undefined);
+          .catch(() => {
+            if (flushedKeyRef.current === dedupeKey) flushedKeyRef.current = null;
+          });
 
       if (pending) {
         void pending.then((prev) => {
