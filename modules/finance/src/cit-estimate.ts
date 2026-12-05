@@ -11,8 +11,10 @@ import type { MemberRole } from '@ludy/db';
 import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR, zFinanceCitEstimate, zFinanceCitEstimateInput, type FinanceCitEstimate } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { bookedOn3334, citFigures, citRateFor, priorYearKnown, profitBeforeTax, salesRevenue, type AccountBalance } from './domain/cit-estimate.ts';
+import { citAmount } from './domain/cit-proposal.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { databaseToday } from './period-lock.ts';
 import { balances, type BalanceRow } from './statements.ts';
 
@@ -50,6 +52,24 @@ async function readParts(ctx: QueryContext, entity: string, parts: { name: strin
     (split[part as string] ??= []).push({ accountCode: r.account_code, debit: r.debit ?? '0', credit: r.credit ?? '0' });
   }
   return split;
+}
+
+// What 3334 was credited in a range as an accrual that still stands: the credits of the original entries of the range that no reversal undid, whatever the reversal's date. A reversal dated after the range (the way a wrong
+// year-end entry is undone) still takes its entry out, and a reversal entry is not an accrual. This is what the year-end entry subtracts from the estimate (toBook), so reversing that entry lets a corrected one be proposed.
+async function accruedOn3334(ctx: QueryContext, entity: string, from: string, to: string): Promise<string> {
+  const row = await ctx.trx
+    .selectFrom('ludy_finance.journal_line as l')
+    .innerJoin('ludy_finance.journal_entry as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.entry_id'))
+    .select(sql<string | null>`sum(l.credit)`.as('credit'))
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', entity)
+    .where('l.account_code', 'like', '3334%')
+    .where('e.entry_date', '>=', from)
+    .where('e.entry_date', '<=', to)
+    .where('e.reverses_entry_id', 'is', null)
+    .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
+    .executeTakeFirst();
+  return row?.credit ?? '0';
 }
 
 export async function financeCitEstimate(ctx: QueryContext, input: { quarter: string; legalEntityId?: string | undefined }): Promise<FinanceCitEstimate> {
@@ -91,6 +111,7 @@ export async function financeCitEstimate(ctx: QueryContext, input: { quarter: st
   if (rate === null) throw citYearUnsupported();
   const profitYtd = profitBeforeTax(rows.ytd ?? []);
   const figures = citFigures(profitYtd, previousEnd === null ? null : profitBeforeTax(rows.before ?? []), rate.percent);
+  const booked = bookedOn3334(rows.booked_year ?? [], rows.booked_all ?? []);
 
   // The answer is held to the contract before it leaves.
   return zFinanceCitEstimate.parse({
@@ -100,13 +121,15 @@ export async function financeCitEstimate(ctx: QueryContext, input: { quarter: st
     from: yearStart,
     to,
     quarterEnded,
+    calendarYear: (await readFiscalYearEndMonth(ctx, entity)) === 12,
     empty: booksStart === null || booksStart > to,
     profitYtd,
     profitQuarter: figures.profitQuarter,
     rate: { percent: rate.percent, basis: rate.basis, priorYearRevenue, source: rate.source },
     estimateYtd: figures.estimateYtd,
     estimateQuarter: figures.estimateQuarter,
-    booked: bookedOn3334(rows.booked_year ?? [], rows.booked_all ?? []),
+    booked,
+    toBook: citAmount(figures.estimateYtd, await accruedOn3334(ctx, entity, yearStart, to)),
     notCounted: [...CIT_NOT_COUNTED],
   } satisfies FinanceCitEstimate);
 }
