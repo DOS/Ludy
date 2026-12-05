@@ -88,6 +88,7 @@ import {
   zSignInspectPageDimensions,
   type IssuedSigningLink,
 } from './shared.ts';
+import { computeSignQuoteTable } from './quote-table.ts';
 
 const templateTarget = (input: { templateId: string }) => ({ type: 'sign.template', id: input.templateId });
 
@@ -3620,8 +3621,9 @@ export const templateInstantiate = defineCommand({
     const tplMergeVariables = unionMergeVars.length > 0 ? unionMergeVars : parseMergeVariables(tpl.merge_variables_json);
     const tplMergeVarSet = new Set(tplMergeVariables);
     const mergeEntries = input.mergeValues ? Object.entries(input.mergeValues) : [];
+    const hasQuoteItems = input.quoteItems !== undefined;
     const anySourceDocx = rawDocs.some((d) => d.sourceDocxFileId !== null);
-    if (mergeEntries.length > 0 && !anySourceDocx) {
+    if ((mergeEntries.length > 0 || hasQuoteItems) && !anySourceDocx) {
       throw new DomainError(
         'SIGN_MERGE_NO_SOURCE_DOCX',
         422,
@@ -3640,6 +3642,21 @@ export const templateInstantiate = defineCommand({
       }
     }
 
+    const computedQuote = hasQuoteItems
+      ? computeSignQuoteTable({
+          rows: input.quoteItems!,
+          currency: input.quoteCurrency ?? 'VND',
+        })
+      : null;
+
+    const pendingMergePayload: Record<string, unknown> = computedQuote
+      ? {
+          ...input.mergeValues,
+          ...computedQuote.summaryVariables,
+          __tables: { items: computedQuote.rows },
+        }
+      : { ...input.mergeValues };
+
     const docSpecs: InstantiateDocSpec[] = rawDocs.map((d) => ({
       ...d,
       needsDocxMerge: Boolean(
@@ -3647,7 +3664,7 @@ export const templateInstantiate = defineCommand({
           d.sourceDocxStorageKey &&
           d.sourceDocxGeneration &&
           d.sourceDocxSha256 &&
-          (d.mergeVariables.length > 0 || (rawDocs.length === 1 && mergeEntries.length > 0)),
+          (d.mergeVariables.length > 0 || (rawDocs.length === 1 && (mergeEntries.length > 0 || hasQuoteItems))),
       ),
     }));
     const anyNeedsDocxMerge = docSpecs.some((d) => d.needsDocxMerge);
@@ -3736,7 +3753,7 @@ export const templateInstantiate = defineCommand({
           inspect_status: 'pending',
           share_summary_with_signers: inheritedShareFlag,
           shared_summary_json: inheritedSummary ? JSON.stringify(inheritedSummary) : null,
-          pending_merge_values_json: anyNeedsDocxMerge ? JSON.stringify(input.mergeValues ?? {}) : null,
+          pending_merge_values_json: anyNeedsDocxMerge ? JSON.stringify(pendingMergePayload) : null,
           auto_remind_before_expiry: reminderDefaults.auto_remind_before_expiry_default,
           ...envelopeCadenceColumnsOf(reminderDefaults),
           expires_at: expiresAt,
@@ -5027,7 +5044,11 @@ export const docxMergePayload = defineQuery({
   handler: async (
     ctx,
     input,
-  ): Promise<{ inspectStatus: string; pendingMergeValues: Record<string, string> }> => {
+  ): Promise<{
+    inspectStatus: string;
+    pendingMergeValues: Record<string, string>;
+    pendingMergeTables?: Record<string, Array<Record<string, string>>> | undefined;
+  }> => {
     assertSystemQuery(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_sign.envelope')
@@ -5054,14 +5075,42 @@ export const docxMergePayload = defineQuery({
     }
     const raw = row.pending_merge_values_json;
     const pendingMergeValues: Record<string, string> = {};
+    let pendingMergeTables: Record<string, Array<Record<string, string>>> | undefined;
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const record = raw as Record<string, unknown>;
+      for (const [k, v] of Object.entries(record)) {
         if (typeof v === 'string') {
           pendingMergeValues[k] = v;
         }
       }
+      const rawTables = record.__tables;
+      if (rawTables && typeof rawTables === 'object' && !Array.isArray(rawTables)) {
+        const extractedTables: Record<string, Array<Record<string, string>>> = {};
+        for (const [tableKey, tableRows] of Object.entries(rawTables as Record<string, unknown>)) {
+          if (!Array.isArray(tableRows)) continue;
+          const cleanRows: Array<Record<string, string>> = [];
+          for (const item of tableRows) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+            const cleanRow: Record<string, string> = {};
+            for (const [colKey, colVal] of Object.entries(item as Record<string, unknown>)) {
+              if (typeof colVal === 'string') {
+                cleanRow[colKey] = colVal;
+              }
+            }
+            cleanRows.push(cleanRow);
+          }
+          extractedTables[tableKey] = cleanRows;
+        }
+        if (Object.keys(extractedTables).length > 0) {
+          pendingMergeTables = extractedTables;
+        }
+      }
     }
-    return { inspectStatus: effectiveInspectStatus, pendingMergeValues };
+    return {
+      inspectStatus: effectiveInspectStatus,
+      pendingMergeValues,
+      ...(pendingMergeTables ? { pendingMergeTables } : {}),
+    };
   },
 });
 

@@ -7,6 +7,7 @@ import {
   EXTRACT_LIMITS,
   decodeDocxMergeToPdfInput,
   isReservedSigningTagKey,
+  type DocxMergeTables,
   type DocxMergeToPdfResult,
   type DocxToPdfResult,
   type DocxToPdfWarning,
@@ -1958,7 +1959,8 @@ export function neutralizeMergeDoubleBraces(raw: string): string {
   return out;
 }
 
-const MERGE_VAR_SCAN_RE = /\{\{([a-z0-9_]{1,64})\}\}/g;
+const MERGE_VAR_SCAN_RE = /\{\{([a-z0-9_]{1,64}|[a-z0-9_]{1,32}\.[a-z0-9_]{1,32})\}\}/g;
+const TABLE_LOOP_MARKER_RE = /\{\{[#/]([a-z0-9_]{1,32})\}\}/g;
 
 interface VariableSpan {
   key: string;
@@ -2082,29 +2084,191 @@ function substituteParagraphVariables(
   paragraph.runs = nextRuns;
 }
 
+function cloneDocTableRow(row: readonly DocTableCell[]): DocTableCell[] {
+  return row.map((cell) => ({
+    borders: { ...cell.borders },
+    paragraphs: cell.paragraphs.map((p) => ({
+      ...p,
+      runs: p.runs.map((r) => ({ ...r })),
+    })),
+  }));
+}
+
+function countTableRowChars(row: readonly DocTableCell[]): number {
+  let chars = 0;
+  for (const cell of row) {
+    for (const p of cell.paragraphs) {
+      for (const r of p.runs) {
+        chars += r.text.length;
+      }
+    }
+  }
+  return chars;
+}
+
+function detectRepeatingRowTableKey(row: readonly DocTableCell[]): string | null {
+  const tableKeys = new Set<string>();
+  for (const cell of row) {
+    for (const p of cell.paragraphs) {
+      for (const span of scanParagraphVariableSpans(p.runs)) {
+        const dotIdx = span.key.indexOf('.');
+        if (dotIdx > 0) {
+          tableKeys.add(span.key.slice(0, dotIdx));
+        }
+      }
+      const fullText = p.runs.map((r) => r.text).join('');
+      if (fullText.includes('{{#') || fullText.includes('{{/')) {
+        TABLE_LOOP_MARKER_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = TABLE_LOOP_MARKER_RE.exec(fullText)) !== null) {
+          const tableKey = m[1];
+          if (tableKey && !isReservedSigningTagKey(tableKey)) {
+            tableKeys.add(tableKey);
+          }
+        }
+      }
+    }
+  }
+  if (tableKeys.size !== 1) return null;
+  return [...tableKeys][0] ?? null;
+}
+
+function stripParagraphTableLoopMarkers(paragraph: DocParagraph, totalCharsState: { total: number }): void {
+  if (paragraph.runs.length === 0) return;
+  const fullText = paragraph.runs.map((r) => r.text).join('');
+  if (!fullText.includes('{{#') && !fullText.includes('{{/')) return;
+
+  const removals: Array<{ start: number; end: number }> = [];
+  TABLE_LOOP_MARKER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = TABLE_LOOP_MARKER_RE.exec(fullText)) !== null) {
+    const key = match[1];
+    if (!key || isReservedSigningTagKey(key)) continue;
+    removals.push({ start: match.index, end: match.index + match[0].length });
+  }
+  if (removals.length === 0) return;
+
+  const nextRuns: RawRun[] = [];
+  const pushRun = (text: string, bold: boolean, fontSizePt: number): void => {
+    if (!text) return;
+    const prev = nextRuns[nextRuns.length - 1];
+    if (prev && prev.bold === bold && prev.fontSizePt === fontSizePt) {
+      prev.text += text;
+      return;
+    }
+    nextRuns.push({ text, bold, fontSizePt });
+  };
+
+  let cursor = 0;
+  let remIdx = 0;
+  let runStart = 0;
+  for (const run of paragraph.runs) {
+    const runEnd = runStart + run.text.length;
+    while (cursor < runEnd) {
+      const rem = removals[remIdx];
+      if (!rem || rem.start >= runEnd) {
+        pushRun(run.text.slice(cursor - runStart), run.bold, run.fontSizePt);
+        cursor = runEnd;
+        break;
+      }
+      if (rem.start > cursor) {
+        pushRun(run.text.slice(cursor - runStart, rem.start - runStart), run.bold, run.fontSizePt);
+        cursor = rem.start;
+      }
+      if (rem.start === cursor && rem.start >= runStart && rem.start < runEnd) {
+        cursor = rem.end;
+        remIdx += 1;
+      } else {
+        cursor = runEnd;
+      }
+    }
+    runStart = runEnd;
+  }
+
+  let nextChars = 0;
+  for (const run of nextRuns) nextChars += run.text.length;
+  totalCharsState.total = Math.max(0, totalCharsState.total - fullText.length + nextChars);
+  paragraph.runs = nextRuns;
+}
+
 function collectAndApplyBlockVariables(
   blocks: DocBlock[],
   variables?: Readonly<Record<string, string>>,
+  tables?: DocxMergeTables,
   totalCharsState?: { total: number },
 ): string[] {
   const detected = new Set<string>();
-  const visitParagraph = (p: DocParagraph): void => {
+  const visitParagraph = (p: DocParagraph, vars?: Readonly<Record<string, string>>): void => {
     collectParagraphVariables(p, detected);
-    if (variables && totalCharsState) {
-      substituteParagraphVariables(p, variables, totalCharsState);
+    if (vars && totalCharsState) {
+      substituteParagraphVariables(p, vars, totalCharsState);
     }
   };
   for (const block of blocks) {
     if (block.kind === 'paragraph') {
-      visitParagraph(block);
+      visitParagraph(block, variables);
     } else if (block.kind === 'table') {
+      if (!variables || !totalCharsState) {
+        for (const row of block.rows) {
+          for (const cell of row) {
+            for (const p of cell.paragraphs) {
+              collectParagraphVariables(p, detected);
+            }
+          }
+        }
+        continue;
+      }
+
+      const nextRows: DocTableCell[][] = [];
       for (const row of block.rows) {
         for (const cell of row) {
           for (const p of cell.paragraphs) {
-            visitParagraph(p);
+            collectParagraphVariables(p, detected);
           }
         }
+
+        const repeatKey = detectRepeatingRowTableKey(row);
+        const tableRows = repeatKey && tables && Object.hasOwn(tables, repeatKey) ? tables[repeatKey] : undefined;
+
+        if (repeatKey && tableRows !== undefined && tableRows.length > 0) {
+          if (tableRows.length > EXTRACT_LIMITS.maxDocxMergeTableRows) {
+            throw new DocxError(`Bảng dữ liệu vượt quá giới hạn ${EXTRACT_LIMITS.maxDocxMergeTableRows} dòng`);
+          }
+          const templateRowChars = countTableRowChars(row);
+          totalCharsState.total = Math.max(0, totalCharsState.total - templateRowChars);
+
+          for (const rowData of tableRows) {
+            totalCharsState.total += templateRowChars;
+            if (totalCharsState.total > MAX_DOCX_TOTAL_CHARS) {
+              throw new DocxError('Tổng độ dài văn bản sau khi trộn biến vượt quá giới hạn cho phép (500.000 ký tự)');
+            }
+            const clonedRow = cloneDocTableRow(row);
+            const rowVars: Record<string, string> = { ...variables };
+            for (const [colKey, colVal] of Object.entries(rowData)) {
+              rowVars[`${repeatKey}.${colKey}`] = colVal;
+            }
+            for (const cell of clonedRow) {
+              for (const p of cell.paragraphs) {
+                stripParagraphTableLoopMarkers(p, totalCharsState);
+                substituteParagraphVariables(p, rowVars, totalCharsState);
+              }
+            }
+            nextRows.push(clonedRow);
+          }
+          continue;
+        }
+
+        for (const cell of row) {
+          for (const p of cell.paragraphs) {
+            if (repeatKey) {
+              stripParagraphTableLoopMarkers(p, totalCharsState);
+            }
+            substituteParagraphVariables(p, variables, totalCharsState);
+          }
+        }
+        nextRows.push(row);
       }
+      block.rows = nextRows;
     }
   }
   return [...detected];
@@ -2113,6 +2277,7 @@ function collectAndApplyBlockVariables(
 async function renderDocxToPdfInternal(
   bytes: Uint8Array,
   variables?: Readonly<Record<string, string>>,
+  tables?: DocxMergeTables,
 ): Promise<{
   pdfBytes: Uint8Array;
   pdfBase64: string;
@@ -2219,7 +2384,7 @@ async function renderDocxToPdfInternal(
   collectBodyBlocks(bodyElem);
 
   const totalCharsState = { total: ctx.totalTextChars };
-  const detectedVariables = collectAndApplyBlockVariables(blocks, variables, totalCharsState);
+  const detectedVariables = collectAndApplyBlockVariables(blocks, variables, tables, totalCharsState);
 
   const pdfDoc = await PDFDocument.create();
   pdfDoc.setTitle('Converted Word Contract');
@@ -2279,7 +2444,7 @@ export async function convertDocxToPdf(bytes: Uint8Array): Promise<DocxToPdfResu
 export async function mergeDocxToPdf(bytes: Uint8Array): Promise<DocxMergeToPdfResult> {
   const input = decodeDocxMergeToPdfInput(bytes);
   const docxBytes = Buffer.from(input.docxBase64, 'base64');
-  const rendered = await renderDocxToPdfInternal(docxBytes, input.variables);
+  const rendered = await renderDocxToPdfInternal(docxBytes, input.variables, input.tables);
   const inspected = await inspectPdf(rendered.pdfBytes);
   const extractedPages = await extractPdfPagesText(rendered.pdfBytes);
   const pageTextByNum = new Map(extractedPages.pages.map((p) => [p.page, p.text]));
