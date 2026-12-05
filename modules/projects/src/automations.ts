@@ -2325,8 +2325,11 @@ export const projectAutomationDispatch = defineCommand({
 
       if (rules.length === 0) return;
 
-      const taskState = targetTaskId
+      let taskState = targetTaskId
         ? await loadDispatchTaskState(ctx.trx, ctx.orgId, projectRow.id, targetTaskId)
+        : null;
+      const conditionTaskState: DispatchTaskState | null = taskState
+        ? { ...taskState, labelIds: new Set(taskState.labelIds) }
         : null;
       const fieldValues =
         taskState !== null
@@ -2371,7 +2374,7 @@ export const projectAutomationDispatch = defineCommand({
         const conditions = asArray<ProjectAutomationCondition>(rule.conditions);
         const actions = asArray<ProjectAutomationAction>(rule.actions);
 
-        if (!evaluateRuleConditions(conditions, taskState, fieldValues, input.overdueDays, ctx.now)) {
+        if (!evaluateRuleConditions(conditions, conditionTaskState, fieldValues, input.overdueDays, ctx.now)) {
           skippedRuns += 1;
           await recordAutomationRun(ctx, {
             projectId: projectRow.id,
@@ -2710,6 +2713,9 @@ export const projectAutomationDispatch = defineCommand({
         }
 
         if (actionErrorCode !== null) {
+          if (targetTaskId) {
+            taskState = await loadDispatchTaskState(ctx.trx, ctx.orgId, projectRow.id, targetTaskId);
+          }
           skippedRuns += 1;
           await recordAutomationRun(ctx, {
             projectId: projectRow.id,

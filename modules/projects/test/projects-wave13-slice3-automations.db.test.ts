@@ -315,6 +315,7 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
     const { projectId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
       name: 'Dispatch Project',
     });
+    await exec(owner.userId, org.orgId, 'projects.column.init_defaults', { projectId });
 
     await exec(owner.userId, org.orgId, 'projects.column.init_defaults', { projectId });
     const board = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', { projectId });
@@ -434,7 +435,7 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
       expect(subs.rows[0]?.n).toBe(2);
 
       const notifs = await c.query<{ n: number }>(
-        `SELECT count(*)::int AS n FROM ludy_kernel.notification WHERE org_id = $1 AND recipient_id = $2`,
+        `SELECT count(*)::int AS n FROM ludy_kernel.notification WHERE org_id = $1 AND user_id = $2`,
         [org.orgId, owner.userId],
       );
       expect(notifs.rows[0]?.n).toBeGreaterThanOrEqual(1);
