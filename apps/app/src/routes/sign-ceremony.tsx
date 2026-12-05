@@ -2551,7 +2551,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
       {!isApproverCeremony ? (
         <div
-          className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 px-3 py-2.5 shadow-lg backdrop-blur sm:hidden"
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 px-3 py-2.5 backdrop-blur sm:hidden"
           data-testid="ceremony-mobile-dock"
         >
           <div className="mx-auto flex max-w-lg flex-col gap-2">
