@@ -22,6 +22,8 @@ export interface CaptureTrayState {
   warning: string | null;
   // Recordings kept on this computer that were not uploaded (#5860); absent or 0 when none.
   pendingRecordings?: number;
+  // True while pending recordings are being retried or deleted (#6597).
+  retryingRecordings?: boolean;
 }
 
 export interface DesktopTrayState {
@@ -83,6 +85,9 @@ export function formatDurationClock(elapsedMs: number): string {
 
 function statusLine(model: ShellModel): string {
   if (!model.configured) return model.configProblems[0] ?? 'Chưa cấu hình địa chỉ Ludy (LUDY_URL)';
+  if (model.auth.kind === 'signed-in' && model.capture?.phase === 'preparing') {
+    return 'Đang chuẩn bị ghi âm...';
+  }
   if (model.auth.kind === 'signed-in' && model.capture?.phase === 'recording') {
     const title = model.capture.meetingTitle ? ` ${model.capture.meetingTitle}` : '';
     return `Đang ghi âm${title} (${formatDurationClock(model.capture.elapsedMs)})`;
@@ -117,6 +122,16 @@ function updateLine(update: UpdateState): string | null {
   }
 }
 
+function truncateTooltip(text: string, maxLen = 127): string {
+  if (text.length <= maxLen) return text;
+  const budget = maxLen - 3;
+  if (budget <= 0) return text.slice(0, maxLen);
+  const slice = text.slice(0, budget);
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace > Math.floor(budget * 0.5) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.replace(/[.\s,;:-]+$/, '')}...`;
+}
+
 export function describeTray(model: ShellModel): TraySpec {
   const signedIn = model.auth.kind === 'signed-in';
   const signingIn = model.auth.kind === 'signing-in';
@@ -127,14 +142,16 @@ export function describeTray(model: ShellModel): TraySpec {
   const updateReady = model.update.kind === 'ready';
   const shortcutError = signedIn && desktop?.shortcutError ? desktop.shortcutError : null;
   const hasError = model.configProblems.length > 0 || model.update.kind === 'failed' || model.notice !== null || shortcutError !== null;
-  const icon: TrayIcon = hasError ? 'error' : recording ? 'recording' : updateReady ? 'update' : signedIn ? 'signed-in' : 'signed-out';
+  const icon: TrayIcon = recording ? 'recording' : hasError ? 'error' : updateReady ? 'update' : signedIn ? 'signed-in' : 'signed-out';
 
   const status = statusLine(model);
   const warning = recording && capture?.warning ? capture.warning : null;
   const update = updateLine(model.update);
+  const tooltipUpdate = model.update.kind === 'off' && model.update.reason === 'no-feed' ? null : update;
   const pending = capture?.pendingRecordings ?? 0;
+  const retryingRecordings = Boolean(capture?.retryingRecordings);
   const pendingLine = pending > 0 ? `${pending} bản ghi chưa tải lên` : null;
-  const lines = [status, ...(warning ? [warning] : []), ...(pendingLine ? [pendingLine] : []), ...(shortcutError ? [shortcutError] : []), ...(update ? [update] : []), ...(model.notice ? [model.notice] : [])];
+  const lines = [status, ...(warning ? [warning] : []), ...(pendingLine ? [pendingLine] : []), ...(shortcutError ? [shortcutError] : []), ...(tooltipUpdate ? [tooltipUpdate] : []), ...(model.notice ? [model.notice] : [])];
   const items: TrayItem[] = [{ kind: 'status', label: status }];
   if (warning) items.push({ kind: 'status', label: warning });
   if (pendingLine) items.push({ kind: 'status', label: pendingLine });
@@ -159,12 +176,22 @@ export function describeTray(model: ShellModel): TraySpec {
 
   if (pending > 0) {
     // Retry needs the account that recorded; the member may delete whenever nothing is being recorded or sent.
-    items.push({ kind: 'action', id: 'retry-recordings', label: 'Tải lại bản ghi chưa tải lên', enabled: signedIn && !busy });
-    items.push({ kind: 'action', id: 'delete-recordings', label: 'Xóa bản ghi chưa tải lên...', enabled: !busy });
+    items.push({
+      kind: 'action',
+      id: 'retry-recordings',
+      label: retryingRecordings ? 'Đang tải lại bản ghi...' : 'Tải lại bản ghi chưa tải lên',
+      enabled: signedIn && !busy && !retryingRecordings,
+    });
+    items.push({
+      kind: 'action',
+      id: 'delete-recordings',
+      label: 'Xóa bản ghi chưa tải lên...',
+      enabled: !busy && !retryingRecordings,
+    });
   }
 
   if (signedIn && desktop) {
-    if (desktop.quickAddAvailable && desktop.quickAddEnabled) {
+    if (desktop.quickAddAvailable) {
       items.push({ kind: 'action', id: 'quick-add', label: 'Lưu nhanh...', enabled: true });
     }
     if (desktop.reconnectNeeded && !capture?.reconnectNeeded) {
@@ -177,9 +204,9 @@ export function describeTray(model: ShellModel): TraySpec {
   if (signingIn) items.push({ kind: 'action', id: 'cancel-sign-in', label: 'Hủy đăng nhập', enabled: true });
   else if (signedIn) items.push({ kind: 'action', id: 'sign-out', label: 'Đăng xuất', enabled: !busy });
   else items.push({ kind: 'action', id: 'sign-in', label: 'Đăng nhập', enabled: model.configured });
-  if (updateReady) items.push({ kind: 'action', id: 'restart', label: 'Khởi động lại để cập nhật', enabled: true });
+  if (updateReady) items.push({ kind: 'action', id: 'restart', label: 'Khởi động lại để cập nhật', enabled: !busy });
   items.push({ kind: 'separator' });
   items.push({ kind: 'action', id: 'quit', label: 'Thoát', enabled: true });
   // The tooltip is the always-visible state; Windows keeps it to 127 characters.
-  return { icon, tooltip: `Ludy Desktop: ${lines.join('. ')}`.slice(0, 127), items };
+  return { icon, tooltip: truncateTooltip(`Ludy Desktop: ${lines.join('. ')}`), items };
 }

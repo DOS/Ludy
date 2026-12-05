@@ -18748,6 +18748,8 @@ export const en = {
         clear: 'Clear',
         updatedToast: 'Updated {count} tasks',
       },
+      priorityFilterSelected: 'Priority ({count})',
+      issueTypeFilterSelected: 'Issue type ({count})',
       labelsFilterSelected: 'Labels ({count})',
     },
     analytics: {
@@ -24417,6 +24419,7 @@ export const en = {
         update: 'Edit a deal',
       },
       booking_prep: {
+        clear_ended: "Clear Dy's brief words of bookings that have ended or been cancelled",
         due: "List the bookings waiting for Dy's brief",
         set_enabled: "Turn Dy's brief before customer bookings on or off",
         settings: "Read whether Dy prepares a brief before customer bookings",

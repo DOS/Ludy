@@ -67,6 +67,25 @@ export function bootQuickAddUi(): void {
   const cancelBtn = document.getElementById('quick-cancel') as HTMLButtonElement;
   const submitBtn = document.getElementById('quick-submit') as HTMLButtonElement;
 
+  const clearInvalid = () => {
+    titleInput.removeAttribute?.('aria-invalid');
+    bodyInput.removeAttribute?.('aria-invalid');
+    tagsInput.removeAttribute?.('aria-invalid');
+    dueOnInput.removeAttribute?.('aria-invalid');
+    dueTimeInput.removeAttribute?.('aria-invalid');
+  };
+
+  const flagFieldError = (msg: string) => {
+    const lower = msg.toLowerCase();
+    let target: HTMLElement = titleInput;
+    if (lower.includes('ngày hạn')) target = dueOnInput;
+    else if (lower.includes('giờ hạn')) target = dueTimeInput;
+    else if (lower.includes('thẻ')) target = tagsInput;
+    else if (lower.includes('nội dung') || lower.includes('chi tiết')) target = bodyInput;
+    target.setAttribute?.('aria-invalid', 'true');
+    target.focus?.();
+  };
+
   const setKind = (next: 'note' | 'todo') => {
     kind = next;
     kindNoteBtn.setAttribute('aria-checked', String(next === 'note'));
@@ -99,8 +118,9 @@ export function bootQuickAddUi(): void {
 
   const applyState = (state: QuickAddViewState) => {
     notesEnabledState = state.notesEnabled;
-    const orgPart = state.orgSlug ? `Tổ chức: ${state.orgSlug}` : 'Chưa đăng nhập';
-    contextEl.textContent = `${orgPart} · Phím tắt: ${state.acceleratorLabel} · Chỉ lưu riêng tư khi bạn bấm Lưu`;
+    contextEl.textContent = state.orgSlug
+      ? `Tổ chức: ${state.orgSlug} · Phím tắt: ${state.acceleratorLabel} · Chỉ lưu riêng tư khi bạn bấm Lưu`
+      : 'Chưa đăng nhập · Mở biểu tượng Ludy trên khay hệ thống để đăng nhập';
     if (state.notesEnabled) {
       reconnectWarning.classList.add('hidden');
       submitBtn.disabled = busy;
@@ -124,10 +144,16 @@ export function bootQuickAddUi(): void {
   kindNoteBtn.addEventListener('keydown', selectByArrow);
   kindTodoBtn.addEventListener('keydown', selectByArrow);
 
+  titleInput.addEventListener('input', () => titleInput.removeAttribute?.('aria-invalid'));
+  bodyInput.addEventListener('input', () => bodyInput.removeAttribute?.('aria-invalid'));
+  tagsInput.addEventListener('input', () => tagsInput.removeAttribute?.('aria-invalid'));
   dueOnInput.addEventListener('change', () => {
+    dueOnInput.removeAttribute?.('aria-invalid');
+    dueTimeInput.removeAttribute?.('aria-invalid');
     if (!dueOnInput.value) dueTimeInput.value = '';
     dueTimeInput.disabled = !dueOnInput.value;
   });
+  dueTimeInput.addEventListener('change', () => dueTimeInput.removeAttribute?.('aria-invalid'));
   dueTimeInput.disabled = !dueOnInput.value;
 
   cancelBtn.addEventListener('click', () => void bridge.quickAddClose());
@@ -146,8 +172,25 @@ export function bootQuickAddUi(): void {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (busy || !notesEnabledState) return;
+    clearInvalid();
     setError(null);
     statusBox.classList.add('hidden');
+
+    if (titleInput.value.trim().length === 0) {
+      const msg = 'Hãy nhập tiêu đề trước khi lưu.';
+      setError(msg);
+      titleInput.setAttribute?.('aria-invalid', 'true');
+      titleInput.focus?.();
+      return;
+    }
+    if (kind === 'todo' && dueTimeInput.value.trim().length > 0 && dueOnInput.value.trim().length === 0) {
+      const msg = 'Hãy chọn ngày hạn trước khi đặt giờ hạn.';
+      setError(msg);
+      dueOnInput.setAttribute?.('aria-invalid', 'true');
+      dueOnInput.focus?.();
+      return;
+    }
+
     busy = true;
     submitBtn.disabled = true;
     submitBtn.textContent = 'Đang lưu...';
@@ -162,7 +205,9 @@ export function bootQuickAddUi(): void {
         timeZone: browserTimeZone(),
       });
       if (!result.ok) {
-        setError(result.error ?? 'Không lưu được, hãy thử lại.');
+        const msg = result.error ?? 'Không lưu được, hãy thử lại.';
+        setError(msg);
+        flagFieldError(msg);
         return;
       }
       titleInput.value = '';
@@ -178,7 +223,7 @@ export function bootQuickAddUi(): void {
       closeTimer = setTimeout(() => {
         closeTimer = null;
         void bridge.quickAddClose();
-      }, 600);
+      }, 1200);
     } finally {
       busy = false;
       submitBtn.disabled = savedOk || !notesEnabledState;
@@ -190,7 +235,9 @@ export function bootQuickAddUi(): void {
     clearPendingClose();
     savedOk = false;
     applyState(state);
-    if (state.notesEnabled && document.activeElement === document.body) {
+    if (!state.notesEnabled) {
+      openSettingsBtn.focus();
+    } else if (document.activeElement === document.body) {
       titleInput.focus();
     }
   });
@@ -199,7 +246,11 @@ export function bootQuickAddUi(): void {
     clearPendingClose();
     savedOk = false;
     applyState(state);
-    titleInput.focus();
+    if (state.notesEnabled) {
+      titleInput.focus();
+    } else {
+      openSettingsBtn.focus();
+    }
   });
 }
 
