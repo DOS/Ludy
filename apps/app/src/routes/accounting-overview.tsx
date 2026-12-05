@@ -304,7 +304,7 @@ export function AccountingOverviewPage() {
               <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
               {/* A household pays no CIT (#6710); a company's estimate worksheet follows the quarter. */}
-              {chosenKind !== 'household' && <CitEstimateCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+              {chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
             </>
           )}
         </>

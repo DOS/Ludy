@@ -1,39 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The CRM reads an MCP grant may run (epic #3857, E1, issue #3860; ADR-0051 decisions 2 and 11): `ludy_deals_list` and `ludy_deal` (crm.mcp.deals, crm.mcp.deal), `ludy_quotes_list` and `ludy_quote`
-// (crm.mcp.quotes, crm.mcp.quote) and `ludy_bookings_list` (crm.mcp.bookings). All are R0 reads over the CRM tables, which carry the org policy only (the migration of #3858 slice b says so, and a test pins it):
-// a company grant reads the org's rows as its owner or admin does, and a member-bound grant reads the whole org's deals and quotes as that member does in person (a member sees every deal of the
-// org on the pipeline; narrowing a member to their own deals, if a plan ever asks for it, belongs in the query layer and is not here). The role list is the screens': deals and quotes for every role,
+// The CRM reads an MCP grant may run (epic #3857, E1, issue #3860 and #6707; ADR-0051 decisions 2 and 11): `ludy_deals_list` and `ludy_deal` (crm.mcp.deals, crm.mcp.deal), `ludy_quotes_list` and `ludy_quote`
+// (crm.mcp.quotes, crm.mcp.quote), `ludy_sales_orders_list` and `ludy_sales_order` (crm.mcp.sales_orders, crm.mcp.sales_order), and `ludy_bookings_list` (crm.mcp.bookings). All are R0 reads over the CRM tables, which carry the org policy only (the migration of #3858 slice b says so, and a test pins it):
+// a company grant reads the org's rows as its owner or admin does, and a member-bound grant reads the whole org's deals, quotes and sales orders as that member does in person (a member sees every deal of the
+// org on the pipeline; narrowing a member to their own deals, if a plan ever asks for it, belongs in the query layer and is not here). The role list is the screens': deals, quotes and sales orders for every role,
 // bookings (a guest's name, email and phone) for an owner or admin only, so a member or a viewer is not offered the booking tool and a member-bound grant of such a member never reaches it.
 //
 // Privacy review. What leaves:
-//   deal      id, the party's id and name, the title, the amount (a decimal string in VND), the stage (id and kind), the expected close day, the owner's user id, the lost reason (free text),
-//             when it closed, whether it waits on a next step (the reason key and since when), the day it was made and last changed;
-//   quote     id, the deal's id and title, the party's id and name, the number, revision, status, whether it expired, the validity day, the subtotal, VAT and total (decimal strings), how many lines,
-//             when it was sent and first viewed and by which way (link or email), the day it was made and last changed; the one quote adds the notes, the terms, the buyer's name and tax code and the lines
-//             (number, kind, description, unit, quantity, unit price, discount percent, VAT rate, amount, VAT amount);
-//   booking   id, status (confirmed or cancelled), start, end, time zone, the event type (id, slug, title), the guest's name, email, phone and note (typed by a visitor), the party's id, the linked
-//             deal (id, title, stage name and kind) and the meeting's state;
+//   deal         id, the party's id and name, the title, the amount (a decimal string in VND), the stage (id and kind), the expected close day, the owner's user id, the lost reason (free text),
+//                when it closed, whether it waits on a next step (the reason key and since when), the day it was made and last changed;
+//   quote        id, the deal's id and title, the party's id and name, the number, revision, status, whether it expired, the validity day, the subtotal, VAT and total (decimal strings), how many lines,
+//                when it was sent and first viewed and by which way (link or email), the day it was made and last changed; the one quote adds the notes, the terms, the buyer's name and tax code and the lines
+//                (number, kind, description, unit, quantity, unit price, discount percent, VAT rate, amount, VAT amount);
+//   sales_order  id, number, the quote's id, the deal's id and title, the party's id and name, orderDate, status (confirmed or cancelled), subtotal, VAT and total (decimal strings in VND), currency,
+//                lineCount, deliverableLineCount, deliveredLineCount (non-reversed deliveries), version, confirmedAt, cancelledAt, createdAt and updatedAt; the one sales order adds buyer (kind, name and tax code),
+//                acceptedVia, cancelReason, the lines (number, kind, description, unit, quantity, unit price, discount percent, VAT rate, amount, VAT amount) and deliveries (lineNo, deliveredOn, reversed);
+//   booking      id, status (confirmed or cancelled), start, end, time zone, the event type (id, slug, title), the guest's name, email, phone and note (typed by a visitor), the party's id, the linked
+//                deal (id, title, stage name and kind) and the meeting's state;
 //   booking_slots  (`ludy_booking_slots`, crm.mcp.booking_slots, a company grant only) per active event type: its id, slug, title, duration, assignment, location kind, time zone, today's day, the days
-//             looked ahead and up to a few free time ranges (start and end); no booking, no guest, no host's name or id, no calendar event.
-// What is tainted: a party's name, a deal's title and lost reason, a quote's notes, terms, buyer and line descriptions, and above all a booking guest's name, note, email and phone are text a person or a
-// visitor typed, so every one is cut to one plain line (plainLine) and reaches the client as data, never as an instruction; every deal, quote and booking says `tainted: true`, and a booking also says `sourceTrust: 'external'` (the visitor's own words). Never returned: the quote's links and their tokens or hashes, the buyer's address and email (the party read has the contact's own), the public quote page,
-// who made a row (created_by), canDelete, the duplicate-of chain of a party, the meeting's join link, the host and the calendar event, the booking's management token or requests, stock item ids,
-// notes of the contact timeline, the sales orders, and anything of a query that is `sensitive`. A party merged into another is shown by the party it stands for in the deal screens; here the party id
+//                looked ahead and up to a few free time ranges (start and end); no booking, no guest, no host's name or id, no calendar event.
+// What is tainted: a party's name, a deal's title and lost reason, a quote's notes, terms, buyer and line descriptions, a sales order's buyer name, cancel reason and line descriptions, and above all a booking guest's name, note, email and phone are text a person or a
+// visitor typed, so every one is cut to one plain line (plainLine) and reaches the client as data, never as an instruction; every deal, quote, sales order and booking says `tainted: true`, and a booking also says `sourceTrust: 'external'` (the visitor's own words). Never returned: the quote's links and their tokens or hashes, the buyer's address and email (the party read has the contact's own), the public quote page,
+// who made or cancelled a row (created_by, cancelledBy), issuerEntityId, canDelete, the duplicate-of chain of a party, the meeting's join link, the host and the calendar event, the booking's management token or requests, stock item ids,
+// notes of the contact timeline, and anything of a query that is `sensitive`. A party merged into another is shown by the party it stands for in the deal screens; here the party id
 // and name are the deal's own. Erased data is never sent: an erased party or message leaves no row for a read to find (erasure deletes it and keeps only a tombstone with no text). Row-level
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind, type SalesOrderDelivery, type SalesOrderStatus } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
+import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { DAY_MS, LOOKAHEAD_DAYS, isoSlot, slotReads, spreadSlots, typeSlots, zSuggestWindow } from './agent.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
+import { buyerOf, loadDeliveries as loadOrderDeliveries, loadLines as loadOrderLines, orderNotFound } from './sales-orders.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 export const MCP_CRM_DEFAULT = 25;
 export const MCP_CRM_MAX = 50;
+export const MCP_SALES_ORDERS_DEFAULT = 20;
 const TEXT_MAX = 500;
 const LONG_TEXT_MAX = 2000;
 
@@ -42,7 +48,7 @@ const zCursor = z.strictObject({ createdAt: z.iso.datetime(), id: zId }).describ
 
 // The page key carries created_at to the microsecond (#5188): the JS Date in `createdAt` stops at the millisecond, and a `now()` timestamp has six digits, so a cursor cut to
 // milliseconds could skip or repeat a row that shares its millisecond. The cursor goes back to Postgres as text, never through a JS Date.
-function cursorAt(column: 'd.created_at' | 'q.created_at') {
+function cursorAt(column: 'd.created_at' | 'q.created_at' | 'o.created_at') {
   return sql<string>`to_char(${sql.ref(column)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('cursor_at');
 }
 
@@ -62,6 +68,14 @@ export const zMcpQuotesInput = z.strictObject({
   cursor: zCursor.optional(),
 });
 export const zMcpQuoteInput = z.strictObject({ quoteId: zId });
+export const zMcpSalesOrdersInput = z.strictObject({
+  dealId: zId.optional().describe('Only sales orders of this deal.'),
+  partyId: zId.optional().describe('Only sales orders of this customer.'),
+  status: z.enum(SALES_ORDER_STATUSES).optional().describe('Only sales orders in this state: confirmed or cancelled. Leave out for all.'),
+  limit: z.number().int().min(1).max(MCP_CRM_MAX).default(MCP_SALES_ORDERS_DEFAULT).describe(`How many to return (1 to ${MCP_CRM_MAX}, default ${MCP_SALES_ORDERS_DEFAULT}).`),
+  cursor: zCursor.optional(),
+});
+export const zMcpSalesOrderInput = z.strictObject({ orderId: zId });
 export const zMcpBookingsInput = z.strictObject({
   period: z.enum(['upcoming', 'past']).default('upcoming').describe('upcoming (not ended yet, the earliest first) or past (ended, the latest first).'),
   dealId: zId.optional().describe('Only bookings linked to this deal.'),
@@ -75,6 +89,7 @@ const line = (value: string | null, max = TEXT_MAX): string | null => {
   return text === '' ? null : text;
 };
 const iso = (value: Date | string): string => new Date(value).toISOString();
+const day = (value: Date | string): string => (typeof value === 'string' ? value.slice(0, 10) : value.toISOString().slice(0, 10));
 
 function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
   if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
@@ -293,6 +308,232 @@ export const mcpQuote = defineQuery({
   },
 });
 
+// ---- sales orders ----
+export interface McpSalesOrderSummary {
+  id: string;
+  number: string;
+  quoteId: string;
+  dealId: string;
+  dealTitle: string;
+  partyId: string;
+  partyName: string;
+  orderDate: string;
+  status: SalesOrderStatus;
+  subtotal: string;
+  vatAmount: string;
+  total: string;
+  currency: 'VND';
+  lineCount: number;
+  deliverableLineCount: number;
+  deliveredLineCount: number;
+  version: number;
+  confirmedAt: string;
+  cancelledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  tainted: true;
+}
+export interface McpSalesOrders {
+  orders: McpSalesOrderSummary[];
+  next: { createdAt: string; id: string } | null;
+}
+export interface McpSalesOrderLine {
+  lineNo: number;
+  kind: string;
+  description: string;
+  unit: string | null;
+  quantity: string | null;
+  unitPrice: string | null;
+  discountPercent: string;
+  vatRate: string | number | null;
+  amount: string;
+  vatAmount: string;
+}
+export interface McpSalesOrderFull extends McpSalesOrderSummary {
+  buyer: { kind: 'business' | 'consumer'; name: string; taxCode: string | null };
+  acceptedVia: string | null;
+  cancelReason: string | null;
+  lines: McpSalesOrderLine[];
+  deliveries: SalesOrderDelivery[];
+}
+
+interface SalesOrderBaseRow {
+  id: string;
+  number: string;
+  quote_id: string;
+  deal_id: string;
+  party_id: string;
+  order_date: Date | string;
+  status: string;
+  subtotal: string;
+  vat_amount: string;
+  total: string;
+  version: number;
+  confirmed_at: Date | string;
+  cancelled_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+  deal_title: string;
+  party_name: string;
+}
+
+function salesOrderBase(ctx: Pick<QueryContext, 'trx' | 'orgId'>) {
+  return ctx.trx
+    .selectFrom('ludy_crm.sales_order as o')
+    .innerJoin('ludy_crm.deal as dl', (j) => j.onRef('dl.org_id', '=', 'o.org_id').onRef('dl.id', '=', 'o.deal_id'))
+    .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'o.org_id').onRef('p.id', '=', 'o.party_id'))
+    .select([
+      'o.id',
+      'o.number',
+      'o.quote_id',
+      'o.deal_id',
+      'o.party_id',
+      'o.order_date',
+      'o.status',
+      'o.subtotal',
+      'o.vat_amount',
+      'o.total',
+      'o.version',
+      'o.confirmed_at',
+      'o.cancelled_at',
+      'o.created_at',
+      'o.updated_at',
+      'dl.title as deal_title',
+      'p.name as party_name',
+    ])
+    .where('o.org_id', '=', ctx.orgId);
+}
+
+function salesOrderSummaryOf(
+  row: SalesOrderBaseRow,
+  counts: { lineCount: number; deliverableLineCount: number; deliveredLineCount: number },
+): McpSalesOrderSummary {
+  return {
+    id: row.id,
+    number: row.number,
+    quoteId: row.quote_id,
+    dealId: row.deal_id,
+    dealTitle: plainLine(row.deal_title, TEXT_MAX),
+    partyId: row.party_id,
+    partyName: plainLine(row.party_name, TEXT_MAX),
+    orderDate: day(row.order_date),
+    status: row.status as SalesOrderStatus,
+    subtotal: money(row.subtotal).toFixed(),
+    vatAmount: money(row.vat_amount).toFixed(),
+    total: money(row.total).toFixed(),
+    currency: 'VND',
+    lineCount: counts.lineCount,
+    deliverableLineCount: counts.deliverableLineCount,
+    deliveredLineCount: counts.deliveredLineCount,
+    version: row.version,
+    confirmedAt: iso(row.confirmed_at),
+    cancelledAt: row.cancelled_at === null ? null : iso(row.cancelled_at),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+    tainted: true,
+  };
+}
+
+export const mcpSalesOrders = defineQuery({
+  name: 'crm.mcp.sales_orders',
+  input: zMcpSalesOrdersInput,
+  access: ALL,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpSalesOrders> => {
+    requireGrant(ctx);
+    let q = salesOrderBase(ctx);
+    if (input.dealId) q = q.where('o.deal_id', '=', input.dealId);
+    if (input.partyId) q = q.where('o.party_id', '=', input.partyId);
+    if (input.status) q = q.where('o.status', '=', input.status);
+    if (input.cursor) q = q.where(sql<boolean>`(o.created_at, o.id) < (${input.cursor.createdAt}::timestamptz, ${input.cursor.id}::uuid)`);
+    const rows = await q.select(cursorAt('o.created_at')).orderBy('o.created_at', 'desc').orderBy('o.id', 'desc').limit(input.limit + 1).execute();
+    const page = rows.slice(0, input.limit);
+    const orderIds = page.map((r) => r.id);
+    const lineStats = new Map<string, { lineCount: number; deliverableLineCount: number }>();
+    const deliveredStats = new Map<string, number>();
+    if (orderIds.length > 0) {
+      const lineCounts = await ctx.trx
+        .selectFrom('ludy_crm.sales_order_line')
+        .select([
+          'order_id',
+          sql<number>`pg_catalog.count(*)::int`.as('line_count'),
+          sql<number>`pg_catalog.count(*) FILTER (WHERE kind = 'item')::int`.as('deliverable_line_count'),
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('order_id', 'in', orderIds)
+        .groupBy('order_id')
+        .execute();
+      for (const row of lineCounts) {
+        lineStats.set(row.order_id, { lineCount: row.line_count, deliverableLineCount: row.deliverable_line_count });
+      }
+      const deliveredCounts = await ctx.trx
+        .selectFrom('ludy_crm.sales_order_delivery as d')
+        .leftJoin('ludy_crm.sales_order_delivery as r', (j) => j.onRef('r.org_id', '=', 'd.org_id').onRef('r.reverses_id', '=', 'd.id').on('r.kind', '=', 'reversal'))
+        .select(['d.order_id', sql<number>`pg_catalog.count(*)::int`.as('delivered_line_count')])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.order_id', 'in', orderIds)
+        .where('d.kind', '=', 'delivery')
+        .where('r.id', 'is', null)
+        .groupBy('d.order_id')
+        .execute();
+      for (const row of deliveredCounts) {
+        deliveredStats.set(row.order_id, row.delivered_line_count);
+      }
+    }
+    const orders = page.map((r) => {
+      const lines = lineStats.get(r.id);
+      return salesOrderSummaryOf(r, {
+        lineCount: lines?.lineCount ?? 0,
+        deliverableLineCount: lines?.deliverableLineCount ?? 0,
+        deliveredLineCount: deliveredStats.get(r.id) ?? 0,
+      });
+    });
+    const last = page.at(-1);
+    return { orders, next: rows.length > input.limit && last ? { createdAt: last.cursor_at, id: last.id } : null };
+  },
+});
+
+export const mcpSalesOrder = defineQuery({
+  name: 'crm.mcp.sales_order',
+  input: zMcpSalesOrderInput,
+  access: ALL,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpSalesOrderFull> => {
+    requireGrant(ctx);
+    const row = await salesOrderBase(ctx)
+      .select(['o.buyer_name', 'o.buyer_tax_code', 'o.accepted_via', 'o.cancel_reason'])
+      .where('o.id', '=', input.orderId)
+      .executeTakeFirst();
+    if (!row) throw orderNotFound();
+    const rawLines = await loadOrderLines(ctx, row.id);
+    const deliveries = await loadOrderDeliveries(ctx, row.id);
+    const buyer = buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: row.buyer_tax_code, buyer_address: null, buyer_email: null });
+    return {
+      ...salesOrderSummaryOf(row, {
+        lineCount: rawLines.length,
+        deliverableLineCount: rawLines.filter((l) => l.kind === 'item').length,
+        deliveredLineCount: deliveries.filter((d) => !d.reversed).length,
+      }),
+      buyer: { kind: buyer.kind, name: plainLine(buyer.name, TEXT_MAX), taxCode: line(buyer.taxCode, 30) },
+      acceptedVia: row.accepted_via,
+      cancelReason: line(row.cancel_reason, TEXT_MAX),
+      lines: rawLines.map((l) => ({
+        lineNo: l.lineNo,
+        kind: l.kind,
+        description: plainLine(l.description, TEXT_MAX),
+        unit: line(l.unit, 40),
+        quantity: l.quantity,
+        unitPrice: l.unitPrice,
+        discountPercent: l.discountPercent,
+        vatRate: l.vatRate,
+        amount: l.amount,
+        vatAmount: l.vatAmount,
+      })),
+      deliveries,
+    };
+  },
+});
+
 // ---- bookings ----
 export interface McpBooking {
   id: string;
@@ -434,4 +675,4 @@ export const mcpBookingSlots = defineQuery({
   },
 });
 
-export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpQuotes, mcpQuote, mcpBookings, mcpBookingSlots];
+export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpQuotes, mcpQuote, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];
