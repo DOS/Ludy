@@ -558,7 +558,7 @@ describe('org-wide live minutes links list in MinutesLinkSwitchCard (#4952)', ()
         meetingTitle: null,
         canOpenMeeting: false,
         createdByName: null,
-        views: 0,
+        views: null,
         firstViewedAt: null,
       }),
     ];
@@ -575,8 +575,8 @@ describe('org-wide live minutes links list in MinutesLinkSwitchCard (#4952)', ()
       expect(html).toContain('Cuộc họp riêng tư');
       expect(html).toContain('italic');
       expect(html).not.toContain(privateMeetingId);
-      expect(html).toContain('0 lượt mở');
-      expect(html).toContain('Chưa ai mở');
+      expect(html).not.toContain('0 lượt mở');
+      expect(html).not.toContain('Chưa ai mở');
       expect(html).toContain(`aria-label="Thu hồi liên kết của Họp giao ban tuần tạo`);
       expect(html).toContain(`aria-label="Thu hồi liên kết của Cuộc họp riêng tư tạo`);
       expect(html.match(/data-testid="org-minutes-link-revoke"/g)).toHaveLength(2);
@@ -589,7 +589,39 @@ describe('org-wide live minutes links list in MinutesLinkSwitchCard (#4952)', ()
     expect(enHtml).toContain('Private meeting');
     expect(enHtml).toContain('Made by Chị Lan');
     expect(enHtml).toContain('2 views');
+    expect(enHtml).not.toContain('0 views');
+    expect(enHtml).not.toContain('Not viewed yet');
     expect(enHtml).toContain('aria-label="Revoke link for Private meeting made');
+
+    const unreadableOnlyVi = switchWithOrgList(
+      true,
+      'owner',
+      {
+        items: [
+          orgItem(3, {
+            meetingId: privateMeetingId,
+            meetingTitle: null,
+            canOpenMeeting: false,
+            createdByName: 'Chị Lan',
+            views: null,
+            firstViewedAt: null,
+          }),
+        ],
+      },
+      'vi',
+    );
+    expect(unreadableOnlyVi).not.toContain('lượt mở');
+    expect(unreadableOnlyVi).not.toContain('Chưa ai mở');
+    expect(unreadableOnlyVi).not.toContain('Mở lần đầu');
+
+    const readableUnviewedVi = switchWithOrgList(
+      true,
+      'owner',
+      { items: [orgItem(4, { views: 0, firstViewedAt: null })] },
+      'vi',
+    );
+    expect(readableUnviewedVi).toContain('0 lượt mở');
+    expect(readableUnviewedVi).toContain('Chưa ai mở');
   });
 
   it('shows plain title when slug is absent, keeps listing when org switch is off, and shows empty note when none are live', () => {
@@ -616,6 +648,8 @@ describe('org-wide live minutes links list in MinutesLinkSwitchCard (#4952)', ()
 
   it('cannot carry token, path, or creator email in zOrgMinutesLinkItem', () => {
     expect(zOrgMinutesLinkItem.safeParse(orgItem(1)).success).toBe(true);
+    expect(zOrgMinutesLinkItem.safeParse(orgItem(2, { meetingTitle: null, canOpenMeeting: false, views: null, firstViewedAt: null })).success).toBe(true);
+    expect(zOrgMinutesLinkItem.safeParse({ ...orgItem(1), views: -1 }).success).toBe(false);
     expect(zOrgMinutesLinkItem.safeParse({ ...orgItem(1), token: TOKEN }).success).toBe(false);
     expect(zOrgMinutesLinkItem.safeParse({ ...orgItem(1), email: 'lan@example.test' }).success).toBe(false);
   });
@@ -813,6 +847,49 @@ describe('mounted DOM interactions for focus recovery and switch errors (#4903)'
     await flush();
     expect(container.querySelector('[data-testid="org-minutes-links-empty"]')).not.toBeNull();
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(orgHeading);
+  });
+
+  it('hides view count and neverViewed text for an unreadable orgList row while still revoking cleanly', async () => {
+    const privateMeetingId = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f6098';
+    const item: OrgMinutesLinkItem = {
+      id: link(10).id,
+      meetingId: privateMeetingId,
+      meetingTitle: null,
+      canOpenMeeting: false,
+      createdByName: 'Chị Lan',
+      createdAt: '2026-11-20T03:00:00.000Z',
+      expiresAt: '2026-12-20T03:00:00.000Z',
+      views: null,
+      firstViewedAt: null,
+    };
+    client.current.clear();
+    client.current.setQueryData(['meetings', 'minutesLink', 'switch', 'get'], { enabled: true });
+    client.current.setQueryData(['org', 'get'], { role: 'owner' });
+    client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [item] });
+
+    const calls: Array<{ meetingId: string; linkId: string }> = [];
+    rpcMock.revoke = async (args) => {
+      calls.push(args);
+      client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [] });
+      return { linkId: args.linkId, revoked: true };
+    };
+
+    const container = await mount(<MinutesLinkSwitchCard slug="acme" />);
+    const rowText = container.querySelector('[data-testid="org-minutes-link-item"]')?.textContent ?? '';
+    expect(rowText).toContain('Cuộc họp riêng tư');
+    expect(rowText).toContain('Tạo bởi Chị Lan');
+    expect(rowText).not.toContain('lượt mở');
+    expect(rowText).not.toContain('Chưa ai mở');
+    expect(rowText).not.toContain('Mở lần đầu');
+
+    const revokeBtn = container.querySelector('[data-testid="org-minutes-link-revoke"]')!;
+    await click(revokeBtn);
+    const confirmBtn = dialogButton(container, viMessages.meetings.minutesLink.revoke);
+    await click(confirmBtn);
+    await flush();
+
+    expect(calls).toEqual([{ meetingId: privateMeetingId, linkId: item.id }]);
+    expect(container.querySelector('[data-testid="org-minutes-links-empty"]')).not.toBeNull();
   });
 
   it('surfaces accessible error alerts in MinutesLinkSwitchCard when toggling fails or reading the switch fails', async () => {
