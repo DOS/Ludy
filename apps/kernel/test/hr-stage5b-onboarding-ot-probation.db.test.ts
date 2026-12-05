@@ -1377,8 +1377,14 @@ suite('HR Stage 5B onboarding, 2-level OT to payroll, and probation review (#444
     await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empA, userId: o.staffA }, asMfa(o.owner));
 
     // Default false for all staff; viewer cannot read; member/viewer cannot set.
-    expect(await o.query<HrOvertimeSettings>(o.owner, 'hr.overtime.settings.get', {})).toEqual({ requireL1: false });
-    expect(await o.query<HrOvertimeSettings>(o.staffA, 'hr.overtime.settings.get', {})).toEqual({ requireL1: false });
+    expect(await o.query<HrOvertimeSettings>(o.owner, 'hr.overtime.settings.get', {})).toEqual({
+      requireL1: false,
+      annualCapHours: 200,
+    });
+    expect(await o.query<HrOvertimeSettings>(o.staffA, 'hr.overtime.settings.get', {})).toEqual({
+      requireL1: false,
+      annualCapHours: 200,
+    });
     await expect(o.query(o.viewer, 'hr.overtime.settings.get', {})).rejects.toMatchObject({ status: 403 });
     await expect(o.exec(o.staffA, 'hr.overtime.settings.set', { requireL1: true })).rejects.toMatchObject({ status: 403 });
 
@@ -1422,8 +1428,12 @@ suite('HR Stage 5B onboarding, 2-level OT to payroll, and probation review (#444
     // Owner enables strict L1 gate.
     expect(await o.exec<HrOvertimeSettings>(o.owner, 'hr.overtime.settings.set', { requireL1: true })).toEqual({
       requireL1: true,
+      annualCapHours: 200,
     });
-    expect(await o.query<HrOvertimeSettings>(o.admin, 'hr.overtime.settings.get', {})).toEqual({ requireL1: true });
+    expect(await o.query<HrOvertimeSettings>(o.admin, 'hr.overtime.settings.get', {})).toEqual({
+      requireL1: true,
+      annualCapHours: 200,
+    });
 
     const reqStrict = await o.exec<HrSelfOvertimeSubmitResult>(o.staffA, 'hr.self.overtime.submit', {
       workDate: '2026-10-04',
@@ -1457,6 +1467,7 @@ suite('HR Stage 5B onboarding, 2-level OT to payroll, and probation review (#444
     });
     expect(await o.exec<HrOvertimeSettings>(o.admin, 'hr.overtime.settings.set', { requireL1: false })).toEqual({
       requireL1: false,
+      annualCapHours: 200,
     });
     const afterOff = await o.exec<HrOvertimeActionResult>(o.owner, 'hr.overtime.approve_final', {
       requestId: reqFallbackAgain.requestId,

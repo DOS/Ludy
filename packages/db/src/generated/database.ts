@@ -165,6 +165,7 @@ export interface LudyHrSchema {
   'ludy_hr.okr_objective': HrOkrObjectiveTable;
   'ludy_hr.onboarding_submission': HrOnboardingSubmissionTable;
   'ludy_hr.one_on_one_note': HrOneOnOneNoteTable;
+  'ludy_hr.org_holiday_override': HrOrgHolidayOverrideTable;
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
@@ -3025,6 +3026,20 @@ export interface HrOneOnOneNoteTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.org_holiday_override */
+export interface HrOrgHolidayOverrideTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  override_date: ColumnType<string, string, NotGranted>;
+  kind: string;
+  label: string;
+  note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.overtime_request */
 export interface HrOvertimeRequestTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -4757,6 +4772,7 @@ export interface KernelTenantTable {
   marketplace_confirmed_profiles: ColumnType<unknown, string | undefined, string>;
   hr_advance_cap_percent: Generated<string>;
   hr_advance_cap_mode: Generated<string>;
+  hr_overtime_annual_cap_hours: Generated<number>;
 }
 
 /** ludy_kernel.today_mail */

@@ -1,31 +1,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// HR 2-level overtime (OT) request workflow with DB/server anti-self-approval and payroll rollup (#4448, Stage 5B).
+// HR 2-level overtime (OT) request workflow with DB/server anti-self-approval and payroll rollup (#4448, Stage 5B, #6513 Stage 11A).
 import { sql } from 'kysely';
+import { kernelManifest } from '@ludy/kernel';
 import {
   auditValue,
+  HR_OVERTIME_ANNUAL_NEAR_CAP_PERCENT,
   HR_OVERTIME_COMMENTARY_RULES,
   HR_OVERTIME_DAILY_MAX_HOURS,
+  HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS,
   HR_OVERTIME_MONTHLY_CAP_HOURS,
+  isEffectiveHoliday,
+  resolveEffectiveDayKind,
   tableWrite,
+  vietnamHolidays,
+  vietnamMonth,
   zHrOvertimeDecide,
   zHrOvertimeList,
   zHrOvertimeRef,
   zHrOvertimeSettingsGet,
   zHrOvertimeSettingsSet,
+  zHrOvertimeYtdSummaryAsk,
   zHrSelfOvertimeList,
+  zHrSelfOvertimePreview,
   zHrSelfOvertimeSubmit,
   type HrOvertimeActionResult,
+  type HrOvertimeAnnualCapHours,
   type HrOvertimeDayType,
   type HrOvertimeRequestView,
   type HrOvertimeSettings,
+  type HrOvertimeSettingsSet,
   type HrOvertimeStatus,
+  type HrOvertimeYtdEmployeeSummary,
+  type HrOvertimeYtdSummaryAsk,
+  type HrOvertimeYtdSummaryResult,
   type HrSelfOvertimeListResult,
+  type HrSelfOvertimePreview,
+  type HrSelfOvertimePreviewResult,
   type HrSelfOvertimeSubmitResult,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { lockEmployeeErasure, MANAGERS, userOf } from './employees.ts';
+import { lockEmployeeErasure, MANAGERS, resolveEntity, userOf } from './employees.ts';
 import { creditOvertimeToCompOff } from './comp-off.ts';
+import { loadHolidayOverrides } from './holidays.ts';
 import { assertL1Authority, assertNotSelfApprover, resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -68,13 +85,67 @@ async function assertUnlockedPayrollRunForCompOff(
   }
 }
 
-async function readOvertimeRequireL1(trx: QueryContext['trx'], orgId: string): Promise<boolean> {
+export async function readOvertimeSettings(trx: QueryContext['trx'], orgId: string): Promise<HrOvertimeSettings> {
   const row = await trx
     .selectFrom('ludy_kernel.tenant')
-    .select(['hr_overtime_require_l1'])
+    .select(['hr_overtime_require_l1', 'hr_overtime_annual_cap_hours'])
     .where('org_id', '=', orgId)
     .executeTakeFirst();
-  return row?.hr_overtime_require_l1 === true;
+  const rawCap = row?.hr_overtime_annual_cap_hours;
+  const annualCapHours: HrOvertimeAnnualCapHours = rawCap === 300 ? 300 : HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS;
+  return {
+    requireL1: row?.hr_overtime_require_l1 === true,
+    annualCapHours,
+  };
+}
+
+async function readOvertimeRequireL1(trx: QueryContext['trx'], orgId: string): Promise<boolean> {
+  return (await readOvertimeSettings(trx, orgId)).requireL1;
+}
+
+export function evaluateAnnualOvertimeCap(
+  ytdHours: ReturnType<typeof money>,
+  annualCapHours: HrOvertimeAnnualCapHours,
+): {
+  percentOfCap: number;
+  nearAnnualCap: boolean;
+  exceedsAnnualCap: boolean;
+} {
+  const capDec = money(annualCapHours);
+  const nearThreshold = capDec.times(HR_OVERTIME_ANNUAL_NEAR_CAP_PERCENT).div(100);
+  const percentOfCap = Number(ytdHours.times(100).div(capDec).toDecimalPlaces(1).toFixed());
+  return {
+    percentOfCap,
+    nearAnnualCap: ytdHours.greaterThanOrEqualTo(nearThreshold),
+    exceedsAnnualCap: ytdHours.greaterThan(capDec),
+  };
+}
+
+export async function loadEmployeeYtdOvertimeTotals(
+  trx: QueryContext['trx'],
+  orgId: string,
+  employeeId: string,
+  year: string,
+): Promise<{ approvedHours: ReturnType<typeof money>; activeHours: ReturnType<typeof money> }> {
+  const rows = await trx
+    .selectFrom('ludy_hr.overtime_request')
+    .select(['hours', 'status'])
+    .where('org_id', '=', orgId)
+    .where('employee_id', '=', employeeId)
+    .where('month', '>=', `${year}-01`)
+    .where('month', '<=', `${year}-12`)
+    .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
+    .execute();
+  let approvedHours = money(0);
+  let activeHours = money(0);
+  for (const r of rows) {
+    const h = money(r.hours);
+    activeHours = activeHours.plus(h);
+    if (r.status === 'approved') {
+      approvedHours = approvedHours.plus(h);
+    }
+  }
+  return { approvedHours, activeHours };
 }
 
 interface RawOvertimeRow {
@@ -107,12 +178,18 @@ function formatHoursString(raw: ReturnType<typeof money>): string {
 
 function mapOvertimeView(
   row: RawOvertimeRow,
-  totals: { monthTotal: ReturnType<typeof money>; dayTotal: ReturnType<typeof money> },
+  totals: {
+    monthTotal: ReturnType<typeof money>;
+    dayTotal: ReturnType<typeof money>;
+    yearTotal: ReturnType<typeof money>;
+    annualCapHours: HrOvertimeAnnualCapHours;
+  },
 ): HrOvertimeRequestView {
   const rule = HR_OVERTIME_COMMENTARY_RULES[row.day_type];
   const erased = row.employee_name === null;
   // Cap warnings describe active requests: a cancelled or rejected row keeps its totals but no warning badge (#4877).
   const terminal = row.status === 'cancelled' || row.status === 'rejected';
+  const annual = evaluateAnnualOvertimeCap(totals.yearTotal, totals.annualCapHours);
   return {
     id: row.id,
     employeeId: row.employee_id,
@@ -140,6 +217,10 @@ function mapOvertimeView(
     exceedsMonthlyCap: !terminal && totals.monthTotal.greaterThan(money(HR_OVERTIME_MONTHLY_CAP_HOURS)),
     dayHoursTotal: formatHoursString(totals.dayTotal),
     exceedsDailyCap: !terminal && totals.dayTotal.greaterThan(money(HR_OVERTIME_DAILY_MAX_HOURS)),
+    yearHoursTotal: formatHoursString(totals.yearTotal),
+    annualCapHours: totals.annualCapHours,
+    nearAnnualCap: !terminal && annual.nearAnnualCap,
+    exceedsAnnualCap: !terminal && annual.exceedsAnnualCap,
     createdAt: new Date(row.created_at).toISOString(),
   };
 }
@@ -203,30 +284,42 @@ async function queryOvertimeViews(
   if (rows.length === 0) return [];
 
   const employeeIds = [...new Set(rows.map((r) => r.employee_id))];
-  const months = [...new Set(rows.map((r) => r.month))];
-  const activeRows = await trx
-    .selectFrom('ludy_hr.overtime_request')
-    .select(['employee_id', 'month', 'work_date', 'hours'])
-    .where('org_id', '=', orgId)
-    .where('employee_id', 'in', employeeIds)
-    .where('month', 'in', months)
-    .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
-    .execute();
+  const years = [...new Set(rows.map((r) => r.month.slice(0, 4)))].sort();
+  const minMonth = `${years[0]!}-01`;
+  const maxMonth = `${years[years.length - 1]!}-12`;
+
+  const [settings, activeRows] = await Promise.all([
+    readOvertimeSettings(trx, orgId),
+    trx
+      .selectFrom('ludy_hr.overtime_request')
+      .select(['employee_id', 'month', 'work_date', 'hours'])
+      .where('org_id', '=', orgId)
+      .where('employee_id', 'in', employeeIds)
+      .where('month', '>=', minMonth)
+      .where('month', '<=', maxMonth)
+      .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
+      .execute(),
+  ]);
 
   const monthTotals = new Map<string, ReturnType<typeof money>>();
   const dayTotals = new Map<string, ReturnType<typeof money>>();
+  const yearTotals = new Map<string, ReturnType<typeof money>>();
   for (const active of activeRows) {
     const h = money(active.hours);
     const mKey = `${active.employee_id}:${active.month}`;
     monthTotals.set(mKey, (monthTotals.get(mKey) ?? money(0)).plus(h));
     const dKey = `${active.employee_id}:${iso(active.work_date)}`;
     dayTotals.set(dKey, (dayTotals.get(dKey) ?? money(0)).plus(h));
+    const yKey = `${active.employee_id}:${active.month.slice(0, 4)}`;
+    yearTotals.set(yKey, (yearTotals.get(yKey) ?? money(0)).plus(h));
   }
 
   return rows.map((row) =>
     mapOvertimeView(row, {
       monthTotal: monthTotals.get(`${row.employee_id}:${row.month}`) ?? money(0),
       dayTotal: dayTotals.get(`${row.employee_id}:${iso(row.work_date)}`) ?? money(0),
+      yearTotal: yearTotals.get(`${row.employee_id}:${row.month.slice(0, 4)}`) ?? money(0),
+      annualCapHours: settings.annualCapHours,
     }),
   );
 }
@@ -388,6 +481,12 @@ export const selfOvertimeSubmit = defineCommand({
     const exceedsMonthlyCap = totalHours.greaterThan(money(HR_OVERTIME_MONTHLY_CAP_HOURS));
     const dayHoursTotal = formatHoursString(dayTotalHours);
     const exceedsDailyCap = dayTotalHours.greaterThan(money(HR_OVERTIME_DAILY_MAX_HOURS));
+    const year = month.slice(0, 4);
+    const [settings, ytdTotals] = await Promise.all([
+      readOvertimeSettings(ctx.trx, ctx.orgId),
+      loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, emp.id, year),
+    ]);
+    const annualEval = evaluateAnnualOvertimeCap(ytdTotals.activeHours, settings.annualCapHours);
 
     ctx.audit({
       requestId: inserted.id,
@@ -401,6 +500,8 @@ export const selfOvertimeSubmit = defineCommand({
       status: initialStatus,
       exceedsMonthlyCap,
       exceedsDailyCap,
+      nearAnnualCap: annualEval.nearAnnualCap,
+      exceedsAnnualCap: annualEval.exceedsAnnualCap,
       ...(input.reason !== undefined ? { reason: auditValue(OVERTIME, 'reason', input.reason) } : {}),
     });
 
@@ -412,6 +513,11 @@ export const selfOvertimeSubmit = defineCommand({
       exceedsMonthlyCap,
       dayHoursTotal,
       exceedsDailyCap,
+      year,
+      yearHoursTotal: formatHoursString(ytdTotals.activeHours),
+      annualCapHours: settings.annualCapHours,
+      nearAnnualCap: annualEval.nearAnnualCap,
+      exceedsAnnualCap: annualEval.exceedsAnnualCap,
     };
   },
 });
@@ -501,10 +607,22 @@ export const selfOvertimeList = defineQuery({
       }
     }
 
+    const settings = await readOvertimeSettings(ctx.trx, ctx.orgId);
+    const targetYear = (input.month ?? vietnamMonth(new Date())).slice(0, 4);
+    const ytdTotals = emp
+      ? await loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, emp.id, targetYear)
+      : { approvedHours: money(0), activeHours: money(0) };
+    const annualEval = evaluateAnnualOvertimeCap(ytdTotals.activeHours, settings.annualCapHours);
+
     return {
       requests,
       teamPending,
       monthApprovedHours: formatHoursString(approvedSum),
+      yearApprovedHours: formatHoursString(ytdTotals.approvedHours),
+      yearActiveHours: formatHoursString(ytdTotals.activeHours),
+      annualCapHours: settings.annualCapHours,
+      nearAnnualCap: annualEval.nearAnnualCap,
+      exceedsAnnualCap: annualEval.exceedsAnnualCap,
     };
   },
 });
@@ -798,6 +916,12 @@ export const overtimeApproveFinal = defineCommand({
     const exceedsMonthlyCap = monthTotal.greaterThan(money(HR_OVERTIME_MONTHLY_CAP_HOURS));
     const dayHoursTotal = formatHoursString(dayTotal);
     const exceedsDailyCap = dayTotal.greaterThan(money(HR_OVERTIME_DAILY_MAX_HOURS));
+    const year = existing.month.slice(0, 4);
+    const [settings, ytdTotals] = await Promise.all([
+      readOvertimeSettings(ctx.trx, ctx.orgId),
+      loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, existing.employee_id, year),
+    ]);
+    const annualEval = evaluateAnnualOvertimeCap(ytdTotals.activeHours, settings.annualCapHours);
     const noted = input.note !== undefined;
     ctx.audit({
       requestId: existing.id,
@@ -809,6 +933,8 @@ export const overtimeApproveFinal = defineCommand({
       creditToCompOff: nextCreditToCompOff,
       exceedsMonthlyCap,
       exceedsDailyCap,
+      nearAnnualCap: annualEval.nearAnnualCap,
+      exceedsAnnualCap: annualEval.exceedsAnnualCap,
       selfApproved,
       payrollRunUpdated,
       noted,
@@ -823,6 +949,10 @@ export const overtimeApproveFinal = defineCommand({
       exceedsMonthlyCap,
       dayHoursTotal,
       exceedsDailyCap,
+      yearHoursTotal: formatHoursString(ytdTotals.activeHours),
+      annualCapHours: settings.annualCapHours,
+      nearAnnualCap: annualEval.nearAnnualCap,
+      exceedsAnnualCap: annualEval.exceedsAnnualCap,
     };
   },
 });
@@ -1055,13 +1185,191 @@ export const overtimeCreditCompOff = defineCommand({
   },
 });
 
+export const selfOvertimePreview = defineQuery({
+  name: 'hr.self.overtime.preview',
+  input: zHrSelfOvertimePreview,
+  access: STAFF_ROLES,
+  sensitive: true,
+  handler: async (ctx, input: HrSelfOvertimePreview): Promise<HrSelfOvertimePreviewResult> => {
+    const parsed = zHrSelfOvertimePreview.parse(input);
+    const callerUserId = userOf(ctx.actor);
+    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+    if (!emp) throw selfNotLinked();
+
+    const year = parsed.workDate.slice(0, 4);
+    const month = parsed.workDate.slice(0, 7);
+    const reqHours = money(parsed.hours);
+
+    const [settings, overrides, monthRows, ytdTotals] = await Promise.all([
+      readOvertimeSettings(ctx.trx, ctx.orgId),
+      loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, parsed.workDate, parsed.workDate),
+      ctx.trx
+        .selectFrom('ludy_hr.overtime_request')
+        .select(['work_date', 'hours'])
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', '=', emp.id)
+        .where('month', '=', month)
+        .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
+        .execute(),
+      loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, emp.id, year),
+    ]);
+
+    let monthTotal = reqHours;
+    let dayTotal = reqHours;
+    for (const r of monthRows) {
+      const h = money(r.hours);
+      monthTotal = monthTotal.plus(h);
+      if (iso(r.work_date) === parsed.workDate) {
+        dayTotal = dayTotal.plus(h);
+      }
+    }
+
+    const dayKind = resolveEffectiveDayKind(parsed.workDate, overrides);
+    const resolvedDayType: HrOvertimeDayType =
+      dayKind === 'holiday' ? 'holiday' : dayKind === 'weekly_rest_day' ? 'weekend' : 'weekday';
+    const override = overrides.find((o) => o.overrideDate === parsed.workDate);
+    const statutory = vietnamHolidays(Number(year)).find((h) => h.date === parsed.workDate);
+    const holidayLabel = override ? override.label : statutory ? statutory.name : null;
+
+    const projectedYtd = ytdTotals.activeHours.plus(reqHours);
+    const annualEval = evaluateAnnualOvertimeCap(projectedYtd, settings.annualCapHours);
+
+    return {
+      workDate: parsed.workDate,
+      year,
+      resolvedDayType,
+      isHolidayOverride: isEffectiveHoliday(parsed.workDate, overrides) && Boolean(override),
+      isCompensatoryWorkday: override?.kind === 'compensatory_workday',
+      holidayLabel,
+      monthHoursTotal: formatHoursString(monthTotal),
+      exceedsMonthlyCap: monthTotal.greaterThan(money(HR_OVERTIME_MONTHLY_CAP_HOURS)),
+      dayHoursTotal: formatHoursString(dayTotal),
+      exceedsDailyCap: dayTotal.greaterThan(money(HR_OVERTIME_DAILY_MAX_HOURS)),
+      ytdApprovedHours: formatHoursString(ytdTotals.approvedHours),
+      ytdActiveHours: formatHoursString(ytdTotals.activeHours),
+      projectedYtdHours: formatHoursString(projectedYtd),
+      annualCapHours: settings.annualCapHours,
+      percentOfCap: annualEval.percentOfCap,
+      nearAnnualCap: annualEval.nearAnnualCap,
+      exceedsAnnualCap: annualEval.exceedsAnnualCap,
+    };
+  },
+});
+
+export const overtimeYtdSummary = defineQuery({
+  name: 'hr.overtime.ytd_summary',
+  input: zHrOvertimeYtdSummaryAsk,
+  access: MANAGERS,
+  sensitive: true,
+  handler: async (ctx, input: HrOvertimeYtdSummaryAsk): Promise<HrOvertimeYtdSummaryResult> => {
+    const parsed = zHrOvertimeYtdSummaryAsk.parse(input);
+    userOf(ctx.actor);
+    const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
+    const year = parsed.year ?? vietnamMonth(new Date()).slice(0, 4);
+    const settings = await readOvertimeSettings(ctx.trx, ctx.orgId);
+
+    let otQ = ctx.trx
+      .selectFrom('ludy_hr.overtime_request as ot')
+      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+        j.onRef('e.org_id', '=', 'ot.org_id').onRef('e.id', '=', 'ot.employee_id'),
+      )
+      .leftJoin('ludy_hr.department as d', (j) =>
+        j.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
+      )
+      .select([
+        'e.id as employee_id',
+        'e.display_name as employee_name',
+        'e.legal_entity_id',
+        'd.name as department_name',
+        'ot.hours',
+        'ot.status',
+      ])
+      .where('ot.org_id', '=', ctx.orgId)
+      .where('ot.legal_entity_id', '=', legalEntityId)
+      .where('ot.month', '>=', `${year}-01`)
+      .where('ot.month', '<=', `${year}-12`)
+      .where('ot.status', 'in', ['pending_l1', 'pending_final', 'approved'])
+      .where('e.erased_at', 'is', null);
+
+    if (parsed.employeeId !== undefined) {
+      otQ = otQ.where('ot.employee_id', '=', parsed.employeeId);
+    }
+
+    const rows = await otQ.execute();
+    const byEmp = new Map<
+      string,
+      {
+        employeeId: string;
+        employeeName: string;
+        legalEntityId: string;
+        departmentName: string | null;
+        approved: ReturnType<typeof money>;
+        active: ReturnType<typeof money>;
+      }
+    >();
+
+    for (const r of rows) {
+      const h = money(r.hours);
+      let entry = byEmp.get(r.employee_id);
+      if (!entry) {
+        entry = {
+          employeeId: r.employee_id,
+          employeeName: r.employee_name,
+          legalEntityId: r.legal_entity_id,
+          departmentName: r.department_name,
+          approved: money(0),
+          active: money(0),
+        };
+        byEmp.set(r.employee_id, entry);
+      }
+      entry.active = entry.active.plus(h);
+      if (r.status === 'approved') {
+        entry.approved = entry.approved.plus(h);
+      }
+    }
+
+    let nearCapCount = 0;
+    let exceededCount = 0;
+    const employees: HrOvertimeYtdEmployeeSummary[] = [...byEmp.values()]
+      .map((entry) => {
+        const annual = evaluateAnnualOvertimeCap(entry.active, settings.annualCapHours);
+        if (annual.exceedsAnnualCap) exceededCount += 1;
+        else if (annual.nearAnnualCap) nearCapCount += 1;
+        return {
+          employeeId: entry.employeeId,
+          employeeName: entry.employeeName,
+          legalEntityId: entry.legalEntityId,
+          departmentName: entry.departmentName,
+          ytdApprovedHours: formatHoursString(entry.approved),
+          ytdActiveHours: formatHoursString(entry.active),
+          percentOfCap: annual.percentOfCap,
+          nearAnnualCap: annual.nearAnnualCap,
+          exceedsAnnualCap: annual.exceedsAnnualCap,
+        };
+      })
+      .sort(
+        (a, b) =>
+          money(b.ytdActiveHours).comparedTo(money(a.ytdActiveHours)) ||
+          a.employeeName.localeCompare(b.employeeName),
+      );
+
+    return {
+      year,
+      legalEntityId,
+      annualCapHours: settings.annualCapHours,
+      nearCapThresholdHours: Number(money(settings.annualCapHours).times(HR_OVERTIME_ANNUAL_NEAR_CAP_PERCENT).div(100).toFixed()),
+      nearCapCount,
+      exceededCount,
+      employees,
+    };
+  },
+});
+
 export const overtimeSettingsGet = defineQuery({
   name: 'hr.overtime.settings.get',
   input: zHrOvertimeSettingsGet,
   access: STAFF_ROLES,
-  handler: async (ctx): Promise<HrOvertimeSettings> => ({
-    requireL1: await readOvertimeRequireL1(ctx.trx, ctx.orgId),
-  }),
+  handler: async (ctx): Promise<HrOvertimeSettings> => readOvertimeSettings(ctx.trx, ctx.orgId),
 });
 
 export const overtimeSettingsSet = defineCommand({
@@ -1070,18 +1378,37 @@ export const overtimeSettingsSet = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  handler: async (ctx, input): Promise<HrOvertimeSettings> => {
+  writes: [
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'tenant', [
+      'hr_overtime_require_l1',
+      'hr_overtime_annual_cap_hours',
+    ]),
+  ],
+  handler: async (ctx, input: HrOvertimeSettingsSet): Promise<HrOvertimeSettings> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên đã đăng nhập mới thay đổi được cài đặt này');
     }
-    const previous = await readOvertimeRequireL1(ctx.trx, ctx.orgId);
+    const parsed = zHrOvertimeSettingsSet.parse(input);
+    const previous = await readOvertimeSettings(ctx.trx, ctx.orgId);
+    const nextRequireL1 = parsed.requireL1 ?? previous.requireL1;
+    const nextAnnualCapHours: HrOvertimeAnnualCapHours = parsed.annualCapHours ?? previous.annualCapHours;
+
     await ctx.trx
       .updateTable('ludy_kernel.tenant')
-      .set({ hr_overtime_require_l1: input.requireL1 })
+      .set({
+        hr_overtime_require_l1: nextRequireL1,
+        hr_overtime_annual_cap_hours: nextAnnualCapHours,
+      })
       .where('org_id', '=', ctx.orgId)
       .execute();
-    ctx.audit({ requireL1: input.requireL1, previous });
-    return { requireL1: input.requireL1 };
+
+    ctx.audit({
+      requireL1: nextRequireL1,
+      previousRequireL1: previous.requireL1,
+      annualCapHours: nextAnnualCapHours,
+      previousAnnualCapHours: previous.annualCapHours,
+    });
+    return { requireL1: nextRequireL1, annualCapHours: nextAnnualCapHours };
   },
 });
 
@@ -1097,6 +1424,8 @@ export const hrOvertimeCommands = [
 
 export const hrOvertimeQueries = [
   selfOvertimeList,
+  selfOvertimePreview,
   overtimeList,
+  overtimeYtdSummary,
   overtimeSettingsGet,
 ];
