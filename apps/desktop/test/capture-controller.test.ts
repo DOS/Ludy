@@ -1233,11 +1233,17 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
         },
       };
       const uploadCalls: Array<{ url: string; body: unknown }> = [];
-      let releasePiece1: (() => void) | null = null;
-      let stopEntered: (() => void) | null = null;
-      let releaseCaptureStop: (() => void) | null = null;
+      const hooks: {
+        releasePiece1: (() => void) | null;
+        stopEntered: (() => void) | null;
+        releaseCaptureStop: (() => void) | null;
+      } = {
+        releasePiece1: null,
+        stopEntered: null,
+        releaseCaptureStop: null,
+      };
       const stoppedWait = new Promise<void>((resolve) => {
-        stopEntered = resolve;
+        hooks.stopEntered = resolve;
       });
       const pillsHidden: number[] = [];
 
@@ -1246,16 +1252,16 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
           async probe() {},
           async start() {},
           async stop() {
-            stopEntered?.();
+            hooks.stopEntered?.();
             await new Promise<void>((resolve) => {
-              releaseCaptureStop = resolve;
+              hooks.releaseCaptureStop = resolve;
             });
           },
           pieces: {
             async *[Symbol.asyncIterator]() {
               yield { sequence: 0, offsetMs: 0, mimeType: 'audio/webm', data: new Uint8Array([1, 2, 3]) };
               await new Promise<void>((resolve) => {
-                releasePiece1 = resolve;
+                hooks.releasePiece1 = resolve;
               });
               yield { sequence: 1, offsetMs: 5000, mimeType: 'audio/webm', data: new Uint8Array([4, 5, 6]) };
             },
@@ -1290,11 +1296,11 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
       });
 
       await controller.startCapture(makeDraft());
-      releasePiece1?.();
+      hooks.releasePiece1?.();
       await stoppedWait;
       // Concurrent manual user stop must not overwrite 'storage_full'.
       const userStopPromise = controller.stopCapture('user');
-      releaseCaptureStop?.();
+      hooks.releaseCaptureStop?.();
       await userStopPromise;
 
       expect(pillsHidden).toHaveLength(1);
@@ -1458,6 +1464,140 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
         { meetingId: 'mtg-true', keptOnDisk: true },
         { meetingId: 'mtg-false', keptOnDisk: false },
       ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('prepareForQuit returns immediately when probe or createDesktopMeeting hangs and cleans up late orphan meetings', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-quit-hang-'));
+    try {
+      // Case 1: stalled probe must not block prepareForQuit or allow later create/start during shutdown.
+      const probeHooks: {
+        entered: (() => void) | null;
+        release: (() => void) | null;
+      } = { entered: null, release: null };
+      const probeEntered = new Promise<void>((resolve) => {
+        probeHooks.entered = resolve;
+      });
+      let createCalls = 0;
+      let startCalls = 0;
+      const probeCtrl = createCaptureController({
+        capture: {
+          async probe() {
+            probeHooks.entered?.();
+            await new Promise<void>((resolve) => {
+              probeHooks.release = resolve;
+            });
+          },
+          async start() {
+            startCalls += 1;
+          },
+          async stop() {},
+          pieces: (async function* () {})(),
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url) => {
+          if (String(url).endsWith('/api/rpc/meetings/create')) {
+            createCalls += 1;
+            return json(200, { json: { meetingId: 'mtg-never' } });
+          }
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession(),
+        onTrayState: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      const stalledStart = probeCtrl.startCapture(makeDraft({ title: 'Stalled Probe' }));
+      await probeEntered;
+      expect(probeCtrl.phase()).toBe('preparing');
+      await probeCtrl.prepareForQuit();
+      expect(probeCtrl.phase()).toBe('idle');
+      expect(await stalledStart).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
+
+      // Even if the hung probe resolves after quit cleanup finished, no meeting or capture starts.
+      probeHooks.release?.();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(createCalls).toBe(0);
+      expect(startCalls).toBe(0);
+      expect(await probeCtrl.startCapture(makeDraft())).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
+
+      // Case 2: stalled createDesktopMeeting (even if fetch ignores AbortSignal) unblocks prepareForQuit and cleans up if it resolves late.
+      const createHooks: {
+        entered: (() => void) | null;
+        release: (() => void) | null;
+      } = { entered: null, release: null };
+      const createEntered = new Promise<void>((resolve) => {
+        createHooks.entered = resolve;
+      });
+      const requests: Array<{ url: string; body: unknown }> = [];
+      let lateStartCalls = 0;
+      const createCtrl = createCaptureController({
+        capture: {
+          async probe() {},
+          async start() {
+            lateStartCalls += 1;
+          },
+          async stop() {},
+          pieces: (async function* () {})(),
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url, init) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) {
+            createHooks.entered?.();
+            await new Promise<void>((resolve) => {
+              createHooks.release = resolve;
+            });
+            return json(200, { json: { meetingId: 'mtg-late-orphan' } });
+          }
+          requests.push({ url: u, body: init?.body ? JSON.parse(String(init.body)) : null });
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession(),
+        onTrayState: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      const stalledCreate = createCtrl.startCapture(makeDraft({ title: 'Stalled Create' }));
+      await createEntered;
+      await createCtrl.prepareForQuit();
+      expect(createCtrl.phase()).toBe('idle');
+      expect(await stalledCreate).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
+
+      createHooks.release?.();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(lateStartCalls).toBe(0);
+      expect(
+        requests.some(
+          (r) =>
+            r.url.endsWith('/api/rpc/meetings/captureHeartbeat') &&
+            JSON.stringify(r.body).includes('"meetingId":"mtg-late-orphan"') &&
+            JSON.stringify(r.body).includes('"end":true'),
+        ),
+      ).toBe(true);
+      expect(
+        requests.some(
+          (r) =>
+            r.url.endsWith('/api/rpc/meetings/recordingStopped') &&
+            JSON.stringify(r.body).includes('"meetingId":"mtg-late-orphan"'),
+        ),
+      ).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

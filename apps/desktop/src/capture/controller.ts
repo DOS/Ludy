@@ -213,6 +213,31 @@ function mapCaptureStartErrorVi(error: unknown): string {
   return 'Không thể bắt đầu ghi cuộc họp. Hãy thử lại sau.';
 }
 
+/** Races an async start step against AbortSignal so cancelConsent/prepareForQuit never hangs on a stalled probe or network call. */
+async function raceStartAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    throw new CaptureCancelledError();
+  }
+  return await new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => undefined);
+      reject(new CaptureCancelledError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export interface CaptureStartOutcome {
   ok: boolean;
   error?: string;
@@ -227,6 +252,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   const log = deps.log ?? (() => undefined);
 
   let phase: CaptureTrayState['phase'] = 'idle';
+  let shuttingDown = false;
   let pendingStart: { controller: AbortController; cancelled: boolean } | null = null;
   let activeStartCleanup: Promise<void> | null = null;
   let windows: OfferedWindow[] = [];
@@ -362,6 +388,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   }
 
   async function startCapture(draft: CaptureDraft): Promise<CaptureStartOutcome> {
+    if (shuttingDown) {
+      return { ok: false, error: 'Đã hủy ghi cuộc họp.' };
+    }
     if (phase === 'recording' || phase === 'preparing' || phase === 'uploading') {
       const error = 'Đang có một cuộc họp khác đang ghi hoặc đang tải lên.';
       deps.ui.updateConsentState(currentView({ busy: false, error }));
@@ -420,26 +449,44 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
     const startedCapture = { open: false };
     let createdMeetingId: string | null = null;
+    let orphanCleaned = false;
+    const cleanupOrphanMeeting = async (meetingId: string): Promise<void> => {
+      if (orphanCleaned) return;
+      orphanCleaned = true;
+      await Promise.all([
+        sendCaptureHeartbeat(deps.fetch, session.ludyUrl, session.token, { meetingId, end: true }).catch(() => undefined),
+        sendDesktopRecordingStopped(deps.fetch, session.ludyUrl, session.token, {
+          meetingId,
+          reason: 'unknown',
+          lengthSeconds: 0,
+        }).catch(() => undefined),
+      ]);
+    };
     let initialWarning: string | null = null;
     try {
       if (prevCleanup) {
-        await prevCleanup;
+        await raceStartAbort(prevCleanup, startAttempt.controller.signal);
       }
-      if (startAttempt.cancelled || startAttempt.controller.signal.aborted) {
+      if (shuttingDown || startAttempt.cancelled || startAttempt.controller.signal.aborted) {
         throw new CaptureCancelledError();
       }
       // Step 1: Probe / pre-check capture device FIRST (zero mic/loopback/AudioWorklet/PCM captured).
-      await deps.capture.probe?.(draft.source, joinUrl ?? draft.agendaId ?? '', {
-        ...(draft.targetPid !== undefined ? { targetPid: draft.targetPid } : {}),
-        ...(draft.allowSystemFallback ? { allowSystemFallback: true } : {}),
-        signal: startAttempt.controller.signal,
-      });
-      if (startAttempt.cancelled || startAttempt.controller.signal.aborted) {
+      if (deps.capture.probe) {
+        await raceStartAbort(
+          deps.capture.probe(draft.source, joinUrl ?? draft.agendaId ?? '', {
+            ...(draft.targetPid !== undefined ? { targetPid: draft.targetPid } : {}),
+            ...(draft.allowSystemFallback ? { allowSystemFallback: true } : {}),
+            signal: startAttempt.controller.signal,
+          }),
+          startAttempt.controller.signal,
+        );
+      }
+      if (shuttingDown || startAttempt.cancelled || startAttempt.controller.signal.aborted) {
         throw new CaptureCancelledError();
       }
 
       // Step 2: Create the server meeting with the confirmed consent record BEFORE capturing or storing any audio.
-      const created = await createDesktopMeeting(
+      const createPromise = createDesktopMeeting(
         deps.fetch,
         session.ludyUrl,
         session.token,
@@ -452,54 +499,67 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           ...(joinUrl ? { joinUrl } : {}),
         },
         { signal: startAttempt.controller.signal },
-      );
-      createdMeetingId = created.meetingId;
-      if (startAttempt.cancelled || startAttempt.controller.signal.aborted) {
+      ).then((res) => {
+        createdMeetingId = res.meetingId;
+        if (shuttingDown || startAttempt.cancelled || startAttempt.controller.signal.aborted) {
+          void cleanupOrphanMeeting(res.meetingId);
+        }
+        return res;
+      });
+      const created = await raceStartAbort(createPromise, startAttempt.controller.signal);
+      if (shuttingDown || startAttempt.cancelled || startAttempt.controller.signal.aborted) {
         throw new CaptureCancelledError();
       }
 
       // Step 3: Prepare sealed store and start capture strictly after server consent confirmation.
-      await deps.recordingStore.prepareDir(recordingId);
-      if (startAttempt.cancelled || startAttempt.controller.signal.aborted) {
+      await raceStartAbort(deps.recordingStore.prepareDir(recordingId), startAttempt.controller.signal);
+      if (shuttingDown || startAttempt.cancelled || startAttempt.controller.signal.aborted) {
         throw new CaptureCancelledError();
       }
-      await deps.capture.start(draft.source, joinUrl ?? draft.agendaId ?? '', {
-        ...(draft.targetPid !== undefined ? { targetPid: draft.targetPid } : {}),
-        ...(draft.allowSystemFallback ? { allowSystemFallback: true } : {}),
-        signal: startAttempt.controller.signal,
-        onLiveChunk(piece) {
-          if (!draft.liveNotes || !active) return;
-          liveQueue.push(piece.bytes, piece.mimeType, piece.durationMs);
-        },
-        onSilentAlert(kind) {
-          if (!active) return;
-          const warning = SILENT_WARNING_TEXT[kind];
-          active.warning = warning;
-          deps.onTrayState({ warning });
-          deps.ui.updatePill(pillView(active, now() - active.startedAt));
-        },
-        onMicMissing() {
-          const warning = SILENT_WARNING_TEXT['silent-mic'];
-          if (!active) {
-            initialWarning = warning;
-            return;
-          }
-          active.warning = warning;
-          deps.onTrayState({ warning });
-          deps.ui.updatePill(pillView(active, now() - active.startedAt));
-        },
-        onUnexpectedEnd(reason) {
-          if (active && phase === 'recording') {
-            const nextReason = reason === 'device_lost' ? 'mic_lost' : 'unknown';
-            if (active.stopReason === 'user' || active.stopReason === 'unknown') {
-              active.stopReason = nextReason;
+      const captureStartPromise = deps.capture
+        .start(draft.source, joinUrl ?? draft.agendaId ?? '', {
+          ...(draft.targetPid !== undefined ? { targetPid: draft.targetPid } : {}),
+          ...(draft.allowSystemFallback ? { allowSystemFallback: true } : {}),
+          signal: startAttempt.controller.signal,
+          onLiveChunk(piece) {
+            if (!draft.liveNotes || !active) return;
+            liveQueue.push(piece.bytes, piece.mimeType, piece.durationMs);
+          },
+          onSilentAlert(kind) {
+            if (!active) return;
+            const warning = SILENT_WARNING_TEXT[kind];
+            active.warning = warning;
+            deps.onTrayState({ warning });
+            deps.ui.updatePill(pillView(active, now() - active.startedAt));
+          },
+          onMicMissing() {
+            const warning = SILENT_WARNING_TEXT['silent-mic'];
+            if (!active) {
+              initialWarning = warning;
+              return;
             }
-            void stopCapture(active.stopReason);
+            active.warning = warning;
+            deps.onTrayState({ warning });
+            deps.ui.updatePill(pillView(active, now() - active.startedAt));
+          },
+          onUnexpectedEnd(reason) {
+            if (active && phase === 'recording') {
+              const nextReason = reason === 'device_lost' ? 'mic_lost' : 'unknown';
+              if (active.stopReason === 'user' || active.stopReason === 'unknown') {
+                active.stopReason = nextReason;
+              }
+              void stopCapture(active.stopReason);
+            }
+          },
+        })
+        .then(() => {
+          startedCapture.open = true;
+          if (shuttingDown || startAttempt.cancelled || startAttempt.controller.signal.aborted) {
+            void deps.capture.stop().catch(() => undefined);
           }
-        },
-      });
-      startedCapture.open = true;
-      if (startAttempt.cancelled || startAttempt.controller.signal.aborted) {
+        });
+      await raceStartAbort(captureStartPromise, startAttempt.controller.signal);
+      if (shuttingDown || startAttempt.cancelled || startAttempt.controller.signal.aborted) {
         throw new CaptureCancelledError();
       }
 
@@ -507,8 +567,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       const title = draft.title.trim();
 
       // Beside the pieces: what a later sweep needs to send them to the same meeting as the same account, or to delete them (#5860).
-      const metaSaved = await saveMeta(recordingId, recordingMeta({ meetingId: created.meetingId, session, startedAtMs: startedAt, mimeType: 'audio/webm' }));
-      if (startAttempt.cancelled || startAttempt.controller.signal.aborted) {
+      const metaSaved = await raceStartAbort(
+        saveMeta(recordingId, recordingMeta({ meetingId: created.meetingId, session, startedAtMs: startedAt, mimeType: 'audio/webm' })),
+        startAttempt.controller.signal,
+      );
+      if (shuttingDown || startAttempt.cancelled || startAttempt.controller.signal.aborted) {
         throw new CaptureCancelledError();
       }
       if (pendingStart === startAttempt) pendingStart = null;
@@ -559,17 +622,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       await deps.recordingStore.remove(recordingId).catch(() => undefined);
       if (createdMeetingId !== null) {
         // End server capture session immediately so aborted/failed starts never leave orphan meetings or 90s lockouts.
-        await Promise.all([
-          sendCaptureHeartbeat(deps.fetch, session.ludyUrl, session.token, { meetingId: createdMeetingId, end: true }).catch(() => undefined),
-          sendDesktopRecordingStopped(deps.fetch, session.ludyUrl, session.token, {
-            meetingId: createdMeetingId,
-            reason: 'unknown',
-            lengthSeconds: 0,
-          }).catch(() => undefined),
-        ]);
+        await cleanupOrphanMeeting(createdMeetingId);
       }
       if (pendingStart === startAttempt) pendingStart = null;
       if (
+        shuttingDown ||
         startAttempt.cancelled ||
         (error as { code?: unknown })?.code === CAPTURE_CANCELLED ||
         activeStartCleanup !== startDone
@@ -766,6 +823,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     },
     cancelConsent,
     async prepareForQuit(): Promise<void> {
+      shuttingDown = true;
       if (phase === 'consent' || phase === 'preparing') {
         cancelConsent();
         if (activeStartCleanup) await activeStartCleanup.catch(() => undefined);
