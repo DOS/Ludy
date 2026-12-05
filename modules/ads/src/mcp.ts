@@ -94,7 +94,7 @@ function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
 // A name the platform gave, or the one Ludy made when it gave none ("Meta ad account <id>", "Google Ads account <id>"), as one plain line: the fallback names carry the platform's own account number, which
 // never leaves, so they leave as the label alone.
 const FALLBACK_NAME = /^(Meta ad account|Google Ads account|TikTok ad account)\s+\S+/i;
-const nameLine = (value: string): string => plainLine(value.replace(FALLBACK_NAME, '$1'), NAME_MAX);
+const nameLine = (value: string): string => plainLine(plainLine(value, NAME_MAX).replace(FALLBACK_NAME, '$1'), NAME_MAX);
 
 // Every string of a value as one plain line (names from the platform), numbers and booleans as they are.
 function plainDeep<T>(value: T): T {
@@ -373,7 +373,7 @@ export const mcpAdsDrafts = defineQuery({
         id: row.id,
         adAccountId: row.ad_account_id,
         adAccountName: nameLine(row.account_name),
-        name: nameLine(row.name),
+        name: plainLine(row.name, NAME_MAX),
         objective: row.objective,
         status: effectiveStatus,
         revision: row.revision,

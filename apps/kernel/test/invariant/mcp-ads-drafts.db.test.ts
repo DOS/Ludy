@@ -184,10 +184,24 @@ suite('the Ads campaign drafts MCP read: projection, privacy, filters, bounds an
     });
     const id = randomUUID();
     await sqlAdmin(
-      `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone, write_enabled)
-       VALUES ($1, $2, $3, 'sandbox_ads', $4, $5, '2025-10-01', $6, $7, $8)`,
-      [opts.org, id, connId, opts.externalId, opts.name, opts.currency, opts.timeZone, opts.writeEnabled ?? true],
+      `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+       VALUES ($1, $2, $3, 'sandbox_ads', $4, $5, '2025-10-01', $6, $7)`,
+      [opts.org, id, connId, opts.externalId, opts.name, opts.currency, opts.timeZone],
     );
+    if (opts.writeEnabled !== false) {
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
+          await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true WHERE org_id = $1 AND id = $2', [opts.org, id]);
+          await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
+          await c.query('COMMIT');
+        } catch (err) {
+          await c.query('ROLLBACK').catch(() => undefined);
+          throw err;
+        }
+      });
+    }
     return id;
   }
 
