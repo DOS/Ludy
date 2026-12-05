@@ -2575,6 +2575,9 @@ suite('bank statement import (#326)', () => {
         expect((await setBank('6660002222', 'X')).status).toBe(400);
         // A bank change cannot move the number to another account, and only an owner or admin may make it.
         expect(await setBank('6660002222', 'BIDV', '1121.VCB')).toMatchObject({ status: 409, body: { code: 'BANK_ACCOUNT_NUMBER_TAKEN' } });
+        // A refusal removes nothing: the record is still listed, with the bank it had and the id it had.
+        const kept = ((await numbers()).body as Array<{ id: string; accountNumber: string; bankAccount: string; bankCode: string | null }>).filter((n) => n.accountNumber === '6660002222');
+        expect(kept).toEqual([expect.objectContaining({ id: bare.body.id, bankAccount: '1121', bankCode: 'TCB' })]);
         expect((await setBank('6660002222', 'BIDV', '1121', member)).status).toBe(403);
         // The audit names the bank code and the previous one, never the digits.
         const audit = await admin((c) =>
