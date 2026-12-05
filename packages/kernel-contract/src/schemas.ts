@@ -1450,6 +1450,7 @@ const zVatSide = z.object({
 export const INPUT_VAT_CHECK_OUTCOMES = ['paid_by_bank', 'not_deductible', 'cleared'] as const;
 export const zInputVatCheckOutcome = z.enum(INPUT_VAT_CHECK_OUTCOMES);
 export const PAYMENT_METHOD_KINDS = ['bank', 'cash', 'unknown'] as const;
+export const PAYMENT_CHECK_REASONS = ['single', 'same_day_total'] as const;
 export const zVatPaymentCheck = z.object({
   documentId: zId,
   paymentMethod: z.string().nullable(),
@@ -1457,6 +1458,7 @@ export const zVatPaymentCheck = z.object({
   threshold: zMoney,
   total: zMoney,
   vatAmount: zMoney,
+  reason: z.enum(PAYMENT_CHECK_REASONS),
   mark: z
     .object({
       outcome: z.enum(['paid_by_bank', 'not_deductible']),
