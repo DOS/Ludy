@@ -3309,7 +3309,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           id: randomUUID(),
           employee_id: employee,
           request_kind: 'contact',
-          proposed_phone: '0901234567',
+          proposed_phone: '0900000001',
           status: 'pending',
         },
       };
@@ -3327,7 +3327,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           id: randomUUID(),
           employee_id: employee,
           letter_kind: 'employment_verification',
-          include_salary: false,
           status: 'pending',
         },
       };
