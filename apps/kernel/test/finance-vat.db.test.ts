@@ -1074,9 +1074,9 @@ suite('VAT working per month or quarter (#316)', () => {
         [testOrg.orgId, supplierPaymentId, entityA, supplierA, docPaid, randomUUID(), 'a'.repeat(64), propPaid],
       );
       await c.query(
-        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, supplier_payment_id, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, 'bank_debit', 2, '2026-08-11', '1121', $3::uuid, 'Thanh toán NCC HĐ 7002', 9900000, $4::uuid, $5::uuid)`,
-        [testOrg.orgId, cvPaid, supplierA, supplierPaymentId, entityA],
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, proposal_id, bank_line_id, supplier_payment_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 'bank_debit', 2, '2026-08-11', '1121', $3::uuid, 'Thanh toán NCC HĐ 7002', 9900000, $4::uuid, $5::uuid, $6::uuid, $7::uuid)`,
+        [testOrg.orgId, cvPaid, supplierA, propPaid, randomUUID(), supplierPaymentId, entityA],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
