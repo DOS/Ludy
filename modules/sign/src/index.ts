@@ -79,10 +79,13 @@ export {
 export { signOpenedSignals, signSignalQueries } from './signals.ts';
 export { signPartyBriefQueries, signPartyBriefSummaryQuery } from './party-brief-summary.ts';
 export {
+  classifySignDiffChangeTags,
+  computeInlineWordDiff,
   computeSignVersionDiff,
   splitPageIntoClauses,
   type SignDiffPageText,
 } from './version-diff.ts';
+export { computeSignQuoteTable } from './quote-table.ts';
 export {
   FOLLOWUP_CONTRACT_TEMPLATES,
   STARTER_CONTRACT_TEMPLATES,
