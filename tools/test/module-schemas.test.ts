@@ -80,8 +80,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: 'kernel.projects_roadmap.otp_cleanup and kernel.projects_portal.otp_cleanup prune expired/invalidated OTP challenges older than 24 hours through crove_projects.cleanup_roadmap_otp_org (#4399, ADR-0053, ADR-0057) and ludy_projects.cleanup_portal_otp_org (#5894, ADR-0062) whether or not projects is switched on',
   },
   'packages/kernel/src/engage-view.ts': {
-    modules: ['ads', 'crm', 'social'],
-    why: "the Inbox card of an Engage proposal (E4 #3863) says what the proposal is about, read as the approver: a booking and its event type (crm), a quote and its customer (crm), a post and its variants (social) and a live ad launch with its draft and account (ads). The kernel cannot import a module and the card shows the thing to be changed, so it reads those rows by plain SQL, only for the commands of the twin list, in the approver's own context (RLS applies) and only for an owner or an admin",
+    modules: ['ads', 'crm', 'email', 'social'],
+    why: "the Inbox card of an Engage proposal (E4 #3863) says what the proposal is about, read as the approver: a booking and its event type (crm), a quote and its customer (crm), a post and its variants (social), an Email campaign with its audience and topic (email, #6441) and a live ad launch with its draft and account (ads). The kernel cannot import a module and the card shows the thing to be changed, so it reads those rows by plain SQL, only for the commands of the twin list, in the approver's own context (RLS applies) and only for an owner or an admin",
   },
   'packages/kernel/src/mail.ts': {
     modules: ['email'],
