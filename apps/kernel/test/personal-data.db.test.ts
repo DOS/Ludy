@@ -1392,6 +1392,58 @@ suite('finding a person in the org (#923)', () => {
     }
   });
 
+  // The 04/SS notices of a matched e-invoice draft (#6648): a notice has no tax code of its own, so the buyer found on the draft by tax code brings the notice that corrects the buyer's name; an erasure reports the draft's
+  // buyer and the notice as kept, in the same org only, and a notice of another draft stays out. The late reason is free text found by a mention.
+  it('returns the notices of a matched e-invoice draft, keeps them on erase, and finds a late reason by a mention (#6648)', async () => {
+    const orgEntity = String((await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [org.orgId]))).rows[0]?.id);
+    const matchedDraft = randomUUID();
+    const otherDraft = randomUUID();
+    const lateDraft = randomUUID();
+    const noticeId = randomUUID();
+    const otherNoticeId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query(
+        `INSERT INTO ludy_finance.einvoice_draft (org_id, id, legal_entity_id, state, provider_ref, issued_number, issued_at, submitted_at, invoice_date, sale_date, buyer_kind, buyer_tax_code, buyer_name, subtotal, vat_amount, total, late_reason)
+         VALUES ($1, $2, $5, 'issued', 'sbx-notice-1', '0000011', pg_catalog.now(), pg_catalog.now(), '2026-11-10', NULL, 'business', '0312345678', 'Công ty Bên Mua', 100000, 10000, 110000, NULL),
+                ($1, $3, $5, 'issued', 'sbx-notice-2', '0000012', pg_catalog.now(), pg_catalog.now(), '2026-11-10', NULL, 'business', '0398765432', 'Công ty Khác', 100000, 10000, 110000, NULL),
+                ($1, $4, $5, 'issued', 'sbx-notice-3', '0000013', pg_catalog.now(), pg_catalog.now(), '2026-11-10', '2026-11-01', 'consumer', NULL, NULL, 100000, 10000, 110000, 'Khách báo muộn, liên hệ buyer-late@pdpl.test')`,
+        [org.orgId, matchedDraft, otherDraft, lateDraft, orgEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.einvoice_notice (org_id, id, legal_entity_id, draft_id, field, correct_text)
+         VALUES ($1, $2, $4, $3, 'buyer_name', 'Công ty Bên Mua Đã Sửa'), ($1, $6, $4, $5, 'buyer_name', 'Công ty Khác Đã Sửa')`,
+        [org.orgId, noticeId, matchedDraft, orgEntity, otherDraft, otherNoticeId],
+      );
+      await c.query('COMMIT');
+    });
+
+    const found = await find('0312345678');
+    expect(found.matches.map((m) => [m.column, m.rowId]).sort()).toEqual(
+      [['ludy_finance.einvoice_draft.buyer_tax_code', matchedDraft], ['ludy_finance.einvoice_notice.correct_text', noticeId]].sort(),
+    );
+    expect(found.matches.find((m) => m.rowId === noticeId)).toMatchObject({ handling: 'keep_legal', reason: PERSONAL_DATA_COLUMNS['ludy_finance.einvoice_notice.correct_text'].reason, row: expect.objectContaining({ correct_text: 'Công ty Bên Mua Đã Sửa' }) });
+    // The other draft's notice is not the searched buyer's.
+    expect(found.matches.some((m) => m.rowId === otherNoticeId)).toBe(false);
+
+    // The erasure reports both as kept and changes nothing: no tenant role may update or delete a notice.
+    const erased = await erase('0312345678');
+    expect(erased.erased).toEqual([]);
+    expect(erased.kept).toEqual(
+      expect.arrayContaining([
+        { column: 'ludy_finance.einvoice_draft.buyer_tax_code', rows: 1, reason: PERSONAL_DATA_COLUMNS['ludy_finance.einvoice_draft.buyer_tax_code'].reason },
+        { column: 'ludy_finance.einvoice_notice.correct_text', rows: 1, reason: PERSONAL_DATA_COLUMNS['ludy_finance.einvoice_notice.correct_text'].reason },
+      ]),
+    );
+    const stored = (await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.einvoice_notice WHERE org_id = $1', [org.orgId]))).rows[0]?.n;
+    expect(stored).toBe('2');
+
+    // A late reason is free text: an email it mentions finds the draft, kept by law.
+    const late = await find('buyer-late@pdpl.test');
+    expect(late.matches).toEqual([expect.objectContaining({ column: 'ludy_finance.einvoice_draft.late_reason', handling: 'keep_legal', rowId: lateDraft })]);
+  });
+
   // Individual buyer's CCCD on a sales e-invoice draft (#3682): findPersonalData matches it by 12 digits (even when
   // either probe or stored value has whitespace/punctuation), and personalDataErase keeps the keep_legal column intact
   // while reporting ludy_finance.einvoice_draft.buyer_identity in kept[].
