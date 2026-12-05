@@ -1291,6 +1291,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // The post rows of the automated Boost (W6, #6511): one per published post a rule looked at, launched or waiting for a person. The entity is the account's (b_legal_entity, the composite
+  // foreign key). Written by the system context alone in the rule's run; only the launch id is set afterwards, so the update probes assign it to itself.
+  'ludy_ads.ad_autoboost_post': {
+    update: { set: 'launch_id = launch_id' },
+    noInsertControl: 'only the system inserts a post row, in the automated Boost run of an enabled rule; every other context of the org is refused by its guard (ads-autoboost.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const page = channelConnectionRow(o);
+      const account = randomUUID();
+      const rule = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.channel_connection', values: page },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          {
+            table: 'ludy_ads.ad_autoboost_rule',
+            values: { org_id: o.id, id: rule, ad_account_id: account, currency: 'VND', monthly_cap: '1000000', daily_budget: '100000', days: 3, objective: 'traffic', audience: 'vn_all', page_connection_id: page.id, threshold: '2', within_days: 7 },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), rule_id: rule, ad_account_id: account, post_id: randomUUID(), outcome: 'needs_approval', amount: '300000' },
+      };
+    },
+  },
   // The automated Boost rule of an ad account (W6, #6511): one per account, with the frozen values its standing approval covers. The entity is the account's (b_legal_entity, the composite
   // foreign key). Tenant roles update some columns only (a column grant; the guard holds who changes what), so the update probes assign the daily budget to itself. A rule is written
   // only by the execution of its approved ads.autoboost.enable proposal (turning on) or by an owner or admin (turning off); the seed rows are inserted outside any org context.
@@ -1321,30 +1345,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           threshold: '2',
           within_days: 7,
         },
-      };
-    },
-  },
-  // The post rows of the automated Boost (W6, #6511): one per published post a rule looked at, launched or waiting for a person. The entity is the account's (b_legal_entity, the composite
-  // foreign key). Written by the system context alone in the rule's run; only the launch id is set afterwards, so the update probes assign it to itself.
-  'ludy_ads.ad_autoboost_post': {
-    update: { set: 'launch_id = launch_id' },
-    noInsertControl: 'only the system inserts a post row, in the automated Boost run of an enabled rule; every other context of the org is refused by its guard (ads-autoboost.db.test.ts tests it)',
-    make: (o) => {
-      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
-      const page = channelConnectionRow(o);
-      const account = randomUUID();
-      const rule = randomUUID();
-      return {
-        setup: [
-          { table: 'ludy_kernel.channel_connection', values: connection },
-          { table: 'ludy_kernel.channel_connection', values: page },
-          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
-          {
-            table: 'ludy_ads.ad_autoboost_rule',
-            values: { org_id: o.id, id: rule, ad_account_id: account, currency: 'VND', monthly_cap: '1000000', daily_budget: '100000', days: 3, objective: 'traffic', audience: 'vn_all', page_connection_id: page.id, threshold: '2', within_days: 7 },
-          },
-        ],
-        row: { org_id: o.id, id: randomUUID(), rule_id: rule, ad_account_id: account, post_id: randomUUID(), outcome: 'needs_approval', amount: '300000' },
       };
     },
   },
