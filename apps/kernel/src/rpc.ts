@@ -2368,6 +2368,17 @@ export function createRpcHandler(
           balance: os.hr.payroll.leave.balance.handler(hrQuery('hr.payroll.leave.balance')),
           set: os.hr.payroll.leave.set.handler(hrCommand('hr.payroll.leave.set')),
           delete: os.hr.payroll.leave.delete.handler(hrCommand('hr.payroll.leave.delete')),
+          carryover: {
+            list: os.hr.payroll.leave.carryover.list.handler(hrQuery('hr.payroll.leave.carryover.list')),
+            preview: os.hr.payroll.leave.carryover.preview.handler(hrCommand('hr.payroll.leave.carryover.preview')),
+            commit: os.hr.payroll.leave.carryover.commit.handler(hrCommand('hr.payroll.leave.carryover.commit')),
+            expire: os.hr.payroll.leave.carryover.expire.handler(hrCommand('hr.payroll.leave.carryover.expire')),
+            settle: os.hr.payroll.leave.carryover.settle.handler(hrCommand('hr.payroll.leave.carryover.settle')),
+            settleOffboarding: os.hr.payroll.leave.carryover.settleOffboarding.handler(
+              hrCommand('hr.payroll.leave.carryover.settle_offboarding'),
+            ),
+            cancel: os.hr.payroll.leave.carryover.cancel.handler(hrCommand('hr.payroll.leave.carryover.cancel')),
+          },
         },
         // Where the posting and the payments of an approved month stand (#2532): finance reads its own books and the open proposals; owners and admins.
         settlement: os.hr.payroll.settlement.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.payroll.settlement', input, { actor, orgId }))),

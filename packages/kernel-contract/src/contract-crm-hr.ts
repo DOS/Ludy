@@ -267,6 +267,19 @@ import {
 import {
   zHrLeaveBalanceAsk,
   zHrLeaveBalanceResult,
+  zHrLeaveCarryoverCancel,
+  zHrLeaveCarryoverCancelResult,
+  zHrLeaveCarryoverCommit,
+  zHrLeaveCarryoverCommitResult,
+  zHrLeaveCarryoverExpire,
+  zHrLeaveCarryoverExpireResult,
+  zHrLeaveCarryoverList,
+  zHrLeaveCarryoverListResult,
+  zHrLeaveCarryoverPreview,
+  zHrLeaveCarryoverPreviewResult,
+  zHrLeaveCarryoverSettle,
+  zHrLeaveCarryoverSettleOffboarding,
+  zHrLeaveCarryoverSettleResult,
   zHrLeaveDelete,
   zHrLeaveRequestActionResult,
   zHrLeaveRequestDecide,
@@ -1125,11 +1138,20 @@ export const hrContract = {
       reject: oc.input(zHrAdjustmentDecide).output(zHrAdjustmentActionResult),
       cancel: oc.input(zHrAdjustmentRef).output(zHrAdjustmentActionResult),
     },
-    // Annual leave ledger and statutory leave balance (#3394, #2540 slice 1c-2): owners and admins only, sensitive query for balance.
+    // Annual leave ledger and statutory leave balance (#3394, #2540 slice 1c-2, #6514 Stage 11B): owners and admins only, sensitive query for balance and carry-over list.
     leave: {
       balance: oc.input(zHrLeaveBalanceAsk).output(zHrLeaveBalanceResult),
       set: oc.input(zHrLeaveSet).output(zHrLeaveWritten),
       delete: oc.input(zHrLeaveDelete).output(zHrLeaveWritten),
+      carryover: {
+        list: oc.input(zHrLeaveCarryoverList).output(zHrLeaveCarryoverListResult),
+        preview: oc.input(zHrLeaveCarryoverPreview).output(zHrLeaveCarryoverPreviewResult),
+        commit: oc.input(zHrLeaveCarryoverCommit).output(zHrLeaveCarryoverCommitResult),
+        expire: oc.input(zHrLeaveCarryoverExpire).output(zHrLeaveCarryoverExpireResult),
+        settle: oc.input(zHrLeaveCarryoverSettle).output(zHrLeaveCarryoverSettleResult),
+        settleOffboarding: oc.input(zHrLeaveCarryoverSettleOffboarding).output(zHrLeaveCarryoverSettleResult),
+        cancel: oc.input(zHrLeaveCarryoverCancel).output(zHrLeaveCarryoverCancelResult),
+      },
     },
     // Where the posting and the payments of an approved month stand, for its card (#2532): from the books and the open proposals, no person and no amount; owners and admins.
     settlement: oc.input(zPayrollSettlementRef).output(zPayrollSettlement),

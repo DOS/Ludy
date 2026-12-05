@@ -1675,6 +1675,16 @@ export const HR_PAYROLL_ADJUSTMENT_KINDS = ['retro_pay', 'offset_deduction'] as 
 export type HrPayrollAdjustmentKind = (typeof HR_PAYROLL_ADJUSTMENT_KINDS)[number];
 export const HR_PAYROLL_ADJUSTMENT_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type HrPayrollAdjustmentStatus = (typeof HR_PAYROLL_ADJUSTMENT_STATUSES)[number];
+export const HR_LEAVE_CARRYOVER_STATUSES = ['preview', 'committed', 'expired', 'settled', 'cancelled'] as const;
+export type HrLeaveCarryoverStatus = (typeof HR_LEAVE_CARRYOVER_STATUSES)[number];
+export type HrLeaveCarryoverEntryTable = Refine<
+  G.HrLeaveCarryoverEntryTable,
+  {
+    status: Generated<HrLeaveCarryoverStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrPayrollAdjustmentItemTable = Refine<
   G.HrPayrollAdjustmentItemTable,
   {
@@ -2632,6 +2642,7 @@ type Refined = Tables<{
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
+  'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
   'ludy_hr.offboarding_task': HrOffboardingTaskTable;
   'ludy_hr.okr_key_result': HrOkrKeyResultTable;

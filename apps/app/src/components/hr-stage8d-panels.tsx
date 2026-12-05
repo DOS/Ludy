@@ -10,9 +10,11 @@ import {
   HR_OFFBOARDING_AMOUNT_RE,
   HR_OFFBOARDING_TASK_CATEGORIES,
   HR_PULSE_MIN_RESPONSES,
+  vietnamMonth,
   vietnamToday,
   type HrAssetClearanceSummaryResult,
   type HrDepartmentView,
+  type HrLeaveCarryoverSettleResult,
   type HrOffboardingTaskCategory,
   type HrOffboardingTaskStatus,
   type HrOneOnOneDraftSummaryResult,
@@ -107,6 +109,8 @@ export function HrOffboardingPanel({
   const [overrideNote, setOverrideNote] = useState('');
   const [lastPdfSha256, setLastPdfSha256] = useState<string | null>(null);
   const [assetClearanceSummary, setAssetClearanceSummary] = useState<HrAssetClearanceSummaryResult | null>(null);
+  const [settleMonth, setSettleMonth] = useState(() => vietnamMonth(new Date()));
+  const [settledLeaveResult, setSettledLeaveResult] = useState<HrLeaveCarryoverSettleResult | null>(null);
 
   if (prevEmpId !== employeeId) {
     setPrevEmpId(employeeId);
@@ -122,6 +126,8 @@ export function HrOffboardingPanel({
     setOverrideNote('');
     setLastPdfSha256(null);
     setAssetClearanceSummary(null);
+    setSettleMonth(vietnamMonth(new Date()));
+    setSettledLeaveResult(null);
   }
 
   const checklistQ = useQuery({
@@ -217,6 +223,19 @@ export function HrOffboardingPanel({
     onSuccess: (res) => setAssetClearanceSummary(res),
   });
 
+  const settleOffboardingLeaveMut = useMutation({
+    mutationFn: () =>
+      client.hr.payroll.leave.carryover.settleOffboarding({
+        employeeId,
+        ...(targetEndedOn ? { endedOn: targetEndedOn } : {}),
+        adjustmentMonth: settleMonth.trim(),
+      }),
+    onSuccess: (res) => {
+      setSettledLeaveResult(res);
+      void refresh();
+    },
+  });
+
   const amountValid = newAmount.trim() === '' || HR_OFFBOARDING_AMOUNT_RE.test(newAmount.trim());
   const canAddTask = newTitle.trim().length > 0 && amountValid && !addTaskMut.isPending;
 
@@ -239,7 +258,8 @@ export function HrOffboardingPanel({
     revokeAccessMut.error ??
     completeTerminationMut.error ??
     pdfMut.error ??
-    assetClearanceMut.error;
+    assetClearanceMut.error ??
+    settleOffboardingLeaveMut.error;
 
   return (
     <Card className="space-y-4 p-4" data-testid="hr-offboarding-panel">
@@ -331,6 +351,47 @@ export function HrOffboardingPanel({
               </div>
             </div>
           </div>
+
+          {Number(view.settlement.unusedLeaveDays) > 0 && Number(view.settlement.estimatedLeavePayoutAmount) > 0 && (
+            <div className="flex flex-wrap items-end justify-between gap-3 rounded-md border p-3" data-testid="hr-offboarding-leave-settle-box">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="space-y-1">
+                  <Label htmlFor={`hr-offboarding-settle-month-${employeeId}`} className="text-xs text-muted-foreground">
+                    {t('settleLeaveMonthLabel')}
+                  </Label>
+                  <Input
+                    id={`hr-offboarding-settle-month-${employeeId}`}
+                    type="month"
+                    className="max-md:min-h-11"
+                    value={settleMonth}
+                    onChange={(ev) => setSettleMonth(ev.target.value)}
+                    data-testid="hr-offboarding-settle-month"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  disabled={!/^\d{4}-(0[1-9]|1[0-2])$/.test(settleMonth.trim()) || Boolean(settledLeaveResult)}
+                  loading={settleOffboardingLeaveMut.isPending}
+                  onClick={() => settleOffboardingLeaveMut.mutate()}
+                  data-testid="hr-offboarding-settle-leave-btn"
+                >
+                  {t('settleLeaveBtn')}
+                </Button>
+              </div>
+              {settledLeaveResult && (
+                <Badge variant="success" data-testid="hr-offboarding-settle-leave-done">
+                  {t('settleLeaveDone', {
+                    days: settledLeaveResult.payoutDays,
+                    amount: f.money(settledLeaveResult.payoutAmount, 'VND'),
+                    month: settledLeaveResult.adjustmentMonth,
+                  })}
+                </Badge>
+              )}
+            </div>
+          )}
 
           {view.assets.length > 0 && (
             <div className="space-y-2 rounded-md border p-3" data-testid="hr-offboarding-assets-gate">
