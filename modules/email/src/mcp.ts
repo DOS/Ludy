@@ -345,7 +345,8 @@ export const mcpEmailChangeRequests = defineQuery({
     const total = Number(counted?.cnt ?? '0');
     const drafts = rows.map((r): McpEmailSentBack => {
       const whole = r.reason ? plainLine(r.reason, Number.MAX_SAFE_INTEGER) : '';
-      const note = [...whole].slice(0, MCP_EMAIL_NOTE_MAX).join('').trim();
+      const sliced = [...whole].slice(0, MCP_EMAIL_NOTE_MAX).join('');
+      const note = sliced.trim();
       return {
         id: r.id,
         name: plainLine(r.name, NAME_MAX),
@@ -353,7 +354,7 @@ export const mcpEmailChangeRequests = defineQuery({
         subject: plainLine(r.subject, SUBJECT_MAX),
         blocks: r.blocks,
         note: note === '' ? null : note,
-        noteTruncated: [...whole].length > [...note].length,
+        noteTruncated: [...whole].length > [...sliced].length,
         sentBackAt: r.sent_back_at.toISOString(),
       };
     });
