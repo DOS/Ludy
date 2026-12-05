@@ -249,6 +249,15 @@ export {
   type SourceQueryFn,
   type SourceQueryResponse,
 } from './tasks-from-source.ts';
+import {
+  projectCustomFieldArchive,
+  projectCustomFieldCommands,
+  projectCustomFieldCreate,
+  projectCustomFieldList,
+  projectCustomFieldQueries,
+  projectCustomFieldUpdate,
+  projectTaskSetCustomField,
+} from './custom-fields.ts';
 import { projectsCommands as baseProjectsCommands } from './projects.ts';
 import {
   projectColumnCreate,
@@ -437,6 +446,11 @@ export {
   projectLabelList,
   projectLabelUpdate,
   projectTaskSetMetadata,
+  projectCustomFieldArchive,
+  projectCustomFieldCreate,
+  projectCustomFieldList,
+  projectCustomFieldUpdate,
+  projectTaskSetCustomField,
   projectSavedViewDelete,
   projectSavedViewList,
   projectSavedViewRename,
@@ -513,6 +527,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTaskSetDates,
   ...projectCycleCommands,
   ...projectLabelCommands,
+  ...projectCustomFieldCommands,
   ...projectSavedViewCommands,
   ...projectBulkCommands,
   ...projectGoalCommands,
@@ -554,6 +569,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeline,
   ...projectCycleQueries,
   ...projectLabelQueries,
+  ...projectCustomFieldQueries,
   ...projectSavedViewQueries,
   ...projectGoalQueries,
   ...projectMilestoneQueries,

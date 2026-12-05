@@ -157,7 +157,9 @@ import {
   validIssueTemplateUpdateInput,
   PROJECT_ISSUE_TEMPLATE_UPDATE_ISSUE,
   PROJECT_TASK_BULK_UPDATE_ISSUE,
+  PROJECT_TASK_BULK_UPDATE_UNIQUE_CUSTOM_FIELDS_ISSUE,
   PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE,
+  uniqueBulkCustomFieldIds,
   uniqueBulkTaskIds,
   validProjectTaskBulkUpdateInput,
   zProjectIssueTemplatesListInput,
@@ -222,6 +224,21 @@ import {
   zProjectWeeklyStatusSendMailResult,
   zProjectWeeklyStatusShareNoteInput,
 } from './projects.ts';
+import {
+  PROJECT_CUSTOM_FIELD_OPTIONS_ISSUE,
+  PROJECT_CUSTOM_FIELD_UPDATE_ISSUE,
+  validCustomFieldCreateOptions,
+  validCustomFieldUpdateInput,
+  zProjectCustomFieldArchiveInput,
+  zProjectCustomFieldArchiveResult,
+  zProjectCustomFieldCreateFields,
+  zProjectCustomFieldMutateResult,
+  zProjectCustomFieldsListInput,
+  zProjectCustomFieldsListResult,
+  zProjectCustomFieldUpdateFields,
+  zProjectTaskSetCustomFieldInput,
+  zProjectTaskSetCustomFieldResult,
+} from './projects-custom-fields.ts';
 import {
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
@@ -949,9 +966,13 @@ export const projectsContract = {
         zProjectTaskBulkUpdateFields
           .extend({ idempotencyKey: zId })
           .refine(uniqueBulkTaskIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE)
+          .refine(uniqueBulkCustomFieldIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_CUSTOM_FIELDS_ISSUE)
           .refine(validProjectTaskBulkUpdateInput, PROJECT_TASK_BULK_UPDATE_ISSUE),
       )
       .output(zProjectTaskBulkUpdateResult),
+    setCustomField: oc
+      .input(zProjectTaskSetCustomFieldInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTaskSetCustomFieldResult),
     listSubIssues: oc.input(zProjectTaskListSubIssuesInput).output(zProjectTaskListSubIssuesResult),
     createSubIssue: oc
       .input(zProjectTaskCreateSubIssueInput.extend({ idempotencyKey: zId }))
@@ -1006,6 +1027,26 @@ export const projectsContract = {
     rename: oc.input(zProjectSavedViewRenameInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewRenameResult),
     setShared: oc.input(zProjectSavedViewSetSharedInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewSetSharedResult),
     delete: oc.input(zProjectSavedViewDeleteInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewDeleteResult),
+  },
+  customFields: {
+    list: oc.input(zProjectCustomFieldsListInput).output(zProjectCustomFieldsListResult),
+    create: oc
+      .input(
+        zProjectCustomFieldCreateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validCustomFieldCreateOptions, PROJECT_CUSTOM_FIELD_OPTIONS_ISSUE),
+      )
+      .output(zProjectCustomFieldMutateResult),
+    update: oc
+      .input(
+        zProjectCustomFieldUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validCustomFieldUpdateInput, PROJECT_CUSTOM_FIELD_UPDATE_ISSUE),
+      )
+      .output(zProjectCustomFieldMutateResult),
+    archive: oc
+      .input(zProjectCustomFieldArchiveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCustomFieldArchiveResult),
   },
   settings: {
     get: oc.input(zProjectSettingsGetInput).output(zProjectSettingsResult),

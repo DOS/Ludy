@@ -1,0 +1,590 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Projection, allowlist, batch delivery counting, pagination, privacy, and access invariants for `crm.mcp.sales_orders` (`ludy_sales_orders_list`) and `crm.mcp.sales_order` (`ludy_sales_order`) (#6707, epic #3857; ADR-0051 decisions 2 and 11).
+// Part of the invariant suite: its fixtures are its own, and it imports package code under test, never helpers from outside test/invariant/.
+// Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { Deal, PipelineStage, Quote, QuoteDecided, QuoteSent, SalesOrder } from '@ludy/kernel-contract';
+import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+const CANARY = 'BÍ MẬT-6707';
+const CANARY_STOCK_ID = '99999999-9999-4999-8999-999999999999';
+const HIDDEN_IN_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const ZWSP = '\u200b';
+const RLO = '\u202e';
+const BEL = '\u0007';
+const DIRTY = `${ZWSP}${RLO}${BEL}`;
+const DECIMAL = /^-?\d+(\.\d+)?$/;
+const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const dec = (value: unknown): string => String(value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+
+const ORDER_SUMMARY_KEYS = [
+  'cancelledAt',
+  'confirmedAt',
+  'createdAt',
+  'currency',
+  'dealId',
+  'dealTitle',
+  'deliverableLineCount',
+  'deliveredLineCount',
+  'id',
+  'lineCount',
+  'number',
+  'orderDate',
+  'partyId',
+  'partyName',
+  'quoteId',
+  'status',
+  'subtotal',
+  'tainted',
+  'total',
+  'updatedAt',
+  'vatAmount',
+  'version',
+].sort();
+
+const ORDER_FULL_KEYS = [...ORDER_SUMMARY_KEYS, 'acceptedVia', 'buyer', 'cancelReason', 'deliveries', 'lines'].sort();
+const BUYER_KEYS = ['kind', 'name', 'taxCode'].sort();
+const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'quantity', 'unit', 'unitPrice', 'vatAmount', 'vatRate'].sort();
+const DELIVERY_KEYS = ['deliveredOn', 'lineNo', 'reversed'].sort();
+
+interface McpSalesOrderSummary {
+  id: string;
+  number: string;
+  quoteId: string;
+  dealId: string;
+  dealTitle: string;
+  partyId: string;
+  partyName: string;
+  orderDate: string;
+  status: 'confirmed' | 'cancelled';
+  subtotal: string;
+  vatAmount: string;
+  total: string;
+  currency: string;
+  lineCount: number;
+  deliverableLineCount: number;
+  deliveredLineCount: number;
+  version: number;
+  confirmedAt: string;
+  cancelledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  tainted: boolean;
+}
+
+interface McpSalesOrders {
+  orders: McpSalesOrderSummary[];
+  next: { createdAt: string; id: string } | null;
+}
+
+interface McpSalesOrderFull extends McpSalesOrderSummary {
+  buyer: { kind: 'business' | 'consumer'; name: string; taxCode: string | null };
+  acceptedVia: string | null;
+  cancelReason: string | null;
+  lines: Array<Record<string, unknown>>;
+  deliveries: Array<{ lineNo: number; deliveredOn: string; reversed: boolean }>;
+}
+
+suite('the CRM sales order MCP reads (#6707)', () => {
+  const dbName = `ludy_test_mcp_sales_orders_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let runtime: Runtime;
+  let orgA = '';
+  let orgB = '';
+  let issuerA = '';
+  const users = { owner: '', admin: '', member: '', viewer: '', foreign: '' };
+  type RoleKey = keyof typeof users;
+  const party: Record<string, string> = {};
+  const deal: Record<string, string> = {};
+  const order: Record<string, string> = {};
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+
+  let counter = 0;
+  async function grant(org: string, userId: string, kind: 'company' | 'member', scopes: readonly string[] = ['ludy.read']): Promise<UserActor> {
+    const id = randomUUID();
+    counter += 1;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Test client', 'client.example.com', $5, $6, clock_timestamp(), now() + interval '30 days', $3, $7, $8)`,
+      [org, id, userId, `client-${counter}-${id}`, scopes.length > 0 ? scopes : ['ludy.read'], `oauth-${id}`, kind, kind === 'member' ? userId : null],
+    );
+    return { type: 'user', userId, aal: 'aal1', mcp: { grantId: id, clientId: `client-${counter}`, clientName: 'Test client', scopes, kind } };
+  }
+
+  const as = async (who: RoleKey, kind: 'company' | 'member', org = orgA, scopes: readonly string[] = ['ludy.read']) => ({
+    actor: await grant(org, users[who], kind, scopes),
+    orgId: org,
+  });
+  const listOrders = async (who: RoleKey, kind: 'company' | 'member', input: unknown = {}, org = orgA) =>
+    runtime.query<McpSalesOrders>('crm.mcp.sales_orders', input, await as(who, kind, org));
+  const getOrder = async (who: RoleKey, kind: 'company' | 'member', input: Record<string, unknown>, org = orgA) =>
+    runtime.query<McpSalesOrderFull>('crm.mcp.sales_order', input, await as(who, kind, org));
+  const orderKeys = (listed: McpSalesOrders) => listed.orders.map((o) => Object.entries(order).find(([, id]) => id === o.id)?.[0]);
+
+  async function refusal(promise: Promise<unknown>): Promise<DomainError> {
+    try {
+      await promise;
+    } catch (error) {
+      expect(error).toBeInstanceOf(DomainError);
+      return error as DomainError;
+    }
+    throw new Error('expected a refusal');
+  }
+
+  const noHidden = (...texts: Array<string | null | undefined>) => {
+    for (const text of texts) expect(text ?? '', String(text)).not.toMatch(HIDDEN_IN_LINE);
+  };
+
+  beforeAll(async () => {
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    const url = new URL(adminUrl);
+    url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    url.password = 'test-app-pw';
+    const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
+    pools.push(pool);
+    const db = createDb(pool);
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
+    });
+    for (const key of Object.keys(users) as RoleKey[]) {
+      users[key] = await upsertIdentity(db, { issuer: 'mcp-sales-orders', subject: key, email: `${key}@mcp-sales-orders.test`, name: key });
+    }
+    const asUser = (who: RoleKey): UserActor => ({ type: 'user', userId: users[who], aal: 'aal1' });
+    const exec = <T>(who: RoleKey, command: string, input: unknown, org: string) => runtime.execute<T>(command, input, { actor: asUser(who), orgId: org });
+
+    orgA = (await createOrg(runtime, asUser('owner'), 'Org A')).orgId;
+    orgB = (await createOrg(runtime, asUser('foreign'), 'Org B')).orgId;
+    for (const [who, role] of [['admin', 'admin'], ['member', 'member'], ['viewer', 'viewer']] as const) {
+      await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)`, [orgA, users[who], role]);
+    }
+    await sqlAdmin(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
+
+    const makeParty = async (key: string, org: string, opts: { name: string; taxCode?: string | null | undefined; phone?: string | null | undefined }) => {
+      party[key] = (
+        await sqlAdmin<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone, tax_code, address)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+          [
+            org,
+            opts.name,
+            opts.taxCode ? 'organization' : 'person',
+            `bimat6707-${key}@example.test`,
+            opts.phone ?? '0900000001',
+            opts.taxCode ?? null,
+            `12 Lê Lợi ${CANARY} ${key}`,
+          ],
+        )
+      ).rows[0]?.id as string;
+    };
+    await makeParty('a1', orgA, { name: `Công ty Minh Tâm${DIRTY}`, taxCode: '0101234564' });
+    await makeParty('a2', orgA, { name: 'Nguyễn Văn Mua' });
+    await makeParty('b1', orgB, { name: `${CANARY} khách của B`, taxCode: '0101234564' });
+
+    await exec<PipelineStage[]>('owner', 'crm.pipeline.setup', {}, orgA);
+    await exec<PipelineStage[]>('foreign', 'crm.pipeline.setup', {}, orgB);
+
+    const makeDeal = async (key: string, who: RoleKey, org: string, partyId: string, title: string, amount: string) => {
+      const created = await exec<Deal>(who, 'crm.deal.create', { partyId, title, amount, expectedClose: '2026-12-31' }, org);
+      deal[key] = created.id;
+      return created;
+    };
+    await makeDeal('d1', 'member', orgA, party.a1 as string, 'Hợp đồng phần mềm', '15000000');
+    await makeDeal('d2', 'member', orgA, party.a2 as string, 'Gói bảo trì', '3000000');
+    await makeDeal('b1', 'foreign', orgB, party.b1 as string, `${CANARY} cơ hội B`, '5000000');
+    await sqlAdmin(`UPDATE ludy_crm.deal SET title = $3 WHERE org_id = $1 AND id = $2`, [orgA, deal.d1, `Hợp đồng${DIRTY}\nphần mềm`]);
+
+    const makeOrder = async (
+      key: string,
+      who: RoleKey,
+      org: string,
+      dealKey: string,
+      lines: unknown[],
+      acceptInput: { acceptedVia?: string | undefined } = {},
+    ): Promise<SalesOrder> => {
+      const q0 = await exec<Quote>(who, 'crm.quote.save', { dealId: deal[dealKey], lines: [] }, org);
+      const q1 = await exec<Quote>(who, 'crm.quote.save', { quoteId: q0.id, version: q0.version, lines }, org);
+      const sent = await exec<QuoteSent>(who, 'crm.quote.send', { quoteId: q1.id, version: q1.version, via: 'link' }, org);
+      const decided = await exec<QuoteDecided>(who, 'crm.quote.accept', { quoteId: sent.quote.id, version: sent.quote.version, ...acceptInput }, org);
+      order[key] = decided.orderId as string;
+      return runtime.query<SalesOrder>('crm.sales_order.get', { orderId: decided.orderId as string }, { actor: asUser(who), orgId: org });
+    };
+
+    const item = (over: Record<string, unknown> = {}) => ({ kind: 'item', description: 'Gói phần mềm năm', unit: 'gói', quantity: '2', unitPrice: '1500000', vatRate: '10%', ...over });
+
+    // o1: confirmed business order with 2 item lines + 1 text line; line 1 delivered, line 2 delivered then reversed.
+    const o1 = await makeOrder(
+      'o1',
+      'member',
+      orgA,
+      'd1',
+      [
+        item({ description: 'Phần mềm quản lý', unit: 'gói', quantity: '2', unitPrice: '1500000', discountPercent: '10', vatRate: '10%' }),
+        item({ description: 'Đào tạo nhân viên', unit: 'buổi', quantity: '1', unitPrice: '2000000', vatRate: '10%' }),
+        { kind: 'text', description: 'Giao hàng trong giờ hành chính' },
+      ],
+      { acceptedVia: 'chat' },
+    );
+    issuerA = o1.issuerEntityId;
+    await exec('member', 'crm.sales_order.deliver', { orderId: o1.id, lineNo: 1 }, orgA);
+    await exec('member', 'crm.sales_order.deliver', { orderId: o1.id, lineNo: 2 }, orgA);
+    await exec('member', 'crm.sales_order.undeliver', { orderId: o1.id, lineNo: 2 }, orgA);
+    await sqlAdmin(
+      `UPDATE ludy_crm.sales_order SET buyer_name = $3 WHERE org_id = $1 AND id = $2`,
+      [orgA, o1.id, `Công ty Minh Tâm${DIRTY}\nTNHH`],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_crm.sales_order_line SET description = $3, unit = $4, stock_item_id = $5 WHERE org_id = $1 AND order_id = $2 AND line_no = 1`,
+      [orgA, o1.id, `Phần mềm${DIRTY}\nquản lý`, `gói${DIRTY}`, CANARY_STOCK_ID],
+    );
+
+    // o2: consumer order cancelled with dirty cancelReason.
+    const o2 = await makeOrder('o2', 'member', orgA, 'd2', [item({ description: 'Gói bảo trì 12 tháng', quantity: '1', unitPrice: '3000000', vatRate: 'KCT' })], { acceptedVia: 'email' });
+    await exec('member', 'crm.sales_order.cancel', { orderId: o2.id, version: o2.version, reason: 'Khách hoãn triển khai' }, orgA);
+    await sqlAdmin(`UPDATE ludy_crm.sales_order SET cancel_reason = $3 WHERE org_id = $1 AND id = $2`, [orgA, o2.id, `Khách hoãn${DIRTY}\ntriển khai`]);
+
+    // o3: confirmed business order on d1 with 1 item line + 1 text line, zero deliveries.
+    await makeOrder('o3', 'member', orgA, 'd1', [item({ description: 'Gói mở rộng', quantity: '1', unitPrice: '1000000', vatRate: '8%' }), { kind: 'text', description: 'Ghi chú đơn 3' }]);
+
+    // b1: foreign org order carrying CANARY in every text and secret field.
+    const ob = await makeOrder('b1', 'foreign', orgB, 'b1', [item({ description: `${CANARY} hàng B` })]);
+    await sqlAdmin(`UPDATE ludy_crm.sales_order_line SET stock_item_id = $3 WHERE org_id = $1 AND order_id = $2 AND line_no = 1`, [orgB, ob.id, CANARY_STOCK_ID]);
+
+    for (const [i, key] of ['o1', 'o2', 'o3'].entries()) {
+      await sqlAdmin(`UPDATE ludy_crm.sales_order SET created_at = now() - make_interval(hours => $3) WHERE org_id = $1 AND id = $2`, [orgA, order[key], 10 - i]);
+    }
+  }, 300_000);
+
+  afterAll(async () => {
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // crm.mcp.sales_orders
+  // ---------------------------------------------------------------------------------------------------------------
+
+  describe('crm.mcp.sales_orders', () => {
+    it('lists every sales order of the org newest first, none of another org, with exact batch counts and no reversed deliveries counted', async () => {
+      const listed = await listOrders('owner', 'company');
+      expect(orderKeys(listed)).toEqual(['o3', 'o2', 'o1']);
+      expect(listed.next).toBeNull();
+      expect(JSON.stringify(listed)).not.toContain(CANARY);
+      expect(orderKeys(listed)).not.toContain('b1');
+      expect(orderKeys(await listOrders('admin', 'company'))).toEqual(['o3', 'o2', 'o1']);
+
+      const byKey = (k: string) => listed.orders.find((o) => o.id === order[k]) as McpSalesOrderSummary;
+      expect(byKey('o1')).toMatchObject({
+        status: 'confirmed',
+        dealId: deal.d1,
+        partyId: party.a1,
+        currency: 'VND',
+        lineCount: 3,
+        deliverableLineCount: 2,
+        deliveredLineCount: 1,
+        tainted: true,
+      });
+      expect(byKey('o2')).toMatchObject({
+        status: 'cancelled',
+        dealId: deal.d2,
+        partyId: party.a2,
+        currency: 'VND',
+        lineCount: 1,
+        deliverableLineCount: 1,
+        deliveredLineCount: 0,
+        tainted: true,
+      });
+      expect(byKey('o2').cancelledAt).not.toBeNull();
+      expect(byKey('o3')).toMatchObject({
+        status: 'confirmed',
+        dealId: deal.d1,
+        partyId: party.a1,
+        currency: 'VND',
+        lineCount: 2,
+        deliverableLineCount: 1,
+        deliveredLineCount: 0,
+        tainted: true,
+      });
+    });
+
+    it('returns exact summary keys, decimal-string money, plainLine scrubbed text, and never leaks PII or internal fields', async () => {
+      const listed = await listOrders('owner', 'company');
+      for (const o of listed.orders) {
+        expect(Object.keys(o).sort(), o.id).toEqual(ORDER_SUMMARY_KEYS);
+        expect(o.orderDate, o.id).toMatch(DAY_RE);
+        expect(o.currency).toBe('VND');
+        expect(o.tainted).toBe(true);
+        for (const amount of [o.subtotal, o.vatAmount, o.total]) {
+          expect(typeof amount).toBe('string');
+          expect(amount).toMatch(DECIMAL);
+        }
+        noHidden(o.dealTitle, o.partyName);
+      }
+      const o1 = listed.orders.find((o) => o.id === order.o1) as McpSalesOrderSummary;
+      expect(o1.dealTitle).toBe('Hợp đồng phần mềm');
+      expect(o1.partyName).toBe('Công ty Minh Tâm');
+      expect(dec(o1.subtotal)).toBe('4700000');
+      expect(dec(o1.vatAmount)).toBe('470000');
+      expect(dec(o1.total)).toBe('5170000');
+
+      const json = JSON.stringify(listed);
+      for (const leak of [
+        'buyer_address',
+        'buyer_email',
+        'buyerAddress',
+        'buyerEmail',
+        'issuer_entity_id',
+        'issuerEntityId',
+        'created_by',
+        'createdBy',
+        'cancelled_by',
+        'cancelledBy',
+        'stock_item_id',
+        'stockItemId',
+        'lines',
+        'deliveries',
+        'buyer',
+        issuerA,
+        users.member,
+        CANARY,
+        CANARY_STOCK_ID,
+        'bimat6707',
+        'Lê Lợi',
+      ]) {
+        expect(json, leak).not.toContain(leak);
+      }
+    });
+
+    it('filters by dealId, partyId, and status, and returns empty for another org ids', async () => {
+      expect(orderKeys(await listOrders('owner', 'company', { status: 'confirmed' }))).toEqual(['o3', 'o1']);
+      expect(orderKeys(await listOrders('owner', 'company', { status: 'cancelled' }))).toEqual(['o2']);
+      expect(orderKeys(await listOrders('owner', 'company', { dealId: deal.d1 }))).toEqual(['o3', 'o1']);
+      expect(orderKeys(await listOrders('owner', 'company', { partyId: party.a2 }))).toEqual(['o2']);
+      expect(orderKeys(await listOrders('owner', 'company', { dealId: deal.d1, status: 'cancelled' }))).toEqual([]);
+      expect((await listOrders('owner', 'company', { dealId: deal.b1 })).orders).toEqual([]);
+      expect((await listOrders('owner', 'company', { partyId: party.b1 })).orders).toEqual([]);
+    });
+
+    it('pages with microsecond keyset cursor without gaps or duplicates, defaults to 20, caps at 50, and rejects invalid inputs', async () => {
+      const stamps = ['.123400', '.123500', '.123600'];
+      for (const [i, key] of ['o1', 'o2', 'o3'].entries()) {
+        await sqlAdmin(`UPDATE ludy_crm.sales_order SET created_at = $3::timestamptz WHERE org_id = $1 AND id = $2`, [orgA, order[key], `2026-01-01T00:00:00${stamps[i]}Z`]);
+      }
+      try {
+        const seen: (string | undefined)[] = [];
+        let cursor: { createdAt: string; id: string } | null = null;
+        for (let page = 0; page < 5; page += 1) {
+          const got: McpSalesOrders = await listOrders('owner', 'company', cursor ? { limit: 1, cursor } : { limit: 1 });
+          seen.push(...orderKeys(got));
+          cursor = got.next;
+          if (cursor === null) break;
+        }
+        expect(seen).toEqual(['o3', 'o2', 'o1']);
+      } finally {
+        for (const [i, key] of ['o1', 'o2', 'o3'].entries()) {
+          await sqlAdmin(`UPDATE ludy_crm.sales_order SET created_at = now() - make_interval(hours => $3) WHERE org_id = $1 AND id = $2`, [orgA, order[key], 10 - i]);
+        }
+      }
+
+      const first = await listOrders('owner', 'company', { limit: 2 });
+      expect(orderKeys(first)).toEqual(['o3', 'o2']);
+      expect(first.next).toEqual({ createdAt: expect.stringMatching(MICRO_ISO), id: order.o2 });
+      const second = await listOrders('owner', 'company', { limit: 2, cursor: first.next });
+      expect(orderKeys(second)).toEqual(['o1']);
+      expect(second.next).toBeNull();
+
+      // Default limit is 20 and max limit is 50: 52 extra orders make 55 total.
+      await sqlAdmin(
+        `WITH q AS (
+           INSERT INTO ludy_crm.quote (org_id, deal_id, party_id, number, revision, status, valid_until, subtotal, vat_amount, total, created_by)
+           SELECT $1, $2, $3, 'BG-BULK-' || g, 1, 'accepted', '2026-12-31', 1000, 100, 1100, $4
+           FROM generate_series(1, 52) AS g
+           RETURNING id
+         )
+         INSERT INTO ludy_crm.sales_order (org_id, quote_id, deal_id, party_id, issuer_entity_id, number, order_date, status, buyer_name, subtotal, vat_amount, total, created_by, created_at)
+         SELECT $1, q.id, $2, $3, $5, 'DH-BULK-' || row_number() OVER (), '2026-12-01', 'confirmed', 'Hàng loạt', 1000, 100, 1100, $4, now() - make_interval(days => row_number() OVER ()::int)
+         FROM q`,
+        [orgA, deal.d1, party.a1, users.owner, issuerA],
+      );
+      try {
+        const def = await listOrders('owner', 'company');
+        expect(def.orders).toHaveLength(20);
+        expect(def.next).not.toBeNull();
+        const max = await listOrders('owner', 'company', { limit: 50 });
+        expect(max.orders).toHaveLength(50);
+        expect(max.next).not.toBeNull();
+      } finally {
+        await sqlAdmin(`DELETE FROM ludy_crm.sales_order WHERE org_id = $1 AND number LIKE 'DH-BULK-%'`, [orgA]);
+        await sqlAdmin(`DELETE FROM ludy_crm.quote WHERE org_id = $1 AND number LIKE 'BG-BULK-%'`, [orgA]);
+      }
+
+      expect((await refusal(listOrders('owner', 'company', { limit: 51 }))).status).toBeLessThan(500);
+      await refusal(listOrders('owner', 'company', { limit: 0 }));
+      await refusal(listOrders('owner', 'company', { smuggled: true }));
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // crm.mcp.sales_order
+  // ---------------------------------------------------------------------------------------------------------------
+
+  describe('crm.mcp.sales_order', () => {
+    it('reads a confirmed business order with buyer, lines, deliveries (including reversed), scrubbed text, and zero forbidden fields', async () => {
+      const full = await getOrder('owner', 'company', { orderId: order.o1 });
+      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(full.tainted).toBe(true);
+      expect(full).toMatchObject({
+        id: order.o1,
+        status: 'confirmed',
+        currency: 'VND',
+        lineCount: 3,
+        deliverableLineCount: 2,
+        deliveredLineCount: 1,
+        acceptedVia: 'chat',
+        cancelReason: null,
+        buyer: { kind: 'business', name: 'Công ty Minh Tâm TNHH', taxCode: '0101234564' },
+      });
+      expect(Object.keys(full.buyer).sort()).toEqual(BUYER_KEYS);
+      noHidden(full.buyer.name, full.buyer.taxCode, full.dealTitle, full.partyName);
+
+      expect(full.lines.map((l) => l.lineNo)).toEqual([1, 2, 3]);
+      for (const l of full.lines) {
+        expect(Object.keys(l).sort(), String(l.lineNo)).toEqual(LINE_KEYS);
+        expect(typeof l.amount).toBe('string');
+        expect(typeof l.vatAmount).toBe('string');
+        expect(String(l.amount)).toMatch(DECIMAL);
+        expect(String(l.vatAmount)).toMatch(DECIMAL);
+        noHidden(l.description as string, l.unit as string | null);
+      }
+      expect(full.lines[0]).toMatchObject({ kind: 'item', description: 'Phần mềm quản lý', unit: 'gói', discountPercent: '10', vatRate: '10%' });
+      expect(dec(full.lines[0]?.amount)).toBe('2700000');
+      expect(dec(full.lines[0]?.vatAmount)).toBe('270000');
+      expect(full.lines[2]).toMatchObject({ kind: 'text', description: 'Giao hàng trong giờ hành chính', quantity: null, unitPrice: null, vatRate: null });
+
+      expect(full.deliveries).toHaveLength(2);
+      for (const d of full.deliveries) expect(Object.keys(d).sort()).toEqual(DELIVERY_KEYS);
+      expect(full.deliveries.find((d) => d.lineNo === 1)).toMatchObject({ lineNo: 1, reversed: false });
+      expect(full.deliveries.find((d) => d.lineNo === 2)).toMatchObject({ lineNo: 2, reversed: true });
+      expect(full.deliveries[0]?.deliveredOn).toMatch(DAY_RE);
+
+      const json = JSON.stringify(full);
+      for (const leak of [
+        'buyer_address',
+        'buyer_email',
+        'address',
+        'email',
+        'issuer_entity_id',
+        'issuerEntityId',
+        'created_by',
+        'createdBy',
+        'cancelled_by',
+        'cancelledBy',
+        'stock_item_id',
+        'stockItemId',
+        issuerA,
+        users.member,
+        CANARY,
+        CANARY_STOCK_ID,
+        'bimat6707',
+        'Lê Lợi',
+      ]) {
+        expect(json, leak).not.toContain(leak);
+      }
+    });
+
+    it('reads a cancelled consumer order with consumer buyer kind, acceptedVia, and scrubbed cancelReason', async () => {
+      const full = await getOrder('owner', 'company', { orderId: order.o2 });
+      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(full).toMatchObject({
+        id: order.o2,
+        status: 'cancelled',
+        acceptedVia: 'email',
+        cancelReason: 'Khách hoãn triển khai',
+        buyer: { kind: 'consumer', name: 'Nguyễn Văn Mua', taxCode: null },
+        lineCount: 1,
+        deliverableLineCount: 1,
+        deliveredLineCount: 0,
+        deliveries: [],
+      });
+      expect(full.cancelledAt).not.toBeNull();
+      noHidden(full.cancelReason, full.buyer.name);
+      expect(await getOrder('admin', 'company', { orderId: order.o2 })).toEqual(full);
+    });
+
+    it('answers uniform 404 ORDER_NOT_FOUND for missing or cross-org order ids', async () => {
+      const crossOrg = await refusal(getOrder('owner', 'company', { orderId: order.b1 }));
+      const missing = await refusal(getOrder('owner', 'company', { orderId: randomUUID() }));
+      expect(crossOrg.status).toBe(404);
+      expect(crossOrg.code).toBe('ORDER_NOT_FOUND');
+      expect(missing.status).toBe(404);
+      expect(missing.code).toBe(crossOrg.code);
+      expect(crossOrg.message).toBe(missing.message);
+      expect(crossOrg.message).not.toContain(CANARY);
+      await refusal(getOrder('owner', 'company', { orderId: order.o1, extra: true }));
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Access control and scope enforcement
+  // ---------------------------------------------------------------------------------------------------------------
+
+  describe('access control and scope enforcement', () => {
+    it('refuses a non-MCP browser caller and a grant missing ludy.read scope on both queries', async () => {
+      const asPerson = { actor: { type: 'user', userId: users.owner, aal: 'aal1' } as UserActor, orgId: orgA };
+      expect((await refusal(runtime.query('crm.mcp.sales_orders', {}, asPerson))).status).toBe(403);
+      expect((await refusal(runtime.query('crm.mcp.sales_order', { orderId: order.o1 }, asPerson))).status).toBe(403);
+
+      const noScope = await as('owner', 'company', orgA, []);
+      expect((await refusal(runtime.query('crm.mcp.sales_orders', {}, noScope))).details).toMatchObject({ rule: 'mcp_scope' });
+      expect((await refusal(runtime.query('crm.mcp.sales_order', { orderId: order.o1 }, noScope))).details).toMatchObject({ rule: 'mcp_scope' });
+    });
+
+    it('allows member and viewer member-bound grants identically to crm.mcp.quotes and crm.mcp.quote', async () => {
+      expect(orderKeys(await listOrders('member', 'member'))).toEqual(['o3', 'o2', 'o1']);
+      expect(orderKeys(await listOrders('viewer', 'member'))).toEqual(['o3', 'o2', 'o1']);
+      expect((await getOrder('member', 'member', { orderId: order.o1 })).id).toBe(order.o1);
+      expect((await getOrder('viewer', 'member', { orderId: order.o1 })).id).toBe(order.o1);
+    });
+  });
+});

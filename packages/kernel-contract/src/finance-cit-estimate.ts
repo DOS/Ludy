@@ -36,6 +36,9 @@ export const zFinanceCitEstimate = z.object({
   from: zLocalDate,
   to: zLocalDate,
   quarterEnded: z.boolean(),
+  // True when the entity's fiscal year is the calendar year (it ends 31 December). The worksheet reads calendar years only, as the tax period; for a fiscal year that ends in another month it still reads, with a warning,
+  // and the year-end entry is not offered (CIT_FISCAL_YEAR): its tax period is not read here.
+  calendarYear: z.boolean(),
   // True while the entity's books hold no entry at all up to `to`.
   empty: z.boolean(),
   // Profit before tax (revenue and income of classes 5 and 7 against the costs and expenses of classes 6 and 8, without the CIT expense 821, as the year closing reads them): positive for a profit, negative for a loss.
@@ -57,6 +60,9 @@ export const zFinanceCitEstimate = z.object({
   estimateQuarter: zMoney,
   // What the books hold on 3334 (Thuế thu nhập doanh nghiệp): the year's debits and credits up to `to` and the balance at `to` (credit positive: owed).
   booked: z.object({ debit: zMoney, credit: zMoney, balance: zMoney }),
+  // The part of the year-to-date estimate not yet credited to 3334 in the year (0 when the credits cover it): what the year-end entry would book (slice 2, journal-voucher request {cit: {year}}). The credits counted are those of
+  // entries that still stand: an entry a reversal undid (whatever the reversal's date) is not an accrual. The card offers that entry for the fourth quarter of a year that has ended, when this is above 0; for any other quarter it is only this arithmetic.
+  toBook: zMoney,
   notCounted: z.array(zCitNotCounted),
 });
 export type FinanceCitEstimate = z.infer<typeof zFinanceCitEstimate>;

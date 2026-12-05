@@ -6,6 +6,7 @@ import {
   PROJECT_TASK_STORY_POINTS_MAX,
   PROJECT_TASK_STORY_POINTS_MIN,
   type ProjectColumn,
+  type ProjectCustomField,
   type ProjectIssueTemplate,
   type ProjectLabel,
   type ProjectMilestone,
@@ -33,6 +34,7 @@ import {
   type ProjectIssueTriageApplySelection,
 } from './project-issue-triage-card.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
+import { ProjectCustomFieldCardPills, formatCustomFieldValueText } from './project-custom-fields-dialog.tsx';
 import {
   ciStateMessageKey,
   githubCiBadgeVariant,
@@ -702,6 +704,7 @@ function TaskSoftwareMetaBadges({
 function TaskMetaBadges({
   task,
   seats,
+  customFields = [],
   pointsEnabled = false,
   cyclesEnabled = false,
   githubEnabled = false,
@@ -712,6 +715,7 @@ function TaskMetaBadges({
 }: {
   task: ProjectTaskCard;
   seats: readonly ProjectSeat[];
+  customFields?: readonly ProjectCustomField[] | undefined;
   pointsEnabled?: boolean;
   cyclesEnabled?: boolean;
   githubEnabled?: boolean;
@@ -763,6 +767,11 @@ function TaskMetaBadges({
         </Badge>
       )}
       <TaskChecklistBadge steps={task.checklist ?? []} />
+      <ProjectCustomFieldCardPills
+        values={task.customFields ?? []}
+        customFields={customFields}
+        formatDate={(iso) => f.date(iso)}
+      />
       {(task.openBlockerCount ?? 0) > 0 && (
         <Badge variant="warning" className="h-5 gap-1 px-1.5 text-[11px] tabular-nums" data-testid="task-blocked-by-badge">
           <ProjectIcon name="link" className="size-3" />
@@ -860,6 +869,7 @@ function TaskBoardCard({
   task,
   seats,
   customColumns,
+  customFields = [],
   canEdit,
   pointsEnabled,
   cyclesEnabled,
@@ -892,6 +902,7 @@ function TaskBoardCard({
   task: ProjectTaskCard;
   seats: readonly ProjectSeat[];
   customColumns: readonly ProjectColumn[];
+  customFields?: readonly ProjectCustomField[] | undefined;
   canEdit: boolean;
   pointsEnabled: boolean;
   cyclesEnabled: boolean;
@@ -1085,6 +1096,7 @@ function TaskBoardCard({
         <TaskMetaBadges
           task={task}
           seats={seats}
+          customFields={customFields}
           pointsEnabled={pointsEnabled}
           cyclesEnabled={cyclesEnabled}
           githubEnabled={githubEnabled}
@@ -1260,6 +1272,7 @@ export function ProjectBoardView({
   labels = [],
   milestones = [],
   issueTemplates = [],
+  customFields = [],
   defaultSubIssueListMode = 'grouped',
   canEdit,
   includeCancelled,
@@ -1288,6 +1301,7 @@ export function ProjectBoardView({
   labels?: readonly ProjectLabel[] | undefined;
   milestones?: readonly ProjectMilestone[] | undefined;
   issueTemplates?: readonly ProjectIssueTemplate[] | undefined;
+  customFields?: readonly ProjectCustomField[] | undefined;
   defaultSubIssueListMode?: SubIssueListMode | undefined;
   canEdit: boolean;
   includeCancelled: boolean;
@@ -1340,6 +1354,7 @@ export function ProjectBoardView({
   } | null>(null);
 
   const customColumns = customColumnsProp ?? [];
+  const activeCustomFields = customFields.filter((f) => f.archivedAt === null);
   const hasCustomColumns = customColumns.length > 0;
   const buckets = groupBoardTasksByColumn(tasks, customColumns, includeCancelled);
   const listTasks = includeCancelled ? tasks : tasks.filter((item) => item.status !== 'cancelled');
@@ -1604,6 +1619,7 @@ export function ProjectBoardView({
                           task={task}
                           seats={seats}
                           customColumns={customColumns}
+                          customFields={activeCustomFields}
                           canEdit={canEdit}
                           pointsEnabled={pointsEnabled}
                           cyclesEnabled={cyclesEnabled}
@@ -1707,7 +1723,20 @@ export function ProjectBoardView({
           {displayListRows.length === 0 ? (
             <Empty title={t('detail.emptyBoard')} hint={t('detail.emptyBoardHint')} />
           ) : (
-            <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            <div className="overflow-hidden rounded-xl border border-border bg-card">
+              {activeCustomFields.length > 0 && (
+                <div
+                  className="hidden flex-wrap items-center gap-3 border-b border-border bg-muted/30 px-3.5 py-2 text-[11px] font-medium text-muted-foreground sm:flex"
+                  data-testid="list-custom-fields-header"
+                >
+                  {activeCustomFields.map((cf) => (
+                    <span key={cf.id} className="truncate" data-testid={`list-custom-field-col-${cf.id}`}>
+                      {cf.name}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <ul className="divide-y divide-border">
               {displayListRows.map(({ task, isChildRow }, idx) => {
                 const seat = seatDisplay(task.assigneePositionId, seats, tt('rootAssignee'), tt('unknownPosition'));
                 const overdue = isTaskOverdue(task);
@@ -1851,6 +1880,46 @@ export function ProjectBoardView({
                           </Badge>
                         )}
                       </div>
+                      {activeCustomFields.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs">
+                          {activeCustomFields.map((cf) => {
+                            const val = (task.customFields ?? []).find((item) => item.fieldId === cf.id);
+                            const formatted = val
+                              ? formatCustomFieldValueText(
+                                  val,
+                                  cf,
+                                  {
+                                    boolTrue: t('customFields.boolTrue'),
+                                    boolFalse: t('customFields.boolFalse'),
+                                  },
+                                  (iso) => f.date(iso),
+                                )
+                              : null;
+                            if (!formatted) return null;
+                            return (
+                              <span
+                                key={cf.id}
+                                className="inline-flex max-w-full items-center gap-1 text-muted-foreground"
+                                data-testid={`list-custom-field-val-${task.id}-${cf.id}`}
+                              >
+                                <span className="font-medium text-foreground">{cf.name}:</span>
+                                {formatted.url ? (
+                                  <a
+                                    href={formatted.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex min-h-11 items-center truncate rounded text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+                                  >
+                                    {formatted.text}
+                                  </a>
+                                ) : (
+                                  <span className="truncate tabular-nums">{formatted.text}</span>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
@@ -1973,7 +2042,8 @@ export function ProjectBoardView({
                   </li>
                 );
               })}
-            </ul>
+              </ul>
+            </div>
           )}
         </div>
       )}

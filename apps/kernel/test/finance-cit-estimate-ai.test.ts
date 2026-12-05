@@ -18,6 +18,7 @@ const ESTIMATE: FinanceCitEstimate = {
   from: '2026-01-01',
   to: '2026-09-30',
   quarterEnded: true,
+  calendarYear: true,
   empty: false,
   profitYtd: '500000000',
   profitQuarter: '120000000',
@@ -25,6 +26,7 @@ const ESTIMATE: FinanceCitEstimate = {
   estimateYtd: '85000000',
   estimateQuarter: '20400000',
   booked: { debit: '10000000', credit: '60000000', balance: '50000000' },
+  toBook: '25000000',
   notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party'],
 };
 

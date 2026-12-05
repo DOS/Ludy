@@ -1036,6 +1036,13 @@ export const KERNEL_ERROR_CODES = [
   'SAVED_VIEW_INVALID',
   'BULK_UPDATE_EMPTY',
   'BULK_LABEL_CONFLICT',
+  // Projects Pro Wave 13 Slice 2 (#6620).
+  'PROJECT_CUSTOM_FIELDS_MAX',
+  'CUSTOM_FIELD_NOT_FOUND',
+  'CUSTOM_FIELD_ARCHIVED',
+  'CUSTOM_FIELD_VALUE_INVALID',
+  'CUSTOM_FIELD_NAME_TAKEN',
+  'CUSTOM_FIELD_KEY_TAKEN',
   // Projects Public Roadmap (#4399).
   'ROADMAP_ALREADY_LINKED',
   'ROADMAP_ANNOUNCEMENT_ALREADY_PUBLISHED',
@@ -1229,6 +1236,14 @@ export const KERNEL_ERROR_CODES = [
   'CIT_NOT_FOR_COMPANY',
   'CIT_YEAR_UNSUPPORTED',
   'CIT_QUARTER_NOT_STARTED',
+  // The year-end CIT entry (#6710 slice 2): the year must have ended and not be closed to 911, there must be an amount to book, and one entry stands or waits per entity and year.
+  'CIT_FISCAL_YEAR',
+  'CIT_YEAR_NOT_ENDED',
+  'CIT_YEAR_CLOSED',
+  'CIT_NOTHING_TO_BOOK',
+  'CIT_ENTRY_STANDS',
+  'CIT_PROPOSAL_PENDING',
+  'CIT_STALE',
   // The year-end filing file (HTKK) exists only for TT133 books (#5187) ending on a calendar quarter (#1404).
   'STATEMENTS_HTKK_REGIME',
   'STATEMENTS_HTKK_FISCAL_YEAR',
