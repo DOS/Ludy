@@ -734,6 +734,91 @@ suite('the results MCP reads: Social metrics and Ads spend, flags and today (#38
     });
   });
 
+  describe('kernel.mcp.saved_replies', () => {
+    interface RepliesView {
+      replies: Array<{ id: string; title: string; body: string; keywords: string[]; useCount: number }>;
+      truncated: boolean;
+      tainted: true;
+    }
+    // The read serves the reply proposal, so the grant holds the Engage write scope as well (the tool list offers it on those terms; the query refuses any other grant).
+    const asEngage = async (who: string, kind: 'company' | 'member' = 'company', org = orgs.a, scopes = ['ludy.read', 'ludy.engage.write']) => {
+      const base = await as(who, kind, org);
+      return { actor: { ...base.actor, mcp: { ...(base.actor.mcp as NonNullable<UserActor['mcp']>), scopes } } satisfies UserActor, orgId: org };
+    };
+    const replies = async (who = 'owner', org = orgs.a, input: unknown = {}) => runtime.query<RepliesView>('kernel.mcp.saved_replies', input, await asEngage(who, 'company', org));
+    const reply = async (orgId: string, title: string, body: string, keywords: string[] = [], useCount = 0, author: string | null = orgId === orgs.b ? null : (users.owner as string)) => {
+      const id = randomUUID();
+      await sqlAdmin(`INSERT INTO ludy_kernel.saved_reply (org_id, id, title, body, keywords, use_count, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [orgId, id, title, body, keywords, useCount, author]);
+      return id;
+    };
+
+    it('lists the saved replies, the most used first, as id, plain title, body, keywords and use count, and nothing else: not who wrote one, no time, no other org\'s reply', async () => {
+      const shipping = await reply(orgs.a, `Giá${ZWSP} ship\n${CANARY}`, `Phí ship nội thành 20.000đ.${ZWSP}${BEL}\n\n\n\nChào {tên}`, ['giá ship', 'phí vận chuyển'], 5);
+      const hours = await reply(orgs.a, 'Giờ mở cửa', 'Mở cửa 8h đến 17h, thứ Hai đến thứ Bảy.', ['giờ mở cửa'], 9);
+      const unused = await reply(orgs.a, 'Địa chỉ', '12 Nguyễn Huệ, Quận 1.', []);
+      const foreign = await reply(orgs.b, 'Của tổ chức khác', 'Nội dung tổ chức khác', ['khác']);
+      const got = await replies();
+      expect(Object.keys(got).sort()).toEqual(['replies', 'tainted', 'truncated']);
+      expect(got.tainted).toBe(true);
+      expect(got.truncated).toBe(false);
+      expect(got.replies.map((r) => r.id)).toEqual([hours, shipping, unused]);
+      for (const r of got.replies) expect(Object.keys(r).sort()).toEqual(['body', 'id', 'keywords', 'title', 'useCount']);
+      const ship = got.replies[1];
+      expect(ship?.title).toBe(`Giá ship ${CANARY}`);
+      // Line breaks stay, blank-line runs collapse, invisible and control characters go; the placeholder stays as the org wrote it.
+      expect(ship?.body).toBe('Phí ship nội thành 20.000đ.\n\nChào {tên}');
+      expect(ship?.keywords).toEqual(['giá ship', 'phí vận chuyển']);
+      expect(ship?.useCount).toBe(5);
+      const json = JSON.stringify(got);
+      // JSON escapes the body's line breaks, so no control or invisible character survives in the serialized answer.
+      expect(json).not.toMatch(HIDDEN);
+      expect(json).not.toContain(foreign);
+      for (const word of ['created_by', 'createdBy', 'created_at', 'updated', 'org_id']) expect(json, word).not.toContain(word);
+      expect(await replies('admin')).toEqual(got);
+      expect((await replies('foreign', orgs.b)).replies.map((r) => r.id)).toEqual([foreign]);
+    });
+
+    it('filters by every word of `query` in the title, a keyword or the body, with no case and no accents', async () => {
+      const got = await replies('owner', orgs.a, { query: 'GIO mo CUA' });
+      expect(got.replies.map((r) => r.title)).toEqual(['Giờ mở cửa']);
+      expect((await replies('owner', orgs.a, { query: 'vận chuyển' })).replies.map((r) => r.title)).toEqual([`Giá ship ${CANARY}`]);
+      expect((await replies('owner', orgs.a, { query: 'nguyen hue' })).replies.map((r) => r.title)).toEqual(['Địa chỉ']);
+      expect((await replies('owner', orgs.a, { query: 'không có từ này' })).replies).toEqual([]);
+    });
+
+    it('answers an empty list for an org with none, and takes only an optional `query`', async () => {
+      expect(await replies('owner', orgs.c)).toEqual({ replies: [], truncated: false, tainted: true });
+      for (const bad of [{ orgId: orgs.b }, { limit: 1 }, { query: '' }, { query: 'x'.repeat(81) }, { query: 5 }]) expect((await refusal(replies('owner', orgs.a, bad))).status, JSON.stringify(bad)).toBeLessThan(500);
+    });
+
+    it('is for an owner or an admin only: a member or a viewer is refused even on a company grant', async () => {
+      for (const who of ['member', 'viewer']) expect([401, 403], `company grant of ${who}`).toContain((await refusal(replies(who))).status);
+      for (const who of ['owner', 'admin']) await expect(replies(who), who).resolves.toMatchObject({ truncated: false });
+    });
+
+    it('refuses a grant that holds only `ludy.read` (no Engage write scope), a member-bound grant, a browser session and a grant of another org, on the read itself', async () => {
+      const readOnly = await refusal(runtime.query('kernel.mcp.saved_replies', {}, await asEngage('owner', 'company', orgs.a, ['ludy.read'])));
+      expect(readOnly.code).toBe('FORBIDDEN');
+      expect(readOnly.status).toBe(403);
+      for (const who of ['owner', 'admin', 'member', 'viewer']) {
+        const error = await refusal(runtime.query('kernel.mcp.saved_replies', {}, await asEngage(who, 'member')));
+        expect(error.code, `member-bound ${who}`).toBe('FORBIDDEN');
+      }
+      expect((await refusal(runtime.query('kernel.mcp.saved_replies', {}, browser('owner')))).status).toBe(403);
+      const noScope = await refusal(runtime.query('kernel.mcp.saved_replies', {}, await asEngage('owner', 'company', orgs.a, [])));
+      expect(noScope.details).toMatchObject({ rule: 'mcp_scope' });
+      await refusal(runtime.query('kernel.mcp.saved_replies', {}, { actor: (await asEngage('owner')).actor, orgId: orgs.b }));
+    });
+
+    it('stops at 20 replies and says there are more', async () => {
+      for (let i = 0; i < 25; i += 1) await reply(orgs.d, `Mẫu ${String(i).padStart(2, '0')}`, `Nội dung ${i}`);
+      const got = await replies('owner', orgs.d);
+      expect(got.replies).toHaveLength(20);
+      expect(got.truncated).toBe(true);
+      expect((await replies('owner', orgs.d, { query: 'mau 24' })).replies).toHaveLength(1);
+    });
+  });
+
   describe('who may read', () => {
     const calls: Array<[string, unknown]> = [
       ['social.mcp.metrics_summary', {}],

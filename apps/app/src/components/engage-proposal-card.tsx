@@ -9,11 +9,12 @@ import { useFormat } from '../i18n/provider.tsx';
 import type { EngageProposalView } from '@ludy/kernel-contract';
 
 // The screen where the thing the AI asked about can be seen, when there is one.
-function screenOf(kind: string, fields: readonly { key: string; value: string }[]): { to: 'social' | 'ads' | 'bookings'; postId?: string; label: 'engageOpenPost' | 'engageOpenAds' | 'engageOpenBookings' } | null {
+function screenOf(kind: string, fields: readonly { key: string; value: string }[]): { to: 'social' | 'ads' | 'bookings' | 'email'; postId?: string; label: 'engageOpenPost' | 'engageOpenAds' | 'engageOpenBookings' | 'engageOpenEmail' } | null {
   if (kind.startsWith('social.')) {
     const postId = fields.find((f) => f.key === 'postId')?.value;
     return postId ? { to: 'social', postId, label: 'engageOpenPost' } : null;
   }
+  if (kind.startsWith('email.')) return { to: 'email', label: 'engageOpenEmail' };
   if (kind.startsWith('ads.')) return { to: 'ads', label: 'engageOpenAds' };
   if (kind.startsWith('crm.booking_')) return { to: 'bookings', label: 'engageOpenBookings' };
   return null;
@@ -31,6 +32,7 @@ const KIND_KEYS = [
   'crm_booking_cancel',
   'social_post_submit',
   'social_variant_schedule',
+  'email_campaign_schedule',
   'ads_launch_stop',
   'ads_pause_all',
   'ads_object_pause',
@@ -39,9 +41,9 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
-const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due'] as const;
+const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 // The words of the `about` lines (a label outside them cannot arrive: the contract's enum is the same list) and of the states a quote and a launch can be in (a state outside them shows as it is).
 const ABOUT_KEYS = [
@@ -69,11 +71,18 @@ const ABOUT_KEYS = [
   'changeTo',
   'assignee',
   'assigneeState',
+  'campaign',
+  'campaignSubject',
+  'campaignState',
+  'campaignRevision',
+  'campaignAudience',
+  'campaignTopic',
+  'campaignAi',
 ] as const satisfies readonly EngageProposalView['about'][number]['label'][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;
 void ABOUT_KEYS_ARE_ALL;
-const STATE_KEYS = ['draft', 'sent', 'accepted', 'declined', 'superseded', 'queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled', 'applied', 'unclear'] as const;
+const STATE_KEYS = ['draft', 'sent', 'in_review', 'approved', 'scheduled', 'sending', 'paused', 'accepted', 'declined', 'superseded', 'queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled', 'applied', 'unclear'] as const;
 const CHANGE_KINDS = ['resume', 'budget_raise', 'schedule_extend', 'pause', 'archive', 'budget_lower', 'schedule_shorten'] as const;
 const SLOT_KEYS = ['campaign', 'ad_set', 'ad_1', 'ad_2', 'ad_3'] as const;
 const isSlotKey = (value: string): value is (typeof SLOT_KEYS)[number] => (SLOT_KEYS as readonly string[]).includes(value);
@@ -90,8 +99,9 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
   // A booking's current time is shown in the reader's own clock beside the instant, like the proposed time below; a state in words.
   const aboutValue = (a: { label: string; value: string }): string => {
     if (a.label === 'bookingTime' && ISO_INSTANT.test(a.value)) return `${fmt.dateTime(a.value)} (${a.value})`;
-    if ((a.label === 'quoteStatus' || a.label === 'launchState' || a.label === 'changeState') && isStateKey(a.value)) return t(`engageAboutValue.${a.value}`);
+    if ((a.label === 'quoteStatus' || a.label === 'launchState' || a.label === 'changeState' || a.label === 'campaignState') && isStateKey(a.value)) return t(`engageAboutValue.${a.value}`);
     // A resume sets no number or day: the part of the ad it would start again, in words.
+    if (a.label === 'campaignAi' && a.value === 'yes') return t('engageAboutValue.yes');
     if (a.label === 'changeTo' && isSlotKey(a.value)) return t(`engageAboutValue.slot_${a.value}`);
     if (a.label === 'changeKind' && isChangeKind(a.value)) return t(`engageAboutValue.change_${a.value}`);
     // An archived or paused seat: its state in words, so the approver sees the task cannot be given to it.
@@ -121,7 +131,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       <dl className="space-y-2" data-testid="engage-fields">
         {engage.fields.map((f) => (
           <div key={f.key}>
-            <dt className="text-sm text-muted-foreground">{f.key === 'startsAt' && kindKey === 'crm_booking_create' ? t('engageField.bookingStartsAt') : isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
+            <dt className="text-sm text-muted-foreground">{f.key === 'startsAt' && kindKey === 'crm_booking_create' ? t('engageField.bookingStartsAt') : f.key === 'id' && kindKey === 'email_campaign_schedule' ? t('engageField.campaignId') : isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
             {f.long ? (
               // The text a customer will read: whole, in its own block, with its line breaks, as plain text.
               <dd className="mt-1 whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-3 text-base text-foreground" data-testid={`engage-field-${f.key}`}>
@@ -141,6 +151,13 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
           {t('engageFollowUpVisible')}
         </p>
       )}
+      {kindKey === 'email_campaign_schedule' && (
+        // A send reaches real people and cannot be taken back: the approver is told what approving does and, when the AI named no time, that it goes out as soon as they approve.
+        <div className="space-y-1 text-sm text-muted-foreground" data-testid="engage-email-send">
+          <p>{t('engageEmailSends')}</p>
+          {!engage.fields.some((f) => f.key === 'sendAt') && <p data-testid="engage-email-now">{t('engageEmailNow')}</p>}
+        </div>
+      )}
       {client && <p className="text-sm text-muted-foreground">{t('engageWhoAsked', { client: client.client, host: client.host })}</p>}
       {/* What is true now: nothing yet while it waits; once decided, what was decided. */}
       <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground">
@@ -153,6 +170,11 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       )}
       {screen?.to === 'ads' && (
         <Link to="/o/$slug/ads" params={{ slug }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
+          {t(screen.label)}
+        </Link>
+      )}
+      {screen?.to === 'email' && (
+        <Link to="/o/$slug/email" params={{ slug }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
           {t(screen.label)}
         </Link>
       )}

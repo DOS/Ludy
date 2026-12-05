@@ -285,7 +285,7 @@ try {
     return `A ${versionA}, B ${versionB}${expectSigned ? ' (signed)' : ' (unsigned)'}`;
   });
 
-  await step('install-version-a-unsigned-silent', async () => {
+  await step(expectSigned ? 'install-version-a-signed-silent' : 'install-version-a-unsigned-silent', async () => {
     assert(!existsSync(installRoot), `${installRoot} exists before the install (the runner is not clean)`);
     log(`installing ${versionA}`);
     const result = await run(join(installerA, 'LudyDesktop-Setup.exe'), ['--silent'], { timeoutMs: 180_000, env });

@@ -52,6 +52,8 @@ vi.mock('../src/lib/auth.ts', () => ({
   },
   authFailure: (error: { code?: string; message: string }) => ({ message: error.message }),
   authErrorText: (failure: { code?: string; message?: string }) => failure.message ?? failure.code ?? 'error',
+  oauthSignInConfig: () => null,
+  redirectOauthMfa: () => Promise.reject(new Error('not called')),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {

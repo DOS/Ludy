@@ -46,9 +46,9 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
-import { mappedAccounts, maskAccountNumber } from './account-number.ts';
+import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
-import { checkBankLineVoucher, lineMatchFor, lockBankLine, readParties, type StoredBankLine } from './bank-match.ts';
+import { checkBankLineVoucher, lineMatchFor, lockBankLine, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
 import {
   VOUCHER_LABELS,
   VOUCHER_SOURCE,
@@ -61,7 +61,8 @@ import {
 } from './domain/cash-voucher.ts';
 import { loadOpenForeignInvoices, lockFxDocument, lockFxPartyBalance, resolveFxSettlements } from './fx-settlement.ts';
 import { canonical } from './domain/money.ts';
-import { HISTORY_WINDOW, amountCheck, payrollLiabilityCheck } from './domain/anomaly.ts';
+import { HISTORY_WINDOW, amountCheck, isSupplierCashAccount, payrollLiabilityCheck, supplierCashCheck } from './domain/anomaly.ts';
+import { nonCashThreshold } from './domain/non-cash-payment.ts';
 import { learnFromVoucher } from './bank-rules.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -130,12 +131,18 @@ export const openForeignInvoices = defineQuery({
 // a request cannot label its own choice as the suggestion; anything else is the person's own choice.
 async function verifiedMatch(ctx: CommandContext, line: StoredBankLine, partyId: string | null, claimed: BankMatchedBy | undefined): Promise<BankMatchedBy> {
   if (claimed?.kind !== 'suggested' || !partyId) return { kind: 'manual' };
-  // The open-balance reason only decides when no stronger one exists, so its costly query runs only for a claim of it.
-  const { made, invoices } = await lineMatchFor(ctx, line, { status: 'open' }, await readParties(ctx), claimed.reason === 'balance');
+  // The open-balance reason and the two weaker ones (#6649) only decide when no stronger one exists, so their costly reads run only for a claim of one of them.
+  const { made, invoices } = await lineMatchFor(ctx, line, { status: 'open' }, await readParties(ctx), claimed.reason !== undefined && OPEN_READ_REASONS.includes(claimed.reason));
   const suggested = made.suggested;
   if (!suggested || suggested.party.id !== partyId || suggested.reason !== claimed.reason) return { kind: 'manual' };
   const named = claimed.invoice;
-  const invoice = named && invoices.some((i) => i.partyId === partyId && i.series === named.series && i.number === named.number) ? named : undefined;
+  // The invoice of a weak reason is the matcher's own: the one open invoice of the amount (invoice_amount), and none for a sum (#6649); a claim may not name another, since an invoice named here counts as settled once the voucher posts.
+  let invoice: { series: string; number: string } | undefined;
+  if (suggested.reason === 'invoice_amount') {
+    if (named && suggested.invoice && named.series === suggested.invoice.series && named.number === suggested.invoice.number) invoice = named;
+  } else if (suggested.reason !== 'invoices_sum') {
+    if (named && invoices.some((i) => i.partyId === partyId && i.series === named.series && i.number === named.number)) invoice = named;
+  }
   return { kind: 'suggested', reason: suggested.reason, ...(invoice ? { invoice } : {}) };
 }
 
@@ -212,14 +219,46 @@ async function payrollPayableVoucherCheck(
   return payrollLiabilityCheck(activeAccounts);
 }
 
-// The warnings of a voucher when it is asked for (#2419, #2793): a payment far from what the party is usually paid, and on
-// a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment. Judged once, when
-// the voucher is asked for.
+// Whether a party (or any duplicate in its group) is a known supplier in this org/entity: has a purchase document in the
+// voucher's legal entity or a learned vendor account rule (#6644). Only called for cash payments at or above the non-cash
+// threshold when no line already touches 331/15x/6xx.
+async function isSupplierParty(ctx: QueryContext, partyGroupId: string, legalEntityId: string): Promise<boolean> {
+  const { rows } = await sql<{ found: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1
+        FROM ludy_finance.purchase_document d
+        WHERE d.org_id = ${ctx.orgId}
+          AND d.legal_entity_id = ${legalEntityId}
+          AND d.direction = 'purchase'
+          AND d.party_id IN (
+            SELECT x.id FROM ludy_kernel.party x
+            WHERE x.org_id = ${ctx.orgId} AND (x.id = ${partyGroupId} OR x.duplicate_of = ${partyGroupId})
+          )
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM ludy_finance.vendor_account_rule r
+        WHERE r.org_id = ${ctx.orgId}
+          AND r.party_id IN (
+            SELECT x.id FROM ludy_kernel.party x
+            WHERE x.org_id = ${ctx.orgId} AND (x.id = ${partyGroupId} OR x.duplicate_of = ${partyGroupId})
+          )
+      )
+    ) AS found`.execute(ctx.trx);
+  return rows[0]?.found === true;
+}
+
+// The warnings of a voucher when it is asked for (#2419, #2793, #6644): a payment far from what the party is usually
+// paid, on a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment, and a
+// cash payment to a supplier (or on 331/15x/6xx) at or above the dated non-cash threshold. Judged once, when the
+// voucher is asked for.
 async function voucherChecks(
   ctx: QueryContext,
   type: VoucherType,
   date: string,
   partyId: string | null,
+  partyGroupId: string | null,
   lines: ReadonlyArray<{ account: string }>,
   total: string,
   legalEntityId: string,
@@ -234,6 +273,13 @@ async function voucherChecks(
   if (plainVoucher) {
     const payrollFlag = await payrollPayableVoucherCheck(ctx, type, date, lines, legalEntityId);
     if (payrollFlag) checks.push(payrollFlag);
+    if (type === 'cash_payment') {
+      const lineMatches = lines.some((l) => isSupplierCashAccount(l.account));
+      const atOrAboveThreshold = money(total).greaterThanOrEqualTo(money(nonCashThreshold(date).amount));
+      const supplier = !lineMatches && atOrAboveThreshold && partyGroupId !== null ? await isSupplierParty(ctx, partyGroupId, legalEntityId) : false;
+      const supplierCashFlag = supplierCashCheck({ type, date, amount: total, isSupplier: supplier, lines });
+      if (supplierCashFlag) checks.push(supplierCashFlag);
+    }
   }
   return checks;
 }
@@ -269,7 +315,7 @@ export async function buildVoucherProposal(
       partyId !== null &&
       matchedBy.kind === 'manual' &&
       line.counterpartyAccount !== null &&
-      (await mappedAccounts(ctx, line.counterpartyAccount)).length === 0
+      !(await accountNumberIsOwn(ctx, line.counterpartyAccount))
     ) {
       counterpartyAccountMask = maskAccountNumber(line.counterpartyAccount);
     }
@@ -294,7 +340,7 @@ export async function buildVoucherProposal(
   // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
   await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines }, { legalEntityId, date: input.date });
   const total = voucherTotal(input.lines);
-  const checks = [...(await voucherChecks(ctx, input.type, input.date, partyId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
+  const checks = [...(await voucherChecks(ctx, input.type, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
   const built: CashVoucherProposal = {
     type: input.type,
     date: input.date,
@@ -550,7 +596,14 @@ export const recordVoucher = defineCommand({
 // follow. A voucher has at most one entry and that entry at most one reversal, so each voucher is one row.
 export const vouchersList = defineQuery({
   name: 'finance.vouchers.list',
-  input: z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), type: zVoucherType.optional(), before: zVoucherCursor.optional(), legalEntityId: zId.optional() }),
+  input: z.object({
+    from: zLocalDate.optional(),
+    to: zLocalDate.optional(),
+    type: zVoucherType.optional(),
+    partyId: zId.optional(),
+    before: zVoucherCursor.optional(),
+    legalEntityId: zId.optional(),
+  }),
   access: ALL,
   handler: async (ctx, input): Promise<CashVoucherPage> => {
     // The vouchers of one legal entity (#1280).
@@ -589,6 +642,7 @@ export const vouchersList = defineQuery({
     if (input.from) query = query.where('v.voucher_date', '>=', input.from);
     if (input.to) query = query.where('v.voucher_date', '<=', input.to);
     if (input.type) query = query.where('v.voucher_type', '=', input.type);
+    if (input.partyId) query = query.where('v.party_id', '=', input.partyId);
     if (input.before) query = query.where(sql<boolean>`(v.voucher_date, v.id) < (${input.before.date}::date, ${input.before.id}::uuid)`);
     const rows = await query.execute();
     const page = rows.slice(0, VOUCHER_PAGE_SIZE);

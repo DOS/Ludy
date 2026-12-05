@@ -14,7 +14,10 @@ import { keepEntity } from '../lib/legal-entity-choice.ts';
 import {
   connectionAttentionReason,
   einvoiceConnectionReason,
+  emailDomainFailingReason,
   isEInvoiceConnectionNotice,
+  misaConnectionProduct,
+  misaConnectionReason,
   formatRelativeNotificationTime,
   groupSubjectCount,
   notificationApp,
@@ -91,6 +94,12 @@ export function useNotificationLine(wantsTrackerWords = false) {
         // One closed message per reason (#6549); a reason a later version adds reads as the general one. An accountant (`audience`) cannot connect a feed or a provider again, so theirs says to tell the owner
         // or an admin. An e-invoice provider connection has its own closed message per reason (#6557): never the bank feed's words.
         const accountant = n.detail.audience === 'accountant';
+        // A MISA accounting connection (#6694) has one closed message per reason (#6700) that names its product: never the bank feed's or the e-invoice provider's words.
+        const misaProduct = misaConnectionProduct(n.detail);
+        if (misaProduct !== null) {
+          const misaReason = misaConnectionReason(n.detail.reason);
+          return accountant ? t(`text.connection_attention_accountant_misa_${misaReason}`, { product: misaProduct }) : t(`text.connection_attention_misa_${misaReason}`, { product: misaProduct });
+        }
         if (isEInvoiceConnectionNotice(n.detail)) {
           const einvoiceReason = einvoiceConnectionReason(n.detail.reason);
           return accountant ? t(`text.connection_attention_accountant_einvoice_${einvoiceReason}`) : t(`text.connection_attention_einvoice_${einvoiceReason}`);
@@ -158,6 +167,11 @@ export function useNotificationLine(wantsTrackerWords = false) {
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'email.guard_paused':
         return t('text.email_guard_paused');
+      case 'email.domain_failing': {
+        const domain = n.detail.domain ?? '';
+        const reason = emailDomainFailingReason(n.detail.reason);
+        return t(`text.email_domain_failing_${reason}`, { domain });
+      }
       case 'sign.approval_requested':
         return t('text.sign_approval_requested', { round: n.detail.round ?? '1' });
       case 'sign.approval_approved':
@@ -215,6 +229,8 @@ export function useNotificationTitle() {
         return titles('kernel_mcp_engage_reads');
       case 'email.guard_paused':
         return titles('email_guard_paused');
+      case 'email.domain_failing':
+        return titles('email_domain_failing');
       case 'kernel.personal_data_notice':
         return titles('kernel_personal_data_notice');
       case 'finance.bank_attention':
@@ -558,6 +574,23 @@ function useMetadataEntries(item: WorkNotification): MetadataEntry[] {
       label: t('detail.fields.meetings'),
       value: <span className="tabular-nums">{f.number(Number(d.meetings))}</span>,
     });
+  }
+  if (item.kind === 'email.domain_failing') {
+    if (d.domain) {
+      entries.push({
+        key: 'domain',
+        label: t('detail.fields.domain'),
+        value: <span className="font-mono">{d.domain}</span>,
+      });
+    }
+    if (d.reason) {
+      const reason = emailDomainFailingReason(d.reason);
+      entries.push({
+        key: 'reason',
+        label: t('detail.fields.domainFailingReason'),
+        value: t(`detail.fields.domainFailingReason_${reason}`),
+      });
+    }
   }
   if (d.rule) {
     entries.push({ key: 'rule', label: t('detail.fields.rule'), value: d.rule });

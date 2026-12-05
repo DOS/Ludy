@@ -44,6 +44,7 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'kernel.mcp_engage_reads',
   'kernel.telegram_chat_displaced',
   'email.guard_paused',
+  'email.domain_failing',
 ] as const;
 type ShownNotificationKind = KnownNotificationKind | (typeof REQUIRED_NOTIFICATION_KINDS)[number];
 
@@ -67,6 +68,22 @@ export function einvoiceConnectionReason(reason: string | undefined): EInvoiceCo
 }
 // Whether a finance.connection_attention notice is about an e-invoice provider connection (its channel provider id is `einvoice_<adapter>`).
 export const isEInvoiceConnectionNotice = (detail: Record<string, string>): boolean => (detail.provider ?? '').startsWith('einvoice_');
+
+// The MISA accounting connections (#6694): their channel provider ids and the product name the notice shows. Only these two ids, no other `accounting_` one; the id picks the product, never a bank feed's or an e-invoice provider's words.
+export const MISA_CONNECTION_PRODUCTS = { accounting_misa_amis: 'MISA AMIS', accounting_misa_asp: 'MISA ASP' } as const;
+// The reasons of a MISA connection's expiry notice (#6700): the member who connected it is no longer an owner or admin, or the plain expiry; anything else reads as the plain one.
+export const MISA_CONNECTION_REASONS = ['owner_left', 'expired'] as const;
+export type MisaConnectionReason = (typeof MISA_CONNECTION_REASONS)[number];
+export const misaConnectionReason = (reason: string | undefined): MisaConnectionReason => ((MISA_CONNECTION_REASONS as readonly string[]).includes(reason ?? '') ? (reason as MisaConnectionReason) : 'expired');
+export const misaConnectionProduct = (detail: Record<string, string>): (typeof MISA_CONNECTION_PRODUCTS)[keyof typeof MISA_CONNECTION_PRODUCTS] | null =>
+  Object.hasOwn(MISA_CONNECTION_PRODUCTS, detail.provider ?? '') ? MISA_CONNECTION_PRODUCTS[detail.provider as keyof typeof MISA_CONNECTION_PRODUCTS] : null;
+
+// Closed reason codes carried by email.domain_failing (#6612); anything unknown falls back to 'other'.
+export const EMAIL_DOMAIN_FAILING_REASONS = ['dns_unavailable', 'held_elsewhere', 'dns_mismatch'] as const;
+export type EmailDomainFailingReason = (typeof EMAIL_DOMAIN_FAILING_REASONS)[number];
+export function emailDomainFailingReason(reason: string | undefined): EmailDomainFailingReason | 'other' {
+  return (EMAIL_DOMAIN_FAILING_REASONS as readonly string[]).includes(reason ?? '') ? (reason as EmailDomainFailingReason) : 'other';
+}
 
 export type NotificationTarget =
   | { to: 'proposal'; id: string }
@@ -159,6 +176,7 @@ export function notificationTarget(item: {
     case 'kernel.mcp_engage_reads':
       return { to: 'aiConnections' };
     case 'email.guard_paused':
+    case 'email.domain_failing':
       return { to: 'email' };
     case 'sign.approval_requested':
     case 'sign.approval_approved':
@@ -244,7 +262,7 @@ export function parseNotificationsSearch(search: Record<string, unknown>): Notif
 
 const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.original_flagged']);
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
-const ENGAGE_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced', 'email.guard_paused']);
+const ENGAGE_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced', 'email.guard_paused', 'email.domain_failing']);
 const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads']);
 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */

@@ -375,6 +375,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.transcript.download',
       'meetings.speaking_style.get',
       'meetings.sample.status',
+      'meetings.portal_update.source',
     ]);
 
     expect(meetingList.name).toBe('meetings.meeting.list');

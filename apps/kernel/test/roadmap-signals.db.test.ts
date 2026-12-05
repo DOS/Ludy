@@ -1111,6 +1111,16 @@ describe.skipIf(!ADMIN)('Projects #4492: Omnichannel Roadmap Signals (PG17)', ()
     );
     expect(secretSignalAfterErase.rows[0]?.account_label).toBeNull();
 
+    // A person forgotten only through one of its contact points (nothing on the party itself) loses the deal signal's account label too (#6556).
+    const cpEmail = 'only.contact.point@p4492.test';
+    const cpPartyId = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Nguoi Chi Co Lien He', 'person') RETURNING id`, [org2.orgId])).rows[0]!.id;
+    await sqlAdmin(`INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust) VALUES ($1, $2, $3, 'email', $4, 'external')`, [org2.orgId, randomUUID(), cpPartyId, cpEmail]);
+    const cpDeal = await exec2<Deal>(alice2.userId, 'crm.deal.create', { partyId: cpPartyId, title: 'Contact Point Deal', amount: '1000000', expectedClose: null });
+    await exec2(alice2.userId, 'projects.roadmap.signal.create', { boardId: board2.id, roadmapItemId: item2A.id, sourceType: 'crm.deal', sourceId: cpDeal.id });
+    await sqlAdmin(`UPDATE ludy_projects.roadmap_signal SET account_label = 'Nguoi Chi Co Lien He' WHERE org_id = $1 AND source_id = $2`, [org2.orgId, cpDeal.id]);
+    await rt.execute('kernel.personal_data.erase', { value: cpEmail }, { actor: asMfa(owner2.userId), orgId: org2.orgId, idempotencyKey: randomUUID() });
+    expect((await sqlAdmin<{ account_label: string | null }>(`SELECT account_label FROM ludy_projects.roadmap_signal WHERE org_id = $1 AND source_id = $2`, [org2.orgId, cpDeal.id])).rows[0]?.account_label).toBeNull();
+
     // Linking an already-erased party's deal MUST coerce stale explicit accountLabel & skip auto-hydration
     const afterEraseCreate = await exec2<RoadmapSignalCreateResult>(alice2.userId, 'projects.roadmap.signal.create', {
       boardId: board2.id,

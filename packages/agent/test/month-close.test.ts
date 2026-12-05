@@ -19,6 +19,20 @@ describe('monthCloseFactsText and the prompt', () => {
     expect(text).not.toContain('bank');
   });
 
+  it('tells the model about the depreciation item of the month, between the VAT return and the lock, and accepts it in an order (#6643)', () => {
+    expect(MONTH_CLOSE_KEYS.slice(-3)).toEqual(['vat', 'depreciation', 'lock']);
+    const open: MonthCloseFacts = { language: 'en', open: ['lock', 'depreciation', 'vat'] };
+    const lines = monthCloseFactsText(open).split('\n');
+    expect(lines).toHaveLength(4);
+    expect(lines[2]).toMatch(/^- depreciation: .*depreciation of fixed assets.*not posted; .*approves/);
+    expect(lines.findIndex((l) => l.startsWith('- vat:'))).toBeLessThan(lines.findIndex((l) => l.startsWith('- depreciation:')));
+    expect(lines.findIndex((l) => l.startsWith('- depreciation:'))).toBeLessThan(lines.findIndex((l) => l.startsWith('- lock:')));
+    const note = 'Post the depreciation of the assets before the period lock, because the lock stops further changes.';
+    expect(checkMonthCloseNote(open, { note, order: ['vat', 'depreciation', 'lock'] })).toEqual({ kind: 'note', text: note, order: ['vat', 'depreciation', 'lock'] });
+    // An order that drops the new item is refused, as for any other.
+    expect(checkMonthCloseNote(open, { note, order: ['vat', 'lock'] })).toEqual({ kind: 'none', code: 'ORDER' });
+  });
+
   it('tells no count, date, name or amount: not a single digit in what the model is shown', () => {
     for (const language of ['vi', 'en'] as const) {
       const all = { language, open: MONTH_CLOSE_KEYS };

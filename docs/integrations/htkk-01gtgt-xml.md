@@ -66,7 +66,7 @@ Root `HSoThueDTu` in GDT's namespace, `HSoKhaiThue id="ID_1"`, then:
   `xs:nonNegativeInteger` for [22], [40a], [40] and [41], and `xs:boolean` for [21]; an empty number would fail it).
   When `supplementary` items exist (#3541), [26] to [35] and the derived totals [36] to [43] carry the combined figures
   (`input`, `output` and `supplementary`) so the amended return adds up to the dong.
-- No `PLuc` (appendices): the reduced-rate appendix of Decree 174/2025 is not generated, and for supplementary returns
+- No `PLuc` (appendices): the reduced-rate appendix of Decree 174/2025 is not generated in the XML (the Excel working of the same period has a reference worksheet of it, Section II of Mẫu số 01, Phụ lục III: sheet "Bảng kê giảm thuế 8%", #6647, which is not the filed form), and for supplementary returns
   (`loaiTKhai` `B`), `PL01_KHBS` and `PL01_1_KHBS` are omitted (`minOccurs="0"` in `KHBS_01_GTGT_TT80_283.xsd`) until
   live HTKK verification (#332) and original `maGiaoDich` capture exist; the accountant completes `01/KHBS` in HTKK.
 

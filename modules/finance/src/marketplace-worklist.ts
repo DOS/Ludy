@@ -136,7 +136,7 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
         const stored = monthsOf.get(s.id) ?? { months: [], waiting: 0 };
         // The months with something to post, known with the VAT rates (a month of pieces at different rates can net to zero while 33311 is not); a settlement whose sales have a delivery day but no VAT rate row for
         // it waits too (#4303 S3b): the months it waits for, nothing to ask for.
-        const offered = stored.waiting > 0 ? { months: [], gaps: [] } : await offeredMonths(ctx, s.legal_entity_id, stored.months, await separateReturnCached(ctx, s.legal_entity_id, s.period_end, booksCache, maps), vatMemo);
+        const offered = stored.waiting > 0 ? { months: [], gaps: [], reducedOutside: [] } : await offeredMonths(ctx, s.legal_entity_id, stored.months, await separateReturnCached(ctx, s.legal_entity_id, s.period_end, booksCache, maps), vatMemo);
         const m = { months: offered.months, waiting: stored.waiting };
         const vatGaps = offered.gaps;
         if (m.months.length === 0 && m.waiting === 0) continue;
@@ -164,6 +164,7 @@ export const createMarketplaceWorklist = (options: { maps?: Maps; feeClearing?: 
           net: m.waiting > 0 ? '0' : toMoney(sum(m.months.map((x) => x.net))),
           waitingLines: m.waiting,
           waitingVatMonths: vatGaps,
+          ...(m.waiting === 0 && vatGaps.length === 0 && offered.reducedOutside.length > 0 ? { reducedRateOutsideMonths: offered.reducedOutside } : {}),
           ...(spansBooksSwitch ? { spansBooksSwitch: true } : {}),
           proposalId: m.waiting > 0 || vatGaps.length > 0 || spansBooksSwitch ? null : await pendingOf(ctx, 'finance.marketplace_settlement.record', 'settlementId', s.id),
         });

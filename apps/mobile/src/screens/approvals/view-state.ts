@@ -655,6 +655,12 @@ export function shouldShowEngageHiddenBanner(detail: InboxDetail | null): boolea
   return Boolean(detail && !detail.engage && isEngageProposalKind(detail.kind));
 }
 
+// The warnings an Engage card carries on the phone, as i18n keys. A campaign send reaches real people and cannot be taken back; when the AI named no time (no `sendAt` field) it goes out as soon as the approver approves.
+export function engageWarningKeys(detail: InboxDetail | null): Array<'approvals.detail.engageEmailSends' | 'approvals.detail.engageEmailNow'> {
+  if (!detail?.engage || detail.kind !== 'email.campaign_schedule') return [];
+  return detail.engage.fields.some((f) => f.key === 'sendAt') ? ['approvals.detail.engageEmailSends'] : ['approvals.detail.engageEmailSends', 'approvals.detail.engageEmailNow'];
+}
+
 interface SocialActionGuards {
   pendingVariants: SocialPostDetail['variants'];
   singleVariant: SocialPostDetail['variants'][number] | null;

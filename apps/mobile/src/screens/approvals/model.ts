@@ -46,6 +46,7 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'crm.booking_cancel',
   'social.post_submit',
   'social.variant_schedule',
+  'email.campaign_schedule',
   'ads.launch_stop',
   'ads.pause_all',
   'ads.object_pause',
@@ -123,7 +124,7 @@ export interface LiveApprovalsSnapshot {
 export function inferCoworkerKeyFromKind(kind: string): AiCoworkerId {
   if (kind.startsWith('finance.') || kind.startsWith('hr.')) return 'finance';
   if (kind.startsWith('crm.') || kind.startsWith('kernel.conversation_')) return 'sales';
-  if (kind.startsWith('social.') || kind.startsWith('ads.')) return 'marketing';
+  if (kind.startsWith('social.') || kind.startsWith('ads.') || kind.startsWith('email.')) return 'marketing';
   return 'gm';
 }
 

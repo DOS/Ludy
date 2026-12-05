@@ -54,11 +54,12 @@ const facts = (over: Partial<BriefFacts> = {}): BriefFacts => ({
   customer: { partyId: P1, name: 'Công ty Á Châu' },
   deals: [{ id: D1, title: 'Gói kế toán năm', stage: 'Báo giá', amount: '15000000', expectedClose: '2026-12-31' }],
   supplier: null,
+  receivable: null,
   empty: false,
   ...over,
 });
 const status = (over: Partial<BriefStatus> = {}): BriefStatus => ({ enabled: true, reason: null, estimate: null, ...over });
-const EMPTY = facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true });
+const EMPTY = facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true });
 
 function render(data: BriefFacts | undefined, opts: { status?: BriefStatus; meter?: { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop' }; locale?: 'en' | 'vi'; node?: ReactNode } = {}) {
   client.current.clear();
@@ -277,5 +278,99 @@ describe('the answer of Vy', () => {
     );
     expect(paidOnlyHtml).toContain('data-testid="brief-supplier-settled"');
     expect(paidOnlyHtml).toContain(viMessages.meetings.brief.supplierNoPayable);
+  });
+
+  it('renders customer receivables independently of supplier payables (including dual-role parties, overdue badges, and settled state)', () => {
+    expect(render(facts(), { status: status() })).not.toContain('data-testid="brief-receivable"');
+
+    const dualData = facts({
+      previous: null,
+      decisions: [],
+      items: [],
+      deals: [],
+      customer: { partyId: P1, name: 'Công ty Đối tác Sao Mai' },
+      supplier: {
+        partyId: P1,
+        payableCount: 1,
+        payableTotals: [{ currency: 'VND', amount: '12000000' }],
+        omittedCurrencyCount: 0,
+        oldestPayableDate: '2026-10-20',
+        recentBills: [{ id: D1, number: 'PM-201', date: '2026-10-20', total: '12000000', currency: 'VND', paid: false }],
+      },
+      receivable: {
+        partyId: P1,
+        openCount: 2,
+        overdueCount: 1,
+        openTotals: [
+          { currency: 'VND', amount: '25000000' },
+          { currency: 'USD', amount: '800' },
+        ],
+        overdueTotals: [{ currency: 'VND', amount: '15000000' }],
+        omittedCurrencyCount: 2,
+        oldestOverdueDate: '2026-10-10',
+        lastPaidDate: '2026-11-02',
+        recentInvoices: [
+          { id: D1, number: 'BH-303', issuedOn: '2026-11-25', dueOn: '2026-12-25', total: '800', currency: 'USD', status: 'open' },
+          { id: ME, number: 'BH-302', issuedOn: '2026-09-10', dueOn: '2026-10-10', total: '15000000', currency: 'VND', status: 'overdue' },
+          { id: M1, number: 'BH-301', issuedOn: '2026-08-05', dueOn: '2026-09-04', total: '9000000', currency: 'VND', status: 'paid' },
+        ],
+      },
+    });
+
+    const viHtml = render(dualData, { status: status(), locale: 'vi' });
+    expect(viHtml).toContain('data-testid="brief-supplier"');
+    expect(viHtml).toContain('data-testid="brief-receivable"');
+    expect(viHtml).toContain('href="/o/acme/vendors"');
+    expect(viHtml).toContain('href="/o/acme/customers"');
+    expect(viHtml).toContain('href="/o/acme/documents"');
+    expect(viHtml).toContain('Công nợ phải thu và 3 hóa đơn bán ra gần nhất của Công ty Đối tác Sao Mai');
+    expect(viHtml).toContain('vnd:25000000');
+    expect(viHtml).toContain('USD:800');
+    expect(viHtml).toContain('data-testid="brief-receivable-overdue"');
+    expect(viHtml).toContain('vnd:15000000');
+    expect(viHtml).toContain('data-testid="brief-receivable-omitted-currencies"');
+    expect(viHtml).toContain('+2 loại tiền tệ khác');
+    expect(viHtml).toContain('date:2026-10-10');
+    expect(viHtml).toContain('date:2026-11-02');
+    expect(viHtml).toContain('BH-303');
+    expect(viHtml).toContain(viMessages.meetings.brief.invoiceOverdue);
+    expect(viHtml).toContain(viMessages.meetings.brief.invoiceOpen);
+    expect(viHtml).toContain(viMessages.meetings.brief.invoicePaid);
+
+    const enHtml = render(dualData, { status: status(), locale: 'en' });
+    expect(enHtml).toContain('Receivables and last 3 sales invoices of Công ty Đối tác Sao Mai');
+    expect(enHtml).toContain(en.meetings.brief.openCustomers);
+    expect(enHtml).toContain('+2 other currencies');
+    expect(enHtml).toContain(en.meetings.brief.invoiceOverdue);
+    expect(enHtml).toContain(en.meetings.brief.invoiceOpen);
+    expect(enHtml).toContain(en.meetings.brief.invoicePaid);
+
+    const settledHtml = render(
+      facts({
+        previous: null,
+        decisions: [],
+        items: [],
+        deals: [],
+        customer: { partyId: P1, name: 'Công ty Khách X' },
+        receivable: {
+          partyId: P1,
+          openCount: 0,
+          overdueCount: 0,
+          openTotals: [],
+          overdueTotals: [],
+          omittedCurrencyCount: 0,
+          oldestOverdueDate: null,
+          lastPaidDate: '2026-11-15',
+          recentInvoices: [
+            { id: M1, number: 'BH-101', issuedOn: '2026-10-01', dueOn: '2026-10-31', total: '5000000', currency: 'VND', status: 'paid' },
+          ],
+        },
+      }),
+      { status: status(), locale: 'vi' },
+    );
+    expect(settledHtml).not.toContain('data-testid="brief-supplier"');
+    expect(settledHtml).toContain('data-testid="brief-receivable-settled"');
+    expect(settledHtml).toContain(viMessages.meetings.brief.receivableNoOpen);
+    expect(settledHtml).toContain('date:2026-11-15');
   });
 });

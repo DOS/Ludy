@@ -4,7 +4,7 @@
 // emits the same event and, since #6549 (slice 1 of the notice), finance's own dispatch tells the owners and admins (kind `finance.connection_attention`,
 // reached in production from the worker's bank feed cleanup of the event). This is a DELIBERATE change of the case this test was first written for, which
 // said nobody was told. An e-invoice provider connection (`einvoice_*`) is told the same way since #6557 (slice 2): its credential refused or the member who connected it gone, with a
-// closed reason word, reached in production from the worker's own route for that provider. A marketplace connection (`marketplace_*`) is still told by nobody: it is a later slice, after a real marketplace connection exists (#2522).
+// closed reason word, reached in production from the worker's own route for that provider. A MISA accounting connection (`accounting_misa_amis`, `accounting_misa_asp`) is told the same way since #6694, with the plain reason `expired`. A marketplace connection (`marketplace_*`) is still told by nobody: it is a later slice, after a real marketplace connection exists (#2522).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -221,6 +221,46 @@ suite('who is told when a channel connection expires, as it is today (#2524)', (
     expect(await financeDispatch(o.orgId, unknownEvent.id)).toBe(0);
     expect(await noticesOf(o.orgId, id, 'finance.connection_attention')).toEqual([]);
     expect(await noticesOf(o.orgId, unknown, 'finance.connection_attention')).toEqual([]);
+  });
+
+  it.each(['accounting_misa_amis', 'accounting_misa_asp'])('tells the owner and the admin, once, when a %s connection expires (#6694), and nobody else; the kernel handler stays silent', async (provider) => {
+    const o = await org();
+    const id = await connection(o.orgId, o.owner, provider);
+    // The member who connected it left, the only way a MISA connection expires today: the event carries that reason and so does the notice (#6700).
+    const { event, sent } = await expire(o.orgId, id, 'owner_left');
+    expect(event.payload).toEqual({ connection_id: id, provider, reason: 'owner_left' });
+    // The kernel's own dispatch tells ad providers only; finance's tells the owner and the admin.
+    expect(sent).toBe(0);
+    expect(await financeDispatch(o.orgId, event.id)).toBe(2);
+    expect(await financeDispatch(o.orgId, event.id)).toBe(0);
+    const told = await noticesOf(o.orgId, id, 'finance.connection_attention');
+    expect(told.map((n) => n.user_id).sort()).toEqual([o.owner, o.admin].sort());
+    for (const n of told) expect(n.detail).toEqual({ provider, reason: 'owner_left' });
+    expect(await noticesOf(o.orgId, id)).toEqual([]);
+  });
+
+  it('keeps only the closed reason word in the notice of a MISA connection: an unknown reason, or free text, reads as the plain expired (#6700)', async () => {
+    const o = await org();
+    for (const reason of ['token_revoked', 'credentials_refused', 'Lý do tự do của job: không đưa vào thông báo']) {
+      const id = await connection(o.orgId, o.owner, 'accounting_misa_asp');
+      const { event } = await expire(o.orgId, id, reason);
+      expect(await financeDispatch(o.orgId, event.id)).toBe(2);
+      for (const n of await noticesOf(o.orgId, id, 'finance.connection_attention')) expect(n.detail, reason).toEqual({ provider: 'accounting_misa_asp', reason: 'expired' });
+    }
+  });
+
+  it('tells nobody about a MISA connection that was connected again before the notice was written, or about another accounting integration', async () => {
+    const o = await org();
+    const id = await connection(o.orgId, o.owner, 'accounting_misa_amis');
+    const { event } = await expire(o.orgId, id, 'owner_left');
+    await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = $2`, [o.orgId, id]));
+    expect(await financeDispatch(o.orgId, event.id)).toBe(0);
+    // Only the two MISA ids are accepted: no other `accounting_` provider is told.
+    const other = await connection(o.orgId, o.owner, 'accounting_other');
+    const { event: otherEvent } = await expire(o.orgId, other, 'owner_left');
+    expect(await financeDispatch(o.orgId, otherEvent.id)).toBe(0);
+    expect(await noticesOf(o.orgId, id, 'finance.connection_attention')).toEqual([]);
+    expect(await noticesOf(o.orgId, other, 'finance.connection_attention')).toEqual([]);
   });
 
   it.each(['marketplace_lazada', 'marketplace_tiktok_shop', 'marketplace_shopee'])(

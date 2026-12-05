@@ -6,6 +6,7 @@
 // 4) Weekly & monthly (including monthDay: -1) task recurrence, until/times limits, idempotent worker sweep, agent wakeup.
 // 5) Org app-off gating (CROVE / org.app.set), cross-org isolation, viewer/agent blocks, HTTP RPC parity, and PDPL find/erase.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
@@ -955,6 +956,320 @@ suite('projects templates & recurring tasks on PostgreSQL (#2607)', () => {
     const unsupported = await advance(fromDealItem);
     expect(unsupported.reason).toBe('advanced');
     expect(await sourceRefOf(unsupported.createdTaskId as string)).toEqual({ type: 'projects.recurring', id: fromDealItem });
+  });
+
+  it('cleans pre-#6121 custom templates, excludes meeting-supported roadmap tasks on save, stamps pre-cleanup template tasks, and stays idempotent (#6163)', async () => {
+    const owner = await newPerson('tpl6163-owner');
+    const org = await createOrg(rt, asUser(owner.userId), 'Công ty Dọn Mẫu 6163');
+    const otherOwner = await newPerson('tpl6163-other-org');
+    const otherOrg = await createOrg(rt, asUser(otherOwner.userId), 'Công ty Khác 6163');
+
+    const { projectId: sourceProjectId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
+      name: 'Dự án nguồn trước #6121',
+    });
+    const { projectId: cleanProjectId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
+      name: 'Dự án không có việc cuộc họp',
+    });
+    const { projectId: otherOrgProjectId } = await exec<{ projectId: string }>(otherOwner.userId, otherOrg.orgId, 'projects.project.create', {
+      name: 'Dự án tổ chức khác',
+    });
+
+    const seedTask = (targetOrgId: string, title: string, sourceRef: Record<string, string> | null, tainted = false) =>
+      withAdmin(async (c) => (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.task (org_id, title, source, source_ref, created_by_type, tainted, due)
+           VALUES ($1, $2, 'human', $3::jsonb, 'user', $4, '2026-10-05T16:59:00.000Z') RETURNING id`,
+          [targetOrgId, title, sourceRef === null ? null : JSON.stringify(sourceRef), tainted],
+        )
+      ).rows[0]?.id as string);
+
+    const SECRET_ACTION = 'Chốt thưởng riêng tư sau họp #6163';
+    const SECRET_MEETING = 'Ghi chú deal mật sau cuộc họp #6163';
+    const SECRET_RECURRING = 'Việc lặp từ họp kín #6163';
+    const SECRET_ROADMAP = 'Ý tưởng lộ trình từ họp #6163';
+    const SECRET_MERGED_ROADMAP = 'Ý tưởng gộp vào mục họp #6163';
+    const PLAIN_KEEP = 'Thiết kế giao diện công khai';
+    const PLAIN_AI_KEEP = 'Đề xuất AI không từ cuộc họp';
+
+    const boardId = await withAdmin(async (c) => (
+      await c.query<{ id: string }>(
+        `INSERT INTO ludy_projects.roadmap_board (org_id, slug, title, enabled, project_id, created_by)
+         VALUES ($1, $2, 'Lộ trình 6163', false, $3, $4) RETURNING id`,
+        [org.orgId, `tpl-6163-${randomUUID().slice(0, 8)}`, sourceProjectId, owner.userId],
+      )
+    ).rows[0]?.id as string);
+
+    const makeRoadmapItem = (title: string, signalType: 'meetings.meeting' | 'crm.deal' | null, mergedInto?: string) =>
+      withAdmin(async (c) => {
+        const row = await c.query<{ id: string }>(
+          `INSERT INTO ludy_projects.roadmap_item (org_id, board_id, source, public_title, moderation_status, merged_into_item_id)
+           VALUES ($1, $2, 'internal', $3, $4, $5) RETURNING id`,
+          [org.orgId, boardId, title, mergedInto ? 'merged' : 'published', mergedInto ?? null],
+        );
+        const itemId = row.rows[0]!.id;
+        if (signalType !== null) {
+          await c.query(
+            `INSERT INTO ludy_projects.roadmap_signal (org_id, board_id, roadmap_item_id, source_type, source_id, created_by)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [org.orgId, boardId, itemId, signalType, randomUUID(), owner.userId],
+          );
+        }
+        return itemId;
+      });
+
+    const meetingRoadmapItemId = await makeRoadmapItem(SECRET_ROADMAP, 'meetings.meeting');
+    const mergedSourceItemId = await makeRoadmapItem(SECRET_MERGED_ROADMAP, null, meetingRoadmapItemId);
+    const dealRoadmapItemId = await makeRoadmapItem('Mục giao dịch thường', 'crm.deal');
+
+    const directActionTask = await seedTask(org.orgId, SECRET_ACTION, { type: 'meetings.action_item', id: randomUUID() });
+    const directMeetingTask = await seedTask(org.orgId, SECRET_MEETING, { type: 'meetings.meeting', id: randomUUID() });
+    const recurringMeetingTask = await seedTask(org.orgId, SECRET_RECURRING, { type: 'projects.recurring', id: randomUUID(), via: 'meetings.action_item' });
+    // Pre-#6173 roadmap-converted tasks without `via`: one directly supported by a meeting signal, one merged into a meeting-supported item.
+    const roadmapMeetingTask = await seedTask(org.orgId, SECRET_ROADMAP, { type: 'projects.roadmap_item', id: meetingRoadmapItemId });
+    const roadmapMergedTask = await seedTask(org.orgId, SECRET_MERGED_ROADMAP, { type: 'projects.roadmap_item', id: mergedSourceItemId });
+    const roadmapDealTask = await seedTask(org.orgId, 'Mục giao dịch thường', { type: 'projects.roadmap_item', id: dealRoadmapItemId });
+    const plainTask = await seedTask(org.orgId, PLAIN_KEEP, null);
+    const plainAiTask = await seedTask(org.orgId, PLAIN_AI_KEEP, null, true);
+
+    for (const taskId of [
+      directActionTask,
+      directMeetingTask,
+      recurringMeetingTask,
+      roadmapMeetingTask,
+      roadmapMergedTask,
+      roadmapDealTask,
+      plainTask,
+      plainAiTask,
+    ]) {
+      await exec(owner.userId, org.orgId, 'projects.task.add', { projectId: sourceProjectId, taskId });
+    }
+
+    // 1) Save-time guard: projects.template.create excludes all meeting-derived tasks including roadmap items supported by a meetings.meeting signal (even without `via`).
+    const freshSnap = await exec<{ templateId: string; taskCount: number }>(owner.userId, org.orgId, 'projects.template.create', {
+      name: 'Mẫu mới sau #6163',
+      sourceProjectId,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(freshSnap.taskCount).toBe(3);
+    const freshList = await query<ProjectTemplateListResult>(owner.userId, org.orgId, 'projects.template.list', {});
+    const freshSaved = freshList.templates.find((t) => t.id === freshSnap.templateId);
+    expect(freshSaved?.tasks.map((t) => t.title)).toEqual(['Mục giao dịch thường', PLAIN_KEEP, PLAIN_AI_KEEP]);
+
+    // 2) Simulate pre-#6121 custom templates saved from sourceProjectId (mixed, all-meeting, archived), plus non-matching controls (manual, clean project, other org).
+    const preMixed = await exec<{ templateId: string }>(owner.userId, org.orgId, 'projects.template.create', {
+      name: 'Mẫu cũ hỗn hợp',
+      sourceProjectId,
+    });
+    const preAllMeeting = await exec<{ templateId: string }>(owner.userId, org.orgId, 'projects.template.create', {
+      name: 'Mẫu cũ toàn việc họp',
+      sourceProjectId,
+    });
+    const preArchived = await exec<{ templateId: string }>(owner.userId, org.orgId, 'projects.template.create', {
+      name: 'Mẫu cũ đã lưu trữ',
+      sourceProjectId,
+    });
+    await exec(owner.userId, org.orgId, 'projects.template.archive', { templateId: preArchived.templateId });
+
+    const cleanPlainTask = await seedTask(org.orgId, SECRET_ACTION, null);
+    await exec(owner.userId, org.orgId, 'projects.task.add', { projectId: cleanProjectId, taskId: cleanPlainTask });
+    const cleanProjectTpl = await exec<{ templateId: string }>(owner.userId, org.orgId, 'projects.template.create', {
+      name: 'Mẫu dự án thường trùng tên',
+      sourceProjectId: cleanProjectId,
+    });
+
+    const manualTpl = await exec<{ templateId: string }>(owner.userId, org.orgId, 'projects.template.create', {
+      name: 'Mẫu nhập tay',
+      tasks: [{ title: SECRET_ACTION }, { title: PLAIN_KEEP }],
+    });
+
+    const otherOrgTask = await seedTask(otherOrg.orgId, SECRET_ACTION, null);
+    await exec(otherOwner.userId, otherOrg.orgId, 'projects.task.add', { projectId: otherOrgProjectId, taskId: otherOrgTask });
+    const otherOrgTpl = await exec<{ templateId: string }>(otherOwner.userId, otherOrg.orgId, 'projects.template.create', {
+      name: 'Mẫu tổ chức khác',
+      sourceProjectId: otherOrgProjectId,
+    });
+    const otherOrgInstProject = await exec<ProjectCreateFromTemplateResult>(
+      otherOwner.userId,
+      otherOrg.orgId,
+      'projects.project.create_from_template',
+      {
+        templateId: otherOrgTpl.templateId,
+        name: 'Dự án từ mẫu tổ chức khác',
+      },
+    );
+    const otherOrgInstBoard = await query<ProjectBoard>(otherOwner.userId, otherOrg.orgId, 'projects.board', {
+      projectId: otherOrgInstProject.projectId,
+    });
+    const otherOrgInstTask = otherOrgInstBoard.tasks.find((t) => t.title === SECRET_ACTION)!;
+    expect(otherOrgInstTask).toBeDefined();
+
+    const legacyMixedSnapshot = [
+      { title: SECRET_ACTION, description: 'Ghi chú họp nội bộ', dueOffsetDays: 0 },
+      { title: PLAIN_KEEP, description: 'Mô tả hợp lệ', dueOffsetDays: 1 },
+      { title: SECRET_MEETING, dueOffsetDays: 2 },
+      { title: SECRET_RECURRING, dueOffsetDays: 3 },
+      { title: SECRET_ROADMAP, dueOffsetDays: 4 },
+      { title: SECRET_MERGED_ROADMAP, dueOffsetDays: 5 },
+      { title: PLAIN_AI_KEEP, dueOffsetDays: 6, tainted: true },
+    ];
+    await withAdmin(async (c) => {
+      await c.query(`UPDATE ludy_projects.project SET template_tasks = $3::jsonb WHERE org_id = $1 AND id = $2`, [
+        org.orgId,
+        preMixed.templateId,
+        JSON.stringify(legacyMixedSnapshot),
+      ]);
+      await c.query(`UPDATE ludy_projects.project SET template_tasks = $3::jsonb WHERE org_id = $1 AND id = $2`, [
+        org.orgId,
+        preAllMeeting.templateId,
+        JSON.stringify([{ title: SECRET_ACTION }, { title: SECRET_MEETING }]),
+      ]);
+      await c.query(`UPDATE ludy_projects.project SET template_tasks = $3::jsonb WHERE org_id = $1 AND id = $2`, [
+        org.orgId,
+        preArchived.templateId,
+        JSON.stringify([{ title: SECRET_ACTION }, { title: PLAIN_KEEP }]),
+      ]);
+    });
+
+    // Instantiate a project BEFORE cleanup (plus a recurring occurrence and a 2nd-hop template -> project chain).
+    const preCleanupProject = await exec<ProjectCreateFromTemplateResult>(owner.userId, org.orgId, 'projects.project.create_from_template', {
+      templateId: preMixed.templateId,
+      name: 'Dự án tạo trước khi dọn',
+    });
+    const preBoard = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', { projectId: preCleanupProject.projectId });
+    const preInstSecretTask = preBoard.tasks.find((t) => t.title === SECRET_ACTION)!;
+    const preInstPlainTask = preBoard.tasks.find((t) => t.title === PLAIN_KEEP)!;
+    expect(preInstSecretTask).toBeDefined();
+    expect(preInstPlainTask).toBeDefined();
+
+    // Unmarked recurring occurrence of the pre-cleanup instantiated task.
+    const preInstRecurringId = await seedTask(org.orgId, SECRET_ACTION, { type: 'projects.recurring', id: preInstSecretTask.id });
+
+    // Second-hop pre-#6121 template saved from preCleanupProject and instantiated into hop2Project before cleanup.
+    const hop2Tpl = await exec<{ templateId: string }>(owner.userId, org.orgId, 'projects.template.create', {
+      name: 'Mẫu tầng hai',
+      sourceProjectId: preCleanupProject.projectId,
+    });
+    await withAdmin(async (c) => {
+      await c.query(`UPDATE ludy_projects.project SET template_tasks = $3::jsonb WHERE org_id = $1 AND id = $2`, [
+        org.orgId,
+        hop2Tpl.templateId,
+        JSON.stringify([{ title: SECRET_ACTION }, { title: PLAIN_KEEP }]),
+      ]);
+    });
+    const hop2Project = await exec<ProjectCreateFromTemplateResult>(owner.userId, org.orgId, 'projects.project.create_from_template', {
+      templateId: hop2Tpl.templateId,
+      name: 'Dự án tầng hai',
+    });
+    const hop2Board = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', { projectId: hop2Project.projectId });
+    const hop2SecretTask = hop2Board.tasks.find((t) => t.title === SECRET_ACTION)!;
+
+    // 3) Run the #6163 cleanup migration and verify results.
+    const cleanupSql = readFileSync(`${MIGRATIONS}/20270502130000_ludy_projects_template_meeting_title_cleanup.sql`, 'utf8');
+    await withAdmin(async (c) => {
+      await c.query(cleanupSql);
+    });
+
+    const afterList = await query<ProjectTemplateListResult>(owner.userId, org.orgId, 'projects.template.list', {
+      includeArchived: true,
+    });
+    const cleanedMixed = afterList.templates.find((t) => t.id === preMixed.templateId);
+    expect(cleanedMixed?.tasks).toEqual([
+      { title: PLAIN_KEEP, description: 'Mô tả hợp lệ', dueOffsetDays: 1 },
+      { title: PLAIN_AI_KEEP, dueOffsetDays: 6, tainted: true },
+    ]);
+    expect(afterList.templates.find((t) => t.id === preAllMeeting.templateId)?.tasks).toEqual([]);
+    expect(afterList.templates.find((t) => t.id === preArchived.templateId)?.tasks).toEqual([{ title: PLAIN_KEEP }]);
+    expect(afterList.templates.find((t) => t.id === hop2Tpl.templateId)?.tasks).toEqual([{ title: PLAIN_KEEP }]);
+
+    // Manual, clean-project, and cross-org templates are untouched.
+    expect(afterList.templates.find((t) => t.id === manualTpl.templateId)?.tasks.map((t) => t.title)).toEqual([
+      SECRET_ACTION,
+      PLAIN_KEEP,
+    ]);
+    expect(afterList.templates.find((t) => t.id === cleanProjectTpl.templateId)?.tasks.map((t) => t.title)).toEqual([
+      SECRET_ACTION,
+    ]);
+    const otherOrgList = await query<ProjectTemplateListResult>(otherOwner.userId, otherOrg.orgId, 'projects.template.list', {});
+    expect(otherOrgList.templates.find((t) => t.id === otherOrgTpl.templateId)?.tasks.map((t) => t.title)).toEqual([
+      SECRET_ACTION,
+    ]);
+
+    // Pre-cleanup instantiated meeting tasks (hop 1, recurring occurrence, and hop 2) carry source_ref.via; plain task has none.
+    const sourceRefOf = (targetOrgId: string, taskId: string) =>
+      withAdmin(async (c) => (
+        await c.query<{ source_ref: Record<string, string> | null }>('SELECT source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [
+          targetOrgId,
+          taskId,
+        ])
+      ).rows[0]?.source_ref ?? null);
+    expect(await sourceRefOf(org.orgId, preInstSecretTask.id)).toEqual({
+      type: 'projects.project',
+      id: preMixed.templateId,
+      via: 'meetings.action_item',
+    });
+    expect(await sourceRefOf(org.orgId, preInstRecurringId)).toEqual({
+      type: 'projects.recurring',
+      id: preInstSecretTask.id,
+      via: 'meetings.action_item',
+    });
+    expect(await sourceRefOf(org.orgId, hop2SecretTask.id)).toEqual({
+      type: 'projects.project',
+      id: hop2Tpl.templateId,
+      via: 'meetings.action_item',
+    });
+    expect(await sourceRefOf(org.orgId, preInstPlainTask.id)).toEqual({
+      type: 'projects.project',
+      id: preMixed.templateId,
+    });
+    expect(await sourceRefOf(otherOrg.orgId, otherOrgInstTask.id)).toEqual({
+      type: 'projects.project',
+      id: otherOrgTpl.templateId,
+    });
+
+    // 4) Idempotency: running the migration again touches zero rows (updated_at unchanged on template and task).
+    const stampsBefore = await withAdmin(async (c) => {
+      const tplStamp = (
+        await c.query<{ updated_at: Date }>('SELECT updated_at FROM ludy_projects.project WHERE org_id = $1 AND id = $2', [
+          org.orgId,
+          preMixed.templateId,
+        ])
+      ).rows[0]!.updated_at.toISOString();
+      const taskStamp = (
+        await c.query<{ updated_at: Date }>('SELECT updated_at FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [
+          org.orgId,
+          preInstSecretTask.id,
+        ])
+      ).rows[0]!.updated_at.toISOString();
+      return { tplStamp, taskStamp };
+    });
+    await withAdmin(async (c) => {
+      await c.query(cleanupSql);
+    });
+    const stampsAfter = await withAdmin(async (c) => {
+      const tplStamp = (
+        await c.query<{ updated_at: Date }>('SELECT updated_at FROM ludy_projects.project WHERE org_id = $1 AND id = $2', [
+          org.orgId,
+          preMixed.templateId,
+        ])
+      ).rows[0]!.updated_at.toISOString();
+      const taskStamp = (
+        await c.query<{ updated_at: Date }>('SELECT updated_at FROM ludy_kernel.task WHERE org_id = $1 AND id = $2', [
+          org.orgId,
+          preInstSecretTask.id,
+        ])
+      ).rows[0]!.updated_at.toISOString();
+      return { tplStamp, taskStamp };
+    });
+    expect(stampsAfter).toEqual(stampsBefore);
+
+    // 5) Post-cleanup instantiation creates only the surviving non-meeting tasks (never any scrubbed meeting wording).
+    const postCleanupProject = await exec<ProjectCreateFromTemplateResult>(owner.userId, org.orgId, 'projects.project.create_from_template', {
+      templateId: preMixed.templateId,
+      name: 'Dự án tạo sau khi dọn',
+    });
+    const postBoard = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', { projectId: postCleanupProject.projectId });
+    expect(postBoard.tasks.map((t) => t.title)).toEqual([PLAIN_KEEP, PLAIN_AI_KEEP]);
+    expect(JSON.stringify(postBoard)).not.toContain('#6163');
   });
 
   it('aborts recurring advance cleanly when assignee_position_id changes concurrently before project lock and succeeds on retry', async () => {

@@ -18,6 +18,8 @@ vi.mock('../src/lib/auth.ts', () => ({
   auth: () => ({ mfa: { listFactors: () => Promise.reject(new Error('not fetched')) } }),
   authErrorText: (e: unknown) => String(e),
   authFailure: (e: unknown) => e,
+  oauthSignInConfig: () => null,
+  redirectOauthMfa: () => Promise.reject(new Error('not called')),
   verifySecondFactor: () => Promise.reject(new Error('not called')),
 }));
 
