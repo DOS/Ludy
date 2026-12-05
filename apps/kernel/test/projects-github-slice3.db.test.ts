@@ -242,6 +242,26 @@ suite('ludy_projects GitHub Sync Slice 3 (#6488, ADR-0065 D3)', () => {
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
 
+  async function seedTaskLease(orgId: string, createdBy: string, taskId: string): Promise<string> {
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, max_risk, status, created_by)
+       VALUES ($1, $2, 'finance.chief_accountant', $3, 'org_chart', 'R1', 'active', $4)`,
+      [orgId, agentId, `Agent-${agentId.slice(0, 8)}`, createdBy],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at)
+       VALUES ($1, $2, $3, 'projects', 'running', false, now(), now() + interval '30 minutes')`,
+      [orgId, runId, agentId],
+    );
+    await rows(
+      `UPDATE ludy_kernel.task SET checkout_run_id = $2, lock_expires_at = now() + interval '10 minutes' WHERE org_id = $1 AND id = $3`,
+      [orgId, runId, taskId],
+    );
+    return runId;
+  }
+
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN as string });
     await root.connect();
@@ -590,25 +610,7 @@ suite('ludy_projects GitHub Sync Slice 3 (#6488, ADR-0065 D3)', () => {
       org.slug,
     );
 
-    const agentRes = await runtime.execute<{ agentId: string; positionId: string }>(
-      'kernel.agent.create',
-      { name: 'Worker Bot' },
-      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    await runtime.execute(
-      'kernel.agent.enable',
-      { agentId: agentRes.agentId, actor: owner.userId },
-      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    const runId = randomUUID();
-    await rows(
-      `INSERT INTO ludy_kernel.ai_run (id, org_id, agent_id, trigger, status) VALUES ($1, $2, $3, 'manual', 'running')`,
-      [runId, org.orgId, agentRes.agentId],
-    );
-    await rows(
-      `UPDATE ludy_kernel.task SET checkout_run_id = $2, lock_expires_at = now() + interval '10 minutes' WHERE org_id = $1 AND id = $3`,
-      [org.orgId, runId, tLeased],
-    );
+    await seedTaskLease(org.orgId, owner.userId, tLeased);
 
     await sendPatHook('issues', {
       action: 'reopened',
@@ -965,25 +967,7 @@ suite('ludy_projects GitHub Sync Slice 3 (#6488, ADR-0065 D3)', () => {
       { projectId: publicProjId, title: 'Checked out create issue guard', assigneePositionId: null },
       { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
-    const agent2 = await runtime.execute<{ agentId: string }>(
-      'kernel.agent.create',
-      { name: 'Create Issue Guard Bot' },
-      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    await runtime.execute(
-      'kernel.agent.enable',
-      { agentId: agent2.agentId, actor: owner.userId },
-      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
-    );
-    const run2Id = randomUUID();
-    await rows(
-      `INSERT INTO ludy_kernel.ai_run (id, org_id, agent_id, trigger, status) VALUES ($1, $2, $3, 'manual', 'running')`,
-      [run2Id, org.orgId, agent2.agentId],
-    );
-    await rows(
-      `UPDATE ludy_kernel.task SET checkout_run_id = $2, lock_expires_at = now() + interval '10 minutes' WHERE org_id = $1 AND id = $3`,
-      [org.orgId, run2Id, tLeasedCreate],
-    );
+    await seedTaskLease(org.orgId, owner.userId, tLeasedCreate);
     const leasedCreateRes = await rpc(
       'projects/github/createIssue',
       member,
