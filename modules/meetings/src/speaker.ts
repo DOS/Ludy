@@ -4,7 +4,7 @@
 // (the recorder and the readers they added, by display name) and the label must still be on a draft line. This file never reads a member's private Vy result. The helpers
 // below are shared with the suggestions query.
 import { sql } from 'kysely';
-import { TRANSCRIPT_SPEAKER_MAX, zSpeakerName, zSpeakerNamed } from '@ludy/kernel-contract';
+import { cleanSpeakerName, zSpeakerName, zSpeakerNamed } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { plainName } from './plain-name.ts';
 import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
@@ -24,10 +24,7 @@ export async function attendeeNames(ctx: CommandContext | QueryContext, meetingI
 
 // A display name as the summary run is told it and a speaker is named after it: one line, control and invisible characters turned into spaces, at most the label's 80 characters. The agent's own
 // cleaning of the names it offers gives the same text, so what Vy suggests and what is compared here match; a name that is empty or too long is no name.
-export function cleanName(raw: string | null | undefined): string {
-  const name = (raw ?? '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim();
-  return Array.from(name).length > TRANSCRIPT_SPEAKER_MAX ? '' : name;
-}
+export const cleanName = cleanSpeakerName;
 
 // The distinct speaker labels the recorder's DRAFT lines carry now (a published line is never renamed here).
 export async function draftLabels(ctx: CommandContext | QueryContext, meetingId: string): Promise<Set<string>> {
@@ -42,9 +39,9 @@ export async function draftLabels(ctx: CommandContext | QueryContext, meetingId:
   return new Set(rows.map((r) => r.speaker_label));
 }
 
-// The recorder's click: every DRAFT line of the meeting that carries the label takes the attendee's name as its speaker, as a correction (the lines are marked corrected). The name must be
-// one of the meeting's people and the label must still be on a draft line; nothing renames anyone without this click, a published line is never touched, and the audit names the meeting
-// and a count, never a name.
+// The recorder's click (#3502, #6565): every DRAFT line of the meeting that carries the label takes the cleaned display name (attendee, linked CRM contact, or guest) as its speaker, as a
+// correction (the lines are marked corrected). Merging onto another speaker's existing label requires explicit `confirmMerge: true`; published lines are never touched, and the audit names the
+// meeting and a count, never a name.
 export const speakerName = defineCommand({
   name: 'meetings.speaker.name',
   input: zSpeakerName,
@@ -56,16 +53,28 @@ export const speakerName = defineCommand({
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can name its speakers');
+    const nextName = cleanName(input.name);
+    if (nextName === '') throw new DomainError('SPEAKER_NAME_INVALID', 422, 'Speaker name must be 1 to 80 visible characters');
     // Lock order matches meetings.transcript.redact (#6200):
     // hold the meeting row FOR NO KEY UPDATE before reading draft labels and locking segments in id order.
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    const people = await attendeeNames(ctx, input.meetingId, userId);
-    if (!people.some((p) => p.name === input.name)) throw new DomainError('SPEAKER_NOT_ATTENDEE', 409, 'This name is not one of the people in the meeting');
-    // Another speaker already has this name: the click would merge two speakers' lines under one label, which cannot be undone. A person who means it renames the lines by hand.
     const labels = await draftLabels(ctx, input.meetingId);
     if (!labels.has(input.label)) throw new DomainError('SPEAKER_LABEL_GONE', 409, 'No draft line has this speaker any more');
-    if ([...labels].some((l) => l !== input.label && plainName(l) === plainName(input.name)) || plainName(input.label) === plainName(input.name)) {
+    if (input.label === nextName) throw new DomainError('SPEAKER_NAME_UNCHANGED', 409, 'This speaker already has this name');
+    // Another speaker already has this name: merging two speakers' lines requires explicit confirmMerge: true (#6565).
+    if ([...labels].some((l) => l !== input.label && plainName(l) === plainName(nextName)) && input.confirmMerge !== true) {
       throw new DomainError('SPEAKER_NAME_TAKEN', 409, 'Another speaker of this meeting already has this name');
+    }
+    const { rows: detected } = await sql<{ label_adds_pii: boolean }>`
+      SELECT
+        (SELECT count(*)::int FROM ludy_kernel.text_detect(${nextName}::text))
+        > (SELECT count(*)::int FROM ludy_kernel.text_detect(${input.label}::text)) AS label_adds_pii`.execute(ctx.trx);
+    if (detected[0]?.label_adds_pii) {
+      throw new DomainError(
+        'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA',
+        422,
+        'Corrected text cannot add new personal data such as an email, phone number, or ID number',
+      );
     }
     const targets = await ctx.trx
       .selectFrom('ludy_meetings.transcript_segment')
@@ -81,7 +90,7 @@ export const speakerName = defineCommand({
     const targetIds = targets.map((row) => row.id);
     const renamed = await ctx.trx
       .updateTable('ludy_meetings.transcript_segment')
-      .set({ speaker_label: input.name, corrected: true, updated_at: sql<Date>`pg_catalog.now()` })
+      .set({ speaker_label: nextName, corrected: true, updated_at: sql<Date>`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
@@ -90,7 +99,7 @@ export const speakerName = defineCommand({
       .execute();
     if (renamed.length === 0) throw new DomainError('SPEAKER_LABEL_GONE', 409, 'No draft line has this speaker any more');
     ctx.audit({ meetingId: input.meetingId, lines: renamed.length });
-    return zSpeakerNamed.parse({ meetingId: input.meetingId, label: input.label, name: input.name, lines: renamed.length });
+    return zSpeakerNamed.parse({ meetingId: input.meetingId, label: input.label, name: nextName, lines: renamed.length });
   },
 });
 

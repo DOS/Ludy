@@ -8,10 +8,13 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  TRANSCRIPT_TEXT_MAX,
   transcriptSourceText,
   zMeetingRef,
   zTranscriptCorrect,
   zTranscriptDraftStore,
+  zTranscriptMergeLines,
+  zTranscriptMergedLines,
   type Transcript,
   type TranscriptSegmentInput,
   type TranscriptStage,
@@ -203,6 +206,131 @@ export const transcriptCorrect = defineCommand({
     const labelChanged = input.speakerLabel !== undefined;
     ctx.audit({ segmentId: input.segmentId, meetingId: segment.meeting_id, textChanged, labelChanged });
     return { segmentId: input.segmentId, corrected: true as const };
+  },
+});
+
+export const transcriptMergeLines = defineCommand({
+  name: 'meetings.transcript.merge_lines',
+  input: zTranscriptMergeLines,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ROLES,
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx.actor);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can merge transcript lines');
+    if (input.firstSegmentId === input.secondSegmentId) {
+      throw new DomainError('TRANSCRIPT_MERGE_NOT_ADJACENT', 409, 'Only two adjacent draft lines in order can be merged');
+    }
+    // Hold the meeting row before reading or locking segments, matching transcript.redact and speaker.name (#6200).
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const ordered = await ctx.trx
+      .selectFrom('ludy_meetings.transcript_segment')
+      .select(['id', sql<number>`pg_catalog.floor(start_seconds)::int`.as('start_floor')])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .orderBy('start_seconds')
+      .orderBy('id')
+      .execute();
+    const firstIdx = ordered.findIndex((r) => r.id === input.firstSegmentId);
+    const secondIdx = ordered.findIndex((r) => r.id === input.secondSegmentId);
+    if (firstIdx < 0 || secondIdx < 0) {
+      const existing = await ctx.trx
+        .selectFrom('ludy_meetings.transcript_segment')
+        .select(['id', 'stage'])
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where('id', 'in', [input.firstSegmentId, input.secondSegmentId])
+        .execute();
+      if (existing.some((r) => r.stage === 'published')) {
+        throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only the lines of a draft transcript can be merged');
+      }
+      throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+    }
+    if (secondIdx !== firstIdx + 1) {
+      throw new DomainError('TRANSCRIPT_MERGE_NOT_ADJACENT', 409, 'Only two adjacent draft lines in order can be merged');
+    }
+    const lockIds = [input.firstSegmentId, input.secondSegmentId].sort();
+    const locked = await ctx.trx
+      .selectFrom('ludy_meetings.transcript_segment')
+      .select(['id', sql<string>`start_seconds::text`.as('start_seconds'), sql<string>`end_seconds::text`.as('end_seconds'), 'speaker_label', 'text', 'tainted', 'source_run_id', 'source'])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .where(sql<boolean>`id = ANY(${sql.val(lockIds)}::uuid[])`)
+      .orderBy('id')
+      .forUpdate()
+      .execute();
+    const first = locked.find((r) => r.id === input.firstSegmentId);
+    const second = locked.find((r) => r.id === input.secondSegmentId);
+    if (!first || !second) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+    if (first.speaker_label !== second.speaker_label && input.confirmDifferentSpeaker !== true) {
+      throw new DomainError('TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS', 409, 'These two lines have different speakers; confirm to merge them under the first speaker');
+    }
+    const firstFloor = Math.floor(Number(first.start_seconds));
+    const secondFloor = Math.floor(Number(second.start_seconds));
+    if (secondFloor !== firstFloor && !ordered.some((r) => r.id !== second.id && r.start_floor === secondFloor)) {
+      const chapter = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_chapter')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where('stage', '=', 'draft')
+        .where('start_seconds', '=', secondFloor)
+        .limit(1)
+        .executeTakeFirst();
+      if (chapter) {
+        throw new DomainError('TRANSCRIPT_MERGE_CHAPTER_ANCHOR', 409, 'A draft chapter starts at the second line; move or remove that chapter before merging');
+      }
+    }
+    const mergedText = `${first.text.trim()} ${second.text.trim()}`.trim();
+    if (mergedText.length === 0 || Array.from(mergedText).length > TRANSCRIPT_TEXT_MAX) {
+      throw new DomainError('TRANSCRIPT_TEXT_TOO_LONG', 422, 'The merged line would be longer than a transcript line may be');
+    }
+    const startSecondsStr = first.start_seconds;
+    const endSecondsStr = Number(second.end_seconds) >= Number(first.end_seconds) ? second.end_seconds : first.end_seconds;
+    const mergedSource = first.source !== 'ludy' ? first.source : second.source;
+    const mergedSourceRunId = first.source_run_id ?? second.source_run_id ?? null;
+    // The taint trigger requires tainted = true whenever source !== 'ludy' or source_run_id IS NOT NULL on INSERT.
+    const mergedTainted = first.tainted || second.tainted || mergedSource !== 'ludy' || mergedSourceRunId !== null;
+    const deleted = await ctx.trx
+      .deleteFrom('ludy_meetings.transcript_segment')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'draft')
+      .where(sql<boolean>`id = ANY(${sql.val(lockIds)}::uuid[])`)
+      .returning('id')
+      .execute();
+    if (deleted.length !== 2) throw new DomainError('TRANSCRIPT_SEGMENT_NOT_FOUND', 404, 'Transcript segment not found');
+    const inserted = await ctx.trx
+      .insertInto('ludy_meetings.transcript_segment')
+      .values({
+        org_id: ctx.orgId,
+        meeting_id: input.meetingId,
+        start_seconds: startSecondsStr,
+        end_seconds: endSecondsStr,
+        speaker_label: first.speaker_label,
+        text: mergedText,
+        stage: 'draft',
+        corrected: true,
+        tainted: mergedTainted,
+        source: mergedSource,
+        ...(mergedSourceRunId === null ? {} : { source_run_id: mergedSourceRunId }),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    ctx.audit({ meetingId: input.meetingId, mergedSegmentId: inserted.id, removedSegmentIds: [first.id, second.id] });
+    return zTranscriptMergedLines.parse({
+      meetingId: input.meetingId,
+      mergedSegmentId: inserted.id,
+      removedSegmentIds: [first.id, second.id],
+      startSeconds: Number(startSecondsStr),
+      endSeconds: Number(endSecondsStr),
+      speakerLabel: first.speaker_label,
+      text: mergedText,
+    });
   },
 });
 

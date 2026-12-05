@@ -5,6 +5,7 @@ import { zCaptureStart } from './meeting-capture.ts';
 import { zMinutesTemplateCopy } from './meeting-minutes-templates.ts';
 import { SECTIONS_MAX, zBuiltInSummaryTemplate, zMeetingSummaryTemplate, zSectionEntry } from './meeting-templates.ts';
 import { MEETING_LABELS_MAX, zLabelValue } from './meeting-labels.ts';
+import { INVISIBLE_PATTERN } from './invisible-chars.ts';
 import { zPlaceValue } from './meeting-place.ts';
 import { zId } from './schemas.ts';
 
@@ -545,6 +546,27 @@ export const zTranscriptCorrect = z
   .refine((v) => v.text !== undefined || v.speakerLabel !== undefined, { message: 'name a text or a speaker label to correct' });
 export const zTranscriptCorrected = z.strictObject({ segmentId: zId, corrected: z.literal(true) });
 
+// Merge two adjacent draft transcript lines into one (#6565): keeps the first line's startSeconds and speaker label, the second line's endSeconds, and joins text with one space.
+export const zTranscriptMergeLines = z
+  .strictObject({
+    meetingId: zId,
+    firstSegmentId: zId,
+    secondSegmentId: zId,
+    confirmDifferentSpeaker: z.boolean().optional(),
+  })
+  .refine((v) => v.firstSegmentId !== v.secondSegmentId, { message: 'choose two different draft segments to merge' });
+export type TranscriptMergeLines = z.infer<typeof zTranscriptMergeLines>;
+export const zTranscriptMergedLines = z.strictObject({
+  meetingId: zId,
+  mergedSegmentId: zId,
+  removedSegmentIds: z.tuple([zId, zId]),
+  startSeconds: z.number().min(0).max(86_400),
+  endSeconds: z.number().min(0).max(86_400),
+  speakerLabel: z.string(),
+  text: z.string(),
+});
+export type TranscriptMergedLines = z.infer<typeof zTranscriptMergedLines>;
+
 // "Sửa ở mọi dòng" (#6190, slice 1): after the recorder fixes a misheard word on one draft line, the other lines of the same draft that hold the same word can be fixed in one go. The word is a plain
 // string (no pattern language), matched whole-word and exactly as typed (case, tone marks and all) by code in the module; the recorder ticks the lines and the command rewrites exactly those.
 export const TRANSCRIPT_WORD_MAX = 80;
@@ -1062,11 +1084,38 @@ export function withSourceKey(body: string, sourceKey: string): string {
 export const zSpeakerSuggestionsInput = z.strictObject({ meetingId: zId, runId: zId });
 export const zSpeakerSuggestions = z.strictObject({ meetingId: zId, runId: zId, suggestions: z.array(zSpeakerSuggestion).max(SPEAKER_SUGGESTIONS_MAX) });
 export type SpeakerSuggestions = z.infer<typeof zSpeakerSuggestions>;
-// The recorder's click: the draft lines that carry `label` take `name` for their speaker. The name must be one of the meeting's people; nothing of Vy's is needed.
+const SPEAKER_INVISIBLE_RE = new RegExp(INVISIBLE_PATTERN, 'gu');
+const SPEAKER_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/** Cleans a speaker display name: single line, invisible/control/lone-surrogate characters turned into spaces, collapsed, max TRANSCRIPT_SPEAKER_MAX code points. */
+export function cleanSpeakerName(raw: string | null | undefined): string {
+  const name = (raw ?? '')
+    .replace(SPEAKER_LONE_SURROGATE_RE, ' ')
+    .replace(SPEAKER_INVISIBLE_RE, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return Array.from(name).length > TRANSCRIPT_SPEAKER_MAX ? '' : name;
+}
+
+/** Folds a speaker name for collision checks ("Nguyễn Văn Nam" and "nguyen van nam" match). */
+export function plainSpeakerName(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// The recorder's click (#3502, #6565): the draft lines that carry `label` take `name` for their speaker (an attendee, a linked contact, or a guest display name). Merging onto an existing label requires `confirmMerge: true`.
 export const zSpeakerName = z.strictObject({
   meetingId: zId,
   label: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
-  name: z.string().min(1).max(TRANSCRIPT_SPEAKER_MAX),
+  name: z.string().trim().min(1).max(TRANSCRIPT_SPEAKER_MAX * 2),
+  confirmMerge: z.boolean().optional(),
 });
 export const zSpeakerNamed = z.strictObject({ meetingId: zId, label: z.string(), name: z.string(), lines: z.number().int().min(1) });
 
