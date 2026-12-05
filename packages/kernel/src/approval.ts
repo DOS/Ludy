@@ -163,7 +163,8 @@ export function liveApprovalCommands(): string[] {
 // that only stop or reduce spend; E4 #3863, ENGAGE_PROPOSALS) were given their approval policy.
 // 19: the proposal-only twin that cancels a queued change of a running ad that would start or raise spend (ads.manage.cancel_approved, #4181, in ENGAGE_PROPOSALS) was given its approval policy.
 // 20: the proposal-only twin that creates a team task linked to a thread (kernel.conversation.follow_up_approved, #4148, in ENGAGE_PROPOSALS) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 20;
+// 21: the proposal-only twin that books a meeting for a known contact (crm.booking.create_approved, #6576, in ENGAGE_PROPOSALS) was given its approval policy.
+export const APPROVAL_POLICY_VERSION = 21;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

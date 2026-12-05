@@ -26,6 +26,7 @@ const KIND_KEYS = [
   'kernel_conversation_hide',
   'kernel_conversation_follow_up',
   'crm_quote_send',
+  'crm_booking_create',
   'crm_booking_move',
   'crm_booking_cancel',
   'social_post_submit',
@@ -38,7 +39,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'to', 'bookingId', 'startsAt', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -120,7 +121,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       <dl className="space-y-2" data-testid="engage-fields">
         {engage.fields.map((f) => (
           <div key={f.key}>
-            <dt className="text-sm text-muted-foreground">{isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
+            <dt className="text-sm text-muted-foreground">{f.key === 'startsAt' && kindKey === 'crm_booking_create' ? t('engageField.bookingStartsAt') : isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
             {f.long ? (
               // The text a customer will read: whole, in its own block, with its line breaks, as plain text.
               <dd className="mt-1 whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-3 text-base text-foreground" data-testid={`engage-field-${f.key}`}>

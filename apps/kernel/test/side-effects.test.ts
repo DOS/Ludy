@@ -70,6 +70,7 @@ describe('declared risk and side effects (#1563)', () => {
     for (const name of [
       'crm.booking.cancel',
       'crm.booking.confirm',
+      'crm.booking.create',
       'crm.booking.manage',
       'crm.booking.move',
       'crm.booking.remind',
