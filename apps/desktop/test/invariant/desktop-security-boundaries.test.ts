@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const DESKTOP_ROOT = new URL('../../', import.meta.url);
-const readDesktopFile = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, DESKTOP_ROOT)), 'utf8');
+const readDesktopFile = (rel: string): string =>
+  readFileSync(fileURLToPath(new URL(rel, DESKTOP_ROOT)), 'utf8').replace(/\r\n/g, '\n');
 
 describe('desktop security boundaries invariants', () => {
   it('enforces all six hardened Electron fuses in scripts/fuses.mjs and wires them into package.mjs and package-mac.mjs', () => {

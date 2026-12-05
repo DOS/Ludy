@@ -321,6 +321,7 @@ describe('desktop-capture probe, lifecycle, DEVICE_INVALIDATED, timeout cleanup,
     tracker.emitChunk(0);
     tracker.emitChunk(1);
     tracker.emitChunk(2);
+    tracker.emitChunk(3);
     expect(ended).toEqual(['unknown']);
 
     const iter = mod.pieces[Symbol.asyncIterator]();

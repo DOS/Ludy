@@ -582,11 +582,13 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           });
         }
 
+        let overflowReported = false;
         const offChunk = deps.bridge.onWorkerChunk((chunk) => {
           const bytes = new Uint8Array(chunk.bytes);
           if (chunk.kind === 'main') {
             const pushed = pieceQueue.push({ sequence: chunk.seq, offsetMs: chunk.offsetMs, mimeType: chunk.mimeType, data: bytes });
-            if (!pushed && stopFn) {
+            if (!pushed && stopFn && !overflowReported) {
+              overflowReported = true;
               log('capture piece queue overflowed; ending capture');
               options?.onUnexpectedEnd?.('unknown');
             }
