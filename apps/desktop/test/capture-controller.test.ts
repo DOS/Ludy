@@ -369,7 +369,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
       expect(probed).toBe(true);
       expect(started).toBe(false);
       expect(sentUrls).toEqual(['https://ludy.example.vn/api/rpc/meetings/create']);
-      expect(await readdir(join(root, 'recordings'))).toEqual([]);
+      expect(await readdir(root)).toEqual([]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -1234,14 +1234,19 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
       };
       const uploadCalls: Array<{ url: string; body: unknown }> = [];
       const hooks: {
+        piece1Waiting: (() => void) | null;
         releasePiece1: (() => void) | null;
         stopEntered: (() => void) | null;
         releaseCaptureStop: (() => void) | null;
       } = {
+        piece1Waiting: null,
         releasePiece1: null,
         stopEntered: null,
         releaseCaptureStop: null,
       };
+      const waitPiece1 = new Promise<void>((resolve) => {
+        hooks.piece1Waiting = resolve;
+      });
       const stoppedWait = new Promise<void>((resolve) => {
         hooks.stopEntered = resolve;
       });
@@ -1262,6 +1267,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
               yield { sequence: 0, offsetMs: 0, mimeType: 'audio/webm', data: new Uint8Array([1, 2, 3]) };
               await new Promise<void>((resolve) => {
                 hooks.releasePiece1 = resolve;
+                hooks.piece1Waiting?.();
               });
               yield { sequence: 1, offsetMs: 5000, mimeType: 'audio/webm', data: new Uint8Array([4, 5, 6]) };
             },
@@ -1296,6 +1302,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
       });
 
       await controller.startCapture(makeDraft());
+      await waitPiece1;
       hooks.releasePiece1?.();
       await stoppedWait;
       // Concurrent manual user stop must not overwrite 'storage_full'.
