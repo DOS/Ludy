@@ -48,7 +48,7 @@ export const mcpEmailCampaignDraftSave = defineCommand({
 // draft reads the reviewer's note (`email.mcp.change_requests`) and sends a new subject and new blocks for the same draft, which the screen's own writer saves (same [QC] label, lint and content hash, a revision one up, so an
 // approval never carries over). It touches only the subject and the blocks: no audience, topic, sender, language, name or schedule, and it never submits, approves, schedules or sends (a person submits and decides in Ludy again).
 // It works only on a draft this very grant made (`ai_grant_id`, set by the database from the sealed context) while it is sent back; any other campaign, an older AI draft or a draft in any other state is refused here and, as the last
-// line, by the database (migration 20270503120000, `agent_write_guard`). The endpoint charges the daily draft cap and the write budget before it runs, as for a new draft. Audited with the ids, never the subject or the blocks.
+// line, by the database (migration 20270503150000, `agent_write_guard`). The endpoint charges the daily draft cap and the write budget before it runs, as for a new draft. Audited with the ids, never the subject or the blocks.
 export const zMcpEmailCampaignRevise = z.strictObject({
   id: zId,
   // The revision the AI app read, so a draft a person edited meanwhile is answered 409 STALE_REVISION instead of being overwritten.
