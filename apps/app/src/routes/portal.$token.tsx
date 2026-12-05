@@ -9,6 +9,7 @@ import {
   PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX,
   PROJECT_PORTAL_FEEDBACK_BODY_MAX,
   PROJECT_PORTAL_FEEDBACK_VERDICTS,
+  normalizeSafeHttpUrl,
   vietnamToday,
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalPublicFeedback,
@@ -22,6 +23,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { formatCustomFieldMoneyDisplay } from '../components/project-custom-fields-dialog.tsx';
 import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { addNoindexMeta } from '../lib/minutes-link.ts';
@@ -427,6 +429,64 @@ export function PublicPortalView({
                             <p className="text-xs text-muted-foreground" data-testid={`portal-task-due-${item.id}`}>
                               {t('dueOn', { date: formatDay(item.due) })}
                             </p>
+                          )}
+                          {(item.customFields?.length ?? 0) > 0 && (
+                            <div
+                              className="flex flex-wrap items-center gap-1.5 pt-1"
+                              data-testid={`portal-task-custom-fields-${item.id}`}
+                              aria-label={t('customFieldsSection')}
+                            >
+                              {(item.customFields ?? []).map((cf) => {
+                                let formatted: string | null = null;
+                                let safeHref: string | null = null;
+                                if (cf.fieldType === 'text') formatted = cf.textValue;
+                                else if (cf.fieldType === 'url' && cf.textValue) {
+                                  safeHref = normalizeSafeHttpUrl(cf.textValue);
+                                  formatted = safeHref;
+                                } else if (cf.fieldType === 'number' && cf.numericValue !== null) {
+                                  formatted = formatCustomFieldMoneyDisplay(cf.numericValue, null);
+                                } else if (cf.fieldType === 'money' && cf.numericValue !== null) {
+                                  formatted = formatCustomFieldMoneyDisplay(cf.numericValue, cf.currencyCode);
+                                } else if (cf.fieldType === 'date' && cf.dateValue) {
+                                  formatted = f.date(cf.dateValue);
+                                } else if (cf.fieldType === 'checkbox' && cf.boolValue !== null) {
+                                  formatted = cf.boolValue ? t('customFieldYes') : t('customFieldNo');
+                                } else if (
+                                  (cf.fieldType === 'select' || cf.fieldType === 'multi_select') &&
+                                  cf.selectedOptions &&
+                                  cf.selectedOptions.length > 0
+                                ) {
+                                  formatted = cf.selectedOptions.map((o) => o.label).join(', ');
+                                }
+                                if (!formatted) return null;
+                                if (safeHref) {
+                                  return (
+                                    <a
+                                      key={cf.fieldId}
+                                      href={safeHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex min-h-11 items-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+                                      data-testid={`portal-task-custom-field-${cf.fieldId}`}
+                                    >
+                                      <Badge variant="outline" className="h-5 px-1.5 text-[11px] text-link">
+                                        {`${cf.name}: ${formatted}`}
+                                      </Badge>
+                                    </a>
+                                  );
+                                }
+                                return (
+                                  <Badge
+                                    key={cf.fieldId}
+                                    variant="outline"
+                                    className="h-5 px-1.5 text-[11px] tabular-nums"
+                                    data-testid={`portal-task-custom-field-${cf.fieldId}`}
+                                  >
+                                    {`${cf.name}: ${formatted}`}
+                                  </Badge>
+                                );
+                              })}
+                            </div>
                           )}
                         </CardContent>
                       </Card>

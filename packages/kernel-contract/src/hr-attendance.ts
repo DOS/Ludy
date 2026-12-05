@@ -748,3 +748,214 @@ export const zHrOrgHolidayDeleteResult = z.object({
   deleted: z.boolean(),
 });
 export type HrOrgHolidayDeleteResult = z.infer<typeof zHrOrgHolidayDeleteResult>;
+
+// ============================================================================
+// Stage 12D (S12-4, #6673): Attendance machine Excel/CSV punch import & reconcile
+// ============================================================================
+
+export const HR_ATTENDANCE_IMPORT_VENDOR_FORMATS = ['ronald_jack', 'zkteco', 'misa', 'generic'] as const;
+export type HrAttendanceImportVendorFormat = (typeof HR_ATTENDANCE_IMPORT_VENDOR_FORMATS)[number];
+
+export const HR_ATTENDANCE_IMPORT_VENDOR_INPUTS = ['auto', ...HR_ATTENDANCE_IMPORT_VENDOR_FORMATS] as const;
+export type HrAttendanceImportVendorInput = (typeof HR_ATTENDANCE_IMPORT_VENDOR_INPUTS)[number];
+
+export const HR_ATTENDANCE_IMPORT_BATCH_STATUSES = ['preview', 'committed', 'rejected'] as const;
+export type HrAttendanceImportBatchStatus = (typeof HR_ATTENDANCE_IMPORT_BATCH_STATUSES)[number];
+
+export const HR_ATTENDANCE_IMPORT_ISSUE_KINDS = [
+  'missing_checkin',
+  'missing_checkout',
+  'unmatched_code',
+  'exceeds_24h',
+  'locked_period',
+  'invalid_time_range',
+  'invalid_date',
+  'duplicate_in_file',
+  'duplicate_existing_log',
+] as const;
+export type HrAttendanceImportIssueKind = (typeof HR_ATTENDANCE_IMPORT_ISSUE_KINDS)[number];
+
+export const HR_ATTENDANCE_IMPORT_MAX_ROWS = 2000;
+export const HR_ATTENDANCE_IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+export const HR_ATTENDANCE_IMPORT_MAX_CSV_CHARS = 2_000_000;
+
+export const zHrAttendanceImportSheetRow = z.strictObject({
+  rowNumber: z.number().int().min(1).max(HR_ATTENDANCE_IMPORT_MAX_ROWS + 50),
+  cells: z.array(z.string().max(500)).max(60),
+});
+export type HrAttendanceImportSheetRow = z.infer<typeof zHrAttendanceImportSheetRow>;
+
+export const zHrAttendanceImportPreviewInput = z
+  .strictObject({
+    legalEntityId: zId.optional(),
+    fileType: z.enum(['csv', 'xlsx']),
+    vendorFormat: z.enum(HR_ATTENDANCE_IMPORT_VENDOR_INPUTS).default('auto'),
+    fileName: z.string().trim().min(1).max(255),
+    fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    csvText: z.string().max(HR_ATTENDANCE_IMPORT_MAX_CSV_CHARS).optional(),
+    headers: z.array(z.string().max(200)).max(60).optional(),
+    rows: z.array(zHrAttendanceImportSheetRow).max(HR_ATTENDANCE_IMPORT_MAX_ROWS).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.fileType === 'csv') {
+      if (value.csvText === undefined || value.csvText.trim().length === 0) {
+        ctx.addIssue({ code: 'custom', path: ['csvText'], message: 'csvText is required for CSV attendance import' });
+      }
+      if (value.rows !== undefined || value.headers !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['rows'], message: 'headers/rows must not be passed with csvText' });
+      }
+    } else {
+      if (!value.headers || value.headers.length === 0) {
+        ctx.addIssue({ code: 'custom', path: ['headers'], message: 'headers parsed client-side are required for XLSX attendance import' });
+      }
+      if (!value.rows || value.rows.length === 0) {
+        ctx.addIssue({ code: 'custom', path: ['rows'], message: 'rows parsed client-side are required for XLSX attendance import' });
+      }
+      if (value.csvText !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['csvText'], message: 'csvText must not be passed for XLSX attendance import' });
+      }
+    }
+  });
+export type HrAttendanceImportPreviewInput = z.input<typeof zHrAttendanceImportPreviewInput>;
+
+export const zHrAttendanceImportCommitRow = z
+  .strictObject({
+    rowNumber: z.number().int().min(1).max(HR_ATTENDANCE_IMPORT_MAX_ROWS + 50),
+    employeeId: zId,
+    workDate: zLocalDate,
+    checkedInAt: z.string().datetime({ offset: true }),
+    checkedOutAt: z.string().datetime({ offset: true }).nullable(),
+    workedMinutes: z.number().int().min(0).max(1440).nullable(),
+    status: z.enum(['present', 'half_day', 'missing_checkout']),
+    note: z.string().trim().min(1).max(HR_ATTENDANCE_NOTE_MAX).nullable().optional(),
+  })
+  .refine(
+    (v) => {
+      if (!v.checkedOutAt) return v.status === 'missing_checkout' && v.workedMinutes === null;
+      const inMs = Date.parse(v.checkedInAt);
+      const outMs = Date.parse(v.checkedOutAt);
+      return outMs >= inMs && outMs - inMs <= 24 * 3_600_000;
+    },
+    { message: 'checkedOutAt must be within 24 hours after checkedInAt', path: ['checkedOutAt'] },
+  );
+export type HrAttendanceImportCommitRow = z.infer<typeof zHrAttendanceImportCommitRow>;
+
+export const zHrAttendanceImportPreviewRow = z.object({
+  rowNumber: z.number().int().min(1),
+  employeeId: zId.nullable(),
+  employeeName: z.string().nullable(),
+  rawCode: z.string().max(120).nullable(),
+  rawName: z.string().max(200).nullable(),
+  workDate: z.string().max(20).nullable(),
+  checkedInAt: z.string().nullable(),
+  checkedOutAt: z.string().nullable(),
+  workedMinutes: z.number().int().min(0).max(1440).nullable(),
+  attendanceStatus: z.enum(['present', 'half_day', 'missing_checkout']).nullable(),
+  disposition: z.enum(['ready', 'duplicate_skip', 'error']),
+  issues: z.array(z.enum(HR_ATTENDANCE_IMPORT_ISSUE_KINDS)),
+  anomalies: z.array(z.enum(HR_ATTENDANCE_ANOMALY_KINDS)),
+  message: z.string().max(300).nullable(),
+});
+export type HrAttendanceImportPreviewRow = z.infer<typeof zHrAttendanceImportPreviewRow>;
+
+export const zHrAttendanceImportAnomalyClusterItem = z.object({
+  rowNumber: z.number().int().min(1),
+  employeeId: zId.nullable(),
+  employeeName: z.string().nullable(),
+  workDate: z.string().max(20).nullable(),
+  kind: z.enum(['missing_checkout', 'unmatched_code', 'exceeds_24h', 'locked_period']),
+});
+export type HrAttendanceImportAnomalyClusterItem = z.infer<typeof zHrAttendanceImportAnomalyClusterItem>;
+
+export const zHrAttendanceImportPreviewResult = z.object({
+  legalEntityId: zId,
+  detectedVendorFormat: z.enum(HR_ATTENDANCE_IMPORT_VENDOR_FORMATS),
+  sourceFilename: z.string().max(255),
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  periodMonth: zHrMonth.nullable(),
+  duplicateBatch: z.boolean(),
+  existingBatchId: zId.nullable(),
+  lockedMonths: z.array(zHrMonth),
+  totalRows: z.number().int().min(0),
+  matchedEmployees: z.number().int().min(0),
+  readyCount: z.number().int().min(0),
+  skippedDuplicates: z.number().int().min(0),
+  anomalyCount: z.number().int().min(0),
+  errorCount: z.number().int().min(0),
+  deterministicSummary: z.string(),
+  previewRows: z.array(zHrAttendanceImportPreviewRow),
+  commitRows: z.array(zHrAttendanceImportCommitRow),
+  importAnomalies: z.array(zHrAttendanceImportAnomalyClusterItem),
+});
+export type HrAttendanceImportPreviewResult = z.infer<typeof zHrAttendanceImportPreviewResult>;
+
+export const zHrAttendanceImportCommitInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  vendorFormat: z.enum(HR_ATTENDANCE_IMPORT_VENDOR_FORMATS),
+  sourceFilename: z.string().trim().min(1).max(255),
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  periodMonth: zHrMonth.nullable().optional(),
+  totalRows: z.number().int().min(0).max(HR_ATTENDANCE_IMPORT_MAX_ROWS),
+  skippedDuplicates: z.number().int().min(0).max(HR_ATTENDANCE_IMPORT_MAX_ROWS).default(0),
+  anomalyCount: z.number().int().min(0).max(HR_ATTENDANCE_IMPORT_MAX_ROWS).default(0),
+  errorCount: z.number().int().min(0).max(HR_ATTENDANCE_IMPORT_MAX_ROWS).default(0),
+  rows: z.array(zHrAttendanceImportCommitRow).min(1).max(HR_ATTENDANCE_IMPORT_MAX_ROWS),
+});
+export type HrAttendanceImportCommitInput = z.input<typeof zHrAttendanceImportCommitInput>;
+
+export const zHrAttendanceImportBatchView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  vendorFormat: z.enum(HR_ATTENDANCE_IMPORT_VENDOR_FORMATS),
+  sourceFilename: z.string().max(255),
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  periodMonth: zHrMonth.nullable(),
+  totalRows: z.number().int().min(0),
+  matchedEmployees: z.number().int().min(0),
+  importedLogs: z.number().int().min(0),
+  skippedDuplicates: z.number().int().min(0),
+  anomalyCount: z.number().int().min(0),
+  errorCount: z.number().int().min(0),
+  status: z.enum(HR_ATTENDANCE_IMPORT_BATCH_STATUSES),
+  importedBy: zId.nullable(),
+  committedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type HrAttendanceImportBatchView = z.infer<typeof zHrAttendanceImportBatchView>;
+
+export const zHrAttendanceImportCommitResult = z.object({
+  batch: zHrAttendanceImportBatchView,
+  importedLogs: z.number().int().min(0),
+  skippedDuplicates: z.number().int().min(0),
+});
+export type HrAttendanceImportCommitResult = z.infer<typeof zHrAttendanceImportCommitResult>;
+
+export const zHrAttendanceImportBatchesAsk = z.strictObject({
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(100).default(20),
+});
+export type HrAttendanceImportBatchesAsk = z.input<typeof zHrAttendanceImportBatchesAsk>;
+
+export const zHrAttendanceImportBatchesResult = z.object({
+  legalEntityId: zId,
+  batches: z.array(zHrAttendanceImportBatchView),
+});
+export type HrAttendanceImportBatchesResult = z.infer<typeof zHrAttendanceImportBatchesResult>;
+
+export const zHrAttendanceImportAnomaliesBriefAsk = z.strictObject({
+  month: zHrMonth,
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).default('vi'),
+  importAnomalies: z.array(zHrAttendanceImportAnomalyClusterItem).max(200),
+});
+export type HrAttendanceImportAnomaliesBriefAsk = z.input<typeof zHrAttendanceImportAnomaliesBriefAsk>;
+
+export const zHrAttendanceImportAnomaliesBriefResult = z.object({
+  summary: z.string().nullable(),
+  highlights: z.array(z.string()),
+  ai: z.object({
+    ok: z.boolean(),
+    reason: z.enum(ATTENDANCE_ANOMALY_AI_REASONS),
+  }),
+});
+export type HrAttendanceImportAnomaliesBriefResult = z.infer<typeof zHrAttendanceImportAnomaliesBriefResult>;

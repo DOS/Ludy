@@ -32,11 +32,11 @@ const NOT_SHOWN: Record<string, string> = {
   ADS_AUTOBOOST_OFF: 'ads autoboost',
   ADS_AUTOBOOST_PAGE_NEEDED: 'ads autoboost',
   ADS_AUTOBOOST_UNCHANGED: 'ads autoboost',
-  // The revision of its own sent-back Social draft that an AI app makes over MCP (#6510): the refusals answer a connected app, and no screen sends that command.
-  DRAFT_NOT_REVISABLE: 'mcp social draft revise',
-  DRAFT_NOT_SENT_BACK: 'mcp social draft revise',
+  // The revision of its own sent-back Social draft or Email campaign draft that an AI app makes over MCP (#6510, #6590): the refusals answer a connected app, and no screen sends that command.
+  DRAFT_NOT_REVISABLE: 'mcp draft revise',
+  DRAFT_NOT_SENT_BACK: 'mcp draft revise',
   CHANNEL_REPEATED: 'mcp social draft revise',
-  NOTHING_TO_REVISE: 'mcp social draft revise',
+  NOTHING_TO_REVISE: 'mcp draft revise',
   // The edit of a deal that an AI app made over MCP (#6624): the refusal answers a connected app, and no screen sends that command (DEAL_CLOSED has its own screen text).
   DEAL_NOT_EDITABLE: 'mcp deal update',
   // The check against the firm's MISA catalogue (#4112): the worker's record of a check, which no screen sends.

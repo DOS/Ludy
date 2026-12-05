@@ -21,6 +21,14 @@ import {
   zContactProfileSuggestions,
 } from './contact-profile.ts';
 import {
+  zHrCandidateEmailDeliveryView,
+  zHrCandidateEmailDraftAsk,
+  zHrCandidateEmailDraftResult,
+  zHrCandidateEmailList,
+  zHrCandidateEmailSend,
+  zHrCandidateEmailSendResult,
+} from './hr-stage12c.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -333,6 +341,14 @@ import {
   zHrAttendanceCorrectionRef,
   zHrAttendanceCorrectionView,
   zHrAttendanceExceptionDecide,
+  zHrAttendanceImportAnomaliesBriefAsk,
+  zHrAttendanceImportAnomaliesBriefResult,
+  zHrAttendanceImportBatchesAsk,
+  zHrAttendanceImportBatchesResult,
+  zHrAttendanceImportCommitInput,
+  zHrAttendanceImportCommitResult,
+  zHrAttendanceImportPreviewInput,
+  zHrAttendanceImportPreviewResult,
   zHrAttendanceList,
   zHrAttendanceListResult,
   zHrAttendanceLogView,
@@ -1064,6 +1080,12 @@ export const hrContract = {
       upsert: oc.input(zHrOrgHolidayUpsert).output(zHrOrgHolidayOverrideView),
       delete: oc.input(zHrOrgHolidayDelete).output(zHrOrgHolidayDeleteResult),
     },
+    import: {
+      preview: oc.input(zHrAttendanceImportPreviewInput).output(zHrAttendanceImportPreviewResult),
+      commit: oc.input(zHrAttendanceImportCommitInput).output(zHrAttendanceImportCommitResult),
+      batches: oc.input(zHrAttendanceImportBatchesAsk).output(zHrAttendanceImportBatchesResult),
+      anomaliesBrief: oc.input(zHrAttendanceImportAnomaliesBriefAsk).output(zHrAttendanceImportAnomaliesBriefResult),
+    },
   },
   onboarding: {
     list: oc.input(zHrOnboardingList).output(z.array(zHrOnboardingSubmissionView)),
@@ -1377,6 +1399,11 @@ export const hrContract = {
     brief: oc.input(zHrRecruitingBriefAsk).output(zHrRecruitingBriefResult),
     analytics: oc.input(zHrRecruitingAnalyticsQuery).output(zHrRecruitingAnalyticsResult),
     inviteDraft: oc.input(zHrInviteDraftAsk).output(zHrInviteDraftResult),
+    email: {
+      list: oc.input(zHrCandidateEmailList).output(z.array(zHrCandidateEmailDeliveryView)),
+      send: oc.input(zHrCandidateEmailSend).output(zHrCandidateEmailSendResult),
+      draft: oc.input(zHrCandidateEmailDraftAsk).output(zHrCandidateEmailDraftResult),
+    },
   },
   // ADR-0063 (#5914): frozen HR copies of published interview or 1:1 meeting minutes (owner/admin only, sensitive reads).
   minutesCopy: {

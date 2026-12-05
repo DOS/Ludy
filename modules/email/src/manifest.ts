@@ -18,7 +18,7 @@ export const emailManifest = defineModule({
         'subject', 'preheader', 'blocks', 'revision', 'content_hash', 'status', 'ai_drafted',
         'scheduled_at', 'started_at', 'sent_at', 'paused_at', 'pause_reason', 'cancelled_at',
         'recipient_snapshot_done', 'total_recipients', 'queued_count', 'skipped_count',
-        'created_by', 'updated_by', 'created_at', 'updated_at',
+        'created_by', 'updated_by', 'created_at', 'updated_at', 'ai_grant_id',
       ]),
       campaign_approval: columns([
         'org_id', 'id', 'campaign_id', 'revision', 'content_hash', 'decision', 'decided_by', 'reason', 'snapshot', 'created_at',

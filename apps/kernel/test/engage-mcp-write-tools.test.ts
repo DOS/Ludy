@@ -42,7 +42,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     for (const name of [...Object.keys(ENGAGE), ...Object.keys(ADS)]) expect(names(grant(['ludy.read'])), name).not.toContain(name);
     expect(names(grant(['ludy.read', 'ludy.engage.write'])).filter((n) => n in ENGAGE || n in ADS).sort()).toEqual(Object.keys(ENGAGE).sort());
     expect(names(grant(['ludy.read', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS)).toEqual(Object.keys(ADS));
-    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(14);
+    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(15);
     // A member-bound grant never writes, whatever it claims; neither does a person's own session.
     expect(names(grant(['ludy.member.read', 'ludy.engage.write', 'ludy.ads.draft'], 'member')).filter((n) => n in ENGAGE || n in ADS)).toEqual([]);
     expect(toolsFor(runtime, { type: 'user', userId: 'u', aal: 'aal1' }, 'org', new DraftBudget(), new McpWriteBudget()).filter((t) => t.name in ENGAGE || t.name in ADS)).toEqual([]);

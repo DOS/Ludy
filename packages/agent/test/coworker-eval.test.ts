@@ -11,6 +11,7 @@ import {
   UnusualEntriesCoworker,
   InboxReader,
   PayrollCoworker,
+  CitEstimateCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
   SignAcceptanceReader,
@@ -738,6 +739,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrCandidateEmailDraft: async () => ({
+      output: {
+        subject: '[{{company_name}}] Thư mời phỏng vấn vị trí {{role_title}}',
+        body: 'Chào {{candidate_name}}, mời bạn ứng tuyển {{role_title}} tại {{company_name}} đặt lịch tại {{booking_link}}.',
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -843,6 +851,10 @@ function createStubRuntime() {
           { row: 3, text: 'Cash fell against the previous quarter and the same quarter last year.' },
         ],
       },
+      usage: zeroUsage,
+    })),
+    citEstimate: new CitEstimateCoworker(STUB_CONFIG, async () => ({
+      output: { note: 'Lợi nhuận trước thuế từ đầu năm đến nay là 500.000.000 đồng, nên với thuế suất 17% thuế TNDN ước tính là 85.000.000 đồng.' },
       usage: zeroUsage,
     })),
     askBooks: new AskBooksCoworker(STUB_CONFIG, async () => ({

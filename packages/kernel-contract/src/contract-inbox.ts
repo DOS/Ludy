@@ -137,6 +137,7 @@ import {
   zDepreciationRequest,
   zJournalVoucherRequest,
   zSurplusResolutionRequest,
+  zCitProposalRequest,
   zYearClosingRequest,
 } from './journal-voucher.ts';
 import { zHrPaymentRequest, zHrPostingRequest } from './hr-payroll.ts';
@@ -252,8 +253,8 @@ export const inboxContractParts = {
           z.object({ command: z.literal('finance.journal.reverse'), input: zJournalReversal, idempotencyKey: zId }),
           z.object({ command: z.literal('finance.voucher.record'), input: zCashVoucherRequest, idempotencyKey: zId }),
           // A general journal voucher (NVK, #888) entered by hand.
-          // A voucher as entered, or the resolution of a count's surplus (#3712 slice 2a): a count and an account, the lines and the amount come from the books.
-          z.object({ command: z.literal('finance.journal_voucher.record'), input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest]), idempotencyKey: zId }),
+          // A voucher as entered, or the resolution of a count's surplus (#3712 slice 2a): a count and an account, the lines and the amount come from the books; or the year-end CIT entry (#6710): a year, the lines and the amount come from the books.
+          z.object({ command: z.literal('finance.journal_voucher.record'), input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest, zCitProposalRequest]), idempotencyKey: zId }),
           // The year-end closing (#889): the server builds the lines from the ledger.
           z.object({ command: z.literal('finance.closing.record'), input: zYearClosingRequest, idempotencyKey: zId }),
           // A month's depreciation and allocation (#919): the server builds the lines from the register.
