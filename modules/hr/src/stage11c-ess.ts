@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { memberProfiles } from '@ludy/kernel';
 import {
+  auditValue,
   tableWrite,
   vietnamToday,
   zHrEmploymentLetterAttachEnvelope,
@@ -50,6 +51,9 @@ import {
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { assertNotSelfApprover, resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './self-helpers.ts';
+
+const PROFILE_CHANGE = hrManifest.tables.ludy_hr.employee_profile_change_request;
+const LETTER_REQUEST = hrManifest.tables.ludy_hr.employment_letter_request;
 
 const profileRequestNotFound = () =>
   new DomainError('HR_PROFILE_CHANGE_NOT_FOUND', 404, 'Không tìm thấy yêu cầu cập nhật hồ sơ này');
@@ -448,7 +452,7 @@ export const selfProfileChangeSubmit = defineCommand({
       employeeId: emp.id,
       legalEntityId: inserted.legal_entity_id,
       requestKind: input.requestKind,
-      hasBankAccount: proposedBankAccountSealed !== null,
+      bankAccountSealed: auditValue(PROFILE_CHANGE, 'proposed_bank_account_sealed', proposedBankAccountSealed),
     });
 
     return { requestId: inserted.id, status: 'pending' };
@@ -683,10 +687,10 @@ export const profileChangeDecide = defineCommand({
       employeeId: existing.employee_id,
       requestKind: existing.request_kind,
       decision: nextStatus,
-      hasBankAccount: existing.proposed_bank_account_sealed !== null,
+      bankAccountSealed: auditValue(PROFILE_CHANGE, 'proposed_bank_account_sealed', existing.proposed_bank_account_sealed),
       stepUpVerified: isBankApprove,
       selfApproved,
-      noted: input.decisionNote !== undefined,
+      decisionNote: auditValue(PROFILE_CHANGE, 'decision_note', input.decisionNote ?? null),
     });
 
     return {
@@ -1000,7 +1004,7 @@ export const employmentLetterDecide = defineCommand({
       decision: nextStatus,
       hasSignEnvelope: nextSignEnvelopeId !== null,
       selfApproved,
-      noted: input.decisionNote !== undefined,
+      decisionNote: auditValue(LETTER_REQUEST, 'decision_note', input.decisionNote ?? null),
     });
 
     return {

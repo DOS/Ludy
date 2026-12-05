@@ -389,7 +389,7 @@ suite('HR Stage 11C ESS profile changes and verification letters (#6515 S11-3)',
     expect(Buffer.from(signPdfBytes).equals(staffPdfBytes)).toBe(false);
 
     const storageKey = fileKey(o.orgId, signPdf.sha256);
-    const generation = await store.put(storageKey, new Uint8Array(signPdfBytes), 'application/pdf');
+    const generation = await store.put(storageKey, new Uint8Array(signPdfBytes));
     const { fileId } = await o.exec<{ fileId: string }>(o.owner, 'kernel.file.ingest', {
       filename: signPdf.filename,
       contentType: 'application/pdf',
