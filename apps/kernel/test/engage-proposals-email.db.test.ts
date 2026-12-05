@@ -96,7 +96,10 @@ suite('the Email campaign proposal twin (#6441)', () => {
     expect(after?.status).toBe('scheduled');
     expect(after?.scheduled_at?.toISOString()).toBe(sendAt);
     // The audit row of the twin names the original it ran, and the proposal's own result is the campaign as the original answered it.
-    expect(await h.q(`SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND detail ->> 'approved_command' = $3`, [h.orgId, TWIN, ORIGINAL])).toMatchObject({ rowCount: 1 });
+    // (Under this proposal only: the first test of the file already approved one ask of the twin.)
+    const twinRows = (await h.q<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND outcome = 'ok' AND proposal_id::text = $3`, [h.orgId, TWIN, made.proposalId])).rows;
+    expect(twinRows).toHaveLength(1);
+    expect(twinRows[0]?.detail).toMatchObject({ approved_command: ORIGINAL });
     // A second approval finds nothing to approve: no second schedule.
     await expect(h.approve(made.proposalId)).rejects.toMatchObject({ status: expect.any(Number) });
     expect(await h.executions(ORIGINAL, made.proposalId)).toBe(1);
