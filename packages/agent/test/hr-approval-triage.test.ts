@@ -217,6 +217,7 @@ describe('HR Stage 12B approval triage assistant (hr.approval_triage, #6671)', (
         generate: async () =>
           metered('hr.approval_triage', async () => ({
             output: { summary: 'unreachable', cleanHighlights: [], reviewHighlights: [] },
+            usage: { inputTokens: 0, outputTokens: 0 },
           })),
       }),
     );

@@ -260,6 +260,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage11a.sql',
       // #6515 (Stage 11C): org_purge restates the full table list with employee_profile_change_request and employment_letter_request ahead of payroll_employee.
       'ludy_kernel_org_purge_stage11c.sql',
+      // #6671 (Stage 12B S12-2): org_purge restates the full table list with ludy_hr.approval_delegation ahead of payroll_employee and tenant_member.
+      'ludy_kernel_org_purge_stage12b.sql',
     ]);
   });
 });
