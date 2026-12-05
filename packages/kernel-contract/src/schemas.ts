@@ -750,7 +750,7 @@ export const zVoucherProposalLine = zVoucherLine.extend({
 });
 export type VoucherProposalLine = z.infer<typeof zVoucherProposalLine>;
 
-// Why a party is suggested for a statement line, strongest first (finance domain/bank-match.ts): its tax code is in the
+// Why a party is suggested for a statement line, strongest first (finance domain/bank-match.ts): the transfer note is the code of a payment reminder the org sent it (`reminder`, #6709); its tax code is in the
 // description; an invoice of the line's amount is named there; its name is there; its open balance equals the amount.
 // `learned` (#2402): the line's words point at a party a person matched by hand before.
 // `account` (#2402): the line's counterparty account number is one a person matched to the party by hand before; a hint like
@@ -758,7 +758,7 @@ export type VoucherProposalLine = z.infer<typeof zVoucherProposalLine>;
 // `invoice_amount` and `invoices_sum` (#6649), the weakest, after `balance`: the amount is the total of exactly one invoice the org still has open (no number needed in the text), or of two to four of one party's oldest open
 // invoices. They are only read for the one line a person opens (the voucher form), never in bulk. Values were only ever added to this list; a stored proposal names one of the earlier values or a later one, and a build that
 // does not know a later value refuses that proposal until it is deployed again (rollback only).
-export const BANK_MATCH_REASONS = ['tax_code', 'invoice', 'account', 'learned', 'name', 'balance', 'invoice_amount', 'invoices_sum'] as const;
+export const BANK_MATCH_REASONS = ['reminder', 'tax_code', 'invoice', 'account', 'learned', 'name', 'balance', 'invoice_amount', 'invoices_sum'] as const;
 export type BankMatchReason = (typeof BANK_MATCH_REASONS)[number];
 
 // How a voucher from a bank line came to name its party (#2385): the matcher's suggestion that the person took (`suggested`:

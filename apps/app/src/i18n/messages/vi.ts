@@ -6649,6 +6649,9 @@ export const vi = {
     payToNone: 'Chưa ghi số tài khoản ngân hàng nên thư không có thông tin chuyển khoản. Thêm số tài khoản trong Cài đặt.',
     payToOption: '{bank}, số {number}',
     payToSkip: 'Không ghi tài khoản trong thư',
+    memoLabel: 'Nội dung chuyển khoản',
+    memoHint: 'Thư nhờ khách ghi mã này khi chuyển khoản, để khoản tiền được khớp với thư nhắc này trên sao kê ngân hàng.',
+    qrAlt: 'Mã QR chuyển khoản số tiền còn phải thu',
     langVi: 'Thư tiếng Việt',
     langEn: 'Thư tiếng Anh',
     sent: 'Đã chuyển vào hàng gửi thư.',
@@ -14609,6 +14612,7 @@ export const vi = {
       dismiss: 'Bỏ qua',
       candidatesNote: '{finance}, đồng nghiệp AI của bạn, viết câu này. Câu này không chọn gì: bạn chọn khoản khớp và duyệt chứng từ.',
       reason: {
+        reminder: 'Gợi ý khớp: nội dung chuyển khoản là mã của thư nhắc thanh toán đã gửi cho đối tượng này',
         taxCodeInvoice: 'Gợi ý khớp: mã số thuế có trong nội dung chuyển khoản, và số tiền bằng hóa đơn {number}',
         taxCode: 'Gợi ý khớp: mã số thuế có trong nội dung chuyển khoản',
         invoice: 'Gợi ý khớp: số hóa đơn {number} và số tiền có trong nội dung chuyển khoản',
@@ -15191,6 +15195,7 @@ export const vi = {
       fxNoDiff: 'Không có chênh lệch tỷ giá',
     },
     reasons: {
+      reminder: 'nội dung chuyển khoản là mã của thư nhắc thanh toán đã gửi cho đối tượng này',
       tax_code: 'mã số thuế có trong nội dung chuyển khoản',
       invoice: 'hóa đơn số {number} đúng số tiền này có trong nội dung chuyển khoản',
       learned: 'theo quy tắc đã học từ lần duyệt trước',
@@ -30689,6 +30694,7 @@ export const vi = {
     bankMatchSuggested: 'Gợi ý đối chiếu sao kê ngân hàng',
     bankMatchSuggestedWithReason: 'Gợi ý đối chiếu sao kê: {reason}',
     bankMatchReasons: {
+      reminder: 'mã thư nhắc thanh toán',
       tax_code: 'khớp mã số thuế',
       invoice: 'khớp số hóa đơn',
       account: 'theo tài khoản đối ứng hay dùng',

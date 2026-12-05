@@ -6648,6 +6648,9 @@ export const en = {
     payToNone: 'No bank account number is recorded, so the message carries no payment details. Add one in Settings.',
     payToOption: '{bank}, number {number}',
     payToSkip: 'Leave the account out of the message',
+    memoLabel: 'Transfer note',
+    memoHint: 'The message asks the customer to write this code in the transfer, so the payment can be matched to this reminder on the bank statement.',
+    qrAlt: 'QR code for the transfer of the total due',
     langVi: 'Message in Vietnamese',
     langEn: 'Message in English',
     sent: 'Queued for sending.',
@@ -14609,6 +14612,7 @@ export const en = {
       dismiss: 'Dismiss',
       candidatesNote: '{finance}, your AI coworker, wrote this sentence. It chooses nothing: you pick the match and approve any voucher.',
       reason: {
+        reminder: 'Suggested match: the transfer note is the code of a payment reminder sent to this party',
         taxCodeInvoice: 'Suggested match: the tax code is in the transfer text, and the amount equals invoice {number}',
         taxCode: 'Suggested match: the tax code is in the transfer text',
         invoice: 'Suggested match: invoice {number} and its amount are in the transfer text',
@@ -15191,6 +15195,7 @@ export const en = {
       fxNoDiff: 'No FX difference',
     },
     reasons: {
+      reminder: 'the transfer note is the code of a payment reminder sent to this party',
       tax_code: 'its tax code is in the transfer description',
       invoice: 'invoice {number} of this amount is in the transfer description',
       learned: 'by a rule learned from an earlier approval',
@@ -30685,6 +30690,7 @@ export const en = {
     bankMatchSuggested: 'Suggested bank statement match',
     bankMatchSuggestedWithReason: 'Suggested bank match: {reason}',
     bankMatchReasons: {
+      reminder: 'payment reminder code',
       tax_code: 'tax code match',
       invoice: 'invoice number match',
       account: 'frequent counterparty account',

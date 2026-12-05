@@ -483,4 +483,6 @@ export {
   type PaymentReminderMail,
 } from './payment-reminder-mail.ts';
 export * from './domain/payment-reminder.ts';
+export * from './reminder-memo.ts';
+export { reminderQr } from './payment-reminders.ts';
 export { financeManifest } from './manifest.ts';
