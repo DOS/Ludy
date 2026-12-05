@@ -23910,6 +23910,7 @@ export const vi = {
         next_step_snooze: 'Cho ứng dụng AI hoãn việc tiếp theo của cơ hội',
         quote_revise: 'Cho ứng dụng AI tạo bản nháp sửa đổi của một báo giá đã gửi',
         quote_save: 'Cho ứng dụng AI lưu một bản nháp báo giá',
+        booking_slots: 'Cho ứng dụng AI xem các giờ còn trống của trang đặt lịch',
         bookings: 'Cho ứng dụng AI xem danh sách lịch hẹn',
         deal: 'Cho ứng dụng AI xem một cơ hội bán hàng',
         deals: 'Cho ứng dụng AI xem danh sách cơ hội bán hàng',

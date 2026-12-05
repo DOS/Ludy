@@ -23906,6 +23906,7 @@ export const en = {
         next_step_snooze: 'Lets a connected AI app snooze the next step of a deal',
         quote_revise: 'Lets a connected AI app make a draft revision of a sent quote',
         quote_save: 'Lets a connected AI app save a draft quote',
+        booking_slots: 'Let an AI app read the free times of the booking pages',
         bookings: 'Let an AI app list the bookings',
         deal: 'Let an AI app read one deal',
         deals: 'Let an AI app list the deals',
