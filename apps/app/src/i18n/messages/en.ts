@@ -25441,6 +25441,7 @@ export const en = {
       },
       okr: {
         ai_status: 'Check AI status before drafting an OKR check-in note',
+        alignment_options: 'List caller-accessible HR OKR objectives and key results for Projects goal alignment',
         draft: {
           audit: 'Record an AI coworker OKR check-in draft call (progress counts only, no personal note text)',
           read: 'Read OKR metrics and caller-scoped Projects tasks to prepare a check-in draft',
@@ -27127,6 +27128,14 @@ export const en = {
         update: 'Update a project cycle',
       },
       cycle_summary_source: 'Read cycle metrics and task titles for one project',
+      goal: {
+        create: 'Create an organization project goal',
+        delete: 'Delete a project goal',
+        link: 'Link a project or milestone to a goal',
+        list: 'List project goals and rollup progress',
+        unlink: 'Unlink a project or milestone from a goal',
+        update: 'Update a project goal',
+      },
       issue: {
         triage_suggest_source: 'Read issue and label candidates for Vy triage and duplicate suggestions',
       },
@@ -27240,6 +27249,10 @@ export const en = {
         rename: 'Rename a saved project view',
         save: 'Save or update a project view',
         set_shared: 'Share or unshare a saved project view',
+      },
+      settings: {
+        get: 'Read organization Projects Goals toggle setting',
+        goals_toggle: 'Enable or disable Projects Goals for the organization',
       },
       task: {
         add: 'Add an existing task to a project',

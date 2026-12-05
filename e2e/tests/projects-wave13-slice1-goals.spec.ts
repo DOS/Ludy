@@ -125,6 +125,7 @@ test('org toggle, standalone goals progress rollup, and project/milestone alignm
   await msRow.locator('[data-testid^="milestone-goal-link-select-"]').selectOption({ label: '2027-Q2 · Enterprise Q2 Goal' });
   await msRow.locator('[data-testid^="milestone-goal-link-submit-"]').click();
   await expect(msRow.locator('[data-testid^="milestone-goal-badge-"]')).toContainText('Enterprise Q2 Goal');
+  await expect(msRow.locator('[data-testid^="milestone-goal-unlink-"]')).toHaveCount(1);
   await page.keyboard.press('Escape');
 
   // 5. Light, dark, and 360px mobile accessibility audits + >= 44px touch targets

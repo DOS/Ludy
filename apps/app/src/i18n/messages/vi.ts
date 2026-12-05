@@ -25445,6 +25445,7 @@ export const vi = {
       },
       okr: {
         ai_status: 'Kiểm tra trạng thái AI trước khi tạo bản nháp check-in OKR',
+        alignment_options: 'Xem danh sách mục tiêu và kết quả then chốt OKR Nhân sự khả dụng để gắn mục tiêu Công tác',
         draft: {
           audit: 'Ghi nhận một lần cộng sự AI tóm tắt check-in OKR (chỉ lưu tiến độ, không lưu ghi chú)',
           read: 'Đọc số liệu OKR và công việc Công tác để soạn bản nháp check-in',
@@ -27131,6 +27132,14 @@ export const vi = {
         update: 'Cập nhật thông tin chu kỳ',
       },
       cycle_summary_source: 'Đọc số liệu chu kỳ và tên công việc của một dự án',
+      goal: {
+        create: 'Tạo mục tiêu dự án của tổ chức',
+        delete: 'Xóa mục tiêu dự án',
+        link: 'Gắn dự án hoặc cột mốc vào mục tiêu',
+        list: 'Xem danh sách mục tiêu dự án và tiến độ tổng hợp',
+        unlink: 'Gỡ dự án hoặc cột mốc khỏi mục tiêu',
+        update: 'Cập nhật mục tiêu dự án',
+      },
       issue: {
         triage_suggest_source: 'Đọc dữ liệu công việc và nhãn để Vy gợi ý phân loại và phát hiện trùng lặp',
       },
@@ -27244,6 +27253,10 @@ export const vi = {
         rename: 'Đổi tên chế độ xem đã lưu của dự án',
         save: 'Lưu hoặc cập nhật chế độ xem dự án',
         set_shared: 'Bật hoặc tắt chia sẻ chế độ xem đã lưu của dự án',
+      },
+      settings: {
+        get: 'Xem cài đặt bật hoặc tắt Mục tiêu dự án của tổ chức',
+        goals_toggle: 'Bật hoặc tắt tính năng Mục tiêu dự án cho tổ chức',
       },
       task: {
         add: 'Gắn việc có sẵn vào dự án',

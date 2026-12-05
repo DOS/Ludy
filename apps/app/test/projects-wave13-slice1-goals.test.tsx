@@ -117,11 +117,17 @@ describe('Projects Wave 13 Slice 1 Goals UI (#6619)', () => {
     expect(visibleHeader).toContain('Launch Enterprise Plan');
     expect(visibleHeader).toContain('66.67%');
     expect(visibleHeader).toContain('project-header-goal-alignment');
+    expect(visibleHeader).toContain(`project-header-goal-badge-${GOAL_BADGE.id}`);
+    expect(visibleHeader).toContain(`project-header-goal-unlink-${GOAL_BADGE.id}`);
+    expect(visibleHeader).not.toContain('project-header-goal-badge-unlink-');
 
     const visibleMilestone = renderToStaticMarkup(
       wrap('vi', <MilestoneGoalAlignment projectId={PROJECT_ID} milestone={MILESTONE} goalsEnabled={true} canManage={true} />),
     );
     expect(visibleMilestone).toContain(`milestone-goal-alignment-${MILESTONE.id}`);
+    expect(visibleMilestone).toContain(`milestone-goal-badge-${MILESTONE.id}-${GOAL_BADGE.id}`);
+    expect(visibleMilestone).toContain(`milestone-goal-unlink-${MILESTONE.id}-${GOAL_BADGE.id}`);
+    expect(visibleMilestone).not.toContain(`milestone-goal-badge-${MILESTONE.id}-unlink-`);
     expect(visibleMilestone).toContain('Launch Enterprise Plan');
   });
 

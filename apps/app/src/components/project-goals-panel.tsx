@@ -583,13 +583,13 @@ export function ProjectGoalsPanel() {
                         <span className="text-muted-foreground tabular-nums">
                           {goal.progressMode === 'auto_tasks'
                             ? t('goals.progressTasksCount', {
-                                done: goal.visibleDoneCount,
-                                total: goal.visibleTotalCount,
+                                done: String(goal.visibleDoneCount),
+                                total: String(goal.visibleTotalCount),
                               })
                             : goal.progressMode === 'auto_milestones'
                               ? t('goals.progressMilestonesCount', {
-                                  done: goal.visibleDoneCount,
-                                  total: goal.visibleTotalCount,
+                                  done: String(goal.visibleDoneCount),
+                                  total: String(goal.visibleTotalCount),
                                 })
                               : t('goals.progressManualLabel')}
                         </span>
@@ -775,7 +775,7 @@ export function ProjectGoalsPanel() {
       )}
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-lg" data-testid="project-goal-dialog">
+        <DialogContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="project-goal-dialog">
           <DialogHeader>
             <DialogTitle>{editingGoal ? t('goals.editGoal') : t('goals.newGoal')}</DialogTitle>
             <DialogDescription>{t('goals.panelSubtitle')}</DialogDescription>
@@ -1008,6 +1008,7 @@ function GoalAlignmentSelector({
   alignedGoals,
   canManage,
   badgePrefix,
+  unlinkPrefix,
   selectTestId,
   submitTestId,
   placeholderText,
@@ -1020,6 +1021,7 @@ function GoalAlignmentSelector({
   alignedGoals: readonly ProjectGoalAlignmentBadge[];
   canManage: boolean;
   badgePrefix: string;
+  unlinkPrefix: string;
   selectTestId: string;
   submitTestId: string;
   placeholderText: string;
@@ -1075,7 +1077,7 @@ function GoalAlignmentSelector({
               onClick={() => unlinkMutation.mutate({ linkId: goal.linkId, idempotencyKey: crypto.randomUUID() })}
               aria-label={t('goals.unlinkBtn', { name: goal.title })}
               className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6 md:min-w-6"
-              data-testid={`${badgePrefix}-unlink-${goal.id}`}
+              data-testid={`${unlinkPrefix}-${goal.id}`}
             >
               <ProjectIcon name="remove" className="size-3" />
             </button>
@@ -1158,6 +1160,7 @@ export function ProjectHeaderGoalAlignment({
         alignedGoals={alignedGoals}
         canManage={canManage}
         badgePrefix="project-header-goal-badge"
+        unlinkPrefix="project-header-goal-unlink"
         selectTestId="project-header-goal-link-select"
         submitTestId="project-header-goal-link-submit"
         placeholderText={t('goals.headerGoalPlaceholder')}
@@ -1191,6 +1194,7 @@ export function MilestoneGoalAlignment({
         alignedGoals={milestone.goals ?? []}
         canManage={editable}
         badgePrefix={`milestone-goal-badge-${milestone.id}`}
+        unlinkPrefix={`milestone-goal-unlink-${milestone.id}`}
         selectTestId={`milestone-goal-link-select-${milestone.id}`}
         submitTestId={`milestone-goal-link-submit-${milestone.id}`}
         placeholderText={t('goals.milestoneLinkPlaceholder')}
