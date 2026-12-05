@@ -209,6 +209,41 @@ describe('the follow-up task card (#4148)', () => {
   });
 });
 
+describe('the booking create card (#6576)', () => {
+  const bookingCreate = {
+    command: 'crm.booking.create_approved',
+    fields: [
+      { key: 'eventTypeId', value: 'et-1', long: false },
+      { key: 'partyId', value: 'p-1', long: false },
+      { key: 'startsAt', value: '2026-12-01T02:00:00Z', long: false },
+      { key: 'note', value: 'Trao đổi hợp đồng', long: false },
+    ],
+    about: [
+      { label: 'party', value: 'Công ty Khách' },
+      { label: 'partyEmail', value: 'khach@example.test' },
+      { label: 'eventType', value: 'Tư vấn thuế' },
+    ],
+  } satisfies EngageProposalView;
+
+  it('says in words that a booking is being created for a contact, its time in the reader\'s clock, and links to bookings in both languages', () => {
+    const vi = render('vi', 'pending', bookingCreate, 'crm.booking_create');
+    for (const word of ['Đặt lịch hẹn này cho khách hàng', 'Loại cuộc hẹn', 'Khách hàng', 'Giờ bắt đầu', 'Ghi chú', 'Công ty Khách', 'khach@example.test', 'Tư vấn thuế', '2026-12-01T02:00:00Z', 'Mở lịch hẹn']) {
+      expect(vi, word).toContain(word);
+    }
+    expect(vi).toMatch(/09:00/);
+    const en = render('en', 'pending', bookingCreate, 'crm.booking_create');
+    for (const word of ['Create a booking for this customer', 'Meeting type', 'Customer', 'Start time', 'Note', 'Công ty Khách', 'khach@example.test', 'Tư vấn thuế', '2026-12-01T02:00:00Z', 'Open the bookings']) {
+      expect(en, word).toContain(word);
+    }
+    expect(en).toMatch(/09:00/);
+    for (const html of [vi, en]) {
+      expect(html).not.toContain('engageAbout');
+      expect(html).not.toContain('engageKinds');
+      expect(html).not.toContain('engageField');
+    }
+  });
+});
+
 describe('the Email campaign send card (#6441)', () => {
   const send = (withTime: boolean): EngageProposalView => ({
     command: 'email.campaign.schedule_approved',

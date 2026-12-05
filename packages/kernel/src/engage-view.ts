@@ -54,6 +54,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return conversationAbout(trx, orgId, p);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
+    case 'crm.booking.create_approved':
+      return bookingCreateAbout(trx, orgId, p);
     case 'crm.booking.move_approved':
     case 'crm.booking.cancel_approved':
       return bookingAbout(trx, orgId, p);
@@ -113,6 +115,24 @@ async function followUpAbout(trx: Transaction<Database>, orgId: string, p: Recor
   push(out, 'assignee', rows[0]?.title);
   // A seat that is not active is said on the card (approving would fail closed with POSITION_ARCHIVED for an archived one, #4370): the state is one of the seat's own enum words, never a person's text.
   if (rows[0]?.status === 'archived' || rows[0]?.status === 'paused') push(out, 'assigneeState', rows[0].status);
+  return out;
+}
+
+// Creating a booking for a known contact (#6576): the contact's name and email on file (where the confirmation mail will go) and the event type's title (the proposed time is the payload's `startsAt`, shown beside it).
+async function bookingCreateAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const partyId = idOf(p.partyId);
+  const eventTypeId = idOf(p.eventTypeId);
+  if (!partyId && !eventTypeId) return [];
+  const party = partyId
+    ? await trx.selectFrom('ludy_kernel.party').select(['name', 'email']).where('org_id', '=', orgId).where('id', '=', partyId).limit(1).executeTakeFirst()
+    : undefined;
+  const eventType = eventTypeId
+    ? await trx.selectFrom('ludy_crm.event_type').select(['title']).where('org_id', '=', orgId).where('id', '=', eventTypeId).limit(1).executeTakeFirst()
+    : undefined;
+  const out: About = [];
+  push(out, 'party', party?.name);
+  push(out, 'partyEmail', party?.email);
+  push(out, 'eventType', eventType?.title);
   return out;
 }
 
