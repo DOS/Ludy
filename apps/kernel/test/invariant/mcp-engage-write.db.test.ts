@@ -5,8 +5,8 @@
 //   a grant without the scope, a revoked, expired, member-bound or demoted grant and another org's, and seals exactly the keys named below (no user, tainted, R1);
 // - only the entry, the write guard, the helper that says which rows, the timeline stamp and the next step's guard name a kind of the two;
 // - in the sealed engage context the guard lets in only the writes of the commands: the update of a thread's assignee, status, resolution and contact; a note by the grantor; a contact that is `external`; a deal by the
-//   grantor and its stage, order and close; a draft quote and its lines; a next step marked done by the grantor or snoozed; nothing else on those tables (not a thread's channel, kind, sender or text, a message,
-//   a deal's title or amount, a sent quote, a quote's number, a delete of anything but a draft quote's lines) and nothing on any other table, whatever the table, the statement or the row;
+//   grantor and its stage, order and close, and the title, amount and expected close day of an open deal this very grant made (#6624; test/invariant/mcp-deal-update.db.test.ts); a draft quote and its lines; a next step marked done by the grantor or snoozed; nothing else on those tables (not a thread's channel, kind, sender or text, a message,
+//   the title, amount or day of a deal this grant did not make or of a closed one, a sent quote, a quote's number, a delete of anything but a draft quote's lines) and nothing on any other table, whatever the table, the statement or the row;
 // - in the sealed ads context only a new AI draft of the grantor, for ads, and nothing else (no draft is edited, an AI one included);
 // - the other contexts are as they were: a person's own writes of the same rows still pass, and the read context of a company grant still writes its audit row and nothing else.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
