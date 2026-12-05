@@ -1158,6 +1158,11 @@ export type LiveNotesDone = z.infer<typeof zLiveNotesDone>;
 export const zLiveNotesCopy = z.strictObject({ meetingId: zId, runId: zId });
 
 export const zLiveRef = z.strictObject({ meetingId: zId });
+export const zLiveStatusInput = z.strictObject({
+  meetingId: zId,
+  afterSeq: z.number().int().min(0).optional(),
+});
+export type LiveStatusInput = z.infer<typeof zLiveStatusInput>;
 export const zLiveStart = z.strictObject({ meetingId: zId });
 export const zLiveStarted = z.strictObject({ meetingId: zId, runId: zId });
 export const zLiveTick = z.strictObject({ meetingId: zId });

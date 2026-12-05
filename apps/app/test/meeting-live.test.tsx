@@ -1,32 +1,54 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The live pane of a meeting being recorded (L4a-2, #3110): hidden unless opted in and the recorder, the lines in order, the budget and kill-switch notices (each
 // saying the recording continues), the buttons per state, and a ticker that never overlaps itself. Rendered on the server from the query cache, with no network.
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
-import type { LiveStatus } from '@ludy/kernel-contract';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { LiveStatus, LiveStatusInput } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
-const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const state = vi.hoisted(() => ({
+  client: null as unknown as QueryClient,
+  liveStatusCalls: [] as LiveStatusInput[],
+  liveStatusHandler: null as null | ((input: LiveStatusInput) => Promise<LiveStatus>),
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  client.current = new QC();
+  state.client = new QC({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') return (opts?: { input?: Record<string, unknown> }) => ({ queryKey: opts?.input ? [...path, opts.input] : path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'call') {
+          return async (input: unknown) => {
+            if (path.join('.') === 'meetings.liveStatus') {
+              const typed = input as LiveStatusInput;
+              state.liveStatusCalls.push(typed);
+              if (!state.liveStatusHandler) throw new Error('missing liveStatusHandler');
+              return state.liveStatusHandler(typed);
+            }
+            return null;
+          };
+        }
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: client.current, errorMessage: String };
+  return { orpc: node([]), queryClient: state.client, errorMessage: String, assembleLivePieces: vi.fn() };
 });
 
-const { MeetingLive, assembleView, createTickGate, liveActive, liveNotice } = await import('../src/components/meeting-live.tsx');
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { MeetingLive, assembleView, createTickGate, liveActive, liveNotice, mergeLiveLines } = await import('../src/components/meeting-live.tsx');
 
 const status = (over: Partial<LiveStatus> = {}): LiveStatus => ({
   meetingId: 'm1',
@@ -42,9 +64,9 @@ const status = (over: Partial<LiveStatus> = {}): LiveStatus => ({
 });
 
 function render(s: LiveStatus, props: { liveNotes?: boolean; isRecorder?: boolean } = {}, locale: 'en' | 'vi' = 'vi') {
-  client.current.setQueryData(['meetings', 'liveStatus'], s);
+  state.client.setQueryData(['meetings', 'liveStatus', { meetingId: 'm1' }], s);
   return renderToStaticMarkup(
-    <QueryClientProvider client={client.current}>
+    <QueryClientProvider client={state.client}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
         <MeetingLive meetingId="m1" liveNotes={props.liveNotes ?? true} isRecorder={props.isRecorder ?? true} />
       </IntlProvider>
@@ -179,5 +201,83 @@ describe('createTickGate', () => {
     const gate = createTickGate();
     await expect(gate.run(() => Promise.reject(new Error('x')))).rejects.toThrow('x');
     expect(await gate.run(() => Promise.resolve())).toBe(true);
+  });
+});
+
+describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    state.client.clear();
+    state.liveStatusCalls = [];
+    state.liveStatusHandler = null;
+    await domHarness.teardownScopedDom();
+  });
+
+  it('merges incoming lines by seq in order without duplicates', () => {
+    const a = { id: 'a', seq: 0, startSeconds: 0, endSeconds: 10, text: 'Dòng 0' };
+    const b = { id: 'b', seq: 1, startSeconds: 10, endSeconds: 20, text: 'Dòng 1' };
+    const c = { id: 'c', seq: 2, startSeconds: 20, endSeconds: 30, text: 'Dòng 2' };
+    expect(mergeLiveLines([a, b], [])).toEqual([a, b]);
+    expect(mergeLiveLines([a, b], [c, b])).toEqual([a, b, c]);
+  });
+
+  it('passes afterSeq of highest seen seq on subsequent polls and resets on meetingId change', async () => {
+    state.client.clear();
+    state.liveStatusCalls = [];
+    const l0 = { id: 'l0', seq: 0, startSeconds: 0, endSeconds: 10, text: 'Dòng đầu' };
+    const l1 = { id: 'l1', seq: 1, startSeconds: 10, endSeconds: 20, text: 'Dòng hai' };
+    const l2 = { id: 'l2', seq: 2, startSeconds: 20, endSeconds: 30, text: 'Dòng ba' };
+    const m2Line = { id: 'm2l0', seq: 0, startSeconds: 0, endSeconds: 10, text: 'Cuộc họp khác' };
+    let poll = 0;
+    state.liveStatusHandler = async (input) => {
+      if (input.meetingId === 'm2') {
+        return status({ meetingId: 'm2', state: 'stopped', lines: [m2Line] });
+      }
+      poll += 1;
+      if (poll === 1) return status({ meetingId: 'm1', state: 'stopped', lines: [l0, l1] });
+      return status({ meetingId: 'm1', state: 'stopped', lines: [l2] });
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderMeeting = async (meetingId: string) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <MeetingLive meetingId={meetingId} liveNotes={true} isRecorder={true} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 10));
+      });
+    };
+
+    await renderMeeting('m1');
+    expect(state.liveStatusCalls).toEqual([{ meetingId: 'm1' }]);
+    expect(container.textContent).toContain('Dòng đầu');
+    expect(container.textContent).toContain('Dòng hai');
+
+    // Trigger a refetch (simulates poll/invalidation): should send afterSeq = 1 and merge l2.
+    await act(async () => {
+      await state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(state.liveStatusCalls).toEqual([{ meetingId: 'm1' }, { meetingId: 'm1', afterSeq: 1 }]);
+    expect(container.textContent).toContain('Dòng đầu');
+    expect(container.textContent).toContain('Dòng ba');
+
+    // Switching meetingId resets cursor so no afterSeq is sent for the new meeting.
+    await renderMeeting('m2');
+    expect(state.liveStatusCalls.at(-1)).toEqual({ meetingId: 'm2' });
+    expect(container.textContent).toContain('Cuộc họp khác');
+    expect(container.textContent).not.toContain('Dòng đầu');
   });
 });

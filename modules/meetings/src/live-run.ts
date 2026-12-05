@@ -26,6 +26,7 @@ import {
   zLiveStart,
   zLiveStarted,
   zLiveStatus,
+  zLiveStatusInput,
   zLiveStopped,
   type LiveNotesInput,
   type LiveStatus,
@@ -188,7 +189,7 @@ export const liveStop = defineCommand({
 
 export const liveStatus = defineQuery({
   name: 'meetings.live.status',
-  input: zLiveRef,
+  input: zLiveStatusInput,
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<LiveStatus> => {
@@ -213,15 +214,17 @@ export const liveStatus = defineQuery({
     };
     // Only the recorder sees the preview: an attendee, an owner, an admin and every other member get the empty pane, as they do for a draft.
     if (meeting.recorder_user_id !== userId) return zLiveStatus.parse(empty);
-    const lines = await ctx.trx
+    let linesQuery = ctx.trx
       .selectFrom('ludy_meetings.live_line')
       .select(['id', 'seq', 'start_seconds', 'end_seconds', 'text'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       // A silent piece is a line with no text: it marks how far the preview has read and is not shown.
-      .where('text', '<>', '')
-      .orderBy('seq')
-      .execute();
+      .where('text', '<>', '');
+    if (input.afterSeq !== undefined) {
+      linesQuery = linesQuery.where('seq', '>', input.afterSeq);
+    }
+    const lines = await linesQuery.orderBy('seq').execute();
     const notes = await ctx.trx
       .selectFrom('ludy_meetings.meeting_result')
       .select(['updated_at'])
