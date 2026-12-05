@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { AdsAutoboostRule, AdsAutoboostRuleView, AdsAutoboostRun } from '@ludy/kernel-contract';
+import type { AdsAutoboostDueRule, AdsAutoboostRule, AdsAutoboostRuleView, AdsAutoboostRun } from '@ludy/kernel-contract';
 import { mintContextToken, Runtime } from '@ludy/kernel-runtime';
 import { addDays, adsCommands, adsQueries, autoboostRuleHash, todayIn } from '@ludy/mod-ads';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -272,6 +272,30 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     const made = await request(o, o.owner);
     await approve(o, o.admin, made.proposalId);
     expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+  });
+
+  it('lists for the sweep only the rules that may run now, with the values the approval froze and the posts already dealt with, to the system alone (#6539)', async () => {
+    const o = await org();
+    const due = () => worker.query<AdsAutoboostDueRule[]>('ads.autoboost.due', {}, { actor: SYSTEM, orgId: o.orgId });
+    // No rule yet: nothing is due.
+    expect(await due()).toEqual([]);
+    const ruleId = await enable(o);
+    const frozen = rule(o);
+    expect(await due()).toEqual([{ ruleId, pageConnectionId: frozen.pageConnectionId, threshold: frozen.threshold, withinDays: frozen.withinDays, handledPostIds: [] }]);
+    // A post the rule dealt with is named, so the sweep does not offer it again.
+    const post = randomUUID();
+    expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });
+    expect((await due())[0]?.handledPostIds).toEqual([post]);
+    // A person (member, admin, owner) cannot read the sweep's list: it is the system's own.
+    for (const who of [o.owner, o.admin, o.member]) await expect(rt.query('ads.autoboost.due', {}, { actor: asUser(who), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+    // Switched off, or with the kill switch on, nothing is due.
+    await disable(o, o.admin);
+    expect(await due()).toEqual([]);
+    const made = await request(o, o.owner);
+    await approve(o, o.admin, made.proposalId);
+    expect(await due()).toHaveLength(1);
+    await admin((c) => c.query('UPDATE ludy_ads.ad_org_setting SET launches_blocked = true WHERE org_id = $1', [o.orgId]));
+    expect(await due()).toEqual([]);
   });
 
   it('stops at the kill switch, at blocked launches and at an expired approval, and an approval is renewed by approving the same rule again', async () => {

@@ -26,6 +26,7 @@ import {
   zAdsAutoboostRule,
   zAdsAutoboostRunOne,
   zAdsAutoboostStateInput,
+  type AdsAutoboostDueRule,
   type AdsAutoboostRuleView,
   type AdsAutoboostRun,
   type AdsAutoboostSkip,
@@ -399,5 +400,33 @@ export const adsAutoboostState = defineQuery({
   },
 });
 
+// The rules that may run now, for the sweep (system): on, their 90 days not run out and the approval intact (the database's own judge, ludy_ads.autoboost_standing_now), the org's switches
+// on. It returns the values the approval froze, never a person's id or the hash, and the posts the org's rules already dealt with so the sweep asks Social for the rest. The sweep decides
+// nothing about money: ads.autoboost.run_one judges every run again under the org's lock.
+export const adsAutoboostDue = defineQuery({
+  name: 'ads.autoboost.due',
+  input: z.strictObject({}),
+  access: 'system',
+  handler: async (ctx: QueryContext): Promise<AdsAutoboostDueRule[]> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới đọc được danh sách này');
+    const setting = await ctx.trx.selectFrom('ludy_ads.ad_org_setting').select(['write_enabled', 'launches_blocked']).where('org_id', '=', ctx.orgId).orderBy('id').limit(1).executeTakeFirst();
+    if (!setting?.write_enabled || setting.launches_blocked) return [];
+    const rules = await ctx.trx
+      .selectFrom('ludy_ads.ad_autoboost_rule as r')
+      .innerJoin('ludy_ads.ad_account as a', (j) => j.onRef('a.org_id', '=', 'r.org_id').onRef('a.id', '=', 'r.ad_account_id'))
+      .select(['r.id', 'r.page_connection_id', 'r.within_days', sql<string>`r.threshold::text`.as('threshold')])
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.enabled', '=', true)
+      .where('a.write_enabled', '=', true)
+      .where(sql<boolean>`ludy_ads.autoboost_standing_now(r.id)`)
+      .orderBy('r.id')
+      .limit(50)
+      .execute();
+    if (rules.length === 0) return [];
+    const handled = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_post').select('post_id').where('org_id', '=', ctx.orgId).orderBy('created_at', 'desc').orderBy('id').limit(500).execute();
+    return rules.map((r) => ({ ruleId: r.id, pageConnectionId: r.page_connection_id, threshold: r.threshold, withinDays: r.within_days, handledPostIds: handled.map((h) => h.post_id) }));
+  },
+});
+
 export const autoboostCommands = [adsAutoboostPrepareEnable, adsAutoboostEnable, adsAutoboostDisable, adsAutoboostRunOne];
-export const autoboostQueries = [adsAutoboostState];
+export const autoboostQueries = [adsAutoboostState, adsAutoboostDue];
