@@ -25,7 +25,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingNotes, NotesPreviewPanel, draftAfterSave, editNotes, notesSaveInput, withinNotesLimit } = await import('../src/components/meeting-notes.tsx');
+const { MeetingNotes, NotesPreviewPanel, draftAfterSave, editNotes, notesSaveInput, parseNoteTimestamps, withinNotesLimit } = await import('../src/components/meeting-notes.tsx');
 
 function wrap(node: React.ReactNode) {
   return renderToStaticMarkup(
@@ -183,5 +183,46 @@ describe('saving the notes (#5786)', () => {
     expect(vi.kernelErrors.codes.NOTES_STALE).toBeTruthy();
     expect(en.meetings.notes.reloadLatest).toBeTruthy();
     expect(vi.meetings.notes.reloadLatest).toBeTruthy();
+  });
+});
+
+describe('note timestamp links (#6547)', () => {
+  it('parses [mm:ss] and [hh:mm:ss] tokens into seconds while leaving invalid tokens and HTML payloads as plain text', () => {
+    expect(parseNoteTimestamps('')).toEqual([]);
+    expect(parseNoteTimestamps('Không có mốc')).toEqual([{ kind: 'text', text: 'Không có mốc' }]);
+    expect(parseNoteTimestamps('Khách chốt [01:05] và [1:02:05] cuối buổi')).toEqual([
+      { kind: 'text', text: 'Khách chốt ' },
+      { kind: 'timestamp', label: '[01:05]', seconds: 65 },
+      { kind: 'text', text: ' và ' },
+      { kind: 'timestamp', label: '[1:02:05]', seconds: 3725 },
+      { kind: 'text', text: ' cuối buổi' },
+    ]);
+    expect(parseNoteTimestamps('[99:99] [abc] <script>alert(1)</script> [00:00]')).toEqual([
+      { kind: 'text', text: '[99:99] [abc] <script>alert(1)</script> ' },
+      { kind: 'timestamp', label: '[00:00]', seconds: 0 },
+    ]);
+  });
+
+  it('renders accessible 44px seek buttons when onSeek is passed, and escapes any HTML safely', () => {
+    client.current.setQueryData(['meetings', 'results', 'notesGet'], {
+      meetingId: 'm1',
+      body: '<img src=x onerror=alert(1)> [01:05] chốt báo giá',
+      updatedAt: '2026-12-05T02:00:00.000Z',
+    });
+    client.current.setQueryData(['meetings', 'results', 'summaryStatus'], { meetingId: 'm1', enabled: false, reason: 'off' });
+
+    const withSeek = wrap(<MeetingNotes meetingId="m1" onSeek={() => undefined} />);
+    expect(withSeek).toContain('data-testid="meeting-notes-timestamps"');
+    expect(withSeek).toContain('data-testid="notes-timestamp-seek"');
+    expect(withSeek).toContain('max-md:min-h-11');
+    expect(withSeek).toContain('font-mono');
+    expect(withSeek).toContain('underline');
+    expect(withSeek).toContain(`aria-label="${en.meetings.notes.seekTo.replace('{time}', '[01:05]')}"`);
+    expect(withSeek).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(withSeek).not.toContain('<img');
+
+    const withoutSeek = wrap(<MeetingNotes meetingId="m1" />);
+    expect(withoutSeek).not.toContain('data-testid="meeting-notes-timestamps"');
+    expect(withoutSeek).not.toContain('data-testid="notes-timestamp-seek"');
   });
 });

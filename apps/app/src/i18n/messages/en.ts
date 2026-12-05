@@ -7691,6 +7691,20 @@ export const en = {
       discardTitle: 'Discard this recording?',
       discardBody: 'The recording on this device is deleted and cannot be restored.',
       discardConfirm: 'Delete recording',
+      scratchpad: {
+        title: 'Quick notes during the meeting',
+        private: 'Only you can read these notes. Saved as you type and when the meeting ends.',
+        placeholder: 'Jot rough notes or insert a timestamp. One thought a line.',
+        insertTimestamp: '+ Stamp {time}',
+        insertTimestampLabel: 'Insert timestamp {time} into notes',
+        save: 'Save notes',
+        saving: 'Saving…',
+        saved: 'Notes saved.',
+        limitReached: 'Notes reached the {max}-character limit. Shorten them before adding more.',
+        prepTitle: 'Previous meeting items & contact info',
+        prepShow: 'Show',
+        prepHide: 'Hide',
+      },
     },
     settings: {
       title: 'How long meetings are kept',
@@ -8308,6 +8322,8 @@ export const en = {
       chipTitle: 'Time of the line in the transcript',
       dropped: '{count} of Vy\'s lines were dropped because the transcript does not support them or they carry a figure nobody said.',
       copyReplaces: 'Copying into the draft replaces what Vy wrote there before. What you typed yourself stays.',
+      seekTo: 'Jump recording to {time}',
+      timestampsTitle: 'Timestamps in notes',
     },
     // The table of contents of a meeting (#3844): a title and the line of the transcript each chapter starts at.
     // The recorder's own Vy offers up to three titles for the meeting on a click (#3947); a pick renames it.
