@@ -384,14 +384,19 @@ suite('HR Stage 11D recognition, kudos & labor discipline on PostgreSQL 17 (#651
         employeeId: empAId,
         title: 'Self kudos attempt',
       }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ status: 422 });
 
     await expect(o.query(o.viewer, 'hr.recognition_discipline.list', {})).rejects.toMatchObject({ status: 403 });
 
-    // Staff B sees only their own records + kudos feed (never Staff A's discipline records)
+    // Staff B (non-admin member) sees only their own records + full kudos feed + peerOptions via team_directory_list
     const selfB = await o.query<HrSelfRecognitionDisciplineResult>(o.staffB, 'hr.self.recognition_discipline.list', {});
     expect(selfB.myRecords.every((r) => r.title !== 'Khiển trách tuân thủ quy định bảo hộ')).toBe(true);
-    expect(selfB.kudosFeed.some((k) => k.id === kudosCreated.recordId)).toBe(true);
+    expect(selfB.peerOptions.some((p) => p.id === empAId && p.displayName === 'Nguyễn Thị Minh Ánh')).toBe(true);
+    expect(
+      selfB.kudosFeed.some(
+        (k) => k.id === kudosCreated.recordId && k.employeeName === 'Nguyễn Thị Minh Ánh',
+      ),
+    ).toBe(true);
 
     // Postgres RLS direct check: Staff A reads own records & org kudos, never Staff B's discipline, and cross-org read is 0
     const clientA = await appPool.connect();

@@ -165,6 +165,25 @@ function formatMoneyOutput(raw: string | null): string | null {
   return normalizeStage6bMoney(raw);
 }
 
+type PeerDirectoryRow = {
+  id: string;
+  legal_entity_id: string;
+  display_name: string;
+  job_title: string | null;
+  department_name: string | null;
+};
+
+async function loadActivePeerDirectory(
+  trx: QueryContext['trx'],
+  orgId: string,
+): Promise<PeerDirectoryRow[]> {
+  const { rows } = await sql<PeerDirectoryRow>`
+    SELECT id, legal_entity_id, display_name, job_title, department_name
+      FROM ludy_hr.team_directory_list(${orgId}::uuid, NULL::uuid)
+  `.execute(trx);
+  return rows;
+}
+
 async function resolveMemberDisplayNames(
   ctx: QueryContext,
   userIds: ReadonlyArray<string | null>,
@@ -920,7 +939,7 @@ export const selfRecognitionDisciplineList = defineQuery({
     if (!selfEmp) throw selfNotLinked();
 
     const todayVn = vietnamToday();
-    const [myRows, kudosRows, peerRows] = await Promise.all([
+    const [myRows, kudosRows, directoryRows] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.employee_recognition_discipline')
         .select([
@@ -948,12 +967,6 @@ export const selfRecognitionDisciplineList = defineQuery({
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.employee_recognition_discipline as rd')
-        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
-          join.onRef('e.org_id', '=', 'rd.org_id').onRef('e.id', '=', 'rd.employee_id'),
-        )
-        .leftJoin('ludy_hr.department as d', (join) =>
-          join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
-        )
         .select([
           'rd.id',
           'rd.employee_id',
@@ -962,31 +975,19 @@ export const selfRecognitionDisciplineList = defineQuery({
           'rd.issued_on',
           'rd.recorded_by',
           'rd.created_at',
-          'e.display_name as employee_name',
-          'd.name as department_name',
         ])
         .where('rd.org_id', '=', ctx.orgId)
         .where('rd.entry_kind', '=', 'kudos')
         .where('rd.status', '=', 'active')
-        .where('e.erased_at', 'is', null)
         .orderBy('rd.issued_on', 'desc')
         .orderBy('rd.created_at', 'desc')
         .limit(50)
         .execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.payroll_employee as e')
-        .leftJoin('ludy_hr.department as d', (join) =>
-          join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
-        )
-        .select(['e.id', 'e.display_name', 'e.job_title', 'd.name as department_name'])
-        .where('e.org_id', '=', ctx.orgId)
-        .where('e.erased_at', 'is', null)
-        .where('e.status', '=', 'active')
-        .where('e.id', '!=', selfEmp.id)
-        .orderBy('e.display_name', 'asc')
-        .limit(200)
-        .execute(),
+      loadActivePeerDirectory(ctx.trx, ctx.orgId),
     ]);
+
+    const peerMap = new Map(directoryRows.map((p) => [p.id, p]));
+    const peerRows = directoryRows.filter((p) => p.id !== selfEmp.id).slice(0, 200);
 
     const nameMap = await resolveMemberDisplayNames(
       ctx,
@@ -1021,17 +1022,22 @@ export const selfRecognitionDisciplineList = defineQuery({
       };
     });
 
-    const kudosFeed: HrSelfKudosFeedItem[] = kudosRows.map((r) => ({
-      id: r.id,
-      employeeId: r.employee_id,
-      employeeName: r.employee_name,
-      departmentName: r.department_name ?? null,
-      title: r.title,
-      summary: r.summary,
-      issuedOn: iso(r.issued_on),
-      recordedByName: r.recorded_by ? (nameMap.get(r.recorded_by) ?? null) : null,
-      createdAt: isoTimestamp(r.created_at) ?? '',
-    }));
+    const kudosFeed: HrSelfKudosFeedItem[] = [];
+    for (const r of kudosRows) {
+      const peer = peerMap.get(r.employee_id);
+      if (!peer) continue;
+      kudosFeed.push({
+        id: r.id,
+        employeeId: r.employee_id,
+        employeeName: peer.display_name,
+        departmentName: peer.department_name ?? null,
+        title: r.title,
+        summary: r.summary,
+        issuedOn: iso(r.issued_on),
+        recordedByName: r.recorded_by ? (nameMap.get(r.recorded_by) ?? null) : null,
+        createdAt: isoTimestamp(r.created_at) ?? '',
+      });
+    }
 
     const peerOptions: HrSelfKudosPeerOption[] = peerRows.map((p) => ({
       id: p.id,
@@ -1089,8 +1095,15 @@ export const selfKudosSubmit = defineCommand({
     }
 
     await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
-    const targetEmp = await loadEmployee(ctx, input.employeeId);
-    requireActive(targetEmp);
+    const directoryRows = await loadActivePeerDirectory(ctx.trx, ctx.orgId);
+    const targetEmp = directoryRows.find((p) => p.id === input.employeeId);
+    if (!targetEmp) {
+      throw new DomainError(
+        'HR_EMPLOYEE_NOT_FOUND',
+        404,
+        'Không tìm thấy đồng nghiệp đang làm việc trong phạm vi đơn vị của bạn',
+      );
+    }
 
     const issuedOn = input.issuedOn ?? vietnamToday();
     const id = randomUUID();

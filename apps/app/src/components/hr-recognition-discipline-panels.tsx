@@ -874,7 +874,7 @@ export function HrRecognitionDisciplineWorkspace({
                     )}
                   </div>
                   {item.proceduralWarnings.length > 0 && item.status === 'active' && (
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-2" data-testid="hr-rd-warnings">
                       {item.proceduralWarnings.map((w) => (
                         <span key={w} className="text-xs text-warning">
                           {t(`warnings.${w}`)}

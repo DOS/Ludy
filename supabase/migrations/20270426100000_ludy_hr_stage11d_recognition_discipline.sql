@@ -118,6 +118,7 @@ DECLARE
   v_adj_le uuid;
   v_adj_month text;
   v_adj_kind text;
+  v_adj_amount numeric(14,2);
 BEGIN
   SELECT e.legal_entity_id, e.erased_at
     INTO v_emp_le, v_erased_at
@@ -132,8 +133,8 @@ BEGIN
   END IF;
 
   IF NEW.payroll_adjustment_id IS NOT NULL THEN
-    SELECT a.employee_id, a.legal_entity_id, a.month, a.kind
-      INTO v_adj_emp, v_adj_le, v_adj_month, v_adj_kind
+    SELECT a.employee_id, a.legal_entity_id, a.month, a.kind, a.amount
+      INTO v_adj_emp, v_adj_le, v_adj_month, v_adj_kind, v_adj_amount
       FROM ludy_hr.payroll_adjustment_item a
      WHERE a.org_id = NEW.org_id
        AND a.id = NEW.payroll_adjustment_id;
@@ -141,7 +142,8 @@ BEGIN
        OR v_adj_emp IS DISTINCT FROM NEW.employee_id
        OR v_adj_le IS DISTINCT FROM NEW.legal_entity_id
        OR v_adj_month IS DISTINCT FROM NEW.adjustment_month
-       OR v_adj_kind IS DISTINCT FROM 'retro_pay' THEN
+       OR v_adj_kind IS DISTINCT FROM 'retro_pay'
+       OR v_adj_amount IS DISTINCT FROM NEW.spot_bonus_amount THEN
       RAISE EXCEPTION 'HR_RECOG_DISC_PAYROLL_ADJ_MISMATCH' USING ERRCODE = '23514';
     END IF;
   END IF;
@@ -174,6 +176,7 @@ DECLARE
   v_adj_le uuid;
   v_adj_month text;
   v_adj_kind text;
+  v_adj_amount numeric(14,2);
 BEGIN
   IF v_actor IS NOT NULL THEN
     IF v_actor IS DISTINCT FROM 'user' OR v_org IS DISTINCT FROM OLD.org_id OR v_user IS NULL THEN
@@ -287,8 +290,8 @@ BEGIN
   END IF;
 
   IF NEW.payroll_adjustment_id IS NOT NULL AND OLD.payroll_adjustment_id IS NULL THEN
-    SELECT a.employee_id, a.legal_entity_id, a.month, a.kind
-      INTO v_adj_emp, v_adj_le, v_adj_month, v_adj_kind
+    SELECT a.employee_id, a.legal_entity_id, a.month, a.kind, a.amount
+      INTO v_adj_emp, v_adj_le, v_adj_month, v_adj_kind, v_adj_amount
       FROM ludy_hr.payroll_adjustment_item a
      WHERE a.org_id = OLD.org_id
        AND a.id = NEW.payroll_adjustment_id;
@@ -296,7 +299,8 @@ BEGIN
        OR v_adj_emp IS DISTINCT FROM OLD.employee_id
        OR v_adj_le IS DISTINCT FROM OLD.legal_entity_id
        OR v_adj_month IS DISTINCT FROM NEW.adjustment_month
-       OR v_adj_kind IS DISTINCT FROM 'retro_pay' THEN
+       OR v_adj_kind IS DISTINCT FROM 'retro_pay'
+       OR v_adj_amount IS DISTINCT FROM NEW.spot_bonus_amount THEN
       RAISE EXCEPTION 'HR_RECOG_DISC_PAYROLL_ADJ_MISMATCH' USING ERRCODE = '23514';
     END IF;
   END IF;

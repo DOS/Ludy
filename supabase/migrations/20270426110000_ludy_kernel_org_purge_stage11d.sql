@@ -235,11 +235,16 @@ BEGIN
       SELECT e.source_id FROM ludy_finance.journal_entry e
       WHERE e.org_id = v_org AND e.source_type = 'kernel.proposal' AND e.source_id IS NOT NULL
       UNION
+      -- An executed reversal (finance.journal.reverse): its entry is posted with source_type 'reversal' and names the ORIGINAL entry, never the proposal, so the proposal is found by
+      -- the entry it reversed (payload.entryId, lower-cased and compared as text: no cast of a payload value, so a malformed one cannot stop the purge). One reversal per entry
+      -- (journal_entry_reverses_uq).
       SELECT p.id FROM ludy_kernel.proposal p
       WHERE p.org_id = v_org AND p.command = 'finance.journal.reverse' AND p.status = 'executed'
         AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry e
                     WHERE e.org_id = v_org AND e.source_type = 'reversal' AND e.reverses_entry_id::pg_catalog.text = pg_catalog.lower(p.payload ->> 'entryId'))
       UNION
+      -- The earlier request a kept proposal resubmits (an expired one, then resubmitted and approved): proposal.resubmitted_from references it with no delete action, so the
+      -- parent is kept with its child, along the whole chain, or the DELETE below would stop on the foreign key and the purge could never finish.
       SELECT r.resubmitted_from FROM ludy_kernel.proposal r JOIN k ON r.org_id = v_org AND r.id = k.id WHERE r.resubmitted_from IS NOT NULL
     ) SELECT id FROM k);
 
