@@ -316,7 +316,7 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
       name: 'Dispatch Project',
     });
 
-    const board = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board.get', { projectId });
+    const board = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', { projectId });
     const boardColumns = board.columns ?? [];
     const inProgressCol = boardColumns.find((c) => c.taskStatus === 'in_progress') ?? boardColumns[1]!;
 

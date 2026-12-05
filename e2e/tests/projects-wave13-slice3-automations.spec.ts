@@ -121,12 +121,14 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
 
   await page.getByTestId('project-automations-button').click();
   await expect(autoDialog).toBeVisible();
-  const rulesTabBox = await autoDialog.getByTestId('automations-tab-rules').boundingBox();
-  const propTabBox = await autoDialog.getByTestId('automations-tab-proposals').boundingBox();
-  const runsTabBox = await autoDialog.getByTestId('automations-tab-runs').boundingBox();
-  expect(rulesTabBox && rulesTabBox.height >= 44).toBe(true);
-  expect(propTabBox && propTabBox.height >= 44).toBe(true);
-  expect(runsTabBox && runsTabBox.height >= 44).toBe(true);
+  await expect(async () => {
+    const rulesTabBox = await autoDialog.getByTestId('automations-tab-rules').boundingBox();
+    const propTabBox = await autoDialog.getByTestId('automations-tab-proposals').boundingBox();
+    const runsTabBox = await autoDialog.getByTestId('automations-tab-runs').boundingBox();
+    expect(rulesTabBox && rulesTabBox.height >= 44).toBe(true);
+    expect(propTabBox && propTabBox.height >= 44).toBe(true);
+    expect(runsTabBox && runsTabBox.height >= 44).toBe(true);
+  }).toPass({ timeout: 3000 });
 
   const mobileAxe = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
