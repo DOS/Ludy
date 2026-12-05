@@ -73,6 +73,7 @@ describe('FlightChip', () => {
   });
 });
 
+// The mock's href joins its parts with "&", which the server render writes as "&amp;".
 // The ads part of a day's dialog (W5 slice 2, #6575).
 const section = (flights: Flight[], over: { past?: boolean; aiOn?: boolean } = {}) => {
   setActiveLocale('vi');
@@ -106,8 +107,8 @@ describe('FlightDaySection', () => {
 
   it('offers a new plan from the day and, with AI on, a draft from the coworker; both only open the Campaigns screen with that day', () => {
     const html = section([]);
-    expect(html).toContain('/o/$slug/ads/campaigns?draft=&start=2027-03-11&ask="');
-    expect(html).toContain('/o/$slug/ads/campaigns?draft=&start=2027-03-11&ask=true');
+    expect(html).toContain('/o/$slug/ads/campaigns?draft=&amp;start=2027-03-11&amp;ask="');
+    expect(html).toContain('/o/$slug/ads/campaigns?draft=&amp;start=2027-03-11&amp;ask=true');
     expect(text(html)).toContain('Lên kế hoạch quảng cáo từ ngày này');
     expect(text(html)).toMatch(/Nhờ .+ soạn bản nháp cho ngày này/);
   });

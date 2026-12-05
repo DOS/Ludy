@@ -730,7 +730,7 @@ export function SocialCalendar({
   const flightsOn = useMemo(() => flightsByDay(flights.data ?? [], days), [flights.data, days]);
   // The ads part of a day's dialog (W5 slice 2, #6575) is offered only once the read has answered: a failed read must not say "no ads that day".
   const adsDay = flights.isSuccess && flightsWanted(installedModules(), canWrite, view);
-  const aiOn = getConfig().aiEnabled;
+  const aiOn = getConfig().aiEnabled === true;
   // Under a campaign label's filter (#1169), the days outside its dates are shaded.
   const labelList = useLabels();
   const campaign = filters.labelId ? (labelList.data ?? []).find((l) => l.id === filters.labelId) : undefined;
