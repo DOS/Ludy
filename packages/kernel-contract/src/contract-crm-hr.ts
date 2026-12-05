@@ -551,6 +551,8 @@ import {
   zHrOkrObjectiveMutationResult,
   zHrOkrObjectiveSetStatus,
   zHrOkrObjectiveUpdate,
+  zHrOkrAlignmentOptionsAsk,
+  zHrOkrAlignmentOptionsResult,
   zHrOkrProjectOptionsAsk,
   zHrOkrProjectOptionsResult,
   zHrOkrProjectTasksAsk,
@@ -1130,6 +1132,7 @@ export const hrContract = {
   },
   okr: {
     tree: oc.input(zHrOkrTreeAsk).output(zHrOkrTreeResult),
+    alignmentOptions: oc.input(zHrOkrAlignmentOptionsAsk).output(zHrOkrAlignmentOptionsResult),
     projectOptions: oc.input(zHrOkrProjectOptionsAsk).output(zHrOkrProjectOptionsResult),
     projectTasks: oc.input(zHrOkrProjectTasksAsk).output(zHrOkrProjectTasksResult),
     draftCheckin: oc.input(zHrOkrDraftCheckinAsk).output(zHrOkrDraftCheckinResult),

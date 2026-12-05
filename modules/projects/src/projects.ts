@@ -54,6 +54,7 @@ import { loadColumnsForProjects, loadProjectColumns, placeProjectTaskBetween, re
 import { buildCustomFieldBoardPredicates, loadProjectCustomFields, loadTaskCustomFieldValuesMap } from './custom-fields.ts';
 import { loadActiveCycleView, loadCycle } from './cycles.ts';
 import { allocateProjectTaskNumber } from './github.ts';
+import { loadProjectAlignedGoalsSummary, readProjectsGoalsEnabled } from './goals.ts';
 import { loadIssueTemplateForTaskCreate, loadProjectIssueTemplates } from './issue-templates.ts';
 import { loadProjectLabels, loadTaskLabelsMap, syncTaskLabels, validateProjectLabelIds } from './labels.ts';
 import { loadProjectMilestones, validateProjectMilestone } from './milestones.ts';
@@ -835,8 +836,9 @@ export const projectList = defineQuery({
   handler: async (ctx, input): Promise<ProjectListResult> => {
     const userId = userOf(ctx.actor);
     const canWrite = ctx.role !== null && ctx.role !== 'viewer';
+    const goalsEnabled = await readProjectsGoalsEnabled(ctx.trx, ctx.orgId);
     if (input.status !== undefined && input.status.length === 0) {
-      return { projects: [], canWrite, truncated: false, nextCursor: null };
+      return { projects: [], canWrite, goalsEnabled, truncated: false, nextCursor: null };
     }
 
     const limit = input.limit ?? PROJECT_LIST_LIMIT;
@@ -887,7 +889,7 @@ export const projectList = defineQuery({
     const truncated = rows.length > limit;
     const page = truncated ? rows.slice(0, limit) : rows;
     if (page.length === 0) {
-      return { projects: [], canWrite, truncated: false, nextCursor: null };
+      return { projects: [], canWrite, goalsEnabled, truncated: false, nextCursor: null };
     }
     const nextCursor = truncated ? (page[page.length - 1]?.id ?? null) : null;
 
@@ -937,7 +939,7 @@ export const projectList = defineQuery({
       };
     });
 
-    return { projects, canWrite, truncated, nextCursor };
+    return { projects, canWrite, goalsEnabled, truncated, nextCursor };
   },
 });
 
@@ -948,13 +950,16 @@ export const projectGet = defineQuery({
   handler: async (ctx, input): Promise<ProjectDetail> => {
     const userId = userOf(ctx.actor);
     const row = await loadProject(ctx.trx, ctx.orgId, input.id, false);
-    const profiles = await memberProfilesMap(ctx.trx, row.owner_user_id ? [row.owner_user_id] : []);
-    const binding = await ctx.trx
-      .selectFrom('ludy_projects.github_project_binding')
-      .select(['github_enabled', 'task_key_prefix'])
-      .where('org_id', '=', ctx.orgId)
-      .where('project_id', '=', row.id)
-      .executeTakeFirst();
+    const [profiles, binding, goalSummary] = await Promise.all([
+      memberProfilesMap(ctx.trx, row.owner_user_id ? [row.owner_user_id] : []),
+      ctx.trx
+        .selectFrom('ludy_projects.github_project_binding')
+        .select(['github_enabled', 'task_key_prefix'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', row.id)
+        .executeTakeFirst(),
+      loadProjectAlignedGoalsSummary(ctx, row.id),
+    ]);
     const githubEnabled = Boolean(binding?.github_enabled);
     return {
       id: row.id,
@@ -971,6 +976,7 @@ export const projectGet = defineQuery({
       taskKeyPrefix: githubEnabled ? (binding?.task_key_prefix ?? null) : null,
       canManage: canManageProject(ctx.role, userId, row.owner_user_id),
       canWrite: canWriteProject(ctx.role, row.status),
+      ...(goalSummary.goalsEnabled ? { goals: goalSummary.projectGoals } : {}),
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
     };
@@ -1074,7 +1080,7 @@ export const projectBoard = defineQuery({
         ? sortTerms('kernel.task', input.sort, taskSortColumns(), sql`t.id`, { field: 'created', dir: 'asc' })
         : null;
 
-    const [columns, labels, milestones, issueTemplates, customFields, activeCycle] = await Promise.all([
+    const [columns, labels, rawMilestones, issueTemplates, customFields, activeCycle, goalSummary] = await Promise.all([
       loadProjectColumns(ctx.trx, ctx.orgId, row.id, false),
       loadProjectLabels(ctx.trx, ctx.orgId, row.id),
       loadProjectMilestones(ctx.trx, ctx.orgId, row.id, false),
@@ -1083,7 +1089,14 @@ export const projectBoard = defineQuery({
       row.cycles_enabled || input.cycleFilter?.mode === 'active'
         ? loadActiveCycleView(ctx.trx, ctx.orgId, row.id)
         : Promise.resolve(null),
+      loadProjectAlignedGoalsSummary(ctx, row.id),
     ]);
+    const milestones = goalSummary.goalsEnabled
+      ? rawMilestones.map((m) => ({ ...m, goals: goalSummary.milestoneGoals.get(m.id) ?? [] }))
+      : rawMilestones;
+    const projectWithGoals: ProjectDetail = goalSummary.goalsEnabled
+      ? { ...project, goals: goalSummary.projectGoals }
+      : project;
 
     const emptyFilter =
       (input.status !== undefined && input.status.length === 0) ||
@@ -1091,11 +1104,12 @@ export const projectBoard = defineQuery({
       (input.issueType !== undefined && input.issueType.length === 0);
     if (emptyFilter) {
       return {
-        project,
+        project: projectWithGoals,
         members,
         seats,
         isTeamOrg,
         viewerHasSeat,
+        goalsEnabled: goalSummary.goalsEnabled,
         columns,
         labels,
         milestones,
@@ -1405,11 +1419,12 @@ export const projectBoard = defineQuery({
     });
 
     return {
-      project,
+      project: projectWithGoals,
       members,
       seats,
       isTeamOrg,
       viewerHasSeat,
+      goalsEnabled: goalSummary.goalsEnabled,
       columns,
       labels,
       milestones,

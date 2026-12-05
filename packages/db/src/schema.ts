@@ -2275,6 +2275,12 @@ export const PROJECT_LABEL_COLOR_TOKENS = [
 ] as const;
 export type ProjectLabelColorToken = (typeof PROJECT_LABEL_COLOR_TOKENS)[number];
 
+export const PROJECT_GOAL_STATUSES = ['draft', 'active', 'at_risk', 'achieved', 'archived'] as const;
+export type ProjectGoalStatus = (typeof PROJECT_GOAL_STATUSES)[number];
+
+export const PROJECT_GOAL_PROGRESS_MODES = ['auto_tasks', 'auto_milestones', 'manual'] as const;
+export type ProjectGoalProgressMode = (typeof PROJECT_GOAL_PROGRESS_MODES)[number];
+
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
 
@@ -2297,6 +2303,14 @@ export type ProjectsProjectCustomFieldTable = Refine<
   G.ProjectsProjectCustomFieldTable,
   {
     field_type: ColumnType<ProjectCustomFieldType, ProjectCustomFieldType, G.NotGranted>;
+  }
+>;
+
+export type ProjectsProjectGoalTable = Refine<
+  G.ProjectsProjectGoalTable,
+  {
+    status: Generated<ProjectGoalStatus>;
+    progress_mode: Generated<ProjectGoalProgressMode>;
   }
 >;
 
@@ -2792,6 +2806,7 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;

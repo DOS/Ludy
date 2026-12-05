@@ -17,6 +17,7 @@ import {
   emailDomainFailingReason,
   isEInvoiceConnectionNotice,
   misaConnectionProduct,
+  misaConnectionReason,
   formatRelativeNotificationTime,
   groupSubjectCount,
   notificationApp,
@@ -93,9 +94,12 @@ export function useNotificationLine(wantsTrackerWords = false) {
         // One closed message per reason (#6549); a reason a later version adds reads as the general one. An accountant (`audience`) cannot connect a feed or a provider again, so theirs says to tell the owner
         // or an admin. An e-invoice provider connection has its own closed message per reason (#6557): never the bank feed's words.
         const accountant = n.detail.audience === 'accountant';
-        // A MISA accounting connection (#6694) has one closed message that names its product: never the bank feed's or the e-invoice provider's words.
+        // A MISA accounting connection (#6694) has one closed message per reason (#6700) that names its product: never the bank feed's or the e-invoice provider's words.
         const misaProduct = misaConnectionProduct(n.detail);
-        if (misaProduct !== null) return accountant ? t('text.connection_attention_accountant_misa_expired', { product: misaProduct }) : t('text.connection_attention_misa_expired', { product: misaProduct });
+        if (misaProduct !== null) {
+          const misaReason = misaConnectionReason(n.detail.reason);
+          return accountant ? t(`text.connection_attention_accountant_misa_${misaReason}`, { product: misaProduct }) : t(`text.connection_attention_misa_${misaReason}`, { product: misaProduct });
+        }
         if (isEInvoiceConnectionNotice(n.detail)) {
           const einvoiceReason = einvoiceConnectionReason(n.detail.reason);
           return accountant ? t(`text.connection_attention_accountant_einvoice_${einvoiceReason}`) : t(`text.connection_attention_einvoice_${einvoiceReason}`);

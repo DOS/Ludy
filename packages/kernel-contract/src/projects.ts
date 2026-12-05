@@ -14,6 +14,7 @@ import {
   zProjectTaskCustomFieldValue,
   type ProjectBulkCustomFieldUpdateItem,
 } from './projects-custom-fields.ts';
+import { zProjectGoalAlignmentBadge } from './projects-goals.ts';
 import { zId, zLocalDate, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_NAME_MAX = 200;
@@ -136,6 +137,7 @@ export const zProjectMilestone = z.object({
   updatedAt: z.string(),
   taskCount: z.number().int().nonnegative(),
   doneTaskCount: z.number().int().nonnegative(),
+  goals: z.array(zProjectGoalAlignmentBadge).optional(),
 });
 export type ProjectMilestone = z.infer<typeof zProjectMilestone>;
 
@@ -501,6 +503,7 @@ export const zProjectDetail = z.object({
   taskKeyPrefix: z.string().nullable().optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
+  goals: z.array(zProjectGoalAlignmentBadge).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -622,6 +625,7 @@ export const zProjectListInput = z.strictObject({
 export const zProjectListResult = z.object({
   projects: z.array(zProjectSummary),
   canWrite: z.boolean(),
+  goalsEnabled: z.boolean().optional(),
   truncated: z.boolean(),
   nextCursor: zId.nullable().optional(),
 });
@@ -684,6 +688,7 @@ export const zProjectBoard = z.object({
   seats: z.array(zProjectSeat),
   isTeamOrg: z.boolean(),
   viewerHasSeat: z.boolean(),
+  goalsEnabled: z.boolean().optional(),
   columns: z.array(zProjectColumn).optional(),
   labels: z.array(zProjectLabel).optional(),
   milestones: z.array(zProjectMilestone).optional(),
@@ -2841,5 +2846,6 @@ export const zProjectTaskBulkUpdateResult = z.strictObject({
 });
 export type ProjectTaskBulkUpdateResult = z.infer<typeof zProjectTaskBulkUpdateResult>;
 
+export * from './projects-goals.ts';
 export * from './projects-portal.ts';
 export * from './projects-custom-fields.ts';
