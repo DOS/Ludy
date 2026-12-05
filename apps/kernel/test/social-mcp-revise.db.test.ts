@@ -84,10 +84,16 @@ suite('the MCP draft revision (#6510)', () => {
   }
 
   const person = (userId = users.ownerA) => ({ actor: browser(userId), orgId: orgA });
-  const writer = async (owner = users.ownerA, scopes: string[] = ['ludy.read', 'ludy.social.draft']) => ({ actor: mcp(owner, await insertGrant(orgA, owner, scopes), scopes), orgId: orgA });
+  // One AI app: the owner's grant that makes the drafts, reads the requests and revises, as a connected app keeps one grant. `fresh` is another app (another grant) of the same person.
+  const DRAFT_SCOPES = ['ludy.read', 'ludy.social.draft'];
+  let ownerGrant = '';
+  const writer = async (owner = users.ownerA, scopes: string[] = DRAFT_SCOPES, fresh = false) => ({
+    actor: mcp(owner, owner === users.ownerA && scopes === DRAFT_SCOPES && !fresh ? ownerGrant : await insertGrant(orgA, owner, scopes), scopes),
+    orgId: orgA,
+  });
   const draft = async (input: unknown) => runtime.execute<Created>('social.mcp.draft_create', input, await writer());
   const revise = async (input: unknown, ctx?: { actor: UserActor; orgId: string }) => runtime.execute<Revised>('social.mcp.draft_revise', input, ctx ?? (await writer()));
-  const asked = async () => runtime.query<SentBack>('social.mcp.change_requests', {}, await writer());
+  const asked = async (ctx?: { actor: UserActor; orgId: string }) => runtime.query<SentBack>('social.mcp.change_requests', {}, ctx ?? (await writer()));
   const post = (postId: string) => admin(async (c) => (await c.query('SELECT * FROM ludy_social.post WHERE id = $1', [postId])).rows[0]);
   const variants = (postId: string) => admin(async (c) => (await c.query('SELECT * FROM ludy_social.post_variant WHERE post_id = $1 ORDER BY position', [postId])).rows);
 
@@ -127,6 +133,7 @@ suite('the MCP draft revision (#6510)', () => {
     await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgA, users.adminA]));
     conns.a1 = await channel(orgA, users.ownerA, 'Trang Facebook A');
     conns.a2 = await channel(orgA, users.ownerA, 'Kênh thứ hai');
+    ownerGrant = await insertGrant(orgA, users.ownerA, DRAFT_SCOPES);
   }, 180_000);
 
   afterAll(async () => {
@@ -139,19 +146,19 @@ suite('the MCP draft revision (#6510)', () => {
   });
 
   it('reads the reviewer\'s note, revises the post text, and the channels are drafts again with a new revision and hash, ready for a person to send to review', async () => {
-    const made = await draft({ body: 'Khuyến mãi tháng 12', title: 'Giảm giá', channels: [{ connectionId: conns.a1 }, { connectionId: conns.a2 }] });
+    const made = await draft({ body: 'Khuyến mãi tháng 12', channels: [{ connectionId: conns.a1 }, { connectionId: conns.a2 }] });
     await sendBack(made.postId);
     const before = await variants(made.postId);
     expect(before.map((v) => v.status)).toEqual(['changes_requested', 'changes_requested']);
     const read = (await asked()).drafts.find((d) => d.postId === made.postId);
     expect(read?.channels.map((c) => c.note)).toEqual(['Viết lại cho thân thiện hơn', 'Viết lại cho thân thiện hơn']);
-    const revised = await revise({ postId: made.postId, revision: read?.revision, body: 'Ưu đãi tháng 12, nhẹ nhàng hơn', title: 'Giảm giá cuối năm' });
+    const revised = await revise({ postId: made.postId, revision: read?.revision, body: 'Ưu đãi tháng 12, nhẹ nhàng hơn' });
     const after = await variants(made.postId);
     expect(after.map((v) => [v.status, v.revision, v.review_since])).toEqual([['draft', 2, null], ['draft', 2, null]]);
     expect(after.map((v) => v.content_hash)).not.toEqual(before.map((v) => v.content_hash));
     expect(revised.revision).toBe(2);
     expect(revised.variants.map((v) => [v.status, v.revision])).toEqual([['draft', 2], ['draft', 2]]);
-    expect(await post(made.postId)).toMatchObject({ body: 'Ưu đãi tháng 12, nhẹ nhàng hơn', title: 'Giảm giá cuối năm', revision: 2, status: 'draft', origin: 'ai', actor_origin: 'mcp', tainted: true, author_user_id: users.ownerA });
+    expect(await post(made.postId)).toMatchObject({ body: 'Ưu đãi tháng 12, nhẹ nhàng hơn', title: null, revision: 2, status: 'draft', origin: 'ai', actor_origin: 'mcp', tainted: true, author_user_id: users.ownerA });
     // It is not on the list of sent-back drafts any more, and a person can send it to review again.
     expect((await asked()).drafts.some((d) => d.postId === made.postId)).toBe(false);
     await runtime.execute('social.post.submit', { postId: made.postId }, person());
@@ -166,8 +173,8 @@ suite('the MCP draft revision (#6510)', () => {
     expect(revised.variants.map((v) => v.variantId)).toEqual([first]);
     const rows = await variants(made.postId);
     expect(rows.map((v) => [v.body, v.status, v.revision])).toEqual([['Kênh một đã sửa', 'draft', 2], ['Riêng kênh hai', 'changes_requested', 1]]);
-    // The post's own text and revision did not move.
-    expect(await post(made.postId)).toMatchObject({ body: 'Bài chung', revision: 1 });
+    // The post's own text did not move; its revision went up, because the post is always written first.
+    expect(await post(made.postId)).toMatchObject({ body: 'Bài chung', revision: 2 });
   });
 
   it('refuses a draft that is not sent back, a person\'s draft, a stale revision, a text that changes nothing and a channel of another post', async () => {
@@ -185,6 +192,18 @@ suite('the MCP draft revision (#6510)', () => {
     // A draft is revised once per round: after it, it is a draft again and a person must send it back.
     await revise({ postId: sent.postId, revision: 1, body: 'Lần sửa đầu' });
     expect((await refusal(revise({ postId: sent.postId, revision: 2, body: 'Lần sửa thứ hai' }))).code).toBe('DRAFT_NOT_SENT_BACK');
+  });
+
+  it('refuses another AI app of the same person: it neither reads the requests of the first app\'s draft nor revises it', async () => {
+    const made = await draft({ body: 'Của ứng dụng thứ nhất', channels: [{ connectionId: conns.a1 }] });
+    await sendBack(made.postId);
+    const second = await writer(users.ownerA, DRAFT_SCOPES, true);
+    expect((await asked(second)).drafts.some((d) => d.postId === made.postId)).toBe(false);
+    expect((await asked()).drafts.some((d) => d.postId === made.postId)).toBe(true);
+    expect((await refusal(revise({ postId: made.postId, revision: 1, body: 'x' }, second))).code).toBe('DRAFT_NOT_REVISABLE');
+    expect((await variants(made.postId)).map((v) => v.status)).toEqual(['changes_requested']);
+    // The first app still can.
+    await revise({ postId: made.postId, revision: 1, body: 'Ứng dụng thứ nhất sửa' });
   });
 
   it('refuses the draft of another person\'s grant, and a grant without the draft scope; nothing else of the post changes', async () => {

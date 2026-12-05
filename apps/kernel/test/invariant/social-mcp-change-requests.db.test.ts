@@ -2,7 +2,8 @@
 // The privacy pins of the Social read of a reviewer's note (#6510, owner decision 2026-12-04; docs/plan/social.md section 3.8): `social.mcp.change_requests` lists only the AI drafts that the grant's own person got
 // from an AI app (origin ai, from MCP, tainted, authored by that person, not archived) and that a person sent back for changes in every live channel, with the exact keys below and nothing more: the note is the
 // comment of the latest decision of the channel when that decision is a request for changes, one plain line cut at 500 characters; never who decided, the checklist, an older decision's comment, a person's
-// own draft, another person's draft, another org's, a draft that is not sent back or is sent back in only some channels. Only a grant of an owner or admin that holds the read scope may ask.
+// own draft, another person's draft, another grant's draft (even of the same person), another org's, a draft that is not sent back or is sent back in only some channels, and a note that belongs to an earlier
+// revision of the channel. Only a company grant of an owner or admin that holds the read scope and the Social draft scope may ask.
 // Part of the invariant suite: its fixtures are its own, and it imports package code under test, never helpers from outside test/invariant/. Set LUDY_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -52,11 +53,14 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
   let orgB = '';
   const users = { ownerA: '', adminA: '', memberA: '', ownerB: '' };
   const conns = { a1: '', a2: '', b1: '' };
+  // The grants the drafts are made by and asked with: the post records the grant that made it, and the read lists only that grant's own.
+  const grants = { ownerA: '', ownerA2: '', adminA: '', ownerB: '' };
+  const grantOfUser = (userId: string) => (userId === users.ownerA ? grants.ownerA : userId === users.adminA ? grants.adminA : grants.ownerB);
   const posts: Record<string, string> = {};
   const variants: Record<string, string[]> = {};
 
   const browser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
-  const mcp = (userId: string, grantId: string, scopes: readonly string[] = ['ludy.read']): UserActor => ({ type: 'user', userId, aal: 'aal1', mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes } });
+  const mcp = (userId: string, grantId: string, scopes: readonly string[] = ['ludy.read', 'ludy.social.draft']): UserActor => ({ type: 'user', userId, aal: 'aal1', mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes } });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -67,13 +71,13 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
       await c.end();
     }
   }
-  async function insertGrant(orgId: string, userId: string) {
+  async function insertGrant(orgId: string, userId: string, scopes: readonly string[] = ['ludy.read', 'ludy.social.draft']) {
     const id = randomUUID();
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
-         VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, now(), now() + interval '30 days', $3)`,
-        [orgId, id, userId, `oauth-${id}`, `client-${id}`],
+         VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', $6::text[], $4, now(), now() + interval '30 days', $3)`,
+        [orgId, id, userId, `oauth-${id}`, `client-${id}`, scopes],
       ),
     );
     return id;
@@ -94,23 +98,23 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
     );
     return id;
   }
-  const asked = async (input: unknown = {}, org = orgA, owner = users.ownerA) => runtime.query<Result>('social.mcp.change_requests', input, { actor: mcp(owner, await insertGrant(org, owner)), orgId: org });
+  const asked = async (input: unknown = {}, org = orgA, owner = users.ownerA, grant = grantOfUser(owner)) => runtime.query<Result>('social.mcp.change_requests', input, { actor: mcp(owner, grant), orgId: org });
 
   // A post and its channels as the reviewer left them; each decision is [decision, comment, decided_by]. The superuser writes, so no guard applies.
-  async function seed(name: string, s: { org?: string; conn?: string[]; origin?: string; actor?: string; tainted?: boolean; author?: string; archived?: boolean; status?: string[]; decisions?: Array<Array<[string, string | null]>> }) {
+  async function seed(name: string, s: { org?: string; conn?: string[]; origin?: string; actor?: string; tainted?: boolean; author?: string; archived?: boolean; grant?: string; revision?: number; status?: string[]; decisions?: Array<Array<[string, string | null]>> }) {
     const org = s.org ?? orgA;
     const postId = randomUUID();
     posts[name] = postId;
     variants[name] = [];
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_social.post (org_id, id, body, title, origin, actor_origin, tainted, author_user_id, archived_at, archived_by) VALUES ($1, $2, $3, 'Tiêu đề', $4, $5, $6, $7, ${s.archived ? 'now()' : 'NULL'}, ${s.archived ? '$7' : 'NULL'})`,
-        [org, postId, `Nội dung ${name}`, s.origin ?? 'ai', s.actor ?? 'mcp', s.tainted ?? true, s.author ?? users.ownerA],
+        `INSERT INTO ludy_social.post (org_id, id, body, title, origin, actor_origin, tainted, author_user_id, archived_at, archived_by, ai_grant_id) VALUES ($1, $2, $3, 'Tiêu đề', $4, $5, $6, $7, ${s.archived ? 'now()' : 'NULL'}, ${s.archived ? '$7' : 'NULL'}, $8)`,
+        [org, postId, `Nội dung ${name}`, s.origin ?? 'ai', s.actor ?? 'mcp', s.tainted ?? true, s.author ?? users.ownerA, s.grant ?? grantOfUser(s.author ?? users.ownerA)],
       );
       for (const [i, status] of (s.status ?? ['changes_requested']).entries()) {
         const id = randomUUID();
         variants[name]?.push(id);
-        await c.query(`INSERT INTO ludy_social.post_variant (org_id, id, post_id, channel_connection_id, provider, position, status, content_hash) VALUES ($1, $2, $3, $4, 'sandbox', $5, $6, $7)`, [org, id, postId, (s.conn ?? [conns.a1, conns.a2])[i], i, status, HASH]);
+        await c.query(`INSERT INTO ludy_social.post_variant (org_id, id, post_id, channel_connection_id, provider, position, status, content_hash, revision) VALUES ($1, $2, $3, $4, 'sandbox', $5, $6, $7, $8)`, [org, id, postId, (s.conn ?? [conns.a1, conns.a2])[i], i, status, HASH, s.revision ?? 1]);
         const rows = s.decisions?.[i] ?? [['changes_requested', `Ghi chú ${name} ${i}`]];
         const sorted = rows.map(() => randomUUID()).sort();
         for (const [k, [decision, comment]] of rows.entries()) {
@@ -153,6 +157,10 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
     conns.a1 = await channel(orgA, users.ownerA, 'Trang Facebook A');
     conns.a2 = await channel(orgA, users.ownerA, 'Kênh thứ hai');
     conns.b1 = await channel(orgB, users.ownerB, 'Kênh của tổ chức B');
+    grants.ownerA = await insertGrant(orgA, users.ownerA);
+    grants.ownerA2 = await insertGrant(orgA, users.ownerA);
+    grants.adminA = await insertGrant(orgA, users.adminA);
+    grants.ownerB = await insertGrant(orgB, users.ownerB);
     // The one that is listed: two channels sent back, the second with an older request for changes under a newer one, and a note that is not one plain line.
     await seed('own', {
       decisions: [
@@ -167,7 +175,10 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
     // A channel sent back with no note, and one with a note past the cut.
     await seed('quiet', { status: ['changes_requested'], decisions: [[['changes_requested', null]]] });
     await seed('long', { status: ['changes_requested'], decisions: [[['changes_requested', `${'dài '.repeat(200)}hết`]]] });
+    // A channel that was revised since the request for changes: the only decision is on an earlier revision, so there is no note, and an older round's comment never surfaces.
+    await seed('stale', { status: ['changes_requested'], revision: 2 });
     // What must not be listed.
+    await seed('other-grant', { grant: grants.ownerA2 });
     await seed('person', { origin: 'human', actor: 'ui', tainted: false });
     await seed('app', { actor: 'ui' });
     await seed('other-author', { author: users.adminA });
@@ -190,13 +201,15 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
 
   it('lists exactly the grant\'s own AI drafts that are sent back in every channel, and no other', async () => {
     const got = await asked({ limit: 50 });
-    expect(got.drafts.map((d) => d.postId).sort()).toEqual([posts.own, posts.quiet, posts.long].sort());
-    expect([got.total, got.truncated]).toEqual([3, false]);
+    expect(got.drafts.map((d) => d.postId).sort()).toEqual([posts.own, posts.quiet, posts.long, posts.stale].sort());
+    expect([got.total, got.truncated]).toEqual([4, false]);
+    // Another grant of the same person lists its own draft and none of the first grant's, and the first grant none of the second's.
+    expect((await asked({ limit: 50 }, orgA, users.ownerA, grants.ownerA2)).drafts.map((d) => d.postId)).toEqual([posts['other-grant']]);
     // The other person's grant sees the other person's draft and none of the first's.
     expect((await asked({ limit: 50 }, orgA, users.adminA)).drafts.map((d) => d.postId)).toEqual([posts['other-author']]);
     expect((await asked({ limit: 50 }, orgB, users.ownerB)).drafts.map((d) => d.postId)).toEqual([posts['other-org']]);
     const one = await asked({ limit: 1 });
-    expect([one.drafts.length, one.total, one.truncated]).toEqual([1, 3, true]);
+    expect([one.drafts.length, one.total, one.truncated]).toEqual([1, 4, true]);
   });
 
   it('returns a draft and a channel with exactly the named keys', async () => {
@@ -221,6 +234,8 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
     expect(first.sentBackAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     const quiet = (got.drafts.find((d) => d.postId === posts.quiet) as Draft).channels[0] as Channel;
     expect([quiet.note, quiet.noteTruncated]).toEqual([null, false]);
+    const stale = (got.drafts.find((d) => d.postId === posts.stale) as Draft).channels[0] as Channel;
+    expect([stale.note, stale.sentBackAt, stale.revision]).toEqual([null, null, 2]);
     const long = (got.drafts.find((d) => d.postId === posts.long) as Draft).channels[0] as Channel;
     expect([...(long.note ?? '')].length).toBeLessThanOrEqual(500);
     expect(long.noteTruncated).toBe(true);
@@ -228,12 +243,16 @@ suite('the privacy pins of the Social change-requests read (#6510)', () => {
     for (const never of [users.adminA, users.memberA, 'GHI CHÚ CŨ', 'CHECKLIST-SECRET', 'decided_by', 'decidedBy', 'checklist', 'content_hash', 'contentHash', 'authorUserId']) expect(seen).not.toContain(never);
   });
 
-  it('is closed to a browser session, to a grant without the scope, and to a grant whose person is only a member of the org', async () => {
+  it('is closed to a browser session, to a grant without the scope, to a grant without the Social draft scope, and to a grant whose person is only a member of the org', async () => {
     const grant = await insertGrant(orgA, users.ownerA);
+    const readOnly = await insertGrant(orgA, users.ownerA, ['ludy.read']);
     const memberGrant = await insertGrant(orgA, users.memberA);
     expect((await refusal(runtime.query('social.mcp.change_requests', {}, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
     const noScope = await refusal(runtime.query('social.mcp.change_requests', {}, { actor: mcp(users.ownerA, grant, []), orgId: orgA }));
     expect([noScope.status, noScope.details]).toEqual([403, expect.objectContaining({ rule: 'mcp_scope' })]);
+    // The note is read only with the consent that covers revising: a read-only grant of the same person is refused by the read itself.
+    const noDraft = await refusal(runtime.query('social.mcp.change_requests', {}, { actor: mcp(users.ownerA, readOnly, ['ludy.read']), orgId: orgA }));
+    expect([noDraft.status, noDraft.code]).toEqual([403, 'FORBIDDEN']);
     const member = await refusal(runtime.query('social.mcp.change_requests', {}, { actor: mcp(users.memberA, memberGrant), orgId: orgA }));
     expect([member.status, member.code]).toEqual([401, 'MCP_GRANT_INVALID']);
   });

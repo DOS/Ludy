@@ -335,7 +335,10 @@ export const mcpChangeRequests = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpChangeRequests> => {
     requireGrant(ctx);
-    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
+    if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
+    // Reviewers' notes are read only by a company grant that may also revise a draft (the endpoint lists the tool by the same rule); a member-bound grant or one without the draft scope is refused here too.
+    const grant = ctx.actor.mcp;
+    if (grant.kind === 'member' || !grant.scopes.includes('ludy.social.draft')) throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép đọc yêu cầu sửa bản nháp');
     const grantor = ctx.actor.userId;
     const scope = await channelScope(ctx);
     const sentBack = () =>
@@ -344,6 +347,7 @@ export const mcpChangeRequests = defineQuery({
         .where('p.actor_origin', '=', 'mcp')
         .where('p.tainted', '=', true)
         .where('p.author_user_id', '=', grantor)
+        .where('p.ai_grant_id', '=', grant.grantId)
         .where(
           sql<boolean>`EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p.org_id AND v.post_id = p.id AND v.status = 'changes_requested')
             AND NOT EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p.org_id AND v.post_id = p.id AND v.status NOT IN ('changes_requested', 'cancelled'))`,
@@ -364,17 +368,18 @@ export const mcpChangeRequests = defineQuery({
     const notes = new Map<string, { comment: string | null; at: Date }>();
     if (variantIds.length > 0) {
       for (const r of await ctx.trx.selectFrom('ludy_social.post_variant').select(['id', 'revision']).where('org_id', '=', ctx.orgId).where('id', 'in', variantIds).execute()) revisions.set(r.id, r.revision);
-      // The latest decision of each channel (newest by id, written under the post lock) when it is a request for changes: its comment is the note.
+      // The latest decision of each channel (newest by id, written under the post lock) when it is a request for changes on the channel's current revision: its comment is the note. A request for
+      // changes that carries no decision of its own (the channel moved on, or a client's later one) never surfaces an older round's comment.
       const decisions = await ctx.trx
         .selectFrom('ludy_social.post_approval')
-        .select(['variant_id', 'decision', 'comment', 'created_at'])
+        .select(['variant_id', 'decision', 'comment', 'created_at', 'revision'])
         .where('org_id', '=', ctx.orgId)
         .where('variant_id', 'in', variantIds)
         .distinctOn('variant_id')
         .orderBy('variant_id')
         .orderBy('id', 'desc')
         .execute();
-      for (const d of decisions) if (d.decision === 'changes_requested') notes.set(d.variant_id, { comment: d.comment, at: d.created_at });
+      for (const d of decisions) if (d.decision === 'changes_requested' && d.revision === revisions.get(d.variant_id)) notes.set(d.variant_id, { comment: d.comment, at: d.created_at });
     }
     const drafts = posts.map((p): McpSentBackDraft => ({
       postId: p.id,

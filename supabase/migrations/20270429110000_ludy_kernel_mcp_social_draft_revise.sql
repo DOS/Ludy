@@ -3,29 +3,32 @@
 -- (scope ludy.social.draft) could only INSERT a draft post and its channels. It may now also UPDATE the text of a draft its own person-grantor's grant made, while a person has sent every live channel of it back for
 -- changes, through `social.mcp.draft_revise`: the post's body and title (and the channels' own body and title), the revision, the content hash that approvals bind to and the landing of the channel back in draft, and
 -- nothing else. Never a schedule, a channel, a status other than that landing, an approval, a person's draft or another grantor's, never a delete or another table. No new scope, kind or entry function.
--- This file only restates `ludy_kernel.agent_write_guard` whole from 20270330050000 with one new UPDATE block for that kind, and adds the two read-only predicates the block uses. The entry
+-- Bound to the grant, not just its person: the insert branch writes the sealed grant's id into `post.ai_grant_id` (20270429100000), and both UPDATE branches and the predicates require it, so another grant of
+-- the same person cannot rewrite the draft. The channels may land back in draft only in the transaction that revised their post: the post branch (which needs every live channel sent back) stamps the post's
+-- `updated_at` with the transaction time, and the channel branch requires that stamp, so the guard alone never moves a channel of a mixed post.
+-- This file only restates `ludy_kernel.agent_write_guard` whole from 20270330050000 with one new UPDATE block for that kind and one assignment in the insert branch, and adds the two read-only predicates the block uses. The entry
 -- (enter_mcp_company_draft_context) is unchanged, so a read-only transaction, a member-bound grant, a grant without the scope, a revoked or expired grant and a demoted grantor are refused as before.
 SET LOCAL lock_timeout = '2s';
 
--- Whether a post is an AI draft that the grantor's own grant made: origin ai, from MCP, tainted, authored by the grantor, not archived. A person's draft, another grantor's and a post nobody sent through MCP are not.
-CREATE OR REPLACE FUNCTION ludy_kernel.mcp_social_own_ai_post(p_org uuid, p_post uuid, p_grantor uuid) RETURNS boolean
+-- Whether a post is an AI draft that this very grant made: origin ai, from MCP, tainted, authored by the grantor, made by this grant, not archived. A person's draft, another grantor's and a post nobody sent through MCP are not.
+CREATE OR REPLACE FUNCTION ludy_kernel.mcp_social_own_ai_post(p_org uuid, p_post uuid, p_grantor uuid, p_grant uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT EXISTS (
     SELECT 1 FROM ludy_social.post p
     WHERE p.org_id = p_org AND p.id = p_post AND p.origin = 'ai' AND p.actor_origin = 'mcp' AND p.tainted IS TRUE
-      AND p.author_user_id = p_grantor AND p.archived_at IS NULL)
+      AND p.author_user_id = p_grantor AND p.ai_grant_id = p_grant AND p.archived_at IS NULL)
 $$;
-REVOKE ALL ON FUNCTION ludy_kernel.mcp_social_own_ai_post(uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_kernel.mcp_social_own_ai_post(uuid, uuid, uuid, uuid) FROM PUBLIC;
 
 -- Whether such a post is sent back: it has a channel sent back for changes and no live channel in any other state (a cancelled channel is history). A draft in any other state, a mixed post and a post with no
 -- channel at all are not.
-CREATE OR REPLACE FUNCTION ludy_kernel.mcp_social_sent_back(p_org uuid, p_post uuid, p_grantor uuid) RETURNS boolean
+CREATE OR REPLACE FUNCTION ludy_kernel.mcp_social_sent_back(p_org uuid, p_post uuid, p_grantor uuid, p_grant uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-  SELECT ludy_kernel.mcp_social_own_ai_post(p_org, p_post, p_grantor)
+  SELECT ludy_kernel.mcp_social_own_ai_post(p_org, p_post, p_grantor, p_grant)
     AND EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p_org AND v.post_id = p_post AND v.status = 'changes_requested')
     AND NOT EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p_org AND v.post_id = p_post AND v.status NOT IN ('changes_requested', 'cancelled'))
 $$;
-REVOKE ALL ON FUNCTION ludy_kernel.mcp_social_sent_back(uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_kernel.mcp_social_sent_back(uuid, uuid, uuid, uuid) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION ludy_kernel.agent_write_guard()
  RETURNS trigger
@@ -72,6 +75,8 @@ BEGIN
            AND NEW.assignee_user_id IS NULL AND NEW.due_at IS NULL AND NEW.repost_of IS NULL AND NEW.evergreen_days IS NULL
            AND NEW.recurrence IS NULL AND NEW.recurrence_source_id IS NULL AND NEW.recurrence_count = 0 AND NEW.recurrence_next_at IS NULL AND NEW.recurrence_last_at IS NULL
            AND NEW.text_variations = '[]'::jsonb AND NEW.text_variation_next = 0 THEN
+          -- The grant that made the draft, from the sealed context and never from the statement.
+          NEW.ai_grant_id := v_agent;
           RETURN NEW;
         END IF;
       ELSIF TG_TABLE_SCHEMA = 'ludy_social' AND TG_TABLE_NAME = 'post_variant' THEN
@@ -95,14 +100,17 @@ BEGIN
     -- (no schedule, setting, media, link, error or approval). Never a status other than that landing in draft, never a person's draft, an archived one or another grantor's, and still no delete and no other table.
     IF v_ctx ->> 'kind' = 'mcp_company_draft' AND v_ctx ->> 'grantor' IS NOT NULL AND TG_OP = 'UPDATE' THEN
       IF TG_TABLE_SCHEMA = 'ludy_social' AND TG_TABLE_NAME = 'post' THEN
-        IF ludy_kernel.mcp_social_sent_back(OLD.org_id, OLD.id, (v_ctx ->> 'grantor')::uuid)
+        IF ludy_kernel.mcp_social_sent_back(OLD.org_id, OLD.id, (v_ctx ->> 'grantor')::uuid, v_agent)
            AND ludy_kernel.mcp_changed_columns(pg_catalog.to_jsonb(OLD), pg_catalog.to_jsonb(NEW)) <@ ARRAY['body', 'title', 'revision', 'updated_at', 'search_text']::text[]
            AND NEW.revision = OLD.revision + 1 AND NEW.id = OLD.id AND NEW.org_id = OLD.org_id THEN
+          -- The stamp the channels' landing relies on: the transaction time, set here and never by the statement.
+          NEW.updated_at := pg_catalog.now();
           RETURN NEW;
         END IF;
       ELSIF TG_TABLE_SCHEMA = 'ludy_social' AND TG_TABLE_NAME = 'post_variant' THEN
         IF OLD.status = 'changes_requested' AND NEW.status = 'draft'
-           AND ludy_kernel.mcp_social_own_ai_post(OLD.org_id, OLD.post_id, (v_ctx ->> 'grantor')::uuid)
+           AND ludy_kernel.mcp_social_own_ai_post(OLD.org_id, OLD.post_id, (v_ctx ->> 'grantor')::uuid, v_agent)
+           AND EXISTS (SELECT 1 FROM ludy_social.post q WHERE q.org_id = OLD.org_id AND q.id = OLD.post_id AND q.updated_at = pg_catalog.now())
            AND NOT EXISTS (SELECT 1 FROM ludy_social.post_variant s
                            WHERE s.org_id = OLD.org_id AND s.post_id = OLD.post_id AND s.status NOT IN ('changes_requested', 'cancelled', 'draft'))
            AND ludy_kernel.mcp_changed_columns(pg_catalog.to_jsonb(OLD), pg_catalog.to_jsonb(NEW)) <@ ARRAY['body', 'title', 'content_hash', 'revision', 'status', 'updated_at', 'search_text']::text[]

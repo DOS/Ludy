@@ -386,7 +386,7 @@ export const mcpDraftCreate = defineCommand({
 // own text and title, each changed channel with a new revision and content hash (an approval binds to the hash, so none carries over) and back in draft. It touches only the text: no schedule, channel, media, link,
 // setting, label or approval, and it does not send the draft back to review (a person does: `social.post.submit` is R2 and alerts the team) or publish anything. It works only on a post the same grant's person made
 // through MCP (origin ai, from MCP, tainted, authored by the grantor) while every live channel of it is sent back; any other post, a draft in any other state or a mixed post is refused here and, as the
-// last line, by the database (the sealed write context may update exactly that: `agent_write_guard`, migration 20270425170000). The post is written before its channels, while they are still sent back, because
+// last line, by the database (the sealed write context may update exactly that: `agent_write_guard`, migration 20270429110000). The post is written before its channels, while they are still sent back, because
 // the database reads the channels' states. The endpoint takes the drafts budget and the daily draft charge before it runs, as for a new draft. A revision appends no saved version (the sealed context may not
 // write the versions table); the review panel's diff reads the last decision's snapshot, which is what the reviewer saw.
 const zMcpReviseText = z.string().max(100_000).refine((v) => v.trim().length > 0, 'text must not be blank');
@@ -413,8 +413,8 @@ export const mcpDraftRevise = defineCommand({
     if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được lệnh này');
     const grantor = ctx.actor.userId;
     const post = await lockPost(ctx.trx, ctx.orgId, input.postId);
-    const meta = await ctx.trx.selectFrom('ludy_social.post').select(['origin', 'actor_origin', 'tainted', 'author_user_id']).where('org_id', '=', ctx.orgId).where('id', '=', post.id).executeTakeFirstOrThrow();
-    if (meta.origin !== 'ai' || meta.actor_origin !== 'mcp' || meta.tainted !== true || meta.author_user_id !== grantor || post.archived_at !== null) {
+    const meta = await ctx.trx.selectFrom('ludy_social.post').select(['origin', 'actor_origin', 'tainted', 'author_user_id', 'ai_grant_id']).where('org_id', '=', ctx.orgId).where('id', '=', post.id).executeTakeFirstOrThrow();
+    if (meta.origin !== 'ai' || meta.actor_origin !== 'mcp' || meta.tainted !== true || meta.author_user_id !== grantor || meta.ai_grant_id !== ctx.actor.mcp.grantId || post.archived_at !== null) {
       throw new DomainError('DRAFT_NOT_REVISABLE', 403, 'Chỉ sửa được bản nháp do chính kết nối này tạo', { postId: post.id });
     }
     if (post.revision !== input.revision) throw new DomainError('STALE_REVISION', 409, 'Bài đăng đã được sửa ở nơi khác, hãy đọc lại yêu cầu sửa', { revision: post.revision });
@@ -442,19 +442,18 @@ export const mcpDraftRevise = defineCommand({
       changed.push({ v, values: { body: nextV.body, title: nextV.title, content_hash: hash, revision: v.revision + 1, status: step(v, { type: 'edit' }) } });
     }
     if (!baseChanged && changed.length === 0) throw new DomainError('NOTHING_TO_REVISE', 422, 'Nội dung mới giống nội dung hiện có, không có gì để sửa');
-    if (baseChanged) {
-      await ctx.trx
-        .updateTable('ludy_social.post')
-        .set({ body: next.body, title: next.title, revision: post.revision + 1, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', post.id)
-        .execute();
-    }
+    // The post is always written first, even when only a channel changes: the database lets the channels land back in draft only in the transaction that revised their post (it stamps the post then).
+    await ctx.trx
+      .updateTable('ludy_social.post')
+      .set({ body: next.body, title: next.title, revision: post.revision + 1, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', post.id)
+      .execute();
     for (const { v, values } of changed) await setVariant(ctx, v.id, values);
     ctx.audit({ post_id: post.id, variants: changed.map((c) => c.v.id), base_changed: baseChanged, origin: 'ai', actor_origin: 'mcp' });
     return {
       postId: post.id,
-      revision: baseChanged ? post.revision + 1 : post.revision,
+      revision: post.revision + 1,
       variants: changed.map(({ v, values }) => ({ variantId: v.id, connectionId: v.channel_connection_id, revision: values.revision as number, status: 'draft' as const })),
     };
   },

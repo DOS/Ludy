@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The narrow revision of an AI draft a person sent back (#6510, owner decision 2026-12-04, "Cho sửa, phạm vi hẹp"; docs/plan/social.md section 3.8): what the database lets the sealed write context of the Social
 // draft scope UPDATE, on top of the insert of a draft that mcp-draft-context.db.test.ts pins.
-// - the post: its text (body, title), its revision (one up) and the column derived from the text, only for an AI draft from MCP by the sealed grantor that is not archived and whose every live channel is sent back
-//   for changes (at least one, none in another state; a cancelled channel is history);
-// - a channel: its own text, its revision (one up), its content hash and its landing in draft from changes_requested, only for a channel of such an AI draft;
-// - never a person's draft, another grantor's, an app's own (not MCP) post, an untainted one, a draft in any other state or a mixed one, a post with no channel, any other column or status, a revision that skips
-//   or stands still, a delete, the versions or the approvals.
+// - the insert of a draft records the sealed grant on the post (`ai_grant_id`), whatever the statement says;
+// - the post: its text (body, title), its revision (one up) and the column derived from the text, only for an AI draft from MCP made by this very grant that is not archived and whose every live channel is sent back
+//   for changes (at least one, none in another state; a cancelled channel is history); the database stamps the post's `updated_at` with the transaction time;
+// - a channel: its own text, its revision (one up), its content hash and its landing in draft from changes_requested, only for a channel of such an AI draft and only in the transaction that revised the post;
+// - never a person's draft, another grant's (even of the same person), an app's own (not MCP) post, an untainted one, a draft in any other state or a mixed one, a post with no channel, any other column or status,
+//   a revision that skips or stands still, a channel moved without its post revised in the same transaction, a delete, the versions or the approvals.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/. Set LUDY_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -51,8 +52,11 @@ suite('the sealed write context revises an AI draft a person sent back, and only
     await c.connect();
     return c;
   };
+  // The grant the next seeded drafts are made by (the last one a test made, unless a seed names another).
+  let lastGrant = '';
   async function grant(user: string) {
     const id = randomUUID();
+    lastGrant = id;
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
@@ -63,7 +67,7 @@ suite('the sealed write context revises an AI draft a person sent back, and only
     return id;
   }
   // One transaction of the API login that has entered the write context of a grant; each statement `fn` tries runs in a savepoint, and its result is null or the error message.
-  async function inWrite<T>(grantId: string, fn: (attempt: (sql: string, params?: unknown[]) => Promise<string | null>) => Promise<T>): Promise<T> {
+  async function inWrite<T>(grantId: string, fn: (attempt: (sql: string, params?: unknown[]) => Promise<string | null>, read: (sql: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>>) => Promise<T>): Promise<T> {
     const c = await asApp();
     try {
       await c.query('BEGIN');
@@ -81,7 +85,8 @@ suite('the sealed write context revises an AI draft a person sent back, and only
           return (error as Error).message;
         }
       };
-      return await fn(attempt);
+      const read = async (sql: string, params: unknown[] = []) => (await c.query(sql, params)).rows as Array<Record<string, unknown>>;
+      return await fn(attempt, read);
     } finally {
       await c.query('ROLLBACK').catch(() => {});
       await c.end();
@@ -94,6 +99,7 @@ suite('the sealed write context revises an AI draft a person sent back, and only
     tainted?: boolean;
     author?: string;
     archived?: boolean;
+    grant?: string;
     // The status of each channel, in order.
     channels: readonly string[];
   }
@@ -103,8 +109,8 @@ suite('the sealed write context revises an AI draft a person sent back, and only
     const variantIds: string[] = [];
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_social.post (org_id, id, body, title, origin, actor_origin, tainted, author_user_id, archived_at, archived_by) VALUES ($1, $2, 'Bản nháp', 'Tiêu đề', $3, $4, $5, $6, ${s.archived ? 'now()' : 'NULL'}, ${s.archived ? '$6' : 'NULL'})`,
-        [orgId, postId, s.origin ?? 'ai', s.actor ?? 'mcp', s.tainted ?? true, s.author ?? users.owner],
+        `INSERT INTO ludy_social.post (org_id, id, body, title, origin, actor_origin, tainted, author_user_id, archived_at, archived_by, ai_grant_id) VALUES ($1, $2, 'Bản nháp', 'Tiêu đề', $3, $4, $5, $6, ${s.archived ? 'now()' : 'NULL'}, ${s.archived ? '$6' : 'NULL'}, $7)`,
+        [orgId, postId, s.origin ?? 'ai', s.actor ?? 'mcp', s.tainted ?? true, s.author ?? users.owner, s.grant ?? lastGrant],
       );
       for (const [i, status] of s.channels.entries()) {
         const id = randomUUID();
@@ -175,14 +181,19 @@ suite('the sealed write context revises an AI draft a person sent back, and only
       expect(await attempt(variantBack(withHistory.variantIds[0] as string).sql, variantBack(withHistory.variantIds[0] as string).params)).toBeNull();
       // Only a channel's own text and title: the post's text may stay as it is.
       const one = await seed({ channels: ['changes_requested'] });
+      // A revision of a channel's text alone still revises the post first (its revision goes up), which is what lets the channel land.
+      expect(await attempt(postText(one.postId).sql, postText(one.postId).params)).toBeNull();
       const own = variantBack(one.variantIds[0] as string, `body = 'Riêng', content_hash = '${NEW_HASH}', revision = revision + 1, status = 'draft', updated_at = now()`);
       expect(await attempt(own.sql, own.params)).toBeNull();
     });
   });
 
-  it('refuses the post update for a person\'s draft, another grantor\'s, an app\'s own, an untainted one, an archived one, and a draft that is not sent back in every channel', async () => {
+  it('refuses the post update for a person\'s draft, another grantor\'s, another grant\'s of the same person, an app\'s own, an untainted one, an archived one, and a draft that is not sent back in every channel', async () => {
+    const other = await grant(users.owner);
     const g = await grant(users.owner);
     const cases: Array<[string, { postId: string }]> = [
+      ['another grant\'s draft, of the same person', await seed({ grant: other, channels: ['changes_requested'] })],
+      ['a draft recorded against a grant that is not this one', await seed({ grant: randomUUID(), channels: ['changes_requested'] })],
       ['a person\'s draft', await seed({ origin: 'human', actor: 'ui', tainted: false, channels: ['changes_requested'] })],
       ['an app\'s own AI post', await seed({ actor: 'ui', channels: ['changes_requested'] })],
       ['another grantor\'s draft', await seed({ author: users.admin, channels: ['changes_requested'] })],
@@ -197,11 +208,19 @@ suite('the sealed write context revises an AI draft a person sent back, and only
       ['a draft with no channel', await seed({ channels: [] })],
       ['a draft whose only channel is cancelled', await seed({ channels: ['cancelled'] })],
     ];
+    const mine = await seed({ channels: ['changes_requested'] });
     await inWrite(g, async (attempt) => {
       for (const [label, p] of cases) {
         const q = postText(p.postId);
         expect(await attempt(q.sql, q.params), label).toMatch(FORBIDDEN);
       }
+      // The control: the same statement on a draft this grant made goes through.
+      expect(await attempt(postText(mine.postId).sql, postText(mine.postId).params)).toBeNull();
+    });
+    // And the other grant of the same person is refused on this grant's draft.
+    await inWrite(other, async (attempt) => {
+      const q = postText(mine.postId);
+      expect(await attempt(q.sql, q.params), 'the first grant\'s draft').toMatch(FORBIDDEN);
     });
   });
 
@@ -246,8 +265,14 @@ suite('the sealed write context revises an AI draft a person sent back, and only
     const uiAi = await seed({ actor: 'ui', channels: ['changes_requested'] });
     // A post where a person sent one channel back and approved another: the sealed context does not write its channels.
     const mixed = await seed({ channels: ['changes_requested', 'approved'] });
+    // A person edited one channel (it is a draft again) and the other is still sent back: neither the post nor the other channel may be moved by the guard alone.
+    const halfEdited = await seed({ channels: ['changes_requested', 'draft'] });
+    const otherGrant = await seed({ grant: await grant(users.owner), channels: ['changes_requested'] });
+    lastGrant = g;
     await inWrite(g, async (attempt) => {
       for (const [label, v] of [
+        ['a draft whose other channel a person already edited', halfEdited],
+        ['another grant\'s draft, of the same person', otherGrant],
         ['a draft with a channel that is not sent back', mixed],
         ['a person\'s draft', human],
         ['another grantor\'s draft', other],
@@ -259,6 +284,12 @@ suite('the sealed write context revises an AI draft a person sent back, and only
         expect(await attempt(q.sql, q.params), label).toMatch(FORBIDDEN);
       }
       const v = sent.variantIds[0] as string;
+      // Even for this grant's own sent-back draft a channel cannot land back in draft unless its post was revised in the same transaction.
+      const landing = variantBack(v);
+      expect(await attempt(landing.sql, landing.params), 'a channel with the post not revised in this transaction').toMatch(FORBIDDEN);
+      expect(await attempt(postText(halfEdited.postId).sql, postText(halfEdited.postId).params), 'the post of a half-edited draft').toMatch(FORBIDDEN);
+      const pt = postText(sent.postId);
+      expect(await attempt(pt.sql, pt.params)).toBeNull();
       for (const [label, set] of [
         ['a status other than draft', `body = 'x', content_hash = '${NEW_HASH}', revision = revision + 1, status = 'approved'`],
         ['in review', `body = 'x', content_hash = '${NEW_HASH}', revision = revision + 1, status = 'in_review'`],
@@ -281,11 +312,29 @@ suite('the sealed write context revises an AI draft a person sent back, and only
         expect(await attempt(`UPDATE ludy_social.post_variant SET ${set} WHERE org_id = $1 AND id = $2`, [orgId, v]), label).toMatch(FORBIDDEN);
       }
       expect(await attempt(`DELETE FROM ludy_social.post_variant WHERE org_id = $1 AND id = $2`, [orgId, v])).toMatch(FORBIDDEN);
+      // The control: after the post, the same landing goes through.
+      expect(await attempt(landing.sql, landing.params)).toBeNull();
       // The versions and the approvals are not the revision's to write.
       expect(await attempt(`INSERT INTO ludy_social.post_version (org_id, post_id, number, revision, body, title, media, variants) VALUES ($1, $2, 1, 1, 'b', NULL, '[]', '[]')`, [orgId, sent.postId])).toMatch(FORBIDDEN);
       expect(
         await attempt(`INSERT INTO ludy_social.post_approval (org_id, post_id, variant_id, revision, content_hash, decision, decided_by, actor_origin, snapshot) VALUES ($1, $2, $3, 1, 'h', 'approved', $4, 'mcp', '{}')`, [orgId, sent.postId, v, users.owner]),
       ).toMatch(FORBIDDEN);
+    });
+  });
+
+  it('records the sealed grant on the draft it inserts, whatever the statement names, and nothing else may set it', async () => {
+    const g = await grant(users.owner);
+    await inWrite(g, async (attempt, read) => {
+      // The statement names no grant, another grant, or a null: the row carries the sealed grant's id all the same.
+      for (const named of ['DEFAULT', `'${randomUUID()}'::uuid`, 'NULL']) {
+        const id = randomUUID();
+        expect(await attempt(`INSERT INTO ludy_social.post (org_id, id, body, origin, actor_origin, tainted, author_user_id, ai_grant_id) VALUES ($1, $2, 'x', 'ai', 'mcp', true, $3, ${named})`, [orgId, id, users.owner]), named).toBeNull();
+        expect((await read(`SELECT ai_grant_id FROM ludy_social.post WHERE org_id = $1 AND id = $2`, [orgId, id]))[0]?.ai_grant_id, named).toBe(g);
+      }
+      // The grant of a draft is never the revision's to change.
+      const mine = await seed({ channels: ['changes_requested'] });
+      const q = postText(mine.postId, `, ai_grant_id = '${randomUUID()}'`);
+      expect(await attempt(q.sql, q.params)).toMatch(FORBIDDEN);
     });
   });
 
