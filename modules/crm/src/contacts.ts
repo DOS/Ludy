@@ -132,6 +132,8 @@ interface ContactRow {
   address: string | null;
   email: string | null;
   phone: string | null;
+  job_title: string | null;
+  website: string | null;
   version: number;
   created_at: Date;
   company_id: string | null;
@@ -147,7 +149,7 @@ interface Row extends ContactRow {
 }
 
 const CONTACT_DETAILS_SELECT = sql`
-  p.id, p.kind, p.name, p.tax_code, p.address, p.email, p.phone, p.version, p.created_at, p.actor_origin, p.tainted,
+  p.id, p.kind, p.name, p.tax_code, p.address, p.email, p.phone, p.job_title, p.website, p.version, p.created_at, p.actor_origin, p.tainted,
   -- The company of a person, through a merge to the one kept (#2438).
   c.id AS company_id, c.name AS company_name,
   -- The people who work at a company (the lists' columns), and the open deals of the party.
@@ -166,6 +168,8 @@ const toContact = (r: ContactRow): Contact => ({
   address: r.address,
   email: r.email,
   phone: r.phone,
+  jobTitle: r.job_title,
+  website: r.website,
   version: r.version,
   createdAt: r.created_at.toISOString(),
   company: r.company_id === null || r.company_name === null ? null : { id: r.company_id, name: r.company_name },

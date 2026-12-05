@@ -72,6 +72,25 @@ suite('the sealed engage write context and an Email campaign (#6441)', () => {
     skipped_count: 0,
   });
 
+  it('names only columns the campaign table has: its IS NULL checks would pass on a column that was renamed (#6451 review)', async () => {
+    // `p_new ->> 'x' IS NULL` is true for a key the row no longer has, so a renamed column would silently drop its check. This pins the list the branch tests, against the real table.
+    const { rows } = await (client as pg.Client).query<{ column_name: string }>(`SELECT column_name FROM information_schema.columns WHERE table_schema = 'ludy_email' AND table_name = 'campaign'`);
+    const have = new Set(rows.map((r) => r.column_name));
+    const named = Object.keys(fresh());
+    expect(named.filter((c) => !have.has(c)), 'columns the mcp_write_row_ok Email branch names that the table lacks').toEqual([]);
+    expect(named).toHaveLength(15);
+    // And the fixture is the function's own list: the columns the Email campaign branch of the function names, read from its definition, are exactly these.
+    const def = (await (client as pg.Client).query<{ def: string }>(`SELECT pg_catalog.pg_get_functiondef('ludy_kernel.mcp_write_row_ok(text,text,text,jsonb,jsonb,uuid)'::regprocedure) AS def`)).rows[0]?.def ?? '';
+    const start = def.indexOf("WHEN p_table = 'ludy_email.campaign'");
+    expect(start, 'the Email campaign branch is in the function').toBeGreaterThan(-1);
+    // The branch ends at the next WHEN of the CASE or at its ELSE, whichever comes first (so it also holds when the campaign branch is last or the CASE is reordered).
+    const ends = ['WHEN p_table', 'ELSE false'].map((word) => def.indexOf(word, start + 10)).filter((i) => i > start);
+    expect(ends.length, 'the Email campaign branch is followed by another WHEN or the ELSE').toBeGreaterThan(0);
+    const branch = def.slice(start, Math.min(...ends));
+    const inBranch = new Set([...branch.matchAll(/p_new ->> '([a-z_]+)'/g)].map((m) => m[1] as string));
+    expect([...inBranch].sort()).toEqual([...named].sort());
+  });
+
   it('lets the engage context insert exactly the shape of a new AI draft', async () => {
     expect(await ok('mcp_engage_write', 'ludy_email.campaign', 'INSERT', null, fresh())).toBe(true);
   });

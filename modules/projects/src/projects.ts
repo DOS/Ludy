@@ -1051,7 +1051,7 @@ export const projectBoard = defineQuery({
     const hasStatusFilter =
       input.filters !== undefined && normalizeFilter('kernel.task', input.filters as FilterAst).all.some((c) => c.field === 'status');
     const orderTerms =
-      input.sort !== undefined && input.sort !== null
+      input.sort !== undefined && input.sort !== null && input.sort.field !== 'priority' && input.sort.field !== 'story_points'
         ? sortTerms('kernel.task', input.sort, taskSortColumns(), sql`t.id`, { field: 'created', dir: 'asc' })
         : null;
 
@@ -1195,14 +1195,20 @@ export const projectBoard = defineQuery({
       taskQuery = taskQuery.where('pt.milestone_id', '=', input.milestoneId);
       countQuery = countQuery.where('pt.milestone_id', '=', input.milestoneId);
     }
-    if (input.labelId !== undefined) {
+    const filterLabelIds = [
+      ...new Set([
+        ...(input.labelId !== undefined ? [input.labelId] : []),
+        ...(input.labelIds ?? []),
+      ]),
+    ];
+    if (filterLabelIds.length > 0) {
       const labelExists = sql<boolean>`EXISTS (
         SELECT 1
           FROM ludy_projects.project_task_label ptl
          WHERE ptl.org_id = pt.org_id
            AND ptl.project_id = pt.project_id
            AND ptl.project_task_id = pt.id
-           AND ptl.label_id = ${input.labelId}::uuid
+           AND ptl.label_id = ANY(${filterLabelIds}::uuid[])
       )`;
       taskQuery = taskQuery.where(labelExists);
       countQuery = countQuery.where(labelExists);
@@ -1213,7 +1219,23 @@ export const projectBoard = defineQuery({
       countQuery = countQuery.where(filterExpr);
     }
 
-    if (orderTerms) {
+    if (input.sort?.field === 'priority') {
+      const priorityDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
+      taskQuery = taskQuery
+        .orderBy(
+          sql`CASE pt.priority WHEN 'urgent' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END ${sql.raw(priorityDir)}`,
+        )
+        .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+        .orderBy('t.created_at', 'asc')
+        .orderBy('t.id', 'asc');
+    } else if (input.sort?.field === 'story_points') {
+      const pointsDir = input.sort.dir === 'desc' ? 'DESC' : 'ASC';
+      taskQuery = taskQuery
+        .orderBy(sql`pt.story_points ${sql.raw(pointsDir)} NULLS LAST`)
+        .orderBy(sql`pt.sort_key ASC NULLS LAST`)
+        .orderBy('t.created_at', 'asc')
+        .orderBy('t.id', 'asc');
+    } else if (orderTerms) {
       for (const term of orderTerms) taskQuery = taskQuery.orderBy(term);
     } else {
       taskQuery = taskQuery

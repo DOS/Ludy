@@ -124,7 +124,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
 
     const partyEmail = `seller-${tag}@purge.test`;
     const ids = await admin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.party SET email = $2, phone = '0900000000' WHERE org_id = $1`, [org.orgId, partyEmail]);
+      await c.query(`UPDATE ludy_kernel.party SET email = $2, phone = '0900000000', job_title = 'Giám đốc', website = 'https://example.com' WHERE org_id = $1`, [org.orgId, partyEmail]);
       const stray = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, kind, name, email) VALUES ($1, 'person', 'Stray', $2) RETURNING id`, [org.orgId, `stray-${tag}@purge.test`])).rows[0]?.id;
       const position = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.position (org_id, title, module, role_key) VALUES ($1, 'Kế toán', 'finance', 'accountant') RETURNING id`, [org.orgId])).rows[0]?.id;
       const parent = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type) VALUES ($1, 'Parent', 'human', 'system') RETURNING id`, [org.orgId])).rows[0]?.id;
@@ -246,7 +246,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
       );
       // A customer only a ledger line names (a sale on 131): no foreign key points at it. A person who works at a company no voucher names (#2438): the company goes
       // and the kept person's link with it (ON DELETE SET NULL), instead of the purge stopping on the foreign key.
-      const ledgerParty = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, kind, name, email) VALUES ($1, 'person', 'Khách nợ', $2) RETURNING id`, [org.orgId, `ledger-${tag}@purge.test`])).rows[0]?.id;
+      const ledgerParty = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, kind, name, email, job_title, website) VALUES ($1, 'person', 'Khách nợ', $2, 'Trưởng phòng', 'https://example.com/khach-no') RETURNING id`, [org.orgId, `ledger-${tag}@purge.test`])).rows[0]?.id;
       const oldCompany = (await c.query<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, kind, name) VALUES ($1, 'organization', 'Công ty cũ của khách nợ') RETURNING id`, [org.orgId])).rows[0]?.id;
       await c.query('UPDATE ludy_kernel.party SET company_id = $3 WHERE org_id = $1 AND id = $2', [org.orgId, ledgerParty, oldCompany]);
       await c.query('BEGIN');
@@ -600,10 +600,10 @@ suite('org purge on PostgreSQL (#1024)', () => {
     // The booked party and the one only a ledger line names stay, anonymized; the stray one is deleted.
     expect(after['ludy_kernel.party']).toBe(2);
     expect(
-      await admin(async (c) => (await c.query('SELECT name IS NOT NULL AS named, email, phone, address FROM ludy_kernel.party WHERE org_id = $1', [s.org.orgId])).rows),
+      await admin(async (c) => (await c.query('SELECT name IS NOT NULL AS named, email, phone, address, job_title, website FROM ludy_kernel.party WHERE org_id = $1', [s.org.orgId])).rows),
     ).toEqual([
-      { named: true, email: null, phone: null, address: null },
-      { named: true, email: null, phone: null, address: null },
+      { named: true, email: null, phone: null, address: null, job_title: null, website: null },
+      { named: true, email: null, phone: null, address: null, job_title: null, website: null },
     ]);
     expect(await one('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [s.org.orgId, s.ledgerParty])).toEqual({ id: s.ledgerParty });
     // The kept person's company went with the purge and the link was cleared, not left to stop it.

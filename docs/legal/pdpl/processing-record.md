@@ -20,7 +20,7 @@ The personal-data registry `PERSONAL_DATA_COLUMNS` (`packages/kernel/src/persona
 
 | Data | Where | On erasure |
 |---|---|---|
-| Name, tax code, email, phone and address of parties (suppliers, customers, people) | `crove_kernel.party` | contact fields erased; name and tax code kept while a recorded document names the party (Accounting Law 88/2015, Art. 41) |
+| Name, tax code, email, phone, address, job title and website of parties (suppliers, customers, people) | `crove_kernel.party` | contact fields (email, phone, address, job title, website) erased; name and tax code kept while a recorded document names the party (Accounting Law 88/2015, Art. 41) |
 | Payer or payee named on a cash voucher | `crove_finance.cash_voucher.person_name` | kept (accounting voucher) |
 | The tax portal's invoice lists | `crove_finance.portal_invoice_list`, `portal_invoice_row` | kept, like the books |
 | Invoice files, PDFs, photos and their extracted fields | object storage `org/<org_id>/<sha256>`, `crove_kernel.file`, `extraction.result` | kept with the books; see section 5 of the runbook below |

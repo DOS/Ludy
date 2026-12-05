@@ -186,6 +186,9 @@ const SAMPLE_DRAFTS: EInvoiceDraftSummary[] = [
     total: '110000',
     issueCount: 0,
     issuedNumber: '0000001',
+    issuedAt: '2026-12-01T10:00:00.000Z',
+    eodTransmissionState: 'not_applicable',
+    eodTransmittedAt: null,
     errorCode: null,
     evidenceStored: true,
     updatedAt: '2026-12-01T10:00:00.000Z',
@@ -206,6 +209,9 @@ const SAMPLE_DRAFTS: EInvoiceDraftSummary[] = [
     total: '220000',
     issueCount: 0,
     issuedNumber: '0000002',
+    issuedAt: '2026-12-02T10:00:00.000Z',
+    eodTransmissionState: 'not_applicable',
+    eodTransmittedAt: null,
     errorCode: null,
     evidenceStored: true,
     updatedAt: '2026-12-02T10:00:00.000Z',
@@ -226,6 +232,9 @@ const SAMPLE_DRAFTS: EInvoiceDraftSummary[] = [
     total: '60000',
     issueCount: 0,
     issuedNumber: '0000003',
+    issuedAt: '2026-12-03T10:00:00.000Z',
+    eodTransmissionState: 'pending_eod',
+    eodTransmittedAt: null,
     errorCode: null,
     evidenceStored: true,
     updatedAt: '2026-12-03T10:00:00.000Z',
@@ -472,5 +481,77 @@ describe('SalesInvoicesPage Wave 44 Slice 3 (MTT + non-coded UI)', () => {
     expect(container.querySelector('#sales-invoice-kind')?.value).toBe('consumer');
     expect(container.querySelector('#sales-invoice-series')?.value).toBe('ser-c');
     expect(container.querySelector('[data-testid="invoice-quick-retail-no-cash-series"]')).not.toBeNull();
+  });
+
+  it('renders EOD transmission badges and overdue/failed reminders for cash-register invoices', async () => {
+    const todayVn = vietnamToday();
+    const sameDayIssued: EInvoiceDraftSummary = {
+      ...SAMPLE_DRAFTS[2]!,
+      id: '00000000-0000-4000-8000-000000000011',
+      date: todayVn,
+      issuedAt: new Date().toISOString(),
+      eodTransmissionState: 'pending_eod',
+      eodTransmittedAt: null,
+    };
+    const overduePending: EInvoiceDraftSummary = {
+      ...SAMPLE_DRAFTS[2]!,
+      id: '00000000-0000-4000-8000-000000000012',
+      date: '2026-11-01',
+      issuedAt: '2026-11-01T10:00:00.000Z',
+      eodTransmissionState: 'pending_eod',
+      eodTransmittedAt: null,
+    };
+    const transmitted: EInvoiceDraftSummary = {
+      ...SAMPLE_DRAFTS[2]!,
+      id: '00000000-0000-4000-8000-000000000013',
+      date: '2026-11-01',
+      issuedAt: '2026-11-01T10:00:00.000Z',
+      eodTransmissionState: 'transmitted',
+      eodTransmittedAt: '2026-11-01T16:30:00.000Z',
+    };
+    const failed: EInvoiceDraftSummary = {
+      ...SAMPLE_DRAFTS[2]!,
+      id: '00000000-0000-4000-8000-000000000014',
+      date: todayVn,
+      issuedAt: new Date().toISOString(),
+      eodTransmissionState: 'failed',
+      eodTransmittedAt: null,
+    };
+    const standardCoded = SAMPLE_DRAFTS[0]!;
+
+    seedQueries(ALL_SERIES, [standardCoded, sameDayIssued, overduePending, transmitted, failed]);
+    const container = await mountPage('vi');
+
+    const rows = container.querySelectorAll('[data-testid="invoice-draft"]');
+    expect(rows).toHaveLength(5);
+
+    // Row 0: standard_coded has no EOD badge or alert.
+    expect(rows[0]!.querySelector('[data-testid="invoice-eod-badge"]')).toBeNull();
+    expect(rows[0]!.querySelector('[data-testid="invoice-eod-alert"]')).toBeNull();
+
+    // Row 1: pending_eod issued today (Vietnam time) -> badge without overdue alert.
+    const row1Badge = rows[1]!.querySelector('[data-testid="invoice-eod-badge"]');
+    expect(row1Badge?.textContent).toBe('Chờ truyền CQT cuối ngày');
+    expect(row1Badge?.getAttribute('data-eod-state')).toBe('pending_eod');
+    expect(row1Badge?.getAttribute('data-eod-overdue')).toBe('false');
+    expect(rows[1]!.querySelector('[data-testid="invoice-eod-alert"]')).toBeNull();
+
+    // Row 2: pending_eod issued on an earlier Vietnam day -> badge + overdue alert.
+    const row2Badge = rows[2]!.querySelector('[data-testid="invoice-eod-badge"]');
+    expect(row2Badge?.textContent).toBe('Chờ truyền CQT cuối ngày');
+    expect(row2Badge?.getAttribute('data-eod-overdue')).toBe('true');
+    expect(rows[2]!.querySelector('[data-testid="invoice-eod-alert"]')?.textContent).toContain('giờ Việt Nam');
+
+    // Row 3: transmitted -> success badge, no alert.
+    const row3Badge = rows[3]!.querySelector('[data-testid="invoice-eod-badge"]');
+    expect(row3Badge?.textContent).toBe('Đã truyền CQT');
+    expect(row3Badge?.getAttribute('data-eod-state')).toBe('transmitted');
+    expect(rows[3]!.querySelector('[data-testid="invoice-eod-alert"]')).toBeNull();
+
+    // Row 4: failed -> failed badge + failed alert.
+    const row4Badge = rows[4]!.querySelector('[data-testid="invoice-eod-badge"]');
+    expect(row4Badge?.textContent).toBe('Truyền CQT lỗi');
+    expect(row4Badge?.getAttribute('data-eod-state')).toBe('failed');
+    expect(rows[4]!.querySelector('[data-testid="invoice-eod-alert"]')?.textContent).toContain('lỗi');
   });
 });

@@ -5,7 +5,7 @@
 // (finance.einvoice.job_record); on `issued` the signed XML and the PDF are fetched, stored as evidence and linked to the draft (finance.einvoice.job_files), and the XML goes through
 // the ordinary intake (kernel.file.ingest naming the draft's entity, then the extraction queue), so the sale is posted only from that XML and waits for an ordinary approval.
 // Nothing here logs or stores a credential, the buyer's data or a provider's own text: codes and ids.
-import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type EInvoiceOutcome, type EInvoiceProvider, type EInvoiceRequest, type EInvoiceStatusAnswer } from '@ludy/einvoice';
+import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type EodTransmissionState, type EInvoiceOutcome, type EInvoiceProvider, type EInvoiceRequest, type EInvoiceStatusAnswer } from '@ludy/einvoice';
 import { DomainError, fileKey, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { recordAfterCall } from './record-after-call.ts';
 
@@ -32,7 +32,7 @@ export interface EInvoiceIssueDeps {
 }
 
 interface Begun {
-  action: 'none' | 'issue' | 'ask' | 'poll' | 'files';
+  action: 'none' | 'issue' | 'ask' | 'poll' | 'files' | 'eod';
   reason?: string;
   draftId?: string;
   legalEntityId?: string;
@@ -45,7 +45,15 @@ interface Begun {
 }
 
 type Result =
-  | { outcome: 'issued'; ref: string; number: string; signedAt: string; taxAuthorityCode: string | null }
+  | {
+      outcome: 'issued';
+      ref: string;
+      number: string;
+      signedAt: string;
+      taxAuthorityCode: string | null;
+      eodTransmissionState?: EodTransmissionState;
+      eodTransmittedAt?: string | null;
+    }
   | { outcome: 'pending'; ref: string }
   | { outcome: 'still_pending' }
   | { outcome: 'rejected'; ref: string | null; code: 'invalid_data' | 'series_unknown' | 'rejected_by_tax_authority' | 'provider_refused' }
@@ -67,7 +75,17 @@ interface SealedChannelCredential {
 }
 
 const fromOutcome = (outcome: EInvoiceOutcome): Result => {
-  if (outcome.state === 'issued') return { outcome: 'issued', ref: outcome.ref, number: outcome.number, signedAt: outcome.signedAt, taxAuthorityCode: outcome.taxAuthorityCode };
+  if (outcome.state === 'issued') {
+    return {
+      outcome: 'issued',
+      ref: outcome.ref,
+      number: outcome.number,
+      signedAt: outcome.signedAt,
+      taxAuthorityCode: outcome.taxAuthorityCode,
+      ...(outcome.eodTransmissionState !== undefined ? { eodTransmissionState: outcome.eodTransmissionState } : {}),
+      ...(outcome.eodTransmittedAt !== undefined ? { eodTransmittedAt: outcome.eodTransmittedAt } : {}),
+    };
+  }
   if (outcome.state === 'pending') return { outcome: 'pending', ref: outcome.ref };
   return { outcome: 'rejected', ref: outcome.ref, code: outcome.code };
 };
@@ -85,14 +103,16 @@ export async function runEInvoiceIssue(deps: EInvoiceIssueDeps, job: EInvoiceIss
   const options = { actor: SYSTEM, orgId: job.orgId };
   const begun = await deps.runtime.execute<Begun>('finance.einvoice.job_begin', { draftId: job.draftId }, options);
   if (begun.action === 'none') return { action: 'none', state: begun.reason ?? 'none' };
-  const { action, connectionId, adapter, key, request, draftId, legalEntityId } = begun as Omit<Required<Begun>, 'reason' | 'action'> & { action: 'issue' | 'ask' | 'poll' | 'files' };
+  const { action, connectionId, adapter, key, request, draftId, legalEntityId } = begun as Omit<Required<Begun>, 'reason' | 'action'> & { action: 'issue' | 'ask' | 'poll' | 'files' | 'eod' };
   const record = (step: 'issue' | 'ask' | 'poll', result: Result) => recordAfterCall('finance.einvoice.job_record', () => deps.runtime.execute<Recorded>('finance.einvoice.job_record', { draftId, step, result }, options));
+  const recordEod = (result: { outcome: 'transmitted'; transmittedAt?: string | null } | { outcome: 'pending' } | { outcome: 'failed' }) =>
+    deps.runtime.execute<{ recorded: boolean; state: string; eodTransmissionState: string }>('finance.einvoice.job_eod', { draftId, result }, options);
   // The adapter switched off on this deployment: nothing is sent. A send that was never made goes back to a draft with the code on screen; a question about an invoice the provider
   // has or may have is held and asked again later (never ended).
   if (!Object.hasOwn(deps.providers, adapter)) {
-    if (action !== 'files') await record(action, { outcome: 'failed', code: 'PROVIDER_UNAVAILABLE' });
-    // The signed XML of an issued invoice waits for the adapter to be switched on again: the next try is set, or the sweep would take the draft every minute (#2619 L4).
-    else await deps.runtime.execute('finance.einvoice.job_files', { draftId, step: { kind: 'failed', code: 'PROVIDER_UNAVAILABLE' } }, options);
+    if (action === 'files') await deps.runtime.execute('finance.einvoice.job_files', { draftId, step: { kind: 'failed', code: 'PROVIDER_UNAVAILABLE' } }, options);
+    else if (action === 'eod') await recordEod({ outcome: 'pending' });
+    else await record(action, { outcome: 'failed', code: 'PROVIDER_UNAVAILABLE' });
     return { action, state: 'provider_off' };
   }
   const provider = deps.providers[adapter] as EInvoiceProvider;
@@ -108,17 +128,18 @@ export async function runEInvoiceIssue(deps: EInvoiceIssueDeps, job: EInvoiceIss
     } catch (error) {
       if (error instanceof DomainError && (error.code === 'CHANNEL_OWNER_LEFT' || error.code === 'CHANNEL_NOT_ACTIVE')) {
         if (error.code === 'CHANNEL_OWNER_LEFT') await deps.runtime.execute('kernel.channel.mark_expired', { connectionId, reason: 'owner_left' }, options);
-        if (action !== 'files') await record(action, { outcome: 'failed', code: 'CREDENTIALS' });
+        if (action === 'eod') await recordEod({ outcome: 'pending' });
+        else if (action !== 'files') await record(action, { outcome: 'failed', code: 'CREDENTIALS' });
         return { action, state: 'credentials' };
       }
       throw error;
     }
   }
 
-  let state = action === 'files' ? 'issued' : 'unchanged';
+  let state = action === 'files' || action === 'eod' ? 'issued' : 'unchanged';
   let issued: { ref: string; number: string } | null = action === 'files' ? { ref: begun.ref ?? '', number: '' } : null;
   // The step whose call is in flight, so an error is recorded against the right call (after a not-found answer the call in flight is the send).
-  let step: 'issue' | 'ask' | 'poll' = action === 'files' ? 'poll' : action;
+  let step: 'issue' | 'ask' | 'poll' = action === 'files' || action === 'eod' ? 'poll' : action;
   const settle = async (at: 'issue' | 'ask' | 'poll', result: Result) => {
     const done = await record(at, result);
     state = done.state;
@@ -148,10 +169,24 @@ export async function runEInvoiceIssue(deps: EInvoiceIssueDeps, job: EInvoiceIss
       const answer = await provider.status(secret, { key, ref: begun.ref ?? null });
       // Still pending (or an answer the adapter cannot map) is the same for a poll: ask again later, until the day ends.
       await settle('poll', answer.state === 'unknown' || answer.state === 'pending' ? { outcome: 'still_pending' } : fromOutcome(answer));
+    } else if (action === 'eod') {
+      const answer = await provider.status(secret, { key, ref: begun.ref ?? null });
+      if (answer.state === 'issued' && answer.eodTransmissionState === 'transmitted') {
+        const done = await recordEod({ outcome: 'transmitted', transmittedAt: answer.eodTransmittedAt ?? null });
+        state = done.eodTransmissionState;
+      } else if (answer.state === 'issued' && answer.eodTransmissionState === 'failed') {
+        const done = await recordEod({ outcome: 'failed' });
+        state = done.eodTransmissionState;
+      } else {
+        const done = await recordEod({ outcome: 'pending' });
+        state = done.eodTransmissionState;
+      }
     }
   } catch (error) {
     // A step that failed after its call was committed is recorded: refused credentials end it, anything else leaves it for the next try to ask about.
-    if (action !== 'files') {
+    if (action === 'eod') {
+      await recordEod({ outcome: 'pending' }).catch(() => undefined);
+    } else if (action !== 'files') {
       const done = await record(step, fromError(error));
       state = done.state;
     }

@@ -19,7 +19,7 @@ import type { Db } from '@ludy/db';
 import type { EInvoiceRequest } from '@ludy/einvoice';
 import { zId } from '@ludy/kernel-contract';
 import { defineCommand, type CommandContext } from '@ludy/kernel-runtime';
-import { buyerNameOnInvoice, money } from '@ludy/l10n-vn';
+import { buyerNameOnInvoice, classifyEInvoiceSeries, money } from '@ludy/l10n-vn';
 import { AMBIGUOUS_RETRY_SECONDS, EINVOICE_ERROR_CODES, filesRetryDelaySeconds, IN_FLIGHT_SECONDS, nextCheckDelaySeconds, rejectionCode, statusDeadlinePassed } from './domain/einvoice-job.ts';
 import { computeDraft } from './domain/einvoice-draft.ts';
 
@@ -38,6 +38,7 @@ const FILES_UNAVAILABLE = 'FILES_UNAVAILABLE';
 const issueKey = (draftKey: string) => `einvoice:issue:${draftKey}`;
 const statusKey = (draftKey: string, tail: string) => `einvoice:status:${draftKey}:${tail}`;
 const filesKey = (draftKey: string) => `einvoice:files:${draftKey}`;
+const eodKey = (draftKey: string) => `einvoice:eod:${draftKey}`;
 
 type Safety = 'safe' | 'idempotent' | 'reconcile_only';
 type ErrorKind = 'token_expired' | 'permission' | 'bad_request' | 'rate_limited' | 'transient' | 'unknown';
@@ -85,7 +86,8 @@ export type EInvoiceJobBegin =
   | { action: 'none'; reason: string }
   | {
       // files: the invoice is issued and its signed XML is not stored yet (the job was cut off, or the provider's files were not ready).
-      action: 'issue' | 'ask' | 'poll' | 'files';
+      // eod: an issued cash-register invoice still awaiting end-of-day tax-authority transmission confirmation.
+      action: 'issue' | 'ask' | 'poll' | 'files' | 'eod';
       draftId: string;
       legalEntityId: string;
       // Ludy's idempotency key for the draft, which is also the provider's.
@@ -125,6 +127,16 @@ async function deferFiles(ctx: CommandContext, draft: DraftRow, code: string): P
   await ctx.trx
     .updateTable('ludy_finance.einvoice_draft')
     .set({ error_code: code, next_check_at: new Date(ctx.now.getTime() + wait * 1000), updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', draft.id)
+    .execute();
+}
+
+async function deferEod(ctx: CommandContext, draft: DraftRow): Promise<void> {
+  const wait = filesRetryDelaySeconds(draft.issued_at ? new Date(draft.issued_at) : null, ctx.now);
+  await ctx.trx
+    .updateTable('ludy_finance.einvoice_draft')
+    .set({ next_check_at: new Date(ctx.now.getTime() + wait * 1000), updated_at: ctx.now })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', draft.id)
     .execute();
@@ -257,10 +269,12 @@ export const einvoiceJobBegin = defineCommand({
     const draft = await selectDraft(ctx, input.draftId);
     if (!draft) return none('NOT_FOUND');
     const filesPending = draft.state === 'issued' && draft.signed_file_id === null;
-    if (draft.state !== 'submitting' && draft.state !== 'pending' && !filesPending) return none(`STATE_${draft.state.toUpperCase()}`);
+    const eodPending = draft.state === 'issued' && draft.signed_file_id !== null && (draft.eod_transmission_state === 'pending_eod' || draft.eod_transmission_state === 'failed');
+    if (draft.state !== 'submitting' && draft.state !== 'pending' && !filesPending && !eodPending) return none(`STATE_${draft.state.toUpperCase()}`);
     const issue = await selectCall(ctx, issueKey(draft.idempotency_key));
-    let action: 'issue' | 'ask' | 'poll' | 'files';
+    let action: 'issue' | 'ask' | 'poll' | 'files' | 'eod';
     if (filesPending) action = 'files';
+    else if (eodPending) action = 'eod';
     else if (draft.state === 'pending') action = 'poll';
     else if (!issue) action = 'issue';
     else if (issue.state === 'started' || issue.state === 'ambiguous') {
@@ -272,15 +286,24 @@ export const einvoiceJobBegin = defineCommand({
     if (draft.next_check_at !== null && new Date(draft.next_check_at).getTime() > ctx.now.getTime()) return none('NOT_DUE');
     const target = await connectionFor(ctx, draft, action === 'issue');
     if ('code' in target) {
-      // An issued invoice is never failed: its evidence waits for the connection to be made again, with the reason on the draft. One the provider has or may have is held, never
+      // An issued invoice is never failed: its evidence or EOD status waits for the connection to be made again, with the reason on the draft. One the provider has or may have is held, never
       // ended; only a send that was never made goes back to a draft.
       if (action === 'issue') await releaseDraft(ctx, draft, target.code);
       else if (action === 'files') await deferFiles(ctx, draft, target.code);
+      else if (action === 'eod') await deferEod(ctx, draft);
       else await holdDraft(ctx, draft, target.code);
       return none(target.code);
     }
     const { request, consistent } = await requestFor(ctx, draft, target);
     if (action === 'files') return { action, draftId: draft.id, legalEntityId: draft.legal_entity_id, key: draft.idempotency_key, ref: draft.provider_ref, connectionId: target.connectionId, channelProvider: target.channelProvider, adapter: target.adapter, request };
+    if (action === 'eod') {
+      const started = await startCall(ctx, { key: eodKey(draft.idempotency_key), target: target.channelProvider, step: 'eod', safety: 'safe' });
+      if (started === 'closed') {
+        await deferEod(ctx, draft);
+        return none('EOD_CALL_CLOSED');
+      }
+      return { action, draftId: draft.id, legalEntityId: draft.legal_entity_id, key: draft.idempotency_key, ref: draft.provider_ref, connectionId: target.connectionId, channelProvider: target.channelProvider, adapter: target.adapter, request };
+    }
     if (action === 'issue' && !consistent) {
       await releaseDraft(ctx, draft, EINVOICE_ERROR_CODES.draftMismatch);
       return none(EINVOICE_ERROR_CODES.draftMismatch);
@@ -324,7 +347,15 @@ export const einvoiceJobBegin = defineCommand({
   },
 });
 
-const zIssued = z.strictObject({ outcome: z.literal('issued'), ref: z.string().min(1).max(200), number: z.string().min(1).max(50), signedAt: z.string().min(10).max(40).refine((value) => !Number.isNaN(Date.parse(value)), 'not a date'), taxAuthorityCode: z.string().min(1).max(100).nullable() });
+const zIssued = z.strictObject({
+  outcome: z.literal('issued'),
+  ref: z.string().min(1).max(200),
+  number: z.string().min(1).max(50),
+  signedAt: z.string().min(10).max(40).refine((value) => !Number.isNaN(Date.parse(value)), 'not a date'),
+  taxAuthorityCode: z.string().min(1).max(100).nullable(),
+  eodTransmissionState: z.enum(['not_applicable', 'pending_eod', 'transmitted', 'failed']).optional(),
+  eodTransmittedAt: z.string().min(10).max(40).refine((value) => !Number.isNaN(Date.parse(value)), 'not a date').nullable().optional(),
+});
 const zRecord = z.discriminatedUnion('outcome', [
   zIssued,
   z.strictObject({ outcome: z.literal('pending'), ref: z.string().min(1).max(200) }),
@@ -355,10 +386,36 @@ export const einvoiceJobRecord = defineCommand({
 
     switch (result.outcome) {
       case 'issued': {
-        await update({ state: 'issued', provider_ref: draft.provider_ref ?? result.ref, issued_number: result.number, issued_at: new Date(result.signedAt), authority_code: result.taxAuthorityCode, error_code: null, next_check_at: null });
+        const series = draft.series_id
+          ? await ctx.trx.selectFrom('ludy_finance.einvoice_series').select('symbol').where('org_id', '=', ctx.orgId).where('id', '=', draft.series_id).executeTakeFirst()
+          : undefined;
+        const isCashRegister = series ? classifyEInvoiceSeries(series.symbol) === 'cash_register' : false;
+        let eodTransmissionState: 'not_applicable' | 'pending_eod' | 'transmitted' | 'failed' = 'not_applicable';
+        let eodTransmittedAt: Date | null = null;
+        if (isCashRegister) {
+          if (result.eodTransmissionState === 'transmitted') {
+            eodTransmissionState = 'transmitted';
+            eodTransmittedAt = result.eodTransmittedAt ? new Date(result.eodTransmittedAt) : new Date(result.signedAt);
+          } else if (result.eodTransmissionState === 'failed') {
+            eodTransmissionState = 'failed';
+          } else {
+            eodTransmissionState = 'pending_eod';
+          }
+        }
+        await update({
+          state: 'issued',
+          provider_ref: draft.provider_ref ?? result.ref,
+          issued_number: result.number,
+          issued_at: new Date(result.signedAt),
+          authority_code: result.taxAuthorityCode,
+          eod_transmission_state: eodTransmissionState,
+          eod_transmitted_at: eodTransmittedAt,
+          error_code: null,
+          next_check_at: null,
+        });
         if (input.step !== 'poll') await endCall(ctx, issueCall, { state: 'succeeded', ref: result.ref });
         if (input.step !== 'issue') await closeStatus({ state: 'succeeded' });
-        ctx.audit({ draftId: draft.id, state: 'issued' });
+        ctx.audit({ draftId: draft.id, state: 'issued', ...(isCashRegister ? { eodTransmissionState } : {}) });
         return { recorded: true, state: 'issued' };
       }
       case 'pending': {
@@ -505,4 +562,75 @@ export const einvoiceJobFiles = defineCommand({
   },
 });
 
-export const einvoiceJobCommands = [einvoiceJobBegin, einvoiceJobRecord, einvoiceJobFiles];
+const zEodResult = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    outcome: z.literal('transmitted'),
+    transmittedAt: z.string().min(10).max(40).refine((value) => !Number.isNaN(Date.parse(value)), 'not a date').nullable().optional(),
+  }),
+  z.strictObject({ outcome: z.literal('pending') }),
+  z.strictObject({ outcome: z.literal('failed') }),
+]);
+
+// Updates end-of-day (EOD) tax-authority transmission tracking on an already-issued cash-register (M) invoice.
+export const einvoiceJobEod = defineCommand({
+  name: 'finance.einvoice.job_eod',
+  input: z.strictObject({ draftId: zId, result: zEodResult }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ recorded: boolean; state: string; eodTransmissionState: string }> => {
+    const draft = await selectDraft(ctx, input.draftId);
+    if (!draft || draft.state !== 'issued') {
+      return { recorded: false, state: draft?.state ?? 'gone', eodTransmissionState: draft?.eod_transmission_state ?? 'not_applicable' };
+    }
+    const series = draft.series_id
+      ? await ctx.trx.selectFrom('ludy_finance.einvoice_series').select('symbol').where('org_id', '=', ctx.orgId).where('id', '=', draft.series_id).executeTakeFirst()
+      : undefined;
+    if (!series || classifyEInvoiceSeries(series.symbol) !== 'cash_register') {
+      return { recorded: false, state: draft.state, eodTransmissionState: draft.eod_transmission_state };
+    }
+    if (draft.eod_transmission_state !== 'pending_eod' && draft.eod_transmission_state !== 'failed') {
+      return { recorded: false, state: draft.state, eodTransmissionState: draft.eod_transmission_state };
+    }
+    const key = eodKey(draft.idempotency_key);
+    if (input.result.outcome === 'pending') {
+      await deferEod(ctx, draft);
+      await endCall(ctx, key, { state: 'ambiguous', kind: 'transient', code: 'EOD_PENDING' });
+      return { recorded: true, state: draft.state, eodTransmissionState: draft.eod_transmission_state };
+    }
+    if (input.result.outcome === 'failed') {
+      if (draft.eod_transmission_state !== 'failed') {
+        await ctx.trx
+          .updateTable('ludy_finance.einvoice_draft')
+          .set({ eod_transmission_state: 'failed', eod_transmitted_at: null, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', draft.id)
+          .execute();
+      }
+      await deferEod(ctx, draft);
+      await endCall(ctx, key, { state: 'ambiguous', kind: 'transient', code: 'EOD_FAILED' });
+      ctx.audit({ draftId: draft.id, eodTransmissionState: 'failed' });
+      return { recorded: true, state: draft.state, eodTransmissionState: 'failed' };
+    }
+    const transmittedAt = input.result.transmittedAt ? new Date(input.result.transmittedAt) : ctx.now;
+    await ctx.trx
+      .updateTable('ludy_finance.einvoice_draft')
+      .set({ eod_transmission_state: 'transmitted', eod_transmitted_at: transmittedAt, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', draft.id)
+      .execute();
+    if (draft.next_check_at !== null || draft.error_code !== null) {
+      await ctx.trx
+        .updateTable('ludy_finance.einvoice_draft')
+        .set({ next_check_at: null, error_code: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', draft.id)
+        .execute();
+    }
+    await endCall(ctx, key, { state: 'succeeded', ref: draft.provider_ref });
+    ctx.audit({ draftId: draft.id, eodTransmissionState: 'transmitted' });
+    return { recorded: true, state: draft.state, eodTransmissionState: 'transmitted' };
+  },
+});
+
+export const einvoiceJobCommands = [einvoiceJobBegin, einvoiceJobRecord, einvoiceJobFiles, einvoiceJobEod];

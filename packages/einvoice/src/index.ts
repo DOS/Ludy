@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The e-invoice port (port.ts) and its adapters: the offline sandbox here, MISA meInvoice in misa.ts (off until its gates are written, ADR-0044 point 7).
 import { createHash } from 'node:crypto';
-import { EInvoiceProviderError, classifyEInvoiceSeries, type EInvoiceOutcome, type EInvoiceProvider, type EInvoiceRequest, type EInvoiceTemplate } from './port.ts';
+import { EInvoiceProviderError, classifyEInvoiceSeries, type EodTransmissionState, type EInvoiceOutcome, type EInvoiceProvider, type EInvoiceRequest, type EInvoiceTemplate } from './port.ts';
 import { fromMinor, toMinor } from './decimal.ts';
 import { ADJUST_REPLACE_REASON_CODES, isReasonCode, type ReasonCode } from './reason-codes.ts';
 
@@ -43,6 +43,8 @@ export type SandboxBehavior =
 export interface SandboxControl {
   // Queue behaviors: each `issue`, `adjust` or `replace` takes the next one, then `ok` again.
   script(...behaviors: SandboxBehavior[]): void;
+  // Set EOD transmission status on an issued cash-register invoice in the offline sandbox (for testing).
+  setEodStatus(keyOrRef: string, state: Exclude<EodTransmissionState, 'not_applicable'>, transmittedAt?: string | null): void;
   // The calls `status` answers `pending` for after a `pending` issue.
   pendingPolls: number;
   slowMs: number;
@@ -59,6 +61,8 @@ interface Stored {
   xml: string;
   state: 'issued' | 'pending';
   pollsLeft: number;
+  eodTransmissionState: EodTransmissionState;
+  eodTransmittedAt: string | null;
 }
 
 const SANDBOX_TEMPLATES: readonly EInvoiceTemplate[] = [
@@ -130,6 +134,12 @@ export function createSandboxEInvoiceProvider(options: SandboxOptions = {}): { p
     script: (...behaviors) => {
       queue.push(...behaviors);
     },
+    setEodStatus: (keyOrRef, state, transmittedAt) => {
+      const stored = byKey.get(keyOrRef) ?? byRef.get(keyOrRef);
+      if (!stored || stored.eodTransmissionState === 'not_applicable') return;
+      stored.eodTransmissionState = state;
+      stored.eodTransmittedAt = state === 'transmitted' ? (transmittedAt ?? now().toISOString()) : null;
+    },
     pendingPolls: 2,
     slowMs: 50,
     calls,
@@ -141,7 +151,16 @@ export function createSandboxEInvoiceProvider(options: SandboxOptions = {}): { p
 
   const outcome = (stored: Stored): EInvoiceOutcome =>
     stored.state === 'issued'
-      ? { state: 'issued', ref: stored.ref, number: stored.number, signedAt: stored.signedAt, taxAuthorityCode: stored.taxAuthorityCode }
+      ? {
+          state: 'issued',
+          ref: stored.ref,
+          number: stored.number,
+          signedAt: stored.signedAt,
+          taxAuthorityCode: stored.taxAuthorityCode,
+          ...(stored.eodTransmissionState !== 'not_applicable'
+            ? { eodTransmissionState: stored.eodTransmissionState, eodTransmittedAt: stored.eodTransmittedAt }
+            : {}),
+        }
       : { state: 'pending', ref: stored.ref };
 
   // A call being worked on, by key: a second call with the same key while the first waits (the `slow` behavior) is the same invoice, answered with the first's answer.
@@ -193,6 +212,8 @@ export function createSandboxEInvoiceProvider(options: SandboxOptions = {}): { p
       xml: sandboxXml(request, number, signedAt, taxAuthorityCode),
       state: behavior === 'pending' ? 'pending' : 'issued',
       pollsLeft: behavior === 'pending' ? control.pendingPolls : 0,
+      eodTransmissionState: seriesKind === 'cash_register' ? 'pending_eod' : 'not_applicable',
+      eodTransmittedAt: null,
     };
     byKey.set(request.key, stored);
     byRef.set(ref, stored);

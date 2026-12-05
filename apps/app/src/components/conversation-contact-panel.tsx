@@ -21,6 +21,7 @@ import { useDebounced } from '../lib/use-debounced.ts';
 import { handleInlineEscape, useInlineDisclosureFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { ContactDeals } from './contact-deals.tsx';
+import { ContactProfileSuggestions } from './contact-profile-suggestions.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { MeetingAskThread } from './meeting-ask-customer.tsx';
 import { ConversationTasks } from './conversation-tasks.tsx';
@@ -334,6 +335,9 @@ export function ContactPanel({
       {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
       {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && installedModules().includes('crm') && (
         <ContactDeals key={`deals:${c.contact.partyId}`} contact={{ id: c.contact.partyId, name: c.contact.partyName ?? contactName(c.contact), kind: 'person', taxCode: null }} canEdit={canWrite} openOnly />
+      )}
+      {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && installedModules().includes('crm') && canWrite && (
+        <ContactProfileSuggestions key={`profile-suggestions:${conversationId}:${c.contact.partyId}`} partyId={c.contact.partyId} conversationId={conversationId} canEdit={canWrite} />
       )}
       {/* Vy about this customer's meetings (#5980 step 2): a thread with a linked contact, and for email a sender the receiving server vouched for; the server decides again from the thread. */}
       {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && meetingsInstalled() && (c.kind !== 'email' || c.senderUnverified === false) && (

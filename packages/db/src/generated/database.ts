@@ -339,6 +339,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
+  'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_task_label': ProjectsProjectTaskLabelTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
@@ -1625,6 +1626,8 @@ export interface FinanceEinvoiceDraftTable {
   buyer_nationality: string | null;
   correction_rate_basis: string | null;
   pinned_seller_name: string | null;
+  eod_transmission_state: Generated<string>;
+  eod_transmitted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_finance.einvoice_notice */
@@ -4400,6 +4403,8 @@ export interface KernelPartyTable {
   company_id: string | null;
   actor_origin: Generated<string>;
   tainted: Generated<boolean>;
+  job_title: string | null;
+  website: string | null;
 }
 
 /** ludy_kernel.permission_catalog */
@@ -5555,6 +5560,21 @@ export interface ProjectsProjectMilestoneTable {
   sort_key: string;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_saved_view */
+export interface ProjectsProjectSavedViewTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  name: string;
+  view_mode: Generated<string>;
+  filters: ColumnType<unknown, string, string>;
+  sort: ColumnType<unknown, string | null | undefined, string | null>;
+  shared: Generated<boolean>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
