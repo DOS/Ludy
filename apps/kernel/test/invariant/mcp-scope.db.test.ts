@@ -153,7 +153,11 @@ const SIGN_READS: readonly string[] = [];
 // The Social channel list (#3250, follow-up of #3227, plan section 3.8): step 1 of the landing, so the query can be registered in the next PR without the base copy of this test rejecting it. The query
 // lists the org's active channels as an id, provider, display name and status for a company grant's owner or admin (a first draft names a channel by that id). Optional here like the lists above: a name
 // outside REACHABLE and these lists still fails, and so do all the checks below on every query that carries `mcp`. It graduates into REACHABLE in a later step, when a missing name starts to fail.
-const SOCIAL_READS: readonly string[] = ['social.mcp.channels:ludy.read'];
+// `social.mcp.change_requests` (#6510, step 0): what a person asked to change on the AI drafts that a grant's own person got from an AI app, so the coworker knows what to revise: for the drafts of origin ai from MCP
+// authored by the grant's person whose every channel is sent back, the post's id, revision, title and text and per channel its id, connection, provider, name, text, title and revision with the reviewer's note on that
+// channel (one plain line, cut at 2,000 characters) and the day it was written; never who decided, a checklist, an internal comment, a person's own draft, or a post that is not sent back. Its projection pins land under
+// test/invariant/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR).
+const SOCIAL_READS: readonly string[] = ['social.mcp.channels:ludy.read', 'social.mcp.change_requests:ludy.read'];
 
 // The Email reads of the connected marketing coworker (#6441, epic #3857; ADR-0051; Uy works Email campaigns through MCP), step 0 of the landing: this list lets the names in before their queries exist, so the base
 // copy of this test does not reject them in the next PR (it lets a name in and does not require it). For a company grant's owner or admin only, as every Engage read. `email.mcp.senders`: the org's sender
