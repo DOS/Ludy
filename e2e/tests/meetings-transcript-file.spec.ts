@@ -200,7 +200,7 @@ test('strict consent policy removes told_at_start and refuses oral consent on tr
         language: 'vi',
         visibility: 'attendees',
         consentMethod: 'told_at_start',
-        consentNoticeVersion: '1.0',
+        consentNoticeVersion: '2026-11-v1',
         consentConfirmed: true,
         format: 'txt',
         text: TXT,
