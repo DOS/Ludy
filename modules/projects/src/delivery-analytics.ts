@@ -26,13 +26,15 @@ import {
   type ProjectDeliveryScopeCreep,
   type ProjectMilestoneStatus,
   type ProjectStatus,
+  type ProjectTaskCard,
   type ProjectTaskIssueType,
   type ProjectTaskPriority,
-  type TaskStatus,
 } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { computeMetricsForProject } from './cycles.ts';
 import { READERS, loadProject, userOf, type Trx } from './shared.ts';
+
+type TaskStatus = ProjectTaskCard['status'];
 
 export interface ProjectDeliveryInsightsSourceTaskSample {
   id: string;
@@ -564,7 +566,7 @@ export const projectDeliveryAnalytics = defineQuery({
   handler: async (ctx, input): Promise<ProjectDeliveryAnalytics> => {
     userOf(ctx.actor);
     const { rows: clockRows } = await sql<{ now_ts: Date | string }>`SELECT pg_catalog.now() AS now_ts`.execute(ctx.trx);
-    const nowTs = clockRows[0]?.now_ts ?? ctx.now;
+    const nowTs = clockRows[0]?.now_ts ?? new Date();
     const { analytics } = await buildDeliveryAnalytics(ctx.trx, ctx.orgId, input, nowTs);
     return analytics;
   },
@@ -599,7 +601,7 @@ export const projectDeliveryInsightsSource = defineQuery({
         ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'projects', NULL::uuid) AS budget_spent`.execute(ctx.trx);
 
     const meta = metaRows[0];
-    const nowTs = meta?.now_ts ?? ctx.now;
+    const nowTs = meta?.now_ts ?? new Date();
     const { project, analytics } = await buildDeliveryAnalytics(ctx.trx, ctx.orgId, input, nowTs);
 
     // Bounded sample of visible at-risk / blocked / overdue tasks (zero ludy_notes reads).

@@ -222,6 +222,28 @@ describe('projects.delivery_insights (#6487, ADR-0065 section D2)', () => {
     expect(okMany.kind).toBe('ok');
   });
 
+  it('keeps neighboring percent, decimal, and PR numeric tokens independent in draftFiguresOutside validation', () => {
+    const okViNumericMix = checkProjectDeliveryInsights(sampleFacts({ language: 'vi' }), {
+      summary: 'Do on dinh 80% (so 80), trung vi 14,5h (14,5), co 4/6 viec hoan thanh.',
+      risks: ['1 viec qua han can xu ly ngay.'],
+      bottlenecks: ['PR #42 cho 9 ngay va 1 viec bi chan.'],
+      retroSummary: 'Thoi gian trung vi 14,5h, moc cham nhat 24h trong Sprint 4.',
+      suggestedNoteTitle: 'Bao cao 80% va 14,5h',
+      suggestedNoteBody: '- Do on dinh 80%.\n- Trung vi 14,5h.\n- Theo doi PR #42.',
+    });
+    expect(okViNumericMix.kind).toBe('ok');
+
+    const okEnNumericMix = checkProjectDeliveryInsights(sampleFacts({ language: 'en' }), {
+      summary: 'Predictability reached 80% (80) with median 14.5h (14.5) over 4/6 tasks.',
+      risks: ['1 overdue task remaining.'],
+      bottlenecks: ['PR #42 waiting 9 days and 1 blocked task.'],
+      retroSummary: 'Median 14.5h and upper-quartile lead time 24h in Sprint 4.',
+      suggestedNoteTitle: 'Report 80% and 14.5h',
+      suggestedNoteBody: '- Predictability 80%.\n- Median 14.5h.\n- Check PR #42.',
+    });
+    expect(okEnNumericMix.kind).toBe('ok');
+  });
+
   it('rejects empty, oversized, markdown/HTML/invisible formatting, links, directives, and hallucinated numbers', () => {
     const facts = sampleFacts();
     const base = validOutput();

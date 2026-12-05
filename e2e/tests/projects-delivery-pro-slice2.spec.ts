@@ -101,7 +101,9 @@ test('Delivery Analytics tab renders metrics, formula-safe CSV export, AI-off fa
 
     const vyBtn = panel.getByTestId('analytics-vy-insights-btn');
     await expect(vyBtn).toBeVisible();
-    await vyBtn.click();
+    await expect(vyBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(vyBtn).toHaveAttribute('data-ai-blocked', 'off');
+    await vyBtn.click({ force: true });
     await expect(panel.getByTestId('analytics-kpi-grid')).toBeVisible();
   });
 

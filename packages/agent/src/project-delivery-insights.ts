@@ -356,7 +356,7 @@ function buildAllowedDeliveryInput(facts: ProjectDeliveryInsightsFacts): {
   }
 
   if (numericTokens.size > 0) {
-    trustedTexts.push([...numericTokens].join(' '));
+    trustedTexts.push(...numericTokens);
   }
 
   return {
