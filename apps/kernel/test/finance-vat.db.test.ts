@@ -971,9 +971,9 @@ suite('VAT working per month or quarter (#316)', () => {
       await c.query('SET LOCAL session_replication_role = replica');
 
       await c.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, code, name, is_default)
-         VALUES ($1::uuid, $2::uuid, 'CN-B', 'Chi nhánh B', false)`,
-        [testOrg.orgId, entityB],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
+         VALUES ($1::uuid, $2::uuid, 'Chi nhánh B', 'branch', false, $3::uuid)`,
+        [testOrg.orgId, entityB, owner.userId],
       );
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, name)

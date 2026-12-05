@@ -958,7 +958,6 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
           json_agg(
             json_build_object(
               'id', d.id,
-              'party_id', d.party_id,
               'invoice_date', d.invoice_date::text,
               'sale_date', d.sale_date::text,
               'entry_date', d.entry_date::text,

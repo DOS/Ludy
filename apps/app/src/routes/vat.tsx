@@ -335,6 +335,7 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
   const [voucherFor, setVoucherFor] = useState<Record<string, string>>({});
   const mark = useMutation({
     mutationFn: (v: { documentId: string; outcome: 'paid_by_bank' | 'not_deductible' | 'cleared'; voucherId?: string | null }) => client.vat.markPayment(v),
+    onMutate: () => markAll.reset(),
     onSettled: () => queryClient.invalidateQueries({ queryKey: orpc.vat.period.key() }),
   });
   const markAll = useMutation({
@@ -343,6 +344,7 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
         await client.vat.markPayment({ documentId: row.documentId, outcome: 'paid_by_bank', voucherId: row.voucherId });
       }
     },
+    onMutate: () => mark.reset(),
     onSettled: () => queryClient.invalidateQueries({ queryKey: orpc.vat.period.key() }),
   });
   const status = (item: PaymentCheck) => (item.mark ? t(`outcome.${item.mark.outcome}`) : t('unchecked'));
