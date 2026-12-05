@@ -241,12 +241,15 @@ const makeBooking = (over: Partial<BookingItem> = {}): BookingItem => ({
   ...over,
 });
 
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
 function setInputValue(node: FakeDomNode, nextValue: string): void {
-  node.value = nextValue;
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
