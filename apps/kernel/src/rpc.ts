@@ -275,7 +275,8 @@ import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
 import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entries-ai.ts';
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
-import type { FinanceQuarterSummary } from '@ludy/kernel-contract';
+import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
+import type { FinanceCitEstimate, FinanceQuarterSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -843,6 +844,8 @@ export function createRpcHandler(
   const financeUnusualEntriesAi = unusualEntriesAi(conversationReader?.unusualEntriesNotes ? { unusualEntriesNotes: conversationReader.unusualEntriesNotes.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's sentences on the quarter card (#5183): the same reader and model, a budget of its own; told fixed row names and movement labels, never a figure, a date, a code or a name.
   const financeQuarterSummaryAi = quarterSummaryAi(conversationReader?.quarterSummaryNotes ? { quarterSummaryNotes: conversationReader.quarterSummaryNotes.bind(conversationReader) } : null, suggestionBudget());
+  // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): the same reader and model, a budget of its own; told the worksheet's figures, its one rate and its two dates only.
+  const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
   const financePayrollMatchAi = payrollMatchAi(conversationReader?.payrollMatchSentence ? { payrollMatchSentence: conversationReader.payrollMatchSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's one sentence on why a money-in bank line may match a completed eSign deposit request (#4723): non-PII facts only.
@@ -5532,6 +5535,18 @@ export function createRpcHandler(
           const { lang, ...ask } = input;
           const summary = await runtime.query<FinanceQuarterSummary>('finance.quarter_summary', ask, { actor, orgId });
           return explainQuarterSummary(financeQuarterSummaryAi, orgId, actor.userId, summary, lang ?? 'vi');
+        }),
+      ),
+    },
+    financeCitEstimate: {
+      get: os.financeCitEstimate.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceCitEstimate>('finance.cit.estimate', input, { actor, orgId }))),
+      // The text is asked of the model outside any transaction, from the figures the worksheet read in the member's own one (their legal entities only); the model is told the worksheet's own result and nothing else.
+      explain: os.financeCitEstimate.explain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...ask } = input;
+          if (!financeCitEstimateAi.reader) return { ai: 'off' as const, text: null };
+          const estimate = await runtime.query<FinanceCitEstimate>('finance.cit.estimate', ask, { actor, orgId });
+          return explainCitEstimate(financeCitEstimateAi, orgId, actor.userId, estimate, lang ?? 'vi');
         }),
       ),
     },

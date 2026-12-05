@@ -1229,6 +1229,10 @@ export const KERNEL_ERROR_CODES = [
   'NOT_A_HIT',
   // The quarter card sums only a quarter that has ended (#5183).
   'QUARTER_NOT_ENDED',
+  // The CIT estimate worksheet is for a company, from the 2025 tax period, for a quarter that has begun (#6710).
+  'CIT_NOT_FOR_COMPANY',
+  'CIT_YEAR_UNSUPPORTED',
+  'CIT_QUARTER_NOT_STARTED',
   // The year-end filing file (HTKK) exists only for TT133 books (#5187) ending on a calendar quarter (#1404).
   'STATEMENTS_HTKK_REGIME',
   'STATEMENTS_HTKK_FISCAL_YEAR',

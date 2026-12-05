@@ -58,6 +58,7 @@ import { financeYearEndQuery } from './year-end.ts';
 import { financeExpenseVarianceQuery } from './expense-variance.ts';
 import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entries.ts';
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
+import { financeCitEstimateQuery } from './cit-estimate.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
 import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
 import { customerBriefSummaryQuery } from './customer-brief-summary.ts';
@@ -395,6 +396,7 @@ export const financeQueries = [
   financeExpenseVarianceQuery,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
+  financeCitEstimateQuery,
   partyInvoiceSummaryQuery,
   supplierBriefSummaryQuery,
   customerBriefSummaryQuery,

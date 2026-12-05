@@ -37,6 +37,7 @@ export * from './finance-home-money.ts';
 export * from './finance-expense-variance.ts';
 export * from './finance-unusual-entries.ts';
 export * from './finance-quarter-summary.ts';
+export * from './finance-cit-estimate.ts';
 export * from './einvoice.ts';
 export * from './einvoice-agreement.ts';
 export * from './einvoice-notice.ts';
