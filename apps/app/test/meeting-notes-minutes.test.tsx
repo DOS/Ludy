@@ -79,12 +79,13 @@ describe('MeetingNotesMinutes (#5129)', () => {
         reason,
         estimate: null,
       } satisfies NotesMinutesStatus);
+      setActiveLocale('vi');
       const html = renderToStaticMarkup(
-        <IntlProvider locale="vi" messages={catalog('vi')}>
+        <I18nProvider>
           <QueryClientProvider client={qc}>
             <MeetingNotesMinutes meetingId={MEETING_ID} />
           </QueryClientProvider>
-        </IntlProvider>,
+        </I18nProvider>,
       );
       expect(html, `reason ${reason}`).toBe('');
     }

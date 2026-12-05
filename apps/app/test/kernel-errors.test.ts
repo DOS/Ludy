@@ -305,7 +305,6 @@ describe('kernel error codes', () => {
       'DIGEST_OFF',
       'DRAFT_CHANGED',
       'DRAFT_EXISTS',
-      'DRAFT_NOT_REVIEWED',
       'DRAFT_STALE',
       'DRAFT_SUMMARY_EXISTS',
       'GLOSSARY_MAX',

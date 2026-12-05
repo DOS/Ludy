@@ -33,6 +33,7 @@ import { MeetingTranslation } from './meeting-translation.tsx';
 import { MeetingCatchUp } from './meeting-catch-up.tsx';
 import { MeetingNotesMinutes } from './meeting-notes-minutes.tsx';
 import { MinutesVersionPublisher, MinutesVersionSwitch } from './meeting-minutes-version.tsx';
+import { kernelErrorMessage } from '../lib/kernel-errors.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingVoiceCues } from './meeting-voice-cues.tsx';
 import { clock } from './meeting-transcript.tsx';
@@ -672,6 +673,7 @@ export function MeetingResults({
   redaction?: MeetingRedactionControl;
 }) {
   const t = useTranslations('meetings.results');
+  const rootT = useTranslations();
   const minutesEsignOn = useMinutesEsign();
   const query = useQuery({ ...orpc.meetings.results.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const [localRedactOpen, setLocalRedactOpen] = useState(false);
@@ -915,7 +917,13 @@ export function MeetingResults({
                 </Button>
               </div>
             )}
-            {publish.error && <ErrorText>{errorMessage(publish.error)}</ErrorText>}
+            {publish.error && (
+              <ErrorText>
+                {(publish.error as { code?: unknown } | null)?.code === 'DRAFT_NOT_REVIEWED'
+                  ? (kernelErrorMessage('DRAFT_NOT_REVIEWED', null, rootT, { server: null }) ?? errorMessage(publish.error))
+                  : errorMessage(publish.error)}
+              </ErrorText>
+            )}
             <Button size="sm" loading={publish.isPending} disabled={unread} onClick={() => publish.mutate()}>
               {t('publish')}
             </Button>
