@@ -4,7 +4,7 @@
 // payload, marked tainted, and a person approves it in Ludy. The approval then runs this command as the approver, which runs the original command in the same transaction: the reply
 // window, the platform's limits, the kill switch and the app gate are the original's, judged at the approval on what stands then, and a refusal leaves the proposal pending.
 // The payload is the original's own strict input (N6 of the #3858 review): a key it does not declare is refused before a proposal is made, and the card shows exactly what will be sent.
-import { zApprovedCall } from '@ludy/kernel-contract';
+import { hasNamePlaceholder, zApprovedCall } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { conversationFollowUp, conversationHide, conversationReply, conversationReplyPrivately } from './conversations.ts';
 
@@ -13,9 +13,11 @@ export function requireApprover(ctx: Pick<CommandContext, 'actor' | 'proposalId'
   if (ctx.actor.type !== 'user' || ctx.actor.mcp || !ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Chỉ chạy được qua một đề xuất đã duyệt');
 }
 
+// A reply that still holds the contact-name placeholder `{tên}` is refused when it is asked for (#6627), not left pending to fail at the approval: the check is pure, on the text alone, and the original
+// command refuses the same text (REPLY_PLACEHOLDER). The length limit depends on the channel, so it cannot be judged here without a read and stays with the original, at the approval.
 export const conversationReplyApproved = defineCommand({
   name: 'kernel.conversation.reply_approved',
-  input: zApprovedCall(conversationReply.input),
+  input: zApprovedCall(conversationReply.input.refine((p) => !hasNamePlaceholder(p.body), { path: ['body'], message: 'Câu trả lời còn chỗ trống {tên} chưa điền, hãy viết lại với tên hoặc lời chào chung' })),
   risk: 'R2',
   sideEffect: 'external',
   access: 'proposal',
