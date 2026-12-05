@@ -10,6 +10,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PACKAGED_DEFAULT_LUDY_URL, parseLudyUrl } from '../src/config.ts';
+import { isMainEntry } from './build-native.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const stage = join(root, 'out', 'stage');
@@ -113,7 +114,7 @@ export async function build(versionOrOptions) {
   return { stage, version: version ?? pkg.version, defaultLudyUrl };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
   const { version, defaultLudyUrl } = parseBuildArgs();
   const done = await build({ version, defaultLudyUrl });
   console.log(`built ${done.version} into ${done.stage} (defaultLudyUrl=${done.defaultLudyUrl ?? 'none'})`);

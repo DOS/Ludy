@@ -233,7 +233,7 @@ export async function runWakeSweep(deps: WakeSweepDeps): Promise<{ handedOver: n
   // The items that are new for the grant become events, each with its one key (stored with it). The candidates are taken in the reads' own urgency order (newest wait first, the window closing soonest first), the types
   // dealt round-robin so one type cannot fill the batch, and checked for newness in ONE `line_check` per grant of up to FEED_KEYS_MAX keys (a command writes an audit row, so one a pass, not one a type). The new ones are
   // sent in that same order, at most FEED_PER_TYPE (WAKE_ITEMS_MAX) of a type; only when a type still has room and candidates are left is the next batch checked (at most FEED_CHECKS_MAX in a pass, which covers the up to 500
-  // rows the feed reads for each of eight types). So a type whose newest items were all sent already never hides an older one that is new, and the rest go in the next pass.
+  // rows the feed reads for each of 11 types). So a type whose newest items were all sent already never hides an older one that is new, and the rest go in the next pass.
   const sendFeedItems = async (grant: WakeGrant, items: readonly LineWakeItem[]): Promise<number> => {
     if (items.length === 0) return 0;
     const lanes = new Map<string, LineWakeItem[]>();
