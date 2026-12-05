@@ -470,7 +470,7 @@ export function SignReminderSettingsCard({
           onError: (err) => toast(errorMessage(err), 'error'),
         }
       : {
-          mutationFn: async (_input: Record<string, never>) => {
+          mutationFn: async (_input?: Record<string, never>) => {
             throw new Error('sign.reminder_settings.reset unavailable');
           },
         },
@@ -489,10 +489,10 @@ export function SignReminderSettingsCard({
       saveError={saveMutation.error}
       resetError={resetMutation.error}
       onSave={async (input) => {
-        await saveMutation.mutateAsync({ ...input, idempotencyKey: crypto.randomUUID() });
+        await saveMutation.mutateAsync(input);
       }}
       onReset={async () => {
-        await resetMutation.mutateAsync({ idempotencyKey: crypto.randomUUID() });
+        await resetMutation.mutateAsync({});
       }}
     />
   );

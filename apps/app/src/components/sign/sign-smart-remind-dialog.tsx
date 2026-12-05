@@ -31,6 +31,22 @@ import { VyInviteComposer } from './vy-invite-composer.tsx';
 
 export const SMART_REMIND_ALL_TARGET = '__all__';
 
+export function resolveSmartRemindSubmitTarget(
+  targetSignerId: string,
+  eligibleSigners: readonly SignSignerRecord[],
+): { ok: true; signerId?: string | undefined } | { ok: false; reason: 'no_eligible' | 'unavailable' } {
+  if (eligibleSigners.length === 0) {
+    return { ok: false, reason: 'no_eligible' };
+  }
+  if (targetSignerId === SMART_REMIND_ALL_TARGET) {
+    return { ok: true, signerId: undefined };
+  }
+  if (!eligibleSigners.some((s) => s.id === targetSignerId)) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  return { ok: true, signerId: targetSignerId };
+}
+
 export function isRemindRateLimitError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
@@ -74,16 +90,10 @@ export function SignSmartRemindDialog({
   const idPrefix = useId();
 
   const eligibleSigners = useMemo(() => getEligibleEmailRemindSigners(signers), [signers]);
-  const eligibleSignersRef = useRef(eligibleSigners);
-  eligibleSignersRef.current = eligibleSigners;
   const wasOpenRef = useRef(false);
   const prevInitialSignerIdRef = useRef(initialSignerId);
 
-  const [targetSignerId, setTargetSignerId] = useState<string>(() =>
-    initialSignerId && eligibleSigners.some((s) => s.id === initialSignerId)
-      ? initialSignerId
-      : SMART_REMIND_ALL_TARGET,
-  );
+  const [targetSignerId, setTargetSignerId] = useState<string>(() => initialSignerId ?? SMART_REMIND_ALL_TARGET);
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -94,33 +104,28 @@ export function SignSmartRemindDialog({
     wasOpenRef.current = open;
     prevInitialSignerIdRef.current = initialSignerId;
     if (!opening && !signerChanged) return;
-    const currentEligible = eligibleSignersRef.current;
-    setTargetSignerId(
-      initialSignerId && currentEligible.some((s) => s.id === initialSignerId)
-        ? initialSignerId
-        : SMART_REMIND_ALL_TARGET,
-    );
+    setTargetSignerId(initialSignerId ?? SMART_REMIND_ALL_TARGET);
     setSubject('');
     setMessage('');
     setLocalError(null);
   }, [open, initialSignerId]);
 
-  const activeTargetSignerId =
-    targetSignerId !== SMART_REMIND_ALL_TARGET && eligibleSigners.some((s) => s.id === targetSignerId)
-      ? targetSignerId
-      : SMART_REMIND_ALL_TARGET;
+  const selectedSignerUnavailable =
+    targetSignerId !== SMART_REMIND_ALL_TARGET && !eligibleSigners.some((s) => s.id === targetSignerId);
 
   const selectedSigner =
-    activeTargetSignerId === SMART_REMIND_ALL_TARGET
+    targetSignerId === SMART_REMIND_ALL_TARGET
       ? eligibleSigners[0] ?? null
-      : eligibleSigners.find((s) => s.id === activeTargetSignerId) ?? null;
+      : eligibleSigners.find((s) => s.id === targetSignerId) ?? null;
 
   const trimmedSubject = subject.trim();
   const trimmedMessage = message.trim();
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (sending || eligibleSigners.length === 0) return;
+    if (sending) return;
+    const targetResolution = resolveSmartRemindSubmitTarget(targetSignerId, eligibleSigners);
+    if (!targetResolution.ok) return;
 
     if (trimmedSubject.length > SIGN_REMIND_SUBJECT_MAX) {
       setLocalError(t('validation.subjectTooLong', { max: String(SIGN_REMIND_SUBJECT_MAX) }));
@@ -134,7 +139,7 @@ export function SignSmartRemindDialog({
     setLocalError(null);
     try {
       await onSend({
-        ...(activeTargetSignerId !== SMART_REMIND_ALL_TARGET ? { signerId: activeTargetSignerId } : {}),
+        ...(targetResolution.signerId !== undefined ? { signerId: targetResolution.signerId } : {}),
         subject: trimmedSubject.length > 0 ? trimmedSubject : null,
         message: trimmedMessage.length > 0 ? trimmedMessage : null,
       });
@@ -187,13 +192,18 @@ export function SignSmartRemindDialog({
                 id={`${idPrefix}-target`}
                 className="min-h-11 w-full [&_select]:min-h-11"
                 disabled={sending}
-                value={activeTargetSignerId}
+                value={selectedSignerUnavailable ? '' : targetSignerId}
                 onChange={(e) => {
                   setTargetSignerId(e.target.value);
                   setLocalError(null);
                 }}
                 data-testid="smart-remind-target-select"
               >
+                {selectedSignerUnavailable ? (
+                  <NativeSelectOption value="" disabled>
+                    {t('smartRemind.targetUnavailableOption')}
+                  </NativeSelectOption>
+                ) : null}
                 <NativeSelectOption value={SMART_REMIND_ALL_TARGET}>
                   {t('smartRemind.targetAllOption', { count: String(eligibleSigners.length) })}
                 </NativeSelectOption>
@@ -207,6 +217,14 @@ export function SignSmartRemindDialog({
                 ))}
               </NativeSelect>
             </div>
+
+            {selectedSignerUnavailable ? (
+              <Alert variant="destructive" data-testid="smart-remind-unavailable-alert">
+                <AlertDescription className="[overflow-wrap:anywhere]">
+                  {t('smartRemind.targetUnavailableNotice')}
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             <div className="min-w-0 space-y-1.5">
               <Label htmlFor={`${idPrefix}-subject`} className="text-xs font-medium">
@@ -280,7 +298,7 @@ export function SignSmartRemindDialog({
                 type="submit"
                 className="min-h-11"
                 loading={sending}
-                disabled={sending}
+                disabled={sending || selectedSignerUnavailable}
                 data-testid="smart-remind-submit-btn"
               >
                 {sending ? t('smartRemind.sendingButton') : t('smartRemind.sendButton')}

@@ -85,9 +85,12 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { SignReminderSettingsView } = await import('../src/components/sign/sign-reminder-settings-card.tsx');
 const { SignEnvelopeCadenceCard } = await import('../src/components/sign/sign-envelope-cadence-card.tsx');
-const { SignSmartRemindDialog, isRemindRateLimitError } = await import(
-  '../src/components/sign/sign-smart-remind-dialog.tsx'
-);
+const {
+  SignSmartRemindDialog,
+  SMART_REMIND_ALL_TARGET,
+  isRemindRateLimitError,
+  resolveSmartRemindSubmitTarget,
+} = await import('../src/components/sign/sign-smart-remind-dialog.tsx');
 const { SignerPanel } = await import('../src/components/sign/signer-panel.tsx');
 const { SignEnvelopeDetailPage } = await import('../src/routes/sign-envelope-detail.tsx');
 
@@ -353,7 +356,16 @@ describe('eSign Slice 11b: reminder cadence UI, Smart Remind, progress & timelin
     expect(closedHtml).not.toContain('data-testid="env-cadence-save-btn"');
   });
 
-  it('renders SignerPanel progress badges (X/Y), lastAutoRemindedAt, and stalled badge', () => {
+  it('renders SignerPanel progress badges (X/Y), lastAutoRemindedAt, stalled badge, and omits Remind for CC email signers', () => {
+    const ccEmailSigner = {
+      ...SAMPLE_EMAIL_SIGNER,
+      id: '01900000-0000-7000-8000-000000000804',
+      routingOrder: 4,
+      signerRole: 'cc' as const,
+      name: 'Ke toan CC',
+      email: 'cc@example.com',
+    } satisfies SignSignerRecord;
+
     const html = renderLocale(
       'en',
       <SignerPanel
@@ -361,7 +373,7 @@ describe('eSign Slice 11b: reminder cadence UI, Smart Remind, progress & timelin
         routingMode="parallel"
         autoRemindCadenceEnabled
         reminderMaxCount={3}
-        signers={[SAMPLE_EMAIL_SIGNER, SAMPLE_STALLED_SIGNER, SAMPLE_LINK_SIGNER]}
+        signers={[SAMPLE_EMAIL_SIGNER, SAMPLE_STALLED_SIGNER, SAMPLE_LINK_SIGNER, ccEmailSigner]}
         activeSignerId={SAMPLE_EMAIL_SIGNER.id}
         onSelectSigner={vi.fn()}
         onChangeRoutingMode={vi.fn()}
@@ -378,6 +390,8 @@ describe('eSign Slice 11b: reminder cadence UI, Smart Remind, progress & timelin
     expect(html).toContain('Auto-reminded 3/3');
     expect(html).toContain(`data-testid="signer-stalled-badge-${SAMPLE_STALLED_SIGNER.id}"`);
     expect(html).toContain(`data-testid="signer-last-auto-reminded-${SAMPLE_STALLED_SIGNER.id}"`);
+    // Only the 2 eligible non-CC email signers show the row Remind button (not link-only or CC).
+    expect(html.match(/>Remind<\/button>/g)).toHaveLength(2);
   });
 
   it('renders SignSmartRemindDialog with target selector, VyInviteComposer Apply proposal, and rate-limit detection', () => {
@@ -418,6 +432,32 @@ describe('eSign Slice 11b: reminder cadence UI, Smart Remind, progress & timelin
     expect(isRemindRateLimitError({ code: 'SIGN_REMIND_RATE_LIMITED', status: 429 })).toBe(true);
     expect(isRemindRateLimitError({ status: 429 })).toBe(true);
     expect(isRemindRateLimitError({ code: 'SIGN_ENVELOPE_NOT_ACTIVE', status: 409 })).toBe(false);
+
+    // Opening with an ineligible initialSignerId never falls back to broadcasting to all signers.
+    const onSendMock = vi.fn(async () => ({ remindedSignerIds: [] }));
+    const unavailableHtml = renderLocale(
+      'en',
+      <SignSmartRemindDialog
+        open
+        onOpenChange={vi.fn()}
+        envelopeId={routerState.id}
+        docTitle="Hop dong dich vu 2026"
+        signers={[SAMPLE_EMAIL_SIGNER, SAMPLE_STALLED_SIGNER, SAMPLE_LINK_SIGNER]}
+        initialSignerId={SAMPLE_LINK_SIGNER.id}
+        onSend={onSendMock}
+      />,
+    );
+    expect(unavailableHtml).toContain('data-testid="smart-remind-unavailable-alert"');
+    expect(unavailableHtml).toMatch(/disabled=""[^>]*data-testid="smart-remind-submit-btn"|data-testid="smart-remind-submit-btn"[^>]*disabled=""/);
+    expect(resolveSmartRemindSubmitTarget(SAMPLE_LINK_SIGNER.id, [SAMPLE_EMAIL_SIGNER])).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+    expect(resolveSmartRemindSubmitTarget(SMART_REMIND_ALL_TARGET, [SAMPLE_EMAIL_SIGNER])).toEqual({
+      ok: true,
+      signerId: undefined,
+    });
+    expect(onSendMock).not.toHaveBeenCalled();
   });
 
   it('hydrates SignEnvelopeDetailPage with cadence editor, progress badges, and localized timeline labels', () => {

@@ -29635,6 +29635,8 @@ export const en = {
         targetLabel: 'Target recipients',
         targetAllOption: 'All eligible pending email signers ({count})',
         targetSignerOption: '{name} ({email})',
+        targetUnavailableOption: 'Selected signer is no longer eligible',
+        targetUnavailableNotice: 'This recipient is no longer eligible for an email reminder (signed, link-only, or removed). Choose an eligible recipient or select all eligible signers to continue.',
         noEligibleSigners: 'No pending or viewed email signers are eligible for an email reminder.',
         subjectLabel: 'Email subject (optional)',
         subjectPlaceholder: 'Leave blank for default reminder subject...',

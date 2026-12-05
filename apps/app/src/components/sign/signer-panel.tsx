@@ -329,7 +329,7 @@ export function SignerPanel({
                     ((onStartSelfSign && currentUserId && signer.userId === currentUserId && signer.signerRole !== 'cc') ||
                       (onStartInPerson && signer.signerRole !== 'cc') ||
                       (onCopyZaloLink && signer.signerRole !== 'cc') ||
-                      (onRemindSigner && signer.deliveryMode === 'email' && signer.email))) ||
+                      (onRemindSigner && signer.signerRole !== 'cc' && signer.deliveryMode === 'email' && signer.email))) ||
                   (canCorrect && onCorrectSigner) ? (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       {canLinkOrRemind &&
@@ -381,7 +381,11 @@ export function SignerPanel({
                           {t('actions.copyZalo')}
                         </Button>
                       ) : null}
-                      {canLinkOrRemind && onRemindSigner && signer.deliveryMode === 'email' && signer.email ? (
+                      {canLinkOrRemind &&
+                      onRemindSigner &&
+                      signer.signerRole !== 'cc' &&
+                      signer.deliveryMode === 'email' &&
+                      signer.email ? (
                         <Button
                           type="button"
                           size="sm"

@@ -29639,6 +29639,8 @@ export const vi = {
         targetLabel: 'Người nhận nhắc',
         targetAllOption: 'Tất cả người ký email đang chờ ({count})',
         targetSignerOption: '{name} ({email})',
+        targetUnavailableOption: 'Người nhận đã chọn không còn đủ điều kiện',
+        targetUnavailableNotice: 'Người nhận này không còn đủ điều kiện nhận email nhắc (đã ký, dùng liên kết trực tiếp hoặc đã thay đổi). Hãy chọn người nhận hợp lệ hoặc chọn tất cả người nhận đủ điều kiện để tiếp tục.',
         noEligibleSigners: 'Hiện không có người ký qua email nào đang chờ để gửi nhắc.',
         subjectLabel: 'Tiêu đề email (tùy chọn)',
         subjectPlaceholder: 'Bỏ trống để dùng tiêu đề nhắc mặc định...',
