@@ -577,5 +577,25 @@ suite('the meeting transcript (#2578, M4a)', () => {
     });
     expect(tooLong.status).toBe(422);
     expect(tooLong.body.code).toBe('TRANSCRIPT_TEXT_TOO_LONG');
+
+    // Draft chapter anchored on second segment's start floor (9) still blocks merging A(0.5) and B(9.0) even when C(9.4) shares floor 9.
+    const sharedFloorMeetingId = await newMeeting('Họp cùng giây mốc chương');
+    await storeDraft('recorder', sharedFloorMeetingId, [
+      segment(0.5, 4.0, 'Đoạn A', 'Anh Minh'),
+      segment(9.0, 9.3, 'Đoạn B', 'Anh Minh'),
+      segment(9.4, 12.0, 'Đoạn C', 'Anh Minh'),
+    ]);
+    const sharedRows = await rows(sharedFloorMeetingId);
+    expect((await rpc('meetings/results/chaptersSave', 'recorder', {
+      meetingId: sharedFloorMeetingId,
+      chapters: [{ title: 'Mục lúc giây 9', startSeconds: 9 }],
+    })).status).toBe(200);
+    const sharedBlocked = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId: sharedFloorMeetingId,
+      firstSegmentId: sharedRows[0]!.id,
+      secondSegmentId: sharedRows[1]!.id,
+    });
+    expect(sharedBlocked.status).toBe(409);
+    expect(sharedBlocked.body.code).toBe('TRANSCRIPT_MERGE_CHAPTER_ANCHOR');
   });
 });

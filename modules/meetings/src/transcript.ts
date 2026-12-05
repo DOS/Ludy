@@ -227,7 +227,7 @@ export const transcriptMergeLines = defineCommand({
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const ordered = await ctx.trx
       .selectFrom('ludy_meetings.transcript_segment')
-      .select(['id', sql<number>`pg_catalog.floor(start_seconds)::int`.as('start_floor')])
+      .select(['id'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
@@ -271,7 +271,7 @@ export const transcriptMergeLines = defineCommand({
     }
     const firstFloor = Math.floor(Number(first.start_seconds));
     const secondFloor = Math.floor(Number(second.start_seconds));
-    if (secondFloor !== firstFloor && !ordered.some((r) => r.id !== second.id && r.start_floor === secondFloor)) {
+    if (secondFloor !== firstFloor) {
       const chapter = await ctx.trx
         .selectFrom('ludy_meetings.meeting_chapter')
         .select('id')
