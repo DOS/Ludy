@@ -120,6 +120,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     JOIN ludy_kernel.proposal p ON p.org_id = r.org_id AND p.id = r.proposal_id
     WHERE r.org_id = p_org AND r.id = p_rule AND r.enabled AND r.expires_at > pg_catalog.now() AND r.proposal_id IS NOT DISTINCT FROM p_proposal
       AND p.command = 'ads.autoboost.enable' AND p.status IN ('approved', 'executed') AND p.payload ->> 'ruleHash' = r.rule_hash
+      -- The approval stands only while the person who gave it is still an owner or an admin of the org.
+      AND EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = r.org_id AND m.user_id = r.approved_by AND m.role IN ('owner', 'admin'))
   )
   AND NOT EXISTS (
     SELECT 1 FROM ludy_kernel.kill_switch k
@@ -138,8 +140,20 @@ $$;
 REVOKE ALL ON FUNCTION ludy_ads.autoboost_standing_now(uuid) FROM PUBLIC, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_ads.autoboost_standing_now(uuid) TO ludy_tenant;
 
+-- What the rule's launches commit in a window, by the LEDGER's own definition (ludy_ads.launch_commitments_pick: a stopped launch holds until its objects are paused, a raise and an extension
+-- are counted, a cancelled one holds nothing), clipped to the window, NUMERIC all through. The context's own org only; the pick function lets the system, owners and admins ask.
+CREATE OR REPLACE FUNCTION ludy_ads.autoboost_committed(p_rule uuid, p_from date, p_to date) RETURNS numeric
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT COALESCE(pg_catalog.sum(c.daily_budget::numeric * GREATEST(0, LEAST(c.commit_until, p_to) - GREATEST(c.start_on, p_from) + 1)), 0)
+  FROM ludy_ads.ad_launch l
+  CROSS JOIN LATERAL ludy_ads.launch_commitments_pick(l.currency, p_from, p_to, NULL, l.id) c
+  WHERE l.org_id = ludy_kernel.ctx_org_id() AND l.autoboost_rule_id = p_rule
+$$;
+REVOKE ALL ON FUNCTION ludy_ads.autoboost_committed(uuid, date, date) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_ads.autoboost_committed(uuid, date, date) TO ludy_tenant;
+
 -- Whether a flight of the rule fits its monthly cap, the one answer both the judge below and the run's own check use. Month by month over every month the flight touches: what the rule's
--- launches still commit that month (their daily budget on each day they hold, up to the day they were stopped or ended; a cancelled launch holds nothing) plus this flight's days in the
+-- launches still commit that month (the ledger's own definition, see autoboost_committed) plus this flight's days in the
 -- month, NUMERIC all through. The cap itself passes; one cent more does not. Reads the context's own org only.
 CREATE OR REPLACE FUNCTION ludy_ads.autoboost_within_cap(p_rule uuid, p_daily numeric, p_start date, p_end date) RETURNS boolean
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -162,8 +176,7 @@ BEGIN
   FOR v_month IN SELECT pg_catalog.generate_series(pg_catalog.date_trunc('month', p_start::timestamp), pg_catalog.date_trunc('month', p_end::timestamp), interval '1 month')::date LOOP
     v_from := v_month;
     v_to := (v_month + interval '1 month')::date - 1;
-    SELECT COALESCE(pg_catalog.sum(l.daily_budget * GREATEST(0, LEAST(l.commit_until, v_to) - GREATEST(l.start_on, v_from) + 1)), 0) INTO v_have
-    FROM ludy_ads.ad_launch l WHERE l.org_id = v_org AND l.autoboost_rule_id = p_rule AND l.commit_until IS NOT NULL;
+    v_have := ludy_ads.autoboost_committed(p_rule, v_from, v_to);
     v_new := p_daily * GREATEST(0, LEAST(p_end, v_to) - GREATEST(p_start, v_from) + 1);
     IF v_have + v_new > v_cap THEN
       RETURN false;
@@ -245,6 +258,11 @@ BEGIN
   IF TG_OP = 'INSERT' THEN
     v_frozen_changed := true;
   ELSE
+    -- The one change that is not a writer's: the cascade of the account's legal entity (ON UPDATE CASCADE of the account's foreign key), which alters nothing else; tenant roles have no
+    -- UPDATE grant on the column. Moving an account is never blocked by its rule, and the rule follows it.
+    IF NEW.legal_entity_id IS DISTINCT FROM OLD.legal_entity_id AND (pg_catalog.to_jsonb(NEW) - 'legal_entity_id') = (pg_catalog.to_jsonb(OLD) - 'legal_entity_id') THEN
+      RETURN NEW;
+    END IF;
     IF NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.id IS DISTINCT FROM OLD.id OR NEW.ad_account_id IS DISTINCT FROM OLD.ad_account_id OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
       RAISE EXCEPTION 'ADS_AUTOBOOST_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
@@ -310,6 +328,12 @@ DECLARE
 BEGIN
   IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
     RETURN NEW;
+  END IF;
+  -- The cascade of the account's legal entity passes alone, for a row in any state (see the rule's guard).
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.legal_entity_id IS DISTINCT FROM OLD.legal_entity_id AND (pg_catalog.to_jsonb(NEW) - 'legal_entity_id') = (pg_catalog.to_jsonb(OLD) - 'legal_entity_id') THEN
+      RETURN NEW;
+    END IF;
   END IF;
   IF ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
     RAISE EXCEPTION 'ADS_AUTOBOOST_FORBIDDEN' USING ERRCODE = '42501';

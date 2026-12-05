@@ -55,7 +55,9 @@ export type AdsAutoboostEnablePayload = z.infer<typeof zAdsAutoboostEnablePayloa
 export const zAdsAutoboostDisable = z.strictObject({ adAccountId: zId });
 
 // The system's run of one post against a rule. The post's words and link arrive in the input, copied by the caller (Ads reads no Social table), and only its id is kept.
-export const zAdsAutoboostRunOne = z.strictObject({ ruleId: zId, postId: zId, creative: zAdsBoostCreative, linkUrl: z.url({ protocol: /^https$/ }).max(2000).nullable() });
+// `aiWorded`: the caller (slice 2: Uy, through the AI budget meter) reworded the creative. AI output is tainted and public ad copy is a message, so such a boost is never launched by the
+// rule on its own: it is saved as a draft marked as the AI's and waits for a person, whatever room the cap has. Only the published post's own words launch with no one looking.
+export const zAdsAutoboostRunOne = z.strictObject({ ruleId: zId, postId: zId, creative: zAdsBoostCreative, linkUrl: z.url({ protocol: /^https$/ }).max(2000).nullable(), aiWorded: z.boolean().default(false) });
 export type AdsAutoboostRunOne = z.infer<typeof zAdsAutoboostRunOne>;
 
 export const ADS_AUTOBOOST_SKIPS = ['rule_off', 'switches_off', 'account_not_ready', 'already_handled', 'post_boosted', 'plan_refused', 'account_cap'] as const;

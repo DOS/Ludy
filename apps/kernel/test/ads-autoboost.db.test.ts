@@ -13,7 +13,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { AdsAutoboostRule, AdsAutoboostRuleView, AdsAutoboostRun } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { mintContextToken, Runtime } from '@ludy/kernel-runtime';
 import { addDays, adsCommands, adsQueries, autoboostRuleHash, todayIn } from '@ludy/mod-ads';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -309,6 +309,81 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
     // While it is live and unchanged there is nothing to ask for.
     await expect(request(o, o.owner)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_UNCHANGED' });
+  });
+
+  it('never launches words the AI reworded: the boost is saved as the AI’s draft and waits for a person, whatever room the cap has', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const post = randomUUID();
+    expect(await runOne(o, ruleId, post, { aiWorded: true })).toMatchObject({ outcome: 'needs_approval', amount: '300000' });
+    expect(await launchesOf(o)).toHaveLength(0);
+    const [draft] = await rows<{ status: string; origin: string; ai_fields: string[] }>('SELECT status, origin, ai_fields FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, post]);
+    expect(draft).toEqual({ status: 'draft', origin: 'ai', ai_fields: ['variants'] });
+  });
+
+  it('counts a launch the way the ledger does: one stopped before its objects are paused still holds its days, so the room does not come back early', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+    const start = tomorrow();
+    const end = addDays(start, 2);
+    const committed = () =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+          return (await c.query<{ n: string }>('SELECT ludy_ads.autoboost_committed($1::uuid, $2::date, $3::date)::text AS n', [ruleId, start, end])).rows[0]?.n;
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+    expect(await committed()).toBe('300000');
+    // The owner stops it on its first day: its commitment is cut to that day, but until the platform confirms the pause the ledger holds it to the end of its flight.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+      await c.query("UPDATE ludy_ads.ad_launch SET state = 'stopped', step = 'stopped', started_at = pg_catalog.now(), finished_at = pg_catalog.now(), commit_until = start_on, stop_reason = 'switch_off' WHERE org_id = $1", [o.orgId]);
+      await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+      await c.query('COMMIT');
+    });
+    expect(await committed()).toBe('300000');
+  });
+
+  it('follows its account to another legal entity: the cascade is never blocked by the rule or its post rows, and the rule stays readable and switchable there', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+    const [entity] = await rows<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh quảng cáo', 'branch', $2) RETURNING id", [o.orgId, o.owner]);
+    await rows('UPDATE ludy_ads.ad_account SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, o.accountId, entity?.id]);
+    const moved = await rows<{ r: string; p: string }>(
+      `SELECT (SELECT legal_entity_id::text FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1) AS r, (SELECT legal_entity_id::text FROM ludy_ads.ad_autoboost_post WHERE org_id = $1) AS p`,
+      [o.orgId],
+    );
+    expect(moved[0]).toEqual({ r: entity?.id, p: entity?.id });
+    expect((await stateOf(o, o.owner))[0]).toMatchObject({ id: ruleId });
+  });
+
+  it('refuses a user who writes a launch for a rule that is on, whatever the role', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    for (const who of [o.owner, o.admin]) {
+      await expect(
+        admin(async (c) => {
+          await c.query('BEGIN');
+          try {
+            const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', { userId: who, orgId: o.orgId, sessionId: null, aal: 'aal1', mfaAt: null });
+            await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, token]);
+            await c.query(
+              `INSERT INTO ludy_ads.ad_launch (org_id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, created_by, autoboost_rule_id)
+               VALUES ($1, $2, (SELECT legal_entity_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2), $3, $4, 'sha256:x', 'VND', '100000', $5::date, $5::date, '100000', $6, $7)`,
+              [o.orgId, o.accountId, randomUUID(), randomUUID(), tomorrow(), who, ruleId],
+            );
+          } finally {
+            await c.query('ROLLBACK').catch(() => undefined);
+          }
+        }),
+      ).rejects.toMatchObject({ code: '42501' });
+    }
   });
 
   it('is refused by the database outside the approved paths: a rule written without its approval, a launch for a rule that is off, and the system alone runs a post', async () => {

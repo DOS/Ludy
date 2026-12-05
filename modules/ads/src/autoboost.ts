@@ -158,16 +158,22 @@ export const adsAutoboostEnable = defineCommand({
     };
     const existing = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_rule').select(['id', 'enabled']).where('org_id', '=', ctx.orgId).where('ad_account_id', '=', adAccountId).forUpdate().executeTakeFirst();
     let ruleId: string;
+    let cancelled = 0;
     if (existing) {
       // A rule that is on is first switched off, so turning it on again always goes through the approval branch of the guard (renewing the expiry even when no value changed).
       if (existing.enabled) await ctx.trx.updateTable('ludy_ads.ad_autoboost_rule').set({ enabled: false }).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
       await ctx.trx.updateTable('ludy_ads.ad_autoboost_rule').set({ ...values, enabled: true }).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
       ruleId = existing.id;
+      // A new approval is a new proposal id, and a launch queued under the old one would fail its activation: those that have not started are cancelled now (their commitments are released), and
+      // the next run queues what the new rule allows.
+      cancelled = (
+        await ctx.trx.updateTable('ludy_ads.ad_launch').set({ state: 'cancelled', stop_reason: 'switch_off' }).where('org_id', '=', ctx.orgId).where('autoboost_rule_id', '=', existing.id).where('state', '=', 'queued').returning('id').execute()
+      ).length;
     } else {
       const inserted = await ctx.trx.insertInto('ludy_ads.ad_autoboost_rule').values({ org_id: ctx.orgId, ad_account_id: adAccountId, legal_entity_id: account.legalEntityId, ...values, enabled: true }).returning('id').executeTakeFirstOrThrow();
       ruleId = inserted.id;
     }
-    ctx.audit({ ruleId, adAccountId, monthlyCap: rule.monthlyCap, dailyBudget: rule.dailyBudget, days: rule.days, goal: rule.goal, threshold: rule.threshold, withinDays: rule.withinDays, ruleHash: payload.ruleHash, renewed: existing !== undefined });
+    ctx.audit({ ruleId, adAccountId, monthlyCap: rule.monthlyCap, dailyBudget: rule.dailyBudget, days: rule.days, goal: rule.goal, threshold: rule.threshold, withinDays: rule.withinDays, ruleHash: payload.ruleHash, renewed: existing !== undefined, launchesCancelled: cancelled });
     return { ruleId, adAccountId, monthlyCap: rule.monthlyCap, currency: rule.currency };
   },
 });
@@ -275,12 +281,13 @@ export const adsAutoboostRunOne = defineCommand({
     }
     // The rule's own monthly cap, recomputed in NUMERIC by the database: the one judge the ledger row asks again.
     const { rows: fit } = await sql<{ within: boolean }>`SELECT ludy_ads.autoboost_within_cap(${ruleId}::uuid, ${plan.dailyBudget}::numeric, ${plan.startOn}::date, ${plan.endOn}::date) AS within`.execute(ctx.trx);
-    const within = fit[0]?.within === true;
-    // The draft is the system's, in the name of the owner who approved the rule; its words are the post's own, so it is a human draft with no AI fields.
+    // Over the cap, or worded by the AI: nothing is launched here, a person decides.
+    const within = fit[0]?.within === true && !input.aiWorded;
+    // The draft is the system's, in the name of the person who approved the rule. Its words are the post's own (a human draft, no AI fields) unless the caller says the AI reworded them.
     const { days, ...columns } = columnsOf(made.plan);
     const draft = await ctx.trx
       .insertInto('ludy_ads.ad_campaign_draft')
-      .values({ org_id: ctx.orgId, ad_account_id: account.id, legal_entity_id: account.legalEntityId, ...columns, max_spend: maxSpendOf(plan.dailyBudget, days ?? rule.days), origin: 'human', ai_fields: [], created_by: rule.approved_by })
+      .values({ org_id: ctx.orgId, ad_account_id: account.id, legal_entity_id: account.legalEntityId, ...columns, max_spend: maxSpendOf(plan.dailyBudget, days ?? rule.days), origin: input.aiWorded ? 'ai' : 'human', ai_fields: input.aiWorded ? ['variants'] : [], created_by: rule.approved_by })
       .returning('id')
       .executeTakeFirstOrThrow();
     if (!within) {
@@ -355,11 +362,8 @@ export const adsAutoboostState = defineQuery({
       const today = todayIn(r.time_zone ?? 'UTC', new Date());
       const from = `${today.slice(0, 7)}-01`;
       const to = addDays(new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 1)).toISOString().slice(0, 10), -1);
-      // What the rule's launches still commit in this month, NUMERIC all through: their daily budget on each day of the month they hold.
-      const { rows } = await sql<{ committed: string }>`
-        SELECT COALESCE(SUM(l.daily_budget * GREATEST(0, LEAST(l.commit_until, ${to}::date) - GREATEST(l.start_on, ${from}::date) + 1)), 0)::text AS committed
-        FROM ludy_ads.ad_launch l
-        WHERE l.org_id = ${ctx.orgId}::uuid AND l.autoboost_rule_id = ${r.id}::uuid AND l.commit_until IS NOT NULL`.execute(ctx.trx);
+      // What the rule's launches still commit in this month by the ledger's own definition, NUMERIC all through (the one the cap check uses).
+      const { rows } = await sql<{ committed: string }>`SELECT ludy_ads.autoboost_committed(${r.id}::uuid, ${from}::date, ${to}::date)::text AS committed`.execute(ctx.trx);
       const committed = new Decimal(rows[0]?.committed ?? '0');
       const room = Decimal.max(0, new Decimal(r.monthly_cap).minus(committed));
       const posts = await ctx.trx
