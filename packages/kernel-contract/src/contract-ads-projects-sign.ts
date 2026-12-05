@@ -308,6 +308,8 @@ import {
   zGithubPrSummaryRpcResult,
   zGithubIssueMatchRpcInput,
   zGithubIssueMatchRpcResult,
+  zGithubCreateIssueRpcInput,
+  zGithubCreateIssueResult,
   zGithubTaskLinkAddRpcInput,
   zGithubTaskLinkAddRpcResult,
   zGithubTaskLinkRemoveInput,
@@ -1108,6 +1110,7 @@ export const projectsContract = {
     syncLog: oc.input(zGithubSyncLogQueryInput).output(zGithubSyncLogQueryResult),
     aiPrSummary: oc.input(zGithubPrSummaryRpcInput).output(zGithubPrSummaryRpcResult),
     aiIssueMatch: oc.input(zGithubIssueMatchRpcInput).output(zGithubIssueMatchRpcResult),
+    createIssue: oc.input(zGithubCreateIssueRpcInput).output(zGithubCreateIssueResult),
   },
   portal: {
     linkList: oc.input(zProjectPortalLinkListInput).output(zProjectPortalLinkListResult),

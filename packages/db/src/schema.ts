@@ -2260,6 +2260,10 @@ export const GITHUB_OUTBOUND_STATES = ['open', 'closed'] as const;
 export type GithubOutboundState = (typeof GITHUB_OUTBOUND_STATES)[number];
 export const GITHUB_LINK_SOURCES = ['manual', 'mention', 'branch'] as const;
 export type GithubLinkSource = (typeof GITHUB_LINK_SOURCES)[number];
+export const GITHUB_REVIEW_STATES = ['pending', 'approved', 'changes_requested', 'commented'] as const;
+export type GithubReviewState = (typeof GITHUB_REVIEW_STATES)[number];
+export const GITHUB_CI_STATES = ['pending', 'success', 'failure', 'neutral'] as const;
+export type GithubCiState = (typeof GITHUB_CI_STATES)[number];
 export type ProjectsGithubTaskLinkTable = Refine<
   G.ProjectsGithubTaskLinkTable,
   {
@@ -2267,6 +2271,8 @@ export type ProjectsGithubTaskLinkTable = Refine<
     external_state: GithubExternalState;
     last_outbound_state: GithubOutboundState | null;
     link_source: GithubLinkSource;
+    review_state: GithubReviewState | null;
+    ci_state: GithubCiState | null;
   }
 >;
 

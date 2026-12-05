@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { DEFAULT_TIME_ZONE, zTimeZone } from './calendar.ts';
 import { NOTE_TITLE_MAX } from './notes.ts';
 import { zFilterAstShape, zSavedViewSortShape } from './saved-view.ts';
+import { zGithubCiState, zGithubReviewState } from './projects-github.ts';
 import { zId, zLocalDate, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_NAME_MAX = 200;
@@ -549,6 +550,9 @@ export const zProjectTaskCard = z.object({
   taskNumber: z.number().int().positive().nullable().optional(),
   taskKey: z.string().nullable().optional(),
   githubLinkCount: z.number().int().nonnegative().optional(),
+  githubReviewState: zGithubReviewState.nullable().optional(),
+  githubCiState: zGithubCiState.nullable().optional(),
+  githubCiDetailsUrl: z.string().nullable().optional(),
   projectTaskId: zId.optional(),
   priority: zProjectTaskPriority.optional(),
   issueType: zProjectTaskIssueType.optional(),
