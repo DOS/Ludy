@@ -26,7 +26,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sql } from 'kysely';
-import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, zBookingCancel, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
+import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, zBookingCancel, zBookingCreate, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -278,6 +278,74 @@ async function queueBookingMails(
 const scheduled = (ctx: CommandContext, bookingId: string, startsAt: Date | string) =>
   ctx.emit('crm.booking.scheduled', { booking_id: bookingId, starts_at: new Date(startsAt).toISOString() });
 
+type SlotPickResult =
+  | { ok: true; holding: { userId: string; hours: WorkingHours }[] }
+  | { ok: false; refusal: 'taken' | 'unavailable' };
+
+async function checkAndPickHosts(ctx: CommandContext, type: EventType, hosts: readonly string[], start: number, end: number): Promise<SlotPickResult> {
+  if (hosts.length === 0) return { ok: false, refusal: 'unavailable' };
+  await lockHosts(ctx, hosts);
+  const checked: { userId: string; hours: WorkingHours; check: 'free' | 'taken' | 'unavailable' }[] = [];
+  for (const userId of hosts) {
+    const { hours } = await workingHoursOf(ctx, userId);
+    checked.push({ userId, hours, check: await slotCheck(ctx, type, userId, hours, start, end) });
+  }
+  const free = checked.filter((c) => c.check === 'free');
+  // A collective booking needs every host; any other needs one.
+  if (type.assignment === 'collective' ? free.length !== checked.length : free.length === 0) {
+    return { ok: false, refusal: checked.some((c) => c.check === 'taken') ? 'taken' : 'unavailable' };
+  }
+  let holding: { userId: string; hours: WorkingHours }[] = free;
+  if (type.assignment === 'round_robin' && free.length > 1) {
+    const pick = await leastBooked(ctx, type, free.map((c) => c.userId));
+    holding = free.filter((c) => c.userId === pick);
+  }
+  return { ok: true, holding };
+}
+
+async function insertBookingEvents(
+  ctx: CommandContext,
+  type: EventType,
+  holding: readonly { userId: string; hours: WorkingHours }[],
+  startsAt: Date | string,
+  endsAt: Date | string,
+  visitorName: string,
+): Promise<{ held: Held[]; wantsMeet: boolean; meet: boolean }> {
+  // A Meet is made only for a single-host type, through its host's own Google connection. A type that asks for one when the host cannot make it now (the
+  // connection is gone, or write-back is off) is `failed` from the start, so the host is told and the visitor gets the type's fixed link, if it has one.
+  const wantsMeet = type.location_kind === 'google_meet';
+  const meet = wantsMeet && type.assignment === 'single' && holding.length === 1 && (await meetReady(ctx, (holding[0] as { userId: string }).userId));
+  const held: Held[] = [];
+  for (const host of holding) {
+    let event: { id: string };
+    try {
+      event = await ctx.trx
+        .insertInto('ludy_kernel.calendar_event')
+        .values({
+          org_id: ctx.orgId,
+          user_id: host.userId,
+          starts_at: startsAt,
+          ends_at: endsAt,
+          time_zone: host.hours.timeZone,
+          title: `${type.title}: ${visitorName}`.slice(0, 200),
+          kind: 'booking',
+          conference: meet,
+          created_by: host.userId,
+          created_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23P01') {
+        throw new DomainError('BOOKING_TIME_TAKEN', 409, 'Giờ này đã có lịch khác');
+      }
+      throw error;
+    }
+    held.push({ userId: host.userId, eventId: event.id, hours: host.hours });
+  }
+  return { held, wantsMeet, meet };
+}
+
 export const bookingConfirm = defineCommand({
   name: 'crm.booking.confirm',
   input: z.strictObject({ bookingId: zId }),
@@ -300,7 +368,6 @@ export const bookingConfirm = defineCommand({
     }
     const type = await eventTypeOf(ctx, booking.event_type_id);
     const hosts = await hostsOf(ctx, type);
-    await lockHosts(ctx, hosts);
 
     const refuse = async (refusal: 'taken' | 'unavailable'): Promise<Outcome> => {
       await ctx.trx
@@ -322,46 +389,9 @@ export const bookingConfirm = defineCommand({
     if (hosts.length === 0 || !booking.visitor_name || !booking.email) return refuse('unavailable');
     const start = new Date(booking.starts_at).getTime();
     const end = new Date(booking.ends_at).getTime();
-    const checked: { userId: string; hours: WorkingHours; check: 'free' | 'taken' | 'unavailable' }[] = [];
-    for (const userId of hosts) {
-      const { hours } = await workingHoursOf(ctx, userId);
-      checked.push({ userId, hours, check: await slotCheck(ctx, type, userId, hours, start, end) });
-    }
-    const free = checked.filter((c) => c.check === 'free');
-    // A collective booking needs every host; any other needs one.
-    if (type.assignment === 'collective' ? free.length !== checked.length : free.length === 0) {
-      return refuse(checked.some((c) => c.check === 'taken') ? 'taken' : 'unavailable');
-    }
-    let holding = free;
-    if (type.assignment === 'round_robin' && free.length > 1) {
-      const pick = await leastBooked(ctx, type, free.map((c) => c.userId));
-      holding = free.filter((c) => c.userId === pick);
-    }
-
-    // A Meet is made only for a single-host type, through its host's own Google connection. A type that asks for one when the host cannot make it now (the
-    // connection is gone, or write-back is off) is `failed` from the start, so the host is told and the visitor gets the type's fixed link, if it has one.
-    const wantsMeet = type.location_kind === 'google_meet';
-    const meet = wantsMeet && type.assignment === 'single' && holding.length === 1 && (await meetReady(ctx, (holding[0] as { userId: string }).userId));
-    const held: Held[] = [];
-    for (const host of holding) {
-      const event = await ctx.trx
-        .insertInto('ludy_kernel.calendar_event')
-        .values({
-          org_id: ctx.orgId,
-          user_id: host.userId,
-          starts_at: booking.starts_at,
-          ends_at: booking.ends_at,
-          time_zone: host.hours.timeZone,
-          title: `${type.title}: ${booking.visitor_name}`.slice(0, 200),
-          kind: 'booking',
-          conference: meet,
-          created_by: host.userId,
-          created_at: ctx.now,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      held.push({ userId: host.userId, eventId: event.id, hours: host.hours });
-    }
+    const picked = await checkAndPickHosts(ctx, type, hosts, start, end);
+    if (!picked.ok) return refuse(picked.refusal);
+    const { held, wantsMeet, meet } = await insertBookingEvents(ctx, type, picked.holding, booking.starts_at, booking.ends_at, booking.visitor_name);
     const [primary, ...more] = held as [Held, ...Held[]];
     const partyId = await partyFor(ctx, booking.visitor_name, booking.email, booking.phone);
     await ctx.activity('kernel.party', partyId, 'crm.booking.confirmed', `Đặt lịch hẹn ${type.title} lúc ${wallTime(primary.hours.timeZone, start)}`);
@@ -632,6 +662,87 @@ async function hostBooking(ctx: CommandContext, bookingId: string): Promise<{ bo
   if (!changeable(ctx, booking) || events.length === 0) throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Lịch hẹn này đã hủy hoặc đã bắt đầu');
   return { booking, type, held: await holdHosts(ctx, events) };
 }
+
+export const bookingCreate = defineCommand({
+  name: 'crm.booking.create',
+  input: zBookingCreate,
+  // It books a slot on the host's calendar and queues confirmation mails to the contact and the host (R2, external).
+  risk: 'R2',
+  sideEffect: 'external',
+  access: STAFF,
+  handler: async (ctx, input): Promise<{ bookingId: string; status: 'confirmed'; startsAt: string; endsAt: string }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    const userId = ctx.actor.userId;
+    const type = await ctx.trx.selectFrom('ludy_crm.event_type').selectAll().where('org_id', '=', ctx.orgId).where('id', '=', input.eventTypeId).executeTakeFirst();
+    if (!type) throw new DomainError('EVENT_TYPE_NOT_FOUND', 404, 'Không tìm thấy loại lịch hẹn này');
+    if (ctx.role !== 'owner' && ctx.role !== 'admin' && type.host_user_id !== userId && !type.co_host_user_ids.includes(userId)) {
+      throw new DomainError('BOOKING_HOST_FORBIDDEN', 403, 'Bạn chỉ tạo được lịch hẹn cho loại lịch hẹn do chính mình chủ trì');
+    }
+    const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name', 'email', 'phone']).where('org_id', '=', ctx.orgId).where('id', '=', input.partyId).executeTakeFirst();
+    if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
+    const visitorName = party.name.replace(/\s+/g, ' ').trim().slice(0, 100);
+    const email = party.email?.trim() ?? null;
+    if (!visitorName || !email || email.length < 3 || email.length > 254 || !z.email().safeParse(email).success) {
+      throw new DomainError('BOOKING_EMAIL_REQUIRED', 422, 'Liên hệ này chưa có email hợp lệ; hãy cập nhật email trước khi đặt lịch');
+    }
+    const rawPhone = party.phone?.trim() ?? null;
+    const phone = rawPhone && rawPhone.length >= 3 && rawPhone.length <= 30 ? rawPhone : null;
+
+    const hosts = await hostsOf(ctx, type);
+    if (hosts.length === 0) {
+      throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Khung giờ này không còn nhận đặt lịch');
+    }
+    const start = Date.parse(input.startsAt);
+    const end = start + type.duration_min * 60_000;
+    const picked = await checkAndPickHosts(ctx, type, hosts, start, end);
+    if (!picked.ok) {
+      if (picked.refusal === 'taken') throw new DomainError('BOOKING_TIME_TAKEN', 409, 'Giờ này đã có lịch khác');
+      throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Khung giờ này không còn nhận đặt lịch');
+    }
+    const startsAt = new Date(start);
+    const endsAt = new Date(end);
+    const { held, wantsMeet, meet } = await insertBookingEvents(ctx, type, picked.holding, startsAt, endsAt, visitorName);
+    const [primary, ...more] = held as [Held, ...Held[]];
+    const bookingTimeZone = input.timeZone ?? primary.hours.timeZone;
+    const booking = await ctx.trx
+      .insertInto('ludy_crm.booking')
+      .values({
+        org_id: ctx.orgId,
+        event_type_id: type.id,
+        starts_at: startsAt,
+        ends_at: endsAt,
+        status: 'confirmed',
+        calendar_event_id: primary.eventId,
+        hold_event_ids: more.map((h) => h.eventId),
+        party_id: party.id,
+        visitor_name: visitorName,
+        email,
+        phone,
+        note: input.note?.trim() || null,
+        time_zone: bookingTimeZone,
+        created_at: ctx.now,
+        decided_at: ctx.now,
+        meeting_state: meet ? 'pending' : wantsMeet ? 'failed' : 'none',
+      })
+      .returning(['id', 'revision', 'starts_at', 'ends_at', 'time_zone', 'visitor_name', 'email'])
+      .executeTakeFirstOrThrow();
+    await ctx.activity('kernel.party', party.id, 'crm.booking.confirmed', `Đặt lịch hẹn ${type.title} lúc ${wallTime(primary.hours.timeZone, start)}`);
+    ctx.audit({
+      bookingId: booking.id,
+      eventTypeId: type.id,
+      partyId: party.id,
+      status: 'confirmed',
+      calendarEventId: primary.eventId,
+      ...(more.length > 0 ? { holdEventIds: more.map((h) => h.eventId) } : {}),
+      hostUserIds: held.map((h) => h.userId),
+      ...(wantsMeet ? { meet: meet ? 'pending' : 'failed' } : {}),
+    });
+    if (meet) await ctx.emit('crm.booking.meeting_pending', { booking_id: booking.id });
+    else await queueBookingMails(ctx, 'confirmed', booking, type, held);
+    await scheduled(ctx, booking.id, booking.starts_at);
+    return { bookingId: booking.id, status: 'confirmed', startsAt: new Date(booking.starts_at).toISOString(), endsAt: new Date(booking.ends_at).toISOString() };
+  },
+});
 
 export const bookingCancel = defineCommand({
   name: 'crm.booking.cancel',
@@ -986,4 +1097,4 @@ export const bookingLiveTarget = defineQuery({
 });
 export const bookingQueries = [bookingList, bookingGet, dealBookings, bookingLiveTarget];
 
-export const bookingCommands = [bookingConfirm, bookingMailData, bookingMeetingSettle, bookingManage, bookingRemind, bookingCancel, bookingMove, bookingLinkDeal, bookingUnlinkDeal];
+export const bookingCommands = [bookingCreate, bookingConfirm, bookingMailData, bookingMeetingSettle, bookingManage, bookingRemind, bookingCancel, bookingMove, bookingLinkDeal, bookingUnlinkDeal];

@@ -1,8 +1,11 @@
 // The crm module's booking slice (issue #1314, plan docs/plan/calendar.md): event types, the kinds of meeting a client
 // books with a member on a public page (C3, #1318). The slot rules they carry feed freeSlots() in calendar.ts.
 import { z } from 'zod';
+import { isTimeZone } from './calendar.ts';
 import { DEAL_STAGE_KINDS } from './crm-deals.ts';
 import { zId } from './schemas.ts';
+
+const noNul = (value: string): boolean => !value.includes('\u0000');
 
 // google_meet (C7, #1375): the meeting link is made for each booking through the host's Google connection; the fixed link in the type's location, when one
 // is set, is the fallback.
@@ -178,6 +181,14 @@ export const zBookingItem = z.strictObject({
   dealSuggestions: z.array(zBookingDealSuggestion),
 });
 export type BookingItem = z.infer<typeof zBookingItem>;
+export const zBookingCreate = z.strictObject({
+  eventTypeId: zId,
+  partyId: zId,
+  startsAt: z.iso.datetime({ offset: true }),
+  note: z.string().trim().max(1000).refine(noNul, 'no NUL character').nullable().optional(),
+  timeZone: z.string().min(1).max(64).refine(isTimeZone, 'invalid timeZone').optional(),
+});
+export type BookingCreate = z.infer<typeof zBookingCreate>;
 export const zBookingCancel = z.strictObject({ bookingId: zId });
 export const zBookingMove = z.strictObject({ bookingId: zId, startsAt: z.iso.datetime({ offset: true }) });
 // Link a booking to a deal, or take the link off (#3103). A booking has at most one deal; linking it to another deal moves the link. Both answer the booking and its deal now.
