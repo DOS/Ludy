@@ -522,6 +522,19 @@ suite('eSign Slice 11a auto-reminder cadence, sweep, custom remind & Today stall
     expect(bulkDetail.envelope.reminderMaxCount).toBe(5);
     expect(bulkDetail.envelope.reminderCustomNote).toBe('Vui long ky som de hoan tat');
 
+    // Disable cadence on the bulk-dispatched sent envelope so it does not leak into Test 2's 2027-05-01 sweep assertions.
+    await runtime.execute(
+      'sign.envelope.reminder_schedule_set',
+      {
+        envelopeId: dispatched.envelopeId!,
+        autoRemindCadenceEnabled: false,
+        reminderFirstDays: 2,
+        reminderRepeatDays: 4,
+        reminderMaxCount: 5,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
     // Reset reminder settings cleanly.
     const resetRes = await runtime.execute<{ reset: boolean; removed: boolean }>(
       'sign.reminder_settings.reset',
