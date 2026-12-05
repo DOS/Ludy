@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Desktop live-notes piece sender & the local recording store's interface (ADR-0052 L4a & crash-safe recovery).
 // Matches packages/meeting-recorder/src/live.ts semantics: sequential 15 s pieces, keeps header seq 0 on overflow,
-// retries transient errors (5xx/429/network), stops on permanent 4xx (400/403/404/409/413), and stores full-recording chunks cleanly on disk.
+// retries transient errors (5xx/429/network), stops on permanent 4xx (400/401/403/404/409/413/422), and stores full-recording chunks cleanly on disk.
 import type { SecretBox } from '../token-store.ts';
 import { createSealedRecordingStore, type SealedStoreOptions } from './recording-store.ts';
 
 export const LIVE_MAX_SEQ = 999;
 const MAX_LENGTH_SECONDS = 120;
-const PERMANENT_STATUSES: readonly number[] = [400, 403, 404, 409, 413];
+const PERMANENT_STATUSES: readonly number[] = [400, 401, 403, 404, 409, 413, 422];
 
 export interface LivePieceInput {
   seq: number;

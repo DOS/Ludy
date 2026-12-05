@@ -11,12 +11,14 @@
 //   engage.reply_window_closing     the platform's reply window closes within N hours (default 3)                     window: the day it closes
 //   engage.quote_unanswered         the follow-up of a sent quote, raised after N days (default 5), with the deal's amount and currency   window: the day the quote was sent
 //   engage.booking_tomorrow         a confirmed booking that starts tomorrow                                          window: the day of the booking
+//   engage.email_campaign_sent      an Email campaign that finished sending in the last week (from email.mcp.campaigns)  window: the day it finished
+//   engage.email_marketing_paused   the org's marketing guard paused all campaigns (from email.mcp.campaigns)               window: the day it paused
 //   social.post_comment_new         a comment under a published post, in the last day                                 window: the day it arrived
 //   ads.pace_over                   a monthly cap on course to be passed (from ads.mcp.flags, as the Ads screen)       window: the month
 //   ads.daily_cap_over              a day that spent more than its share of a daily cap (from ads.mcp.flags)           window: the day
 //   ads.monthly_cap_over            a day that spent more than its share of a monthly cap (from ads.mcp.flags)         window: the day
 import { money, toMoney } from '@ludy/l10n-vn';
-import { ENGAGE_WAKE_PAGES_MAX, ENGAGE_WAKE_ROWS_MAX, vietnamDayOf, zEngageWakeConversations, zEngageWakeCrm, zAdsFlag, type AdsFlag, type EngageWakeConversations, type EngageWakeCrm } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_LOOKBACK_DAYS, ENGAGE_WAKE_PAGES_MAX, ENGAGE_WAKE_ROWS_MAX, vietnamDayOf, zEngageWakeConversations, zEngageWakeCrm, zEngageWakeEmail, zAdsFlag, type AdsFlag, type EngageWakeConversations, type EngageWakeCrm, type EngageWakeEmail } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { McpWakeLinePlan } from '@ludy/kernel';
 import type { LineWakeFeed, LineWakeItem, WakeGrant } from './mcp-wake-sweep.ts';
@@ -63,6 +65,24 @@ export function crmItems(read: EngageWakeCrm): LineWakeItem[] {
     if (dealAmount !== null) out.push(item('engage.quote_unanswered', s.stepId, s.sinceOn, { deal_id: s.dealId, next_step_id: s.stepId, since: s.sinceOn, deal_amount: dealAmount, currency: currencyWord(s.currency) }));
   }
   for (const b of read.bookingsTomorrow) out.push(item('engage.booking_tomorrow', b.bookingId, b.on, { booking_id: b.bookingId, on: b.on }));
+  return out;
+}
+
+// The Email campaigns' read as events: a campaign that finished sending (status `sent`) in the last ENGAGE_WAKE_LOOKBACK_DAYS days, and the guard's pause (the org's marketing is stopped until a person resumes it). Neither
+// carries a name, a subject or a number: the coworker reads the detail back through `ludy_email_campaigns` and `ludy_email_campaign_results`. The guard's subject is the org's own id; a pause that a person resumed and
+// the guard raised again on another day is a new window. `now` is the sweep's clock.
+export function emailItems(read: EngageWakeEmail, orgId: string, now: Date): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  const since = now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * 86_400_000;
+  for (const c of read.campaigns) {
+    if (c.status !== 'sent' || c.sentAt === null || Date.parse(c.sentAt) < since) continue;
+    const sentOn = vietnamDayOf(c.sentAt);
+    out.push(item('engage.email_campaign_sent', c.id, sentOn, { campaign_id: c.id, sent_on: sentOn }));
+  }
+  if (read.guard.paused && read.guard.pausedAt !== null) {
+    const pausedOn = vietnamDayOf(read.guard.pausedAt);
+    out.push(item('engage.email_marketing_paused', orgId, pausedOn, { subject_id: orgId, paused_on: pausedOn }));
+  }
   return out;
 }
 
@@ -122,7 +142,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 
 export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'social.post_comment_new', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'social.post_comment_new', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -167,6 +187,14 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
           (p) => p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX || p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX,
         );
         if (crm) out.push(...crmItems(crm));
+      }
+      // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
+      if (engage && !plan.appsOff.includes('email')) {
+        const raw = await readOrNull<unknown>(runtime, 'email.mcp.campaigns', { status: 'sent', limit: 50 }, grant, plan);
+        const parsed = raw === null ? null : zEngageWakeEmail.safeParse(raw);
+        if (parsed?.success) out.push(...emailItems(parsed.data, grant.orgId, new Date()));
+        // A read that answered but no longer fits the contract would stop these wakes without a sign: say so (the shape only, never the data).
+        else if (parsed) console.warn(`[mcp-wake-engage] email.mcp.campaigns for ${grant.grantId.slice(0, 8)} does not fit the wake contract`);
       }
       if (ads) {
         const raw = await readOrNull<{ flags?: unknown }>(runtime, 'ads.mcp.flags', {}, grant, plan);
