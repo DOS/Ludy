@@ -10,6 +10,7 @@ import type { DecisionConflict, DecisionConflictAnswer } from '@ludy/kernel-cont
 import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // The failures of a run the person is told about in their own words; any other code gets the general line.
 const RUN_CODES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'DECISION_CONFLICT_TIMEOUT', 'DECISION_CONFLICT_FAILED', 'DECISION_CONFLICT_TOO_LONG', 'DECISION_CONFLICT_BUSY', 'DECISION_CONFLICT_UNPARSABLE'] as const;
@@ -96,7 +97,7 @@ function Conflict({ conflict, slug }: { conflict: DecisionConflict; slug?: strin
         {slug && (
           <>
             {' '}
-            <a href={`/o/${slug}/meetings/${conflict.earlierMeetingId}`} target="_blank" rel="noopener noreferrer" className="text-link underline" data-testid="decision-conflict-open">
+            <a href={`/o/${slug}/meetings/${conflict.earlierMeetingId}`} target="_blank" rel="noopener noreferrer" className={`text-link underline ${PHONE_TARGET}`} data-testid="decision-conflict-open">
               {t('open')}
             </a>
           </>

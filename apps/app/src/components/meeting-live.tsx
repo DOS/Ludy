@@ -20,6 +20,40 @@ export const LIVE_NOTES_MS = 5 * 60_000;
 // What the pane says about the state: a message key under `meetings.live` and the code, when the server stopped it.
 export type LiveNotice = { key: 'notEnabled' | 'budget' | 'aiStopped' | 'otherStopped'; code: string | null } | null;
 
+const LIVE_FAILURE_CODES = [
+  'TRANSCRIBE_TIMEOUT',
+  'TRANSCRIBE_RATE_LIMIT',
+  'TRANSCRIBE_UNAVAILABLE',
+  'TRANSCRIBE_NETWORK',
+  'TRANSCRIBE_AUTH',
+  'TRANSCRIBE_INVALID_REQUEST',
+  'TRANSCRIBE_INVALID_RESPONSE',
+  'TRANSCRIBE_FAILED',
+  'TRANSCRIPT_EMPTY',
+  'TRANSCRIPT_TOO_LONG',
+  'TRANSCRIPT_RESULT_INVALID',
+  'MEDIA_KEY_SHREDDED',
+  'MEDIA_KEY_UNAVAILABLE',
+  'AUDIO_NOT_FOUND',
+  'MEETING_NO_AUDIO',
+  'MEETING_NOT_FOUND',
+  'VY_NOT_ALLOWED',
+  'FORBIDDEN',
+  'NOT_A_MEMBER',
+  'MEMBER_NOT_ACTIVE',
+  'AGENT_FORBIDDEN',
+  'AGENT_NOT_ACTIVE',
+  'AGENT_NOT_MEMBER_VY',
+  'AGENT_RUN_NOT_LIVE',
+  'TENANT_NOT_ACTIVE',
+  'LIVE_NO_AUDIO',
+  'LIVE_CLOSED',
+  'LIVE_NOTES_NOT_ENABLED',
+] as const;
+
+export const liveFailureCodeOf = (code: string | null): (typeof LIVE_FAILURE_CODES)[number] | 'default' =>
+  LIVE_FAILURE_CODES.find((c) => c === code) ?? 'default';
+
 export function liveNotice(status: Pick<LiveStatus, 'enabled' | 'state' | 'errorCode'>): LiveNotice {
   if (!status.enabled) return { key: 'notEnabled', code: null };
   if (status.errorCode === 'AI_BUDGET_EXHAUSTED') return { key: 'budget', code: null };
@@ -135,7 +169,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
         {notice && (
           <div role="status" className="space-y-1" data-testid="live-notice">
             <p className="font-medium">{t(notice.key)}</p>
-            {notice.code && <p className="font-mono text-xs text-muted-foreground">{t('code', { code: notice.code })}</p>}
+            {notice.code && <p className="text-xs text-muted-foreground">{t(`codes.${liveFailureCodeOf(notice.code)}`)}</p>}
             <p className="text-xs text-muted-foreground">{t('recordingContinues')}</p>
           </div>
         )}

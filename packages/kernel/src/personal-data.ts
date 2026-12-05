@@ -495,6 +495,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason: "The payload of a proposal: for an invoice, the seller's and the buyer's name, tax code, address, email, phone and bank account as read. The finder and the erasure COUNT the proposals that hold a searched tax code, email, phone or account number (never a name) and report them as kept, never listed or removed (#6389): keep_legal when the invoice is posted (the approval trail the books keep), keep_record otherwise, with no retention yet for an invoice that is not posted (asked of the accountant, #61)",
   },
 
+  // The name of a stored file (#6403, found by #6398): an invoice scan is often named after its seller (a tax code, a name), so the column holds personal data, classed pii in the kernel manifest.
+  'ludy_kernel.file.filename': {
+    kind: 'other',
+    handling: 'keep_record',
+    reason: "The name a file was uploaded under, which can carry a person's name, tax code, email or account number (an invoice scan named after its seller). The finder and the erasure COUNT the files of invoices (a file an invoice read was made from, or one a purchase document names) whose name holds a searched email or digits and report them as kept, never listed or changed (#6398): keep_legal when the invoice is posted or its original is under an evidence hold, keep_record otherwise. The name of any other file is not searched here (a note attachment's name has its own entry in ludy_notes). No retention exists yet for the files of invoices that are not posted (asked of the accountant, #61)",
+  },
   'ludy_finance.journal_line.memo': {
     kind: 'free_text',
     handling: 'keep_legal',

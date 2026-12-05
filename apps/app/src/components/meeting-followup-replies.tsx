@@ -14,6 +14,7 @@ import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { formatDate } from '../lib/format.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // A reply can arrive while the page is open: the panel looks again when it is seen, never trusting an old answer for long.
 const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
@@ -111,7 +112,7 @@ function FollowupRepliesList({
               <>
                 <span className="text-xs text-muted-foreground">{t('repliedOn', { date: formatDate(r.repliedAt, locale) })}</span>
                 {canOpen && r.conversationId !== null && (
-                  <Link to="/o/$slug/social/inbox" params={{ slug }} search={{ c: r.conversationId }} className="text-xs text-link underline" data-testid="followup-replies-open">
+                  <Link to="/o/$slug/social/inbox" params={{ slug }} search={{ c: r.conversationId }} className={`text-xs text-link underline ${PHONE_TARGET}`} data-testid="followup-replies-open">
                     {t('open')}
                   </Link>
                 )}

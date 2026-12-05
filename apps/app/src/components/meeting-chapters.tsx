@@ -39,7 +39,7 @@ function ChapterList({ chapters, onJump, jumpLabel }: { chapters: readonly Chapt
     <ol className="space-y-1 text-sm" data-testid="chapter-list">
       {chapters.map((c) => (
         <li key={c.id}>
-          <button type="button" className="flex w-full items-baseline gap-3 rounded px-1 py-1 text-left hover:bg-muted" title={jumpLabel} onClick={() => onJump(c.startSeconds)}>
+          <button type="button" className="flex w-full items-baseline gap-3 rounded px-1 py-1 text-left hover:bg-muted max-md:min-h-11 max-md:items-center" title={jumpLabel} onClick={() => onJump(c.startSeconds)}>
             <span className="font-mono text-xs text-muted-foreground">{clock(c.startSeconds)}</span>
             <span>{c.title}</span>
           </button>

@@ -14,6 +14,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -201,7 +202,7 @@ export function TrackersWeek({ slug }: { slug: string }) {
                     <ul className="space-y-0.5 text-xs">
                       {w.meetings.map((m) => (
                         <li key={m.meetingId}>
-                          <Link to="/o/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className="text-link underline">
+                          <Link to="/o/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`text-link underline ${PHONE_TARGET}`}>
                             {m.title}
                           </Link>
                           <span className="text-muted-foreground"> {t('inMeeting', { count: m.count })}</span>

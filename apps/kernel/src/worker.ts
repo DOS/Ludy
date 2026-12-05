@@ -2879,6 +2879,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (typeof job.data.bankFeedConnectionId === 'string') {
       if (!deps.runtime.installed('finance')) return;
       await pruneBankFeedListings({ runtime: deps.runtime }, { orgId: job.data.orgId, connectionId: job.data.bankFeedConnectionId });
+      // An expired bank feed also tells the owners and admins (#6549): the kernel's dispatch of `kernel.channel.expired` tells ad providers only, so finance's own dispatch reads the same event.
+      // A disconnect is a person's own act and tells nobody. A retry of this job writes nothing twice (one notice per member and event).
+      if (job.data.type === 'kernel.channel.expired') {
+        try {
+          await deps.runtime.execute('finance.notification.dispatch', { eventId: job.data.eventId }, { actor: { type: 'system', component: 'kernel.notify' }, orgId: job.data.orgId });
+        } catch (error) {
+          // Finance switched off for the org since the event: nothing to tell.
+          if (moduleOffOf(error) === null) throw error;
+        }
+      }
       return;
     }
     // The wake-up of an AI app for the minutes of an org-visible meeting (#3803): stored and handed to the wake queue here, by the worker (a module cannot build the signed body).
