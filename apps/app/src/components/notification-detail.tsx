@@ -87,41 +87,17 @@ export function useNotificationLine(wantsTrackerWords = false) {
         // Some of the lines are references that came back with another date or amount (#2197): the text says so, with the number.
         return conflicts > 0 ? t('text.bank_attention_conflicts', { account: n.detail.bankAccount ?? '', lines, conflicts }) : t('text.bank_attention', { account: n.detail.bankAccount ?? '', lines });
       }
-      case 'finance.connection_attention':
-        // An e-invoice provider connection has its own closed message per reason (#6557): never the bank feed's words.
+      case 'finance.connection_attention': {
+        // One closed message per reason (#6549); a reason a later version adds reads as the general one. An accountant (`audience`) cannot connect a feed or a provider again, so theirs says to tell the owner
+        // or an admin. An e-invoice provider connection has its own closed message per reason (#6557): never the bank feed's words.
+        const accountant = n.detail.audience === 'accountant';
         if (isEInvoiceConnectionNotice(n.detail)) {
-          switch (einvoiceConnectionReason(n.detail.reason)) {
-            case 'credentials_refused':
-              return t('text.connection_attention_einvoice_credentials_refused');
-            case 'owner_left':
-              return t('text.connection_attention_einvoice_owner_left');
-            case 'expired':
-              return t('text.connection_attention_einvoice_expired');
-            default:
-              return t('text.connection_attention_einvoice_other');
-          }
+          const einvoiceReason = einvoiceConnectionReason(n.detail.reason);
+          return accountant ? t(`text.connection_attention_accountant_einvoice_${einvoiceReason}`) : t(`text.connection_attention_einvoice_${einvoiceReason}`);
         }
-        // One closed message per reason (#6549); a reason a later version adds reads as the general one.
-        switch (connectionAttentionReason(n.detail.reason)) {
-          case 'expired':
-            return t('text.connection_attention_expired');
-          case 'credentials':
-            return t('text.connection_attention_credentials');
-          case 'clock':
-            return t('text.connection_attention_clock');
-          case 'config':
-            return t('text.connection_attention_config');
-          case 'bad_page':
-            return t('text.connection_attention_bad_page');
-          case 'too_many_lines':
-            return t('text.connection_attention_too_many_lines');
-          case 'rate_limited':
-            return t('text.connection_attention_rate_limited');
-          case 'upstream':
-            return t('text.connection_attention_upstream');
-          default:
-            return t('text.connection_attention_other');
-        }
+        const reason = connectionAttentionReason(n.detail.reason);
+        return accountant ? t(`text.connection_attention_accountant_${reason}`) : t(`text.connection_attention_${reason}`);
+      }
       case 'finance.portal_attention': {
         const period = formatPeriod(n.detail.period, t);
         if (n.detail.failed === 'true') return t('text.portal_failed', { period });
