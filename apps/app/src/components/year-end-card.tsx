@@ -58,7 +58,20 @@ function Row({ item, slug }: { item: YearEndItem; slug: string }) {
   const counted = COUNTED_ITEMS.includes(item.key);
   const status = item.state === 'done' ? 'done' : item.state === 'na' ? 'na' : item.waiting ? 'waiting' : 'open';
   // An open item that waits for the year to end has its own wording.
-  const text = item.state === 'done' ? t(`items.${item.key}.done`) : item.state === 'na' ? t(`items.${item.key}.na`) : item.waiting ? t(`items.${item.key}.waiting`) : t(`items.${item.key}.open`, { count: item.count });
+  // Depreciation also says how many purchase lines on an asset account the register does not know (#6641), then the months not posted when there are some.
+  const unregistered = item.key === 'depreciation' && item.state === 'open' && item.unregistered ? t('items.depreciation.unregistered', { count: item.unregistered }) : null;
+  const text =
+    unregistered !== null
+      ? item.count > 0
+        ? `${unregistered}. ${t('items.depreciation.open', { count: item.count })}`
+        : unregistered
+      : item.state === 'done'
+        ? t(`items.${item.key}.done`)
+        : item.state === 'na'
+          ? t(`items.${item.key}.na`)
+          : item.waiting
+            ? t(`items.${item.key}.waiting`)
+            : t(`items.${item.key}.open`, { count: item.count });
   const basis = item.due !== null && item.state === 'open' ? basisOf(item.key) : null;
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border py-1 first:border-t-0" data-testid={`year-end-item-${item.key}`} data-state={status}>

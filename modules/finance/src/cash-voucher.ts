@@ -61,7 +61,8 @@ import {
 } from './domain/cash-voucher.ts';
 import { loadOpenForeignInvoices, lockFxDocument, lockFxPartyBalance, resolveFxSettlements } from './fx-settlement.ts';
 import { canonical } from './domain/money.ts';
-import { HISTORY_WINDOW, amountCheck, payrollLiabilityCheck } from './domain/anomaly.ts';
+import { HISTORY_WINDOW, amountCheck, isSupplierCashAccount, payrollLiabilityCheck, supplierCashCheck } from './domain/anomaly.ts';
+import { nonCashThreshold } from './domain/non-cash-payment.ts';
 import { learnFromVoucher } from './bank-rules.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -212,14 +213,46 @@ async function payrollPayableVoucherCheck(
   return payrollLiabilityCheck(activeAccounts);
 }
 
-// The warnings of a voucher when it is asked for (#2419, #2793): a payment far from what the party is usually paid, and on
-// a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment. Judged once, when
-// the voucher is asked for.
+// Whether a party (or any duplicate in its group) is a known supplier in this org/entity: has a purchase document in the
+// voucher's legal entity or a learned vendor account rule (#6644). Only called for cash payments at or above the non-cash
+// threshold when no line already touches 331/15x/6xx.
+async function isSupplierParty(ctx: QueryContext, partyGroupId: string, legalEntityId: string): Promise<boolean> {
+  const { rows } = await sql<{ found: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1
+        FROM ludy_finance.purchase_document d
+        WHERE d.org_id = ${ctx.orgId}
+          AND d.legal_entity_id = ${legalEntityId}
+          AND d.direction = 'purchase'
+          AND d.party_id IN (
+            SELECT x.id FROM ludy_kernel.party x
+            WHERE x.org_id = ${ctx.orgId} AND (x.id = ${partyGroupId} OR x.duplicate_of = ${partyGroupId})
+          )
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM ludy_finance.vendor_account_rule r
+        WHERE r.org_id = ${ctx.orgId}
+          AND r.party_id IN (
+            SELECT x.id FROM ludy_kernel.party x
+            WHERE x.org_id = ${ctx.orgId} AND (x.id = ${partyGroupId} OR x.duplicate_of = ${partyGroupId})
+          )
+      )
+    ) AS found`.execute(ctx.trx);
+  return rows[0]?.found === true;
+}
+
+// The warnings of a voucher when it is asked for (#2419, #2793, #6644): a payment far from what the party is usually
+// paid, on a plain voucher a debit to a payroll payable that already has a pending or recorded pay-run payment, and a
+// cash payment to a supplier (or on 331/15x/6xx) at or above the dated non-cash threshold. Judged once, when the
+// voucher is asked for.
 async function voucherChecks(
   ctx: QueryContext,
   type: VoucherType,
   date: string,
   partyId: string | null,
+  partyGroupId: string | null,
   lines: ReadonlyArray<{ account: string }>,
   total: string,
   legalEntityId: string,
@@ -234,6 +267,13 @@ async function voucherChecks(
   if (plainVoucher) {
     const payrollFlag = await payrollPayableVoucherCheck(ctx, type, date, lines, legalEntityId);
     if (payrollFlag) checks.push(payrollFlag);
+    if (type === 'cash_payment') {
+      const lineMatches = lines.some((l) => isSupplierCashAccount(l.account));
+      const atOrAboveThreshold = money(total).greaterThanOrEqualTo(money(nonCashThreshold(date).amount));
+      const supplier = !lineMatches && atOrAboveThreshold && partyGroupId !== null ? await isSupplierParty(ctx, partyGroupId, legalEntityId) : false;
+      const supplierCashFlag = supplierCashCheck({ type, date, amount: total, isSupplier: supplier, lines });
+      if (supplierCashFlag) checks.push(supplierCashFlag);
+    }
   }
   return checks;
 }
@@ -294,7 +334,7 @@ export async function buildVoucherProposal(
   // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
   await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines }, { legalEntityId, date: input.date });
   const total = voucherTotal(input.lines);
-  const checks = [...(await voucherChecks(ctx, input.type, input.date, partyId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
+  const checks = [...(await voucherChecks(ctx, input.type, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
   const built: CashVoucherProposal = {
     type: input.type,
     date: input.date,

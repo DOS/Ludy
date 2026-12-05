@@ -7,7 +7,8 @@
 // What each rule compares with is the vendor's own history, read by finance.extraction.lookup from the books: the totals
 // of its last invoices, the unit prices of their lines, and the bank accounts its earlier proposals carried. A vendor
 // with too little history raises nothing: the first account, the first few invoices and the first price are never odd.
-import { bankAccountRuns, Decimal, normalizeRuleText, type DecimalValue, type InvoiceCheck } from '@ludy/l10n-vn';
+import { bankAccountRuns, Decimal, money, normalizeRuleText, type DecimalValue, type InvoiceCheck } from '@ludy/l10n-vn';
+import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
 
 // What the books remember of a vendor.
 export interface VendorHistory {
@@ -237,6 +238,51 @@ export function payrollCashCheck(count: number): InvoiceCheck | null {
     code: 'anomaly_cash.payroll_limit',
     message: `Cảnh báo: ${count} người có lương thực lĩnh từ 5.000.000 đồng trở lên mà chi bằng tiền mặt; khoản chi từ 5 triệu đồng một lần cần thanh toán không dùng tiền mặt mới được tính chi phí được trừ. Hãy chuyển khoản hoặc hỏi kế toán`,
     params: { count: String(count) },
+  };
+}
+
+// Account prefixes on a cash payment voucher that indicate a supplier, inventory or expense payment (#6644).
+export const SUPPLIER_CASH_ACCOUNT_PREFIXES = ['331', '15', '6'] as const;
+
+export function isSupplierCashAccount(account: string): boolean {
+  const code = account.trim();
+  return SUPPLIER_CASH_ACCOUNT_PREFIXES.some((prefix) => code.startsWith(prefix));
+}
+
+export interface SupplierCashCheckInput {
+  type: 'cash_receipt' | 'cash_payment' | 'bank_credit' | 'bank_debit';
+  date: string;
+  amount: string | null;
+  isSupplier: boolean;
+  lines: ReadonlyArray<{ account: string }>;
+}
+
+const formatVndInteger = (value: string): string => value.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+
+// A cash payment voucher to a supplier, or touching a supplier/inventory/expense account (331*, 15*, 6*), at or above
+// the statutory non-cash threshold for the voucher date (#6644; Law on VAT 48/2024/QH15 Art. 14 / Decree 181/2025/ND-CP:
+// 5,000,000 VND from 2025-07-01, 20,000,000 VND before). Non-blocking warning in the anomaly_cash family, so the
+// proposal is approved one by one; never tries to judge which invoice is being paid.
+export function supplierCashCheck(input: SupplierCashCheckInput, rules?: readonly NonCashThreshold[]): InvoiceCheck | null {
+  if (input.type !== 'cash_payment') return null;
+  if (!input.isSupplier && !input.lines.some((line) => isSupplierCashAccount(line.account))) return null;
+  if (input.amount === null) return null;
+  let amount: DecimalValue;
+  try {
+    amount = money(input.amount);
+  } catch {
+    return null;
+  }
+  if (!amount.isFinite() || !amount.greaterThan(0)) return null;
+  const threshold = nonCashThreshold(input.date, rules);
+  if (amount.lessThan(money(threshold.amount))) return null;
+  const formattedThreshold = formatVndInteger(threshold.amount);
+  return {
+    id: 'anomaly_cash',
+    status: 'warn',
+    code: 'anomaly_cash.supplier_limit',
+    message: `Cảnh báo: phiếu chi tiền mặt cho nhà cung cấp hoặc chi phí từ ${formattedThreshold} đồng trở lên có rủi ro không được khấu trừ thuế GTGT đầu vào và không được tính chi phí được trừ nếu không thanh toán không dùng tiền mặt; hãy chuyển khoản ngân hàng hoặc hỏi kế toán`,
+    params: { threshold: threshold.amount },
   };
 }
 
