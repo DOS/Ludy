@@ -6322,6 +6322,9 @@ export interface SignReminderSettingsTable {
   repeat_every_days: Generated<number>;
   max_reminders: Generated<number>;
   default_reminder_note: string | null;
+  default_expiry_days: number | null;
+  auto_remind_before_expiry_default: Generated<boolean>;
+  zalo_remind_enabled: Generated<boolean>;
   version: Generated<number>;
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
