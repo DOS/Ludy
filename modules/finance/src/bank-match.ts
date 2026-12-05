@@ -42,6 +42,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { learnedParties } from './bank-rules.ts';
+import { remindedParties } from './reminder-memo.ts';
 import { matchLine, numbersIn, type MatchCandidate, type OpenInvoices } from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
@@ -62,8 +63,8 @@ export const BANK_LINE_PENDING_COMMANDS: readonly string[] = [
   MARKETPLACE_PAYOUT_COMMAND,
   SUPPLIER_PAYMENT_SETTLE_COMMAND,
 ];
-// The reasons strong enough to ask for vouchers in bulk: what the description itself names.
-const STRONG_REASONS: readonly BankMatchReason[] = ['tax_code', 'invoice'];
+// The reasons strong enough to ask for vouchers in bulk: what the description itself names (the code of a reminder we sent, #6709, a tax code, an invoice number).
+const STRONG_REASONS: readonly BankMatchReason[] = ['reminder', 'tax_code', 'invoice'];
 // The most lines finance.bank.suggestions reads at once (a busy month of one account).
 export const BANK_SUGGESTIONS_MAX = 500;
 
@@ -335,6 +336,8 @@ export async function lineMatchFor(
 
   const open = withBalances ? await openInvoicesOf(ctx, line, inflow, amount.toFixed()) : undefined;
   const learnedHits = await learnedParties(ctx, line);
+  // The payment reminders whose transfer note the line writes (#6709): read only when the text holds a code of that shape.
+  const remindedHits = await remindedParties(ctx, line);
   const match = matchLine(
     { description: line.description, amount: line.amount },
     parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })),
@@ -343,6 +346,7 @@ export async function lineMatchFor(
     learnedHits.text,
     learnedHits.account,
     open,
+    remindedHits,
   );
   const byId = new Map(parties.map((p) => [p.id, p]));
   const view = (c: MatchCandidate): BankLineCandidate[] => {

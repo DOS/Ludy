@@ -4,6 +4,7 @@
 // voucher again (R3, four-eyes), so a suggestion never posts anything by itself.
 //
 // Reasons, strongest first:
+// - reminder (#6709): the description writes the transfer note (`LN` and eight characters) of a payment reminder the org sent the party, found in the mail log by the caller (reminder-memo.ts);
 // - tax_code: a party's tax code (mã số thuế) is written in the description;
 // - invoice: an invoice of the line's direction (a sale for money in, a purchase for money out) for exactly the line's
 //   amount, whose number is written in the description;
@@ -185,6 +186,8 @@ export function matchLine(
   accounts: readonly string[] = [],
   // The open invoices of the parties that owe at least the amount (#6649), for the two weakest reasons; left out where the line is not the one a person opens.
   open?: OpenInvoices,
+  // The parties whose payment reminder's transfer note the line's text writes (#6709, reminder-memo.ts remindedParties, same org and legal entity as the line).
+  reminded: readonly string[] = [],
 ): LineMatch {
   const amount = new Decimal(line.amount).abs();
   const known = new Set(parties.map((p) => p.id));
@@ -196,6 +199,8 @@ export function matchLine(
     byReason.get(candidate.reason)?.push(candidate);
   };
 
+  // A note that is the code of a reminder really sent to the party names it: the strongest reason, added first so a party found by it keeps it.
+  for (const partyId of reminded) add({ partyId, reason: 'reminder' });
   const codes = taxCodesIn(line.description);
   for (const party of parties) {
     if (party.taxCode && codes.some((c) => sameTaxCode(c, party.taxCode as string))) add({ partyId: party.id, reason: 'tax_code' });
