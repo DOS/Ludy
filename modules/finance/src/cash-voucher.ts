@@ -46,6 +46,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { mappedAccounts, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
 import { checkBankLineVoucher, lineMatchFor, lockBankLine, readParties, type StoredBankLine } from './bank-match.ts';
 import {
@@ -252,6 +253,8 @@ export async function buildVoucherProposal(
   let legalEntityId: string;
   // How the party of a voucher made from a bank line was found (#2385).
   let matchedBy: BankMatchedBy | undefined;
+  // Masked counterparty account tail shown on the proposal when approving teaches an `account` rule (#6432).
+  let counterpartyAccountMask: string | undefined;
   if (input.bankLineId) {
     // One voucher proposal per line at a time: a second request for the line waits here for the first to commit,
     // then sees its proposal.
@@ -262,6 +265,14 @@ export async function buildVoucherProposal(
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
     matchedBy = await verifiedMatch(ctx, line, partyId, input.matchedBy);
+    if (
+      partyId !== null &&
+      matchedBy.kind === 'manual' &&
+      line.counterpartyAccount !== null &&
+      (await mappedAccounts(ctx, line.counterpartyAccount)).length === 0
+    ) {
+      counterpartyAccountMask = maskAccountNumber(line.counterpartyAccount);
+    }
   } else {
     legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
   }
@@ -296,6 +307,7 @@ export async function buildVoucherProposal(
     ...(checks.length > 0 ? { checks } : {}),
     ...(input.bankLineId ? { bankLineId: input.bankLineId } : {}),
     ...(matchedBy ? { matchedBy } : {}),
+    ...(counterpartyAccountMask ? { counterpartyAccountMask } : {}),
     legalEntityId,
   };
   // The payload is stored as the proposal and parsed again with this schema when it is approved

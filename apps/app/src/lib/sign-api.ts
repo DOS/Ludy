@@ -82,6 +82,8 @@ import {
   type SignEnvelopeDepositRecordContract,
   type SignEnvelopeDepositSetInput,
   type SignEnvelopeDocumentSummary,
+  type SignEnvelopeExtendExpiryInput,
+  type SignEnvelopeExtendExpiryResult,
   type SignEnvelopeLineageNode,
   type SignEnvelopeLineageResult,
   type SignEnvelopeObligationRecordContract,
@@ -179,6 +181,8 @@ export {
 export const SIGN_PACKET_MAX_BYTES = 25 * 1024 * 1024;
 export type {
   SignAiSuggestLogicResult,
+  SignEnvelopeExtendExpiryInput,
+  SignEnvelopeExtendExpiryResult,
   SignEnvelopeReminderScheduleSetInput,
   SignEnvelopeReminderScheduleSetResult,
   SignReminderSettingsGetResult,
@@ -1073,6 +1077,10 @@ export const signApi = {
     input: Omit<SignEnvelopeReminderScheduleSetInput, 'idempotencyKey'>,
   ): Promise<SignEnvelopeReminderScheduleSetResult> =>
     client.sign.envelope.reminder_schedule_set({ ...input, idempotencyKey: crypto.randomUUID() }),
+  extendEnvelopeExpiry: (
+    input: Omit<SignEnvelopeExtendExpiryInput, 'idempotencyKey'>,
+  ): Promise<SignEnvelopeExtendExpiryResult> =>
+    client.sign.envelope.extendExpiry({ ...input, idempotencyKey: crypto.randomUUID() }),
   voidEnvelope: (envelopeId: string, reason?: string) =>
     client.sign.envelope.void({ envelopeId, ...(reason ? { reason } : {}), idempotencyKey: crypto.randomUUID() }),
   acknowledgeDecline: (envelopeId: string) =>

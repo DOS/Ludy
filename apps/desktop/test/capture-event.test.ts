@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createCaptureController,
   EVENT_NOT_NEAR_MESSAGE,
+  pillWindowBounds,
   pillWindowHeight,
   type CaptureDraft,
   type CaptureSessionInfo,
@@ -287,6 +288,7 @@ describe('capture controller: suggestion, attach only on choice, event refused, 
       expect(last?.agendaEvents.map((e) => e.id)).toEqual(['ev-b']);
       expect(h.requests.filter((r) => r.url.endsWith('/captureSuggest'))).toHaveLength(2);
       expect(h.pillsShown).toHaveLength(0);
+      expect(h.counters.captureStarts).toBe(0);
       expect(h.counters.captureStops).toBe(h.counters.captureStarts);
       expect(h.controller.phase()).toBe('consent');
       expect(h.controller.activeMeetingId()).toBeNull();
@@ -343,11 +345,24 @@ describe('capture controller: suggestion, attach only on choice, event refused, 
     }
   });
 
-  it('sizes the pill window for the event row and the warning line', () => {
+  it('sizes and positions the pill window in top-right workArea with 64px warning allowance and clamping', () => {
     expect(pillWindowHeight({ warning: null, eventTitle: null })).toBe(68);
-    expect(pillWindowHeight({ warning: 'x', eventTitle: null })).toBe(112);
+    expect(pillWindowHeight({ warning: 'x', eventTitle: null })).toBe(132);
     expect(pillWindowHeight({ warning: null, eventTitle: 'Họp' })).toBeGreaterThanOrEqual(68 + 44);
     expect(pillWindowHeight({ warning: 'x', eventTitle: 'Họp' })).toBeGreaterThan(pillWindowHeight({ warning: null, eventTitle: 'Họp' }));
+
+    expect(pillWindowBounds({ x: 0, y: 25, width: 1920, height: 1055 }, { warning: null, eventTitle: null })).toEqual({
+      x: 1920 - 360 - 16,
+      y: 25 + 16,
+      width: 360,
+      height: 68,
+    });
+    expect(pillWindowBounds({ x: 100, y: 50, width: 300, height: 100 }, { warning: 'warn', eventTitle: 'Họp' })).toEqual({
+      x: 100,
+      y: 50,
+      width: 360,
+      height: 188,
+    });
   });
 
   it('wires the detach channel in the preload bridge and the main process behind the pill sender check', () => {

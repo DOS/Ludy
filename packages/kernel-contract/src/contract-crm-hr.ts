@@ -266,6 +266,28 @@ import {
   zHrPayslipEmailSendResult,
 } from './hr-stage10a.ts';
 import {
+  zHrEmploymentLetterActionResult,
+  zHrEmploymentLetterAttachEnvelope,
+  zHrEmploymentLetterDecide,
+  zHrEmploymentLetterList,
+  zHrEmploymentLetterPdfAsk,
+  zHrEmploymentLetterPdfResult,
+  zHrEmploymentLetterRef,
+  zHrEmploymentLetterSubmitResult,
+  zHrEmploymentLetterView,
+  zHrProfileChangeActionResult,
+  zHrProfileChangeDecide,
+  zHrProfileChangeList,
+  zHrProfileChangeRef,
+  zHrProfileChangeSubmitResult,
+  zHrProfileChangeView,
+  zHrSelfEmploymentLetterList,
+  zHrSelfEmploymentLetterSubmit,
+  zHrSelfProfileChangeSubmit,
+  zHrSelfProfileChangesGetAsk,
+  zHrSelfProfileChangesState,
+} from './hr-stage11c.ts';
+import {
   zHrLeaveBalanceAsk,
   zHrLeaveBalanceResult,
   zHrLeaveCarryoverCancel,
@@ -946,6 +968,17 @@ export const hrContract = {
       submit: oc.input(zHrSelfPulseSubmit).output(zHrSelfPulseSubmitResult),
       results: oc.input(zHrPulseSurveyResultsAsk).output(zHrPulseAggregateView),
     },
+    profileChanges: {
+      get: oc.input(zHrSelfProfileChangesGetAsk).output(zHrSelfProfileChangesState),
+      submit: oc.input(zHrSelfProfileChangeSubmit).output(zHrProfileChangeSubmitResult),
+      cancel: oc.input(zHrProfileChangeRef).output(zHrProfileChangeActionResult),
+    },
+    letters: {
+      list: oc.input(zHrSelfEmploymentLetterList).output(z.array(zHrEmploymentLetterView)),
+      submit: oc.input(zHrSelfEmploymentLetterSubmit).output(zHrEmploymentLetterSubmitResult),
+      cancel: oc.input(zHrEmploymentLetterRef).output(zHrEmploymentLetterActionResult),
+      pdf: oc.input(zHrEmploymentLetterPdfAsk).output(zHrEmploymentLetterPdfResult),
+    },
   },
   shifts: {
     templates: {
@@ -1316,5 +1349,16 @@ export const hrContract = {
     list: oc.input(zHrMinutesCopyListInput).output(zHrMinutesCopyListResult),
     get: oc.input(zHrMinutesCopyGetInput).output(zHrMinutesCopyView),
     delete: oc.input(zHrMinutesCopyDeleteInput).output(zHrMinutesCopyDeleteResult),
+  },
+  // Stage 11C (S11-3, #6515): ESS profile/bank-change requests & employment/income verification letters -> PDF / eSign.
+  profileChanges: {
+    list: oc.input(zHrProfileChangeList).output(z.array(zHrProfileChangeView)),
+    decide: oc.input(zHrProfileChangeDecide).output(zHrProfileChangeActionResult),
+  },
+  employmentLetters: {
+    list: oc.input(zHrEmploymentLetterList).output(z.array(zHrEmploymentLetterView)),
+    decide: oc.input(zHrEmploymentLetterDecide).output(zHrEmploymentLetterActionResult),
+    attachEnvelope: oc.input(zHrEmploymentLetterAttachEnvelope).output(zHrEmploymentLetterActionResult),
+    pdf: oc.input(zHrEmploymentLetterPdfAsk).output(zHrEmploymentLetterPdfResult),
   },
 };

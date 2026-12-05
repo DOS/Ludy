@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Integration tests for desktop capture scoping, server-toggle reconnect prompts, session checks, and recording tray states.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 import { buildConnectUrl } from '../src/connect-url.ts';
@@ -303,5 +305,71 @@ describe('recording tray icon & menu state', () => {
       },
     });
     expect(reconnectSpec.items.some((i) => i.kind === 'action' && i.id === 'reconnect-capture' && i.enabled)).toBe(true);
+  });
+
+  it('supports transient shell.setNotice for upload failures and retries without dropping capture state (#6598)', () => {
+    const s = createShell({
+      config: loadConfig({ env: { LUDY_URL: 'https://ludy.example.vn' }, configFile: null }),
+      store: memoryStore(),
+      updater: noUpdater(),
+      fetch: async () => json(200, {}),
+      openExternal: async () => undefined,
+      deviceName: 'WinBox',
+      setInterval: () => 0,
+      clearInterval: () => {},
+    });
+
+    s.setNotice('Đã lưu tạm bản ghi trên máy để tải lại sau');
+    expect(s.model().notice).toBe('Đã lưu tạm bản ghi trên máy để tải lại sau');
+    expect(describeTray(s.model()).items.some((i) => i.kind === 'status' && i.label === 'Đã lưu tạm bản ghi trên máy để tải lại sau')).toBe(true);
+
+    s.setNotice(null);
+    expect(s.model().notice).toBeNull();
+  });
+
+  it('wires autoplay-policy, worker crash recovery, before-quit guard, startup sweep order, window sizing, and upload failure visibility in main.ts (#6598)', () => {
+    const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+
+    // Autoplay switch before app.whenReady()
+    const autoplayIdx = mainSrc.indexOf("app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')");
+    const readyIdx = mainSrc.indexOf('await app.whenReady()');
+    expect(autoplayIdx).toBeGreaterThan(-1);
+    expect(autoplayIdx).toBeLessThan(readyIdx);
+
+    // Unsigned macOS loopback smoke matches ad-hoc refusal too
+    expect(mainSrc).toContain('/code object is not signed at all|Refused ad-hoc macOS code signature/i');
+
+    // Hidden worker render-process-gone clears state, destroys window, and invokes workerEndedListeners
+    expect(mainSrc).toContain("win.webContents.on('render-process-gone'");
+    expect(mainSrc).toContain("cb('unknown')");
+
+    // Window geometry & pill bounds
+    expect(mainSrc).toContain('pillWindowBounds(screen.getPrimaryDisplay().workArea, state)');
+    expect(mainSrc).toMatch(/ensureQuickAddWindow[\s\S]*?height:\s*560,\s*\n\s*minHeight:\s*460/);
+    expect(mainSrc).toMatch(/ensureSettingsWindow[\s\S]*?height:\s*650,\s*\n\s*minHeight:\s*520/);
+
+    // Consent closed on sign-out, serverHost passed to settings, invalid PID pushed to consent UI
+    expect(mainSrc).toContain('onSignedOut: () => {\n      controller.cancelConsent();');
+    expect(mainSrc).toContain('serverHost,');
+    expect(mainSrc).toContain("controller.reportConsentError('Mã tiến trình ứng dụng không hợp lệ.')");
+
+    // Startup sweep runs strictly after await desktop.start() and wires onUnauthorized
+    const desktopStartIdx = mainSrc.indexOf('await desktop.start();');
+    const sweepSubscribeIdx = mainSrc.indexOf('desktop.subscribe(sweepForSession);');
+    expect(desktopStartIdx).toBeGreaterThan(-1);
+    expect(sweepSubscribeIdx).toBeGreaterThan(desktopStartIdx);
+    expect(mainSrc).toContain('onUnauthorized: () => void desktop.checkSessionNow()');
+
+    // Upload failure visibility & manual retry state
+    expect(mainSrc).toContain('Đã lưu tạm bản ghi trên máy để tải lại sau');
+    expect(mainSrc).toContain('Không thể lưu bản ghi tạm do thiếu kho khóa hệ điều hành');
+    expect(mainSrc).toContain('retryingRecordings: true');
+    expect(mainSrc).toContain('retryingRecordings: false');
+    expect(mainSrc).toContain('sameAccount(e.meta, sess)');
+
+    // before-quit clean cancel/stop guard across preparing/recording/uploading
+    expect(mainSrc).toContain("app.on('before-quit', (event) =>");
+    expect(mainSrc).toContain("activePhase === 'recording' || activePhase === 'preparing' || activePhase === 'uploading'");
+    expect(mainSrc).toContain('controller.prepareForQuit()');
   });
 });

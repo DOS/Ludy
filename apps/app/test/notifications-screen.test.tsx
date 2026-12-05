@@ -875,3 +875,47 @@ describe('Notifications polish: markGroupRead race and mobile Sheet focus return
     expect(state.navigated).toHaveLength(0);
   });
 });
+
+describe('sender domain failing notification rendering (#6612)', () => {
+  const domainNotice = (reason: string, domain = 'congty.vn'): Item => ({
+    id: '00000000-0000-4000-8000-000000000661',
+    kind: 'email.domain_failing',
+    subjectId: '00000000-0000-4000-9000-000000000661',
+    detail: { domain, reason },
+    read: false,
+    createdAt: '2026-12-05T10:00:00.000Z',
+  });
+
+  it('renders localized title, message, metadata, and Email link in vi and en without exposing raw DNS errors', () => {
+    state.desktop = true;
+    const viHtml = page({ items: [domainNotice('dns_unavailable')] }, 'vi');
+    expect(viHtml).toContain(catalog('vi').notifications.detail.titles.email_domain_failing);
+    expect(viHtml).toContain('congty.vn');
+    expect(viHtml).toContain('24 giờ');
+    expect(viHtml).toContain(catalog('vi').notifications.detail.fields.domainFailingReason_dns_unavailable);
+    expect(viHtml).toContain('href="/o/hoa-mai/email"');
+
+    const enMismatch = page({ items: [domainNotice('dns_mismatch')] }, 'en');
+    expect(enMismatch).toContain(catalog('en').notifications.detail.titles.email_domain_failing);
+    expect(enMismatch).toContain('congty.vn');
+    expect(enMismatch).toContain(catalog('en').notifications.detail.fields.domainFailingReason_dns_mismatch);
+    expect(enMismatch).toContain('href="/o/hoa-mai/email"');
+
+    const heldElsewhere = page({ items: [domainNotice('held_elsewhere')] }, 'vi');
+    expect(heldElsewhere).toContain(catalog('vi').notifications.detail.fields.domainFailingReason_held_elsewhere);
+
+    // Unknown/raw reason falls back to closed generic message and never leaks raw resolver string.
+    const unknownReason = page({ items: [domainNotice('SERVFAIL: raw resolver dump')] }, 'en');
+    expect(unknownReason).toContain(catalog('en').notifications.detail.fields.domainFailingReason_other);
+    expect(unknownReason).not.toContain('SERVFAIL: raw resolver dump');
+  });
+
+  it('filters email.domain_failing under the engage app filter', () => {
+    state.desktop = true;
+    state.search = { app: 'engage' };
+    const html = page({ items: [domainNotice('dns_mismatch'), bank(1)] }, 'vi');
+    expect(html.match(/data-testid="notification-row"/g)).toHaveLength(1);
+    expect(html).toContain('congty.vn');
+    expect(html).not.toContain('1121');
+  });
+});

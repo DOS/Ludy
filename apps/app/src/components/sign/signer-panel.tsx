@@ -50,6 +50,7 @@ export interface SignerPanelProps {
   onMoveSigner: (signerId: string, direction: -1 | 1) => Promise<void>;
   onCopyZaloLink?: ((signerId: string) => Promise<void>) | undefined;
   onRemindSigner?: ((signerId: string) => Promise<void>) | undefined;
+  onRemindViaZalo?: ((signerId: string) => void) | undefined;
   onCorrectSigner?: ((signer: SignSignerRecord) => void) | undefined;
   onStartInPerson?: ((signerId: string) => void) | undefined;
   currentUserId?: string | null | undefined;
@@ -84,6 +85,7 @@ export function SignerPanel({
   onMoveSigner,
   onCopyZaloLink,
   onRemindSigner,
+  onRemindViaZalo,
   onCorrectSigner,
   onStartInPerson,
   currentUserId,
@@ -329,6 +331,7 @@ export function SignerPanel({
                     ((onStartSelfSign && currentUserId && signer.userId === currentUserId && signer.signerRole !== 'cc') ||
                       (onStartInPerson && signer.signerRole !== 'cc') ||
                       (onCopyZaloLink && signer.signerRole !== 'cc') ||
+                      (onRemindViaZalo && signer.signerRole !== 'cc' && signer.deliveryMode === 'link') ||
                       (onRemindSigner && signer.signerRole !== 'cc' && signer.deliveryMode === 'email' && signer.email))) ||
                   (canCorrect && onCorrectSigner) ? (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -379,6 +382,22 @@ export function SignerPanel({
                           onClick={() => void onCopyZaloLink(signer.id)}
                         >
                           {t('actions.copyZalo')}
+                        </Button>
+                      ) : null}
+                      {canLinkOrRemind &&
+                      onRemindViaZalo &&
+                      signer.signerRole !== 'cc' &&
+                      signer.deliveryMode === 'link' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="max-sm:min-h-11"
+                          disabled={busy}
+                          onClick={() => onRemindViaZalo(signer.id)}
+                          data-testid={`signer-remind-zalo-${signer.id}`}
+                        >
+                          {t('actions.remindZalo')}
                         </Button>
                       ) : null}
                       {canLinkOrRemind &&
