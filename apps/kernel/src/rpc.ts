@@ -8351,7 +8351,10 @@ export function createRpcHandler(
                 labelIds: s.triage?.labelIds ?? [],
               };
             } else if (input.actionType === 'summarize_thread') {
-              payload = { summaryText: s.summaryText ?? '' };
+              payload = {
+                ...(input.taskId ? { taskId: input.taskId } : {}),
+                summaryText: s.summaryText ?? '',
+              };
             } else if (input.actionType === 'draft_subtasks') {
               payload = {
                 ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -8359,7 +8362,8 @@ export function createRpcHandler(
               };
             } else if (input.actionType === 'draft_release_notes') {
               payload = {
-                title: s.title ?? null,
+                ...(source.portalLinkId ? { portalLinkId: source.portalLinkId } : {}),
+                title: s.title && s.title.trim().length > 0 ? s.title : source.projectName,
                 bodyMd: s.releaseNotesMd ?? '',
               };
             } else if (input.actionType === 'draft_portal_reply') {

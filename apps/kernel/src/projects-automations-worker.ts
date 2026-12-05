@@ -167,19 +167,19 @@ export async function sweepProjectsAutomationOverdue(
   deps: { runtime: Runtime; workerDb: Kysely<Database>; now?: () => Date },
 ): Promise<{ checked: number; applied: number; deferredLocked: number }> {
   const now = deps.now ? deps.now() : new Date();
-  const hourBucket = Math.floor(now.getTime() / (24 * 3_600_000));
-  const { rows } = await sql<{ org_id: string; project_id: string; task_id: string }>`
-    SELECT org_id, project_id, task_id
+  const { rows } = await sql<{ org_id: string; project_id: string; task_id: string; due: Date | string }>`
+    SELECT org_id, project_id, task_id, due
       FROM ludy_projects.automation_overdue_due(${PROJECT_AUTOMATION_OVERDUE_SWEEP_BATCH}::int)`.execute(deps.workerDb);
 
   let applied = 0;
   let deferredLocked = 0;
   for (const row of rows) {
     if (!(await deps.runtime.appOn(row.org_id, 'projects', { fresh: true }))) continue;
+    const dueIso = row.due instanceof Date ? row.due.toISOString() : new Date(row.due).toISOString();
     const res = await runSingleDispatch(deps.runtime, row.org_id, {
       projectId: row.project_id,
       taskId: row.task_id,
-      triggerEventId: derivedUuid(`overdue:${row.org_id}:${row.project_id}:${row.task_id}:${hourBucket}`),
+      triggerEventId: derivedUuid(`overdue:${row.org_id}:${row.project_id}:${row.task_id}:${dueIso}`),
       triggerEvent: 'task.overdue',
       triggeredAt: now.toISOString(),
     });

@@ -509,6 +509,96 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
 
     // Keep unused ref clean.
     expect(cycleAndNotifyRule.id).toBeDefined();
+
+    // Chained recursion (depth 0 task.created -> set_priority urgent -> depth 1 task.priority_changed -> add_label) + multi-day overdue definer.
+    const { label: chainedLabel } = await exec<ProjectLabelMutateResult>(owner.userId, org.orgId, 'projects.label.create', {
+      projectId,
+      name: 'Auto-Priority-Chain',
+      colorToken: 'violet',
+    });
+    const { rule: priorityChainRule } = await exec<{ rule: ProjectAutomationRuleView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.rule.create',
+      {
+        projectId,
+        name: 'Chain Label On Urgent Priority',
+        triggerEvent: 'task.priority_changed',
+        conditions: [{ field: 'priority', op: 'eq', value: 'urgent' }],
+        actions: [{ type: 'add_label', labelId: chainedLabel.id }],
+      },
+    );
+    const { taskId: tChained } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId,
+      title: 'Trigger Chained Priority Rule',
+      assigneePositionId: null,
+      priority: 'high',
+      cycleId: cycle1.id,
+    });
+    const chainEventId = randomUUID();
+    const chainRes = await workerRt.execute<ProjectAutomationDispatchResult>(
+      'projects.automation.dispatch',
+      {
+        projectId,
+        taskId: tChained,
+        triggerEventId: chainEventId,
+        triggerEvent: 'task.created',
+        depth: 0,
+      },
+      { actor: sysActor, orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(chainRes.applied).toBe(3);
+
+    await withAdmin(async (c) => {
+      const lblRows = await c.query<{ label_id: string }>(
+        `SELECT l.label_id
+         FROM ludy_projects.project_task_label l
+         JOIN ludy_projects.project_task pt ON pt.org_id = l.org_id AND pt.id = l.project_task_id
+         WHERE pt.org_id = $1 AND pt.task_id = $2`,
+        [org.orgId, tChained],
+      );
+      expect(lblRows.rows.map((r) => r.label_id)).toContain(chainedLabel.id);
+    });
+
+    const chainRuns = await query<ProjectAutomationRunsListResult>(owner.userId, org.orgId, 'projects.automation.runs.list', {
+      projectId,
+      ruleId: priorityChainRule.id,
+    });
+    const chainedRun = chainRuns.runs.find((r) => r.taskId === tChained);
+    expect(chainedRun?.status).toBe('applied');
+    expect(chainedRun?.depth).toBe(1);
+    expect(chainedRun?.triggerEventId).not.toBe(chainEventId);
+
+    const chainReplay = await workerRt.execute<ProjectAutomationDispatchResult>(
+      'projects.automation.dispatch',
+      {
+        projectId,
+        taskId: tChained,
+        triggerEventId: chainEventId,
+        triggerEvent: 'task.created',
+        depth: 0,
+      },
+      { actor: sysActor, orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(chainReplay.evaluated).toBe(0);
+    expect(chainReplay.applied).toBe(0);
+
+    // Overdue sweep definer returns due timestamp for multi-day idempotent dispatch keying.
+    await exec(owner.userId, org.orgId, 'projects.automation.rule.create', {
+      projectId,
+      name: 'Overdue Alert',
+      triggerEvent: 'task.overdue',
+      actions: [{ type: 'notify_member', target: 'project_owner' }],
+    });
+    await withAdmin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.task SET due = now() - interval '2 days' WHERE org_id = $1 AND id = $2`, [org.orgId, tChained]);
+    });
+    const overdueDue = await workerPool!.query<{ org_id: string; project_id: string; task_id: string; due: Date }>(
+      `SELECT org_id, project_id, task_id, due FROM ludy_projects.automation_overdue_due(20)`,
+    );
+    const dueMatch = overdueDue.rows.find((r) => r.task_id === tChained);
+    expect(dueMatch).toBeDefined();
+    expect(dueMatch?.due instanceof Date).toBe(true);
   });
 
   it('queues outbox webhook & ID-only MCP wake events, honors company grants, and refuses member grants or payload text', async () => {
@@ -787,6 +877,95 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
       },
     );
     await exec(owner.userId, org.orgId, 'projects.automation.proposal.approve', { projectId, proposalId: pPortal.id });
+
+    // draft_release_notes resolves active project portal link and creates a real portal_update draft;
+    // summarize_thread writes a real ludy_kernel.task_comment; unhydrated or empty payloads fail closed.
+    const { proposal: pRel } = await exec<{ proposal: ProjectAutomationProposalView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.create',
+      {
+        projectId,
+        actionType: 'draft_release_notes',
+        title: 'v1.4 Release Notes',
+        payload: { title: 'v1.4 Release Notes', bodyMd: '## Highlights\n- Faster sprints' },
+      },
+    );
+    const relApprove = await exec<ProjectAutomationProposalApproveResult>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.approve',
+      { projectId, proposalId: pRel.id },
+    );
+    expect(relApprove.proposal.status).toBe('approved');
+    expect(relApprove.appliedCount).toBe(1);
+
+    const { proposal: pSum } = await exec<{ proposal: ProjectAutomationProposalView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.create',
+      {
+        projectId,
+        taskId: targetTask,
+        actionType: 'summarize_thread',
+        title: 'Summary Comment',
+        payload: { summaryText: 'Approved thread summary on API cutover' },
+      },
+    );
+    const sumApprove = await exec<ProjectAutomationProposalApproveResult>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.approve',
+      { projectId, proposalId: pSum.id },
+    );
+    expect(sumApprove.proposal.status).toBe('approved');
+    expect(sumApprove.appliedCount).toBe(1);
+
+    await withAdmin(async (c) => {
+      const puRow = await c.query<{ status: string; ai_assisted: boolean; title: string }>(
+        `SELECT status, ai_assisted, title FROM ludy_projects.portal_update WHERE org_id = $1 AND portal_link_id = $2`,
+        [org.orgId, createdPortal.link.id],
+      );
+      expect(puRow.rows[0]?.status).toBe('draft');
+      expect(puRow.rows[0]?.ai_assisted).toBe(true);
+      expect(puRow.rows[0]?.title).toBe('v1.4 Release Notes');
+
+      const cRow = await c.query<{ body: string }>(
+        `SELECT body FROM ludy_kernel.task_comment WHERE org_id = $1 AND task_id = $2`,
+        [org.orgId, targetTask],
+      );
+      expect(cRow.rows.map((r) => r.body)).toContain('Approved thread summary on API cutover');
+    });
+
+    const { proposal: pUnhydrated } = await exec<{ proposal: ProjectAutomationProposalView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.create',
+      {
+        projectId,
+        taskId: targetTask,
+        actionType: 'draft_release_notes',
+        payload: { needsVyGeneration: true, taskId: targetTask },
+      },
+    );
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.automation.proposal.approve', { projectId, proposalId: pUnhydrated.id }),
+    ).rejects.toMatchObject({ code: 'PROJECT_AUTOMATION_INVALID_PROPOSAL', status: 422 });
+
+    const { proposal: pEmptySum } = await exec<{ proposal: ProjectAutomationProposalView }>(
+      owner.userId,
+      org.orgId,
+      'projects.automation.proposal.create',
+      {
+        projectId,
+        taskId: targetTask,
+        actionType: 'summarize_thread',
+        payload: {},
+      },
+    );
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.automation.proposal.approve', { projectId, proposalId: pEmptySum.id }),
+    ).rejects.toMatchObject({ code: 'PROJECT_AUTOMATION_INVALID_PROPOSAL', status: 422 });
 
     // Create + reject proposal.
     const { proposal: pRej } = await exec<{ proposal: ProjectAutomationProposalView }>(

@@ -3,6 +3,7 @@
 // Tier 1 deterministic rules execute inside Runtime.execute() with zero AI tokens, idempotency per (org_id, rule_id, trigger_event_id),
 // recursion guard (max depth <= 2), 25 enabled rules/project cap, and active agent lease lock respect (deferred_locked).
 // Tier 2 @Vy outputs are read-only sources (zero DB writes without human approval via project_automation_proposal).
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { notifyMembers } from '@ludy/kernel';
 import {
@@ -82,6 +83,23 @@ const AUTOMATION_PROPOSAL = TABLES.ludy_projects.project_automation_proposal;
 const VY_SUGGEST_COMMENTS_LIMIT = 20;
 const VY_RELEASE_NOTES_TASKS_LIMIT = 40;
 const DAY_MS = 86_400_000;
+const AUTOMATION_CHAIN_NAMESPACE = '6d2e4c1b-5f3a-4b88-9a21-3c7e8b1a92d0';
+
+function deriveChainedTriggerEventId(
+  parentEventId: string,
+  triggerEvent: ProjectAutomationTriggerEvent,
+  targetTaskId: string,
+  depth: number,
+): string {
+  const hash = createHash('sha1')
+    .update(Buffer.from(AUTOMATION_CHAIN_NAMESPACE.replace(/-/g, ''), 'hex'))
+    .update(`${parentEventId}:${depth}:${triggerEvent}:${targetTaskId}`)
+    .digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x50;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
 
@@ -130,6 +148,7 @@ export interface ProjectAutomationVySuggestSource {
   labels: readonly { id: string; name: string }[];
   shippedTasks: readonly { taskKey: string | null; title: string }[];
   portalFeedback: { id: string; authorName: string; body: string; tainted: true } | null;
+  portalLinkId: string | null;
 }
 
 interface RuleRow {
@@ -1530,6 +1549,11 @@ const zApproveDraftUpdatePayload = z.strictObject({
   replyBody: z.string().trim().min(1).max(PROJECT_AUTOMATION_PORTAL_REPLY_MAX).optional(),
 });
 
+const zApproveSummarizeThreadPayload = z.strictObject({
+  taskId: z.string().uuid().optional(),
+  summaryText: z.string().trim().min(1).max(10000),
+});
+
 export const projectAutomationProposalApprove = defineCommand({
   name: 'projects.automation.proposal.approve',
   input: zProjectAutomationProposalDecideInput,
@@ -1586,6 +1610,9 @@ export const projectAutomationProposalApprove = defineCommand({
     }
 
     const payload = asRecord(existing.payload);
+    if (payload.needsVyGeneration === true) {
+      throw invalidProposal('Đề xuất tự động chưa được @Vy soạn nội dung chi tiết nên chưa thể duyệt áp dụng');
+    }
     let appliedCount = 0;
 
     switch (existing.action_type as ProjectAutomationProposalActionType) {
@@ -1657,7 +1684,12 @@ export const projectAutomationProposalApprove = defineCommand({
             });
           }
           appliedCount = 1;
-        } else if (targetTaskId) {
+        } else if (
+          targetTaskId &&
+          (parsed.data.priority !== undefined ||
+            parsed.data.issueType !== undefined ||
+            (parsed.data.labelIds !== undefined && parsed.data.labelIds.length > 0))
+        ) {
           await ctx.run('projects.task.set_metadata', {
             projectId: project.id,
             taskId: targetTaskId,
@@ -1667,7 +1699,7 @@ export const projectAutomationProposalApprove = defineCommand({
           });
           appliedCount = 1;
         } else {
-          appliedCount = 1;
+          throw invalidProposal('Thiếu công việc mục tiêu hoặc thuộc tính phân loại để áp dụng');
         }
         break;
       }
@@ -1688,24 +1720,51 @@ export const projectAutomationProposalApprove = defineCommand({
           });
           appliedCount = 1;
         } else {
-          appliedCount = 1;
+          throw invalidProposal('Thiếu phản hồi cổng khách hàng hoặc bản nháp cập nhật để áp dụng');
         }
         break;
       }
       case 'draft_release_notes': {
         const parsed = zApproveDraftUpdatePayload.safeParse(payload);
-        if (parsed.success && parsed.data.portalLinkId && parsed.data.title && parsed.data.bodyMd) {
-          await ctx.run('projects.portal.update.save_draft', {
-            portalLinkId: parsed.data.portalLinkId,
-            title: parsed.data.title,
-            bodyMd: parsed.data.bodyMd,
-            aiAssisted: true,
-          });
+        if (!parsed.success || !parsed.data.title || !parsed.data.bodyMd) {
+          throw invalidProposal('Thiếu tiêu đề hoặc nội dung ghi chú phát hành để lưu bản nháp');
         }
+        let portalLinkId = parsed.data.portalLinkId ?? null;
+        if (!portalLinkId) {
+          const activePortal = await ctx.trx
+            .selectFrom('ludy_projects.portal_link')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', project.id)
+            .where('revoked_at', 'is', null)
+            .where('expires_at', '>', ctx.now)
+            .orderBy('created_at', 'asc')
+            .orderBy('id', 'asc')
+            .executeTakeFirst();
+          portalLinkId = activePortal?.id ?? null;
+        }
+        if (!portalLinkId) {
+          throw invalidProposal('Dự án chưa có liên kết cổng khách hàng đang hoạt động để lưu ghi chú phát hành');
+        }
+        await ctx.run('projects.portal.update.save_draft', {
+          portalLinkId,
+          title: parsed.data.title,
+          bodyMd: parsed.data.bodyMd,
+          aiAssisted: true,
+        });
         appliedCount = 1;
         break;
       }
       case 'summarize_thread': {
+        const parsed = zApproveSummarizeThreadPayload.safeParse(payload);
+        const targetTaskId = parsed.success ? (parsed.data.taskId ?? existing.task_id) : existing.task_id;
+        if (!parsed.success || !targetTaskId) {
+          throw invalidProposal('Thiếu công việc mục tiêu hoặc nội dung tóm tắt để ghi nhận');
+        }
+        await ctx.run('kernel.task.comment', {
+          id: targetTaskId,
+          body: parsed.data.summaryText,
+        });
         appliedCount = 1;
         break;
       }
@@ -1986,7 +2045,7 @@ export const projectAutomationVySuggestSource = defineQuery({
   handler: async (ctx, input): Promise<ProjectAutomationVySuggestSource> => {
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
-    const [aiMeta, labelRows, bindingRow] = await Promise.all([
+    const [aiMeta, labelRows, bindingRow, portalLinkRow] = await Promise.all([
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
       ctx.trx
         .selectFrom('ludy_projects.project_label')
@@ -2000,6 +2059,16 @@ export const projectAutomationVySuggestSource = defineQuery({
         .select(['github_enabled', 'task_key_prefix'])
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_projects.portal_link')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('revoked_at', 'is', null)
+        .where('expires_at', '>', ctx.now)
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
         .executeTakeFirst(),
     ]);
 
@@ -2103,6 +2172,7 @@ export const projectAutomationVySuggestSource = defineQuery({
       labels: labelRows.map((l) => ({ id: l.id, name: l.name })),
       shippedTasks,
       portalFeedback,
+      portalLinkId: portalLinkRow?.id ?? null,
     };
   },
 });
@@ -2231,6 +2301,7 @@ export const projectAutomationDispatch = defineCommand({
       triggerEvent: ProjectAutomationTriggerEvent,
       targetTaskId: string | null,
       depth: number,
+      currentTriggerEventId: string,
     ): Promise<void> => {
       const rules = (await ctx.trx
         .selectFrom('ludy_projects.project_automation_rule')
@@ -2269,7 +2340,7 @@ export const projectAutomationDispatch = defineCommand({
           .select('id')
           .where('org_id', '=', ctx.orgId)
           .where('rule_id', '=', rule.id)
-          .where('trigger_event_id', '=', input.triggerEventId)
+          .where('trigger_event_id', '=', currentTriggerEventId)
           .executeTakeFirst();
         if (existingRun) continue;
 
@@ -2281,7 +2352,7 @@ export const projectAutomationDispatch = defineCommand({
             projectId: projectRow.id,
             ruleId: rule.id,
             taskId: taskState?.taskId ?? targetTaskId,
-            triggerEventId: input.triggerEventId,
+            triggerEventId: currentTriggerEventId,
             triggerEvent,
             depth: PROJECT_AUTOMATION_RECURSION_DEPTH_MAX,
             status: 'skipped',
@@ -2300,7 +2371,7 @@ export const projectAutomationDispatch = defineCommand({
             projectId: projectRow.id,
             ruleId: rule.id,
             taskId: taskState?.taskId ?? targetTaskId,
-            triggerEventId: input.triggerEventId,
+            triggerEventId: currentTriggerEventId,
             triggerEvent,
             depth,
             status: 'skipped',
@@ -2320,7 +2391,7 @@ export const projectAutomationDispatch = defineCommand({
             projectId: projectRow.id,
             ruleId: rule.id,
             taskId: taskState.taskId,
-            triggerEventId: input.triggerEventId,
+            triggerEventId: currentTriggerEventId,
             triggerEvent,
             depth,
             status: 'deferred_locked',
@@ -2545,7 +2616,7 @@ export const projectAutomationDispatch = defineCommand({
                   await notifyMembers(ctx, {
                     kind: 'projects.automation_alert',
                     users: [...recipients],
-                    key: `projects:auto:${rule.id}:${input.triggerEventId}`,
+                    key: `projects:auto:${rule.id}:${currentTriggerEventId}`,
                     subject: taskState
                       ? { type: 'kernel.task', id: taskState.taskId }
                       : { type: 'projects.project', id: projectRow.id },
@@ -2555,7 +2626,7 @@ export const projectAutomationDispatch = defineCommand({
                       ruleId: rule.id,
                       triggerEvent,
                     },
-                    eventId: input.triggerEventId,
+                    eventId: currentTriggerEventId,
                   });
                 }
                 executedActions.push('notify_member');
@@ -2638,7 +2709,7 @@ export const projectAutomationDispatch = defineCommand({
             projectId: projectRow.id,
             ruleId: rule.id,
             taskId: taskState?.taskId ?? targetTaskId,
-            triggerEventId: input.triggerEventId,
+            triggerEventId: currentTriggerEventId,
             triggerEvent,
             depth,
             status: 'failed',
@@ -2652,7 +2723,7 @@ export const projectAutomationDispatch = defineCommand({
           projectId: projectRow.id,
           ruleId: rule.id,
           taskId: taskState?.taskId ?? targetTaskId,
-          triggerEventId: input.triggerEventId,
+          triggerEventId: currentTriggerEventId,
           triggerEvent,
           depth,
           status: 'applied',
@@ -2707,15 +2778,25 @@ export const projectAutomationDispatch = defineCommand({
 
       if (depth < PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
         if (statusChangedByRule && targetTaskId) {
-          await runRulesForEvent('task.status_changed', targetTaskId, depth + 1);
+          await runRulesForEvent(
+            'task.status_changed',
+            targetTaskId,
+            depth + 1,
+            deriveChainedTriggerEventId(currentTriggerEventId, 'task.status_changed', targetTaskId, depth + 1),
+          );
         }
         if (priorityChangedByRule && targetTaskId) {
-          await runRulesForEvent('task.priority_changed', targetTaskId, depth + 1);
+          await runRulesForEvent(
+            'task.priority_changed',
+            targetTaskId,
+            depth + 1,
+            deriveChainedTriggerEventId(currentTriggerEventId, 'task.priority_changed', targetTaskId, depth + 1),
+          );
         }
       }
     };
 
-    await runRulesForEvent(input.triggerEvent, input.taskId ?? null, input.depth);
+    await runRulesForEvent(input.triggerEvent, input.taskId ?? null, input.depth, input.triggerEventId);
 
     if (
       input.triggerEvent === 'task.status_changed' &&
@@ -2741,7 +2822,12 @@ export const projectAutomationDispatch = defineCommand({
             .where('pt.parent_project_task_id', '=', parentPt.id)
             .execute();
           if (siblingStatuses.length > 0 && siblingStatuses.every((s) => s.status === 'done')) {
-            await runRulesForEvent('task.subtasks_all_done', parentPt.task_id, input.depth + 1);
+            await runRulesForEvent(
+              'task.subtasks_all_done',
+              parentPt.task_id,
+              input.depth + 1,
+              deriveChainedTriggerEventId(input.triggerEventId, 'task.subtasks_all_done', parentPt.task_id, input.depth + 1),
+            );
           }
         }
       }

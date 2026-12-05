@@ -614,15 +614,15 @@ CREATE POLICY project_automation_proposal_writer_delete ON ludy_projects.project
 CREATE INDEX IF NOT EXISTS project_task_overdue_automation_idx
   ON ludy_projects.project_task (org_id, project_id, task_id);
 
--- migration-lint: cross-module #6621: read open overdue tasks via ludy_kernel.task join for worker automation sweep, returning IDs only
+-- migration-lint: cross-module #6621: read open overdue tasks via ludy_kernel.task join for worker automation sweep, returning IDs and due timestamps only
 CREATE OR REPLACE FUNCTION ludy_projects.automation_overdue_due(p_limit integer DEFAULT 200)
-RETURNS TABLE (org_id uuid, project_id uuid, task_id uuid)
+RETURNS TABLE (org_id uuid, project_id uuid, task_id uuid, due timestamptz)
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT pt.org_id, pt.project_id, pt.task_id
+  SELECT pt.org_id, pt.project_id, pt.task_id, kt.due
     FROM ludy_projects.project_task pt
     JOIN ludy_projects.project p
       ON p.org_id = pt.org_id AND p.id = pt.project_id
