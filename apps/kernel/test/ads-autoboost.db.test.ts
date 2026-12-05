@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Automated Boost inside a monthly spending cap on PostgreSQL 17 (ads W6, #6511; owner decision 2026-12-04 "Làm, có trần chi tiêu"): an owner asks for a rule and another
+// eligible person approves it behind a second factor (the approval IS the approval of the spend, up to the cap); the system's run of one post then queues a launch with no proposal
+// of its own, and only as far as the database agrees (the rule is on, unexpired, its approval intact, no switch or kill switch holds, the amount is the frozen one, the month's cap
+// holds at the cap itself and not one unit above, once per post, two runs racing for the last of the cap queue and the second sees the first). Over the cap nothing is queued: the
+// draft waits for a person. Switching the rule off stops the next run and cancels what has not started. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run
+// makes its own database.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { AdsAutoboostRule, AdsAutoboostRuleView, AdsAutoboostRun } from '@ludy/kernel-contract';
+import { mintContextToken, Runtime } from '@ludy/kernel-runtime';
+import { addDays, adsCommands, adsQueries, autoboostRuleHash, todayIn } from '@ludy/mod-ads';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+const SYSTEM = { type: 'system' as const, component: 'ads' };
+const COPY = { headline: 'Giảm 20% cuối tuần', primaryText: 'Ghé quán hôm nay để nhận ưu đãi, bí mật qzk7373.' };
+const LINK = 'https://example.com/khuyen-mai';
+
+suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', () => {
+  const dbName = `ludy_test_ads_autoboost_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let workerPool: pg.Pool;
+  let rt: Runtime;
+  let worker: Runtime;
+  let db: Db;
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const, sessionId: randomUUID() });
+  const asMfa = (userId: string) => ({ ...asUser(userId), aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+  const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) => admin(async (c) => (await c.query<T>(text, params)).rows);
+  const person = async (name: string) => (await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@autoboost.test`, name: null })) as string;
+
+  interface Org {
+    orgId: string;
+    owner: string;
+    admin: string;
+    member: string;
+    viewer: string;
+    accountId: string;
+    pageId: string;
+  }
+  // An org with writing on, one ad account (VND, Ho Chi Minh time) turned on for writing, and an active Facebook Page. The switches are seeded as the admin with their guard off: they belong to
+  // their own commands, and this test is about the rule.
+  async function org(): Promise<Org> {
+    const owner = await person('owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
+    const [adm, member, viewer] = [await person('admin'), await person('member'), await person('viewer')];
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')", [orgId, adm, member, viewer]);
+    const connectionId = randomUUID();
+    const accountId = randomUUID();
+    const pageId = randomUUID();
+    await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Quảng cáo thử', $4)", [orgId, connectionId, `act-${randomUUID().slice(0, 8)}`, owner]);
+    await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'facebook_page', $3, 'Trang thử', $4)", [orgId, pageId, String(100_000_000 + Math.floor(Math.random() * 899_999_999)), owner]);
+    await rows("INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Tài khoản thử', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')", [orgId, accountId, connectionId, `act-${randomUUID().slice(0, 8)}`]);
+    // A launch needs a spend cap in force (no cap, no launch): the org's own, well above the rule's.
+    await rows("INSERT INTO ludy_ads.ad_spend_cap (org_id, id, scope, period, amount, currency, set_by) VALUES ($1, $2, 'org', 'daily', '1000000', 'VND', $4), ($1, $3, 'org', 'monthly', '50000000', 'VND', $4)", [orgId, randomUUID(), randomUUID(), owner]);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
+      await c.query('INSERT INTO ludy_ads.ad_org_setting (org_id, write_enabled, launches_blocked) VALUES ($1, true, false)', [orgId]);
+      await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true WHERE org_id = $1 AND id = $2', [orgId, accountId]);
+      await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
+      await c.query('COMMIT');
+    });
+    return { orgId, owner, admin: adm, member, viewer, accountId, pageId };
+  }
+
+  const rule = (o: Org, over: Partial<AdsAutoboostRule> = {}): AdsAutoboostRule => ({
+    adAccountId: o.accountId,
+    goal: 'traffic',
+    audience: 'vn_all',
+    pageConnectionId: o.pageId,
+    currency: 'VND',
+    monthlyCap: '1000000',
+    dailyBudget: '100000',
+    days: 3,
+    threshold: '2',
+    withinDays: 7,
+    ...over,
+  });
+  const request = (o: Org, who: string, over: Partial<AdsAutoboostRule> = {}) => rt.execute<{ proposalId: string }>('kernel.proposal.request', { command: 'ads.autoboost.enable', input: rule(o, over) }, { actor: asMfa(who), orgId: o.orgId });
+  const approve = (o: Org, who: string, proposalId: string) => rt.execute('kernel.proposal.approve', { id: proposalId, revision: 1 }, { actor: asMfa(who), orgId: o.orgId });
+  // The whole of turning a rule on: the owner asks, an admin approves with a second factor. Returns the rule's id.
+  async function enable(o: Org, over: Partial<AdsAutoboostRule> = {}): Promise<string> {
+    const made = await request(o, o.owner, over);
+    await approve(o, o.admin, made.proposalId);
+    const found = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    return found[0]?.id as string;
+  }
+  const runOne = (o: Org, ruleId: string, postId: string, over: Record<string, unknown> = {}) =>
+    worker.execute<AdsAutoboostRun>('ads.autoboost.run_one', { ruleId, postId, creative: COPY, linkUrl: LINK, ...over }, { actor: SYSTEM, orgId: o.orgId });
+  const disable = (o: Org, who: string) => rt.execute<{ disabled: boolean; launchesCancelled: number }>('ads.autoboost.disable', { adAccountId: o.accountId }, { actor: asUser(who), orgId: o.orgId });
+  const stateOf = (o: Org, who: string) => rt.query<AdsAutoboostRuleView[]>('ads.autoboost.state', {}, { actor: asUser(who), orgId: o.orgId });
+  const launchesOf = (o: Org) => rows<{ id: string; state: string; amount: string; daily_budget: string; start_on: string; end_on: string; proposal_id: string; autoboost_rule_id: string | null; stop_reason: string | null }>(
+    "SELECT id, state, amount::text, daily_budget::text, start_on::text, end_on::text, proposal_id, autoboost_rule_id, stop_reason FROM ludy_ads.ad_launch WHERE org_id = $1 ORDER BY id", [o.orgId]);
+  const tomorrow = () => addDays(todayIn('Asia/Ho_Chi_Minh', new Date()), 1);
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const login = (user: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = user;
+      u.password = password;
+      return u.toString();
+    };
+    pool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 6 });
+    db = createDb(pool);
+    workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 6 });
+    const registered = { commands: [...kernelCommands, ...adsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries] };
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(registered);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registered);
+  }, 300_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    await workerPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('asks like a cap: only the owner asks, nothing is stored until another person approves, and the approval freezes the rule under the hash the screen can recompute', async () => {
+    const o = await org();
+    // Members and viewers cannot ask, and an admin cannot ask either (a spend cap is the owner's).
+    for (const who of [o.member, o.viewer, o.admin]) await expect(request(o, who)).rejects.toMatchObject({ status: 403 });
+    const made = await request(o, o.owner);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1', [o.orgId])).toHaveLength(0);
+    // One question at a time.
+    await expect(request(o, o.owner)).rejects.toMatchObject({ code: 'ADS_REQUEST_OPEN' });
+    // The author does not approve her own request when someone else can.
+    await expect(approve(o, o.owner, made.proposalId)).rejects.toMatchObject({ status: 403 });
+    await approve(o, o.admin, made.proposalId);
+    const [stored] = await rows<{ enabled: boolean; rule_hash: string; approved_by: string; monthly_cap: string; daily_budget: string; days: number; objective: string; audience: string; page_connection_id: string; expiry_days: string; proposal_id: string }>(
+      `SELECT enabled, rule_hash, approved_by, monthly_cap::text, daily_budget::text, days, objective, audience, page_connection_id, round(extract(epoch FROM expires_at - approved_at) / 86400)::text AS expiry_days, proposal_id
+       FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1`,
+      [o.orgId],
+    );
+    expect(stored).toMatchObject({ enabled: true, approved_by: o.admin, monthly_cap: '1000000', daily_budget: '100000', days: 3, objective: 'traffic', audience: 'vn_all', page_connection_id: o.pageId, expiry_days: '90', proposal_id: made.proposalId });
+    // The database's hash of the frozen values is the one the module computes: the screen and the approval agree.
+    expect(stored?.rule_hash).toBe(autoboostRuleHash(rule(o)));
+    const [view] = await stateOf(o, o.owner);
+    expect(view).toMatchObject({ enabled: true, lapsed: false, goal: 'traffic', monthlyCap: '1000000', dailyBudget: '100000', days: 3, committedThisMonth: '0', roomThisMonth: '1000000', posts: [] });
+    expect(JSON.stringify(view)).not.toContain('sha256');
+    // Members and viewers do not read it; another org's owner does not see this org's rule.
+    for (const who of [o.member, o.viewer]) await expect(stateOf(o, who)).rejects.toMatchObject({ status: 403 });
+    const other = await org();
+    expect(await stateOf(other, other.owner)).toEqual([]);
+  });
+
+  it('refuses a rule the account cannot run: a cap below one boost, a daily budget finer than the currency, another currency, a Page that is not the org’s', async () => {
+    const o = await org();
+    await expect(request(o, o.owner, { monthlyCap: '200000' })).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_CAP_BELOW_BOOST' });
+    await expect(request(o, o.owner, { dailyBudget: '100000.5' })).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_DAILY_DECIMALS' });
+    await expect(request(o, o.owner, { currency: 'USD' })).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_CURRENCY' });
+    await expect(request(o, o.owner, { pageConnectionId: randomUUID() })).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_PAGE_NEEDED' });
+  });
+
+  it('queues a launch for a qualifying post with no proposal of its own: the frozen amount, tomorrow, the rule’s standing approval on the ledger row, once per post', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const post = randomUUID();
+    const got = await runOne(o, ruleId, post);
+    expect(got).toMatchObject({ outcome: 'launched', amount: '300000', currency: 'VND' });
+    const [launch] = await launchesOf(o);
+    expect(launch).toMatchObject({ state: 'queued', amount: '300000', daily_budget: '100000', start_on: tomorrow(), end_on: addDays(tomorrow(), 2), autoboost_rule_id: ruleId });
+    // The ledger row rides on the rule's own approved proposal, never on a proposal of its own.
+    const [stored] = await rows<{ proposal_id: string }>('SELECT proposal_id FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1', [o.orgId]);
+    expect(launch?.proposal_id).toBe(stored?.proposal_id);
+    expect(await rows("SELECT 1 FROM ludy_kernel.proposal WHERE org_id = $1 AND command = 'ads.campaign.launch'", [o.orgId])).toHaveLength(0);
+    const [draft] = await rows<{ status: string; origin: string; source_post_id: string; max_spend: string }>('SELECT status, origin, source_post_id, max_spend::text FROM ludy_ads.ad_campaign_draft WHERE org_id = $1', [o.orgId]);
+    expect(draft).toMatchObject({ status: 'approved', origin: 'human', source_post_id: post, max_spend: '300000' });
+    const [handled] = await rows<{ outcome: string; launch_id: string }>('SELECT outcome, launch_id FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, post]);
+    expect(handled).toMatchObject({ outcome: 'launched', launch_id: launch?.id });
+    // The launch job is triggered the way an approval triggers it.
+    expect(await rows("SELECT 1 FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'ads.launch.queued'", [o.orgId])).toHaveLength(1);
+    // Once per post: the same post again does nothing, and nothing of the post's words reached an audit row.
+    expect(await runOne(o, ruleId, post)).toEqual({ outcome: 'skipped', reason: 'already_handled' });
+    expect(await launchesOf(o)).toHaveLength(1);
+    const audit = await rows<{ detail: unknown }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command LIKE 'ads.autoboost.%'", [o.orgId]);
+    expect(JSON.stringify(audit)).not.toMatch(/qzk7373|Giảm 20/);
+    // The state says what the rule holds: a launch of three days, the days of this month counted in this month.
+    const [view] = await stateOf(o, o.owner);
+    expect(view?.posts).toEqual([expect.objectContaining({ postId: post, outcome: 'launched', amount: '300000' })]);
+    expect(Number(view?.committedThisMonth)).toBeGreaterThan(0);
+    expect(Number(view?.committedThisMonth) + Number(view?.roomThisMonth)).toBe(1_000_000);
+  });
+
+  it('holds the monthly cap at the cap and not one unit above: two one-day boosts fill a cap of two, the third waits for a person with its draft saved and nothing queued', async () => {
+    const o = await org();
+    // One day a boost, so a flight is always one month and the arithmetic does not depend on the date the test runs.
+    const ruleId = await enable(o, { days: 1, monthlyCap: '200000' });
+    const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()];
+    expect(await runOne(o, ruleId, a)).toMatchObject({ outcome: 'launched', amount: '100000' });
+    // Exactly at the cap it still passes.
+    expect(await runOne(o, ruleId, b)).toMatchObject({ outcome: 'launched', amount: '100000' });
+    const over = await runOne(o, ruleId, c);
+    expect(over).toMatchObject({ outcome: 'needs_approval', amount: '100000' });
+    expect(await launchesOf(o)).toHaveLength(2);
+    const [waiting] = await rows<{ status: string; proposal_id: string | null }>("SELECT status, proposal_id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2", [o.orgId, c]);
+    expect(waiting).toMatchObject({ status: 'draft', proposal_id: null });
+    const [row] = await rows<{ outcome: string; launch_id: string | null }>('SELECT outcome, launch_id FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, c]);
+    expect(row).toEqual({ outcome: 'needs_approval', launch_id: null });
+    const [view] = await stateOf(o, o.owner);
+    expect(view).toMatchObject({ committedThisMonth: '200000', roomThisMonth: '0' });
+    // The waiting draft is a draft like any other: a person submits it for approval the normal way.
+    const submitted = await rt.execute<{ proposalId: string }>('kernel.proposal.request', { command: 'ads.campaign.launch', input: { draftId: (await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, c]))[0]?.id } }, { actor: asMfa(o.owner), orgId: o.orgId });
+    expect(submitted.proposalId).toBeTruthy();
+    // A launch that is cancelled commits nothing any more: the room comes back.
+    await disable(o, o.owner);
+    expect((await launchesOf(o)).every((l) => l.state === 'cancelled')).toBe(true);
+  });
+
+  it('serialises two runs racing for the last of the cap: one launches, the other waits for a person; the same post twice launches once', async () => {
+    const o = await org();
+    const ruleId = await enable(o, { days: 1, monthlyCap: '100000' });
+    const [a, b] = [randomUUID(), randomUUID()];
+    const raced = await Promise.all([runOne(o, ruleId, a), runOne(o, ruleId, b)]);
+    expect(raced.map((r) => r.outcome).sort()).toEqual(['launched', 'needs_approval']);
+    expect(await launchesOf(o)).toHaveLength(1);
+    const o2 = await org();
+    const ruleId2 = await enable(o2, { days: 1, monthlyCap: '1000000' });
+    const same = randomUUID();
+    const twice = await Promise.all([runOne(o2, ruleId2, same), runOne(o2, ruleId2, same)]);
+    expect(twice.map((r) => r.outcome).sort()).toEqual(['launched', 'skipped']);
+    expect(await launchesOf(o2)).toHaveLength(1);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1', [o2.orgId])).toHaveLength(1);
+  });
+
+  it('is switched off by an owner or an admin and by nobody else: the next run does nothing and the launches that have not started are cancelled', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+    for (const who of [o.member, o.viewer]) await expect(disable(o, who)).rejects.toMatchObject({ status: 403 });
+    expect(await disable(o, o.admin)).toEqual({ disabled: true, launchesCancelled: 1 });
+    const [launch] = await launchesOf(o);
+    expect(launch).toMatchObject({ state: 'cancelled', stop_reason: 'switch_off' });
+    const [stored] = await rows<{ enabled: boolean; switched_off_by: string }>('SELECT enabled, switched_off_by FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1', [o.orgId]);
+    expect(stored).toEqual({ enabled: false, switched_off_by: o.admin });
+    expect(await runOne(o, ruleId, randomUUID())).toEqual({ outcome: 'skipped', reason: 'rule_off' });
+    expect(await launchesOf(o)).toHaveLength(1);
+    // Turning it on again is a new approval, never a quiet switch.
+    const made = await request(o, o.owner);
+    await approve(o, o.admin, made.proposalId);
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+  });
+
+  it('stops at the kill switch, at blocked launches and at an expired approval, and an approval is renewed by approving the same rule again', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    // The kill switch of the org (or of the ads module) stops the run at the database.
+    const [kill] = await rows<{ id: string }>("INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by) VALUES ($1, 'module', 'ads', 'test', $2) RETURNING id", [o.orgId, o.owner]);
+    expect(await runOne(o, ruleId, randomUUID())).toEqual({ outcome: 'skipped', reason: 'rule_off' });
+    await rows('UPDATE ludy_kernel.kill_switch SET released_by = $3, released_at = pg_catalog.now() WHERE org_id = $1 AND id = $2', [o.orgId, kill?.id, o.owner]);
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+    // Launches blocked by the org's switch (ads.pause_all).
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
+      await c.query('UPDATE ludy_ads.ad_org_setting SET launches_blocked = true WHERE org_id = $1', [o.orgId]);
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
+      await c.query('COMMIT');
+    });
+    expect(await runOne(o, ruleId, randomUUID())).toEqual({ outcome: 'skipped', reason: 'switches_off' });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
+      await c.query('UPDATE ludy_ads.ad_org_setting SET launches_blocked = false WHERE org_id = $1', [o.orgId]);
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
+      await c.query('COMMIT');
+    });
+    // An approval lapses after 90 days: run past it and nothing is queued.
+    await rows("UPDATE ludy_ads.ad_autoboost_rule SET expires_at = pg_catalog.now() - interval '1 minute' WHERE org_id = $1", [o.orgId]);
+    expect(await runOne(o, ruleId, randomUUID())).toEqual({ outcome: 'skipped', reason: 'rule_off' });
+    // It says so where the switch is: not enabled, lapsed.
+    expect((await stateOf(o, o.owner))[0]).toMatchObject({ enabled: false, lapsed: true });
+    // The same rule approved again renews it (the request is allowed once the approval has lapsed).
+    const again = await request(o, o.owner);
+    await approve(o, o.admin, again.proposalId);
+    const [renewed] = await rows<{ live: boolean }>('SELECT expires_at > pg_catalog.now() AS live FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1', [o.orgId]);
+    expect(renewed?.live).toBe(true);
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+    // While it is live and unchanged there is nothing to ask for.
+    await expect(request(o, o.owner)).rejects.toMatchObject({ code: 'ADS_AUTOBOOST_UNCHANGED' });
+  });
+
+  it('never launches words the AI reworded: the boost is saved as the AI’s draft and waits for a person, whatever room the cap has', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const post = randomUUID();
+    expect(await runOne(o, ruleId, post, { aiWorded: true })).toMatchObject({ outcome: 'needs_approval', amount: '300000' });
+    expect(await launchesOf(o)).toHaveLength(0);
+    const [draft] = await rows<{ status: string; origin: string; ai_fields: string[] }>('SELECT status, origin, ai_fields FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, post]);
+    expect(draft).toEqual({ status: 'draft', origin: 'ai', ai_fields: ['variants'] });
+  });
+
+  it('refuses in the database a launch whose draft the AI worded, even when the application would let it through', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const post = randomUUID();
+    expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });
+    const [launch] = await launchesOf(o);
+    const [draft] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, post]);
+    const authorizes = async (aiWorded: boolean) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+          if (aiWorded) {
+            // The draft's own guard freezes an approved draft, so the test swaps the words with that one trigger off (rolled back below): the question is what the launch guard's judge says of such a draft.
+            await c.query('ALTER TABLE ludy_ads.ad_campaign_draft DISABLE TRIGGER campaign_draft_guard');
+            await c.query("UPDATE ludy_ads.ad_campaign_draft SET origin = 'ai', ai_fields = ARRAY['variants']::text[] WHERE org_id = $1 AND id = $2", [o.orgId, draft?.id]);
+          }
+          const { rows: got } = await c.query<{ o_proposal: string | null }>(
+            'SELECT o_proposal FROM ludy_ads.autoboost_authorizes($1::uuid, $2::uuid, $3::uuid, $4, $5::numeric, $6::date, $7::date, $8::numeric, false)',
+            [ruleId, draft?.id, o.accountId, 'VND', '100000', launch?.start_on, launch?.end_on, '300000'],
+          );
+          return got[0]?.o_proposal ?? null;
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+    // The human draft of the rule's own boost is authorized; the same draft worded by the AI is not.
+    expect(await authorizes(false)).not.toBeNull();
+    expect(await authorizes(true)).toBeNull();
+  });
+
+  it('counts a launch the way the ledger does: one stopped before its objects are paused still holds its days, so the room does not come back early', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+    const start = tomorrow();
+    const end = addDays(start, 2);
+    const committed = () =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+          return (await c.query<{ n: string }>('SELECT ludy_ads.autoboost_committed($1::uuid, $2::date, $3::date)::text AS n', [ruleId, start, end])).rows[0]?.n;
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+    expect(await committed()).toBe('300000');
+    // The owner stops it on its first day: its commitment is cut to that day, but until the platform confirms the pause the ledger holds it to the end of its flight.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+      await c.query("UPDATE ludy_ads.ad_launch SET state = 'stopped', step = 'stopped', started_at = pg_catalog.now(), finished_at = pg_catalog.now(), commit_until = start_on, stop_reason = 'switch_off' WHERE org_id = $1", [o.orgId]);
+      await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+      await c.query('COMMIT');
+    });
+    expect(await committed()).toBe('300000');
+  });
+
+  it('follows its account to another legal entity: the cascade is never blocked by the rule or its post rows, and the rule stays readable and switchable there', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+    const [entity] = await rows<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh quảng cáo', 'branch', $2) RETURNING id", [o.orgId, o.owner]);
+    await rows('UPDATE ludy_ads.ad_account SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, o.accountId, entity?.id]);
+    const moved = await rows<{ r: string; p: string }>(
+      `SELECT (SELECT legal_entity_id::text FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1) AS r, (SELECT legal_entity_id::text FROM ludy_ads.ad_autoboost_post WHERE org_id = $1) AS p`,
+      [o.orgId],
+    );
+    expect(moved[0]).toEqual({ r: entity?.id, p: entity?.id });
+    expect((await stateOf(o, o.owner))[0]).toMatchObject({ id: ruleId });
+  });
+
+  it('refuses a user who writes a launch for a rule that is on, whatever the role', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    for (const who of [o.owner, o.admin]) {
+      await expect(
+        admin(async (c) => {
+          await c.query('BEGIN');
+          try {
+            const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', { userId: who, orgId: o.orgId, sessionId: null, aal: 'aal1', mfaAt: null });
+            await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, token]);
+            await c.query(
+              `INSERT INTO ludy_ads.ad_launch (org_id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, created_by, autoboost_rule_id)
+               VALUES ($1, $2, (SELECT legal_entity_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2), $3, $4, 'sha256:x', 'VND', '100000', $5::date, $5::date, '100000', $6, $7)`,
+              [o.orgId, o.accountId, randomUUID(), randomUUID(), tomorrow(), who, ruleId],
+            );
+          } finally {
+            await c.query('ROLLBACK').catch(() => undefined);
+          }
+        }),
+      ).rejects.toMatchObject({ code: '42501' });
+    }
+  });
+
+  it('is refused by the database outside the approved paths: a rule written without its approval, a launch for a rule that is off, and the system alone runs a post', async () => {
+    const o = await org();
+    // No tenant statement writes a rule that is on without the approved execution of its own proposal, whatever role runs it.
+    const contextual = async (statement: string, params: unknown[]) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+          await c.query(statement, params);
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+    await expect(
+      contextual(
+        `INSERT INTO ludy_ads.ad_autoboost_rule (org_id, ad_account_id, legal_entity_id, enabled, currency, monthly_cap, daily_budget, days, objective, audience, page_connection_id, threshold, within_days)
+         VALUES ($1, $2, (SELECT legal_entity_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2), true, 'VND', '1000000', '100000', 3, 'traffic', 'vn_all', $3, '2', 7)`,
+        [o.orgId, o.accountId, o.pageId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    // A user (and so a member or an agent acting as one) cannot run a post; only the system.
+    await expect(rt.execute('ads.autoboost.run_one', { ruleId: randomUUID(), postId: randomUUID(), creative: COPY, linkUrl: LINK }, { actor: asMfa(o.owner), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+    // A launch that names a rule, with no standing approval behind it, is refused at the ledger.
+    const ruleId = await enable(o);
+    await disable(o, o.owner);
+    await expect(
+      contextual(
+        `INSERT INTO ludy_ads.ad_launch (org_id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, created_by, autoboost_rule_id)
+         VALUES ($1, $2, (SELECT legal_entity_id FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2), $3, $4, 'sha256:x', 'VND', '100000', $5::date, $5::date, '100000', $6, $7)`,
+        [o.orgId, o.accountId, randomUUID(), randomUUID(), tomorrow(), o.owner, ruleId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+});

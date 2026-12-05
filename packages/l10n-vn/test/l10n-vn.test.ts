@@ -14,6 +14,7 @@ import {
   parseTaxCode,
   parseVatRate,
   reducedRateApplies,
+  reducedRateRunEnd,
   salesVatRatesOn,
   suggestDebitAccount,
   vatPercent,
@@ -259,6 +260,19 @@ describe('the VAT rates of a sales invoice on a date (#2505)', () => {
     expect(reducedRateApplies('2023-06-30')).toBe(false);
     expect(salesVatRatesOn('2026-11-05')).toEqual(['0%', '5%', '8%', '10%', 'KCT', 'KKKNT']);
     expect(salesVatRatesOn('2027-01-01')).toEqual(['0%', '5%', '10%', 'KCT', 'KKKNT']);
+  });
+
+  it('gives the end of the unbroken run of reduced-rate periods that covers a day, or null outside every period (#6639)', () => {
+    // 2025-01-01 to 2025-06-30 and 2025-07-01 to 2026-12-31 follow each other day by day, so a day of the first ends with the second.
+    expect(reducedRateRunEnd('2025-03-01')).toBe('2026-12-31');
+    expect(reducedRateRunEnd('2026-12-31')).toBe('2026-12-31');
+    expect(reducedRateRunEnd('2022-02-01')).toBe('2022-12-31');
+    // A gap (2023-01-01 to 2023-06-30) ends a run; a day in it, and any day after the last period, has none.
+    expect(reducedRateRunEnd('2022-12-31')).toBe('2022-12-31');
+    expect(reducedRateRunEnd('2023-03-15')).toBeNull();
+    expect(reducedRateRunEnd('2027-01-01')).toBeNull();
+    // It agrees with reducedRateApplies on every day around the last end.
+    for (const day of ['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02']) expect(reducedRateRunEnd(day) !== null, day).toBe(reducedRateApplies(day));
   });
 
   it('writes a plain rate or an exemption as it is printed, and nothing else', () => {

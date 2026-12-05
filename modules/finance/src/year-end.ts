@@ -9,6 +9,7 @@ import { zFinanceYearEndInput, type FinanceYearEndInput, type TaxObligation, typ
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { RETURN_OBLIGATION, buildYearEnd, openAssetMonths, yearLast, yearStart, type YearEndReads } from './domain/year-end.ts';
+import { countUnregisteredAssetLines } from './fixed-assets.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
@@ -141,6 +142,7 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
     household,
     balances: await balancesToReview(ctx, entity, input.year, fyEndMonth),
     assetMonthsOpen: await assetMonthsOpen(ctx, entity, input.year, today, fyEndMonth),
+    unregisteredAssets: await countUnregisteredAssetLines(ctx, entity, yearLast(input.year, fyEndMonth)),
     stockKept: stock.kept,
     stockCounted: stock.counted,
     closed: household ? false : await isClosed(ctx, input.year, entity, fyEndMonth),

@@ -22,6 +22,22 @@ const NOT_SHOWN: Record<string, string> = {
   // The revision of its own sent-back Social or Email campaign draft that an AI app makes over MCP (#6510, #6590): the refusals answer a connected app, and no screen sends that command.
   DRAFT_NOT_REVISABLE: 'mcp draft revise',
   DRAFT_NOT_SENT_BACK: 'mcp draft revise',
+  // The automated Boost (W6, #6511): slice 1 has no screen that sends its commands (the sweep runs ads.autoboost.run_one as the system, the card that turns the rule on is slice 2, #6539, which
+  // words these codes), so they keep the kernel's own text.
+  ADS_AUTOBOOST_ACCOUNT_NOT_READY: 'ads autoboost',
+  ADS_AUTOBOOST_ACCOUNT_OFF: 'ads autoboost',
+  ADS_AUTOBOOST_BLOCKED: 'ads autoboost',
+  ADS_AUTOBOOST_CAP_BELOW_BOOST: 'ads autoboost',
+  ADS_AUTOBOOST_CHANGED: 'ads autoboost',
+  ADS_AUTOBOOST_CURRENCY: 'ads autoboost',
+  ADS_AUTOBOOST_DAILY_DECIMALS: 'ads autoboost',
+  ADS_AUTOBOOST_NOT_FOUND: 'ads autoboost',
+  ADS_AUTOBOOST_OFF: 'ads autoboost',
+  ADS_AUTOBOOST_PAGE_NEEDED: 'ads autoboost',
+  ADS_AUTOBOOST_UNCHANGED: 'ads autoboost',
+  // The revision of its own sent-back Social draft that an AI app makes over MCP (#6510): the refusals answer a connected app, and no screen sends that command.
+  DRAFT_NOT_REVISABLE: 'mcp social draft revise',
+  DRAFT_NOT_SENT_BACK: 'mcp social draft revise',
   CHANNEL_REPEATED: 'mcp social draft revise',
   NOTHING_TO_REVISE: 'mcp draft revise',
   // The check against the firm's MISA catalogue (#4112): the worker's record of a check, which no screen sends.

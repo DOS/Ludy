@@ -14,6 +14,8 @@ export type NotGranted = undefined;
 
 export interface LudyAdsSchema {
   'ludy_ads.ad_account': AdsAdAccountTable;
+  'ludy_ads.ad_autoboost_post': AdsAdAutoboostPostTable;
+  'ludy_ads.ad_autoboost_rule': AdsAdAutoboostRuleTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
   'ludy_ads.ad_flag_setting': AdsAdFlagSettingTable;
@@ -471,6 +473,48 @@ export interface AdsAdAccountTable {
   write_granted_by_hash: string | null;
 }
 
+/** ludy_ads.ad_autoboost_post */
+export interface AdsAdAutoboostPostTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  rule_id: ColumnType<string, string, NotGranted>;
+  ad_account_id: ColumnType<string, string, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  post_id: ColumnType<string, string, NotGranted>;
+  outcome: ColumnType<string, string, NotGranted>;
+  draft_id: ColumnType<string | null, string | null, NotGranted>;
+  launch_id: string | null;
+  amount: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_ads.ad_autoboost_rule */
+export interface AdsAdAutoboostRuleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  ad_account_id: ColumnType<string, string, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  enabled: Generated<boolean>;
+  currency: string;
+  monthly_cap: string;
+  daily_budget: string;
+  days: number;
+  objective: string;
+  audience: string;
+  page_connection_id: string;
+  threshold: string;
+  within_days: number;
+  rule_hash: string | null;
+  proposal_id: string | null;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  switched_off_by: string | null;
+  switched_off_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_ads.ad_campaign_draft */
 export interface AdsAdCampaignDraftTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -563,6 +607,7 @@ export interface AdsAdLaunchTable {
   wind_down_code: ColumnType<string | null, string | null, NotGranted>;
   retry_requested_at: ColumnType<Date | null, Date | string | null, NotGranted>;
   retry_requested_by: ColumnType<string | null, string | null, NotGranted>;
+  autoboost_rule_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_ads.ad_manage_change */

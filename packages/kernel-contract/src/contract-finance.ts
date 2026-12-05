@@ -290,7 +290,7 @@ import {
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
 import { zCashVoucherPage, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
-import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd } from './fixed-asset.ts';
+import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
 import {
@@ -1018,6 +1018,8 @@ export const financeContractParts = {
   // GET /api/export/fixed-assets.xlsx. A retry with the same idempotencyKey returns the first result.
   fixedAssets: {
     list: oc.input(zLegalEntityChoice.optional()).output(z.array(zFixedAsset)),
+    // The purchase lines of the entity booked to 211, 213 or 242 that no register entry names (#6641): what to enter next, each with the line's cost and account. Every member reads it, as the register.
+    unregistered: oc.input(zLegalEntityChoice.optional()).output(zUnregisteredAssets),
     create: oc.input(zFixedAssetCreate.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
     end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
   },

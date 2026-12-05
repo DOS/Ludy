@@ -114,7 +114,7 @@ export function rows(
 }
 
 // The draft's plan fields as the contract names them.
-function planOf(row: DraftRow): AdsCampaignPlanDraft {
+export function planOf(row: DraftRow): AdsCampaignPlanDraft {
   return {
     name: row.name,
     objective: row.objective as AdsCampaignPlanDraft['objective'],
@@ -152,7 +152,7 @@ export async function contextBase(ctx: Db, accountId: string): Promise<ContextBa
   return { writeEnabled: setting?.write_enabled ?? false, launchesBlocked: setting?.launches_blocked ?? false, caps: [...latest.values()] };
 }
 
-async function planContext(ctx: Db, account: { id: string; currency: string | null; timeZone: string | null; writeEnabled: boolean }, pageConnectionId: string | null | undefined, now: Date, known?: ContextBase): Promise<PlanContext> {
+export async function planContext(ctx: Db, account: { id: string; currency: string | null; timeZone: string | null; writeEnabled: boolean }, pageConnectionId: string | null | undefined, now: Date, known?: ContextBase): Promise<PlanContext> {
   const base = known ?? (await contextBase(ctx, account.id));
   let pageOk: boolean | null = null;
   if (pageConnectionId) {

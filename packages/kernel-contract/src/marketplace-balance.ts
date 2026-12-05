@@ -79,6 +79,9 @@ export const zMarketplaceSettlementToPost = z.object({
   // The months (YYYY-MM) of a settlement that has its delivery days but whose sales have no VAT rate row for the day they were delivered (#4303 S3b): it waits, with nothing to ask for, until the rate is
   // entered in Settings (Kế toán). Empty when every day has a row (or the entity is not on the deduction method).
   waitingVatMonths: z.array(zMonth),
+  // The months (YYYY-MM) with a piece delivered on a day whose rate in force is 8% while the reduced-rate period does not cover that day (#6639): a line on the screen, never blocking (the person decides whether
+  // to add the rate row). Present only when there is such a month.
+  reducedRateOutsideMonths: z.array(zMonth).optional(),
   // Set when delivery months span an accounting regime or chart-version switch, so the screen explains why the settlement cannot be posted in one voucher (#5443, #5337).
   spansBooksSwitch: z.boolean().optional(),
   // A proposal for it already waits in the Inbox: the screen links to it instead of offering a second request.

@@ -52,7 +52,7 @@ export function oauthRedirectUri(origin: string): string {
 // Starts a sign-in: keeps what the callback needs, and returns the address of the provider's authorize endpoint.
 export async function startOauthLogin(
   config: OauthSignInConfig,
-  deps: { origin: string; returnPath: string; storage: HostedStorage; now?: () => number; token?: () => string },
+  deps: { origin: string; returnPath: string; storage: HostedStorage; now?: () => number; token?: () => string; prompt?: 'login' },
 ): Promise<string> {
   const token = deps.token ?? randomToken;
   const state = token();
@@ -70,6 +70,7 @@ export async function startOauthLogin(
   target.searchParams.set('state', state);
   target.searchParams.set('code_challenge', await pkceChallenge(verifier));
   target.searchParams.set('code_challenge_method', 'S256');
+  if (deps.prompt) target.searchParams.set('prompt', deps.prompt);
   return target.toString();
 }
 

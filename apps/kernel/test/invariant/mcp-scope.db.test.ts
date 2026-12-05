@@ -185,6 +185,13 @@ const EMAIL_READS: readonly string[] = [
   'email.mcp.campaign_results:ludy.read',
 ];
 
+// The contact timeline read for Dy (#6625, epic #3857; owner decision 2026-12-05, "yes to all four"), step 0 of the landing: this list lets the name in before its query exists, so the base
+// copy of this test does not reject it in the next PR (it lets a name in and does not require it). Runtime registers it under `ludy.read` (owner/admin company grant only); the MCP endpoint
+// offers and dispatches it only when the grant holds `ludy.engage.write` (read-only and member-bound grants are refused). `kernel.mcp.party_timeline` returns a bounded allowlist of non-sensitive
+// org activity rows for the party (id, at, kind, plainLine summary, actorType, actorOrigin), all marked tainted; never sensitive/private notes, member emails/names, or another org's records.
+// Projection pins land under test/invariant/ with the query; it graduates into REACHABLE once registered.
+const PARTY_READS: readonly string[] = ['kernel.mcp.party_timeline:ludy.read'];
+
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
 // The second command is the narrow revision of an AI draft a person sent back (#6510, owner decision 2026-12-04, "Cho sửa, phạm vi hẹp"; docs/plan/social.md section 3.8), under the same scope, no new one: the database lets
@@ -294,7 +301,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !PARTY_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);

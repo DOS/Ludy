@@ -46,7 +46,7 @@ import {
   type VatPeriod,
 } from './domain/vat-return.ts';
 import { legalEntityNotAllowed, resolveLegalEntity } from './legal-entity.ts';
-import { needsPaymentCheck, nonCashThreshold, paymentMethodKind, type PaymentMethodKind } from './domain/non-cash-payment.ts';
+import { findPaymentChecks, needsPaymentCheck, nonCashThreshold, paymentMethodKind, type PaymentCheckReason, type PaymentMethodKind } from './domain/non-cash-payment.ts';
 import { HtkkAmountError, form01XmlValues } from './domain/vat-01gtgt-xml.ts';
 import { salesNumberGaps, type SalesNumberGaps } from './domain/number-gaps.ts';
 
@@ -91,7 +91,7 @@ export interface VatSide {
   totals: SideTotals;
 }
 
-// An input invoice that needs proof of non-cash payment before its VAT is deducted (#917), with the accountant's mark.
+// An input invoice that needs proof of non-cash payment before its VAT is deducted (#917, #6646), with the accountant's mark.
 export interface VatPaymentCheck {
   documentId: string;
   paymentMethod: string | null;
@@ -99,6 +99,7 @@ export interface VatPaymentCheck {
   threshold: Money;
   total: Money;
   vatAmount: Money;
+  reason: PaymentCheckReason;
   mark: { outcome: 'paid_by_bank' | 'not_deductible'; voucherId: string | null; note: string | null; markedAt: string } | null;
 }
 
@@ -382,14 +383,24 @@ function toMarksMap(rows: readonly CheckMarkRow[]): Map<string, CheckMark> {
   return marks;
 }
 
-// The input invoices of the period that need proof of non-cash payment, and the [25] they leave (#917).
+// The input invoices of the period that need proof of non-cash payment, and the [25] they leave (#917, #6646).
 function paymentChecks(input: PeriodInvoice[], marks: Map<string, CheckMark>, vat24: Money): VatPaymentChecks {
+  const flagged = findPaymentChecks(
+    input.map(({ view, paymentMethod }) => ({
+      id: view.id,
+      issueDate: view.issueDate,
+      total: view.total,
+      paymentMethod,
+      sellerTaxCode: view.partyTaxCode,
+    })),
+  );
   const items: VatPaymentCheck[] = [];
   let atRisk = money(0);
   let notDeductible = money(0);
   let unchecked = 0;
   for (const { view, paymentMethod } of input) {
-    if (!needsPaymentCheck({ issueDate: view.issueDate, total: view.total, paymentMethod })) continue;
+    const reason = flagged.get(view.id);
+    if (!reason) continue;
     const mark = marks.get(view.id) ?? null;
     if (mark?.outcome !== 'paid_by_bank') atRisk = atRisk.plus(money(view.vatAmount));
     if (mark?.outcome === 'not_deductible') notDeductible = notDeductible.plus(money(view.vatAmount));
@@ -405,6 +416,7 @@ function paymentChecks(input: PeriodInvoice[], marks: Map<string, CheckMark>, va
       threshold: nonCashThreshold(view.issueDate).amount,
       total: view.total,
       vatAmount: view.vatAmount,
+      reason,
       mark,
     });
   }
@@ -1177,7 +1189,8 @@ export const vatPaymentMark = defineCommand({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới đánh dấu được hóa đơn');
     const doc = await ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
-      .select(['d.id', 'd.direction', 'd.invoice_date', 'd.total', 'd.payment_method', 'd.legal_entity_id'])
+      .leftJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
+      .select(['d.id', 'd.direction', 'd.invoice_date', 'd.total', 'd.payment_method', 'd.legal_entity_id', 'p.tax_code'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.documentId)
       .where(({ not, exists, selectFrom }) =>
@@ -1189,7 +1202,39 @@ export const vatPaymentMark = defineCommand({
       )
       .executeTakeFirst();
     if (!doc || doc.direction !== 'purchase') throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy hóa đơn mua vào');
-    if (!needsPaymentCheck({ issueDate: doc.invoice_date, total: doc.total, paymentMethod: doc.payment_method })) {
+    let flagged = needsPaymentCheck({ issueDate: doc.invoice_date, total: doc.total, paymentMethod: doc.payment_method });
+    if (!flagged && paymentMethodKind(doc.payment_method) !== 'bank') {
+      const sellerTaxCode = doc.tax_code?.trim() ?? '';
+      if (sellerTaxCode.length > 0) {
+        const siblings = await ctx.trx
+          .selectFrom('ludy_finance.purchase_document as s')
+          .innerJoin('ludy_kernel.party as sp', (join) => join.onRef('sp.org_id', '=', 's.org_id').onRef('sp.id', '=', 's.party_id'))
+          .select(['s.id', 's.invoice_date', 's.total', 's.payment_method', 'sp.tax_code'])
+          .where('s.org_id', '=', ctx.orgId)
+          .where('s.legal_entity_id', '=', doc.legal_entity_id)
+          .where('s.direction', '=', 'purchase')
+          .where('s.invoice_date', '=', doc.invoice_date)
+          .where(sql<boolean>`pg_catalog.btrim(sp.tax_code) = ${sellerTaxCode}`)
+          .where(({ not, exists, selectFrom }) =>
+            not(
+              exists(
+                selectFrom('ludy_finance.purchase_document_void as v').select('v.document_id').whereRef('v.org_id', '=', 's.org_id').whereRef('v.document_id', '=', 's.id'),
+              ),
+            ),
+          )
+          .execute();
+        flagged = findPaymentChecks(
+          siblings.map((s) => ({
+            id: s.id,
+            issueDate: s.invoice_date,
+            total: s.total,
+            paymentMethod: s.payment_method,
+            sellerTaxCode: s.tax_code,
+          })),
+        ).has(doc.id);
+      }
+    }
+    if (!flagged) {
       throw new DomainError('NOT_FLAGGED', 409, 'Hóa đơn này không cần kiểm tra chứng từ thanh toán không dùng tiền mặt');
     }
     const voucherId = input.voucherId ?? null;
