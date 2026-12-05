@@ -516,7 +516,7 @@ export function ProjectCustomFieldsDialog({
             <DialogTitle className="flex items-center justify-between gap-2">
               <span>{t('customFields.dialogTitle')}</span>
               <Badge variant="outline" className="tabular-nums" data-testid="custom-fields-cap-badge">
-                {t('customFields.capBadge', { count: activeCount, max: PROJECT_CUSTOM_FIELDS_MAX })}
+                {t('customFields.capBadge', { count: String(activeCount), max: String(PROJECT_CUSTOM_FIELDS_MAX) })}
               </Badge>
             </DialogTitle>
             <DialogDescription>{t('customFields.dialogDesc')}</DialogDescription>

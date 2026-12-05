@@ -1847,7 +1847,7 @@ const projectCustomFieldOptionsRedact = (probe: Probe, column: RawBuilder<unknow
                 pg_catalog.to_jsonb(
                   COALESCE(
                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`opt.elem ->> 'label'`, mark)}, ${PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX}::int)), ''),
-                    ${mark}
+                    ${mark}::text
                   )
                 )
               )
@@ -1862,7 +1862,7 @@ const projectCustomFieldOptionsRedact = (probe: Probe, column: RawBuilder<unknow
     )
     SELECT CASE
              WHEN pg_catalog.octet_length(next_opts::text) <= ${PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES}::int THEN next_opts
-             ELSE pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('key', 'redacted', 'label', ${mark}, 'colorToken', 'neutral'))
+             ELSE pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('key', 'redacted', 'label', ${mark}::text, 'colorToken', 'neutral'))
            END
       FROM redacted_opts
   )`;
