@@ -60,6 +60,11 @@ const captureDrafts = createCaptureDraftStore();
 const activeTab = createActiveTabTracker();
 const concurrency = createPopupConcurrency();
 
+function resetDiscardState(): void {
+  confirmDiscardId = null;
+  discardBusyId = null;
+}
+
 function clearTicker(): void {
   clearInterval(ticker);
   ticker = undefined;
@@ -356,6 +361,7 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
         ...(done.tokenId ? { tokenId: done.tokenId } : {}),
       });
       captureDrafts.syncState(next);
+      resetDiscardState();
       await saveState(area, next);
       notice = '';
     }
@@ -378,7 +384,10 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
       void (async () => {
         const current = await loadState(area);
         const next = { ...current, activeOrg: picker.value };
-        if (next.activeOrg !== current.activeOrg) notice = '';
+        if (next.activeOrg !== current.activeOrg) {
+          notice = '';
+          resetDiscardState();
+        }
         captureDrafts.syncState(next);
         await saveState(area, next);
         await render();
@@ -405,6 +414,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
             void (async () => {
               const current = await loadState(area);
               captureDrafts.clearScope(current.apiAddress, account.orgId);
+              resetDiscardState();
               notice = '';
               const next = withoutAccount(current, account.orgId);
               captureDrafts.syncState(next);
@@ -437,8 +447,10 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
     // A token the server no longer accepts is dropped here, so the member signs in again; rebuild from the signed-out state immediately so stale tokenId cannot leak banners (#4725).
     if (error instanceof LudyError && error.status === 401) {
       captureDrafts.clearScope(state.apiAddress, account.orgId);
+      resetDiscardState();
       const next = withoutAccount(await loadState(area), account.orgId);
       captureDrafts.syncState(next);
+      resetDiscardState();
       await saveState(area, next);
       if (!STOP_NOTICES.has(notice)) notice = T.loadFailed;
       if (activeAccount(next)) return await signedInView(next, onMount);
@@ -446,7 +458,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
       return [...recovery.nodes, ...signInView(next)];
     }
     meTransientError = true;
-    if (!STOP_NOTICES.has(notice)) notice = T.loadFailedTransient;
+    if (!STOP_NOTICES.has(notice) && notice !== T.signingIn) notice = T.loadFailedTransient;
   }
   const recovery = await renderRecoveryBanners(state, me, onMount, account.token);
   out.push(...recovery.nodes);
@@ -1282,11 +1294,13 @@ async function confirmDiscardRecording(client: ReturnType<typeof createClient>, 
     await reportEnded(client, meta);
     await store.remove(meta.id);
     await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
+  } catch {
+    // Keep recovery graceful so IndexedDB errors do not strand disabled confirmation buttons.
   } finally {
     if (discardBusyId === meta.id) discardBusyId = null;
     if (confirmDiscardId === meta.id) confirmDiscardId = null;
+    await render();
   }
-  await render();
 }
 
 async function pendingView(state: State, me: Me, token: string): Promise<Node[]> {
@@ -1355,10 +1369,11 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                   'button',
                   {
                     class: 'btn-secondary btn-sm',
+                    id: `pending-confirm-cancel-${meta.id}`,
                     disabled: isBusy,
                     onclick: () => {
                       confirmDiscardId = null;
-                      void render();
+                      void render().then(() => document.getElementById(`pending-discard-${meta.id}`)?.focus());
                     },
                   },
                   T.discardCancel,
@@ -1388,10 +1403,11 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                 'button',
                 {
                   class: 'btn-outline btn-sm',
+                  id: `pending-discard-${meta.id}`,
                   disabled: isBusy,
                   onclick: () => {
                     confirmDiscardId = meta.id;
-                    void render();
+                    void render().then(() => document.getElementById(`pending-confirm-cancel-${meta.id}`)?.focus());
                   },
                 },
                 T.discard,

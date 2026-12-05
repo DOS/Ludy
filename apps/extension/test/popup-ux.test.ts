@@ -198,6 +198,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
     meHandler?: () => Promise<Response>;
     initialPermissions?: string[];
     initialEnabled?: Record<string, boolean>;
+    failRemove?: boolean;
     pendingRecordings?: Array<{
       id: string;
       scope: string;
@@ -277,6 +278,10 @@ describe('popup UX & accessibility fixes (#6545)', () => {
                   return req;
                 },
                 delete: (key: unknown) => {
+                  if (opts.failRemove) {
+                    queueMicrotask(() => tx.onerror?.());
+                    return;
+                  }
                   if (name === 'recordings' && typeof key === 'string') {
                     removedIds.push(key);
                     const idx = pendingItems.findIndex((m) => m.id === key);
@@ -409,15 +414,17 @@ describe('popup UX & accessibility fixes (#6545)', () => {
         expect(ui.buttonsNamed(VIETNAMESE.discardConfirmAction)).toHaveLength(1);
         expect(ui.buttonsNamed(VIETNAMESE.discardCancel)).toHaveLength(1);
       });
+      expect(ui.getActiveElement()?.id).toBe('pending-confirm-cancel-rec-1');
       expect(ui.root.textContentValue()).toContain(VIETNAMESE.discardConfirm);
       expect(ui.removedIds).toEqual([]);
       expect(ui.stoppedMeetingIds).toEqual([]);
 
-      // Step 2a: clicking Keep cancels without deleting.
+      // Step 2a: clicking Keep cancels without deleting and returns focus to Discard.
       ui.buttonsNamed(VIETNAMESE.discardCancel)[0]!.click();
       await waitForUi(() => {
         expect(ui.buttonsNamed(VIETNAMESE.discard)).toHaveLength(1);
       });
+      expect(ui.getActiveElement()?.id).toBe('pending-discard-rec-1');
       expect(ui.removedIds).toEqual([]);
       expect(ui.stoppedMeetingIds).toEqual([]);
 
@@ -434,6 +441,43 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       expect(ui.root.textContentValue()).not.toContain('Cuộc họp quan trọng');
     } finally {
       await ui.cleanup();
+    }
+
+    // Step 3: IndexedDB delete failure resets busy/confirm state cleanly without stranding disabled buttons.
+    const failUi = await mountPopup({
+      failRemove: true,
+      pendingRecordings: [
+        {
+          id: 'rec-fail',
+          scope: 'org1',
+          address: 'https://api.ludy.vn',
+          tokenId: 'tok-1',
+          meetingId: 'mtg-fail',
+          title: 'Cuộc họp lỗi xóa',
+          kind: 'audio',
+          mimeType: 'audio/webm',
+          startedAt: Date.now() - 60_000,
+          elapsedMs: 15_000,
+          chunkCount: 1,
+          updatedAt: Date.now() - 15_000,
+        },
+      ],
+    });
+    try {
+      await waitForUi(() => {
+        expect(failUi.buttonsNamed(VIETNAMESE.discard)).toHaveLength(1);
+      });
+      failUi.buttonsNamed(VIETNAMESE.discard)[0]!.click();
+      await waitForUi(() => {
+        expect(failUi.buttonsNamed(VIETNAMESE.discardConfirmAction)).toHaveLength(1);
+      });
+      failUi.buttonsNamed(VIETNAMESE.discardConfirmAction)[0]!.click();
+      await waitForUi(() => {
+        expect(failUi.buttonsNamed(VIETNAMESE.discard)).toHaveLength(1);
+      });
+      expect(failUi.buttonsNamed(VIETNAMESE.discard)[0]!.disabled).toBe(false);
+    } finally {
+      await failUi.cleanup();
     }
   });
 
