@@ -271,18 +271,19 @@ export const transcriptMergeLines = defineCommand({
     }
     const firstFloor = Math.floor(Number(first.start_seconds));
     const secondFloor = Math.floor(Number(second.start_seconds));
-    if (secondFloor !== firstFloor) {
+    if (secondFloor > firstFloor) {
       const chapter = await ctx.trx
         .selectFrom('ludy_meetings.meeting_chapter')
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('meeting_id', '=', input.meetingId)
         .where('stage', '=', 'draft')
-        .where('start_seconds', '=', secondFloor)
+        .where('start_seconds', '>', firstFloor)
+        .where('start_seconds', '<=', secondFloor)
         .limit(1)
         .executeTakeFirst();
       if (chapter) {
-        throw new DomainError('TRANSCRIPT_MERGE_CHAPTER_ANCHOR', 409, 'A draft chapter starts at the second line; move or remove that chapter before merging');
+        throw new DomainError('TRANSCRIPT_MERGE_CHAPTER_ANCHOR', 409, 'A draft chapter starts inside the merged span; move or remove that chapter before merging');
       }
     }
     const mergedText = `${first.text.trim()} ${second.text.trim()}`.trim();
@@ -292,7 +293,10 @@ export const transcriptMergeLines = defineCommand({
     const startSecondsStr = first.start_seconds;
     const endSecondsStr = Number(second.end_seconds) >= Number(first.end_seconds) ? second.end_seconds : first.end_seconds;
     const mergedSource = first.source !== 'ludy' ? first.source : second.source;
-    const mergedSourceRunId = first.source_run_id ?? second.source_run_id ?? null;
+    const mergedSourceRunId =
+      (first.source === mergedSource ? first.source_run_id : null) ??
+      (second.source === mergedSource ? second.source_run_id : null) ??
+      null;
     // The taint trigger requires tainted = true whenever source !== 'ludy' or source_run_id IS NOT NULL on INSERT.
     const mergedTainted = first.tainted || second.tainted || mergedSource !== 'ludy' || mergedSourceRunId !== null;
     const deleted = await ctx.trx

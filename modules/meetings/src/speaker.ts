@@ -65,20 +65,9 @@ export const speakerName = defineCommand({
     if ([...labels].some((l) => l !== input.label && plainName(l) === plainName(nextName)) && input.confirmMerge !== true) {
       throw new DomainError('SPEAKER_NAME_TAKEN', 409, 'Another speaker of this meeting already has this name');
     }
-    const { rows: detected } = await sql<{ label_adds_pii: boolean }>`
-      SELECT
-        (SELECT count(*)::int FROM ludy_kernel.text_detect(${nextName}::text))
-        > (SELECT count(*)::int FROM ludy_kernel.text_detect(${input.label}::text)) AS label_adds_pii`.execute(ctx.trx);
-    if (detected[0]?.label_adds_pii) {
-      throw new DomainError(
-        'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA',
-        422,
-        'Corrected text cannot add new personal data such as an email, phone number, or ID number',
-      );
-    }
     const targets = await ctx.trx
       .selectFrom('ludy_meetings.transcript_segment')
-      .select('id')
+      .select(['id', 'speaker_label'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .where('stage', '=', 'draft')
@@ -87,6 +76,18 @@ export const speakerName = defineCommand({
       .forUpdate()
       .execute();
     if (targets.length === 0) throw new DomainError('SPEAKER_LABEL_GONE', 409, 'No draft line has this speaker any more');
+    const storedLabel = targets[0]!.speaker_label;
+    const { rows: detected } = await sql<{ label_adds_pii: boolean }>`
+      SELECT
+        (SELECT count(*)::int FROM ludy_kernel.text_detect(${nextName}::text))
+        > (SELECT count(*)::int FROM ludy_kernel.text_detect(${storedLabel}::text)) AS label_adds_pii`.execute(ctx.trx);
+    if (detected[0]?.label_adds_pii) {
+      throw new DomainError(
+        'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA',
+        422,
+        'Corrected text cannot add new personal data such as an email, phone number, or ID number',
+      );
+    }
     const targetIds = targets.map((row) => row.id);
     const renamed = await ctx.trx
       .updateTable('ludy_meetings.transcript_segment')

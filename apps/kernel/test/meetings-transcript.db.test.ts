@@ -597,5 +597,54 @@ suite('the meeting transcript (#2578, M4a)', () => {
     });
     expect(sharedBlocked.status).toBe(409);
     expect(sharedBlocked.body.code).toBe('TRANSCRIPT_MERGE_CHAPTER_ANCHOR');
+
+    // Draft chapter anchored between (firstFloor, secondFloor) e.g. at second 5 when merging A(0.5) and B(9.0) is also blocked.
+    const midChapterMeetingId = await newMeeting('Họp mốc chương giữa hai dòng');
+    await storeDraft('recorder', midChapterMeetingId, [
+      segment(0.5, 4.0, 'Đoạn đầu', 'Anh Minh'),
+      segment(9.0, 12.0, 'Đoạn cuối', 'Anh Minh'),
+    ]);
+    const midRows = await rows(midChapterMeetingId);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.meeting_chapter (org_id, meeting_id, stage, position, title, start_seconds)
+         VALUES ($1, $2, 'draft', 1, 'Mục giữa khoảng', 5)`,
+        [orgId, midChapterMeetingId],
+      ),
+    );
+    const midBlocked = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId: midChapterMeetingId,
+      firstSegmentId: midRows[0]!.id,
+      secondSegmentId: midRows[1]!.id,
+    });
+    expect(midBlocked.status).toBe(409);
+    expect(midBlocked.body.code).toBe('TRANSCRIPT_MERGE_CHAPTER_ANCHOR');
+
+    // Mixed source provenance does not attach a ludy source_run_id onto a google_meet merged segment.
+    const mixedMeetingId = await newMeeting('Họp trộn nguồn');
+    const mixA = randomUUID();
+    const mixB = randomUUID();
+    const fakeRunId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage, tainted, source, source_run_id)
+         VALUES ($1, $2, $4, 0, 3, 'Khách', 'Phần một', 'draft', true, 'ludy', $5),
+                ($1, $3, $4, 3, 6, 'Khách', 'phần hai', 'draft', true, 'google_meet', NULL)`,
+        [orgId, mixA, mixB, mixedMeetingId, fakeRunId],
+      ),
+    );
+    const mergedMix = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId: mixedMeetingId,
+      firstSegmentId: mixA,
+      secondSegmentId: mixB,
+    });
+    expect(mergedMix.status).toBe(200);
+    const mixAfter = await admin((c) =>
+      c.query<{ source: string; source_run_id: string | null; tainted: boolean }>(
+        `SELECT source, source_run_id, tainted FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'`,
+        [mixedMeetingId],
+      ),
+    );
+    expect(mixAfter.rows).toEqual([{ source: 'google_meet', source_run_id: null, tainted: true }]);
   });
 });
