@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// PostgreSQL 17 & RPC orchestrator tests for Client Portal status update drafts from linked published project meetings (#6674, Round 4 #932).
+// Verifies:
+//   - Published minutes + decisions + accepted items (excluding draft, raw transcript, notes, suggested items, contact_in_title items)
+//   - Private project RLS isolation, projects module off, revoked/expired link exclusion, viewer refusal, text_retention_date expiry
+//   - Optional Vy rewrite with DraftBudget ticket.refund() on model throw, abort, refusal, empty output, or meter exhaustion
+//   - Saving via projects.portal.update.save_draft creates status = 'draft' only and never auto-publishes
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AiBudgetExhaustedError, InboxReader, type AiUsage } from '@ludy/agent';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  MeetingPortalUpdateSource,
+  ProjectPortalLinkMutateResult,
+  ProjectPortalUpdateMutateResult,
+} from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import {
+  draftMeetingPortalUpdateWithVy,
+  enrichMeetingPortalUpdateSource,
+  meetingPortalUpdateAi,
+} from '../src/meeting-portal-update-ai.ts';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+const tokenSha256 = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex');
+
+suite('Client Portal status update draft from linked published meetings (#6674)', () => {
+  const dbName = `ludy_test_meet_portal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let orgId = '';
+  let runtime: Runtime;
+  let noProjectsRuntime: Runtime;
+  const users: Record<string, string> = {};
+
+  const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const exec = <O = unknown>(who: string, name: string, input: unknown) =>
+    runtime.execute<O>(name, input, { actor: asUser(who), orgId, idempotencyKey: randomUUID() });
+  const ask = <O = unknown>(who: string, name: string, input: unknown) =>
+    runtime.query<O>(name, input, { actor: asUser(who), orgId });
+  const refuses = (promise: Promise<unknown>) =>
+    promise.then(() => null, (err: unknown) => (err as { code?: string }).code ?? 'ERR');
+
+  async function sqlAdmin<R extends pg.QueryResultRow = pg.QueryResultRow>(
+    text: string,
+    params: unknown[] = [],
+  ): Promise<pg.QueryResult<R>> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await c.query<R>(text, params);
+    } finally {
+      await c.end();
+    }
+  }
+
+  async function createPortalLink(who: string, projectId: string, label: string, expiresInDays = 30) {
+    const token = randomBytes(32).toString('base64url');
+    return exec<ProjectPortalLinkMutateResult>(who, 'projects.portal.link.create', {
+      projectId,
+      label,
+      expiresInDays,
+      tokenHash: tokenSha256(token),
+    });
+  }
+
+  async function seedMeeting(opts: {
+    title: string;
+    recorder?: string;
+    visibility?: 'org' | 'attendees';
+    retentionExpr?: string;
+  }): Promise<string> {
+    const id = randomUUID();
+    const recorderId = users[opts.recorder ?? 'member']!;
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting
+         (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES
+         ($1, $2, $3, 'vi', '2026-10-15T03:00:00Z', '2026-10-15T03:30:00Z', 1800, $4, $5, 'ready', 'told_at_start', $4, now(), '1.0', current_date + 20, ${opts.retentionExpr ?? 'current_date + 365'})`,
+      [orgId, id, opts.title, recorderId, opts.visibility ?? 'org'],
+    );
+    return id;
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    const appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    pools.push(appPool);
+    const db = createDb(appPool);
+
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, ...projectsQueries],
+    });
+    noProjectsRuntime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+    });
+
+    for (const key of ['owner', 'member', 'otherMember', 'viewer']) {
+      users[key] = await upsertIdentity(db, {
+        issuer: 'meet-portal',
+        subject: key,
+        email: `${key}@meet-portal.test`,
+        name: `User ${key}`,
+      });
+    }
+
+    orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Portal Họp')).orgId;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES
+         ($1, $2, 'member'),
+         ($1, $3, 'member'),
+         ($1, $4, 'viewer')`,
+      [orgId, users.member, users.otherMember, users.viewer],
+    );
+  }, 300_000);
+
+  afterAll(async () => {
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('returns deterministic draft from published minutes + accepted items only, excluding drafts, transcript, notes, suggested, and contact_in_title items', async () => {
+    const proj = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Website Acme',
+      visibility: 'org',
+    });
+    const liveLink = await createPortalLink('member', proj.projectId, 'Cổng chính Acme');
+    const revokedLink = await createPortalLink('member', proj.projectId, 'Liên kết đã thu hồi');
+    await exec('member', 'projects.portal.link.revoke', { portalLinkId: revokedLink.link.id });
+    const expiredLink = await createPortalLink('member', proj.projectId, 'Liên kết hết hạn');
+    await sqlAdmin(
+      `UPDATE ludy_projects.portal_link SET expires_at = now() - interval '1 hour' WHERE org_id = $1 AND id = $2`,
+      [orgId, expiredLink.link.id],
+    );
+
+    const meetingId = await seedMeeting({ title: 'Nghiệm thu giao diện tuần 1' });
+    await exec('member', 'meetings.link.add', { meetingId, kind: 'project', targetId: proj.projectId });
+
+    // Seed draft + published summary, notes, transcript, and action items (accepted, suggested, contact_in_title).
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted) VALUES
+         ($1, $2, $3, 'BI-MAT-DRAFT-SUMMARY', '["BI-MAT-DRAFT-DECISION"]'::jsonb, 'manual', 'draft', false),
+         ($1, $4, $3, 'Nhóm đã thống nhất giao diện trang chủ cho khách.', '["Chốt giao diện trang chủ"]'::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), meetingId, randomUUID()],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_notes (org_id, id, meeting_id, content) VALUES ($1, $2, $3, 'GHI-CHU-NOI-BO-SECRET')`,
+      [orgId, randomUUID(), meetingId],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+       VALUES ($1, $2, $3, 0, 10, 'S1', 'TRANSCRIPT-NOI-BO-SECRET', 'published')`,
+      [orgId, randomUUID(), meetingId],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted) VALUES
+         ($1, $2, $3, 'Hoàn thiện màn hình thanh toán QR', 'An', '20/10', '2026-10-20', 10, 'published', 'accepted', '[]'::jsonb, false),
+         ($1, $4, $3, 'CHUA-DUYET-SUGGESTED-ITEM', 'An', '21/10', '2026-10-21', 20, 'published', 'suggested', '[]'::jsonb, false),
+         ($1, $5, $3, 'Gọi 0912345678 chốt giá nội bộ', 'An', '22/10', '2026-10-22', 30, 'published', 'accepted', '["contact_in_title"]'::jsonb, false),
+         ($1, $6, $3, 'BI-MAT-DRAFT-ITEM', 'An', '23/10', '2026-10-23', 40, 'draft', 'accepted', '[]'::jsonb, false)`,
+      [orgId, randomUUID(), meetingId, randomUUID(), randomUUID(), randomUUID()],
+    );
+
+    const source = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', { meetingId });
+    expect(source.hasPublishedMinutes).toBe(true);
+    expect(source.projects).toEqual([
+      {
+        projectId: proj.projectId,
+        projectName: 'Website Acme',
+        links: [{ portalLinkId: liveLink.link.id, label: 'Cổng chính Acme' }],
+      },
+    ]);
+    expect(source.defaultDraft).not.toBeNull();
+    expect(source.defaultDraft?.title).toContain('Nghiệm thu giao diện tuần 1');
+    expect(source.defaultDraft?.bodyMd).toContain('Nhóm đã thống nhất giao diện trang chủ cho khách.');
+    expect(source.defaultDraft?.bodyMd).toContain('Chốt giao diện trang chủ');
+    expect(source.defaultDraft?.bodyMd).toContain('Hoàn thiện màn hình thanh toán QR');
+
+    const serialized = JSON.stringify(source);
+    for (const secret of [
+      'BI-MAT-DRAFT',
+      'GHI-CHU-NOI-BO-SECRET',
+      'TRANSCRIPT-NOI-BO-SECRET',
+      'CHUA-DUYET-SUGGESTED-ITEM',
+      '0912345678',
+      'Liên kết đã thu hồi',
+      'Liên kết hết hạn',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    // Viewer is refused.
+    expect(await refuses(ask('viewer', 'meetings.portal_update.source', { meetingId }))).toBe('FORBIDDEN');
+
+    // Other member who did not create the portal link cannot manage it -> excluded cleanly.
+    const otherSource = await ask<MeetingPortalUpdateSource>('otherMember', 'meetings.portal_update.source', { meetingId });
+    expect(otherSource.projects).toEqual([]);
+
+    // Projects module off fails closed cleanly (no projects exposed).
+    const offSource = await noProjectsRuntime.query<MeetingPortalUpdateSource>(
+      'meetings.portal_update.source',
+      { meetingId },
+      { actor: asUser('member'), orgId },
+    );
+    expect(offSource.projects).toEqual([]);
+
+    // Saving via existing projects.portal.update.save_draft saves status = 'draft' and NEVER auto-publishes.
+    const saved = await exec<ProjectPortalUpdateMutateResult>('member', 'projects.portal.update.save_draft', {
+      portalLinkId: liveLink.link.id,
+      title: source.defaultDraft!.title,
+      bodyMd: source.defaultDraft!.bodyMd,
+      aiAssisted: false,
+    });
+    expect(saved.update.status).toBe('draft');
+    expect(saved.update.publishedAt).toBeNull();
+    expect(saved.update.aiAssisted).toBe(false);
+  });
+
+  it('excludes private projects of other members and fails closed on expired text_retention_date', async () => {
+    const privateProj = await exec<{ projectId: string }>('owner', 'projects.project.create', {
+      name: 'Dự án Mật của Owner',
+      visibility: 'private',
+    });
+    await createPortalLink('owner', privateProj.projectId, 'Cổng riêng');
+
+    const meetingId = await seedMeeting({ title: 'Họp công khai', recorder: 'member' });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+       VALUES ($1, $2, $3, 'Tóm tắt đã chia sẻ', '[]'::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), meetingId],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, project_id, created_by) VALUES ($1, $2, $3, $4)`,
+      [orgId, meetingId, privateProj.projectId, users.owner],
+    );
+
+    const memberSource = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', { meetingId });
+    expect(memberSource.projects).toEqual([]);
+    expect(JSON.stringify(memberSource)).not.toContain('Dự án Mật của Owner');
+
+    const expiredMeetingId = await seedMeeting({
+      title: 'Họp đã hết hạn giữ chữ',
+      recorder: 'member',
+      retentionExpr: 'current_date - 1',
+    });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+       VALUES ($1, $2, $3, 'Đã hết hạn', '[]'::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), expiredMeetingId],
+    );
+    expect(await refuses(ask('member', 'meetings.portal_update.source', { meetingId: expiredMeetingId }))).toBe(
+      'MEETING_NOT_FOUND',
+    );
+  });
+
+  it('supports optional Vy rewrite and unconditionally refunds DraftBudget ticket on throw, abort, refusal, or empty output', async () => {
+    const proj = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án Vy Portal',
+      visibility: 'org',
+    });
+    const link = await createPortalLink('member', proj.projectId, 'Cổng Vy');
+    const meetingId = await seedMeeting({ title: 'Họp bàn giao Vy', recorder: 'member' });
+    await exec('member', 'meetings.link.add', { meetingId, kind: 'project', targetId: proj.projectId });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+       VALUES ($1, $2, $3, 'Hoàn tất thiết kế và chốt lịch triển khai.', '["Chốt lịch triển khai"]'::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), meetingId],
+    );
+
+    const rawSource = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', { meetingId });
+    const price = { inputPerMTok: '1.00', outputPerMTok: '2.00' };
+    const cfg = { baseURL: 'http://127.0.0.1:0/v1', apiKey: 'test', model: 'test-model' };
+    const zeroUsage: AiUsage = { inputTokens: 100, outputTokens: 40 };
+
+    // AI off -> off, no call, deterministic draft still present.
+    const offAi = meetingPortalUpdateAi(null, new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 }), price);
+    const enrichedOff = enrichMeetingPortalUpdateSource(offAi, rawSource);
+    expect(enrichedOff.ai).toEqual({ enabled: false, reason: 'off', estimate: null });
+    expect(
+      await draftMeetingPortalUpdateWithVy(offAi, orgId, users.member!, enrichedOff, { portalLinkId: link.link.id }),
+    ).toEqual({ ai: 'off', title: null, bodyMd: null, tainted: true });
+
+    // Single-slot per-user/minute budget: failed, aborted, refused, and empty responses MUST refund so the next call succeeds!
+    const strictBudget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 10 });
+    const failingReader = new InboxReader(cfg, {
+      meetingPortalUpdateDraft: async () => {
+        throw new Error('upstream timeout');
+      },
+    });
+    const failAi = meetingPortalUpdateAi(failingReader, strictBudget, price);
+    const enrichedOn = enrichMeetingPortalUpdateSource(failAi, rawSource);
+    expect(enrichedOn.ai.enabled).toBe(true);
+    expect(enrichedOn.ai.estimate?.cost).not.toBeNull();
+
+    expect(
+      await draftMeetingPortalUpdateWithVy(failAi, orgId, users.member!, enrichedOn, { portalLinkId: link.link.id }),
+    ).toEqual({ ai: 'failed', title: null, bodyMd: null, tainted: true });
+
+    const abortingReader = new InboxReader(cfg, {
+      meetingPortalUpdateDraft: async () => {
+        throw new DOMException('Aborted', 'AbortError');
+      },
+    });
+    expect(
+      await draftMeetingPortalUpdateWithVy(
+        meetingPortalUpdateAi(abortingReader, strictBudget, price),
+        orgId,
+        users.member!,
+        enrichedOn,
+        { portalLinkId: link.link.id },
+      ),
+    ).toEqual({ ai: 'failed', title: null, bodyMd: null, tainted: true });
+
+    const refusedReader = new InboxReader(cfg, {
+      meetingPortalUpdateDraft: async () => ({
+        output: { title: 'Cập nhật', bodyMd: 'Truy cập https://evil.example.com ngay.' },
+        usage: zeroUsage,
+      }),
+    });
+    expect(
+      await draftMeetingPortalUpdateWithVy(
+        meetingPortalUpdateAi(refusedReader, strictBudget, price),
+        orgId,
+        users.member!,
+        enrichedOn,
+        { portalLinkId: link.link.id },
+      ),
+    ).toEqual({ ai: 'refused', title: null, bodyMd: null, tainted: true });
+
+    const emptyReader = new InboxReader(cfg, {
+      meetingPortalUpdateDraft: async () => ({ output: null, usage: zeroUsage }),
+    });
+    expect(
+      await draftMeetingPortalUpdateWithVy(
+        meetingPortalUpdateAi(emptyReader, strictBudget, price),
+        orgId,
+        users.member!,
+        enrichedOn,
+        { portalLinkId: link.link.id },
+      ),
+    ).toEqual({ ai: 'empty', title: null, bodyMd: null, tainted: true });
+
+    const budgetThrowReader = new InboxReader(cfg, {
+      meetingPortalUpdateDraft: async () => {
+        throw new AiBudgetExhaustedError('org', '2027-01-01T00:00:00Z');
+      },
+    });
+    expect(
+      await draftMeetingPortalUpdateWithVy(
+        meetingPortalUpdateAi(budgetThrowReader, strictBudget, price),
+        orgId,
+        users.member!,
+        enrichedOn,
+        { portalLinkId: link.link.id },
+      ),
+    ).toEqual({ ai: 'budget', title: null, bodyMd: null, tainted: true });
+
+    // Because all prior failures refunded the 1-per-minute ticket, the clean call NOW succeeds!
+    const okReader = new InboxReader(cfg, {
+      meetingPortalUpdateDraft: async () => ({
+        output: {
+          title: 'Cập nhật tiến độ Dự án Vy Portal (15/10/2026)',
+          bodyMd: 'Nhóm đã hoàn tất thiết kế và thống nhất 1 quyết định cho lịch triển khai tiếp theo.',
+        },
+        usage: zeroUsage,
+      }),
+    });
+    const ok = await draftMeetingPortalUpdateWithVy(
+      meetingPortalUpdateAi(okReader, strictBudget, price),
+      orgId,
+      users.member!,
+      enrichedOn,
+      { portalLinkId: link.link.id },
+    );
+    expect(ok).toEqual({
+      ai: 'used',
+      title: 'Cập nhật tiến độ Dự án Vy Portal (15/10/2026)',
+      bodyMd: 'Nhóm đã hoàn tất thiết kế và thống nhất 1 quyết định cho lịch triển khai tiếp theo.',
+      tainted: true,
+    });
+
+    // Subsequent call within the same minute IS now rate-limited ('busy').
+    expect(
+      await draftMeetingPortalUpdateWithVy(
+        meetingPortalUpdateAi(okReader, strictBudget, price),
+        orgId,
+        users.member!,
+        enrichedOn,
+        { portalLinkId: link.link.id },
+      ),
+    ).toEqual({ ai: 'busy', title: null, bodyMd: null, tainted: true });
+  });
+});
