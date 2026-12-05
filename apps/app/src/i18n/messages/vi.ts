@@ -24145,6 +24145,7 @@ export const vi = {
         move: 'Chuyển giai đoạn của cơ hội bán hàng',
         quotes: 'Xem các báo giá của một cơ hội bán hàng',
         sales_orders: 'Xem các đơn hàng của một cơ hội bán hàng',
+        titles: 'Đọc tên hàng loạt cơ hội bán hàng theo mã',
         update: 'Sửa cơ hội bán hàng',
       },
       booking_prep: {
@@ -26586,6 +26587,7 @@ export const vi = {
         list: 'Xem danh sách dự án',
         set_owner: 'Đổi người phụ trách dự án',
         set_status: 'Đổi trạng thái dự án',
+        titles: 'Đọc tên hàng loạt dự án theo mã',
         update: 'Cập nhật thông tin dự án',
       },
       recurring: {

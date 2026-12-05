@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { ASK_HITS_MAX, ASK_LINES_MAX, ASK_QUESTION_MAX, ASK_QUESTION_MIN, ASK_SENTENCES_MAX } from '../src/meeting-ask.ts';
-import { DECISIONS_OFFSET_MAX, DECISIONS_PAGE_MAX, zDecisionAskAnswer, zDecisionAskInput, zDecisionAskLines, zDecisionRegister, zDecisionRegisterInput } from '../src/meeting-decisions.ts';
+import { zLiveStatusInput } from '../src/meetings.ts';
+import { DECISIONS_LINKS_MAX, DECISIONS_OFFSET_MAX, DECISIONS_PAGE_MAX, zDecisionAskAnswer, zDecisionAskInput, zDecisionAskLines, zDecisionRegister, zDecisionRegisterInput } from '../src/meeting-decisions.ts';
 
 const id = '0198a1b2-3c4d-7e5f-8a9b-0c1d2e3f4a5b';
 
@@ -40,6 +41,20 @@ describe('the decision register answer (#6257)', () => {
   const row = { meetingId: id, meetingTitle: 'Họp', heldAt: '2026-12-01T02:00:00.000Z', heldOn: '2026-12-01', seriesId: null, position: 1, text: 'Tăng giá' };
   it('holds rows, whether there is a next page, and the filters on offer', () => {
     expect(zDecisionRegister.safeParse({ rows: [row], hasMore: false, series: [{ seriesId: id, title: 'Họp tuần', meetings: 2 }], deals: [id], projects: [] }).success).toBe(true);
+    const parsed = zDecisionRegister.parse({
+      rows: [row],
+      hasMore: false,
+      series: [{ seriesId: id, title: 'Họp tuần', meetings: 2 }],
+      deals: [id],
+      projects: [id],
+      dealOptions: [{ id, name: 'Gói A (Khách B)' }],
+      projectOptions: [{ id, name: 'Dự án C' }],
+    });
+    expect(parsed.dealOptions).toEqual([{ id, name: 'Gói A (Khách B)' }]);
+    expect(parsed.projectOptions).toEqual([{ id, name: 'Dự án C' }]);
+    // Rejects unknown fields or option lists exceeding DECISIONS_LINKS_MAX.
+    expect(zDecisionRegister.safeParse({ rows: [], hasMore: false, series: [], deals: [], projects: [], dealOptions: [{ id, name: 'x', extra: 1 }] }).success).toBe(false);
+    expect(zDecisionRegister.safeParse({ rows: [], hasMore: false, series: [], deals: [], projects: [], projectOptions: Array.from({ length: DECISIONS_LINKS_MAX + 1 }, () => ({ id, name: 'x' })) }).success).toBe(false);
   });
   it('refuses a row that carries more than the register shows (strict), a place of 0 and a text over the cap', () => {
     expect(zDecisionRegister.safeParse({ rows: [{ ...row, extra: 1 }], hasMore: false, series: [], deals: [], projects: [] }).success).toBe(false);
@@ -114,5 +129,16 @@ describe('ask Vy about decisions (#6257 slice 2)', () => {
         dropped: 0,
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('live status input with afterSeq cursor (#6566)', () => {
+  it('accepts omitted or non-negative integer afterSeq and rejects negative, fractional, or unknown fields', () => {
+    expect(zLiveStatusInput.safeParse({ meetingId: id }).success).toBe(true);
+    expect(zLiveStatusInput.safeParse({ meetingId: id, afterSeq: 0 }).success).toBe(true);
+    expect(zLiveStatusInput.safeParse({ meetingId: id, afterSeq: 42 }).success).toBe(true);
+    expect(zLiveStatusInput.safeParse({ meetingId: id, afterSeq: -1 }).success).toBe(false);
+    expect(zLiveStatusInput.safeParse({ meetingId: id, afterSeq: 1.5 }).success).toBe(false);
+    expect(zLiveStatusInput.safeParse({ meetingId: id, extra: 1 }).success).toBe(false);
   });
 });

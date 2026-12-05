@@ -1207,6 +1207,11 @@ export type LiveNotesDone = z.infer<typeof zLiveNotesDone>;
 export const zLiveNotesCopy = z.strictObject({ meetingId: zId, runId: zId });
 
 export const zLiveRef = z.strictObject({ meetingId: zId });
+export const zLiveStatusInput = z.strictObject({
+  meetingId: zId,
+  afterSeq: z.number().int().min(0).optional(),
+});
+export type LiveStatusInput = z.infer<typeof zLiveStatusInput>;
 export const zLiveStart = z.strictObject({ meetingId: zId });
 export const zLiveStarted = z.strictObject({ meetingId: zId, runId: zId });
 export const zLiveTick = z.strictObject({ meetingId: zId });
@@ -1241,6 +1246,8 @@ export const zLiveStatus = z.strictObject({
   runId: zId.nullable(),
   errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable(),
   lines: z.array(zLiveLine),
+  // Contiguous non-empty seq cursor for incremental afterSeq polls; anchored before any silent/missing seq so lines filled later are never skipped.
+  nextAfterSeq: z.number().int().min(0).nullable().optional(),
   notesUpdatedAt: z.string().nullable(),
   // Whether the recorder may join the pieces into the recording because the final upload never arrived (#3126); only the recorder sees it.
   assemble: zLiveAssembleState,
