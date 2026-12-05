@@ -62,6 +62,8 @@ export function invoiceCheckMessage(check: Check, t: Translate, format: { money:
       return amountSentence(t, p, money);
     case 'anomaly_cash.payroll_limit':
       return has('count') ? t('invoiceChecks.anomaly_cash.payrollLimit', { count: p.count ?? '' }) : check.message;
+    case 'anomaly_cash.supplier_limit':
+      return has('threshold') ? t('invoiceChecks.anomaly_cash.supplierLimit', { threshold: money(p.threshold ?? '') }) : check.message;
     case 'anomaly_payroll.active_payment':
       return has('accounts') ? t('invoiceChecks.anomaly_payroll.activePayment', { accounts: p.accounts ?? '' }) : check.message;
     case 'anomaly_price.jump':

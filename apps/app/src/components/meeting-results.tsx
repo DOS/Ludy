@@ -16,6 +16,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { MeetingDealUpdate } from './meeting-deal-update.tsx';
+import { MeetingPortalUpdate } from './meeting-portal-update.tsx';
 import { MeetingNextMeeting } from './meeting-next.tsx';
 import { MeetingFollowup } from './meeting-followup.tsx';
 import { MeetingFollowupReplies } from './meeting-followup-replies.tsx';
@@ -803,6 +804,8 @@ export function MeetingResults({
         {isRecorder && <MeetingFollowupReplies meetingId={meetingId} />}
         {/* #4766: with a linked open deal and published minutes, the recorder updates the deal (next step and a note), by hand or from Vy's proposal; nothing is written before Save. */}
         {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MeetingDealUpdate meetingId={meetingId} />}
+        {/* #6674: client portal status update draft from linked published project meetings; always saves status='draft' after explicit human review. */}
+        {(published !== null || items.some((i) => i.stage === 'published')) && <MeetingPortalUpdate meetingId={meetingId} slug={slug} />}
         {/* #6186: a day a published item gave for a meeting becomes one block on the recorder's own calendar on their click; the card is absent when no item gives one. */}
         {isRecorder && (published !== null || items.some((i) => i.stage === 'published')) && <MeetingNextMeeting meetingId={meetingId} />}
         {/* B5 (#3169): only a published result can be offered to a customer, and only the lines the recorder ticks; the draft is never read here. */}

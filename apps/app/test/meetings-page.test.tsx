@@ -151,7 +151,7 @@ describe('MeetingsPage (#4477)', () => {
     client.current.setQueryData(['meetings', 'today', 'facts'], {
       enabled: true,
       totalMinutes: 60,
-      items: [{ event: { id: 'a1', title: 'Họp sáng', startsAt: '2026-11-23T02:00:00Z', endsAt: '2026-11-23T03:00:00Z', timeZone: 'Asia/Ho_Chi_Minh', joinUrl: null, invitees: 2, meetingId: null }, brief: { previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true } }],
+      items: [{ event: { id: 'a1', title: 'Họp sáng', startsAt: '2026-11-23T02:00:00Z', endsAt: '2026-11-23T03:00:00Z', timeZone: 'Asia/Ho_Chi_Minh', joinUrl: null, invitees: 2, meetingId: null }, brief: { previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, sign: null, empty: true } }],
     });
     client.current.setQueryData(['meetings', 'agenda', 'list', { range: 'upcoming' }], {
       enabled: true,

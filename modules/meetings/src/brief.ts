@@ -26,8 +26,12 @@ import {
   zDailyBriefFacts,
   zDailyBriefFactsInput,
   zDailyBriefStoreLinesInput,
+  type BriefCustomerSummaryOutput,
   type BriefDeal,
   type BriefFacts,
+  type BriefReceivable,
+  type BriefSign,
+  type BriefSignSummaryOutput,
   type BriefStatus,
   type BriefSupplier,
   type BriefSupplierSummaryOutput,
@@ -98,11 +102,37 @@ async function supplierSummaryOf(ctx: { query: QueryContext['query'] }, partyId:
   }
 }
 
+async function receivableSummaryOf(ctx: { query: QueryContext['query'] }, partyId: string): Promise<BriefReceivable | null> {
+  try {
+    const res = await ctx.query<BriefCustomerSummaryOutput>('finance.customer.brief_summary', { partyId });
+    return res.status === 'ok' ? res.value.receivable : null;
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === SIGNAL_PARTIAL_VIEW_CODE)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function signSummaryOf(ctx: { query: QueryContext['query'] }, partyId: string): Promise<BriefSign | null> {
+  try {
+    const res = await ctx.query<BriefSignSummaryOutput>('sign.party.brief_summary', { partyId });
+    return res.status === 'ok' ? res.value.sign : null;
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === SIGNAL_PARTIAL_VIEW_CODE)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function briefFactsWithPartyVersion(
   ctx: { trx: Trx; orgId: string; query: QueryContext['query'] },
   input: { meetingId: string | null; agendaId: string | null },
   stageNames: StageNames,
   includeSupplier = true,
+  includeReceivable = true,
+  includeSign = true,
 ): Promise<{ brief: BriefFacts; partyVersion: number | null }> {
   const target = await targetOf(ctx.trx, ctx.orgId, input);
   const previous = target.seriesId === null ? undefined : await previousMeetingOf(ctx.trx, ctx.orgId, target.seriesId, target.at, target.meetingId);
@@ -125,6 +155,8 @@ async function briefFactsWithPartyVersion(
   }
   const { customer, partyVersion, deals } = await customerOfWithVersion(ctx, target.meetingId, previous?.id ?? null, stageNames);
   const supplier = includeSupplier && customer !== null ? await supplierSummaryOf(ctx, customer.partyId) : null;
+  const receivable = includeReceivable && customer !== null ? await receivableSummaryOf(ctx, customer.partyId) : null;
+  const sign = includeSign && customer !== null ? await signSummaryOf(ctx, customer.partyId) : null;
   const brief = zBriefFacts.parse({
     previous: previous ? { meetingId: previous.id, title: previous.title, startedAt: previous.at.toISOString() } : null,
     decisions,
@@ -132,7 +164,9 @@ async function briefFactsWithPartyVersion(
     customer,
     deals,
     supplier,
-    empty: decisions.length === 0 && items.length === 0 && deals.length === 0 && supplier === null,
+    receivable,
+    sign,
+    empty: decisions.length === 0 && items.length === 0 && deals.length === 0 && supplier === null && receivable === null && sign === null,
   });
   return { brief, partyVersion };
 }
@@ -323,6 +357,8 @@ export const briefDailyFacts = defineQuery({
           ctx,
           row.meeting_id !== null ? { meetingId: row.meeting_id, agendaId: null } : { meetingId: null, agendaId: row.id },
           stageNames,
+          false,
+          false,
           false,
         );
         brief = res.brief;

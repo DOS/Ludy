@@ -133,9 +133,12 @@ function RecordPrepContext({
               <ContactMeetingFacts slug={slug} targetKind="agenda" targetId={prefill.agendaId} linkedMeetingId={meetingId} isRecorder />
             </>
           ) : (
-            (prefill.partyId || prefill.calendarEventId) && (
-              <ContactMeetingFacts slug={slug} targetKind="meeting" targetId={meetingId} linkedMeetingId={meetingId} isRecorder />
-            )
+            <>
+              <MeetingBrief slug={slug} meetingId={meetingId} />
+              {(prefill.partyId || prefill.calendarEventId) && (
+                <ContactMeetingFacts slug={slug} targetKind="meeting" targetId={meetingId} linkedMeetingId={meetingId} isRecorder />
+              )}
+            </>
           )}
           <MeetingSeries meetingId={meetingId} isRecorder startedAt={null} />
         </CardContent>

@@ -217,7 +217,7 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(45);
+    expect(personal.length).toBe(47);
     expect(personal).toEqual(
       expect.arrayContaining([
         'ludy_projects.portal_feedback.author_name',
@@ -243,6 +243,8 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_label.description',
         'ludy_projects.project_milestone.name',
         'ludy_projects.project_milestone.description',
+        'ludy_projects.project_goal.title',
+        'ludy_projects.project_goal.description',
         'ludy_projects.project_saved_view.name',
         'ludy_projects.project_saved_view.filters',
         'ludy_projects.task_attachment.filename',
@@ -322,6 +324,29 @@ describe('personal-data registry: conversations (#3669)', () => {
     expect(contractPersonalDataProbe('  Alice@Example.TEST  ')).toEqual({ kind: 'email', email: 'alice@example.test' });
     expect(contractPersonalDataProbe('+84 912 345 678')).toEqual({ kind: 'digits', digits: '84912345678' });
     expect(contractPersonalDataProbe('ab')).toBeNull();
+  });
+});
+
+// The three finance columns the manifest classes pii and the registry lacked (#6648): each has a handling and a reason, and none is erased (no tenant role may update or delete a notice, and a rule hash cannot be matched to a person).
+describe('personal-data registry: e-invoice notice text, late reason and account-rule hash (#6648)', () => {
+  const keys = ['ludy_finance.einvoice_notice.correct_text', 'ludy_finance.einvoice_draft.late_reason', 'ludy_finance.bank_account_rule.key_hash'] as const;
+
+  it('registers each column with a handling and a reason', () => {
+    expect(entries['ludy_finance.einvoice_notice.correct_text']).toMatchObject({ kind: 'free_text', handling: 'keep_legal' });
+    expect(entries['ludy_finance.einvoice_draft.late_reason']).toMatchObject({ kind: 'free_text', handling: 'keep_legal' });
+    expect(entries['ludy_finance.bank_account_rule.key_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    for (const key of keys) expect((entries[key] as PersonalDataColumn).reason.length, key).toBeGreaterThan(40);
+  });
+
+  it('agrees with the finance manifest, which classes all three as pii', () => {
+    const tables = financeManifest.tables.ludy_finance;
+    expect(tables.einvoice_notice.correct_text).toBe('pii');
+    expect(tables.einvoice_draft.late_reason).toBe('pii');
+    expect(tables.bank_account_rule.key_hash).toBe('pii');
+  });
+
+  it('erases none of them: a handling that cannot be erased is never `erase`', () => {
+    for (const key of keys) expect((entries[key] as PersonalDataColumn).handling, key).not.toBe('erase');
   });
 });
 

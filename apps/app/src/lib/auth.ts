@@ -4,7 +4,7 @@ import { apiUrl, serverOrigin } from './api-base.ts';
 import { ClientError } from './errors.ts';
 import { withInviteToken } from './invite.ts';
 import { HOSTED_STORAGE_KEY, completeHostedLogin, readHostedCallback, type HostedCallback, type HostedFailure, type HostedLoginConfig } from './hosted-login.ts';
-import { OAUTH_STORAGE_KEY, completeOauthLogin, oauthRefreshFetch, readOauthCallback, type OauthCallback, type OauthSignInConfig } from './oauth-login.ts';
+import { OAUTH_STORAGE_KEY, completeOauthLogin, oauthRefreshFetch, readOauthCallback, startOauthLogin, type OauthCallback, type OauthSignInConfig } from './oauth-login.ts';
 import { isInPersonCeremonyIsolated, isSignCeremonyPathname, subscribeToCeremonyIsolation } from './sign-hash.ts';
 import { readMigratedItem, type StorageLike } from './storage-migrate.ts';
 
@@ -197,6 +197,26 @@ export function passwordResetBlocked(): boolean {
   return getConfig().signIn === 'oauth';
 }
 
+// Active OAuth App sign-in configuration when the deployment signs in through a remote identity provider (#4704, #6650).
+export function oauthSignInConfig(): OauthSignInConfig | null {
+  return config?.oauthSignIn ?? null;
+}
+
+// Redirects the browser to the identity provider's OAuth authorize endpoint with `prompt=login` so the provider handles
+// two-factor verification or step-up directly (#6650): Supabase Auth refuses `/auth/v1/factors/*` for OAuth client access tokens.
+export async function redirectOauthMfa(returnPath?: string): Promise<void> {
+  const oauth = oauthSignInConfig();
+  if (!oauth) throw new Error('oauthSignIn is not configured');
+  const next = returnPath ?? `${window.location.pathname}${window.location.search}`;
+  const url = await startOauthLogin(oauth, {
+    origin: window.location.origin,
+    returnPath: next,
+    storage: window.sessionStorage,
+    prompt: 'login',
+  });
+  window.location.assign(url);
+}
+
 export async function accessToken(): Promise<string | null> {
   if (isCeremonyIsolated()) return null;
   const { data } = await auth().getSession();
@@ -222,6 +242,8 @@ export async function needsSecondFactorNow(clientArg?: Pick<Client, 'mfa'>): Pro
   if (error) throw error;
   if (data?.currentLevel !== 'aal1') return false;
   if (data.nextLevel === 'aal2') return true;
+  // OAuth client access tokens cannot call Supabase Auth's `/factors` endpoint (403, #6650); rely on the token's own aal claims.
+  if (config?.oauthSignIn) return false;
   const factors = await activeClient.mfa.listFactors();
   if (factors.error) throw factors.error;
   return (factors.data?.all ?? []).some((factor) => factor.status === 'verified');
@@ -233,11 +255,11 @@ export async function needsSecondFactorNow(clientArg?: Pick<Client, 'mfa'>): Pro
 // It keeps only when the verification settles, not its result (the session).
 let verifying: Promise<void> = Promise.resolve();
 
+// Used by non-OAuth (form/self-host) deployments where Supabase Auth accepts `/factors/*` calls. OAuth App deployments
+// (#6650) cannot call `/factors/*` with an OAuth client access token and redirect to the provider (`redirectOauthMfa`) instead;
+// the refresh below stays as a fallback if this helper is ever invoked on an OAuth session.
 export function verifySecondFactor(params: { factorId: string; code: string }, client: Pick<Client, 'mfa'> = auth()) {
   const verified = client.mfa.challengeAndVerify(params);
-  // With the identity provider's OAuth App (#4704) Supabase Auth issues the token of a verification without the client's id,
-  // and the kernel refuses such a token: the session is refreshed at the OAuth token endpoint at once, which gives a token
-  // with the client id again (and the second factor). A refresh that fails leaves the verified session as it is.
   const result: typeof verified = verified.then(async (answer) => {
     if (!answer.error && !isCeremonyIsolated() && config?.oauthSignIn) await auth().refreshSession().catch(() => undefined);
     return answer;

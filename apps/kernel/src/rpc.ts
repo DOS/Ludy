@@ -14,7 +14,15 @@ import { RateLimiter } from './rate-limit.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
-import { assertSignCaProviderAllowed, validateSignaturePngBase64 } from '@ludy/mod-sign';
+import {
+  STARTER_CONTRACT_TEMPLATES,
+  STARTER_TEMPLATE_CATALOG,
+  assertSignCaProviderAllowed,
+  buildDeterministicStarterVariables,
+  neutralizeContractInputText,
+  renderStarterContractPdf,
+  validateSignaturePngBase64,
+} from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
@@ -85,7 +93,7 @@ import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
-import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
+import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
@@ -96,6 +104,11 @@ import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
 import { wordFollowup, type FollowupAi } from './followup-ai.ts';
 import { wordMeetingReminder, type MeetingReminderAi } from './meeting-reminder-ai.ts';
+import {
+  draftMeetingPortalUpdateWithVy,
+  enrichMeetingPortalUpdateSource,
+  meetingPortalUpdateAi,
+} from './meeting-portal-update-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
 import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
 import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
@@ -223,6 +236,7 @@ import {
   draftSignInviteMessage,
   evaluateEnvelopePlaybook,
   generateSignApprovalBrief,
+  prefillSignStarterFromBrief,
   prefillSignTemplateVariables,
   proposeEnvelopeAnalysis,
   proposeEnvelopeKycCheck,
@@ -1058,6 +1072,13 @@ export function createRpcHandler(
   const projectPortalCoworker = projectPortalAi(
     conversationReader?.portalStatusDraft ? { portalStatusDraft: conversationReader.portalStatusDraft.bind(conversationReader) } : null,
     suggestionBudget(),
+  );
+  const meetingPortalUpdateCoworker = meetingPortalUpdateAi(
+    conversationReader?.meetingPortalUpdateDraft
+      ? { meetingPortalUpdateDraft: conversationReader.meetingPortalUpdateDraft.bind(conversationReader) }
+      : null,
+    draftBucket(6, 30),
+    aiPrice,
   );
   const projectRoadmapCoworker = projectRoadmapAi(
     conversationReader
@@ -2298,6 +2319,7 @@ export function createRpcHandler(
       },
       okr: {
         tree: os.hr.okr.tree.handler(hrQuery('hr.okr.tree')),
+        alignmentOptions: os.hr.okr.alignmentOptions.handler(hrQuery('hr.okr.alignment_options')),
         projectOptions: os.hr.okr.projectOptions.handler(hrQuery('hr.okr.project_options')),
         projectTasks: os.hr.okr.projectTasks.handler(hrQuery('hr.okr.project_tasks')),
         draftCheckin: os.hr.okr.draftCheckin.handler(({ context, input }) =>
@@ -2845,6 +2867,38 @@ export function createRpcHandler(
           inMeetings(context, (orgId, actor) => {
             const { idempotencyKey, ...rest } = input;
             return runtime.execute('meetings.deal_update.confirm', rest, { actor, orgId, idempotencyKey });
+          }),
+        ),
+      },
+      portalUpdate: {
+        source: os.meetings.portalUpdate.source.handler(({ context, input }) =>
+          inMeetings(context, async (orgId, actor) => {
+            const source = await runtime.query<MeetingPortalUpdateSource>(
+              'meetings.portal_update.source',
+              { meetingId: input.meetingId },
+              { actor, orgId },
+            );
+            return enrichMeetingPortalUpdateSource(meetingPortalUpdateCoworker, source);
+          }),
+        ),
+        draftWithVy: os.meetings.portalUpdate.draftWithVy.handler(({ context, input }) =>
+          inMeetings(context, async (orgId, actor) => {
+            const source = await runtime.query<MeetingPortalUpdateSource>(
+              'meetings.portal_update.source',
+              { meetingId: input.meetingId },
+              { actor, orgId },
+            );
+            const enriched = enrichMeetingPortalUpdateSource(meetingPortalUpdateCoworker, source);
+            return draftMeetingPortalUpdateWithVy(
+              meetingPortalUpdateCoworker,
+              orgId,
+              actor.userId,
+              enriched,
+              {
+                ...(input.portalLinkId === undefined ? {} : { portalLinkId: input.portalLinkId }),
+                ...(input.language === undefined ? {} : { language: input.language }),
+              },
+            );
           }),
         ),
       },
@@ -6236,6 +6290,9 @@ export function createRpcHandler(
       list: os.fixedAssets.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.fixed_assets.list', input ?? {}, { actor, orgId })),
       ),
+      unregistered: os.fixedAssets.unregistered.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.fixed_assets.unregistered', input ?? {}, { actor, orgId })),
+      ),
       create: os.fixedAssets.create.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -7310,6 +7367,18 @@ export function createRpcHandler(
         setShared: os.projects.savedView.setShared.handler(projectsCommand('projects.saved_view.set_shared')),
         delete: os.projects.savedView.delete.handler(projectsCommand('projects.saved_view.delete')),
       },
+      settings: {
+        get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),
+        goalsToggle: os.projects.settings.goalsToggle.handler(projectsCommand('projects.settings.goals_toggle')),
+      },
+      goal: {
+        list: os.projects.goal.list.handler(projectsQuery('projects.goal.list')),
+        create: os.projects.goal.create.handler(projectsCommand('projects.goal.create')),
+        update: os.projects.goal.update.handler(projectsCommand('projects.goal.update')),
+        delete: os.projects.goal.delete.handler(projectsCommand('projects.goal.delete')),
+        link: os.projects.goal.link.handler(projectsCommand('projects.goal.link')),
+        unlink: os.projects.goal.unlink.handler(projectsCommand('projects.goal.unlink')),
+      },
       milestones: {
         list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),
         create: os.projects.milestones.create.handler(projectsCommand('projects.milestone.create')),
@@ -8287,8 +8356,269 @@ export function createRpcHandler(
             }),
           ),
         ),
+        prefillFromBrief: os.sign.drafter.prefillFromBrief.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            prefillSignStarterFromBrief({
+              ai: signDrafterCoworker,
+              runtime,
+              orgId,
+              actor,
+              input,
+              meter: aiMeter ? aiMeter(actor) : 'runtime',
+              ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+            }),
+          ),
+        ),
       },
       template: {
+        starterCatalog: os.sign.template.starterCatalog.handler(({ context }) =>
+          inSign(context, async (orgId) => {
+            if (!(await runtime.appOn(orgId, 'sign', { fresh: true }))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
+            return [...STARTER_TEMPLATE_CATALOG];
+          }),
+        ),
+        installStarter: os.sign.template.installStarter.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!(await runtime.appOn(orgId, 'sign', { fresh: true }))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
+            const org = await runtime.query<{
+              name: string;
+              role: string;
+              taxCode: string | null;
+              address: string | null;
+              members?: Array<{ userId: string; displayName: string | null; role: string }>;
+            }>('kernel.org.get', {}, { actor, orgId });
+
+            // Explicitly enforce SIGN_WRITERS (owner/admin/member, matching sign.template.create)
+            // before any blob upload, file ingestion, or template write.
+            if (org.role !== 'owner' && org.role !== 'admin' && org.role !== 'member') {
+              throw new DomainError('SIGN_FORBIDDEN', 403, 'Chỉ thành viên có quyền ghi mới cài đặt được mẫu hợp đồng');
+            }
+            if (!store) {
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Chưa cấu hình kho lưu trữ tệp cho mẫu hợp đồng');
+            }
+
+            const callerMember = org.members?.find((m) => m.userId === actor.userId);
+            const ownerMember = org.members?.find((m) => m.role === 'owner');
+            const orgRepresentative = callerMember?.displayName ?? ownerMember?.displayName ?? null;
+
+            const baseVars = buildDeterministicStarterVariables({
+              kind: input.kind,
+              orgName: org.name,
+              orgTaxCode: org.taxCode,
+              orgAddress: org.address,
+              orgRepresentative,
+            });
+
+            const cleanOpt = (value: string | null | undefined, maxLen: number): string | null => {
+              if (value === null || value === undefined) return null;
+              const cleaned = neutralizeContractInputText(value).slice(0, maxLen);
+              return cleaned.length > 0 ? cleaned : null;
+            };
+
+            const partyAInput = input.variables?.partyA;
+            const partyBInput = input.variables?.partyB;
+            const rawClauses = input.customClauses ?? input.variables?.customClauses ?? [];
+            const sanitizedCustomClauses = rawClauses
+              .map((c) => ({
+                heading: neutralizeContractInputText(c.heading).slice(0, 200),
+                body: neutralizeContractInputText(c.body).slice(0, 3000),
+                proposedByAi: Boolean(c.proposedByAi),
+              }))
+              .filter((c) => c.heading.length > 0 && c.body.length > 0);
+
+            const cleanPartyAName = partyAInput?.name ? neutralizeContractInputText(partyAInput.name).slice(0, 200) : '';
+            const cleanPartyBName = partyBInput?.name
+              ? neutralizeContractInputText(partyBInput.name).slice(0, 200)
+              : input.recipientName
+                ? neutralizeContractInputText(input.recipientName).slice(0, 200)
+                : '';
+            const cleanScope = input.variables?.scopeSummary
+              ? neutralizeContractInputText(input.variables.scopeSummary).slice(0, 3000)
+              : '';
+
+            const mergedVars = {
+              ...baseVars,
+              contractNumber:
+                input.variables?.contractNumber !== undefined
+                  ? cleanOpt(input.variables.contractNumber, 80)
+                  : baseVars.contractNumber,
+              partyA: {
+                ...baseVars.partyA,
+                ...(cleanPartyAName ? { name: cleanPartyAName } : {}),
+                ...(partyAInput?.taxCode !== undefined ? { taxCode: cleanOpt(partyAInput.taxCode, 32) } : {}),
+                ...(partyAInput?.address !== undefined ? { address: cleanOpt(partyAInput.address, 300) } : {}),
+                ...(partyAInput?.representative !== undefined
+                  ? { representative: cleanOpt(partyAInput.representative, 160) }
+                  : {}),
+                ...(partyAInput?.roleTitle !== undefined ? { roleTitle: cleanOpt(partyAInput.roleTitle, 120) } : {}),
+              },
+              partyB: {
+                ...baseVars.partyB,
+                ...(cleanPartyBName ? { name: cleanPartyBName } : {}),
+                ...(partyBInput?.taxCode !== undefined ? { taxCode: cleanOpt(partyBInput.taxCode, 32) } : {}),
+                ...(partyBInput?.address !== undefined ? { address: cleanOpt(partyBInput.address, 300) } : {}),
+                ...(partyBInput?.representative !== undefined
+                  ? { representative: cleanOpt(partyBInput.representative, 160) }
+                  : {}),
+                ...(partyBInput?.roleTitle !== undefined ? { roleTitle: cleanOpt(partyBInput.roleTitle, 120) } : {}),
+              },
+              scopeSummary: cleanScope || baseVars.scopeSummary,
+              contractValue:
+                input.variables?.contractValue !== undefined ? input.variables.contractValue : baseVars.contractValue,
+              currency: input.variables?.currency ?? baseVars.currency,
+              effectiveDate: input.variables?.effectiveDate ?? baseVars.effectiveDate,
+              expiryDate: input.variables?.expiryDate !== undefined ? input.variables.expiryDate : baseVars.expiryDate,
+              customClauses: sanitizedCustomClauses,
+            };
+
+            const meta = STARTER_CONTRACT_TEMPLATES[input.kind];
+            const catalogEntry = STARTER_TEMPLATE_CATALOG.find((item) => item.kind === input.kind);
+            const rendered = renderStarterContractPdf(mergedVars);
+            const templateTitle =
+              (input.title ? neutralizeContractInputText(input.title).slice(0, 300) : '') || rendered.title || meta.labelVi;
+
+            const storageKey = fileKey(orgId, rendered.sha256);
+            const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
+            const ingested = await runtime.execute<{ fileId: string }>(
+              'kernel.file.ingest',
+              {
+                filename: rendered.filename,
+                contentType: 'application/pdf',
+                sizeBytes: rendered.bytes.byteLength,
+                sha256: rendered.sha256,
+                storageKey,
+                generation,
+                source: 'sign_document',
+              },
+              { actor, orgId },
+            );
+
+            const created = await runtime.execute<{
+              templateId: string;
+              status: string;
+              inspectStatus: string;
+              version: number;
+            }>(
+              'sign.template.create',
+              {
+                title: templateTitle,
+                description: catalogEntry?.descriptionVi ?? meta.labelVi,
+                routingMode: 'parallel',
+                sourceFileId: ingested.fileId,
+                copyRolesAndFields: false,
+                status: 'draft',
+              },
+              { actor, orgId },
+            );
+
+            const rolesRes = await runtime.execute<{
+              templateId: string;
+              version: number;
+              roles: Array<{ id: string; roleKey: string }>;
+            }>(
+              'sign.template.roles_set',
+              {
+                templateId: created.templateId,
+                routingMode: 'parallel',
+                roles: [
+                  {
+                    roleKey: 'r1',
+                    signerRole: 'signer',
+                    roleLabel: meta.partyARoleVi,
+                    routingOrder: 1,
+                    deliveryMode: 'link',
+                    requireEmailOtp: false,
+                  },
+                  {
+                    roleKey: 'r2',
+                    signerRole: 'signer',
+                    roleLabel: meta.partyBRoleVi,
+                    routingOrder: 2,
+                    deliveryMode: 'link',
+                    requireEmailOtp: false,
+                  },
+                ],
+              },
+              { actor, orgId },
+            );
+
+            const fieldsRes = await runtime.execute<{
+              templateId: string;
+              fieldCount: number;
+              version: number;
+            }>(
+              'sign.template.fields_set',
+              {
+                templateId: created.templateId,
+                fields: rendered.preplacedFields.map((f) => ({
+                  roleKey: f.roleKey,
+                  docIndex: 1,
+                  fieldType: f.fieldType,
+                  pageNumber: f.pageNumber,
+                  xNorm: f.xNorm,
+                  yNorm: f.yNorm,
+                  wNorm: f.wNorm,
+                  hNorm: f.hNorm,
+                  label: f.label,
+                  required: f.required,
+                  ...(f.fontSizePt !== undefined ? { fontSizePt: f.fontSizePt } : {}),
+                })),
+              },
+              { actor, orgId },
+            );
+
+            let envelopeId: string | undefined;
+            if (input.createDraftEnvelope) {
+              const partyASignerName = mergedVars.partyA.representative?.trim() || mergedVars.partyA.name;
+              const partyBSignerName =
+                input.recipientName?.trim() || mergedVars.partyB.representative?.trim() || mergedVars.partyB.name;
+              const instantiated = await runtime.execute<{
+                envelopeId: string;
+                status: 'draft' | 'sent';
+                version: number;
+              }>(
+                'sign.template.instantiate',
+                {
+                  templateId: created.templateId,
+                  title: templateTitle,
+                  sourceKind: 'standalone',
+                  autoSend: false,
+                  recipients: [
+                    {
+                      roleKey: 'r1',
+                      name: partyASignerName.slice(0, 200),
+                      deliveryMode: 'link',
+                      requireEmailOtp: false,
+                    },
+                    {
+                      roleKey: 'r2',
+                      name: partyBSignerName.slice(0, 200),
+                      ...(input.recipientEmail ? { email: input.recipientEmail } : {}),
+                      deliveryMode: 'link',
+                      requireEmailOtp: false,
+                    },
+                  ],
+                },
+                { actor, orgId },
+              );
+              envelopeId = instantiated.envelopeId;
+            }
+
+            return {
+              templateId: created.templateId,
+              sourceFileId: ingested.fileId,
+              version: fieldsRes.version,
+              rolesCount: rolesRes.roles.length,
+              fieldsCount: fieldsRes.fieldCount,
+              pageCount: rendered.pageCount,
+              ...(envelopeId ? { envelopeId } : {}),
+            };
+          }),
+        ),
         list: os.sign.template.list.handler(signQuery('sign.template.list')),
         get: os.sign.template.get.handler(({ context, input }) =>
           inSign(context, async (orgId, actor) => {

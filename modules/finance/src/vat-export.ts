@@ -7,6 +7,7 @@ import ExcelJS from 'exceljs';
 import { money } from '@ludy/l10n-vn';
 import { setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
 import { addSideTotals, type SideTotals, type VatRate } from './domain/vat-return.ts';
+import { REDUCED_RATE_PERCENT, STANDARD_RATE_PERCENT, reducedRateWorksheet, type ReducedRateWorksheet } from './domain/reduced-rate-appendix.ts';
 import type { VatInvoiceView, VatReport, VatSide, VatWarning } from './vat.ts';
 
 export const VAT_RATE_LABELS: Readonly<Record<VatRate, string>> = {
@@ -78,6 +79,64 @@ function invoiceSheet(workbook: ExcelJS.Workbook, name: string, side: VatSide, p
   total.font = { bold: true };
 }
 
+// The sheet of the reduced-rate worksheet (#6647): Section II of Mẫu số 01, Phụ lục III, Decree 174/2025/NĐ-CP, as a reference for the accountant. The source of the form and every rule of the
+// figures are in domain/reduced-rate-appendix.ts; the notes under the table say the same to the person who opens the file.
+export const REDUCED_RATE_SHEET = 'Bảng kê giảm thuế 8%';
+function reducedRateSheet(workbook: ExcelJS.Workbook, worksheet: ReducedRateWorksheet, period: { period: string; from: string; to: string }, orgName: string): void {
+  const sheet = workbook.addWorksheet(REDUCED_RATE_SHEET);
+  sheet.columns = [
+    { key: 'no', width: 6 },
+    { key: 'name', width: 52 },
+    { key: 'taxable', width: 26 },
+    { key: 'standard', width: 20 },
+    { key: 'reduced', width: 20 },
+    { key: 'relief', width: 24 },
+  ];
+  const title = sheet.addRow([]);
+  setText(title.getCell('name'), 'Bảng kê tham khảo: giảm thuế giá trị gia tăng theo Nghị quyết số 204/2025/QH15, Phần II (hàng hóa, dịch vụ bán ra trong kỳ)');
+  title.font = { bold: true };
+  setText(sheet.addRow([]).getCell('name'), `Kèm tờ khai thuế GTGT, kỳ tính thuế ${period.period} (${period.from} đến ${period.to}). [01] Tên người nộp thuế: ${orgName}`);
+  setText(sheet.addRow([]).getCell('name'), 'Đơn vị tiền: Đồng Việt Nam');
+  sheet.addRow([]);
+  const head = sheet.addRow([]);
+  setText(head.getCell('no'), 'STT');
+  setText(head.getCell('name'), 'Tên hàng hóa, dịch vụ');
+  setText(head.getCell('taxable'), 'Giá trị hàng hóa, dịch vụ chưa có thuế GTGT/Doanh thu hàng hóa, dịch vụ chịu thuế');
+  setText(head.getCell('standard'), 'Thuế suất/Tỷ lệ tính thuế GTGT theo quy định');
+  setText(head.getCell('reduced'), 'Thuế suất/Tỷ lệ tính thuế GTGT sau giảm');
+  setText(head.getCell('relief'), 'Thuế GTGT của hàng hóa, dịch vụ bán ra được giảm');
+  head.font = { bold: true };
+  head.alignment = { wrapText: true, vertical: 'top' };
+  const numbers = sheet.addRow([]);
+  for (const [key, label] of [['no', '(1)'], ['name', '(2)'], ['taxable', '(3)'], ['standard', '(4)'], ['reduced', '(5)=(4)x80%'], ['relief', '(6)=(3)x[(4)-(5)]']] as const) setText(numbers.getCell(key), label);
+  for (const r of worksheet.rows) {
+    const row = sheet.addRow([]);
+    row.getCell('no').value = r.no;
+    // Column (2): the invoice, as the working has no item names.
+    setText(row.getCell('name'), `Hóa đơn ${r.series} ${r.number} ngày ${r.issueDate}, ${r.partyName}`);
+    setMoney(row.getCell('taxable'), r.taxable);
+    setText(row.getCell('standard'), `${STANDARD_RATE_PERCENT}%`);
+    setText(row.getCell('reduced'), `${REDUCED_RATE_PERCENT}%`);
+    setMoney(row.getCell('relief'), r.reduced);
+  }
+  const total = sheet.addRow([]);
+  setText(total.getCell('name'), 'Tổng cộng');
+  setMoney(total.getCell('taxable'), worksheet.taxable);
+  setMoney(total.getCell('relief'), worksheet.reduced);
+  total.font = { bold: true };
+  sheet.addRow([]);
+  const notes = [
+    'Bảng kê tham khảo, không phải mẫu để nộp: kế toán rà soát và lập phụ lục theo mẫu trước khi nộp. Chỉ gồm Phần II (hàng hóa, dịch vụ bán ra) của các hóa đơn ở sheet Bán ra; không có Phần I (mua vào được khấu trừ) và Phần III ([09]).',
+    'Cột (2) là tham chiếu hóa đơn, không phải tên hàng hóa, dịch vụ: kế toán ghi tên khi lập phụ lục. Mỗi dòng là một hóa đơn bán ra có dòng thuế suất 8%; cột (3) là giá trị chưa thuế của dòng 8% đó.',
+    'Cột (6) = cột (3) x [(4) - (5)], làm tròn đến đồng từng dòng (từ nửa đồng trở lên làm tròn lên); [07] là tổng cột (3), [08] là tổng cột (6).',
+    'Mẫu: Phụ lục III, Mẫu số 01 kèm Nghị định số 174/2025/NĐ-CP ngày 30/6/2025 (Công báo số 895 + 896 ngày 15/7/2025, trang 77 và 78); áp dụng từ 01/7/2025 đến hết 31/12/2026.',
+  ];
+  if (worksheet.outsidePeriod > 0) {
+    notes.push(`${worksheet.outsidePeriod} hóa đơn có dòng thuế suất 8% ngoài thời gian được giảm thuế không đưa vào bảng này: xem sheet Bán ra.`);
+  }
+  for (const note of notes) setText(sheet.addRow([]).getCell('name'), note);
+}
+
 // The sales at a rate Ludy cannot place, when there are any: a non-zero taxable value or a non-zero VAT (a sale with VAT and no taxed line has the VAT on this rate and no taxable value, #5238).
 function unplacedRate(totals: Pick<SideTotals, 'byRate'>): { taxable: string; vat: string } | null {
   const other = totals.byRate.find((r) => r.rate === 'other');
@@ -140,8 +199,12 @@ export async function buildVatWorkbook(report: VatReport, orgName: string, brand
     setText(row.getCell('label'), indicator.label);
     setMoney(row.getCell('taxable'), indicator.amount);
   }
+  const reduced = report.output.available ? reducedRateWorksheet(report.output.documents) : null;
   const note = summary.addRow([]);
-  setText(note.getCell('label'), 'Chỉ tiêu [25] (thuế GTGT được khấu trừ) do kế toán xác định; hàng hóa 8% kê khai thêm phụ lục giảm thuế GTGT.');
+  setText(
+    note.getCell('label'),
+    `Chỉ tiêu [25] (thuế GTGT được khấu trừ) do kế toán xác định; hàng hóa 8% kê khai thêm phụ lục giảm thuế GTGT${reduced ? ` (sheet ${REDUCED_RATE_SHEET} là bảng kê tham khảo)` : ''}.`,
+  );
   // Sales at a rate Ludy cannot place are in the totals but in no indicator (issue #358). A sale with VAT and no taxed line puts its VAT on this rate with a taxable value of 0 (#5238),
   // so the note stands when either figure is not zero.
   const otherSales = unplacedRate(report.output.totals);
@@ -179,6 +242,7 @@ export async function buildVatWorkbook(report: VatReport, orgName: string, brand
 
   invoiceSheet(workbook, 'Bán ra', report.output, 'Tên người mua', 'MST người mua', brand);
   invoiceSheet(workbook, 'Mua vào', report.input, 'Tên người bán', 'MST người bán', brand);
+  if (reduced) reducedRateSheet(workbook, reduced, report.period, orgName);
   if (report.supplementary.documents.length > 0) {
     invoiceSheet(workbook, 'Kê khai bổ sung', { available: true, ...report.supplementary }, 'Tên người mua', 'MST người mua', brand);
   }

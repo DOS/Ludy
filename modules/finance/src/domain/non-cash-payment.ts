@@ -1,11 +1,9 @@
-// Proof of non-cash payment for deducting input VAT (#917). A purchase at or above a threshold, VAT included, may have
-// its input VAT deducted only with a non-cash payment document. Sources, from the published summaries of the texts
-// and not checked against the texts themselves; the partner's accountant must confirm the figures and dates (#61):
-// - from 2025-07-01: 5 million VND, Law on VAT No. 48/2024/QH15 (deduction of input VAT, Article 14) and its Decree
-//   181/2025/ND-CP;
+// Proof of non-cash payment for deducting input VAT (#917, #6646). A purchase at or above a threshold, VAT included,
+// may have its input VAT deducted only with a non-cash payment document. Sources:
+// - from 2025-07-01: 5 million VND, Law on VAT No. 48/2024/QH15 (Article 14) and Decree 181/2025/ND-CP (Article 26);
 // - before: 20 million VND, Circular 219/2013/TT-BTC, Article 15.
-// The threshold applies per invoice by its invoice date. Several invoices from one seller on one day that add up past
-// the threshold, which the rules also catch, are left to the accountant.
+// The threshold applies per invoice by its invoice date, and also to multiple purchases from one seller on the same
+// day whose VAT-included total reaches the threshold (Decree 181/2025/ND-CP, Article 26).
 import { money, type Money } from '@ludy/l10n-vn';
 
 export interface NonCashThreshold {
@@ -17,7 +15,7 @@ export interface NonCashThreshold {
 
 // Newest first. A new rule goes on top with its effective date.
 export const NON_CASH_THRESHOLDS: readonly NonCashThreshold[] = [
-  { from: '2025-07-01', amount: '5000000', source: 'Law on VAT 48/2024/QH15 Art. 14; Decree 181/2025/ND-CP' },
+  { from: '2025-07-01', amount: '5000000', source: 'Law on VAT 48/2024/QH15 Art. 14; Decree 181/2025/ND-CP Art. 26' },
   { from: null, amount: '20000000', source: 'Circular 219/2013/TT-BTC Art. 15' },
 ];
 
@@ -58,4 +56,59 @@ export function paymentMethodKind(method: string | null): PaymentMethodKind {
 export function needsPaymentCheck(invoice: { issueDate: string; total: Money; paymentMethod: string | null }, rules?: readonly NonCashThreshold[]): boolean {
   const threshold = nonCashThreshold(invoice.issueDate, rules);
   return money(invoice.total).greaterThanOrEqualTo(money(threshold.amount)) && paymentMethodKind(invoice.paymentMethod) !== 'bank';
+}
+
+export type PaymentCheckReason = 'single' | 'same_day_total';
+
+export interface PaymentCheckInvoice {
+  id: string;
+  issueDate: string;
+  total: Money;
+  paymentMethod: string | null;
+  sellerTaxCode: string | null;
+}
+
+// Finds every input invoice that needs proof of non-cash payment checked (#917, #6646):
+// 1. Single invoice at or above the threshold of its date and not paid by bank ('single').
+// 2. Multiple invoices from the same seller (non-empty trimmed tax code) on the same invoice date whose VAT-included
+//    total reaches the threshold of that date, flagging every non-bank invoice in the group ('same_day_total';
+//    Decree 181/2025/ND-CP Art. 26). Single-invoice flags keep 'single'.
+export function findPaymentChecks(invoices: readonly PaymentCheckInvoice[], rules?: readonly NonCashThreshold[]): Map<string, PaymentCheckReason> {
+  const flagged = new Map<string, PaymentCheckReason>();
+  const groups = new Map<string, PaymentCheckInvoice[]>();
+
+  for (const inv of invoices) {
+    if (needsPaymentCheck(inv, rules)) {
+      flagged.set(inv.id, 'single');
+    }
+    const taxCode = inv.sellerTaxCode?.trim() ?? '';
+    if (taxCode.length === 0) continue;
+    const key = `${taxCode}\0${inv.issueDate}`;
+    const list = groups.get(key);
+    if (list) {
+      list.push(inv);
+    } else {
+      groups.set(key, [inv]);
+    }
+  }
+
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const first = group[0];
+    if (!first) continue;
+    const threshold = nonCashThreshold(first.issueDate, rules);
+    let dayTotal = money(0);
+    let hasNonBank = false;
+    for (const inv of group) {
+      dayTotal = dayTotal.plus(money(inv.total));
+      if (paymentMethodKind(inv.paymentMethod) !== 'bank') hasNonBank = true;
+    }
+    if (!hasNonBank || !dayTotal.greaterThanOrEqualTo(money(threshold.amount))) continue;
+    for (const inv of group) {
+      if (paymentMethodKind(inv.paymentMethod) === 'bank') continue;
+      if (!flagged.has(inv.id)) flagged.set(inv.id, 'same_day_total');
+    }
+  }
+
+  return flagged;
 }

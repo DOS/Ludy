@@ -1362,6 +1362,19 @@ export type AdsAdCampaignRequestTable = Refine<
   }
 >;
 
+// An automatic Boost rule (#6511, W6): the values an approval froze, and the posts the rule dealt with. The database's guards hold who writes them
+// (ludy_ads.autoboost_rule_guard, ludy_ads.autoboost_post_guard).
+export const AD_AUTOBOOST_AUDIENCES = ['vn_all', 'vn_young', 'vn_women', 'hcm_hn'] as const;
+export const AD_AUTOBOOST_OUTCOMES = ['launched', 'needs_approval'] as const;
+export type AdsAdAutoboostRuleTable = Refine<
+  G.AdsAdAutoboostRuleTable,
+  {
+    objective: (typeof AD_OBJECTIVES)[number];
+    audience: (typeof AD_AUTOBOOST_AUDIENCES)[number];
+  }
+>;
+export type AdsAdAutoboostPostTable = Refine<G.AdsAdAutoboostPostTable, { outcome: (typeof AD_AUTOBOOST_OUTCOMES)[number] }>;
+
 // The launch ledger (#2296, W2-2): where an approved plan's launch stands (queued until W2-3's writer runs it). The database's guard holds the moves.
 export const AD_LAUNCH_STATES = ['queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled'] as const;
 export type AdsAdLaunchTable = Refine<
@@ -2262,11 +2275,25 @@ export const PROJECT_LABEL_COLOR_TOKENS = [
 ] as const;
 export type ProjectLabelColorToken = (typeof PROJECT_LABEL_COLOR_TOKENS)[number];
 
+export const PROJECT_GOAL_STATUSES = ['draft', 'active', 'at_risk', 'achieved', 'archived'] as const;
+export type ProjectGoalStatus = (typeof PROJECT_GOAL_STATUSES)[number];
+
+export const PROJECT_GOAL_PROGRESS_MODES = ['auto_tasks', 'auto_milestones', 'manual'] as const;
+export type ProjectGoalProgressMode = (typeof PROJECT_GOAL_PROGRESS_MODES)[number];
+
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
 
 export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'timeline', 'analytics'] as const;
 export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
+
+export type ProjectsProjectGoalTable = Refine<
+  G.ProjectsProjectGoalTable,
+  {
+    status: Generated<ProjectGoalStatus>;
+    progress_mode: Generated<ProjectGoalProgressMode>;
+  }
+>;
 
 export type ProjectsProjectLabelTable = Refine<
   G.ProjectsProjectLabelTable,
@@ -2656,6 +2683,8 @@ type Refined = Tables<{
   'ludy_email.template_version': EmailTemplateVersionTable;
   'ludy_email.topic': EmailTopicTable;
   'ludy_ads.ad_account': AdsAdAccountTable;
+  'ludy_ads.ad_autoboost_post': AdsAdAutoboostPostTable;
+  'ludy_ads.ad_autoboost_rule': AdsAdAutoboostRuleTable;
   'ludy_ads.ad_campaign_draft': AdsAdCampaignDraftTable;
   'ludy_ads.ad_campaign_request': AdsAdCampaignRequestTable;
   'ludy_ads.ad_launch': AdsAdLaunchTable;
@@ -2757,6 +2786,7 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;

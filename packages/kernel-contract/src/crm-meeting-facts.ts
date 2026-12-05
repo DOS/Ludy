@@ -45,6 +45,8 @@ export const zMeetingsAttendeeHashesOutput = z.strictObject({
   linkedMeetingId: zId.nullable(),
   hashes: z.array(z.string().min(1).max(128)).max(MEETING_FACTS_ATTENDEES_MAX),
   calendarEventIds: z.array(zId).max(10),
+  linkedPartyIds: z.array(zId).max(10).default([]),
+  linkedDealIds: z.array(zId).max(10).default([]),
 });
 export type MeetingsAttendeeHashesOutput = z.infer<typeof zMeetingsAttendeeHashesOutput>;
 
@@ -54,6 +56,7 @@ export const zCrmBookingBriefTargetOutput = z.strictObject({ readable: z.boolean
 export const zMeetingFactsInput = z.strictObject({
   targetKind: zMeetingBriefTargetKind,
   targetId: zId,
+  includeLinked: z.boolean().optional(),
 });
 export type MeetingFactsInput = z.infer<typeof zMeetingFactsInput>;
 

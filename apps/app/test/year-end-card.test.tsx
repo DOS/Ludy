@@ -110,6 +110,17 @@ describe('the year-end checklist card', () => {
     expect(html).not.toContain('data-testid="year-end-waiting-note"');
   });
 
+  it('says how many purchase lines on an asset account the register does not know, before the months not posted (#6641)', async () => {
+    const withItem = (over: Partial<YearEndItem>): YearEnd => ({ ...CHECKLIST, items: CHECKLIST.items.map((i) => (i.key === 'depreciation' ? item('depreciation', 'open', over) : i)) });
+    const only = await render(withItem({ count: 0, unregistered: 2 }), NONE('off'), 'en');
+    expect(only).toContain('2 purchase lines on an asset account (211, 213, 242) are not in the register');
+    expect(only).not.toContain('asset months are not depreciated');
+    const both = await render(withItem({ count: 3, unregistered: 1 }), NONE('off'), 'en');
+    expect(both).toContain('1 purchase line on an asset account (211, 213, 242) is not in the register. 3 asset months are not depreciated or allocated yet');
+    const vi = await render(withItem({ count: 0, unregistered: 2 }), NONE('off'), 'vi');
+    expect(vi).toContain('2 dòng hóa đơn mua ở tài khoản tài sản (211, 213, 242) chưa có trong sổ tài sản');
+  });
+
   it('shows the same checklist in Vietnamese with full diacritics', async () => {
     const html = await render(CHECKLIST, NONE('off'), 'vi');
     expect(html).toContain('Kết thúc năm');

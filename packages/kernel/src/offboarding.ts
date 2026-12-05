@@ -316,6 +316,8 @@ export const EXPORT_TABLES = {
   'social.saved_view': { from: '(SELECT v.* FROM ludy_social.saved_view v WHERE v.shared)', omit: [] },
   // Ads (#3367): the campaign drafts and requests, the launches with their state and wind-down, the flags, settings and spend caps, and the platform objects. The sealed tokens and
   // the queue that revokes them stay out.
+  'ads.ad_autoboost_post': { from: 'ludy_ads.ad_autoboost_post', omit: [] },
+  'ads.ad_autoboost_rule': { from: 'ludy_ads.ad_autoboost_rule', omit: [] },
   'ads.ad_campaign_draft': { from: 'ludy_ads.ad_campaign_draft', omit: [] },
   'ads.ad_campaign_request': { from: 'ludy_ads.ad_campaign_request', omit: [] },
   'ads.ad_flag_setting': { from: 'ludy_ads.ad_flag_setting', omit: [] },
@@ -342,6 +344,8 @@ export const EXPORT_TABLES = {
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
   'projects.project_cycle_snapshot': { from: 'ludy_projects.project_cycle_snapshot', omit: [] },
   'projects.project_cycle_task_history': { from: 'ludy_projects.project_cycle_task_history', omit: [] },
+  'projects.project_goal': { from: 'ludy_projects.project_goal', omit: [] },
+  'projects.project_goal_link': { from: 'ludy_projects.project_goal_link', omit: [] },
   'projects.project_issue_template': { from: 'ludy_projects.project_issue_template', omit: [] },
   'projects.project_label': { from: 'ludy_projects.project_label', omit: [] },
   'projects.project_member': { from: 'ludy_projects.project_member', omit: [] },

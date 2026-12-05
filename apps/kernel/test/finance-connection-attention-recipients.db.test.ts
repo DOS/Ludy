@@ -138,9 +138,19 @@ suite('who keeps the books is told when a bank feed connection expires (#6549)',
     return id;
   }
 
+  // A MISA accounting connection of one legal entity (#6694): the entity is the one its vouchers are pushed for.
+  async function misaConnection(o: Awaited<ReturnType<typeof org>>, entity: string, provider: 'accounting_misa_amis' | 'accounting_misa_asp') {
+    const id = randomUUID();
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, 'Kết nối MISA', $5)`, [o.orgId, id, provider, `misa-${id.slice(0, 8)}`, o.owner]);
+      await c.query(`INSERT INTO ludy_finance.misa_amis_connection (org_id, legal_entity_id, channel_connection_id, product) VALUES ($1, $2, $3, $4)`, [o.orgId, entity, id, provider === 'accounting_misa_asp' ? 'asp' : 'amis']);
+    });
+    return id;
+  }
+
   // Expires the connection as the worker does, then runs finance's dispatch of the event it emitted, twice. Returns how many notices each run wrote.
-  async function expire(orgId: string, connectionId: string) {
-    await worker.execute('kernel.channel.mark_expired', { connectionId, reason: 'token_revoked' }, { actor: system, orgId });
+  async function expire(orgId: string, connectionId: string, reason = 'token_revoked') {
+    await worker.execute('kernel.channel.mark_expired', { connectionId, reason }, { actor: system, orgId });
     const events = await admin(
       async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.channel.expired' AND payload->>'connection_id' = $2`, [orgId, connectionId])).rows,
     );
@@ -282,6 +292,26 @@ suite('who keeps the books is told when a bank feed connection expires (#6549)',
     for (const n of told) {
       const manager = [o.owner, o.admin, o.adminAccountant].includes(n.user_id);
       expect(n.detail, n.user_id).toEqual(manager ? { provider: 'einvoice_misa', reason: 'expired' } : { provider: 'einvoice_misa', reason: 'expired', audience: 'accountant' });
+    }
+    expect(told.find((n) => n.user_id === o.extA)?.legal_entity_id).toBe(o.entities.a);
+  });
+  it.each([
+    ['accounting_misa_amis', 'token_revoked', 'expired'],
+    ['accounting_misa_asp', 'token_revoked', 'expired'],
+    ['accounting_misa_amis', 'owner_left', 'owner_left'],
+    ['accounting_misa_asp', 'owner_left', 'owner_left'],
+  ] as const)('tells the owners, the admins and the accountants of the entity a %s connection pushes for, once each, for the reason %s (notice word %s)', async (provider, reason, word) => {
+    const o = await org();
+    const id = await misaConnection(o, o.entities.a, provider);
+    const { first, again } = await expire(o.orgId, id, reason);
+    const told = await notices(o.orgId, id);
+    expect(ids(told)).toEqual([o.owner, o.admin, o.adminAccountant, o.chief, o.accountant, o.extA, o.viewerAccountant].sort());
+    expect(first).toBe(7);
+    expect(again).toBe(0);
+    for (const left of [o.finViewer, o.demoted, o.mutedChief, o.member, o.viewer, o.extB, o.extDefault]) expect(ids(told), left).not.toContain(left);
+    for (const n of told) {
+      const manager = [o.owner, o.admin, o.adminAccountant].includes(n.user_id);
+      expect(n.detail, n.user_id).toEqual(manager ? { provider, reason: word } : { provider, reason: word, audience: 'accountant' });
     }
     expect(told.find((n) => n.user_id === o.extA)?.legal_entity_id).toBe(o.entities.a);
   });

@@ -513,10 +513,42 @@ export const projectTemplateCreate = defineCommand({
         .where('pt.org_id', '=', ctx.orgId)
         .where('pt.project_id', '=', input.sourceProjectId)
         .where('t.status', '<>', 'cancelled')
-        // A task made from a meeting (a meetings.* source_ref, or `via` for an occurrence of a recurring series of one) is not a step of a reusable plan: its title is what was said in a meeting whose
-        // audience is not the template's. It is left out of the snapshot, because a task made from the template carries no such marker and could reach a Client Portal under that title (#6107).
+        // A task made from a meeting (a meetings.* source_ref, `via` on a recurring occurrence or roadmap/template task, or a roadmap item supported by a meetings.meeting signal)
+        // is not a step of a reusable plan: its title is what was said in a meeting whose audience is not the template's (nor all org members who can list templates).
+        // Leaving it out ensures tasks instantiated from the template never inherit a meeting-derived title without provenance (#6107, #6163).
         .where(
-          sql<boolean>`NOT COALESCE(pg_catalog.jsonb_typeof(t.source_ref) = 'object' AND (pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.' OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'), false)`,
+          sql<boolean>`NOT COALESCE(
+            pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+            AND (
+              pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+              OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+              OR (
+                t.source_ref ->> 'type' = 'projects.roadmap_item'
+                AND EXISTS (
+                  WITH RECURSIVE chain(item_id) AS (
+                    SELECT CASE
+                      WHEN pg_catalog.lower(t.source_ref ->> 'id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                        THEN (pg_catalog.lower(t.source_ref ->> 'id'))::uuid
+                    END
+                    UNION
+                    SELECT i.merged_into_item_id
+                    FROM chain c
+                    JOIN ludy_projects.roadmap_item i
+                      ON i.org_id = t.org_id
+                     AND i.id = c.item_id
+                    WHERE i.merged_into_item_id IS NOT NULL
+                  )
+                  SELECT 1
+                  FROM chain c
+                  JOIN ludy_projects.roadmap_signal rs
+                    ON rs.org_id = t.org_id
+                   AND rs.roadmap_item_id = c.item_id
+                  WHERE rs.source_type = 'meetings.meeting'
+                )
+              )
+            ),
+            false
+          )`,
         )
         .orderBy('pt.sort_key', 'asc')
         .orderBy('t.due', 'asc')

@@ -23,6 +23,7 @@ import { PROPOSAL_PREPARERS, createOrg, kernelCommands, kernelQueries, upsertIde
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { adsCommands } from '@ludy/mod-ads';
 import { crmCommands } from '@ludy/mod-crm';
+import { emailCommands } from '@ludy/mod-email';
 import { financeCommands } from '@ludy/mod-finance';
 import { hrCommands } from '@ludy/mod-hr';
 import { meetingsCommands } from '@ludy/mod-meetings';
@@ -110,8 +111,10 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'kernel.conversation.follow_up_approved': 'ludy.engage.write',
       // #6576: the twin that books a meeting for a known contact on an event type, run as the approver once approved.
       'crm.booking.create_approved': 'ludy.engage.write',
+      // #6441: the twin that schedules an Email campaign send (R2: it runs only from an approved proposal of the campaign's current revision, as the approver).
+      'email.campaign.schedule_approved': 'ludy.engage.write',
     };
-    const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands];
+    const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
     expect(declared.filter((c) => !Object.hasOwn(ENGAGE_TWINS, c.name)).map((c) => c.name)).toEqual([]);
     for (const c of declared) expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(ENGAGE_TWINS[c.name]);

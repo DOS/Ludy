@@ -57,3 +57,23 @@ export const zFixedAsset = z.object({
   lastPostedMonth: zMonth.nullable(),
 });
 export type FixedAsset = z.infer<typeof zFixedAsset>;
+
+// A purchase line booked to an asset account (211, 213 or 242) that no register entry names (#6641): the person is asked to enter it. The read is of one legal entity and gives at most
+// UNREGISTERED_ASSET_LINES_MAX lines, oldest invoice first; `total` counts them all. kind is the register's kind its account says: 242 is a prepaid cost, 211 and 213 a fixed asset.
+export const UNREGISTERED_ASSET_LINES_MAX = 50;
+export const zUnregisteredAsset = z.object({
+  documentId: zId,
+  lineNo: z.number().int().positive(),
+  description: z.string(),
+  // The invoice's date, YYYY-MM-DD.
+  invoiceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  account: z.string(),
+  amount: zMoney,
+  kind: zFixedAssetKind,
+  // The line is of an adjustment invoice (#6654): it changes the cost of an asset that is already there (Circular 45/2013/TT-BTC), so the screen lists it with a note and offers no new entry. It still counts at year end.
+  adjustment: z.boolean(),
+});
+export type UnregisteredAsset = z.infer<typeof zUnregisteredAsset>;
+// covered (#6654): how many lines of a replacement are left off the list because the document they replace is named by a register entry (the replacement's cost is already in the register through that entry).
+export const zUnregisteredAssets = z.object({ lines: z.array(zUnregisteredAsset).max(UNREGISTERED_ASSET_LINES_MAX), total: z.number().int().nonnegative(), covered: z.number().int().nonnegative() });
+export type UnregisteredAssets = z.infer<typeof zUnregisteredAssets>;
