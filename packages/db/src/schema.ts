@@ -1764,6 +1764,22 @@ export type HrEmployeeCertificateTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_RECOGNITION_DISCIPLINE_KINDS = ['recognition', 'kudos', 'discipline'] as const;
+export type HrRecognitionDisciplineKind = (typeof HR_RECOGNITION_DISCIPLINE_KINDS)[number];
+export const HR_DISCIPLINE_FORMS = ['khien_trach', 'keo_dai_nang_luong', 'cach_chuc', 'sa_thai'] as const;
+export type HrDisciplineForm = (typeof HR_DISCIPLINE_FORMS)[number];
+export const HR_RECOGNITION_DISCIPLINE_STATUSES = ['active', 'expunged', 'revoked'] as const;
+export type HrRecognitionDisciplineStatus = (typeof HR_RECOGNITION_DISCIPLINE_STATUSES)[number];
+export type HrEmployeeRecognitionDisciplineTable = Refine<
+  G.HrEmployeeRecognitionDisciplineTable,
+  {
+    entry_kind: ColumnType<HrRecognitionDisciplineKind, HrRecognitionDisciplineKind, never>;
+    discipline_form: ColumnType<HrDisciplineForm | null, HrDisciplineForm | null, never>;
+    status: Generated<HrRecognitionDisciplineStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_OKR_SCOPES = ['company', 'department', 'individual'] as const;
 export type HrOkrScope = (typeof HR_OKR_SCOPES)[number];
 export const HR_OKR_STATUSES = ['draft', 'active', 'completed', 'archived'] as const;
@@ -2639,6 +2655,7 @@ type Refined = Tables<{
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.interview_booking_link': HrInterviewBookingLinkTable;
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
