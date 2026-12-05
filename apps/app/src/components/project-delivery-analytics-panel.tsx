@@ -175,8 +175,8 @@ export function ProjectDeliveryAnalyticsPanel({
     if (cleanTitle.length > NOTE_TITLE_MAX || cleanBody.length > PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX) {
       setNoteSubmitError(
         t('analytics.vy.noteTooLongError', {
-          titleMax: NOTE_TITLE_MAX,
-          bodyMax: PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX,
+          titleMax: String(NOTE_TITLE_MAX),
+          bodyMax: String(PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX),
         }),
       );
       return;
@@ -409,7 +409,11 @@ export function ProjectDeliveryAnalyticsPanel({
           </div>
           {analytics.selectedCycle && (
             <Badge variant={analytics.selectedCycle.status === 'active' ? 'default' : 'outline'}>
-              {t(`cycles.status.${analytics.selectedCycle.status}`)}
+              {analytics.selectedCycle.status === 'active'
+                ? t('cycles.statusLabels.active')
+                : analytics.selectedCycle.status === 'completed'
+                  ? t('cycles.statusLabels.completed')
+                  : t('cycles.statusLabels.upcoming')}
             </Badge>
           )}
         </div>
@@ -621,7 +625,12 @@ export function ProjectDeliveryAnalyticsPanel({
       {/* Unconditional semantic accessible tables for screen readers & visible table toggle */}
       <div className={showTables ? 'space-y-4 rounded-xl border border-border bg-card p-4' : 'sr-only'} data-testid="analytics-semantic-tables">
         {analytics.burndown.length > 0 && (
-          <div className="overflow-x-auto">
+          <div
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring"
+            tabIndex={0}
+            role="region"
+            aria-label={t('cycles.metrics.burndownTitle')}
+          >
             <table className="w-full border-collapse text-left text-xs" data-testid="analytics-burndown-table">
               <caption className="mb-1 text-left font-semibold text-foreground">{t('cycles.metrics.burndownTitle')}</caption>
               <thead>
@@ -667,7 +676,12 @@ export function ProjectDeliveryAnalyticsPanel({
         )}
 
         {analytics.predictability.cycles.length > 0 && (
-          <div className="overflow-x-auto">
+          <div
+            className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring"
+            tabIndex={0}
+            role="region"
+            aria-label={t('analytics.predictability.title')}
+          >
             <table className="w-full border-collapse text-left text-xs" data-testid="analytics-predictability-table">
               <caption className="mb-1 text-left font-semibold text-foreground">{t('analytics.predictability.title')}</caption>
               <thead>
@@ -700,7 +714,12 @@ export function ProjectDeliveryAnalyticsPanel({
           </div>
         )}
 
-        <div className="overflow-x-auto">
+        <div
+          className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring"
+          tabIndex={0}
+          role="region"
+          aria-label={t('analytics.distribution.tableCaption')}
+        >
           <table className="w-full border-collapse text-left text-xs" data-testid="analytics-distribution-table">
             <caption className="mb-1 text-left font-semibold text-foreground">{t('analytics.distribution.tableCaption')}</caption>
             <thead>
@@ -760,7 +779,7 @@ export function ProjectDeliveryAnalyticsPanel({
               size="sm"
               className="min-h-11 gap-1.5 md:min-h-8"
               data-testid="analytics-vy-insights-btn"
-              blockedReason={!canWrite ? t('analytics.vy.states.forbidden') : undefined}
+              {...(!canWrite ? { blockedReason: t('analytics.vy.states.forbidden') } : {})}
               disabled={insightsMutation.isPending}
               onClick={() =>
                 insightsMutation.mutate({
@@ -910,9 +929,9 @@ export function ProjectDeliveryAnalyticsPanel({
               />
               <p className="text-[11px] text-muted-foreground tabular-nums">
                 {t('analytics.vy.noteLengthHint', {
-                  bodyCount: noteBody.length,
-                  bodyMax: PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX,
-                  titleMax: NOTE_TITLE_MAX,
+                  bodyCount: String(noteBody.length),
+                  bodyMax: String(PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX),
+                  titleMax: String(NOTE_TITLE_MAX),
                 })}
               </p>
             </div>
@@ -933,8 +952,8 @@ export function ProjectDeliveryAnalyticsPanel({
             {noteOverLimit ? (
               <ErrorText>
                 {t('analytics.vy.noteTooLongError', {
-                  titleMax: NOTE_TITLE_MAX,
-                  bodyMax: PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX,
+                  titleMax: String(NOTE_TITLE_MAX),
+                  bodyMax: String(PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX),
                 })}
               </ErrorText>
             ) : noteSubmitError ? (

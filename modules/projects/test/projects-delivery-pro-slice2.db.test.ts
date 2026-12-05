@@ -302,16 +302,25 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
       blockedTaskId: tBlocked,
     });
 
-    const { taskId: tSecret } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
-      projectId,
-      title: 'SECRET_ENTITY_MERGER_TASK',
-      assigneePositionId: null,
+    let tSecret = '';
+    await withAdmin(async (c) => {
+      const insSecret = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, created_by_id, legal_entity_id)
+         VALUES ($1, 'SECRET_ENTITY_MERGER_TASK', 'human', 'user', $2, $3)
+         RETURNING id`,
+        [orgId, owner.userId, leSecret],
+      );
+      tSecret = insSecret.rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by)
+         VALUES ($1, $2, $3, $4)`,
+        [orgId, projectId, tSecret, owner.userId],
+      );
     });
     await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tSecret, cycleId: c3 });
 
-    // Seed exact timestamps for deterministic lead time (t1: 4h, tCarry: 8h, tMid: 12h), stalled PR (10 days old), and secret LE
+    // Seed exact timestamps for deterministic lead time (t1: 4h, tCarry: 8h, tMid: 12h), stalled PR (10 days old)
     await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.task SET legal_entity_id = $2 WHERE org_id = $1 AND id = $3`, [orgId, leSecret, tSecret]);
       await c.query(
         `UPDATE ludy_kernel.task
             SET created_at = '2026-09-01T00:00:00Z',

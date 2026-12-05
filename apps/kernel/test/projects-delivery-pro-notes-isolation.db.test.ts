@@ -313,16 +313,6 @@ suite('projects delivery analytics & Vy insights notes isolation on PG17 (#6487)
     await exec('projects.task.set_points', { projectId, taskId: overdueTaskId, storyPoints: 3 });
     await exec('projects.task.set_cycle', { projectId, taskId: overdueTaskId, cycleId: cycle2 });
 
-    secretTaskId = (
-      await exec<{ taskId: string }>('projects.task.create', {
-        projectId,
-        title: 'Bi mat Phap nhan B',
-        assigneePositionId: null,
-      })
-    ).taskId;
-    await exec('projects.task.set_points', { projectId, taskId: secretTaskId, storyPoints: 2 });
-    await exec('projects.task.set_cycle', { projectId, taskId: secretTaskId, cycleId: cycle2 });
-
     const privNoteId = randomUUID();
     const sharedNoteId = randomUUID();
     await withAdmin(async (c) => {
@@ -342,11 +332,18 @@ suite('projects delivery analytics & Vy insights notes isolation on PG17 (#6487)
          VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [org.orgId, branchMember.userId, leMain, owner.userId],
       );
-      await c.query(`UPDATE ludy_kernel.task SET legal_entity_id = $2 WHERE org_id = $1 AND id = $3`, [
-        org.orgId,
-        leSecret,
-        secretTaskId,
-      ]);
+      const insSecret = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, created_by_id, legal_entity_id)
+         VALUES ($1, 'Bi mat Phap nhan B', 'human', 'user', $2, $3)
+         RETURNING id`,
+        [org.orgId, owner.userId, leSecret],
+      );
+      secretTaskId = insSecret.rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by)
+         VALUES ($1, $2, $3, $4)`,
+        [org.orgId, projectId, secretTaskId, owner.userId],
+      );
       await c.query(
         `UPDATE ludy_kernel.task
             SET created_at = '2026-09-01T00:00:00Z',
@@ -367,6 +364,8 @@ suite('projects delivery analytics & Vy insights notes isolation on PG17 (#6487)
         [org.orgId, privNoteId, sharedNoteId, projectId, overdueTaskId, owner.userId],
       );
     });
+    await exec('projects.task.set_points', { projectId, taskId: secretTaskId, storyPoints: 2 });
+    await exec('projects.task.set_cycle', { projectId, taskId: secretTaskId, cycleId: cycle2 });
   }, 120_000);
 
   afterAll(async () => {
