@@ -136,7 +136,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 117 commands and 62 queries with consistent module prefix', () => {
+  it('exports all 117 commands and 63 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.capacity.upsert',
       'projects.column.create',
