@@ -460,7 +460,13 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     // A contact a voucher of the books names is kept (its name stays), so its bookings keep their guest fields.
     const named = taxCode('010010912');
     const kept = await withTaxCode(named);
-    await rows("INSERT INTO ludy_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, party_id) VALUES ($1, 'cash_payment', 1, '2026-09-30', '1111', 'x', '1', $2)", [o.orgId, kept.partyId]);
+    // A recorded purchase document names the party (its ledger checks are switched off for this one insert, as in personal-data.db.test.ts).
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query("INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total) VALUES ($1, $2, 'C26TAA', '1', '2026-09-01', 100, 10, 110)", [o.orgId, kept.partyId]);
+      await c.query('COMMIT');
+    });
     await erase(named);
     expect(await guest(kept.booking.id)).toEqual({ visitor_name: 'Khách đặt hộ', email: expect.stringContaining('other-'), phone: '0900000111', note: 'Ghi chú riêng' });
   });
