@@ -18835,6 +18835,8 @@ export const vi = {
         clear: 'Bỏ chọn',
         updatedToast: 'Đã cập nhật hàng loạt {count} công việc',
       },
+      priorityFilterSelected: 'Độ ưu tiên ({count})',
+      issueTypeFilterSelected: 'Loại việc ({count})',
       labelsFilterSelected: 'Nhãn ({count})',
     },
     analytics: {
@@ -24506,6 +24508,7 @@ export const vi = {
         update: 'Sửa cơ hội bán hàng',
       },
       booking_prep: {
+        clear_ended: 'Xóa phần chữ Dy đã viết cho các lịch hẹn đã kết thúc hoặc đã hủy',
         due: 'Liệt kê các lịch hẹn đang chờ Dy chuẩn bị',
         set_enabled: 'Bật hoặc tắt việc Dy chuẩn bị trước lịch hẹn với khách',
         settings: 'Đọc việc Dy có chuẩn bị trước lịch hẹn với khách hay không',
