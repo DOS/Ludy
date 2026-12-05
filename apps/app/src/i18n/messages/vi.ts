@@ -1287,6 +1287,7 @@ export const vi = {
           open: '{count, plural, other {# tháng tài sản chưa khấu hao hoặc phân bổ}}',
           waiting: 'Tháng cuối năm chưa khấu hao hoặc phân bổ; làm được khi tháng đó kết thúc',
           done: 'Mọi tháng trong năm đã khấu hao và phân bổ',
+          unregistered: '{count, plural, other {# dòng hóa đơn mua ở tài khoản tài sản (211, 213, 242) chưa có trong sổ tài sản}}',
           na: 'Chưa có tài sản cố định hay chi phí trả trước nào trong sổ đăng ký',
           link: 'Mở Tài sản cố định',
         },
@@ -13617,6 +13618,11 @@ export const vi = {
     empty: 'Chưa có tài sản nào',
     emptyHint: 'Thêm tài sản cố định hoặc chi phí trả trước để {brand} khấu hao và phân bổ hằng tháng. Nút Khấu hao và Xuất Excel dùng được khi có tài sản đầu tiên.',
     needsAsset: 'Thêm một tài sản trước, rồi mới dùng được nút này.',
+    unregisteredTitle: '{count, plural, other {# dòng hóa đơn mua đã ghi vào tài khoản tài sản nhưng chưa có trong sổ tài sản}}',
+    unregisteredHint: 'Chưa thêm vào sổ thì chưa có khấu hao hay phân bổ nào cho dòng đó, và nguyên giá cứ nằm nguyên trong sổ. Hãy thêm từng dòng cùng số tháng sử dụng; {brand} không tự tạo giúp.',
+    unregisteredMore: '{count, plural, other {và # dòng nữa}}',
+    registerLine: 'Ghi sổ tài sản',
+    fromLineIntro: 'Từ hóa đơn mua ngày {date}: nguyên giá và tài khoản tài sản lấy theo dòng hóa đơn. Hãy nhập số tháng sử dụng, do kế toán quyết định theo Thông tư 45/2013/TT-BTC.',
     columns: { name: 'Tài sản', accounts: 'Tài khoản', schedule: 'Thời gian', cost: 'Nguyên giá', posted: 'Đã khấu hao', remaining: 'Còn lại' },
   },
   yearClosing: {
@@ -16420,6 +16426,11 @@ export const vi = {
     disableConfirm: 'Vẫn tắt',
     enabled: 'Đã bật xác thực hai lớp. Lần đăng nhập sau sẽ hỏi mã từ ứng dụng.',
     disabled: 'Đã tắt xác thực hai lớp.',
+    oauthProviderFallback: 'nhà cung cấp đăng nhập',
+    oauthSignInIntro: 'Xác thực hai lớp được thực hiện trực tiếp tại {provider}. Tiếp tục đến {provider} để hoàn tất xác thực.',
+    oauthSignInButton: 'Xác thực với {provider}',
+    oauthManagedIntro: 'Xác thực hai lớp cho tài khoản này được bật, tắt và quản lý trực tiếp trong phần cài đặt tài khoản tại {provider}.',
+    oauthRedirectFailed: 'Không mở được trang xác thực. Hãy thử lại.',
     stepUp: {
       title: 'Xác thực lại để tiếp tục',
       recent: 'Việc này cần mã xác thực hai lớp nhập trong 5 phút gần nhất.',
@@ -16428,6 +16439,8 @@ export const vi = {
       enrollHere: 'Việc này cần xác thực hai lớp. Bật xác thực hai lớp cho tài khoản, {brand} sẽ thực hiện lại ngay sau đó.',
       enrollBeside: 'Việc này cần xác thực hai lớp. Bật xác thực hai lớp ở ô bên cạnh rồi thử lại.',
       enrollTitle: 'Bật xác thực hai lớp để duyệt',
+      oauthIntro: 'Việc này cần xác thực hai lớp mới trên {provider}. Bạn sẽ quay lại trang này sau khi xác thực xong.',
+      oauthButton: 'Xác thực lại với {provider}',
     },
     offer: {
       title: 'Bật xác thực hai lớp trước khi duyệt',
@@ -24502,6 +24515,13 @@ export const vi = {
         write_ready: 'Xem tài khoản quảng cáo nào đã đọc được số liệu để tạo kết nối chạy quảng cáo',
         write_target: 'Xem tài khoản quảng cáo cần tạo kết nối chạy quảng cáo',
       },
+      autoboost: {
+        disable: 'Tắt tự động đẩy bài cho một tài khoản quảng cáo',
+        enable: 'Bật tự động đẩy bài trong một trần chi tiêu tháng (yêu cầu cần duyệt)',
+        prepare_enable: 'Chuẩn bị yêu cầu bật tự động đẩy bài',
+        run_one: 'Đẩy một bài đủ điều kiện trong trần chi tiêu tháng',
+        state: 'Xem quy tắc tự động đẩy bài, trần và phần còn lại',
+      },
       boost: {
         draft: 'Tạo bản nháp để đẩy một bài đã đăng',
         options: 'Xem một bài có đẩy được không và với tài khoản quảng cáo nào',
@@ -25134,6 +25154,7 @@ export const vi = {
       },
       fixed_assets: {
         list: 'Xem sổ tài sản cố định và chi phí trả trước',
+        unregistered: 'Xem dòng hóa đơn mua ở tài khoản tài sản chưa có trong sổ',
       },
       journal: {
         export: 'Xuất sổ nhật ký chung',

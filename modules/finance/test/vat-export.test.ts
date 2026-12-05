@@ -256,3 +256,94 @@ describe('vatReportDocumentCount', () => {
     expect(vatReportDocumentCount(report([], [], []))).toBe(0);
   });
 });
+
+describe('the reduced-rate worksheet of the export (#6647)', () => {
+  const SHEET = 'Bảng kê giảm thuế 8%';
+  const sales = [
+    invoice('s1'),
+    invoice('s2', {
+      number: '99',
+      rates: [
+        { rate: '8', taxable: '333333', vat: '26667' },
+        { rate: '10', taxable: '1000001', vat: '100001' },
+      ],
+      warnings: ['rate_split'],
+    }),
+    invoice('s3', { number: '100', rates: [{ rate: '8', taxable: '2500000', vat: '200000' }] }),
+  ];
+
+  it('adds Section II of Mẫu số 01 after the purchase listing: one row per sale invoice with an 8% line, the six columns, the totals', async () => {
+    const workbook = await readBack(report([invoice('a')], sales));
+    expect(workbook.worksheets.map((s) => s.name)).toEqual(['Tổng hợp', 'Bán ra', 'Mua vào', SHEET]);
+    expectExcelSheetNames(workbook);
+    const rows = rowsOf(workbook.getWorksheet(SHEET) as ExcelJS.Worksheet);
+    const head = rows.findIndex((r) => r[0] === 'STT');
+    expect(rows[head]).toEqual([
+      'STT',
+      'Tên hàng hóa, dịch vụ',
+      'Giá trị hàng hóa, dịch vụ chưa có thuế GTGT/Doanh thu hàng hóa, dịch vụ chịu thuế',
+      'Thuế suất/Tỷ lệ tính thuế GTGT theo quy định',
+      'Thuế suất/Tỷ lệ tính thuế GTGT sau giảm',
+      'Thuế GTGT của hàng hóa, dịch vụ bán ra được giảm',
+    ]);
+    expect(rows[head + 1]).toEqual(['(1)', '(2)', '(3)', '(4)', '(5)=(4)x80%', '(6)=(3)x[(4)-(5)]']);
+    // Column (3) is the 8% line only (not the invoice's 10% line); (6) is (3) x 2% to the dong, half up (333333 x 2% = 6666.66).
+    expect(rows.slice(head + 2, head + 5)).toEqual([
+      [1, 'Hóa đơn C26TAB 99 ngày 2026-09-15, Công ty TNHH ABC', 333333, '10%', '8%', 6667],
+      [2, 'Hóa đơn C26TAB 100 ngày 2026-09-15, Công ty TNHH ABC', 2500000, '10%', '8%', 50000],
+      [undefined, 'Tổng cộng', 2833333, undefined, undefined, 56667],
+    ]);
+    // A reference worksheet, not the form: it says what is not in it, what column (2) is, the rounding rule and the source.
+    const text = rows.flat().map(String).join('\n');
+    expect(text).toContain('Bảng kê tham khảo, không phải mẫu để nộp');
+    expect(text).toContain('không có Phần I (mua vào được khấu trừ) và Phần III ([09])');
+    expect(text).toContain('Cột (2) là tham chiếu hóa đơn, không phải tên hàng hóa, dịch vụ');
+    expect(text).toContain('làm tròn đến đồng từng dòng (từ nửa đồng trở lên làm tròn lên)');
+    expect(text).toContain('Phụ lục III, Mẫu số 01 kèm Nghị định số 174/2025/NĐ-CP');
+    expect(text).not.toContain('ngoài thời gian được giảm thuế');
+    // The summary points to the sheet.
+    const summary = rowsOf(workbook.getWorksheet('Tổng hợp') as ExcelJS.Worksheet).flat().map(String);
+    expect(summary.some((c) => c.includes(`sheet ${SHEET} là bảng kê tham khảo`))).toBe(true);
+  });
+
+  it('has no such sheet when no sale has an 8% line, or when the sales side is not available, and the summary note is the old one', async () => {
+    const tenOnly = await readBack(report([invoice('a')], [invoice('s1')]));
+    expect(tenOnly.worksheets.map((s) => s.name)).toEqual(['Tổng hợp', 'Bán ra', 'Mua vào']);
+    expect(rowsOf(tenOnly.getWorksheet('Tổng hợp') as ExcelJS.Worksheet).flat().map(String).some((c) => c.includes('bảng kê tham khảo'))).toBe(false);
+    // Purchases at 8% (Section I of the form) are not a reason for the sheet.
+    const purchasesOnly = await readBack(report([invoice('a', { rates: [{ rate: '8', taxable: '1000000', vat: '80000' }] })], [invoice('s1')]));
+    expect(purchasesOnly.worksheets.map((s) => s.name)).toEqual(['Tổng hợp', 'Bán ra', 'Mua vào']);
+    const noOutput = await readBack(report([invoice('a')], null));
+    expect(noOutput.worksheets.map((s) => s.name)).toEqual(['Tổng hợp', 'Bán ra', 'Mua vào']);
+  });
+
+  it('keeps the invoices of the supplementary return out of it, and leaves out and counts an 8% line dated outside the time the reduction applies', async () => {
+    const outside = invoice('s4', { number: '7', issueDate: '2027-02-10', rates: [{ rate: '8', taxable: '5000000', vat: '400000' }], warnings: ['reduced_rate_outside_period'] });
+    const supplementary = invoice('sup', { number: '2001', issueDate: '2026-10-05', saleDate: '2026-09-28', rates: [{ rate: '8', taxable: '500000', vat: '40000' }], warnings: ['late_sale'] });
+    const workbook = await readBack(report([invoice('a')], [sales[2] as VatInvoiceView, outside], [supplementary]));
+    expect(workbook.worksheets.map((s) => s.name)).toEqual(['Tổng hợp', 'Bán ra', 'Mua vào', SHEET, 'Kê khai bổ sung']);
+    const rows = rowsOf(workbook.getWorksheet(SHEET) as ExcelJS.Worksheet);
+    const head = rows.findIndex((r) => r[0] === 'STT');
+    expect(rows.slice(head + 2, head + 4)).toEqual([
+      [1, 'Hóa đơn C26TAB 100 ngày 2026-09-15, Công ty TNHH ABC', 2500000, '10%', '8%', 50000],
+      [undefined, 'Tổng cộng', 2500000, undefined, undefined, 50000],
+    ]);
+    const text = rows.flat().map(String).join('\n');
+    expect(text).toContain('1 hóa đơn có dòng thuế suất 8% ngoài thời gian được giảm thuế không đưa vào bảng này: xem sheet Bán ra.');
+    expect(text).not.toContain('2001');
+    expect(text).not.toContain('Hóa đơn C26TAB 7 ');
+  });
+
+  it('keeps amounts beyond 15 digits as exact text, and text as text', async () => {
+    const big = invoice('big', { number: '5', partyName: '=CMD("x")', rates: [{ rate: '8', taxable: '1234567890123456', vat: '98765431209876' }] });
+    const workbook = await readBack(report([], [big]));
+    const rows = rowsOf(workbook.getWorksheet(SHEET) as ExcelJS.Worksheet);
+    const head = rows.findIndex((r) => r[0] === 'STT');
+    // 1234567890123456 x 2% = 24691357802469.12, to the dong 24691357802469: the 16-digit value is exact text (Excel holds 15 digits), the 14-digit result is a number.
+    expect(rows[head + 2]).toEqual([1, 'Hóa đơn C26TAB 5 ngày 2026-09-15, =CMD("x")', '1234567890123456', '10%', '8%', 24691357802469]);
+    const cell = (workbook.getWorksheet(SHEET) as ExcelJS.Worksheet).getRow(head + 3).getCell(2);
+    expect(typeof cell.value).toBe('string');
+    expect((cell.value as string).startsWith('=')).toBe(false);
+  });
+});
+

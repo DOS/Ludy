@@ -1285,6 +1285,7 @@ export const en = {
           open: '{count, plural, one {# asset month is not depreciated or allocated yet} other {# asset months are not depreciated or allocated yet}}',
           waiting: 'The last month of the year is not depreciated or allocated yet; it can be once it ends',
           done: 'Every month of the year is depreciated and allocated',
+          unregistered: '{count, plural, one {# purchase line on an asset account (211, 213, 242) is not in the register} other {# purchase lines on an asset account (211, 213, 242) are not in the register}}',
           na: 'No fixed asset or prepaid cost in the register',
           link: 'Open Fixed assets',
         },
@@ -13618,6 +13619,11 @@ export const en = {
     empty: 'No assets yet',
     emptyHint: 'Add a fixed asset or prepaid cost and {brand} depreciates or allocates it each month. The depreciation and Excel buttons work once there is a first asset.',
     needsAsset: 'Add an asset first, then this button works.',
+    unregisteredTitle: '{count, plural, one {# purchase line is booked to an asset account but is not in the register} other {# purchase lines are booked to an asset account but are not in the register}}',
+    unregisteredHint: 'Until it is entered, nothing is depreciated or allocated for it, and its cost stays in the books. Enter each line with the months it will be used; {brand} does not create it for you.',
+    unregisteredMore: '{count, plural, one {and # more line} other {and # more lines}}',
+    registerLine: 'Add to the register',
+    fromLineIntro: 'From the purchase invoice dated {date}: the cost and the asset account are the line\'s. Enter the months of use, which the accountant decides under Circular 45/2013/TT-BTC.',
     columns: { name: 'Asset', accounts: 'Accounts', schedule: 'Period', cost: 'Cost', posted: 'Depreciated', remaining: 'Remaining' },
   },
   yearClosing: {
@@ -16419,6 +16425,11 @@ export const en = {
     disableConfirm: 'Turn it off',
     enabled: 'Two-factor authentication is on. Your next sign-in will ask for a code from the app.',
     disabled: 'Two-factor authentication is off.',
+    oauthProviderFallback: 'your sign-in provider',
+    oauthSignInIntro: 'Two-factor verification is completed on {provider}. Continue to {provider} to finish signing in.',
+    oauthSignInButton: 'Verify with {provider}',
+    oauthManagedIntro: 'Two-factor authentication for this account is managed directly in your account settings on {provider}.',
+    oauthRedirectFailed: 'Could not open the verification page. Please try again.',
     stepUp: {
       title: 'Verify again to continue',
       recent: 'This needs a two-factor code entered in the last 5 minutes.',
@@ -16427,6 +16438,8 @@ export const en = {
       enrollHere: 'This needs two-factor authentication. Turn it on for your account and {brand} will retry right after.',
       enrollBeside: 'This needs two-factor authentication. Turn it on in the card next to this one, then try again.',
       enrollTitle: 'Turn on two-factor to approve',
+      oauthIntro: 'This action requires fresh two-factor verification on {provider}. You will return to this page after verifying.',
+      oauthButton: 'Re-verify with {provider}',
     },
     offer: {
       title: 'Turn on two-factor before you approve',
@@ -24498,6 +24511,13 @@ export const en = {
         write_ready: 'Read which ad accounts are linked for reading, to make a connection to run ads',
         write_target: 'Read the ad account a connection to run ads is made for',
       },
+      autoboost: {
+        disable: 'Switch the automated Boost off for an ad account',
+        enable: 'Turn on the automated Boost within a monthly spending cap (an approved request)',
+        prepare_enable: 'Prepare the request to turn on the automated Boost',
+        run_one: 'Boost one qualifying post within the monthly cap',
+        state: 'Read the automated Boost rule, its cap and what is left of it',
+      },
       boost: {
         draft: 'Make a draft to boost a published post',
         options: 'Read whether a post can be boosted and with which ad accounts',
@@ -25130,6 +25150,7 @@ export const en = {
       },
       fixed_assets: {
         list: 'List fixed assets and prepaid costs',
+        unregistered: 'List purchase lines on asset accounts that are not in the register',
       },
       journal: {
         export: 'Export the general journal',

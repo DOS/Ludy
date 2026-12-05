@@ -167,6 +167,19 @@ describe('buildYearEnd: the open items that can be done now', () => {
     expect(readyKeys(checklist)).toEqual([]);
   });
 
+  it('says how many purchase lines on an asset account the register does not know: open and ready now, even with an empty register, and absent when there is none (#6641)', () => {
+    const empty = buildYearEnd(ENTITY, 2026, '2026-12-05', base({ unregisteredAssets: 2 }));
+    expect(stateOf(empty.items, 'depreciation')).toEqual({ key: 'depreciation', state: 'open', waiting: false, count: 0, unregistered: 2, due: null });
+    expect(readyKeys(empty)).toContain('depreciation');
+    const withMonths = buildYearEnd(ENTITY, 2027, '2027-09-10', base({ assetMonthsOpen: 3, unregisteredAssets: 1 }));
+    expect(stateOf(withMonths.items, 'depreciation')).toEqual({ key: 'depreciation', state: 'open', waiting: false, count: 3, unregistered: 1, due: null });
+    // None to enter: the item is what it was before, with no `unregistered` on it.
+    const none = buildYearEnd(ENTITY, 2026, '2026-12-05', base({ assetMonthsOpen: 0, unregisteredAssets: 0 }));
+    expect(stateOf(none.items, 'depreciation')).toEqual({ key: 'depreciation', state: 'open', waiting: true, count: 0, due: null });
+    expect(stateOf(none.items, 'depreciation')).not.toHaveProperty('unregistered');
+    expect(stateOf(buildYearEnd(ENTITY, 2026, '2026-12-05', base()).items, 'depreciation')?.state).toBe('na');
+  });
+
   it('is not applicable for a return the org did not turn on', () => {
     const checklist = buildYearEnd(ENTITY, 2026, '2027-01-10', base({ tax: { obligations: ['cit_finalization'], fiscalYearEndMonth: 12, marked: new Set() } }));
     expect(stateOf(checklist.items, 'statements')?.state).toBe('na');
