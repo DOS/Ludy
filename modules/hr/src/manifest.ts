@@ -141,6 +141,27 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', issuer: 'pii', certificate_no: 'pii', note: 'pii', revoke_reason: 'pii' },
       ),
+      // Employee document vault & onboarding mandatory file checklist (#6670 Stage 12A S12-1): owners/admins manage, linked active employee submits/updates pending uploads.
+      employee_document: columns(
+        [
+          'org_id',
+          'legal_entity_id',
+          'id',
+          'employee_id',
+          'uploaded_by',
+          'document_kind',
+          'file_id',
+          'issued_on',
+          'expires_on',
+          'status',
+          'reviewed_by',
+          'reviewed_at',
+          'erased_at',
+          'created_at',
+          'updated_at',
+        ],
+        { title: 'pii', issuer: 'pii', notes: 'pii' },
+      ),
       // Employee self-service profile and bank-account change requests (#6515 Stage 11C S11-3): linked employee submits/cancels, HR owner/admin reviews (with step-up MFA on bank_account approval).
       employee_profile_change_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'requester_user_id', 'request_kind', 'status', 'decided_by', 'decided_at', 'created_by', 'created_at', 'updated_at'],
@@ -545,6 +566,7 @@ export const hrManifest = defineModule({
     { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_certificate', table: 'employee_certificate', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employee_document', table: 'employee_document', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_profile_change_request', table: 'employee_profile_change_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_recognition_discipline', table: 'employee_recognition_discipline', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employment_letter_request', table: 'employment_letter_request', legalEntityScoped: true, audit: 'command' },
