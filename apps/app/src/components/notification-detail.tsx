@@ -297,6 +297,12 @@ export function NotificationTargetLink({
           {children}
         </Link>
       );
+    case 'connections':
+      return (
+        <Link to="/o/$slug/settings/connections" params={{ slug }} hash="integrations" {...shared}>
+          {children}
+        </Link>
+      );
     case 'portal':
       return (
         <Link

@@ -62,6 +62,7 @@ export type NotificationTarget =
   | { to: 'proposal'; id: string }
   | { to: 'inbox' }
   | { to: 'bank'; account?: string }
+  | { to: 'connections' }
   | { to: 'portal'; sale?: true; legalEntityId?: string }
   | { to: 'ledger' }
   | { to: 'myWork' }
@@ -82,7 +83,7 @@ export type NotificationTarget =
   | { to: 'signEnvelopes' };
 
 // What an item opens: the proposal waiting for approval, the Inbox (where a file that failed to read is listed), the
-// bank account with lines to look at, the tax-portal check, the ledger, where the period is locked, or My work, where
+// bank account with lines to look at, Settings > Connections (a connection that needs a person), the tax-portal check, the ledger, where the period is locked, or My work, where
 // the reminded to-do is, or the task that came to me (else the task list).
 export function notificationTarget(item: {
   kind: string;
@@ -115,9 +116,10 @@ export function notificationTarget(item: {
     }
     case 'finance.period_closing':
       return { to: 'ledger' };
-    // A bank feed connection that expired opens the bank screen, where it is connected again (#6549).
+    // A bank feed connection that expired or keeps failing opens Settings > Connections, where the feed's status is shown and it is connected again (#6549).
+    // (Slice 1a sent it to the bank screen, which is the statement import and has no connection status: fixed with slice 1b.)
     case 'finance.connection_attention':
-      return { to: 'bank' };
+      return { to: 'connections' };
     case 'notes.todo_due':
       return { to: 'myWork' };
     case 'projects.weekly_status':
