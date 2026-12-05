@@ -114,6 +114,9 @@ suite('the sealed engage write context and an Email template (#6441)', () => {
     );
     expect(mine.rows[0]?.ai_drafted).toBe(false);
     await c.query(`UPDATE ludy_email.template SET name = 'Đổi tên' WHERE org_id = $1 AND id = $2`, [org, mine.rows[0]!.id]);
-    expect((await c.query(`SELECT ai_drafted FROM ludy_email.template WHERE org_id = $1 AND id = $2`, [org, id])).rows[0]?.ai_drafted).toBe(true);
+    const mark = async (templateId: string) => (await c.query<{ ai_drafted: boolean }>(`SELECT ai_drafted FROM ludy_email.template WHERE org_id = $1 AND id = $2`, [org, templateId])).rows[0]?.ai_drafted;
+    expect(await mark(mine.rows[0]!.id)).toBe(false);
+    // The refused change left the AI template's mark as it was.
+    expect(await mark(id)).toBe(true);
   });
 });
