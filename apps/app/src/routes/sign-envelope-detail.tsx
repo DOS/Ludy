@@ -3441,21 +3441,23 @@ export function SignEnvelopeDetailPage() {
         />
       ) : null}
 
-      <SignExtendExpiryDialog
-        open={extendExpiryOpen}
-        onOpenChange={(open) => {
-          setExtendExpiryOpen(open);
-          if (!open) {
-            extendExpiryMutation.reset();
-          }
-        }}
-        currentExpiresAt={envelope.expiresAt}
-        autoRemindBeforeExpiry={envelope.autoRemindBeforeExpiry ?? true}
-        expectedVersion={envelope.version}
-        saving={extendExpiryMutation.isPending}
-        saveError={extendExpiryMutation.error}
-        onSubmit={async (input) => extendExpiryMutation.mutateAsync(input)}
-      />
+      {extendExpiryOpen && envelope ? (
+        <SignExtendExpiryDialog
+          open={extendExpiryOpen}
+          onOpenChange={(open) => {
+            setExtendExpiryOpen(open);
+            if (!open) {
+              extendExpiryMutation.reset();
+            }
+          }}
+          currentExpiresAt={envelope.expiresAt ?? null}
+          autoRemindBeforeExpiry={envelope.autoRemindBeforeExpiry ?? true}
+          expectedVersion={envelope.version}
+          saving={extendExpiryMutation.isPending}
+          saveError={extendExpiryMutation.error}
+          onSubmit={async (input) => extendExpiryMutation.mutateAsync(input)}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={sendDialogOpen}

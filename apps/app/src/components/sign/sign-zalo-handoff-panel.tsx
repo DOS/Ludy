@@ -146,7 +146,7 @@ function SignZaloHandoffInner({
 }) {
   const t = useTranslations('sign.zaloHandoff');
   const tc = useTranslations('conversations');
-  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const locale = useLocale().startsWith('en') ? 'en' : 'vi';
   const f = useFormat();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const navigate = useNavigate();

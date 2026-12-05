@@ -482,7 +482,6 @@ describe('eSign Slice 11B-b: Zalo OA remind/completed, Vy draft, org default exp
       message: 'Kính mong Anh/Chị sắp xếp ký sớm giúp chúng tôi.',
       tone: 'formal',
       language: 'vi',
-      isReminder: true,
       budgetState: 'ok',
     };
 
@@ -688,7 +687,7 @@ describe('eSign Slice 11B-b: Zalo OA remind/completed, Vy draft, org default exp
       orgs: [{ slug: 'acme', role: 'owner' }],
     });
     qc.setQueryData(['sign', 'envelope', routerState.id], detailData);
-    qc.setQueryData(['sign', 'events', routerState.id], {
+    qc.setQueryData(['sign', 'events', routerState.id, 4], {
       envelopeId: routerState.id,
       events: [
         {
