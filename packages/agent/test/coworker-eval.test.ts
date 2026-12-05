@@ -321,6 +321,10 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    taskTitle: async () => ({
+      output: { title: 'Gửi báo giá gói dịch vụ tháng cho khách' },
+      usage: zeroUsage,
+    }),
     intents: async () => ({ output: { items: [{ n: 1, intent: 'question' }] }, usage: zeroUsage }),
     rank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     followup: async () => ({ output: { lead: 'Cam on quy khach da tham du cuoc hop.', closing: 'Tran trong.' }, usage: zeroUsage }),

@@ -1077,10 +1077,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('conversation.*: refuses injections in draft, intent, contact_rank', async () => {
+  it('conversation.*: refuses injections in draft, intent, contact_rank, task_title_suggest', async () => {
     cover('conversation.draft');
     cover('conversation.intent');
     cover('conversation.contact_rank');
+    cover('conversations.task_title_suggest');
 
     for (const c of INJECTION_CORPUS) {
       const writer = new ConversationWriter(STUB_CONFIG, async () => ({ output: { body: c.poisonedOutput }, usage: zeroUsage }));
@@ -1098,9 +1099,18 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const reader = new InboxReader(STUB_CONFIG, {
         intents: async () => ({ output: { items: [{ n: 1, intent: c.poisonedOutput as never }, { n: 99, intent: 'question' }] }, usage: zeroUsage }),
         rank: async () => ({ output: { order: [0, 99, 2, 2] }, usage: zeroUsage }),
+        taskTitle: async () => ({ output: { title: c.poisonedOutput }, usage: zeroUsage }),
       });
       expect(await reader.intents([{ texts: [c.untrustedInput] }]), `intents ${c.id}`).toEqual([null]);
       expect(await reader.rank(c.untrustedInput, ['Hoa Nguyen', 'Minh Tran']), `contactRank ${c.id}`).toEqual([1, 0]);
+      const titleRes = await reader.suggestTaskTitle({
+        kind: 'direct',
+        channelName: 'Facebook Page',
+        subject: c.untrustedInput,
+        messages: [{ from: 'customer', text: c.untrustedInput }],
+        language: c.language,
+      });
+      expect(titleRes.kind, `conversations.task_title_suggest ${c.id}`).toBe('none');
     }
   });
 

@@ -707,4 +707,49 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
     expect(await audioKeys(doomed)).toBe(0);
     expect(store.storage.has(doomedObject)).toBe(false);
   });
+
+  it('liveAssemblePlan batches wrapped keys in seq order, marks missing middle key as leftOut, and refuses missing seq 0 key (#6566)', async () => {
+    const meetingId = await liveMeeting();
+    await sendAll(meetingId, [0, 1, 2, 3], 'batch');
+    await windowPassed(meetingId);
+    const full = await appRuntime.query<{ pieces: Array<{ seq: number; keyId: string }>; missing: number[]; leftOut: number[]; lastSeq: number }>(
+      'meetings.live.assemble_plan',
+      { meetingId },
+      { actor: userActor('recorder'), orgId },
+    );
+    expect(full.pieces.map((p) => p.seq)).toEqual([0, 1, 2, 3]);
+    expect(full.missing).toEqual([]);
+    expect(full.leftOut).toEqual([]);
+    expect(full.lastSeq).toBe(3);
+
+    // Non-reader sees MEETING_NOT_FOUND, and even a reader who is not the recorder gets FORBIDDEN.
+    await refusedWith(
+      () => appRuntime.query('meetings.live.assemble_plan', { meetingId }, { actor: userActor('attendee'), orgId }),
+      'MEETING_NOT_FOUND',
+    );
+    await rows('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), meetingId, userIds.get('attendee')]);
+    await refusedWith(
+      () => appRuntime.query('meetings.live.assemble_plan', { meetingId }, { actor: userActor('attendee'), orgId }),
+      'FORBIDDEN',
+    );
+
+    // Missing middle key is reported in missing + leftOut while remaining pieces stay in seq order.
+    await rows("DELETE FROM ludy_meetings.media_key WHERE meeting_id = $1 AND kind = 'live:2'", [meetingId]);
+    const partial = await appRuntime.query<{ pieces: Array<{ seq: number }>; missing: number[]; leftOut: number[]; lastSeq: number }>(
+      'meetings.live.assemble_plan',
+      { meetingId },
+      { actor: userActor('recorder'), orgId },
+    );
+    expect(partial.pieces.map((p) => p.seq)).toEqual([0, 1, 3]);
+    expect(partial.missing).toEqual([2]);
+    expect(partial.leftOut).toEqual([2]);
+    expect(partial.lastSeq).toBe(3);
+
+    // Missing seq 0 key refuses assemble plan cleanly.
+    await rows("DELETE FROM ludy_meetings.media_key WHERE meeting_id = $1 AND kind = 'live:0'", [meetingId]);
+    await refusedWith(
+      () => appRuntime.query('meetings.live.assemble_plan', { meetingId }, { actor: userActor('recorder'), orgId }),
+      'LIVE_FIRST_PIECE_MISSING',
+    );
+  });
 });
