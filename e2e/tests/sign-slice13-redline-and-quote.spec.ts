@@ -187,8 +187,8 @@ async function assertNoHorizontalOverflow(page: Page): Promise<void> {
 }
 
 async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<void> {
+  await expect(locator).toBeVisible({ timeout: 20_000 });
   await locator.scrollIntoViewIfNeeded();
-  await expect(locator).toBeVisible();
   await expect
     .poll(async () => (await locator.boundingBox())?.height ?? 0, { timeout: 5_000 })
     .toBeGreaterThanOrEqual(minHeight);
@@ -206,7 +206,6 @@ async function enableSignApp(page: Page, slug: string): Promise<void> {
 
 test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-Line .docx Quote Table Editor (#6722)', async ({
   page,
-  browser,
 }) => {
   test.setTimeout(300_000);
   await page.setViewportSize({ width: 1366, height: 768 });
@@ -297,29 +296,26 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
     // 1-click copy summary button.
     await page.getByTestId('diff-copy-summary-btn').click();
 
-    // Verify 375x812 mobile viewport for lineage compare & redline modal.
-    const storageState = await page.context().storageState();
-    const mobileCtx = await browser.newContext({
-      viewport: { width: 375, height: 812 },
-      storageState,
-    });
-    const mobilePage = await mobileCtx.newPage();
-    try {
-      await mobilePage.goto(v2EnvelopeUrl);
-      const mobileCompareBtn = mobilePage.getByTestId('lineage-compare-prev-btn');
-      await assertMinTouchHeight(mobileCompareBtn);
-      await assertNoHorizontalOverflow(mobilePage);
+    // Close desktop diff dialog and verify 375x812 mobile viewport on the same authenticated page.
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('sign-diff-results')).toHaveCount(0);
 
-      await mobileCompareBtn.click();
-      await expect(mobilePage.getByTestId('sign-diff-results')).toBeVisible({ timeout: 30_000 });
-      await assertMinTouchHeight(mobilePage.getByTestId('diff-mode-inline'));
-      await assertMinTouchHeight(mobilePage.getByTestId('diff-mode-side-by-side'));
-      await assertMinTouchHeight(mobilePage.getByTestId('diff-filter-material'));
-      await assertMinTouchHeight(mobilePage.getByTestId('diff-copy-summary-btn'));
-      await assertNoHorizontalOverflow(mobilePage);
-    } finally {
-      await mobileCtx.close();
-    }
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(v2EnvelopeUrl);
+    const mobileCompareBtn = page.getByTestId('lineage-compare-prev-btn');
+    await assertMinTouchHeight(mobileCompareBtn);
+    await assertNoHorizontalOverflow(page);
+
+    await mobileCompareBtn.click();
+    await expect(page.getByTestId('sign-diff-results')).toBeVisible({ timeout: 30_000 });
+    await assertMinTouchHeight(page.getByTestId('diff-mode-inline'));
+    await assertMinTouchHeight(page.getByTestId('diff-mode-side-by-side'));
+    await assertMinTouchHeight(page.getByTestId('diff-filter-material'));
+    await assertMinTouchHeight(page.getByTestId('diff-copy-summary-btn'));
+    await assertNoHorizontalOverflow(page);
+
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1366, height: 768 });
   });
 
   await test.step('upload .docx quote table template, edit multi-line rows on 375x812 mobile, and instantiate cleanly', async () => {
@@ -355,63 +351,53 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
     await activateBtn.click();
     expect((await activatePromise).status()).toBe(200);
 
-    // Test multi-line Quote Table Editor & instantiation at 375x812 mobile viewport.
-    const storageState = await page.context().storageState();
-    const mobileCtx = await browser.newContext({
-      viewport: { width: 375, height: 812 },
-      storageState,
-    });
-    const mobilePage = await mobileCtx.newPage();
-    try {
-      await mobilePage.goto(`/o/${slug}/sign/templates`);
-      const tplItem = mobilePage.getByTestId(`sign-tpl-item-${templateId}`);
-      await expect(tplItem).toBeVisible({ timeout: 20_000 });
-      await tplItem.click();
+    // Test multi-line Quote Table Editor & instantiation at 375x812 mobile viewport on the same authenticated page.
+    await page.setViewportSize({ width: 375, height: 812 });
+    const tplItem = page.getByTestId(`sign-tpl-item-${templateId}`);
+    await expect(tplItem).toBeVisible({ timeout: 20_000 });
+    await tplItem.click();
 
-      const instBtn = mobilePage.getByTestId('sign-tpl-instantiate-btn');
-      await expect(instBtn).toBeVisible({ timeout: 15_000 });
-      await instBtn.click();
+    const instBtn = page.getByTestId('sign-tpl-instantiate-btn');
+    await expect(instBtn).toBeVisible({ timeout: 15_000 });
+    await instBtn.click();
 
-      await expect(mobilePage.getByTestId('sign-quote-table-editor')).toBeVisible({ timeout: 15_000 });
-      await expect(mobilePage.getByTestId('sign-tpl-merge-var-input-customer_name')).toBeVisible();
-      await expect(mobilePage.getByTestId('sign-tpl-merge-var-input-items.description')).toHaveCount(0);
+    await expect(page.getByTestId('sign-quote-table-editor')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('sign-tpl-merge-var-input-customer_name')).toBeVisible();
+    await expect(page.getByTestId('sign-tpl-merge-var-input-items.description')).toHaveCount(0);
 
-      await mobilePage.getByTestId('sign-tpl-merge-var-input-customer_name').fill('Cong ty Minh Anh E2E');
+    await page.getByTestId('sign-tpl-merge-var-input-customer_name').fill('Cong ty Minh Anh E2E');
 
-      // Row 0: 2 * 1,500,000 - 10% = 2,700,000 + 8% VAT (216,000) = 2,916,000
-      await mobilePage.getByTestId('quote-row-0-description').fill('Thiet ke website');
-      await mobilePage.getByTestId('quote-row-0-unit').fill('Goi');
-      await mobilePage.getByTestId('quote-row-0-quantity').fill('2');
-      await mobilePage.getByTestId('quote-row-0-unit-price').fill('1500000');
-      await mobilePage.getByTestId('quote-row-0-discount').fill('10');
-      await mobilePage.getByTestId('quote-row-0-vat').fill('8');
+    // Row 0: 2 * 1,500,000 - 10% = 2,700,000 + 8% VAT (216,000) = 2,916,000
+    await page.getByTestId('quote-row-0-description').fill('Thiet ke website');
+    await page.getByTestId('quote-row-0-unit').fill('Goi');
+    await page.getByTestId('quote-row-0-quantity').fill('2');
+    await page.getByTestId('quote-row-0-unit-price').fill('1500000');
+    await page.getByTestId('quote-row-0-discount').fill('10');
+    await page.getByTestId('quote-row-0-vat').fill('8');
 
-      // Add Row 1: 1 * 500,000 + 10% VAT (50,000) = 550,000
-      const addRowBtn = mobilePage.getByTestId('quote-table-add-row-btn');
-      await assertMinTouchHeight(addRowBtn);
-      await addRowBtn.click();
-      await mobilePage.getByTestId('quote-row-1-description').fill('Bao tri he thong');
-      await mobilePage.getByTestId('quote-row-1-unit').fill('Thang');
-      await mobilePage.getByTestId('quote-row-1-quantity').fill('1');
-      await mobilePage.getByTestId('quote-row-1-unit-price').fill('500000');
-      await mobilePage.getByTestId('quote-row-1-discount').fill('0');
-      await mobilePage.getByTestId('quote-row-1-vat').fill('10');
+    // Add Row 1: 1 * 500,000 + 10% VAT (50,000) = 550,000
+    const addRowBtn = page.getByTestId('quote-table-add-row-btn');
+    await assertMinTouchHeight(addRowBtn);
+    await addRowBtn.click();
+    await page.getByTestId('quote-row-1-description').fill('Bao tri he thong');
+    await page.getByTestId('quote-row-1-unit').fill('Thang');
+    await page.getByTestId('quote-row-1-quantity').fill('1');
+    await page.getByTestId('quote-row-1-unit-price').fill('500000');
+    await page.getByTestId('quote-row-1-discount').fill('0');
+    await page.getByTestId('quote-row-1-vat').fill('10');
 
-      await expect(mobilePage.getByTestId('quote-table-subtotal')).toContainText('3.200.000 VND');
-      await expect(mobilePage.getByTestId('quote-table-vat')).toContainText('266.000 VND');
-      await expect(mobilePage.getByTestId('quote-table-grand-total')).toContainText('3.466.000 VND');
-      await assertNoHorizontalOverflow(mobilePage);
+    await expect(page.getByTestId('quote-table-subtotal')).toContainText('3.200.000 VND');
+    await expect(page.getByTestId('quote-table-vat')).toContainText('266.000 VND');
+    await expect(page.getByTestId('quote-table-grand-total')).toContainText('3.466.000 VND');
+    await assertNoHorizontalOverflow(page);
 
-      await mobilePage.locator('#sign-tpl-inst-name-r1').fill('Nguyen Van Khach');
-      const instRespPromise = mobilePage.waitForResponse(
-        (res) => res.url().includes('/api/rpc/sign/template/instantiate') && res.request().method() === 'POST',
-      );
-      await mobilePage.getByTestId('sign-tpl-inst-submit-btn').click();
-      const instResp = await instRespPromise;
-      expect(instResp.status()).toBe(200);
-      await expect(mobilePage).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
-    } finally {
-      await mobileCtx.close();
-    }
+    await page.locator('#sign-tpl-inst-name-r1').fill('Nguyen Van Khach');
+    const instRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/rpc/sign/template/instantiate') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('sign-tpl-inst-submit-btn').click();
+    const instResp = await instRespPromise;
+    expect(instResp.status()).toBe(200);
+    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
   });
 });
