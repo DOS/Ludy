@@ -14,7 +14,7 @@
 // - finance.bank_feed.prune_listed: clears the last-listed accounts once a connection is revoked or expired (#2086).
 // The worker's sync (#2044 part 2b, apps/kernel/src/bank-feed-sync.ts) runs two system commands:
 // - finance.bank_feed.record_accounts: the accounts the provider lists for a connection, replacing the last listing;
-// - finance.bank_feed.record_outcome: why a pull stopped (a closed kind, #4244), on the mapped account or on every mapped account of the connection; it emits `finance.bank_feed.stopped` once when an
+// - finance.bank_feed.record_outcome: why a pull stopped (a closed kind, #4244), on the mapped account or on every mapped account of the connection; it emits `finance.bank_feed.stopped` when an
 //   account turns from fine to bad (#6549, domain/bank-feed-stop.ts), which finance's dispatch turns into a notice for the owners and admins;
 // - finance.bank_feed.record_pull: one page of a mapped account's transactions, stored as the entity's bank lines
 //   through the import's path (ingestFeedLines), and the cursor and sync time moved in the same transaction.
@@ -415,7 +415,7 @@ export const bankFeedRecordOutcome = defineCommand({
     // The accounts this record reaches, locked, with how their last pull ended before it: the turn from fine to bad is decided from that (#6549), so two records at once cannot both see "fine".
     let reached = ctx.trx
       .selectFrom('ludy_finance.bank_feed_account')
-      .select(['id', 'last_pull_outcome', 'last_pull_outcome_at', 'last_synced_at', 'created_at'])
+      .select(['id', 'last_pull_outcome', 'last_pull_outcome_at'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', input.connectionId);
     if (input.feedAccountId !== undefined) {
@@ -448,15 +448,12 @@ export const bankFeedRecordOutcome = defineCommand({
     }
     const recorded = before.length;
     ctx.audit({ connectionId: input.connectionId, kind: input.kind, accounts: recorded });
-    // Told once when an account of the connection turns from fine to bad (#6549): a refused credential, clock, config or page at once, a rate limit or an upstream failure after 6 hours without a
-    // good pull. The event holds ids and the closed kind only; finance's dispatch writes the notice for the owners and admins. A repeat of the same bad state emits nothing.
+    // Told when an account of the connection turns from fine to bad (#6549): a refused credential, clock, config or page at once, a rate limit or an upstream failure once the pull before it
+    // failed the same way 6 hours or more earlier (domain/bank-feed-stop.ts). The event holds ids and the closed kind only; finance's dispatch writes the notice for the owners and admins,
+    // once per trouble however many events it emits.
     const after = { outcome: input.kind, outcomeAt: ctx.now };
     const turned = before.some((r) =>
-      bankFeedTurnedBad(
-        { outcome: r.last_pull_outcome, outcomeAt: r.last_pull_outcome_at === null ? null : new Date(r.last_pull_outcome_at) },
-        after,
-        new Date(r.last_synced_at ?? r.created_at),
-      ),
+      bankFeedTurnedBad({ outcome: r.last_pull_outcome, outcomeAt: r.last_pull_outcome_at === null ? null : new Date(r.last_pull_outcome_at) }, after),
     );
     if (turned) await ctx.emit('finance.bank_feed.stopped', { connectionId: input.connectionId, provider: connection.provider, kind: input.kind });
     return { recorded };

@@ -8,10 +8,11 @@
 //   locked yet. The owners and admins, once per period, from an hourly sweep (sweepPeriodClosing).
 // - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
 //   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins,
-//   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens the bank screen, where it is connected again.
+//   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens Settings > Connections, where it is connected again.
 //   A bank feed whose pulls stopped (`reason` is the closed kind the last pull ended in: credentials, clock, config, bad_page, too_many_lines, rate_limited, upstream), told from the event
-//   `finance.bank_feed.stopped` that `finance.bank_feed.record_outcome` emits when an account turns from fine to bad (domain/bank-feed-stop.ts: the first five at once, the last two after 6 hours
-//   without a good pull). Same kind, same recipients, once per turn.
+//   `finance.bank_feed.stopped` that `finance.bank_feed.record_outcome` emits when an account turns from fine to bad (domain/bank-feed-stop.ts: the first five at once, the last two once the
+//   pull before failed the same way 6 hours or more earlier). Same kind, same recipients, once per trouble: the key is the connection and its last good pull, so the daily repeats of a
+//   rate limit write nothing again, and a good pull in between makes the next trouble a new one.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { isBankFeedProviderId, nextVatDeadline, zBankFeedPullOutcome, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
@@ -116,21 +117,21 @@ export const notificationDispatch = defineCommand({
         const waiting = await ctx.trx
           .selectFrom('ludy_finance.bank_feed_account as a')
           .innerJoin('ludy_kernel.channel_connection as c', (join) => join.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.channel_connection_id'))
-          .select('a.id')
+          .select(sql<Date | string | null>`max(coalesce(a.last_synced_at, a.created_at))`.as('basis'))
           .where('a.org_id', '=', ctx.orgId)
           .where('a.channel_connection_id', '=', e.data.connectionId)
           .where('c.status', '=', 'active')
           .where('a.last_pull_outcome', 'is not', null)
           .where('a.last_pull_outcome', '<>', 'ok')
-          .limit(1)
           .executeTakeFirst();
-        if (!waiting) return { sent: 0 };
+        if (!waiting?.basis) return { sent: 0 };
         const sent = await notifyMembers(ctx, {
           kind: CONNECTION_ATTENTION,
           users: await ownersAndAdmins(ctx),
-          key: `connection_attention:stopped:${e.data.connectionId}:${event.id}`,
+          // One notice per trouble: the last good pull names it, and it moves with the next good pull.
+          key: `connection_attention:stopped:${e.data.connectionId}:${new Date(waiting.basis).getTime()}`,
           subject: { type: 'kernel.channel_connection', id: e.data.connectionId },
-          // The platform's id and the closed kind only: the account's name and number are read where the notice opens (the bank screen).
+          // The platform's id and the closed kind only: the account's name and number are read where the notice opens (Settings > Connections).
           detail: { provider: e.data.provider, reason: e.data.kind },
           eventId: event.id,
         });
@@ -153,7 +154,7 @@ export const notificationDispatch = defineCommand({
           users: await ownersAndAdmins(ctx),
           key: `connection_attention:expired:${e.data.connection_id}:${event.id}`,
           subject: { type: 'kernel.channel_connection', id: e.data.connection_id },
-          // The platform's id and a closed reason word only: the account's name and number are read where the notice opens (the bank screen).
+          // The platform's id and a closed reason word only: the account's name and number are read where the notice opens (Settings > Connections).
           detail: { provider: e.data.provider, reason: 'expired' },
           eventId: event.id,
         });

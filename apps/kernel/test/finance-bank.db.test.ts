@@ -1352,9 +1352,9 @@ suite('bank statement import (#326)', () => {
     }
   });
 
-  // #6549 (slice 1b of the "a connection needs you" notice): the turn of an account from fine to bad is decided inside finance.bank_feed.record_outcome from how the last pull ended, when, and the last
-  // good pull (nothing new is stored), emits one event, and finance's dispatch tells the owners and admins once.
-  it('tells the owners and admins once when a bank feed turns bad: a refused credential at once, an upstream failure after 6 hours without a good pull', async () => {
+  // #6549 (slice 1b of the "a connection needs you" notice): the turn of an account from fine to bad is decided inside finance.bank_feed.record_outcome from how the pull before it ended
+  // and when (nothing new is stored), emits an event, and finance's dispatch tells the owners and admins once per trouble (the notice is keyed by the connection and its last good pull).
+  it('tells the owners and admins once per trouble when a bank feed turns bad: a refused credential at once, a rate limit or upstream failure once it has lasted 6 hours', async () => {
     const connectionId = String((await feed('connectSandbox', owner, { displayName: 'Ngân hàng báo lỗi' })).body.connectionId);
     let feedAccountId: string | undefined;
     try {
@@ -1363,14 +1363,14 @@ suite('bank statement import (#326)', () => {
       expect(mapped.status).toBe(200);
       feedAccountId = String(mapped.body.feedAccountId);
       const system = { actor: SYSTEM, orgId };
-      // How the last pull ended, when (minutes ago) and when the last good pull was (minutes ago): the three facts the turn is decided from.
-      const setState = (outcome: string | null, outcomeMinutesAgo: number | null, syncedMinutesAgo: number) =>
+      // How the last pull ended, when (minutes ago) and, unless null (left as it is), when the last good pull was (minutes ago).
+      const setState = (outcome: string | null, outcomeMinutesAgo: number | null, syncedMinutesAgo: number | null) =>
         admin((c) =>
           c.query(
             `UPDATE ludy_finance.bank_feed_account
                 SET last_pull_outcome = $3,
                     last_pull_outcome_at = CASE WHEN $4::int IS NULL THEN NULL ELSE pg_catalog.now() - pg_catalog.make_interval(mins => $4::int) END,
-                    last_synced_at = pg_catalog.now() - pg_catalog.make_interval(mins => $5::int)
+                    last_synced_at = CASE WHEN $5::int IS NULL THEN last_synced_at ELSE pg_catalog.now() - pg_catalog.make_interval(mins => $5::int) END
               WHERE org_id = $1 AND id = $2`,
             [orgId, feedAccountId, outcome, outcomeMinutesAgo, syncedMinutesAgo],
           ),
@@ -1399,53 +1399,69 @@ suite('bank statement import (#326)', () => {
         );
       const ownersAndAdmins = (await admin(async (c) => (await c.query<{ user_id: string }>(`SELECT user_id FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role IN ('owner', 'admin')`, [orgId])).rows)).map((r) => r.user_id).sort();
       expect(ownersAndAdmins.length).toBeGreaterThan(0);
+      const DAY = 24 * 60;
 
-      // An upstream failure 30 minutes after the last good pull is a blip: nothing is emitted.
-      await setState(null, null, 30);
+      // The feed pulls once a day, so the last good pull is a day old when a pull fails. One rate limit or upstream failure, and its retry a moment later, is a blip: nothing is emitted.
+      await setState('ok', DAY, DAY);
+      await record('rate_limited');
       await record('upstream');
       expect(await stopped()).toEqual([]);
 
-      // The same failure once it has lasted 6 hours since the last good pull (the one before it was at 5 hours): emitted once, and a repeat of it is not a turn.
-      await setState('upstream', 120, 420);
+      // The pull the next day fails the same way: the trouble has lasted a day, so it is emitted, and the retry a moment later is not a new turn.
+      await setState('upstream', DAY, DAY * 2);
       await record('upstream');
       expect(await stopped()).toHaveLength(1);
       expect((await stopped())[0]?.payload).toEqual({ connectionId, provider: 'bank_sandbox', kind: 'upstream' });
       await record('upstream');
-      await record('rate_limited');
       expect(await stopped()).toHaveLength(1);
+      const first = (await stopped())[0] as { id: string };
+      expect(await dispatch(first.id)).toBe(ownersAndAdmins.length);
+      expect(await dispatch(first.id)).toBe(0);
 
-      // A refused credential after a good pull is told at once; again the same way, or another bad kind after it, is not a new turn.
+      // The day after, the same trouble emits again, and the dispatch writes nothing more: one notice per trouble (the last good pull has not moved).
+      await setState('upstream', DAY, null);
+      await record('rate_limited');
+      const again = (await stopped())[1] as { id: string };
+      expect(await stopped()).toHaveLength(2);
+      expect(await dispatch(again.id)).toBe(0);
+      expect(await notices()).toHaveLength(ownersAndAdmins.length);
+
+      // A refused credential after a good pull is told at once; again the same way, or another such kind after it, is not a new turn.
       await setState('ok', 10, 10);
       await record('credentials');
-      expect(await stopped()).toHaveLength(2);
+      expect(await stopped()).toHaveLength(3);
       await record('credentials');
       await record('clock');
-      expect(await stopped()).toHaveLength(2);
+      expect(await stopped()).toHaveLength(3);
+      const credentials = (await stopped())[2] as { id: string };
+      expect(await dispatch(credentials.id)).toBe(ownersAndAdmins.length);
 
-      // A failure that heals turning into one that does not is told at once.
+      // A failure that heals turning into one that does not is told at once (a new trouble: the last good pull is another).
       await setState('upstream', 30, 60);
       await record('credentials');
       const events = await stopped();
-      expect(events.map((e) => e.payload.kind)).toEqual(['upstream', 'credentials', 'credentials']);
+      expect(events.map((e) => e.payload.kind)).toEqual(['upstream', 'rate_limited', 'credentials', 'credentials']);
+      const healed = events[3] as { id: string };
+      expect(await dispatch(healed.id)).toBe(ownersAndAdmins.length);
 
-      // The notices: the owners and admins only, once per event however often it is handled, with the provider and the kind only.
-      const [upstream, credentials, healed] = events as [(typeof events)[number], (typeof events)[number], (typeof events)[number]];
-      expect(await dispatch(credentials.id)).toBe(ownersAndAdmins.length);
-      expect(await dispatch(credentials.id)).toBe(0);
-      expect(await dispatch(upstream.id)).toBe(ownersAndAdmins.length);
+      // The notices: the owners and admins only, with the provider and the kind only.
       const told = await notices();
+      expect(told).toHaveLength(ownersAndAdmins.length * 3);
       expect([...new Set(told.map((n) => n.user_id))].sort()).toEqual(ownersAndAdmins);
       expect(told.map((n) => n.detail).sort((a, b) => String(a.reason).localeCompare(String(b.reason)))).toEqual([
-        ...ownersAndAdmins.map(() => ({ provider: 'bank_sandbox', reason: 'credentials' })),
+        ...ownersAndAdmins.flatMap(() => [{ provider: 'bank_sandbox', reason: 'credentials' }, { provider: 'bank_sandbox', reason: 'credentials' }]),
         ...ownersAndAdmins.map(() => ({ provider: 'bank_sandbox', reason: 'upstream' })),
       ]);
 
       // An expired connection tells by its own notice, so this one writes nothing; nor does a feed that pulled well since the event.
+      await setState('upstream', DAY, DAY * 3);
+      await record('upstream');
+      const last = (await stopped()).at(-1) as { id: string };
       await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2`, [orgId, connectionId]));
-      expect(await dispatch(healed.id)).toBe(0);
+      expect(await dispatch(last.id)).toBe(0);
       await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = $2`, [orgId, connectionId]));
       await setState('ok', 1, 1);
-      expect(await dispatch(healed.id)).toBe(0);
+      expect(await dispatch(last.id)).toBe(0);
       expect(await notices()).toHaveLength(told.length);
     } finally {
       await cleanupFeedAccountsAndConnection(connectionId, [feedAccountId]);
