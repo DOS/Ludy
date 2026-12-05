@@ -257,7 +257,7 @@ suite('the CRM proposal twins (#3863)', () => {
 
     const sched = (await h.q<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'crm.booking.scheduled' AND payload ->> 'booking_id' = $2", [h.orgId, approved.bookingId])).rows[0]?.n;
     expect(sched).toBe(1);
-    const act = (await h.q<{ kind: string }>("SELECT kind FROM ludy_kernel.activity WHERE org_id = $1 AND target_type = 'kernel.party' AND target_id = $2 AND kind = 'crm.booking.confirmed'", [h.orgId, partyId])).rows;
+    const act = (await h.q<{ kind: string }>("SELECT kind FROM ludy_kernel.activity WHERE org_id = $1 AND record_type = 'kernel.party' AND record_id = $2 AND kind = 'crm.booking.confirmed'", [h.orgId, partyId])).rows;
     expect(act.length).toBeGreaterThanOrEqual(1);
 
     // Second approval fails: no double booking.
@@ -335,7 +335,7 @@ suite('the CRM proposal twins (#3863)', () => {
 
     // 5. Expired proposal -> PROPOSAL_EXPIRED (409).
     const expProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId, partyId, startsAt: at(day, 1320) });
-    await h.q("UPDATE ludy_kernel.proposal SET status = 'expired', expires_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2", [h.orgId, expProp.proposalId]);
+    await h.q("UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2", [h.orgId, expProp.proposalId]);
     await expect(h.approve(expProp.proposalId, approver)).rejects.toMatchObject({ code: 'PROPOSAL_EXPIRED', status: 409 });
   });
 
