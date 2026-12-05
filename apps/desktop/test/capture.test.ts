@@ -339,7 +339,7 @@ describe('worker.ts AudioContext resume & mainRecorder error, live-sender 401/42
     try {
       let resumeCalls = 0;
       let startHandler: ((cfg: { source: string; mode: 'mic-only'; liveNotes: boolean }) => Promise<void>) | null = null;
-      let recorderErrorCb: (() => void) | null = null;
+      const recorderErrorRef: { cb: (() => void) | null } = { cb: null };
       const unexpectedReasons: string[] = [];
       const readyResults: Array<{ ok: boolean }> = [];
 
@@ -361,7 +361,7 @@ describe('worker.ts AudioContext resume & mainRecorder error, live-sender 401/42
           return t === 'audio/webm';
         }
         addEventListener(type: string, cb: () => void) {
-          if (type === 'error') recorderErrorCb = cb;
+          if (type === 'error') recorderErrorRef.cb = cb;
         }
         start() {}
         stop() {}
@@ -386,7 +386,7 @@ describe('worker.ts AudioContext resume & mainRecorder error, live-sender 401/42
       await startHandler!({ source: 'system-audio', mode: 'mic-only', liveNotes: false });
       expect(resumeCalls).toBe(1);
       expect(readyResults).toEqual([{ ok: true, micMissing: false, mimeType: 'audio/webm' }]);
-      recorderErrorCb?.();
+      recorderErrorRef.cb?.();
       expect(unexpectedReasons).toEqual(['unknown']);
     } finally {
       g.window = prevWindow;

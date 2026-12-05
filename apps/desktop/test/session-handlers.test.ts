@@ -102,9 +102,10 @@ describe('session-handlers permissions and one-shot system fallback', () => {
     ).toBe(false);
 
     // Permission request handler.
-    const ask = async (wc: Electron.WebContents, perm: string, isMainFrame: boolean, origin: string) =>
+    type RequestPermission = Parameters<NonNullable<Parameters<Session['setPermissionRequestHandler']>[0]>>[1];
+    const ask = async (wc: Electron.WebContents, perm: RequestPermission, isMainFrame: boolean, origin: string) =>
       await new Promise<boolean>((resolve) => {
-        requestHandler!(wc, perm, resolve, { isMainFrame, securityOrigin: origin } as Electron.PermissionRequestHandlerHandlerDetails);
+        requestHandler!(wc, perm, resolve, { isMainFrame, securityOrigin: origin, requestingUrl: origin } as Electron.MediaAccessPermissionRequest);
       });
     expect(await ask(workerWc, 'media', true, 'ludy-desktop://ui')).toBe(true);
     expect(await ask(workerWc, 'notifications', true, 'ludy-desktop://ui')).toBe(false);
@@ -118,7 +119,7 @@ describe('session-handlers permissions and one-shot system fallback', () => {
     electronState.frameToWc.set(subFrame, { id: 42, mainFrame });
 
     const callDisplay = async (frame: Electron.WebFrameMain, securityOrigin: string) =>
-      await new Promise<Electron.Streams>((resolve) => {
+      await new Promise<Electron.Streams | null>((resolve) => {
         displayHandler!({ frame, securityOrigin } as Electron.DisplayMediaRequestHandlerHandlerRequest, resolve);
       });
 
