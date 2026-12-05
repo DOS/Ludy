@@ -2890,7 +2890,7 @@ export const personalDataErase = defineCommand({
     const forgottenPartyIds: string[] = [];
     // Parties matched only by a contact point whose name this erasure replaced (the person-party with nothing else the books or the record keep).
     const forgottenCpPartyIds: string[] = [];
-    // Persons matched only by a contact point that a document of the books names: kept (the books keep their name), but their bookings' guest fields are not the books' to keep.
+    // Persons matched only by a contact point that a document of the books names and that have nothing else left (as for a forgotten one): kept (the books keep their name), but their bookings' guest fields are not the books' to keep.
     const documentedCpPartyIds: string[] = [];
     const documentedPartyIds: string[] = [];
     const parties: MatchedPartyRow[] = [];
@@ -3196,6 +3196,16 @@ export const personalDataErase = defineCommand({
            WHERE p.org_id = ${ctx.orgId}::uuid
              AND p.id = ANY(${extraCpPartyIds}::uuid[])
              AND p.kind = 'person'
+             AND p.email IS NULL
+             AND p.phone IS NULL
+             AND p.address IS NULL
+             AND p.tax_code IS NULL
+             AND p.job_title IS NULL
+             AND p.website IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM ludy_kernel.contact_point cp
+                WHERE cp.org_id = p.org_id AND cp.party_id = p.id AND cp.erased_at IS NULL
+             )
              AND (EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = p.org_id AND d.party_id = p.id)
                   OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
                   OR EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = p.org_id AND l.party_id = p.id))`.execute(ctx.trx);

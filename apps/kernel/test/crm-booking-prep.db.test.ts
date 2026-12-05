@@ -482,6 +482,18 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     await erase(alt);
     expect(await guest(booking.id)).toEqual(NONE);
     expect((await rows<{ name: string }>('SELECT name FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, cpParty]))[0]?.name).toBe('Phạm Thị Hoa');
+    // A person a document names who keeps another live contact point is reached by neither: its booking keeps its guest.
+    const keptBooking = await o.book();
+    const keptParty = randomUUID();
+    const first = `cp-${randomUUID().slice(0, 8)}@prep.test`;
+    await rows('INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, $3, $4)', [o.orgId, keptParty, 'person', 'Võ Thị Lan']);
+    for (const value of [first, `cp-${randomUUID().slice(0, 8)}@prep.test`]) {
+      await rows("INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust) VALUES ($1, $2, $3, 'email', $4, 'external')", [o.orgId, randomUUID(), keptParty, value]);
+    }
+    await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Khách đặt hộ', email = $4, phone = '0900000111', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, keptBooking.id, keptParty, `other-${randomUUID().slice(0, 8)}@prep.test`]);
+    await rows("INSERT INTO ludy_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, party_id) VALUES ($1, 'cash_payment', 3, '2026-09-30', '1111', 'x', '1', $2)", [o.orgId, keptParty]);
+    await erase(first);
+    expect(await guest(keptBooking.id)).toEqual({ visitor_name: 'Khách đặt hộ', email: expect.stringContaining('other-'), phone: '0900000111', note: 'Ghi chú riêng' });
   });
 
   it("shows a booking linked to a contact the value matches in the finder, and puts the event type's title back on its calendar event when it is erased (#6556)", async () => {
