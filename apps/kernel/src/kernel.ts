@@ -1365,6 +1365,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             extractor: resolved.ai,
             conversationWriter: resolved.conversationWriter,
             adsCampaignWriter: resolved.adsCampaignWriter,
+            bookingBriefReader: resolved.inboxReader?.meetingBrief ? { meetingBrief: resolved.inboxReader.meetingBrief.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
             inboundDomain: config.INBOUND_DOMAIN ?? null,
