@@ -774,6 +774,17 @@ textarea {
   font-weight: 500;
 }
 
+.pending-confirm {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-control);
+  padding: 8px;
+}
+
+.pending-confirm .note {
+  color: var(--fg);
+}
+
 .error {
   color: var(--danger);
   font-size: 12.5px;

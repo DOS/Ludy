@@ -1870,6 +1870,40 @@ suite('meetings module database integration tests (#2576)', () => {
     expect(await meetingExists(secondMeeting), 'the meeting that holds a note outlives the connection').toBe(true);
   });
 
+  it('31d. C1: cleaning empty meetings by connectionId bounds each call to DISCARD_EMPTY_BATCH_MAX (50) (#6546)', async () => {
+    const first = await suggest('recorder');
+    const connection = await admin(async (c) => (await c.query<{ connection_id: string }>('SELECT connection_id FROM ludy_kernel.meeting_platform_recording WHERE id = $1', [first])).rows[0]!.connection_id);
+    const total = 52;
+    const recIds: string[] = [first];
+    const meetingIds: string[] = [];
+    for (let i = 1; i < total; i += 1) recIds.push(randomUUID());
+    await admin(async (c) => {
+      for (let i = 1; i < total; i += 1) {
+        await c.query(
+          `INSERT INTO ludy_kernel.meeting_platform_recording (org_id, id, connection_id, user_id, external_id, title, started_at, size_bytes, has_audio)
+           VALUES ($1, $2, $3, $4, $5, 'Họp', now() - interval '90 days', 4096, true)`,
+          [orgId, recIds[i], connection, userIds.get('recorder'), randomUUID()],
+        );
+      }
+      for (const recId of recIds) {
+        const mId = randomUUID();
+        meetingIds.push(mId);
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+           VALUES ($1, $2, 'Cuộc họp đã nhập', 'vi', $3, 'attendees', 'ready', 'platform_notice', $3, now(), '2026-11-v1', current_date + 30, current_date + 365)`,
+          [orgId, mId, userIds.get('recorder')],
+        );
+        await c.query(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'failed', meeting_id = $2, error_code = 'timeout' WHERE id = $1`, [recId, mId]);
+      }
+    });
+    const discard = (input: Record<string, unknown>) => runtime.execute<{ removed: number }>('meetings.import.discard_empty', input, { actor: asUser('recorder'), orgId });
+    expect((await discard({ connectionId: connection })).removed).toBe(50);
+    expect((await discard({ connectionId: connection })).removed).toBe(2);
+    expect((await discard({ connectionId: connection })).removed).toBe(0);
+    for (const mId of meetingIds) expect(await meetingExists(mId)).toBe(false);
+    await runtime.execute('kernel.meeting_platform.disconnect', { connectionId: connection }, { actor: asUser('recorder'), orgId });
+  });
+
   it('32. C1: a meeting that is no import is untouched when its media is recorded', async () => {
     const made = await rpc('meetings/create', 'recorder', { title: 'Not an import', consentMethod: 'told_at_start' });
     expect((await uploadRaw(String(made.body.meetingId), '?kind=audio')).status).toBe(200);

@@ -50,10 +50,19 @@ type ShownNotificationKind = KnownNotificationKind | (typeof REQUIRED_NOTIFICATI
 export const isKnownKind = (kind: string): kind is ShownNotificationKind =>
   (REQUIRED_NOTIFICATION_KINDS as readonly string[]).includes(kind) || Object.values(NOTIFICATION_KINDS).some((kinds) => (kinds as readonly string[]).includes(kind));
 
+// The reasons a finance.connection_attention notice carries (#6549): an expired connection and the closed kinds a bank feed's last pull ended in. The text of each is its own message
+// (text.connection_attention_<reason>); anything else (a reason a later version adds) reads as the general one.
+export const CONNECTION_ATTENTION_REASONS = ['expired', 'credentials', 'clock', 'config', 'bad_page', 'too_many_lines', 'rate_limited', 'upstream'] as const;
+export type ConnectionAttentionReason = (typeof CONNECTION_ATTENTION_REASONS)[number];
+export function connectionAttentionReason(reason: string | undefined): ConnectionAttentionReason | 'other' {
+  return (CONNECTION_ATTENTION_REASONS as readonly string[]).includes(reason ?? '') ? (reason as ConnectionAttentionReason) : 'other';
+}
+
 export type NotificationTarget =
   | { to: 'proposal'; id: string }
   | { to: 'inbox' }
   | { to: 'bank'; account?: string }
+  | { to: 'connections' }
   | { to: 'portal'; sale?: true; legalEntityId?: string }
   | { to: 'ledger' }
   | { to: 'myWork' }
@@ -74,7 +83,7 @@ export type NotificationTarget =
   | { to: 'signEnvelopes' };
 
 // What an item opens: the proposal waiting for approval, the Inbox (where a file that failed to read is listed), the
-// bank account with lines to look at, the tax-portal check, the ledger, where the period is locked, or My work, where
+// bank account with lines to look at, Settings > Connections (a connection that needs a person), the tax-portal check, the ledger, where the period is locked, or My work, where
 // the reminded to-do is, or the task that came to me (else the task list).
 export function notificationTarget(item: {
   kind: string;
@@ -107,9 +116,10 @@ export function notificationTarget(item: {
     }
     case 'finance.period_closing':
       return { to: 'ledger' };
-    // A bank feed connection that expired opens the bank screen, where it is connected again (#6549).
+    // A bank feed connection that expired or keeps failing opens Settings > Connections, where the feed's status is shown and it is connected again (#6549).
+    // (Slice 1a sent it to the bank screen, which is the statement import and has no connection status: fixed with slice 1b.)
     case 'finance.connection_attention':
-      return { to: 'bank' };
+      return { to: 'connections' };
     case 'notes.todo_due':
       return { to: 'myWork' };
     case 'projects.weekly_status':

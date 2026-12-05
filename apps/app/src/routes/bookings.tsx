@@ -13,6 +13,7 @@ import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { BookingDeal } from '../components/booking-deal.tsx';
+import { BookingPrepCard } from '../components/booking-prep.tsx';
 import { BookingFeedCard } from '../components/booking-feed.tsx';
 import { BookingLinkBlock, BookingSettingsLink, useBookingLink } from '../components/booking-link.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
@@ -132,6 +133,8 @@ function BookingRow({
           {b.status === 'confirmed' && b.meeting.state === 'pending' && <p className="text-xs text-muted-foreground">{t('meet.pending')}</p>}
           {/* The deal of the booking, or Dy's suggestion of one (#3103): a person links it with a click. */}
           <BookingDeal booking={b} />
+          {/* Dy's brief before a booking with a known contact (#6512), when the org turned it on: the words Dy wrote and the facts this person may read. */}
+          {editor && <BookingPrepCard booking={b} slug={slug} />}
           {b.status === 'confirmed' && (
             <ContactMeetingFacts
               slug={slug}

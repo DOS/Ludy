@@ -65,6 +65,7 @@ import {
   zPartyAttentionSeen,
 } from './crm-attention.ts';
 import { zFollowupDraftInput, zFollowupDrafted } from './crm-followup.ts';
+import { zBookingPrep, zBookingPrepInput, zBookingPrepSettings, zBookingPrepSettingsInput } from './crm-booking-prep.ts';
 import { zMeetingBrief, zMeetingBriefInput } from './crm-meeting-brief.ts';
 import {
   zDealQuotesQuery,
@@ -683,6 +684,11 @@ export const crmContract = {
     suggest: oc.input(zBookingSuggestInput).output(zBookingSuggestion),
     // Dy's brief before a confirmed, upcoming booking linked to a deal (#3115): the facts by code and, when the model is on, a summary and 2 to 3 points; computed when read, nothing stored or sent.
     meetingBrief: oc.input(zMeetingBriefInput).output(zMeetingBrief),
+    // Dy's prepared brief before a booking with a known contact (#6512): the facts read live under the reader's own rules, Dy's stored words when the org turned it on; nothing is sent to the customer.
+    prep: oc.input(zBookingPrepInput).output(zBookingPrep),
+    // The org's switch for it (#6512): every role reads it, an owner or an admin sets it; off by default.
+    prepSettings: oc.input(z.strictObject({})).output(zBookingPrepSettings),
+    setPrepSettings: oc.input(zBookingPrepSettingsInput).output(zBookingPrepSettings),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.

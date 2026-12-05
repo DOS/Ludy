@@ -143,6 +143,9 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.booking.email': { kind: 'email', handling: 'erase', reason: 'The address a visitor gave when booking a meeting' },
   'ludy_crm.booking.phone': { kind: 'phone', handling: 'erase', reason: 'The number a visitor gave when booking a meeting' },
   'ludy_crm.booking.note': { kind: 'other', handling: 'erase', reason: 'Free text a visitor wrote when booking a meeting, which may name or describe them' },
+  // Dy's words before a booking (#6512): written from the contact's deals and quote, so they may name the contact or a deal of theirs.
+  'ludy_crm.booking.prep_summary': { kind: 'other', handling: 'erase', reason: "Dy's summary before a booking, written from the contact's deals and quote, which may name them" },
+  'ludy_crm.booking.prep_points': { kind: 'other', handling: 'erase', reason: "Dy's points to raise before a booking, written from the contact's deals and quote, which may name them" },
   // Rows and filename of a contact import waiting for the member's go-ahead (#2229, #2256): the contact as read from the file.
   // Rows are deleted and the batch filename is cleared on commit, on cancel and once the batch is 7 days old (on the next import
   // command of the org, or by the daily sweep); the erasure removes matching staged rows and clears matching filenames sooner.
@@ -3142,17 +3145,33 @@ export const personalDataErase = defineCommand({
     // Bookings the visitor made on a public booking page (#1318), matched by their email or phone: the visitor's name,
     // email, phone and note all go (the booking keeps its time and its link to the calendar event).
     const bookingMatch = sql<boolean>`(${match('email', 'b.email') ?? never} OR ${match('phone', 'b.phone') ?? never})`;
-    const { rows: bookings } = await sql<{ visitor_name: boolean; email: boolean; phone: boolean; note: boolean }>`
-      UPDATE ludy_crm.booking b SET visitor_name = NULL, email = NULL, phone = NULL, note = NULL
+    const { rows: bookings } = await sql<{ visitor_name: boolean; email: boolean; phone: boolean; note: boolean; prep_summary: boolean; prep_points: boolean }>`
+      UPDATE ludy_crm.booking b SET visitor_name = NULL, email = NULL, phone = NULL, note = NULL, prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN b.prep_state = 'ai' THEN 'plain' ELSE b.prep_state END
         FROM ludy_crm.booking o
        WHERE o.org_id = b.org_id AND o.id = b.id AND b.org_id = ${ctx.orgId}::uuid AND ${bookingMatch}
        RETURNING o.visitor_name IS NOT NULL AS visitor_name, o.email IS NOT NULL AS email, o.phone IS NOT NULL AS phone,
-                 o.note IS NOT NULL AS note`.execute(ctx.trx);
+                 o.note IS NOT NULL AS note, o.prep_summary IS NOT NULL AS prep_summary, o.prep_points IS NOT NULL AS prep_points`.execute(ctx.trx);
     for (const b of bookings) {
       add('ludy_crm.booking.visitor_name', Number(b.visitor_name));
       add('ludy_crm.booking.email', Number(b.email));
       add('ludy_crm.booking.phone', Number(b.phone));
       add('ludy_crm.booking.note', Number(b.note));
+      add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
+      add('ludy_crm.booking.prep_points', Number(b.prep_points));
+    }
+    // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking or of its own record: the words go with a forgotten contact
+    // too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).
+    if (partyIdList.length > 0) {
+      const { rows: prepared } = await sql<{ prep_summary: boolean; prep_points: boolean }>`
+        UPDATE ludy_crm.booking b SET prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN b.prep_state = 'ai' THEN 'plain' ELSE b.prep_state END
+          FROM ludy_crm.booking o
+         WHERE o.org_id = b.org_id AND o.id = b.id AND b.org_id = ${ctx.orgId}::uuid AND b.party_id = ANY(${partyIdList}::uuid[])
+           AND (o.prep_summary IS NOT NULL OR o.prep_points IS NOT NULL)
+        RETURNING o.prep_summary IS NOT NULL AS prep_summary, o.prep_points IS NOT NULL AS prep_points`.execute(ctx.trx);
+      for (const b of prepared) {
+        add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
+        add('ludy_crm.booking.prep_points', Number(b.prep_points));
+      }
     }
 
     // Recruiting candidates matched by their email or phone: their name, email, phone, CV metadata, and notes (plus scorecard/offer notes) are cleared.

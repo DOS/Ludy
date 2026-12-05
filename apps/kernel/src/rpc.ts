@@ -3405,6 +3405,11 @@ export function createRpcHandler(
             return prepareMeetingBrief(meetingBriefCoworker, orgId, actor.userId, source);
           }),
         ),
+        // Dy's prepared brief before a booking with a known contact (#6512): the facts in the member's own transaction (the booking, past bookings and conversations they may not read give nothing), Dy's stored
+        // words with them; nothing is sent. The switch is the org's, set by an owner or an admin.
+        prep: os.crm.bookings.prep.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking.prep', input, { actor, orgId }))),
+        prepSettings: os.crm.bookings.prepSettings.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking_prep.settings', {}, { actor, orgId }))),
+        setPrepSettings: os.crm.bookings.setPrepSettings.handler(crmCommand('crm.booking_prep.set_enabled')),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
         // for when the deployment's model can read it (a paid call, on the drafts' budget), else the next free ones.
         // Read-only: the member sends the reply. A model that fails or is off leaves the next free slots and says so.
