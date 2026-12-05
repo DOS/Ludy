@@ -5329,6 +5329,7 @@ export interface ProjectsGithubProjectBindingTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  inbound_reopen_on_issue_reopened: Generated<boolean>;
 }
 
 /** ludy_projects.github_project_repo */
@@ -5371,6 +5372,10 @@ export interface ProjectsGithubTaskLinkTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   last_outbound_state: string | null;
   last_outbound_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  review_state: string | null;
+  ci_state: string | null;
+  ci_details_url: string | null;
+  last_check_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.member_capacity */

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Manifest, column classification and command/query contract checks for @ludy/mod-projects (#2591).
-import { MODULE_SCREENS } from '@ludy/kernel-contract';
+import { MODULE_SCREENS, buildProjectGitBranchName } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 import { describe, expect, it } from 'vitest';
 import { hasDependencyPath, projectsCommands, projectsManifest, projectsQueries, renderPortalOtpMail } from '../src/index.ts';
@@ -128,7 +128,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 111 commands and 58 queries with consistent module prefix', () => {
+  it('exports all 113 commands and 61 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.capacity.upsert',
       'projects.column.create',
@@ -145,12 +145,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.dependency.remove',
       'projects.github.apply_inbound_event',
       'projects.github.binding.save',
+      'projects.github.create_issue',
       'projects.github.hook_set',
       'projects.github.installation_sync',
       'projects.github.link.add',
       'projects.github.link.remove',
       'projects.github.outbound_enqueue',
       'projects.github.outbound_enqueue_system',
+      'projects.github.record_created_issue',
       'projects.github.record_outbound',
       'projects.github.repo.bind',
       'projects.github.repo.unbind',
@@ -252,6 +254,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.github.ai_issue_match_source',
       'projects.github.ai_pr_summary_source',
       'projects.github.binding.get',
+      'projects.github.create_issue_context',
       'projects.github.hook_status',
       'projects.github.link.prepare',
       'projects.github.outbound_context',
@@ -268,6 +271,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.feedback.list',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',
+      'projects.project.delivery_analytics',
+      'projects.project.delivery_insights_source',
       'projects.project.get',
       'projects.project.list',
       'projects.roadmap.ai_changelog_source',
@@ -307,6 +312,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.weekly_status.send_mail' ||
         command.name === 'projects.roadmap.announcement.send_notifications' ||
         command.name === 'projects.github.binding.save' ||
+        command.name === 'projects.github.create_issue' ||
         command.name === 'projects.github.repo.bind' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.link.add' ||
@@ -334,6 +340,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.installation_sync' ||
         command.name === 'projects.github.apply_inbound_event' ||
+        command.name === 'projects.github.create_issue' ||
         command.name === 'projects.workload.rebalance' ||
         command.name.startsWith('projects.tasks_from_note.') ||
         command.name.startsWith('projects.tasks_from_source.') ||
@@ -410,5 +417,31 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(enMail.text).toContain('193847');
     expect(enMail.html).toContain('Verification code');
     expect(enMail.html).toContain('Studio &lt;Acme&gt;');
+  });
+
+  it('builds deterministic ASCII git branch slugs across Vietnamese titles and issue types (#6488)', () => {
+    expect(
+      buildProjectGitBranchName({
+        issueType: 'bug',
+        taskKey: 'WEB-42',
+        title: 'Sửa lỗi đăng nhập Đặng Văn A!!',
+      }),
+    ).toBe('fix/WEB-42-sua-loi-dang-nhap-dang-van-a');
+
+    expect(
+      buildProjectGitBranchName({
+        issueType: 'feature',
+        taskKey: 'CORE-7',
+        title: 'Thêm đồng bộ GitHub 2 chiều',
+      }),
+    ).toBe('feat/CORE-7-them-dong-bo-github-2-chieu');
+
+    expect(
+      buildProjectGitBranchName({
+        issueType: 'task',
+        taskKey: 'OPS-9',
+        title: '!!! @@@',
+      }),
+    ).toBe('chore/OPS-9-task');
   });
 });

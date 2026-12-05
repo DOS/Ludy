@@ -1284,16 +1284,40 @@ export const projectBoard = defineQuery({
       milestoneNameById.set(ms.id, ms.name);
     }
     const githubLinkCounts = new Map<string, number>();
+    const githubPrSummaryByTask = new Map<
+      string,
+      {
+        reviewState: ProjectTaskCard['githubReviewState'];
+        ciState: ProjectTaskCard['githubCiState'];
+        ciDetailsUrl: string | null;
+        isOpen: boolean;
+      }
+    >();
     if (githubEnabled && taskIds.length > 0) {
-      const { rows: linkRows } = await sql<{ task_id: string; n: string }>`
-        SELECT task_id, pg_catalog.count(*)::text AS n
-          FROM ludy_projects.github_task_link
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND project_id = ${row.id}::uuid
-           AND task_id = ANY(${taskIds}::uuid[])
-         GROUP BY task_id`.execute(ctx.trx);
+      const linkRows = await ctx.trx
+        .selectFrom('ludy_projects.github_task_link')
+        .select(['task_id', 'kind', 'external_state', 'review_state', 'ci_state', 'ci_details_url'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', row.id)
+        .where('task_id', 'in', taskIds)
+        .orderBy('last_synced_at', 'desc')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .execute();
       for (const lr of linkRows) {
-        githubLinkCounts.set(lr.task_id, Number(lr.n));
+        githubLinkCounts.set(lr.task_id, (githubLinkCounts.get(lr.task_id) ?? 0) + 1);
+        if (lr.kind === 'pull_request' && (lr.review_state !== null || lr.ci_state !== null)) {
+          const isOpenPr = lr.external_state === 'open' || lr.external_state === 'draft';
+          const existing = githubPrSummaryByTask.get(lr.task_id);
+          if (!existing || (!existing.isOpen && isOpenPr)) {
+            githubPrSummaryByTask.set(lr.task_id, {
+              reviewState: lr.review_state,
+              ciState: lr.ci_state,
+              ciDetailsUrl: lr.ci_details_url,
+              isOpen: isOpenPr,
+            });
+          }
+        }
       }
     }
 
@@ -1303,6 +1327,7 @@ export const projectBoard = defineQuery({
       const subStats = softwareCounts.subIssueCounts.get(t.project_task_id);
       const visibleParentTaskId =
         t.parent_project_task_id !== null ? (softwareCounts.parentTaskIdByPtId.get(t.parent_project_task_id) ?? null) : null;
+      const prSummary = githubEnabled ? githubPrSummaryByTask.get(t.id) : undefined;
       return {
         id: t.id,
         projectTaskId: t.project_task_id,
@@ -1333,6 +1358,9 @@ export const projectBoard = defineQuery({
         taskNumber,
         taskKey: githubEnabled ? formatProjectTaskKey(taskKeyPrefix, taskNumber) : null,
         githubLinkCount: githubEnabled ? (githubLinkCounts.get(t.id) ?? 0) : 0,
+        githubReviewState: prSummary?.reviewState ?? null,
+        githubCiState: prSummary?.ciState ?? null,
+        githubCiDetailsUrl: prSummary?.ciDetailsUrl ?? null,
         priority: t.priority,
         issueType: t.issue_type,
         milestoneId: t.milestone_id,
