@@ -1002,10 +1002,13 @@ function TaskBoardCard({
               onClick={(e) => {
                 e.stopPropagation();
                 if (!navigator.clipboard?.writeText) return;
-                void navigator.clipboard.writeText(cardBranchName).then(() => {
-                  setCopiedCardBranch(true);
-                  setTimeout(() => setCopiedCardBranch(false), 2000);
-                });
+                void navigator.clipboard
+                  .writeText(cardBranchName)
+                  .then(() => {
+                    setCopiedCardBranch(true);
+                    setTimeout(() => setCopiedCardBranch(false), 2000);
+                  })
+                  .catch(() => {});
               }}
               aria-label={`${t('github.copyBranchBtn')}: ${cardBranchName}`}
               title={copiedCardBranch ? t('github.copyBranchCopied') : cardBranchName}

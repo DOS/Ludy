@@ -34,6 +34,7 @@ export function safeGithubItemUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com') return null;
+    if (parsed.username || parsed.password) return null;
     return parsed.toString();
   } catch {
     return null;
@@ -226,7 +227,11 @@ export function ProjectTaskGithubLinks({
 
   const copyBranch = async () => {
     if (!branchSlug || !navigator.clipboard?.writeText) return;
-    await navigator.clipboard.writeText(branchSlug);
+    try {
+      await navigator.clipboard.writeText(branchSlug);
+    } catch {
+      return;
+    }
     setCopiedBranch(true);
     setTimeout(() => setCopiedBranch(false), 2000);
   };
@@ -643,7 +648,7 @@ export function ProjectTaskGithubLinks({
       )}
 
       <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
-        <DialogContent data-testid="github-create-issue-dialog">
+        <DialogContent data-testid="github-create-issue-dialog" closeLabel={tc('close')}>
           <DialogHeader>
             <DialogTitle>{t('createIssueDialogTitle')}</DialogTitle>
             <DialogDescription>{t('createIssueDialogDesc')}</DialogDescription>
@@ -670,11 +675,15 @@ export function ProjectTaskGithubLinks({
             </div>
             {taskTitle && (
               <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
-                <p className="text-[11px] font-medium text-muted-foreground">{t('createIssuePreviewLabel')}</p>
-                <p className="mt-0.5 break-words font-medium text-foreground">
-                  {taskKey ? `[${taskKey}] ` : ''}
-                  {taskTitle}
-                </p>
+                <div className="flex items-center gap-2">
+                  <p className="text-[11px] font-medium text-muted-foreground">{t('createIssuePreviewLabel')}</p>
+                  {taskKey && (
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {taskKey}
+                    </Badge>
+                  )}
+                </div>
+                <p className="mt-0.5 break-words font-medium text-foreground">{taskTitle}</p>
               </div>
             )}
             <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">

@@ -661,9 +661,12 @@ export function createGithubClient(options: GithubClientOptions): GithubClient {
           throw new GithubError('invalid_response', 'Unexpected pull request payload from GitHub issue create');
         }
         const rawHtmlUrl = res.html_url?.trim() ?? '';
-        const expectedPrefix = `https://github.com/${repo}/issues/${res.number}`;
+        const normalizedHtmlUrl = rawHtmlUrl.replace(/[?#].*$/, '').replace(/\/+$/, '');
+        const expectedUrl = `https://github.com/${repo}/issues/${res.number}`;
         if (
-          !rawHtmlUrl.toLowerCase().startsWith(expectedPrefix.toLowerCase()) ||
+          !Number.isSafeInteger(res.number) ||
+          res.number < 1 ||
+          normalizedHtmlUrl.toLowerCase() !== expectedUrl.toLowerCase() ||
           !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*$/.test(rawHtmlUrl)
         ) {
           throw new GithubError('invalid_response', 'Invalid GitHub issue html_url returned by API');

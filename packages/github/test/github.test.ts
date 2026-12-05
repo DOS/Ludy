@@ -502,6 +502,17 @@ describe('@ludy/github', () => {
               }),
             };
           }
+          if (parsed.title === 'Prefix collision') {
+            return {
+              status: 201,
+              body: JSON.stringify({
+                number: 8,
+                title: 'Prefix collision',
+                state: 'open',
+                html_url: 'https://github.com/acme/web/issues/89',
+              }),
+            };
+          }
           return {
             status: 201,
             body: JSON.stringify({
@@ -542,6 +553,14 @@ describe('@ludy/github', () => {
         auth: { kind: 'github_app', installationId: '777' },
         repoFullName: 'acme/web',
         title: 'Spoof url',
+      }),
+    ).rejects.toMatchObject({ name: 'GithubError', kind: 'invalid_response' });
+
+    await expect(
+      client.createIssue({
+        auth: { kind: 'github_app', installationId: '777' },
+        repoFullName: 'acme/web',
+        title: 'Prefix collision',
       }),
     ).rejects.toMatchObject({ name: 'GithubError', kind: 'invalid_response' });
   });

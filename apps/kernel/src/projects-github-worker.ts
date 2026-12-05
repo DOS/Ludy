@@ -1031,11 +1031,11 @@ async function runGithubCreateIssueJob(
     }
 
     const bodyParts: string[] = [];
-    if (job.includeDescription !== false && outCtx.taskDescription?.trim()) {
-      bodyParts.push(outCtx.taskDescription.trim());
-    }
     if (outCtx.taskKey) {
       bodyParts.push(`Ludy task: ${outCtx.taskKey}`);
+    }
+    if (job.includeDescription !== false && outCtx.taskDescription?.trim()) {
+      bodyParts.push(outCtx.taskDescription.trim());
     }
     const issueBody = bodyParts.join('\n\n').slice(0, 4000) || undefined;
 

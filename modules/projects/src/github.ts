@@ -1107,6 +1107,7 @@ export const projectGithubApplyInboundEvent = defineCommand({
       if (input.externalNumber === undefined || input.reviewState === undefined) {
         return { linkedTaskIds: [], transitionedTaskIds: [], deferredTaskIds: [], status: 'skipped' };
       }
+      const reviewTs = input.checkAt && !Number.isNaN(Date.parse(input.checkAt)) ? new Date(input.checkAt) : null;
       const prLinks = await ctx.trx
         .selectFrom('ludy_projects.github_task_link')
         .selectAll()
@@ -1119,11 +1120,33 @@ export const projectGithubApplyInboundEvent = defineCommand({
 
       const updatedTaskIds: string[] = [];
       for (const link of prLinks) {
+        const prevEventTs = link.last_remote_event_at ? new Date(link.last_remote_event_at) : null;
+        if (
+          link.review_state !== null &&
+          reviewTs &&
+          prevEventTs &&
+          !Number.isNaN(prevEventTs.getTime()) &&
+          reviewTs.getTime() < prevEventTs.getTime()
+        ) {
+          continue;
+        }
+        // A follow-up 'commented' review should not downgrade an already approved/changes_requested state.
+        if (
+          input.reviewState === 'commented' &&
+          (link.review_state === 'approved' || link.review_state === 'changes_requested')
+        ) {
+          continue;
+        }
+        const nextRemoteEventAt =
+          reviewTs && (!prevEventTs || Number.isNaN(prevEventTs.getTime()) || reviewTs.getTime() > prevEventTs.getTime())
+            ? reviewTs
+            : link.last_remote_event_at;
         await ctx.trx
           .updateTable('ludy_projects.github_task_link')
           .set({
             review_state: input.reviewState,
             tainted: true,
+            last_remote_event_at: nextRemoteEventAt,
             last_synced_at: ctx.now,
             updated_at: ctx.now,
           })
@@ -2050,6 +2073,9 @@ export const projectGithubCreateIssue = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!taskRow) throw taskNotFound();
+    if (taskRow.status === 'cancelled') {
+      throw new DomainError('CONFLICT', 409, 'Cannot create a GitHub issue for a cancelled task');
+    }
     assertTaskNotCheckedOut(taskRow, ctx.now);
 
     const binding = await loadBindingView(ctx.trx, ctx.orgId, project.id, false);

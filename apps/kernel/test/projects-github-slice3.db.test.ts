@@ -33,6 +33,7 @@ import {
   hasGithubOutboundWork,
   processGithubWebhookBatch,
   runGithubOutboundJob,
+  runGithubOutboundSweep,
 } from '../src/projects-github-worker.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -439,12 +440,24 @@ suite('ludy_projects GitHub Sync Slice 3 (#6488, ADR-0065 D3)', () => {
       });
     };
 
-    // 1) pull_request_review submitted (approved) + dismissed (pending), enforcing tainted = true.
+    // 1) pull_request_review submitted (approved), stale out-of-order rejection, and commented non-downgrade.
     await sendPatHook('pull_request_review', {
       action: 'submitted',
       repository: { id: 1001, full_name: 'octo-org/core-api' },
       pull_request: { number: 12, html_url: 'https://github.com/octo-org/core-api/pull/12' },
       review: { state: 'approved', submitted_at: '2027-02-01T10:00:00Z', user: { login: 'octo-rev' } },
+    });
+    await sendPatHook('pull_request_review', {
+      action: 'submitted',
+      repository: { id: 1001, full_name: 'octo-org/core-api' },
+      pull_request: { number: 12, html_url: 'https://github.com/octo-org/core-api/pull/12' },
+      review: { state: 'changes_requested', submitted_at: '2027-02-01T09:00:00Z', user: { login: 'octo-rev' } },
+    });
+    await sendPatHook('pull_request_review', {
+      action: 'submitted',
+      repository: { id: 1001, full_name: 'octo-org/core-api' },
+      pull_request: { number: 12, html_url: 'https://github.com/octo-org/core-api/pull/12' },
+      review: { state: 'commented', submitted_at: '2027-02-01T10:30:00Z', user: { login: 'octo-rev' } },
     });
     const linksAfterReview = await runtime.query<GithubTaskLinksQueryResult>(
       'projects.github.task_links',
@@ -854,8 +867,8 @@ suite('ludy_projects GitHub Sync Slice 3 (#6488, ADR-0065 D3)', () => {
     expect(createdIssueCalls.length).toBe(callsBefore + 1);
     expect(createdIssueCalls.at(-1)?.path).toBe('/repos/octo-org/core-api/issues');
     expect(createdIssueCalls.at(-1)?.body.title).toBe('Ship GitHub Create Issue');
+    expect(createdIssueCalls.at(-1)?.body.body?.startsWith('Ludy task: APP-1')).toBe(true);
     expect(createdIssueCalls.at(-1)?.body.body).toContain('Include detailed repro');
-    expect(createdIssueCalls.at(-1)?.body.body).toContain('Ludy task: APP-1');
 
     // Replay of the exact same worker delivery MUST skip cleanly without calling api.github.com again.
     const replayOutcome = await runGithubOutboundJob(
@@ -944,5 +957,172 @@ suite('ludy_projects GitHub Sync Slice 3 (#6488, ADR-0065 D3)', () => {
       { actor: asUser(member.userId), orgId: org.orgId },
     );
     expect(spoofLinks.links).toHaveLength(0);
+
+    // 6) Checked-out / cancelled task pre-rejects createIssue (409), long descriptions preserve Ludy task ref at top,
+    //    outbound sweep ignores 'issues.create' rows (B2), long repo names hash safely (B3), and stale takeover supersedes delayed wakeup (B4).
+    const { taskId: tLeasedCreate } = await runtime.execute<{ taskId: string }>(
+      'projects.task.create',
+      { projectId: publicProjId, title: 'Checked out create issue guard', assigneePositionId: null },
+      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const agent2 = await runtime.execute<{ agentId: string }>(
+      'kernel.agent.create',
+      { name: 'Create Issue Guard Bot' },
+      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await runtime.execute(
+      'kernel.agent.enable',
+      { agentId: agent2.agentId, actor: owner.userId },
+      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const run2Id = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.ai_run (id, org_id, agent_id, trigger, status) VALUES ($1, $2, $3, 'manual', 'running')`,
+      [run2Id, org.orgId, agent2.agentId],
+    );
+    await rows(
+      `UPDATE ludy_kernel.task SET checkout_run_id = $2, lock_expires_at = now() + interval '10 minutes' WHERE org_id = $1 AND id = $3`,
+      [org.orgId, run2Id, tLeasedCreate],
+    );
+    const leasedCreateRes = await rpc(
+      'projects/github/createIssue',
+      member,
+      { projectId: publicProjId, taskId: tLeasedCreate, repoFullName: 'octo-org/core-api', confirmed: true, idempotencyKey: randomUUID() },
+      org.slug,
+    );
+    expect(leasedCreateRes.status).toBe(409);
+
+    const { taskId: tCancelledCreate } = await runtime.execute<{ taskId: string }>(
+      'projects.task.create',
+      { projectId: publicProjId, title: 'Cancelled task create issue guard', assigneePositionId: null },
+      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await runtime.execute(
+      'kernel.task.set_status',
+      { id: tCancelledCreate, status: 'cancelled' },
+      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const cancelledCreateRes = await rpc(
+      'projects/github/createIssue',
+      member,
+      { projectId: publicProjId, taskId: tCancelledCreate, repoFullName: 'octo-org/core-api', confirmed: true, idempotencyKey: randomUUID() },
+      org.slug,
+    );
+    expect(cancelledCreateRes.status).toBe(409);
+
+    // Prepending Ludy task ref ensures >4000 char description never truncates task key.
+    const { taskId: tLongDesc } = await runtime.execute<{ taskId: string }>(
+      'projects.task.create',
+      {
+        projectId: publicProjId,
+        title: 'Long description create issue',
+        description: 'Z'.repeat(4500),
+        assigneePositionId: null,
+      },
+      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const longDescQueued = await rpc(
+      'projects/github/createIssue',
+      member,
+      { projectId: publicProjId, taskId: tLongDesc, repoFullName: 'octo-org/core-api', includeDescription: true, confirmed: true, idempotencyKey: randomUUID() },
+      org.slug,
+    );
+    expect(longDescQueued.status).toBe(200);
+    const longDescEvt = (
+      await rows<{ id: string; payload: { projectId: string; taskId: string; repoId: string; includeDescription: boolean } }>(
+        `SELECT id, payload FROM ludy_kernel.outbox_event
+          WHERE org_id = $1 AND type = 'projects.github.create_issue_requested' AND payload->>'taskId' = $2`,
+        [org.orgId, tLongDesc],
+      )
+    )[0]!;
+    expect(
+      await runGithubOutboundJob(
+        { runtime: workerRuntime, workerDb, broker: vault, github: githubClient },
+        {
+          mode: 'create_issue',
+          orgId: org.orgId,
+          deliveryId: longDescEvt.id,
+          projectId: longDescEvt.payload.projectId,
+          taskId: longDescEvt.payload.taskId,
+          repoId: longDescEvt.payload.repoId,
+          includeDescription: longDescEvt.payload.includeDescription,
+        },
+      ),
+    ).toBe('applied');
+    const longIssueBody = createdIssueCalls.at(-1)?.body.body ?? '';
+    expect(longIssueBody.startsWith('Ludy task: APP-')).toBe(true);
+    expect(longIssueBody.length).toBeLessThanOrEqual(4000);
+
+    // B3: Long repo name > 130 chars hashes to bounded <= 200 char idempotency_key without CHECK violation.
+    const longRepoName = `very-long-org-${'a'.repeat(70)}/very-long-repo-${'b'.repeat(70)}`;
+    const longDeliveryId = randomUUID();
+    const longBeginRes = await workerPool.query<{ id: string | null }>(
+      `SELECT ludy_projects.github_create_issue_delivery_begin($1::uuid, $2::uuid, $3::uuid, $4, $5) AS id`,
+      [org.orgId, publicProjId, tCancelledCreate, longDeliveryId, longRepoName],
+    );
+    const longLedgerId = longBeginRes.rows[0]?.id ?? null;
+    expect(longLedgerId).not.toBeNull();
+    const longRow = await rows<{ idempotency_key: string; status: string }>(
+      `SELECT idempotency_key, status FROM ludy_projects.github_sync_delivery WHERE id = $1`,
+      [longLedgerId],
+    );
+    expect(longRow[0]?.idempotency_key).toMatch(/^create_issue:[0-9a-f]{64}$/);
+    expect(longRow[0]?.status).toBe('queued');
+
+    // B2: Outbound issues.state sweep + has_work MUST ignore queued & RETRY_PENDING 'issues.create' rows even if aged > 8h.
+    await rows(
+      `UPDATE ludy_projects.github_sync_delivery
+          SET error_code = 'RETRY_PENDING', received_at = now() - interval '9 hours'
+        WHERE id = $1`,
+      [longLedgerId],
+    );
+    expect(await hasGithubOutboundWork(workerDb)).toBe(false);
+    const sweepIgnored = await runGithubOutboundSweep({
+      workerDb,
+      runtime: workerRuntime,
+      sendOutbound: async () => {},
+    });
+    expect(sweepIgnored.handedOver).toBe(0);
+    const longRowAfterSweep = await rows<{ status: string; error_code: string | null }>(
+      `SELECT status, error_code FROM ludy_projects.github_sync_delivery WHERE id = $1`,
+      [longLedgerId],
+    );
+    expect(longRowAfterSweep[0]?.status).toBe('queued');
+    expect(longRowAfterSweep[0]?.error_code).toBe('RETRY_PENDING');
+
+    // B4: Stale > 10m takeover marks superseded row skipped/STALE_SUPERSEDED and blocks delayed retry wakeup.
+    const delivery1 = randomUUID();
+    const delivery2 = randomUUID();
+    const b4TaskId = tLeasedCreate;
+    const claim1 = (
+      await workerPool.query<{ id: string | null }>(
+        `SELECT ludy_projects.github_create_issue_delivery_begin($1::uuid, $2::uuid, $3::uuid, $4, $5) AS id`,
+        [org.orgId, publicProjId, b4TaskId, delivery1, 'octo-org/web-app'],
+      )
+    ).rows[0]?.id;
+    expect(claim1).not.toBeNull();
+    await rows(`UPDATE ludy_projects.github_sync_delivery SET received_at = now() - interval '15 minutes' WHERE id = $1`, [
+      claim1,
+    ]);
+    const claim2 = (
+      await workerPool.query<{ id: string | null }>(
+        `SELECT ludy_projects.github_create_issue_delivery_begin($1::uuid, $2::uuid, $3::uuid, $4, $5) AS id`,
+        [org.orgId, publicProjId, b4TaskId, delivery2, 'octo-org/web-app'],
+      )
+    ).rows[0]?.id;
+    expect(claim2).not.toBeNull();
+    expect(claim2).not.toBe(claim1);
+    const supersededRow = await rows<{ status: string; error_code: string | null; idempotency_key: string | null }>(
+      `SELECT status, error_code, idempotency_key FROM ludy_projects.github_sync_delivery WHERE id = $1`,
+      [claim1],
+    );
+    expect(supersededRow[0]).toEqual({ status: 'skipped', error_code: 'STALE_SUPERSEDED', idempotency_key: null });
+    const delayedClaim1 = (
+      await workerPool.query<{ id: string | null }>(
+        `SELECT ludy_projects.github_create_issue_delivery_begin($1::uuid, $2::uuid, $3::uuid, $4, $5) AS id`,
+        [org.orgId, publicProjId, b4TaskId, delivery1, 'octo-org/web-app'],
+      )
+    ).rows[0]?.id;
+    expect(delayedClaim1).toBeNull();
   }, 60_000);
 });
