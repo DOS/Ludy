@@ -648,15 +648,36 @@ suite('eSign Slice 11B-a default expiry, Zalo preference & active envelope exten
       ),
     ).rejects.toMatchObject({ status: 409, code: 'SIGN_VERSION_CONFLICT' });
 
-    // Creator extends by +5 days -> clears pre_expiry_reminded_at because new expiry > now + 24h.
+    // Creator extends within 24h (+12h -> +20h) -> still clears pre_expiry_reminded_at when expiry moves forward.
+    const within24hExp = new Date(new Date(initialExp).getTime() + 8 * HOUR_MS).toISOString();
+    const extWithin24h = await runtime.execute<SignEnvelopeExtendExpiryResult>(
+      'sign.envelope.extend_expiry',
+      { envelopeId, expiresAt: within24hExp },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(extWithin24h.previousExpiresAt).toBe(initialExp);
+    expect(extWithin24h.expiresAt).toBe(within24hExp);
+    const signerAfterWithin24h = await adminPool!.query<{ pre_expiry_reminded_at: Date | null }>(
+      `SELECT pre_expiry_reminded_at FROM ludy_sign.signer WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, signerId],
+    );
+    expect(signerAfterWithin24h.rows[0]?.pre_expiry_reminded_at).toBeNull();
+
+    // Re-set pre_expiry_reminded_at and verify addDays (+5d) also clears it.
+    await adminReplica(
+      `UPDATE ludy_sign.signer SET pre_expiry_reminded_at = now() - interval '30 minutes' WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, signerId],
+    );
+
+    // Creator extends by +5 days -> clears pre_expiry_reminded_at.
     const ext1 = await runtime.execute<SignEnvelopeExtendExpiryResult>(
       'sign.envelope.extend_expiry',
       { envelopeId, addDays: 5 },
       { actor: asUser(memberA), orgId: orgA },
     );
-    expect(ext1.previousExpiresAt).toBe(initialExp);
+    expect(ext1.previousExpiresAt).toBe(within24hExp);
     expect(ext1.expiresAt).not.toBeNull();
-    expect(new Date(ext1.expiresAt!).getTime() - new Date(initialExp).getTime()).toBe(5 * DAY_MS);
+    expect(new Date(ext1.expiresAt!).getTime() - new Date(within24hExp).getTime()).toBe(5 * DAY_MS);
 
     const signerAfterExt1 = await adminPool!.query<{ pre_expiry_reminded_at: Date | null }>(
       `SELECT pre_expiry_reminded_at FROM ludy_sign.signer WHERE org_id = $1::uuid AND id = $2::uuid`,

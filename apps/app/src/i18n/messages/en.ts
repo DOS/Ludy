@@ -27168,6 +27168,7 @@ export const en = {
         propose_fields: 'Save Vy proposed fields and clause review on a draft envelope',
         remind: 'Send a reminder to pending signers',
         reminder_schedule_set: 'Configure custom auto-reminder cadence on a signing envelope',
+        extend_expiry: 'Extend envelope signing deadline',
         seal_complete: 'Record sealed PDF and certificate files (system)',
         seal_job_data: 'Read PDF sealing input for a completed envelope (system)',
         send: 'Send a signing envelope to its recipients',

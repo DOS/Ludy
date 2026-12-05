@@ -38,7 +38,6 @@ const DEFAULT_FIRST_REMINDER_DAYS = 3;
 const DEFAULT_REPEAT_EVERY_DAYS = 3;
 const DEFAULT_MAX_REMINDERS = 3;
 const DAY_MS = 86_400_000;
-const PRE_EXPIRY_RESET_THRESHOLD_MS = 24 * 3_600_000;
 
 export const DEFAULT_SIGN_REMINDER_SETTINGS: SignReminderSettings = {
   autoRemindEnabled: false,
@@ -675,7 +674,11 @@ export const envelopeExtendExpiry = defineCommand({
       .returning(['expires_at', 'auto_remind_before_expiry', 'version'])
       .executeTakeFirstOrThrow();
 
-    if (nextExpiresAt === null || nextExpiresAt.getTime() > ctx.now.getTime() + PRE_EXPIRY_RESET_THRESHOLD_MS) {
+    if (
+      nextExpiresAt === null ||
+      row.expires_at === null ||
+      nextExpiresAt.getTime() > row.expires_at.getTime()
+    ) {
       await ctx.trx
         .updateTable('ludy_sign.signer')
         .set({ pre_expiry_reminded_at: null, updated_at: ctx.now })
@@ -683,15 +686,18 @@ export const envelopeExtendExpiry = defineCommand({
         .where('envelope_id', '=', row.id)
         .where('status', 'in', ['waiting', 'pending', 'viewed'])
         .where('pre_expiry_reminded_at', 'is not', null)
-        .execute();
+        .executeTakeFirst();
     }
 
+    const envelopeId = row.id;
+    const autoRemindBeforeExpiry = updated.auto_remind_before_expiry;
+    const version = updated.version;
     const previousExpiresAtIso = row.expires_at ? row.expires_at.toISOString() : null;
     const nextExpiresAtIso = updated.expires_at ? updated.expires_at.toISOString() : null;
 
     await appendSigningEvent(ctx.trx, {
       orgId: ctx.orgId,
-      envelopeId: row.id,
+      envelopeId,
       eventType: 'reminder_schedule_updated',
       actorType: 'user',
       actorId: userId,
@@ -701,25 +707,25 @@ export const envelopeExtendExpiry = defineCommand({
         kind: 'expiry_extended',
         previousExpiresAt: previousExpiresAtIso,
         expiresAt: nextExpiresAtIso,
-        autoRemindBeforeExpiry: updated.auto_remind_before_expiry,
-        version: updated.version,
+        autoRemindBeforeExpiry,
+        version,
       },
       occurredAt: ctx.now,
     });
 
     ctx.audit({
-      envelopeId: row.id,
+      envelopeId,
       previousExpiresAt: previousExpiresAtIso,
       expiresAt: nextExpiresAtIso,
-      autoRemindBeforeExpiry: updated.auto_remind_before_expiry,
-      version: updated.version,
+      autoRemindBeforeExpiry,
+      version,
     });
 
     return {
-      envelopeId: row.id,
-      version: updated.version,
+      envelopeId,
+      version,
       expiresAt: nextExpiresAtIso,
-      autoRemindBeforeExpiry: updated.auto_remind_before_expiry,
+      autoRemindBeforeExpiry,
       previousExpiresAt: previousExpiresAtIso,
     };
   },
