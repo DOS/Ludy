@@ -400,6 +400,7 @@ export async function summarizeRecognitionDiscipline(
         departmentName: null,
         jobTitle: null,
         recentPositiveTitles: [],
+        recentDisciplineForms: [],
       },
       '',
       '',

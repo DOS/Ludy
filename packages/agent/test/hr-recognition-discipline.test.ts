@@ -67,7 +67,7 @@ describe('Stage 11D Ly recognition & discipline coworker (#6516)', () => {
 
     const recVi = buildDeterministicRecognitionDisciplineSummary(sampleRecognitionInput(), 'vi');
     expect(recVi.summary).toContain('P1');
-    expect(recVi.summary).toContain('1 khen thưởng');
+    expect(recVi.summary).toContain('1 ghi nhận khen thưởng');
     expect(recVi.checklist.length).toBeGreaterThanOrEqual(2);
 
     const recEn = buildDeterministicRecognitionDisciplineSummary(sampleRecognitionInput(), 'en');
@@ -81,6 +81,7 @@ describe('Stage 11D Ly recognition & discipline coworker (#6516)', () => {
     const scrubbedOut = await summarizeRecognitionDiscipline(
       {
         ...sampleRecognitionInput(),
+        departmentName: 'Phòng của Nguyễn Văn An',
         recentPositiveTitles: [
           { kind: 'kudos', title: 'Cảm ơn Nguyễn Văn An hỗ trợ kiểm kê', issuedOn: '2026-09-15' },
         ],
@@ -110,7 +111,9 @@ describe('Stage 11D Ly recognition & discipline coworker (#6516)', () => {
       summarizeRecognitionDiscipline(
         {
           ...sampleDisciplineInput(),
-          departmentName: 'Phòng của Nguyễn Văn An',
+          recentDisciplineForms: [
+            { form: 'khien_trach', issuedOn: 'Nguyễn Văn An', status: 'active' },
+          ],
         },
         {
           forbidden: ['Nguyễn Văn An'],

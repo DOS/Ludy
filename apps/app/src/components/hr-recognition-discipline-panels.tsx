@@ -392,10 +392,10 @@ function LyRecognitionDisciplineHelper({
   initialResult,
 }: {
   employeeId: string;
-  initialResult?: HrRecognitionDisciplineSummaryResult | null;
+  initialResult?: HrRecognitionDisciplineSummaryResult | null | undefined;
 }) {
   const t = useTranslations('hrEmployees.recognitionDiscipline');
-  const locale = useLocaleSetting();
+  const { locale } = useLocaleSetting();
   const [mode, setMode] = useState<HrRecognitionDisciplineAiMode>('discipline_checklist');
   const [disciplineForm, setDisciplineForm] = useState<HrDisciplineForm>('khien_trach');
   const [result, setResult] = useState<HrRecognitionDisciplineSummaryResult | null>(initialResult ?? null);
@@ -684,7 +684,7 @@ export function HrRecognitionDisciplineWorkspace({
 }: {
   employees: readonly HrEmployeeSummary[];
   entities: readonly LegalEntity[] | undefined;
-  initialConfirmRevokeId?: string | null;
+  initialConfirmRevokeId?: string | null | undefined;
 }) {
   const t = useTranslations('hrEmployees.recognitionDiscipline');
   const f = useFormat();
@@ -828,7 +828,7 @@ export function HrRecognitionDisciplineWorkspace({
                 : null;
             const dueSoonLabel =
               item.daysUntilExpungement !== null && item.daysUntilExpungement > 0
-                ? t('expungeDueInDays', { days: item.daysUntilExpungement })
+                ? t('expungeDueInDays', { days: String(item.daysUntilExpungement) })
                 : null;
 
             return (
@@ -895,7 +895,9 @@ export function HrRecognitionDisciplineWorkspace({
                   setLinkBonusTargetId={setLinkBonusTargetId}
                   confirmRevokeId={confirmRevokeId}
                   setConfirmRevokeId={setConfirmRevokeId}
-                  onChanged={() => listQ.refetch()}
+                  onChanged={async () => {
+                    await listQ.refetch();
+                  }}
                 />
               </div>
             );
@@ -913,7 +915,7 @@ export function HrEmployeeRecognitionDisciplinePanel({
 }: {
   employeeId: string;
   active: boolean;
-  initialSummaryResult?: HrRecognitionDisciplineSummaryResult | null;
+  initialSummaryResult?: HrRecognitionDisciplineSummaryResult | null | undefined;
 }) {
   const t = useTranslations('hrEmployees.recognitionDiscipline');
   const f = useFormat();
@@ -980,7 +982,7 @@ export function HrEmployeeRecognitionDisciplinePanel({
                 : null;
             const dueSoonLabel =
               item.daysUntilExpungement !== null && item.daysUntilExpungement > 0
-                ? t('expungeDueInDays', { days: item.daysUntilExpungement })
+                ? t('expungeDueInDays', { days: String(item.daysUntilExpungement) })
                 : null;
             return (
               <div key={item.id} className="space-y-2 rounded border p-2.5" data-testid="hr-emp-rd-row">
@@ -1019,7 +1021,9 @@ export function HrEmployeeRecognitionDisciplinePanel({
                   setLinkBonusTargetId={setLinkBonusTargetId}
                   confirmRevokeId={confirmRevokeId}
                   setConfirmRevokeId={setConfirmRevokeId}
-                  onChanged={() => listQ.refetch()}
+                  onChanged={async () => {
+                    await listQ.refetch();
+                  }}
                 />
               </div>
             );
