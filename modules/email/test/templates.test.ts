@@ -277,7 +277,7 @@ describe('deterministic email content lint (E9)', () => {
 
   it('turns every image of a draft into its description for a test mail, and a note when it has none (#6481)', () => {
     const blocks = [
-      { type: 'heading' as const, text: 'Tiêu đề' },
+      { type: 'heading' as const, level: 1 as const, text: 'Tiêu đề' },
       { type: 'image' as const, url: 'https://tracker.example.net/p.gif', alt: ' Banner mùa thu ' },
       { type: 'image' as const, url: 'https://tracker.example.net/q.gif', alt: '' },
     ];
