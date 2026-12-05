@@ -359,7 +359,7 @@ export const adsAutoboostState = defineQuery({
     const rules = await q.orderBy('r.id').limit(50).execute();
     const views: AdsAutoboostRuleView[] = [];
     for (const r of rules) {
-      const today = todayIn(r.time_zone ?? 'UTC', ctx.now);
+      const today = todayIn(r.time_zone ?? 'UTC', new Date());
       const from = `${today.slice(0, 7)}-01`;
       const to = addDays(new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 1)).toISOString().slice(0, 10), -1);
       // What the rule's launches still commit in this month by the ledger's own definition, NUMERIC all through (the one the cap check uses).

@@ -105,10 +105,10 @@ export const adsManifest = defineModule({
   // campaign draft (W1b), which the job's answer names.
   entities: [
     { type: 'ads.ad_account', table: 'ad_account', legalEntityScoped: true, audit: 'command' },
-    { type: 'ads.ad_campaign_request', table: 'ad_campaign_request', legalEntityScoped: true, audit: 'command' },
-    // The launch ledger row, which the launch job's two commands name as their audit target (W2-3).
     // The automatic Boost rule, which its run names as its audit target (W6).
     { type: 'ads.ad_autoboost_rule', table: 'ad_autoboost_rule', legalEntityScoped: true, audit: 'command' },
+    { type: 'ads.ad_campaign_request', table: 'ad_campaign_request', legalEntityScoped: true, audit: 'command' },
+    // The launch ledger row, which the launch job's two commands name as their audit target (W2-3).
     { type: 'ads.ad_launch', table: 'ad_launch', legalEntityScoped: true, audit: 'command' },
     // The change of a running ad, which the manage job's two commands name as their audit target (W4).
     { type: 'ads.ad_manage_change', table: 'ad_manage_change', legalEntityScoped: true, audit: 'command' },

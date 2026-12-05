@@ -336,10 +336,9 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
         try {
           await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
           if (aiWorded) {
-            // The draft's own guard keeps its origin, so the test swaps the words with the triggers off: the question is what the launch guard's judge says of such a draft.
-            await c.query('SET LOCAL session_replication_role = replica');
+            // The draft's own guard freezes an approved draft, so the test swaps the words with that one trigger off (rolled back below): the question is what the launch guard's judge says of such a draft.
+            await c.query('ALTER TABLE ludy_ads.ad_campaign_draft DISABLE TRIGGER campaign_draft_guard');
             await c.query("UPDATE ludy_ads.ad_campaign_draft SET origin = 'ai', ai_fields = ARRAY['variants']::text[] WHERE org_id = $1 AND id = $2", [o.orgId, draft?.id]);
-            await c.query('SET LOCAL session_replication_role = DEFAULT');
           }
           const { rows: got } = await c.query<{ o_proposal: string | null }>(
             'SELECT o_proposal FROM ludy_ads.autoboost_authorizes($1::uuid, $2::uuid, $3::uuid, $4, $5::numeric, $6::date, $7::date, $8::numeric, false)',
