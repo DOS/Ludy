@@ -71,6 +71,10 @@ export const isEInvoiceConnectionNotice = (detail: Record<string, string>): bool
 
 // The MISA accounting connections (#6694): their channel provider ids and the product name the notice shows. Only these two ids, no other `accounting_` one; the id picks the product, never a bank feed's or an e-invoice provider's words.
 export const MISA_CONNECTION_PRODUCTS = { accounting_misa_amis: 'MISA AMIS', accounting_misa_asp: 'MISA ASP' } as const;
+// The reasons of a MISA connection's expiry notice (#6700): the member who connected it is no longer an owner or admin, or the plain expiry; anything else reads as the plain one.
+export const MISA_CONNECTION_REASONS = ['owner_left', 'expired'] as const;
+export type MisaConnectionReason = (typeof MISA_CONNECTION_REASONS)[number];
+export const misaConnectionReason = (reason: string | undefined): MisaConnectionReason => ((MISA_CONNECTION_REASONS as readonly string[]).includes(reason ?? '') ? (reason as MisaConnectionReason) : 'expired');
 export const misaConnectionProduct = (detail: Record<string, string>): (typeof MISA_CONNECTION_PRODUCTS)[keyof typeof MISA_CONNECTION_PRODUCTS] | null =>
   Object.hasOwn(MISA_CONNECTION_PRODUCTS, detail.provider ?? '') ? MISA_CONNECTION_PRODUCTS[detail.provider as keyof typeof MISA_CONNECTION_PRODUCTS] : null;
 
