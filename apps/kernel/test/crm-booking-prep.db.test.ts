@@ -411,6 +411,31 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect(await o.stored(booking.id)).toMatchObject({ prep_state: 'plain', prep_summary: null, prep_points: null });
   });
 
+  it("clears the guest fields of bookings linked to a contact an erasure by contact point forgot, and leaves those of a contact it keeps (#6573)", async () => {
+    const o = await org();
+    const asMfa = { type: 'user' as const, userId: o.owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const erase = (value: string) => app.execute('kernel.personal_data.erase', { value }, { actor: asMfa, orgId: o.orgId, idempotencyKey: randomUUID() });
+    const guest = async (bookingId: string) =>
+      (await rows<{ visitor_name: string | null; email: string | null; phone: string | null; note: string | null }>('SELECT visitor_name, email, phone, note FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, bookingId]))[0]!;
+    // A booking whose guest fields match nothing the probe holds, linked to a contact the erasure will find only by a contact point.
+    const linked = async (kind: 'person' | 'organization') => {
+      const booking = await o.book();
+      const alt = `cp-${randomUUID().slice(0, 8)}@prep.test`;
+      const partyId = randomUUID();
+      await rows('INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, $3, $4)', [o.orgId, partyId, kind, kind === 'person' ? 'Trần Thị Liên' : 'Công ty Liên Hợp']);
+      await rows("INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust) VALUES ($1, $2, $3, 'email', $4, 'external')", [o.orgId, randomUUID(), partyId, alt]);
+      await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Khách đặt hộ', email = $4, phone = '0911222333', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, booking.id, partyId, `other-${randomUUID().slice(0, 8)}@prep.test`]);
+      return { booking, alt, partyId };
+    };
+    const person = await linked('person');
+    await erase(person.alt);
+    expect(await guest(person.booking.id)).toEqual({ visitor_name: null, email: null, phone: null, note: null });
+    // A company the erasure only unlinks one address from is not forgotten: its bookings keep their guests.
+    const company = await linked('organization');
+    await erase(company.alt);
+    expect(await guest(company.booking.id)).toEqual({ visitor_name: 'Khách đặt hộ', email: expect.stringContaining('other-'), phone: '0911222333', note: 'Ghi chú riêng' });
+  });
+
   it('never asks the model twice for one start time, whatever became of the store: a refused store falls back to the facts, a failing one is not re-asked', async () => {
     const o = await org();
     await o.enable();
