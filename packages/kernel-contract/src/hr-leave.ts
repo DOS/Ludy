@@ -317,3 +317,191 @@ export const zHrSelfPayslipSummary = z.object({
   approvedAt: z.string().nullable(),
 });
 export type HrSelfPayslipSummary = z.infer<typeof zHrSelfPayslipSummary>;
+
+// ============================================================================
+// Stage 11B (#6514, S11-2): Annual Leave Year-End Carry-Over, Q1 Expiry & Payout Settlement
+// ============================================================================
+
+export const HR_LEAVE_CARRYOVER_STATUSES = ['preview', 'committed', 'expired', 'settled', 'cancelled'] as const;
+export type HrLeaveCarryoverStatus = (typeof HR_LEAVE_CARRYOVER_STATUSES)[number];
+
+export const HR_LEAVE_CARRYOVER_PAYOUT_MODES = ['none', 'excess', 'all'] as const;
+export type HrLeaveCarryoverPayoutMode = (typeof HR_LEAVE_CARRYOVER_PAYOUT_MODES)[number];
+
+export const HR_CARRYOVER_DEFAULT_MAX_DAYS = '5';
+export const HR_CARRYOVER_DEFAULT_EXPIRY_MONTH_DAY = '03-31';
+export const HR_CARRYOVER_DEFAULT_ANNUAL_DAYS = '12';
+
+const zCarryoverYear = z.number().int().min(2000).max(2101);
+const zExpiryMonthDay = z
+  .string()
+  .trim()
+  .regex(/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'MM-DD');
+
+export const zHrLeaveCarryoverView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  employeeId: zId,
+  employeeName: z.string(),
+  departmentName: z.string().nullable(),
+  fromYear: z.number().int(),
+  toYear: z.number().int(),
+  unusedDays: z.string(),
+  carriedDays: z.string(),
+  usedCarriedDays: z.string(),
+  remainingCarriedDays: z.string(),
+  expiresOn: zLocalDate,
+  payoutDays: z.string(),
+  payoutAmount: z.string(),
+  maxCarryoverDays: z.string(),
+  annualDaysDefault: z.string(),
+  status: z.enum(HR_LEAVE_CARRYOVER_STATUSES),
+  payrollAdjustmentId: zId.nullable(),
+  adjustmentMonth: z.string().nullable(),
+  committedBy: zId.nullable(),
+  committedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type HrLeaveCarryoverView = z.infer<typeof zHrLeaveCarryoverView>;
+
+export const zHrLeaveCarryoverSummaryTotals = z.object({
+  totalEntries: z.number().int().nonnegative(),
+  previewCount: z.number().int().nonnegative(),
+  committedCount: z.number().int().nonnegative(),
+  expiredCount: z.number().int().nonnegative(),
+  settledCount: z.number().int().nonnegative(),
+  expiringSoonCount: z.number().int().nonnegative(),
+  totalUnusedDays: z.string(),
+  totalCarriedDays: z.string(),
+  totalUsedCarriedDays: z.string(),
+  totalRemainingCarriedDays: z.string(),
+  totalPayoutDays: z.string(),
+  totalPayoutAmount: z.string(),
+});
+export type HrLeaveCarryoverSummaryTotals = z.infer<typeof zHrLeaveCarryoverSummaryTotals>;
+
+export const zHrLeaveCarryoverList = z.strictObject({
+  fromYear: zCarryoverYear.optional(),
+  toYear: zCarryoverYear.optional(),
+  legalEntityId: zId.optional(),
+  employeeId: zId.optional(),
+  status: z.enum(HR_LEAVE_CARRYOVER_STATUSES).optional(),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export type HrLeaveCarryoverList = z.input<typeof zHrLeaveCarryoverList>;
+
+export const zHrLeaveCarryoverListResult = z.object({
+  items: z.array(zHrLeaveCarryoverView),
+  summary: zHrLeaveCarryoverSummaryTotals,
+});
+export type HrLeaveCarryoverListResult = z.infer<typeof zHrLeaveCarryoverListResult>;
+
+export const zHrLeaveCarryoverPreview = z
+  .strictObject({
+    fromYear: z.number().int().min(2000).max(2100),
+    toYear: z.number().int().min(2001).max(2101),
+    legalEntityId: zId.optional(),
+    employeeIds: z.array(zId).min(1).max(200).optional(),
+    maxCarryoverDays: zHrLeaveDays.default(HR_CARRYOVER_DEFAULT_MAX_DAYS),
+    expiryMonthDay: zExpiryMonthDay.default(HR_CARRYOVER_DEFAULT_EXPIRY_MONTH_DAY),
+    annualDaysDefault: zHrAnnualLeaveBaseline.default(HR_CARRYOVER_DEFAULT_ANNUAL_DAYS),
+    payoutMode: z.enum(HR_LEAVE_CARRYOVER_PAYOUT_MODES).default('none'),
+    workweek: z.enum(HR_LEAVE_WORKWEEKS).optional(),
+  })
+  .refine((v) => v.toYear === v.fromYear + 1, {
+    message: 'toYear must be fromYear + 1',
+    path: ['toYear'],
+  });
+export type HrLeaveCarryoverPreview = z.input<typeof zHrLeaveCarryoverPreview>;
+
+export const zHrLeaveCarryoverPreviewResult = z.object({
+  fromYear: z.number().int(),
+  toYear: z.number().int(),
+  expiresOn: zLocalDate,
+  maxCarryoverDays: z.string(),
+  annualDaysDefault: z.string(),
+  payoutMode: z.enum(HR_LEAVE_CARRYOVER_PAYOUT_MODES),
+  createdOrUpdatedCount: z.number().int().nonnegative(),
+  skippedExistingCount: z.number().int().nonnegative(),
+  totalUnusedDays: z.string(),
+  totalCarriedDays: z.string(),
+  totalPayoutDays: z.string(),
+  totalPayoutAmount: z.string(),
+  entries: z.array(zHrLeaveCarryoverView),
+});
+export type HrLeaveCarryoverPreviewResult = z.infer<typeof zHrLeaveCarryoverPreviewResult>;
+
+export const zHrLeaveCarryoverCommit = z
+  .strictObject({
+    fromYear: z.number().int().min(2000).max(2100),
+    toYear: z.number().int().min(2001).max(2101),
+    legalEntityId: zId.optional(),
+    entryIds: z.array(zId).min(1).max(200).optional(),
+  })
+  .refine((v) => v.toYear === v.fromYear + 1, {
+    message: 'toYear must be fromYear + 1',
+    path: ['toYear'],
+  });
+export type HrLeaveCarryoverCommit = z.input<typeof zHrLeaveCarryoverCommit>;
+
+export const zHrLeaveCarryoverCommitResult = z.object({
+  fromYear: z.number().int(),
+  toYear: z.number().int(),
+  committedCount: z.number().int().nonnegative(),
+  openingBalanceUpdatedCount: z.number().int().nonnegative(),
+  entries: z.array(zHrLeaveCarryoverView),
+});
+export type HrLeaveCarryoverCommitResult = z.infer<typeof zHrLeaveCarryoverCommitResult>;
+
+export const zHrLeaveCarryoverExpire = z.strictObject({
+  toYear: z.number().int().min(2001).max(2101).optional(),
+  asOfDate: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+});
+export type HrLeaveCarryoverExpire = z.input<typeof zHrLeaveCarryoverExpire>;
+
+export const zHrLeaveCarryoverExpireResult = z.object({
+  asOfDate: zLocalDate,
+  expiredCount: z.number().int().nonnegative(),
+  totalForfeitedDays: z.string(),
+  entries: z.array(zHrLeaveCarryoverView),
+});
+export type HrLeaveCarryoverExpireResult = z.infer<typeof zHrLeaveCarryoverExpireResult>;
+
+export const zHrLeaveCarryoverSettle = z.strictObject({
+  entryId: zId,
+  adjustmentMonth: zHrMonth,
+  settleRemainingCarried: z.boolean().default(false),
+  reason: zHrLeaveNote.optional(),
+});
+export type HrLeaveCarryoverSettle = z.input<typeof zHrLeaveCarryoverSettle>;
+
+export const zHrLeaveCarryoverSettleOffboarding = z.strictObject({
+  employeeId: zId,
+  endedOn: zLocalDate.optional(),
+  adjustmentMonth: zHrMonth,
+  annualDaysDefault: zHrAnnualLeaveBaseline.optional(),
+  reason: zHrLeaveNote.optional(),
+});
+export type HrLeaveCarryoverSettleOffboarding = z.input<typeof zHrLeaveCarryoverSettleOffboarding>;
+
+export const zHrLeaveCarryoverSettleResult = z.object({
+  entry: zHrLeaveCarryoverView,
+  payrollAdjustmentId: zId,
+  adjustmentMonth: zHrMonth,
+  payoutDays: z.string(),
+  payoutAmount: z.string(),
+});
+export type HrLeaveCarryoverSettleResult = z.infer<typeof zHrLeaveCarryoverSettleResult>;
+
+export const zHrLeaveCarryoverCancel = z.strictObject({
+  entryId: zId,
+});
+export type HrLeaveCarryoverCancel = z.input<typeof zHrLeaveCarryoverCancel>;
+
+export const zHrLeaveCarryoverCancelResult = z.object({
+  entryId: zId,
+  status: z.literal('cancelled'),
+});
+export type HrLeaveCarryoverCancelResult = z.infer<typeof zHrLeaveCarryoverCancelResult>;

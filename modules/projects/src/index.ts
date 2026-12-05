@@ -7,6 +7,7 @@ import {
   projectList,
   projectMemberCompletedTasks,
   projectTaskProjects,
+  projectTitles,
   projectUnassignedTasks,
 } from './projects.ts';
 import { projectsToday } from './today.ts';
@@ -69,6 +70,15 @@ import {
   projectIssueTemplateUpdate,
 } from './issue-templates.ts';
 import { projectIssueTriageSuggestSource, type ProjectIssueTriageSuggestSource } from './issue-triage.ts';
+import {
+  percentileHours,
+  projectDeliveryAnalytics,
+  projectDeliveryAnalyticsQueries,
+  projectDeliveryInsightsSource,
+  type ProjectDeliveryInsightsSource,
+  type ProjectDeliveryInsightsSourceStalledPr,
+  type ProjectDeliveryInsightsSourceTaskSample,
+} from './delivery-analytics.ts';
 import {
   projectSubIssueCommands,
   projectSubIssueQueries,
@@ -186,6 +196,14 @@ export {
   projectWeeklyStatusSource,
   type ProjectWeeklyStatusSource,
 } from './weekly-status.ts';
+export {
+  percentileHours,
+  projectDeliveryAnalytics,
+  projectDeliveryInsightsSource,
+  type ProjectDeliveryInsightsSource,
+  type ProjectDeliveryInsightsSourceStalledPr,
+  type ProjectDeliveryInsightsSourceTaskSample,
+};
 export {
   computeCycleBurndown,
   projectCycleComplete,
@@ -447,6 +465,7 @@ export {
   projectTaskProjects,
   projectTaskRemove,
   projectTaskReorder,
+  projectTitles,
   projectUnassignedTasks,
   projectUpdate,
 } from './projects.ts';
@@ -498,6 +517,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectBoardSnapshots,
   projectMemberCompletedTasks,
   projectGet,
+  projectTitles,
   projectBoard,
   projectUnassignedTasks,
   projectTaskProjects,
@@ -528,4 +548,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeExportCsv,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
+  ...projectDeliveryAnalyticsQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

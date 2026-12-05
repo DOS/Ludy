@@ -60,8 +60,15 @@ import {
   zConversationNoteAdd,
   zConversationFollowUp,
   CONVERSATION_TASKS_MAX,
+  CONVERSATION_TASK_TITLE_CHANNEL_CHARS,
+  CONVERSATION_TASK_TITLE_MESSAGE_CHARS,
+  CONVERSATION_TASK_TITLE_MESSAGES_MAX,
+  CONVERSATION_TASK_TITLE_SUBJECT_CHARS,
+  zConversationTaskTitleAuditInput,
+  zConversationTaskTitleSourceOutput,
   type ConversationFollowedUp,
   type ConversationTaskList,
+  type ConversationTaskTitleSourceOutput,
   zConversationPrivateReply,
   zConversationProfileApply,
   zConversationProfileBegin,
@@ -4469,6 +4476,125 @@ export const conversationTasks = defineQuery({
   },
 });
 
+// Bounded caller-scoped thread source for Dy's task title suggestion (#6577): runs strictly inside the caller's read transaction under Postgres RLS,
+// checks global/org/module kill switches, AI budget exhaustion, and org auto_draft setting, and omits subject/messages when gated off.
+export const conversationTaskTitleSource = defineQuery({
+  name: 'kernel.conversation.task_title_source',
+  input: zConversationId,
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ConversationTaskTitleSourceOutput> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    }
+    const { rows: convRows } = await sql<{
+      id: string;
+      kind: 'comment_thread' | 'direct' | 'email';
+      channel_connection_id: string;
+      channel_name: string;
+      subject: string | null;
+      write_allowed: boolean;
+    }>`
+      SELECT
+        c.id,
+        c.kind,
+        c.channel_connection_id,
+        pg_catalog.left(pg_catalog.btrim(COALESCE(ch.display_name, '')), ${CONVERSATION_TASK_TITLE_CHANNEL_CHARS}) AS channel_name,
+        CASE WHEN c.subject IS NULL OR pg_catalog.btrim(c.subject) = '' THEN NULL ELSE pg_catalog.left(pg_catalog.btrim(c.subject), ${CONVERSATION_TASK_TITLE_SUBJECT_CHARS}) END AS subject,
+        ludy_kernel.conversation_access(c.kind, c.channel_connection_id, true) AS write_allowed
+      FROM ludy_kernel.conversation c
+      JOIN ludy_kernel.channel_connection ch ON ch.org_id = c.org_id AND ch.id = c.channel_connection_id
+      WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ${input.conversationId}::uuid`.execute(ctx.trx);
+    const conv = convRows[0];
+    if (!conv) throw notFound();
+    if (!conv.write_allowed) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác trên hội thoại này');
+    }
+
+    const aiGateRes = await sql<{ ai_stopped: boolean; budget_spent: boolean }>`
+      SELECT
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+             WHERE k.org_id = ${ctx.orgId}::uuid
+               AND k.released_at IS NULL
+               AND (k.scope = 'org' OR (k.scope = 'module' AND k.target IN ('conversation', 'conversations')))
+          )
+        ) AS ai_stopped,
+        (
+          ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'conversation', NULL::uuid)
+          OR ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'conversations', NULL::uuid)
+        ) AS budget_spent`.execute(ctx.trx);
+    const aiGate = aiGateRes.rows[0];
+    const aiStopped = aiGate?.ai_stopped === true;
+    const aiBudgetSpent = aiGate?.budget_spent === true;
+    const wordsAllowed = await autoDraftOf(ctx);
+
+    if (!wordsAllowed || aiStopped || aiBudgetSpent) {
+      return zConversationTaskTitleSourceOutput.parse({
+        conversationId: conv.id,
+        kind: conv.kind,
+        channelName: conv.channel_name,
+        subject: null,
+        aiStopped,
+        aiBudgetSpent,
+        wordsAllowed,
+        messages: [],
+      });
+    }
+
+    const { rows: msgRows } = await sql<{ direction: string; body: string }>`
+      SELECT m.direction, pg_catalog.left(m.body, ${CONVERSATION_TASK_TITLE_MESSAGE_CHARS}) AS body
+      FROM ludy_kernel.conversation_message m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.conversation_id = ${conv.id}::uuid
+        AND m.platform_removed_at IS NULL
+        AND m.hidden_at IS NULL
+        AND pg_catalog.btrim(COALESCE(m.body, '')) <> ''
+      ORDER BY m.seq DESC
+      LIMIT ${CONVERSATION_TASK_TITLE_MESSAGES_MAX}`.execute(ctx.trx);
+
+    const messages = msgRows.reverse().map((m) => ({
+      from: m.direction === 'in' ? ('customer' as const) : ('business' as const),
+      text: m.body,
+    }));
+
+    return zConversationTaskTitleSourceOutput.parse({
+      conversationId: conv.id,
+      kind: conv.kind,
+      channelName: conv.channel_name,
+      subject: conv.subject,
+      aiStopped: false,
+      aiBudgetSpent: false,
+      wordsAllowed: true,
+      messages,
+    });
+  },
+});
+
+// IDs and counts only R0 audit command for Dy's conversation task title suggestion (#6577). Never stores message text or suggested titles.
+export const conversationTaskTitleAudit = defineCommand({
+  name: 'kernel.conversation.task_title_audit',
+  input: zConversationTaskTitleAuditInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: WRITERS,
+  writes: [],
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ ok: true }> => {
+    requireUser(ctx);
+    ctx.audit({
+      conversation_id: input.conversationId,
+      ai_state: input.aiState,
+      messages_count: input.messagesCount,
+      source_chars: input.sourceChars,
+      suggested: input.suggested,
+      refused_code: input.refusedCode,
+    });
+    return { ok: true };
+  },
+});
+
 export const conversationLinkContact = defineCommand({
   name: 'kernel.conversation.link_contact',
   input: zConversationLinkContact,
@@ -7060,6 +7186,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationNoteAdd,
     conversationLinkContact,
     conversationFollowUp,
+    conversationTaskTitleAudit,
     conversationSetIntent,
     conversationMarkRead,
     conversationComposing,
@@ -7097,6 +7224,7 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     : conversationYoutubeComments;
   return [
     conversationTasks,
+    conversationTaskTitleSource,
     conversationList,
     conversationIntentSource,
     conversationContactCandidates,

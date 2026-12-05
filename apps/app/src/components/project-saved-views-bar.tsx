@@ -169,7 +169,7 @@ export function ProjectSavedViewsBar({
         { viewMode: active.viewMode, filters: active.filters, sort: active.sort },
         currentState,
       )
-    : hasActiveProjectSavedViewFilters(filters, sort);
+    : hasActiveProjectSavedViewFilters(filters, sort) || viewMode === 'analytics';
 
   const mine = list.filter((v) => v.mine);
   const others = list.filter((v) => !v.mine);

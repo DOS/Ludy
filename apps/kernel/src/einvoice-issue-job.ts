@@ -39,6 +39,7 @@ interface Begun {
   key?: string;
   ref?: string | null;
   connectionId?: string;
+  connectionUpdatedAt?: string;
   channelProvider?: string;
   adapter?: string;
   request?: EInvoiceRequest;
@@ -103,7 +104,7 @@ export async function runEInvoiceIssue(deps: EInvoiceIssueDeps, job: EInvoiceIss
   const options = { actor: SYSTEM, orgId: job.orgId };
   const begun = await deps.runtime.execute<Begun>('finance.einvoice.job_begin', { draftId: job.draftId }, options);
   if (begun.action === 'none') return { action: 'none', state: begun.reason ?? 'none' };
-  const { action, connectionId, adapter, key, request, draftId, legalEntityId } = begun as Omit<Required<Begun>, 'reason' | 'action'> & { action: 'issue' | 'ask' | 'poll' | 'files' | 'eod' };
+  const { action, connectionId, connectionUpdatedAt, adapter, key, request, draftId, legalEntityId } = begun as Omit<Required<Begun>, 'reason' | 'action'> & { action: 'issue' | 'ask' | 'poll' | 'files' | 'eod' };
   const record = (step: 'issue' | 'ask' | 'poll', result: Result) => recordAfterCall('finance.einvoice.job_record', () => deps.runtime.execute<Recorded>('finance.einvoice.job_record', { draftId, step, result }, options));
   const recordEod = (result: { outcome: 'transmitted'; transmittedAt?: string | null } | { outcome: 'pending' } | { outcome: 'failed' }) =>
     deps.runtime.execute<{ recorded: boolean; state: string; eodTransmissionState: string }>('finance.einvoice.job_eod', { draftId, result }, options);
@@ -127,7 +128,7 @@ export async function runEInvoiceIssue(deps: EInvoiceIssueDeps, job: EInvoiceIss
       secret = String(deps.broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId: job.orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId }));
     } catch (error) {
       if (error instanceof DomainError && (error.code === 'CHANNEL_OWNER_LEFT' || error.code === 'CHANNEL_NOT_ACTIVE')) {
-        if (error.code === 'CHANNEL_OWNER_LEFT') await deps.runtime.execute('kernel.channel.mark_expired', { connectionId, reason: 'owner_left' }, options);
+        if (error.code === 'CHANNEL_OWNER_LEFT') await deps.runtime.execute('kernel.channel.mark_expired', { connectionId, reason: 'owner_left', ifVersion: connectionUpdatedAt }, options);
         if (action === 'eod') await recordEod({ outcome: 'pending' });
         else if (action !== 'files') await record(action, { outcome: 'failed', code: 'CREDENTIALS' });
         return { action, state: 'credentials' };
@@ -191,6 +192,13 @@ export async function runEInvoiceIssue(deps: EInvoiceIssueDeps, job: EInvoiceIss
       state = done.state;
     }
     console.warn(`[einvoice] draft ${draftId.slice(0, 8)} ${action}: ${error instanceof EInvoiceProviderError ? error.kind : 'error'}`);
+    // A refused credential is definitive (#6557, the PO's decision of 2026-12-05): the connection is expired at the first refusal, which tells the owners and admins and stops the next job from calling
+    // the provider with it, until a person connects it again (the connect form). `ifVersion` leaves alone a connection connected again since this job began.
+    if (error instanceof EInvoiceProviderError && error.kind === 'credentials') {
+      await deps.runtime.execute('kernel.channel.mark_expired', { connectionId, reason: 'credentials_refused', ...(connectionUpdatedAt === undefined ? {} : { ifVersion: connectionUpdatedAt }) }, options).catch((markError: unknown) => {
+        console.warn(`[einvoice] draft ${draftId.slice(0, 8)} could not mark the connection expired: ${markError instanceof Error ? markError.name : 'error'}`);
+      });
+    }
     if (!(error instanceof EInvoiceProviderError)) throw error;
   }
 

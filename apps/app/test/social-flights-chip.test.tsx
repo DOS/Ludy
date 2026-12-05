@@ -9,14 +9,14 @@ import { setActiveLocale } from '../src/i18n/runtime.ts';
 import type { Flight } from '../src/lib/social-flights.ts';
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ children, to, params: _params, search, ...rest }: { children?: ReactNode; to?: string; params?: unknown; search?: { draft?: string } } & Record<string, unknown>) => (
-    <a href={`${to}?draft=${search?.draft ?? ''}`} {...rest}>
+  Link: ({ children, to, params: _params, search, ...rest }: { children?: ReactNode; to?: string; params?: unknown; search?: { draft?: string; start?: string; ask?: boolean } } & Record<string, unknown>) => (
+    <a href={`${to}?draft=${search?.draft ?? ''}&start=${search?.start ?? ''}&ask=${search?.ask ?? ''}`} {...rest}>
       {children}
     </a>
   ),
 }));
 
-const { FlightChip } = await import('../src/components/social-calendar-flights.tsx');
+const { FlightChip, FlightDaySection } = await import('../src/components/social-calendar-flights.tsx');
 
 const flight = (over: Partial<Flight> = {}): Flight => ({
   draftId: '11111111-1111-4111-8111-111111111111',
@@ -70,5 +70,61 @@ describe('FlightChip', () => {
 
   it('shows no budget when the draft has none yet', () => {
     expect(render(flight({ dailyBudget: null }))).not.toContain('mỗi ngày');
+  });
+});
+
+// The mock's href joins its parts with "&", which the server render writes as "&amp;".
+// The ads part of a day's dialog (W5 slice 2, #6575).
+const section = (flights: Flight[], over: { past?: boolean; aiOn?: boolean } = {}) => {
+  setActiveLocale('vi');
+  return renderToStaticMarkup(
+    <I18nProvider>
+      <FlightDaySection slug="acme" day="2027-03-11" flights={flights} past={over.past ?? false} aiOn={over.aiOn ?? true} />
+    </I18nProvider>,
+  );
+};
+
+describe('FlightDaySection', () => {
+  it('lists the day\'s flights with their state in words, dates and budget, each linking to its draft', () => {
+    const html = section([flight(), flight({ draftId: '22222222-2222-4222-8222-222222222222', state: 'live', launchId: '33333333-3333-4333-8333-333333333333', name: 'Giảm giá cuối tuần' })]);
+    expect(html.match(/data-testid="day-flight"/g)).toHaveLength(2);
+    expect(text(html)).toContain('Khuyến mãi mùa thu');
+    expect(text(html)).toContain('bản nháp');
+    expect(text(html)).toContain('đang chạy');
+    expect(text(html)).toMatch(/150[.,]000/);
+    expect(html).toContain('/o/$slug/ads/campaigns?draft=11111111-1111-4111-8111-111111111111');
+  });
+
+  it('says the AI coworker\'s draft is the coworker\'s, for the person to review', () => {
+    expect(text(section([flight({ origin: 'ai' })]))).toContain('chờ bạn xem');
+  });
+
+  it('says plainly when no ad covers the day', () => {
+    const html = section([]);
+    expect(text(html)).toContain('Chưa có quảng cáo nào chạy ngày này.');
+    expect(html).not.toContain('data-testid="day-flight"');
+  });
+
+  it('offers a new plan from the day and, with AI on, a draft from the coworker; both only open the Campaigns screen with that day', () => {
+    const html = section([]);
+    expect(html).toContain('/o/$slug/ads/campaigns?draft=&amp;start=2027-03-11&amp;ask="');
+    expect(html).toContain('/o/$slug/ads/campaigns?draft=&amp;start=2027-03-11&amp;ask=true');
+    expect(text(html)).toContain('Lên kế hoạch quảng cáo từ ngày này');
+    expect(text(html)).toMatch(/Nhờ .+ soạn bản nháp cho ngày này/);
+  });
+
+  it('offers no coworker draft with AI off, and no plan at all for a past day, but still lists its flights', () => {
+    expect(section([], { aiOn: false })).not.toContain('data-testid="day-flight-ask"');
+    expect(section([], { aiOn: false })).toContain('data-testid="day-flight-new"');
+    const past = section([flight()], { past: true });
+    expect(past).not.toContain('data-testid="day-flight-new"');
+    expect(past).not.toContain('data-testid="day-flight-ask"');
+    expect(past).toContain('data-testid="day-flight"');
+  });
+
+  it('is a labelled region with a heading, and its actions are links a keyboard reaches', () => {
+    const html = section([]);
+    expect(html).toMatch(/<section aria-labelledby="([^"]+)"[^>]*>\s*<h4 id="\1"/);
+    expect(html).toContain('<a ');
   });
 });

@@ -436,12 +436,13 @@ export function computeCycleBurndown(
   return points;
 }
 
-async function computeMetricsForProject(
+export async function computeMetricsForProject(
   trx: Trx,
   orgId: string,
   projectId: string,
   cycleId: string | undefined,
   now: Date | string,
+  velocityLimit: number = PROJECT_CYCLE_VELOCITY_LIMIT,
 ): Promise<ProjectCycleMetrics> {
   let selectedRaw: RawCycleRow | undefined;
   if (cycleId !== undefined) {
@@ -519,7 +520,7 @@ async function computeMetricsForProject(
     .where('status', '=', 'completed')
     .orderBy('completed_at', 'desc')
     .orderBy('number', 'desc')
-    .limit(PROJECT_CYCLE_VELOCITY_LIMIT)
+    .limit(velocityLimit)
     .execute();
 
   const cycleIds = new Set<string>(completedRows.map((c) => c.id));

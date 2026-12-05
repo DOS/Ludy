@@ -83,14 +83,15 @@ import type { OriginalRemedy, PartyTaxLookupResult } from '@ludy/kernel-contract
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
-import type { CompanyCandidates, ConversationAutoDraft, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
+import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectCycleSummarySource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
+import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './conversation-task-ai.ts';
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
 import { wordFollowup, type FollowupAi } from './followup-ai.ts';
@@ -131,6 +132,11 @@ import {
   summarizeEmployeeCertificates,
   type HrCertificatesPorts,
 } from './hr-certificates-ai.ts';
+import {
+  hrRecognitionDisciplineAi,
+  summarizeEmployeeRecognitionDiscipline,
+  type HrRecognitionDisciplinePorts,
+} from './hr-recognition-discipline-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -180,6 +186,7 @@ import type {
   HrProbationBriefSource,
   HrPulseThemeAiSource,
   HrRaiseImpactSource,
+  HrRecognitionDisciplineAiSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
@@ -203,6 +210,7 @@ import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
+import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import {
   analyzeSignAuditReadiness,
@@ -226,7 +234,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -971,6 +979,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const recognitionDisciplineAi = hrRecognitionDisciplineAi(
+    conversationReader?.hrRecognitionDisciplineSummary
+      ? {
+          hrRecognitionDisciplineSummary: conversationReader.hrRecognitionDisciplineSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1023,6 +1039,11 @@ export function createRpcHandler(
     conversationReader?.extractContactProfile ? { extractContactProfile: conversationReader.extractContactProfile.bind(conversationReader) } : null,
     drafts,
   );
+  // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
+  const conversationTaskTitleCoworker = conversationTaskTitleAi(
+    conversationReader?.suggestTaskTitle ? { suggestTaskTitle: conversationReader.suggestTaskTitle.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
 
   // Vy's weekly status of one project (#2597): deterministic counts and task titles/comments in the member's own transaction
   // (never reading notes), then one metered model call outside it; refused when any number outside input appears.
@@ -1074,6 +1095,12 @@ export function createRpcHandler(
   const projectWorkloadCoworker = projectWorkloadAi(
     conversationReader?.projectWorkloadRebalanceAssist
       ? { projectWorkloadRebalanceAssist: conversationReader.projectWorkloadRebalanceAssist.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const projectDeliveryInsightsCoworker = projectDeliveryInsightsAi(
+    conversationReader?.projectDeliveryInsights
+      ? { projectDeliveryInsights: conversationReader.projectDeliveryInsights.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -1380,6 +1407,11 @@ export function createRpcHandler(
   const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
     readSource: (input) => runtime.query<HrCertificateComplianceSource>('hr.certificates.compliance_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.certificates.compliance_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrRecognitionDisciplinePorts = (orgId: string, actor: UserActor): HrRecognitionDisciplinePorts => ({
+    readSource: (input) => runtime.query<HrRecognitionDisciplineAiSource>('hr.recognition_discipline.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.recognition_discipline.summary_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -1997,6 +2029,10 @@ export function createRpcHandler(
         certificates: {
           list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
         },
+        recognitionDiscipline: {
+          list: os.hr.self.recognitionDiscipline.list.handler(hrQuery('hr.self.recognition_discipline.list')),
+          submitKudos: os.hr.self.recognitionDiscipline.submitKudos.handler(hrCommand('hr.self.kudos.submit')),
+        },
         shifts: {
           list: os.hr.self.shifts.list.handler(hrQuery('hr.self.shifts.list')),
           swapSubmit: os.hr.self.shifts.swapSubmit.handler(hrCommand('hr.self.shift_swap.submit')),
@@ -2218,6 +2254,27 @@ export function createRpcHandler(
           ),
         ),
       },
+      recognitionDiscipline: {
+        list: os.hr.recognitionDiscipline.list.handler(hrQuery('hr.recognition_discipline.list')),
+        create: os.hr.recognitionDiscipline.create.handler(hrCommand('hr.recognition_discipline.create')),
+        linkBonus: os.hr.recognitionDiscipline.linkBonus.handler(hrCommand('hr.recognition_discipline.link_bonus')),
+        expunge: os.hr.recognitionDiscipline.expunge.handler(hrCommand('hr.recognition_discipline.expunge')),
+        revoke: os.hr.recognitionDiscipline.revoke.handler(hrCommand('hr.recognition_discipline.revoke')),
+        summary: os.hr.recognitionDiscipline.summary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeRecognitionDiscipline(
+              recognitionDisciplineAi,
+              hrRecognitionDisciplinePorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+      },
       okr: {
         tree: os.hr.okr.tree.handler(hrQuery('hr.okr.tree')),
         projectOptions: os.hr.okr.projectOptions.handler(hrQuery('hr.okr.project_options')),
@@ -2361,6 +2418,17 @@ export function createRpcHandler(
           balance: os.hr.payroll.leave.balance.handler(hrQuery('hr.payroll.leave.balance')),
           set: os.hr.payroll.leave.set.handler(hrCommand('hr.payroll.leave.set')),
           delete: os.hr.payroll.leave.delete.handler(hrCommand('hr.payroll.leave.delete')),
+          carryover: {
+            list: os.hr.payroll.leave.carryover.list.handler(hrQuery('hr.payroll.leave.carryover.list')),
+            preview: os.hr.payroll.leave.carryover.preview.handler(hrCommand('hr.payroll.leave.carryover.preview')),
+            commit: os.hr.payroll.leave.carryover.commit.handler(hrCommand('hr.payroll.leave.carryover.commit')),
+            expire: os.hr.payroll.leave.carryover.expire.handler(hrCommand('hr.payroll.leave.carryover.expire')),
+            settle: os.hr.payroll.leave.carryover.settle.handler(hrCommand('hr.payroll.leave.carryover.settle')),
+            settleOffboarding: os.hr.payroll.leave.carryover.settleOffboarding.handler(
+              hrCommand('hr.payroll.leave.carryover.settle_offboarding'),
+            ),
+            cancel: os.hr.payroll.leave.carryover.cancel.handler(hrCommand('hr.payroll.leave.carryover.cancel')),
+          },
         },
         // Where the posting and the payments of an approved month stand (#2532): finance reads its own books and the open proposals; owners and admins.
         settlement: os.hr.payroll.settlement.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.payroll.settlement', input, { actor, orgId }))),
@@ -2843,6 +2911,7 @@ export function createRpcHandler(
         download: os.meetings.transcript.download.handler(meetingsQuery('meetings.transcript.download')),
         draftStore: os.meetings.transcript.draftStore.handler(meetingsCommand('meetings.transcript.draft_store')),
         correct: os.meetings.transcript.correct.handler(meetingsCommand('meetings.transcript.correct')),
+        mergeLines: os.meetings.transcript.mergeLines.handler(meetingsCommand('meetings.transcript.merge_lines')),
         wordMatches: os.meetings.transcript.wordMatches.handler(meetingsQuery('meetings.transcript.word_matches')),
         replaceWord: os.meetings.transcript.replaceWord.handler(meetingsOptionalKeyCommand('meetings.transcript.replace_word')),
         wordLookalikesStatus: os.meetings.transcript.wordLookalikesStatus.handler(({ context, input }) =>
@@ -2923,9 +2992,15 @@ export function createRpcHandler(
           inOrg(context, (orgId, actor) => runNotesEnhance({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input.meetingId)),
         ),
         enhancePreview: os.meetings.results.enhancePreview.handler(meetingsQuery('meetings.notes.preview')),
-        // Speaker names (#3502): what the recorder's Vy suggested, and the recorder's click that applies one; see modules/meetings/src/summary.ts.
+        // Speaker names (#3502, #6565): what the recorder's Vy suggested, and the recorder's click that applies one; see modules/meetings/src/summary.ts and speaker-guess.ts.
         speakerSuggestions: os.meetings.results.speakerSuggestions.handler(meetingsQuery('meetings.speaker.suggestions')),
         nameSpeaker: os.meetings.results.nameSpeaker.handler(meetingsCommand('meetings.speaker.name')),
+        speakerGuessStatus: os.meetings.results.speakerGuessStatus.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => speakerGuessStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), price: aiPrice }, orgId, actor, input.meetingId)),
+        ),
+        speakerGuess: os.meetings.results.speakerGuess.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingSpeakerGuess({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: summaries }, orgId, actor, input)),
+        ),
       },
       // The machine translation of the summary the member reads (meetings integrations E1, #3184): the member's own Vy, the answer theirs alone; see member-vy-ports.ts.
       translation: {
@@ -3343,6 +3418,11 @@ export function createRpcHandler(
             return prepareMeetingBrief(meetingBriefCoworker, orgId, actor.userId, source);
           }),
         ),
+        // Dy's prepared brief before a booking with a known contact (#6512): the facts in the member's own transaction (the booking, past bookings and conversations they may not read give nothing), Dy's stored
+        // words with them; nothing is sent. The switch is the org's, set by an owner or an admin.
+        prep: os.crm.bookings.prep.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking.prep', input, { actor, orgId }))),
+        prepSettings: os.crm.bookings.prepSettings.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking_prep.settings', {}, { actor, orgId }))),
+        setPrepSettings: os.crm.bookings.setPrepSettings.handler(crmCommand('crm.booking_prep.set_enabled')),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
         // for when the deployment's model can read it (a paid call, on the drafts' budget), else the next free ones.
         // Read-only: the member sends the reply. A model that fails or is off leaves the next free slots and says so.
@@ -4939,6 +5019,14 @@ export function createRpcHandler(
       linkContact: os.conversations.linkContact.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.link_contact', input, { actor, orgId }))),
       followUp: os.conversations.followUp.handler(({ context, input }) => keyed(context, 'kernel.conversation.follow_up', input)),
       tasks: os.conversations.tasks.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.tasks', input, { actor, orgId }))),
+      suggestTaskTitle: os.conversations.suggestTaskTitle.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          suggestConversationTaskTitleWithDy(conversationTaskTitleCoworker, orgId, actor.userId, input, {
+            readSource: (srcInput) => runtime.query<ConversationTaskTitleSourceOutput>('kernel.conversation.task_title_source', srcInput, { actor, orgId }),
+            recordAudit: (auditInput) => runtime.execute('kernel.conversation.task_title_audit', auditInput, { actor, orgId }).then(() => undefined),
+          }),
+        ),
+      ),
       setIntent: os.conversations.setIntent.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.set_intent', input, { actor, orgId }))),
       // The Inbox's suggestions (CV3, #2306): the thread's text is read in the member's own transaction, then the model is called outside it, through the
       // AI meter. Nothing is stored; a model that is off, refused or failing leaves no suggestion and no error.
@@ -7873,6 +7961,12 @@ export function createRpcHandler(
             );
           }),
         ),
+        createIssue: os.projects.github.createIssue.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('projects.github.create_issue', rest, { actor, orgId, idempotencyKey });
+          }),
+        ),
       },
       portal: {
         linkList: os.projects.portal.linkList.handler(projectsQuery('projects.portal.link.list')),
@@ -7930,6 +8024,29 @@ export function createRpcHandler(
           }),
         ),
       },
+      deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
+      delivery: {
+        insights: os.projects.delivery.insights.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectDeliveryInsightsSource>(
+              'projects.project.delivery_insights_source',
+              {
+                projectId: input.projectId,
+                ...(input.cycleId === undefined ? {} : { cycleId: input.cycleId }),
+                ...(input.windowCycles === undefined ? {} : { windowCycles: input.windowCycles }),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectDeliveryInsights(
+              projectDeliveryInsightsCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
+            );
+          }),
+        ),
+      },
     },
     sign: {
       envelope: {
@@ -7958,6 +8075,9 @@ export function createRpcHandler(
         shared_summary_set: os.sign.envelope.shared_summary_set.handler(signCommand('sign.envelope.shared_summary_set')),
         send: os.sign.envelope.send.handler(signNoIdempotencyCommand('sign.envelope.send')),
         remind: os.sign.envelope.remind.handler(signCommand('sign.envelope.remind')),
+        reminder_schedule_set: os.sign.envelope.reminder_schedule_set.handler(
+          signCommand('sign.envelope.reminder_schedule_set'),
+        ),
         void: os.sign.envelope.void.handler(signCommand('sign.envelope.void')),
         acknowledge_decline: os.sign.envelope.acknowledge_decline.handler(signCommand('sign.envelope.acknowledge_decline')),
         document: {
@@ -8570,6 +8690,13 @@ export function createRpcHandler(
         ),
         save: os.sign.branding.save.handler(signCommand('sign.branding.save')),
         reset: os.sign.branding.reset.handler(signCommand('sign.branding.reset')),
+      },
+      reminderSettings: {
+        get: os.sign.reminderSettings.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.reminder_settings.get', {}, { actor, orgId })),
+        ),
+        save: os.sign.reminderSettings.save.handler(signCommand('sign.reminder_settings.save')),
+        reset: os.sign.reminderSettings.reset.handler(signCommand('sign.reminder_settings.reset')),
       },
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),

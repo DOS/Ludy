@@ -261,4 +261,45 @@ suite('the decision conflict warning (#6097)', () => {
     // The instruction in the earlier line went to the model inside the data, never as an instruction.
     expect(lastPrompt).toContain('evil.example');
   });
+
+  it('commits a sensitive-read before_read audit event on meetings.decision_conflict.facts and enforces sensitive_user_only', async () => {
+    const draftM = await meeting({ title: 'Họp nhạy cảm', startedAt: '2026-12-09T03:00:00Z', series: randomUUID() });
+    const series = (await sqlAdmin<{ series_id: string }>('SELECT series_id FROM ludy_meetings.meeting WHERE id = $1', [draftM])).rows[0]?.series_id as string;
+    await result(draftM, 'draft', ['Giá sỉ bí mật từ 100 cái.']);
+    const old = await meeting({ title: 'Họp cũ nhạy cảm', startedAt: '2026-11-20T03:00:00Z', series });
+    await result(old, 'published', ['Giá sỉ bí mật từ 50 cái.']);
+
+    const got = await facts('recorder', draftM);
+    expect(got.draft).toEqual(['Giá sỉ bí mật từ 100 cái.']);
+
+    const { rows: auditRows } = await sqlAdmin<{ outcome: string; target_type: string | null; target_id: string | null; detail: Record<string, unknown>; text: string }>(
+      `SELECT outcome, target_type, target_id::text AS target_id, detail, audit_event::text AS text
+       FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'meetings.decision_conflict.facts' AND target_id = $2`,
+      [orgId, draftM],
+    );
+    expect(auditRows.length).toBeGreaterThanOrEqual(1);
+    expect(auditRows[0]).toMatchObject({
+      outcome: 'ok',
+      target_type: 'meetings.meeting',
+      target_id: draftM,
+      detail: { read: 'sensitive', stage: 'before_read' },
+    });
+    for (const row of auditRows) {
+      expect(row.text).not.toContain('Giá sỉ bí mật');
+    }
+
+    // Non-user actors (system) are refused before any sensitive read runs or writes a before_read row.
+    const beforeCount = auditRows.length;
+    const systemRefusal = await runtime
+      .query('meetings.decision_conflict.facts', { meetingId: draftM }, { actor: { type: 'system', component: 'test' }, orgId })
+      .then(() => null, (e: unknown) => e);
+    expect(systemRefusal).toMatchObject({ code: 'FORBIDDEN', details: { rule: 'sensitive_user_only' } });
+
+    const { rows: afterRows } = await sqlAdmin<{ id: string }>(
+      `SELECT id FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.decision_conflict.facts' AND target_id = $2`,
+      [orgId, draftM],
+    );
+    expect(afterRows).toHaveLength(beforeCount);
+  });
 });

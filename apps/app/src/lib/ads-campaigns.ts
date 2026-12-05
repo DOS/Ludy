@@ -27,9 +27,13 @@ import { monthLabel } from './period-lock.ts';
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ?draft= is the draft open in the builder and ?account= the ad account shown; each is left out for its default (no draft, the first account).
+// ?start= (a calendar day, from the Social calendar, W5 slice 2, #6575) opens a new plan with that first day filled in, and ?ask=1 with it also puts that day in the
+// words the AI coworker is asked with; neither does anything for a draft already open.
 export interface CampaignsSearch {
   draft?: string;
   account?: string;
+  start?: string;
+  ask?: true;
 }
 
 // A param that fails its check is left out, so the screen falls back to its default instead of an error page (#1513).
@@ -37,6 +41,10 @@ export function parseCampaignsSearch(search: Record<string, unknown>): Campaigns
   const out: CampaignsSearch = {};
   if (typeof search.draft === 'string' && ID.test(search.draft)) out.draft = search.draft.toLowerCase();
   if (typeof search.account === 'string' && ID.test(search.account)) out.account = search.account.toLowerCase();
+  if (typeof search.start === 'string' && zLocalDate.safeParse(search.start).success) {
+    out.start = search.start;
+    if (search.ask === true || search.ask === 'true' || search.ask === 1 || search.ask === '1') out.ask = true;
+  }
   return out;
 }
 
@@ -288,6 +296,10 @@ export function formFromPost(start: PostStart, objective: AdsObjective): Campaig
   const form = emptyForm(objective);
   return { ...form, name: start.name, linkUrl: start.linkUrl, sourcePostId: start.sourcePostId, variants: [{ ...form.variants[0]!, headline: start.headline, primaryText: start.primaryText }] };
 }
+
+// A new plan that starts on a day picked on the Social calendar (W5 slice 2, #6575): only the first day is filled in; the end, the budget and the rest are the
+// person's (or the AI coworker's), and the server checks the dates against the caps when it is saved.
+export const formForDay = (day: string, objective: AdsObjective = 'traffic'): CampaignForm => ({ ...emptyForm(objective), startOn: day });
 
 // ---- Words ----
 

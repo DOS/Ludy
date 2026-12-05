@@ -2,11 +2,16 @@
 // and how a VAT period reads.
 import { describe, expect, it } from 'vitest';
 import {
+  CONNECTION_ATTENTION_REASONS,
+  EINVOICE_CONNECTION_REASONS,
   GROUPABLE_KINDS,
+  connectionAttentionReason,
+  einvoiceConnectionReason,
   filterNotifications,
   formatRelativeNotificationTime,
   groupNotifications,
   groupSubjectCount,
+  isEInvoiceConnectionNotice,
   isKnownKind,
   kindKey,
   notificationApp,
@@ -28,7 +33,7 @@ import { vi } from '../src/i18n/messages/vi.ts';
 
 describe('notificationKinds', () => {
   it("lists the kernel's kinds, and finance's where finance runs", () => {
-    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing']);
+    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.connection_attention']);
     expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new']);
     expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'notes.todo_due']);
     expect(notificationKinds(['projects'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'projects.weekly_status']);
@@ -50,6 +55,8 @@ describe('notificationKinds', () => {
     expect(isKnownKind('sign.approval_approved')).toBe(true);
     expect(isKnownKind('sign.approval_changes_requested')).toBe(true);
     expect(isKnownKind('finance.period_closing')).toBe(true);
+    // A bank feed connection that expired (#6549) is a kind of Finance: it can be turned off like the other finance notices.
+    expect(isKnownKind('finance.connection_attention')).toBe(true);
     expect(isKnownKind('social.comment')).toBe(false);
     // The Engage reads notice (#4069) and displaced Telegram bot notice (#3150) are shown and cannot be muted.
     expect(isKnownKind('kernel.mcp_engage_reads')).toBe(true);
@@ -87,6 +94,11 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { direction: 'sale', period: '2026-09' }, legalEntityId: entityB })).toEqual({ to: 'portal', sale: true, legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.portal_attention', subjectId: id, detail: { legalEntityId: entityB } })).toEqual({ to: 'portal', legalEntityId: entityB });
     expect(notificationTarget({ kind: 'finance.period_closing', subjectId: null, detail: {} })).toEqual({ to: 'ledger' });
+    // The notice of a bank feed connection that needs a person opens Settings > Connections, where it is connected again (#6549; slice 1a wrongly opened the bank screen).
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'bank_sepay', reason: 'expired' } })).toEqual({ to: 'connections' });
+    // An e-invoice provider connection that expired opens the same page (#6557), for each of its closed reasons.
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'einvoice_misa', reason: 'credentials_refused' } })).toEqual({ to: 'connections' });
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'einvoice_misa', reason: 'owner_left' } })).toEqual({ to: 'connections' });
     expect(notificationTarget({ kind: 'notes.todo_due', subjectId: id, detail: {} })).toEqual({ to: 'myWork' });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: id, detail: {} })).toEqual({ to: 'project', id });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
@@ -193,6 +205,7 @@ describe('app mapping, filtering, and master-detail selection', () => {
   it('maps notification kinds to canonical Ludy apps and discovers active apps in order', () => {
     expect(notificationApp('kernel.approval_waiting')).toBe('finance');
     expect(notificationApp('finance.bank_attention')).toBe('finance');
+    expect(notificationApp('finance.connection_attention')).toBe('finance');
     expect(notificationApp('kernel.task_assigned')).toBe('teamwork');
     expect(notificationApp('meetings.summary_ready')).toBe('teamwork');
     expect(notificationApp('kernel.conversation_new')).toBe('engage');
@@ -331,5 +344,71 @@ describe('keyboard row navigation, focus restoration, and relative time', () => 
     expect(enText).toBeTruthy();
     expect(viText).not.toMatch(/[\u2013\u2014]/);
     expect(enText).not.toMatch(/[\u2013\u2014]/);
+  });
+});
+
+describe('the notice of a connection that needs a person (#6549)', () => {
+  it('has its own message in both languages for every reason, and a general one for a reason it does not know', () => {
+    for (const reason of CONNECTION_ATTENTION_REASONS) {
+      const key = `connection_attention_${reason}` as keyof typeof vi.notifications.text;
+      expect(vi.notifications.text[key], reason).toBeTruthy();
+      expect(en.notifications.text[key as keyof typeof en.notifications.text], reason).toBeTruthy();
+      expect(connectionAttentionReason(reason)).toBe(reason);
+      // An accountant's copy (they cannot connect a feed again) has its own message too, and it names who can.
+      const accountantKey = `connection_attention_accountant_${reason}` as keyof typeof vi.notifications.text;
+      expect(vi.notifications.text[accountantKey], reason).toMatch(/chủ hoặc quản trị viên/);
+      expect(en.notifications.text[accountantKey as keyof typeof en.notifications.text], reason).toMatch(/owner or an admin/);
+    }
+    expect(vi.notifications.text.connection_attention_accountant_other).toMatch(/chủ hoặc quản trị viên/);
+    expect(en.notifications.text.connection_attention_accountant_other).toMatch(/owner or an admin/);
+    expect(vi.notifications.text.connection_attention_other).toBeTruthy();
+    expect(en.notifications.text.connection_attention_other).toBeTruthy();
+    // The button of the new target (#6549) has its label in both locales.
+    expect(vi.notifications.detail.actions.connections).toBeTruthy();
+    expect(en.notifications.detail.actions.connections).toBeTruthy();
+    expect(connectionAttentionReason('something_new')).toBe('other');
+    expect(connectionAttentionReason(undefined)).toBe('other');
+    expect(connectionAttentionReason('')).toBe('other');
+  });
+
+  it('has its own message in both languages for every reason of an e-invoice provider connection, none of them worded as a bank feed (#6557)', () => {
+    for (const reason of EINVOICE_CONNECTION_REASONS) {
+      const key = `connection_attention_einvoice_${reason}` as keyof typeof vi.notifications.text;
+      for (const text of [vi.notifications.text[key], en.notifications.text[key as keyof typeof en.notifications.text]]) {
+        expect(text, reason).toBeTruthy();
+        // Never the bank feed's words, and no dash the owner's rules forbid.
+        expect(text).not.toMatch(/ngân hàng|bank feed|bank/i);
+        expect(text).not.toMatch(/[\u2013\u2014]/);
+      }
+      expect(einvoiceConnectionReason(reason)).toBe(reason);
+    }
+    expect(vi.notifications.text.connection_attention_einvoice_other).toBeTruthy();
+    expect(en.notifications.text.connection_attention_einvoice_other).toBeTruthy();
+    expect(vi.notifications.text.connection_attention_einvoice_other).not.toMatch(/ngân hàng/i);
+    expect(en.notifications.text.connection_attention_einvoice_other).not.toMatch(/bank/i);
+    // An accountant's copy of each (they cannot connect a provider again) is its own message too: it names who can, and it is never worded as a bank feed.
+    for (const reason of [...EINVOICE_CONNECTION_REASONS, 'other'] as const) {
+      const key = `connection_attention_accountant_einvoice_${reason}` as keyof typeof vi.notifications.text;
+      expect(vi.notifications.text[key], reason).toMatch(/chủ hoặc quản trị viên/);
+      expect(en.notifications.text[key as keyof typeof en.notifications.text], reason).toMatch(/owner or an admin/);
+      expect(vi.notifications.text[key]).not.toMatch(/ngân hàng/i);
+      expect(en.notifications.text[key as keyof typeof en.notifications.text]).not.toMatch(/bank/i);
+    }
+    expect(einvoiceConnectionReason('something_new')).toBe('other');
+    expect(einvoiceConnectionReason(undefined)).toBe('other');
+    // The provider id picks the branch: an e-invoice adapter, never a bank feed or a missing id.
+    expect(isEInvoiceConnectionNotice({ provider: 'einvoice_misa', reason: 'credentials_refused' })).toBe(true);
+    expect(isEInvoiceConnectionNotice({ provider: 'einvoice_sandbox', reason: 'expired' })).toBe(true);
+    expect(isEInvoiceConnectionNotice({ provider: 'bank_sepay', reason: 'expired' })).toBe(false);
+    expect(isEInvoiceConnectionNotice({ reason: 'expired' })).toBe(false);
+    // The kind's label is general: it covers every connection of the books.
+    expect(vi.notifications.kinds.finance_connection_attention).not.toMatch(/ngân hàng/i);
+    expect(vi.notifications.detail.titles.finance_connection_attention).not.toMatch(/ngân hàng/i);
+    expect(en.notifications.kinds.finance_connection_attention).not.toMatch(/bank/i);
+    expect(en.notifications.detail.titles.finance_connection_attention).not.toMatch(/bank/i);
+  });
+
+  it('names the reasons a bank feed can end a pull in, no more and no fewer than the bank feed outcomes and the expiry', () => {
+    expect([...CONNECTION_ATTENTION_REASONS].sort()).toEqual(['bad_page', 'clock', 'config', 'credentials', 'expired', 'rate_limited', 'too_many_lines', 'upstream']);
   });
 });

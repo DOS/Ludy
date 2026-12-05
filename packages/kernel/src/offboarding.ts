@@ -369,6 +369,7 @@ export const EXPORT_TABLES = {
   },
   // eSign (#3323, #3526, #3554, #3811, #3821): envelopes, post-signature obligations, signers (omitting deployment-keyed signer_ip_hash), fields, AI analysis summaries, hash-chained signing events, reusable templates, and CA PAdES signing requests (omitting idempotency_key); credential-bearing ca_connection, signing_token, signing_otp, and template_direct_link tables stay out, and attendees-only meeting_minutes envelopes stay out under ADR-0047 point 7.
   'sign.brand_settings': { from: 'ludy_sign.brand_settings', omit: [] },
+  'sign.reminder_settings': { from: 'ludy_sign.reminder_settings', omit: [] },
   'sign.deposit_profile': { from: 'ludy_sign.deposit_profile', omit: [] },
   'sign.envelope': {
     from: '(SELECT e.* FROM ludy_sign.envelope e WHERE ludy_sign.is_exportable_envelope_id(e.org_id, e.id))',
@@ -648,6 +649,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payroll_bank_template': { from: 'ludy_hr.payroll_bank_template', omit: [] },
   // Monthly employee leave ledger (#3394, #2540): opening balances, annual leave, paid personal leave and unpaid leave days per employee and month.
   'hr.payroll_leave_entry': { from: 'ludy_hr.payroll_leave_entry', omit: [] },
+  // Annual leave year-end carry-over, Q1 expiry, and unused-leave payout settlements (#6514 Stage 11B).
+  'hr.leave_carryover_entry': { from: 'ludy_hr.leave_carryover_entry', omit: [] },
   // Employee leave requests with L1 -> final approval trail (#4300).
   'hr.leave_request': { from: 'ludy_hr.leave_request', omit: [] },
   'hr.attendance_log': { from: 'ludy_hr.attendance_log', omit: [] },
@@ -667,6 +670,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },
+  'hr.employee_recognition_discipline': { from: 'ludy_hr.employee_recognition_discipline', omit: [] },
   'hr.okr_objective': { from: 'ludy_hr.okr_objective', omit: [] },
   'hr.okr_key_result': { from: 'ludy_hr.okr_key_result', omit: [] },
   'hr.shift_template': { from: 'ludy_hr.shift_template', omit: [] },

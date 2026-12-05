@@ -11,6 +11,7 @@ import {
   draftedFields,
   emptyForm,
   flightDays,
+  formForDay,
   formFromPost,
   formProblems,
   formToPlan,
@@ -52,6 +53,32 @@ describe('parseCampaignsSearch', () => {
   it('keeps a draft and an account id, lower-cased, and drops anything else', () => {
     expect(parseCampaignsSearch({ draft: ID.toUpperCase(), account: ID })).toEqual({ draft: ID, account: ID });
     expect(parseCampaignsSearch({ draft: 'nope', account: 5, other: 'x' })).toEqual({});
+  });
+
+  it('keeps a start day picked on the Social calendar, and ask only with it (W5 slice 2, #6575)', () => {
+    expect(parseCampaignsSearch({ start: '2027-03-10' })).toEqual({ start: '2027-03-10' });
+    expect(parseCampaignsSearch({ start: '2027-03-10', ask: true })).toEqual({ start: '2027-03-10', ask: true });
+    expect(parseCampaignsSearch({ start: '2027-03-10', ask: 'true' })).toEqual({ start: '2027-03-10', ask: true });
+    expect(parseCampaignsSearch({ start: '2027-03-10', ask: 1 })).toEqual({ start: '2027-03-10', ask: true });
+    expect(parseCampaignsSearch({ start: '2027-03-10', ask: '1' })).toEqual({ start: '2027-03-10', ask: true });
+    expect(parseCampaignsSearch({ start: '2027-03-10', ask: '0' })).toEqual({ start: '2027-03-10' });
+    expect(parseCampaignsSearch({ ask: true })).toEqual({});
+  });
+
+  it('drops a start that is not a calendar day, so the screen falls back to a new plan', () => {
+    for (const start of ['2027-02-30', '10/03/2027', '2027-3-1', '', 20270310, null]) expect(parseCampaignsSearch({ start, ask: true })).toEqual({});
+  });
+});
+
+describe('formForDay', () => {
+  it('fills in only the first day of a new plan', () => {
+    const form = formForDay('2027-03-10');
+    expect(form.startOn).toBe('2027-03-10');
+    expect(form.endOn).toBe('');
+    expect(form.dailyBudget).toBe('');
+    expect(form.name).toBe('');
+    expect(form.objective).toBe('traffic');
+    expect({ ...form, startOn: '' }).toEqual(emptyForm('traffic'));
   });
 });
 

@@ -61,9 +61,20 @@ Mục Webhook ghi: địa chỉ tạo lúc nào, thông báo gần nhất từ T
 
 **Đổi địa chỉ làm địa chỉ cũ ngừng hoạt động ngay.** Tingee vẫn gửi đến địa chỉ cũ cho đến khi bạn dán địa chỉ mới vào cổng; trong lúc đó Ludy vẫn đọc mỗi ngày một lần. Vì vậy Ludy hỏi lại một lần ("Đúng, đổi địa chỉ ngay") trước khi đổi.
 
+### Khi nào Ludy báo bạn
+
+Khi nguồn giao dịch ngân hàng cần một người xử lý, Ludy báo trong ứng dụng (danh sách thông báo), để bạn không phải tự mở màn hình lên xem.
+
+- **Ai nhận:** chủ sở hữu và quản trị viên của tổ chức, là những người kết nối lại được. Kế toán của pháp nhân mà nguồn này nối vào cũng được báo: người giữ vai trò Kế toán trưởng, Kế toán viên hoặc Kế toán thuê ngoài của pháp nhân đó, và Kế toán trưởng của pháp nhân (vai trò giao riêng cho từng pháp nhân). Họ không tự kết nối lại được, nên thông báo của họ dặn báo chủ hoặc quản trị viên. Người chỉ có vai trò xem số liệu kế toán, và thành viên chỉ thấy các pháp nhân khác, không nhận thông báo. Ai vừa là chủ hoặc quản trị viên vừa là kế toán thì chỉ nhận một thông báo, theo vai trò chủ hoặc quản trị viên.
+- **Kết nối hết hạn** (Ludy không dùng được Client ID và Secret Token đã lưu nữa): báo ngay, một lần.
+- **Nguồn dừng vì lỗi cần người xử lý:** báo ngay, lúc nguồn chuyển từ ổn sang lỗi. Đó là: thông tin kết nối bị từ chối; bên ngân hàng từ chối giờ của lần gọi (hãy kiểm tra giờ của máy chủ); cấu hình kết nối chưa đúng; một trang giao dịch không đọc được; một ngày có quá nhiều giao dịch cho một lần lấy.
+- **Bên ngân hàng giới hạn số lần gọi hoặc chưa trả lời được:** thường tự khỏi, nên một lần lỗi không báo. Ludy chỉ báo khi lỗi kéo dài: lần lấy trước đó cũng gặp lỗi kiểu này và cách đây từ 6 giờ trở lên, hoặc từ 2 ngày không lấy được giao dịch nào.
+- **Mỗi đợt sự cố báo một lần.** Lỗi lặp lại giống cũ không báo lại; một lần lấy tốt xen giữa thì lần lỗi sau là một đợt mới. Nguồn đã báo "đang chờ" mà sau đó chuyển sang lỗi cần bạn xử lý thì báo thêm một lần. Kết nối đã hết hạn thì chỉ có thông báo hết hạn.
+- **Thông báo mở Cài đặt > Kết nối** (nút **Mở Kết nối**), nơi bạn xem kết nối và làm theo mục "Khi có điều bất thường" ngay dưới. Thông báo không chứa số tài khoản, Client ID và Secret Token hay lời của Tingee: chỉ có tên nhà cung cấp và lý do.
+
 ### Khi có điều bất thường
 
-- **Kết nối báo lỗi hoặc hết hạn:** kiểm tra Client ID và Secret Token còn dùng được ở Tingee, nếu cần tạo mới rồi bấm **Ngắt kết nối** ở kết nối đó và kết nối lại.
+- **Kết nối báo lỗi hoặc hết hạn** (Ludy cũng báo bạn, xem "Khi nào Ludy báo bạn"): kiểm tra Client ID và Secret Token còn dùng được ở Tingee, nếu cần tạo mới rồi bấm **Ngắt kết nối** ở kết nối đó và kết nối lại.
 - **Giao dịch không về dù đã gắn tài khoản:** xem "Đồng bộ lần cuối" ở thẻ; Ludy đọc ít nhất mỗi ngày một lần. Webhook chậm hoặc ngừng không làm mất giao dịch.
 - **Thấy một giao dịch hai lần (một từ Tingee, một từ sao kê):** đặt ngày bắt đầu ở Bước 3, rồi báo quản trị viên Ludy.
 - **Muốn thôi hẳn:** bấm **Ngắt kết nối** trên kết nối đó trong Ludy và xác nhận: Ludy sẽ xóa Secret Token đã lưu và làm địa chỉ webhook ngừng hoạt động ngay, trong khi các tài khoản đã gắn và giao dịch đã lưu vẫn giữ (có thể bấm **Gỡ liên kết** ở từng tài khoản nếu không cần nữa). Sau đó nhớ vô hiệu (xóa) thông tin xác thực đã tạo cho Ludy trong cổng Tingee.
@@ -98,6 +109,17 @@ Choose the bank account of the books that takes the transactions (and the legal 
 
 **Webhook**, **Tạo địa chỉ**, copy the address (**it is shown once**), paste it in the Tingee portal as the account's webhook, then hide it in Ludy. Tingee checks the address when you save it and may ask you to verify your domain with a DNS TXT record; follow the portal (the exact name is confirmed by the UAT check). The address is a secret: anyone who has it can send false messages. False messages store nothing, but ten refused in an hour stop the address; if it leaks or stops, use **Đổi địa chỉ mới**. Replacing it stops the old one at once, so paste the new one into the portal right away.
 
+### When Ludy tells you
+
+When the bank feed needs a person, Ludy tells you in the app (the notification list), so you do not have to open the screen to find out.
+
+- **Who is told:** the owners and admins of the organization, who can connect it again. The accountants of the legal entity the feed is mapped to are told too: whoever holds the Chief accountant, Accountant or Outside accountant role for that entity, and the Entity chief accountant (a role assigned per entity). They cannot connect it again themselves, so their notice tells them to ask the owner or an admin. Someone who only has the Accounting viewer role, and a member who sees only other legal entities, is not told. A person who is both an owner or admin and an accountant gets one notice, as the owner or admin.
+- **The connection expired** (Ludy can no longer use the stored Client ID and Secret Token): told at once, once.
+- **The feed stopped on an error a person must fix:** told at once, when the feed turns from fine to bad. These are: the connection details were refused; the bank refused the time of the call (check the server clock); the connection is not set up correctly; a page of transactions could not be read; one day has too many transactions for one pull.
+- **The bank limits how often it can be called, or has not answered properly:** this usually heals, so one failure tells nobody. Ludy tells you only when it lasts: the pull before also failed this way 6 hours or more earlier, or there has been no good pull for 2 days.
+- **One notice per trouble.** The same error repeating tells you nothing again; a good pull in between makes the next failure a new trouble. A feed that was told to wait and then turns into an error you must fix is told once more. A connection that has expired has only the expiry notice.
+- **The notice opens Settings > Connections** (the **Open Connections** button), where you see the connection and follow "If something looks wrong" just below. The notice holds no account number, Client ID and Secret Token or text from Tingee: only the provider's name and the reason.
+
 ### If something looks wrong
 
-A connection that errors or expires: check the credential at Tingee, create a new one, click **Disconnect** on that connection in Ludy, and connect again. No transactions after mapping: look at "last synced" on the card; Ludy reads at least once a day, and a slow or stopped webhook never loses a transaction. A transaction twice: set the start date in Step 3 and tell your Ludy administrator. To stop for good: click **Disconnect** on the connection in Ludy and confirm. Ludy deletes the saved Secret Token and stops any webhook address at once, while mapped accounts and stored transactions stay (click **Unmap** on any account you no longer use). Then disable or delete the credential you made for Ludy in the Tingee portal.
+A connection that errors or expires (Ludy also tells you, see "When Ludy tells you"): check the credential at Tingee, create a new one, click **Disconnect** on that connection in Ludy, and connect again. No transactions after mapping: look at "last synced" on the card; Ludy reads at least once a day, and a slow or stopped webhook never loses a transaction. A transaction twice: set the start date in Step 3 and tell your Ludy administrator. To stop for good: click **Disconnect** on the connection in Ludy and confirm. Ludy deletes the saved Secret Token and stops any webhook address at once, while mapped accounts and stored transactions stay (click **Unmap** on any account you no longer use). Then disable or delete the credential you made for Ludy in the Tingee portal.

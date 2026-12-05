@@ -181,6 +181,8 @@ export const meetingImportStart = defineCommand({
 // Limits, by decision: the app calls it as a best-effort second step (a failure of it never undoes the dismissal or blocks the disconnect), so a failed call leaves the empty meeting, and the kernel's
 // sweep drops a dismissed row after 14 days; it does not run while the Meetings app is off (unlike the delete it uses), which the app-gate invariant would have to list; and the app asks before a
 // disconnect that a busy connection may still refuse, in which case the failed tries' empty meetings are already gone and their rows keep a pointer to nothing, which a retry treats as gone.
+export const DISCARD_EMPTY_BATCH_MAX = 50;
+
 export const meetingImportDiscardEmpty = defineCommand({
   name: 'meetings.import.discard_empty',
   input: zMeetingImportDiscardEmpty,
@@ -192,14 +194,26 @@ export const meetingImportDiscardEmpty = defineCommand({
     if (ctx.actor.type !== 'user' || ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới dọn được bản ghi đã nhập');
     const userId = ctx.actor.userId;
     let q = ctx.trx
-      .selectFrom('ludy_kernel.meeting_platform_recording')
-      .select(['id', 'meeting_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', userId)
-      .where('status', 'in', ['failed', 'dismissed'])
-      .where('meeting_id', 'is not', null)
-      .orderBy('id');
-    q = input.recordingId !== undefined ? q.where('id', '=', input.recordingId) : q.where('connection_id', '=', input.connectionId as string);
+      .selectFrom('ludy_kernel.meeting_platform_recording as r')
+      .select(['r.id', 'r.meeting_id'])
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.user_id', '=', userId)
+      .where('r.status', 'in', ['failed', 'dismissed'])
+      .where('r.meeting_id', 'is not', null)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_meetings.meeting as m')
+            .select('m.id')
+            .whereRef('m.org_id', '=', 'r.org_id')
+            .whereRef('m.id', '=', 'r.meeting_id'),
+        ),
+      )
+      .orderBy('r.id');
+    q =
+      input.recordingId !== undefined
+        ? q.where('r.id', '=', input.recordingId)
+        : q.where('r.connection_id', '=', input.connectionId as string).limit(DISCARD_EMPTY_BATCH_MAX);
     const rows = await q.execute();
     if (input.recordingId !== undefined && rows.length === 0) {
       // A recording that is not theirs or not there is not found; one that is neither failed nor dismissed has nothing to clean.

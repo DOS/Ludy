@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useTranslations } from 'use-intl';
-import type { LiveAssembleState, LiveStatus } from '@ludy/kernel-contract';
+import type { LiveAssembleState, LiveLine, LiveStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -19,6 +19,40 @@ export const LIVE_NOTES_MS = 5 * 60_000;
 
 // What the pane says about the state: a message key under `meetings.live` and the code, when the server stopped it.
 export type LiveNotice = { key: 'notEnabled' | 'budget' | 'aiStopped' | 'otherStopped'; code: string | null } | null;
+
+const LIVE_FAILURE_CODES = [
+  'TRANSCRIBE_TIMEOUT',
+  'TRANSCRIBE_RATE_LIMIT',
+  'TRANSCRIBE_UNAVAILABLE',
+  'TRANSCRIBE_NETWORK',
+  'TRANSCRIBE_AUTH',
+  'TRANSCRIBE_INVALID_REQUEST',
+  'TRANSCRIBE_INVALID_RESPONSE',
+  'TRANSCRIBE_FAILED',
+  'TRANSCRIPT_EMPTY',
+  'TRANSCRIPT_TOO_LONG',
+  'TRANSCRIPT_RESULT_INVALID',
+  'MEDIA_KEY_SHREDDED',
+  'MEDIA_KEY_UNAVAILABLE',
+  'AUDIO_NOT_FOUND',
+  'MEETING_NO_AUDIO',
+  'MEETING_NOT_FOUND',
+  'VY_NOT_ALLOWED',
+  'FORBIDDEN',
+  'NOT_A_MEMBER',
+  'MEMBER_NOT_ACTIVE',
+  'AGENT_FORBIDDEN',
+  'AGENT_NOT_ACTIVE',
+  'AGENT_NOT_MEMBER_VY',
+  'AGENT_RUN_NOT_LIVE',
+  'TENANT_NOT_ACTIVE',
+  'LIVE_NO_AUDIO',
+  'LIVE_CLOSED',
+  'LIVE_NOTES_NOT_ENABLED',
+] as const;
+
+export const liveFailureCodeOf = (code: string | null): (typeof LIVE_FAILURE_CODES)[number] | 'default' =>
+  LIVE_FAILURE_CODES.find((c) => c === code) ?? 'default';
 
 export function liveNotice(status: Pick<LiveStatus, 'enabled' | 'state' | 'errorCode'>): LiveNotice {
   if (!status.enabled) return { key: 'notEnabled', code: null };
@@ -62,6 +96,28 @@ export function assembleView(state: LiveAssembleState): AssembleView {
   return 'none';
 }
 
+// Merges newly polled live lines by seq so afterSeq polling appends incrementally without duplicates.
+export function mergeLiveLines(existing: readonly LiveLine[], incoming: readonly LiveLine[]): LiveLine[] {
+  if (incoming.length === 0) return existing.slice();
+  const bySeq = new Map<number, LiveLine>();
+  for (const line of existing) bySeq.set(line.seq, line);
+  for (const line of incoming) bySeq.set(line.seq, line);
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+// Fallback contiguous watermark when server nextAfterSeq is absent: stops before any seq gap so unfilled lines are never skipped.
+function contiguousLiveSeq(lines: readonly LiveLine[], floor: number | null): number | null {
+  let cursor = floor;
+  let expected = (floor ?? -1) + 1;
+  for (const line of lines) {
+    if (line.seq < expected) continue;
+    if (line.seq > expected) break;
+    cursor = line.seq;
+    expected += 1;
+  }
+  return cursor;
+}
+
 export function MeetingLive({ meetingId, liveNotes, isRecorder }: { meetingId: string; liveNotes: boolean; isRecorder: boolean }) {
   if (!liveNotes || !isRecorder) return null;
   return <LivePane meetingId={meetingId} />;
@@ -69,8 +125,27 @@ export function MeetingLive({ meetingId, liveNotes, isRecorder }: { meetingId: s
 
 function LivePane({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.live');
+  const cursorRef = useRef<{ meetingId: string; lines: LiveLine[]; lastSeq: number | null }>({
+    meetingId,
+    lines: [],
+    lastSeq: null,
+  });
+  if (cursorRef.current.meetingId !== meetingId) {
+    cursorRef.current = { meetingId, lines: [], lastSeq: null };
+  }
+  const baseQuery = orpc.meetings.liveStatus.queryOptions({ input: { meetingId } });
   const status = useQuery({
-    ...orpc.meetings.liveStatus.queryOptions({ input: { meetingId } }),
+    ...baseQuery,
+    queryFn: async () => {
+      const afterSeq = cursorRef.current.lastSeq;
+      const next = await orpc.meetings.liveStatus.call(afterSeq === null ? { meetingId } : { meetingId, afterSeq });
+      const lines = afterSeq === null ? next.lines : mergeLiveLines(cursorRef.current.lines, next.lines);
+      const lastSeq = next.nextAfterSeq !== undefined ? next.nextAfterSeq : contiguousLiveSeq(lines, afterSeq);
+      if (cursorRef.current.meetingId === meetingId) {
+        cursorRef.current = { meetingId, lines, lastSeq };
+      }
+      return { ...next, lines };
+    },
     refetchInterval: (q) => (q.state.data && liveActive(q.state.data) ? LIVE_POLL_MS : false),
   });
   const refresh = () => {
@@ -135,7 +210,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
         {notice && (
           <div role="status" className="space-y-1" data-testid="live-notice">
             <p className="font-medium">{t(notice.key)}</p>
-            {notice.code && <p className="font-mono text-xs text-muted-foreground">{t('code', { code: notice.code })}</p>}
+            {notice.code && <p className="text-xs text-muted-foreground">{t(`codes.${liveFailureCodeOf(notice.code)}`)}</p>}
             <p className="text-xs text-muted-foreground">{t('recordingContinues')}</p>
           </div>
         )}
