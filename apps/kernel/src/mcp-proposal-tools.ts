@@ -41,7 +41,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_conversation_reply',
     title: 'Propose a reply to a customer',
     description:
-      'Proposes a reply to a customer in an inbox thread (conversationId from ludy_conversations_list; body: the exact text the customer will read; lastSeenSeq: the number of the last message you read, so a newer message refuses the reply; draftId and savedReplyId are optional). Customer-facing: write it as the organization would, in the customer\'s language, with no placeholders left. The platform\'s reply window and length limits apply when a person approves.' +
+      'Proposes a reply to a customer in an inbox thread (conversationId from ludy_conversations_list; body: the exact text the customer will read; lastSeenSeq: the number of the last message you read, so a newer message refuses the reply; draftId and savedReplyId are optional; ludy_saved_replies lists the business\'s own saved answers, and its id goes in savedReplyId when your reply is that text). Customer-facing: write it as the organization would, in the customer\'s language, with no placeholders left. The platform\'s reply window and length limits apply when a person approves.' +
       HOW,
   },
   {

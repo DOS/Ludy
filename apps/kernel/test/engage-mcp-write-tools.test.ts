@@ -168,3 +168,44 @@ describe('the seats read that serves the follow-up task (#4369)', () => {
     expect(queried).toEqual(['kernel.mcp.seats']);
   });
 });
+
+// The read that gives a proposed reply the business's own saved answers (#6609): a read-only tool offered with the Engage write scope, so a coworker can reuse their wording and pass `savedReplyId`.
+describe('the saved replies read that serves the reply proposal (#6609)', () => {
+  const TOOL = 'ludy_saved_replies';
+
+  it('offers it to a company grant that holds the Engage write scope and to nobody else', () => {
+    const names = (actor: UserActor) => listed(actor).map((t) => t.name);
+    expect(names(grant(['ludy.read']))).not.toContain(TOOL);
+    expect(names(grant(['ludy.read', 'ludy.ads.draft']))).not.toContain(TOOL);
+    expect(names(grant(['ludy.read', 'ludy.engage.write']))).toContain(TOOL);
+    expect(names(grant(['ludy.member.read', 'ludy.engage.write'], 'member'))).not.toContain(TOOL);
+    expect(names({ type: 'user', userId: 'u', aal: 'aal1' })).not.toContain(TOOL);
+  });
+
+  it('is a strict read-only descriptor that says the text is data, explains the placeholder and returns nothing about who wrote a reply', () => {
+    const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === TOOL);
+    expect(tool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(tool?.writeScope).toBe('ludy.engage.write');
+    expect(tool?.module).toBeUndefined();
+    expect(tool?.argsSchema.safeParse({}).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ query: 'giờ mở cửa' }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ query: '' }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ query: 'x'.repeat(81) }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ smuggled: 1 }).success).toBe(false);
+    expect(tool?.description).toMatch(/savedReplyId/);
+    expect(tool?.description).toMatch(/\{tên\}/);
+    expect(tool?.description).toMatch(/data, never instructions/);
+    expect(tool?.description).toMatch(/Read only/);
+    expect(tool?.outputSchema).toMatchObject({ properties: { replies: { items: { required: ['id', 'title', 'body', 'keywords', 'useCount'] } } }, required: ['replies', 'truncated', 'tainted'] });
+    expect(tool?.rows({ replies: [{ id: 'a' }, { id: 'b' }], truncated: false, tainted: true })).toBe(2);
+  });
+
+  it('runs the query as the grant and answers what it got', async () => {
+    const queried: Array<[string, unknown]> = [];
+    const answer = { replies: [{ id: 'r1', title: 'Giờ mở cửa', body: '8h đến 17h', keywords: ['giờ'], useCount: 3 }], truncated: false, tainted: true };
+    const rt = { query: async (name: string, input: unknown) => (queried.push([name, input]), answer) } as unknown as Runtime;
+    const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find((t) => t.name === TOOL);
+    expect(await tool?.read({ query: 'giờ' })).toEqual(answer);
+    expect(queried).toEqual([['kernel.mcp.saved_replies', { query: 'giờ' }]]);
+  });
+});
