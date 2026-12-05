@@ -38,6 +38,7 @@ import { minutesVersionCommands, minutesVersionQueries } from './minutes-version
 import { mcpMeetingsQueries } from './mcp.ts';
 import { seriesCommands, seriesQueries } from './series.ts';
 import { speakerCommands } from './speaker.ts';
+import { speakerGuessCommands, speakerGuessQueries } from './speaker-guess.ts';
 import { summaryCommands, summaryQueries } from './summary.ts';
 import { summaryReadyCommands } from './summary-ready.ts';
 import { summaryRunCommands, summaryRunQueries } from './summary-run.ts';
@@ -1272,6 +1273,7 @@ export const meetingsCommands = [
   ...labelSuggestCommands,
   ...summaryCommands,
   ...speakerCommands,
+  ...speakerGuessCommands,
   ...seriesCommands,
   ...minutesTemplateCommands,
   ...minutesVersionCommands,
@@ -1346,6 +1348,7 @@ export const meetingsQueries = [
   ...salesInsightQueries,
   ...labelSuggestQueries,
   ...summaryQueries,
+  ...speakerGuessQueries,
   ...seriesQueries,
   ...minutesTemplateQueries,
   ...minutesVersionQueries,

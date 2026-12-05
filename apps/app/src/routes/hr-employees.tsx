@@ -64,6 +64,10 @@ import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx'
 import { SeveranceCalculatorPanel } from '../components/hr-severance-panel.tsx';
 import { HrAddendumPanel, HrAssetsLedgerPanel, HrAssetsPanel, HrCareerTimelinePanel, countUnreturnedAssets } from '../components/hr-stage6c-panels.tsx';
 import { HrCertificatesWorkspace, HrEmployeeCertificatesPanel } from '../components/hr-certificates-panels.tsx';
+import {
+  HrEmployeeRecognitionDisciplinePanel,
+  HrRecognitionDisciplineWorkspace,
+} from '../components/hr-recognition-discipline-panels.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
 import { DependentRequestQueue, childAge18Status } from '../components/hr-dependents-cards.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
@@ -1914,6 +1918,7 @@ export function Detail({
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [certificatesOpen, setCertificatesOpen] = useState(false);
+  const [recognitionDisciplineOpen, setRecognitionDisciplineOpen] = useState(false);
   const [offboardingOpen, setOffboardingOpen] = useState(false);
   const [localRenewal, setLocalRenewal] = useState<{ employeeId: string; mode?: HrContractRenewalMode } | null>(null);
   const triggerRenewal = (targetId: string, mode?: HrContractRenewalMode) => {
@@ -2406,6 +2411,16 @@ export function Detail({
               variant="outline"
               size="sm"
               className="max-md:min-h-11"
+              aria-pressed={recognitionDisciplineOpen}
+              onClick={() => setRecognitionDisciplineOpen((v) => !v)}
+              data-testid="hr-recognition-discipline-toggle"
+            >
+              {t('recognitionDiscipline.toggle')}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
               onClick={() => setOffboardingOpen((v) => !v)}
               data-testid="hr-offboarding-toggle"
             >
@@ -2440,6 +2455,9 @@ export function Detail({
           {timelineOpen && <HrCareerTimelinePanel employeeId={e.id} />}
           {assetsOpen && <HrAssetsPanel employeeId={e.id} active={active} />}
           {certificatesOpen && <HrEmployeeCertificatesPanel employeeId={e.id} active={active} />}
+          {recognitionDisciplineOpen && (
+            <HrEmployeeRecognitionDisciplinePanel employeeId={e.id} active={active} />
+          )}
           {offboardingOpen && <HrOffboardingPanel employeeId={e.id} defaultEndedOn={e.endedOn} />}
         </div>
       )}
@@ -3114,6 +3132,7 @@ export function HrEmployeesPage() {
         <>
           <HrAssetsLedgerPanel onOpenEmployee={(id) => setOpen(id)} />
           <HrCertificatesWorkspace employees={allRows} entities={entities} />
+          <HrRecognitionDisciplineWorkspace employees={allRows} entities={entities} />
           <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
           <HrOkrPanel mode="manager" />
           <HrOneOnOnePanel mode="manager" />

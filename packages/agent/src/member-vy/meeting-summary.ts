@@ -151,10 +151,10 @@ export function hasContact(text: string): boolean {
   );
 }
 
-const oneLine = (value: string, max: number): string => value.replace(/\s+/g, ' ').trim().slice(0, max);
+export const oneLine = (value: string, max: number): string => value.replace(/\s+/g, ' ').trim().slice(0, max);
 
 // "[m:ss] Speaker: text", one line per segment.
-function clock(seconds: number): string {
+export function clock(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
   const h = Math.floor(whole / 3600);
   const m = Math.floor((whole % 3600) / 60);
@@ -179,7 +179,7 @@ function jsonObject(raw: string): unknown {
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 // "Nguyễn Văn Nam" and "nguyen van nam" are one name: no marks, lower case, single spaces (the same fold the module matches an attendee with).
-function plainName(text: string): string {
+export function plainName(text: string): string {
   return text
     .normalize('NFD')
     .replace(/\p{M}+/gu, '')

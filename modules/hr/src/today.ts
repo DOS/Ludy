@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
+  HR_DISCIPLINE_EXPUNGEMENT_NOTICE_DAYS,
   sortTodayItems,
   vietnamToday,
   zHrTodayAsk,
@@ -492,6 +493,40 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
   }
 
   if (parseIsoCalendarDate(todayVn) !== null) {
+    const expungeHorizonIso = addDaysLocalDate(todayVn, HR_DISCIPLINE_EXPUNGEMENT_NOTICE_DAYS);
+    const expungeAgg = await ctx.trx
+      .selectFrom('ludy_hr.employee_recognition_discipline as rd')
+      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+        join.onRef('e.org_id', '=', 'rd.org_id').onRef('e.id', '=', 'rd.employee_id'),
+      )
+      .select([
+        sql<number>`pg_catalog.count(*)::int`.as('total'),
+        sql<string | null>`pg_catalog.min(rd.expunged_after_on)::text`.as('earliest_due'),
+      ])
+      .where('rd.org_id', '=', ctx.orgId)
+      .where('rd.entry_kind', '=', 'discipline')
+      .where('rd.status', '=', 'active')
+      .where('rd.expunged_after_on', 'is not', null)
+      .where('rd.expunged_after_on', '<=', expungeHorizonIso)
+      .where('e.erased_at', 'is', null)
+      .where(legalEntityScopeSql('rd.legal_entity_id'))
+      .executeTakeFirst();
+
+    const expungeDueCount = Number(expungeAgg?.total ?? 0);
+    if (expungeDueCount > 0) {
+      const earliestExpunge = expungeAgg?.earliest_due ?? null;
+      items.push({
+        app: 'hr',
+        kind: 'deadline',
+        id: 'discipline-expungement-due',
+        title: hrTitle('disciplineExpungementDue', { count: expungeDueCount }),
+        count: expungeDueCount,
+        ...(earliestExpunge ? { dueAt: `${earliestExpunge}${HR_DUE_TIME}` } : {}),
+        severity: earliestExpunge && earliestExpunge <= todayVn ? 'warn' : 'info',
+        href: '/hr/employees',
+      });
+    }
+
     const horizonIso = addDaysLocalDate(todayVn, HR_CARRYOVER_EXPIRY_NOTICE_DAYS);
     const carryoverRows = await ctx.trx
       .selectFrom('ludy_hr.leave_carryover_entry as lce')

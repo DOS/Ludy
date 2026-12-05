@@ -108,6 +108,18 @@ function createStubRuntime() {
         text = JSON.stringify({ labels: ['Ke hoach ban hang'] });
       } else if (feature === 'meetings.word_lookalikes') {
         text = JSON.stringify({ tokens: ['Cơ rốp'] });
+      } else if (feature === 'meetings.speaker_guess') {
+        text = JSON.stringify({
+          guesses: [
+            {
+              label: 'Người nói 1',
+              suggestedName: 'Anh Minh',
+              confidence: 'high',
+              seconds: 2,
+              reason: 'Người nói tự giới thiệu tên Minh ở đầu cuộc họp.',
+            },
+          ],
+        });
       } else if (feature === 'meetings.open_points') {
         text = JSON.stringify({ points: [{ kind: 'question', text: 'Ai se gui bao cao truoc thu Sau?', second: 0 }] });
       } else if (feature === 'meetings.decision_conflict') {
@@ -684,6 +696,17 @@ function createStubRuntime() {
         checklist: [
           'Ưu tiên gia hạn chứng chỉ An toàn lao động nhóm 3 của E1 đã hết hạn ngày 2026-12-01.',
           'Lên lịch huấn luyện bổ sung cho 2 chứng chỉ sắp hết hạn trong 30 ngày.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrRecognitionDisciplineSummary: async () => ({
+      output: {
+        summary:
+          'Nhân sự P1 có 1 ghi nhận khen thưởng, 2 lời khen kudos và 1 quyết định khiển trách ban hành ngày 2026-10-01.',
+        checklist: [
+          'Đã ghi nhận ngày họp xử lý kỷ luật lao động theo Điều 122.',
+          'Kiểm tra mốc xóa kỷ luật 3 tháng vào ngày 2027-01-01 theo Điều 126.',
         ],
       },
       usage: zeroUsage,

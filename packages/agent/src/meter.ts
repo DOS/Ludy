@@ -182,6 +182,8 @@ export const AI_FEATURES = {
   'meetings.label_suggest': 'meetings',
   // The recorder's Vy suggesting up to five misheard look-alike tokens from the same draft transcript (#6190): one short foreground call over the draft, verified against exact transcript tokens, through their own meter.
   'meetings.word_lookalikes': 'meetings',
+  // The recorder's Vy guessing generic/unidentified speaker labels from draft transcript lines and known participants (#6565 Slice 2): one foreground call, tainted proposals only, through their own meter.
+  'meetings.speaker_guess': 'meetings',
   // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337): one foreground call, counts only stored, through the member's own meter.
   'meetings.quote_check': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
@@ -254,6 +256,8 @@ export const AI_FEATURES = {
   'hr.asset_clearance_summary': 'hr',
   // Ly's pseudonymized training & certificate compliance gap summary (#6408 Stage 10D S10-4): reads anonymized category counts and E1..En expiry flags only; zero PII or cert numbers.
   'hr.certificate_compliance_summary': 'hr',
+  // Ly's pseudonymized recognition note & Labor Code Arts. 122-126 procedural checklist helper (#6516 Stage 11D S11-4): reads alias P1 and factual counts/dates only; never recommends discipline punishment or bonus amounts.
+  'hr.recognition_discipline_summary': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

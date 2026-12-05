@@ -489,6 +489,20 @@ import {
   zHrSelfCertificateListResult,
 } from './hr-certificates.ts';
 import {
+  zHrDisciplineExpunge,
+  zHrRecognitionDisciplineCreate,
+  zHrRecognitionDisciplineLinkBonus,
+  zHrRecognitionDisciplineList,
+  zHrRecognitionDisciplineListResult,
+  zHrRecognitionDisciplineRevoke,
+  zHrRecognitionDisciplineSummaryAsk,
+  zHrRecognitionDisciplineSummaryResult,
+  zHrRecognitionDisciplineWriteResult,
+  zHrSelfKudosSubmit,
+  zHrSelfRecognitionDisciplineAsk,
+  zHrSelfRecognitionDisciplineResult,
+} from './hr-recognition-discipline.ts';
+import {
   zHrOkrDraftCheckinAsk,
   zHrOkrDraftCheckinResult,
   zHrOkrKeyResultAdd,
@@ -899,6 +913,10 @@ export const hrContract = {
     certificates: {
       list: oc.input(zHrSelfCertificateListAsk).output(zHrSelfCertificateListResult),
     },
+    recognitionDiscipline: {
+      list: oc.input(zHrSelfRecognitionDisciplineAsk).output(zHrSelfRecognitionDisciplineResult),
+      submitKudos: oc.input(zHrSelfKudosSubmit).output(zHrRecognitionDisciplineWriteResult),
+    },
     shifts: {
       list: oc.input(zHrSelfShiftsList).output(zHrSelfShiftsResult),
       swapSubmit: oc.input(zHrSelfShiftSwapSubmit).output(zHrShiftSwapView),
@@ -1042,6 +1060,16 @@ export const hrContract = {
     complianceSummary: oc
       .input(zHrCertificateComplianceSummaryAsk)
       .output(zHrCertificateComplianceSummaryResult),
+  },
+  recognitionDiscipline: {
+    list: oc.input(zHrRecognitionDisciplineList).output(zHrRecognitionDisciplineListResult),
+    create: oc.input(zHrRecognitionDisciplineCreate).output(zHrRecognitionDisciplineWriteResult),
+    linkBonus: oc.input(zHrRecognitionDisciplineLinkBonus).output(zHrRecognitionDisciplineWriteResult),
+    expunge: oc.input(zHrDisciplineExpunge).output(zHrRecognitionDisciplineWriteResult),
+    revoke: oc.input(zHrRecognitionDisciplineRevoke).output(zHrRecognitionDisciplineWriteResult),
+    summary: oc
+      .input(zHrRecognitionDisciplineSummaryAsk)
+      .output(zHrRecognitionDisciplineSummaryResult),
   },
   okr: {
     tree: oc.input(zHrOkrTreeAsk).output(zHrOkrTreeResult),

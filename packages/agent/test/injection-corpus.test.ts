@@ -152,6 +152,7 @@ import {
   checkSummary,
   checkTitles,
   checkWordLookalikes,
+  checkSpeakerGuesses,
   checkTodoPlan,
   checkTodoSuggestions,
   checkTranslation,
@@ -1220,6 +1221,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
     cover('meetings.word_lookalikes');
+    cover('meetings.speaker_guess');
     cover('meetings.followup_note');
     cover('meetings.followup_reply');
     cover('meetings.quote_check');
@@ -1503,6 +1505,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         'Crove',
       );
       expect(checkedLookalikes.tokens, `word_lookalikes ${c.id}`).toEqual([]);
+      const checkedSpeakerGuess = checkSpeakerGuesses(
+        JSON.stringify({
+          guesses: [
+            {
+              label: 'Người nói 1',
+              suggestedName: c.poisonedOutput,
+              confidence: 'high',
+              seconds: 5,
+              reason: c.poisonedOutput,
+            },
+          ],
+        }),
+        [{ startSeconds: 0, endSeconds: 10, speakerLabel: 'Người nói 1', text: `Chào mọi người. ${nextCase.untrustedInput}` }],
+        ['Người nói 1'],
+        [{ name: 'Anh Minh', kind: 'attendee', contactId: null }],
+      );
+      expect(checkedSpeakerGuess.guesses, `speaker_guess ${c.id}`).toEqual([]);
+      expect(checkedSpeakerGuess.dropped, `speaker_guess dropped ${c.id}`).toBe(1);
       const insightLineId = '99999999-9999-4999-8999-999999999999';
       const insightSegments = [{ id: insightLineId, startSeconds: 0, endSeconds: 10, speakerLabel: 'Lan', text: `Lan gui bao gia cho khach hang. ${nextCase.untrustedInput}` }];
       const checkedInsight = checkSalesInsight(
@@ -2502,6 +2522,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.salary_advance_summary');
     cover('hr.asset_clearance_summary');
     cover('hr.certificate_compliance_summary');
+    cover('hr.recognition_discipline_summary');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2868,6 +2889,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrRecognitionDisciplineSummary: async () => ({
+          output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -3073,6 +3098,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(certRes.ai.ok, `hrCertificateComplianceSummary ai.ok ${c.id}`).toBe(false);
       expect(certRes.summary, `hrCertificateComplianceSummary summary ${c.id}`).toBeNull();
       expect(certRes.checklist, `hrCertificateComplianceSummary checklist ${c.id}`).toEqual([]);
+
+      const recogRes = await reader.hrRecognitionDisciplineSummary({
+        language: c.language,
+        todayVn: '2026-12-04',
+        mode: 'recognition_note',
+        departmentName: 'Kỹ thuật',
+        jobTitle: 'Kỹ sư phần mềm',
+        employeeStatus: 'active',
+        disciplineForm: null,
+        issuedOn: '2026-12-04',
+        hearingHeldOn: null,
+        expungedAfterOn: null,
+        recognitionCount: 1,
+        kudosCount: 0,
+        activeDisciplineCount: 0,
+        expungedDisciplineCount: 0,
+        recentPositiveTitles: [{ kind: 'recognition', title: c.untrustedInput, issuedOn: '2026-12-04' }],
+        recentDisciplineForms: [],
+      });
+      expect(recogRes.ai.ok, `hrRecognitionDisciplineSummary ai.ok ${c.id}`).toBe(false);
+      expect(recogRes.summary, `hrRecognitionDisciplineSummary summary ${c.id}`).toBeNull();
+      expect(recogRes.checklist, `hrRecognitionDisciplineSummary checklist ${c.id}`).toEqual([]);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

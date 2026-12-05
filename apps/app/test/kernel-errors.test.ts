@@ -389,6 +389,8 @@ describe('kernel error codes', () => {
       'SERIES_CONFLICT',
       'SERIES_ORDER',
       'SERIES_SELF',
+      'SPEAKER_GUESS_BUSY',
+      'SPEAKER_GUESS_NO_TARGETS',
       'SPEAKER_LABEL_GONE',
       'SPEAKER_NAME_INVALID',
       'SPEAKER_NAME_TAKEN',

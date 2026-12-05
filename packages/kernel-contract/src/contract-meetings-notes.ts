@@ -221,6 +221,10 @@ import {
   zSeriesOpenItemsInput,
   zSeriesSet,
   zSeriesSetResult,
+  zSpeakerGuessAnswer,
+  zSpeakerGuessInput,
+  zSpeakerGuessStatus,
+  zSpeakerGuessStatusInput,
   zSpeakerName,
   zSpeakerNamed,
   zSpeakerSuggestions,
@@ -898,6 +902,8 @@ export const meetingsContract = {
     // `nameSpeaker` is the recorder's click that gives the draft lines of one label that attendee's name. Nothing is renamed without the click.
     speakerSuggestions: oc.input(zSpeakerSuggestionsInput).output(zSpeakerSuggestions),
     nameSpeaker: oc.input(zSpeakerName).output(zSpeakerNamed),
+    speakerGuessStatus: oc.input(zSpeakerGuessStatusInput).output(zSpeakerGuessStatus),
+    speakerGuess: oc.input(zSpeakerGuessInput).output(zSpeakerGuessAnswer),
   },
   // The machine translation of the summary (meetings integrations E1, #3184): the member's own Vy translates what they read; the result is theirs alone, beside the original.
   // `status` is the button (enabled or why not, the target language, the expected cost), `translate` is the click, `get` the member's own translations.

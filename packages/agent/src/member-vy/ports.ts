@@ -60,6 +60,7 @@ export type ModelFeature =
   | 'meetings.sales_insight'
   | 'meetings.label_suggest'
   | 'meetings.word_lookalikes'
+  | 'meetings.speaker_guess'
   | 'meetings.followup_note'
   | 'meetings.followup_reply'
   | 'meetings.deal_update'

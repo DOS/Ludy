@@ -26,6 +26,7 @@ export * from './meeting-notes-minutes.ts';
 export * from './meeting-sales-insight.ts';
 export * from './meeting-label-suggest.ts';
 export * from './meeting-word-lookalikes.ts';
+export * from './meeting-speaker-guess.ts';
 export * from './meeting-followup-note.ts';
 export * from './meeting-followup-reply.ts';
 export * from './meeting-quote-check.ts';

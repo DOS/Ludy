@@ -51,6 +51,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'hr.certificatesExpired', params: { count: 1 } },
   { key: 'hr.selfCertificatesExpiring', params: { count: 1 } },
   { key: 'hr.selfCertificatesExpired', params: { count: 1 } },
+  { key: 'hr.disciplineExpungementDue', params: { count: 2 } },
   { key: 'hr.leaveCarryoverExpiring', params: { count: 2 } },
   { key: 'hr.leaveCarryoverExpired', params: { count: 1 } },
   { key: 'hr.laborReport01Pli', params: { period: '2026', date: '2026-12-05' } },
