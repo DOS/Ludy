@@ -122,6 +122,7 @@ import {
 } from './crm-deals.ts';
 import {
   zBookingCancel,
+  zBookingCreate,
   zBookingDealChanged,
   zBookingDealLink,
   zBookingDealUnlink,
@@ -687,6 +688,7 @@ export const crmContract = {
   // the host cancels or moves one; the visitor is mailed.
   bookings: {
     list: oc.input(zBookingListQuery).output(z.array(zBookingItem)),
+    create: oc.input(zBookingCreate).output(z.object({ bookingId: z.string(), status: z.literal('confirmed'), startsAt: z.string(), endsAt: z.string() })),
     cancel: oc.input(zBookingCancel).output(z.object({ bookingId: z.string(), status: z.literal('cancelled') })),
     move: oc.input(zBookingMove).output(z.object({ bookingId: z.string(), startsAt: z.string() })),
     // Link a booking to a deal and take the link off (#3103); a person confirms Dy's suggestion with `linkDeal`. Neither mails anyone.

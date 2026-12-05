@@ -5,17 +5,19 @@
 // a person presses "Liên kết". On a confirmed booking that has not ended and has a deal, "Chuẩn bị cuộc hẹn" opens Dy's brief (#3115). Only people who read bookings see any of it; the server shows each person the bookings they may read.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BookingItem, MeetingBrief } from '@ludy/kernel-contract';
+import type { BookingItem, FilterAst, MeetingBrief } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
 import { BookingSuggestCard } from './booking-suggest.tsx';
 import { ErrorText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { visitorTimeZone } from '../lib/booking.ts';
+import { useDebounced } from '../lib/use-debounced.ts';
 import { whenOf } from '../routes/booking-page.tsx';
 
 const refreshBookings = () => {
@@ -114,13 +116,130 @@ function MeetingBriefPanel({ booking }: { booking: BookingItem }) {
   );
 }
 
-// The deal of a booking on the "Lịch hẹn" screen: its title, stage and "Gỡ liên kết"; or Dy's suggestions with "Liên kết", each a person's click.
-export function BookingDeal({ booking }: { booking: BookingItem }) {
+const DEAL_PICK_LIMIT = 15;
+const SEARCH_PAUSE_MS = 250;
+
+function ManualDealPicker({
+  when,
+  busy,
+  busyDealId,
+  onPick,
+}: {
+  when: string;
+  busy: boolean;
+  busyDealId: string | undefined;
+  onPick: (dealId: string, done: () => void) => void;
+}) {
   const t = useTranslations('bookings.deal');
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    if (!open && restoreFocus.current) {
+      restoreFocus.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [open]);
+  const term = useDebounced(search.trim(), SEARCH_PAUSE_MS);
+  const filters: FilterAst | undefined = term ? { v: 1, all: [{ field: 'search', op: 'contains', value: term }] } : undefined;
+  const deals = useQuery({
+    ...orpc.crm.deals.list.queryOptions({ input: { ...(filters ? { filters } : {}), limit: DEAL_PICK_LIMIT } }),
+    enabled: open,
+  });
+  const close = () => {
+    restoreFocus.current = true;
+    setOpen(false);
+    setSearch('');
+  };
+  if (!open) {
+    return (
+      <Button
+        ref={triggerRef}
+        type="button"
+        size="sm"
+        variant="outline"
+        aria-expanded={false}
+        aria-label={t('pickOpenOf', { when })}
+        data-testid="booking-deal-pick-open"
+        onClick={() => setOpen(true)}
+      >
+        {t('pickOpen')}
+      </Button>
+    );
+  }
+  const items = deals.data?.items ?? [];
+  return (
+    <div className="space-y-2 rounded-lg border border-border p-2 text-xs" data-testid="booking-deal-picker">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          type="search"
+          aria-label={t('pickSearch')}
+          placeholder={t('pickSearchPlaceholder')}
+          maxLength={100}
+          autoFocus
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="min-w-40 flex-1"
+          data-testid="booking-deal-pick-search"
+        />
+        <Button type="button" size="sm" variant="ghost" onClick={close} data-testid="booking-deal-pick-close">
+          {t('pickCancel')}
+        </Button>
+      </div>
+      <div aria-live="polite">
+        {deals.error ? (
+          <ErrorText>{errorMessage(deals.error)}</ErrorText>
+        ) : deals.isPending ? (
+          <p className="text-muted-foreground" role="status" data-testid="booking-deal-pick-loading">
+            {t('pickLoading')}
+          </p>
+        ) : items.length === 0 ? (
+          <p className="text-muted-foreground" data-testid="booking-deal-pick-empty">
+            {t('pickEmpty')}
+          </p>
+        ) : (
+          <ul className="space-y-1">
+            {items.map((d) => (
+              <li key={d.id}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-auto min-h-7 w-full justify-between gap-2 py-1 text-left max-md:min-h-11"
+                  loading={busy && busyDealId === d.id}
+                  disabled={busy}
+                  aria-label={t('linkOf', { title: d.title })}
+                  data-testid="booking-deal-pick-item"
+                  onClick={() =>
+                    onPick(d.id, () => {
+                      setOpen(false);
+                      setSearch('');
+                    })
+                  }
+                >
+                  <span className="truncate font-medium text-foreground">{d.title}</span>
+                  <span className="shrink-0 text-muted-foreground">{d.partyName}</span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// The deal of a booking on the "Lịch hẹn" screen: its title, stage and "Gỡ liên kết"; or Dy's suggestions with "Liên kết" and a manual org-deal picker, each a person's click.
+export function BookingDeal({ booking, canEdit = true }: { booking: BookingItem; canEdit?: boolean }) {
+  const t = useTranslations('bookings.deal');
+  const { locale } = useLocaleSetting();
+  const [zone] = useState(visitorTimeZone);
   const link = useMutation(orpc.crm.bookings.linkDeal.mutationOptions({ onSuccess: refreshBookings }));
   const unlink = useMutation(orpc.crm.bookings.unlinkDeal.mutationOptions({ onSuccess: refreshBookings }));
   const error = link.error ?? unlink.error;
-  if (!booking.deal && booking.dealSuggestions.length === 0) return null;
+  if (!booking.deal && !canEdit) return null;
+  const when = whenOf({ start: booking.startsAt, end: booking.endsAt }, zone, locale);
   return (
     <div className="mt-2 space-y-1" data-testid="booking-deal">
       {booking.deal ? (
@@ -132,39 +251,49 @@ export function BookingDeal({ booking }: { booking: BookingItem }) {
               {t('viaLink')}
             </Badge>
           )}
-          <Button
-            size="sm"
-            variant="ghost"
-            loading={unlink.isPending}
-            aria-label={t('unlinkOf', { title: booking.deal.title })}
-            data-testid="booking-deal-unlink"
-            onClick={() => unlink.mutate({ bookingId: booking.id })}
-          >
-            {t('unlink')}
-          </Button>
-        </p>
-      ) : (
-        booking.dealSuggestions.map((s) => (
-          // A suggestion nobody approved yet: the proposal badge and a dashed outline (DESIGN.md §3.1), though no model made it.
-          <div key={s.id} className="flex flex-wrap items-center gap-1 rounded-lg border border-dashed border-proposal/60 p-2 text-xs" data-testid="booking-deal-suggestion">
-            <Badge variant="proposal">{t('proposal')}</Badge>
-            <span className="text-foreground">{t('suggested', { title: s.title })}</span>
-            <span className="text-muted-foreground">
-              {s.stage} · {t(`match.${s.match}`)}
-            </span>
+          {canEdit && (
             <Button
               size="sm"
-              variant="outline"
-              loading={link.isPending && link.variables?.dealId === s.id}
-              disabled={link.isPending}
-              aria-label={t('linkOf', { title: s.title })}
-              data-testid="booking-deal-link"
-              onClick={() => link.mutate({ bookingId: booking.id, dealId: s.id })}
+              variant="ghost"
+              loading={unlink.isPending}
+              aria-label={t('unlinkOf', { title: booking.deal.title })}
+              data-testid="booking-deal-unlink"
+              onClick={() => unlink.mutate({ bookingId: booking.id })}
             >
-              {t('link')}
+              {t('unlink')}
             </Button>
-          </div>
-        ))
+          )}
+        </p>
+      ) : (
+        <>
+          {booking.dealSuggestions.map((s) => (
+            // A suggestion nobody approved yet: the proposal badge and a dashed outline (DESIGN.md §3.1), though no model made it.
+            <div key={s.id} className="flex flex-wrap items-center gap-1 rounded-lg border border-dashed border-proposal/60 p-2 text-xs" data-testid="booking-deal-suggestion">
+              <Badge variant="proposal">{t('proposal')}</Badge>
+              <span className="text-foreground">{t('suggested', { title: s.title })}</span>
+              <span className="text-muted-foreground">
+                {s.stage} · {t(`match.${s.match}`)}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                loading={link.isPending && link.variables?.dealId === s.id}
+                disabled={link.isPending}
+                aria-label={t('linkOf', { title: s.title })}
+                data-testid="booking-deal-link"
+                onClick={() => link.mutate({ bookingId: booking.id, dealId: s.id })}
+              >
+                {t('link')}
+              </Button>
+            </div>
+          ))}
+          <ManualDealPicker
+            when={when}
+            busy={link.isPending}
+            busyDealId={link.variables?.dealId}
+            onPick={(dealId, done) => link.mutate({ bookingId: booking.id, dealId }, { onSuccess: done })}
+          />
+        </>
       )}
       {/* Dy's brief for a confirmed booking that has not ended and has a deal: opened by a person, worked out when read, never stored. */}
       {booking.deal && booking.status === 'confirmed' && Date.parse(booking.endsAt) > Date.now() && <MeetingBriefPanel booking={booking} />}

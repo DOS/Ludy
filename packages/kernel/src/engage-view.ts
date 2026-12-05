@@ -122,7 +122,14 @@ async function bookingCreateAbout(trx: Transaction<Database>, orgId: string, p: 
   const eventTypeId = idOf(p.eventTypeId);
   if (!partyId && !eventTypeId) return [];
   const party = partyId
-    ? await trx.selectFrom('ludy_kernel.party').select(['name', 'email']).where('org_id', '=', orgId).where('id', '=', partyId).limit(1).executeTakeFirst()
+    ? await trx
+        .selectFrom('ludy_kernel.party')
+        .select(['name', 'email'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', partyId)
+        .where('duplicate_of', 'is', null)
+        .limit(1)
+        .executeTakeFirst()
     : undefined;
   const eventType = eventTypeId
     ? await trx.selectFrom('ludy_crm.event_type').select(['title']).where('org_id', '=', orgId).where('id', '=', eventTypeId).limit(1).executeTakeFirst()
