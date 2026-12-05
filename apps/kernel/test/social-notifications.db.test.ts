@@ -209,15 +209,15 @@ suite('social in-app notifications on PostgreSQL (#637)', () => {
   });
 
   // #6563: the channel layer also holds the connections of finance's apps, which are not Social channels. Social's "channel expired" notice opens Social's channels screen, so it would mislead for a bank feed
-  // or an e-invoice provider, which finance tells itself. A marketplace account has no finance notice yet, so Social's stays for it.
-  it('does not tell Social that a bank feed or an e-invoice provider expired, and still tells it for a Social channel and a marketplace account', async () => {
+  // or an e-invoice provider, which finance tells itself, and for an accounting integration (MISA AMIS, #6567), which is no Social channel. A marketplace account has no finance notice yet, so Social's stays for it.
+  it('does not tell Social that a bank feed, an e-invoice provider or a MISA AMIS accounting connection expired, and still tells it for a Social channel and a marketplace account', async () => {
     const o = await org();
     const expired = async (connectionId: string) => {
       await worker.execute('kernel.channel.mark_expired', { connectionId, reason: 'token_revoked' }, { actor: system, orgId: o.orgId });
       return admin(async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.channel.expired' AND payload->>'connection_id' = $2`, [o.orgId, connectionId])).rows);
     };
     const finance = new Map<string, { id: string; eventId: string }>();
-    for (const provider of ['bank_sandbox', 'bank_sepay', 'einvoice_sandbox']) {
+    for (const provider of ['bank_sandbox', 'bank_sepay', 'einvoice_sandbox', 'accounting_misa_amis', 'accounting_misa_asp']) {
       const id = await connection(o.orgId, o.owner, provider);
       const events = await expired(id);
       expect(events).toHaveLength(1);

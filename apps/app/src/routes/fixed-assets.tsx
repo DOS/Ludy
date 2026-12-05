@@ -19,6 +19,7 @@ import { groupAmount } from '../lib/amount-input.ts';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
+  canEnterFromLine,
   defaultAccounts,
   findDuplicateAsset,
   FIXED_ASSET_FORM_FIELDS,
@@ -368,14 +369,17 @@ function EndPanel({ asset, onClose }: { asset: FixedAsset; onClose: () => void }
 }
 
 // The purchase lines booked to an asset account (211, 213, 242) that the register does not know (#6641): without an entry nothing is depreciated and the cost stays in the books for good. Each line is entered
-// with one tap: the form is filled from the line and the person gives the months of use. Nothing is created for them. Shown only when there is a line to enter.
+// with one tap: the form is filled from the line and the person gives the months of use. Nothing is created for them. Shown only when there is a line to enter. A line of an adjustment invoice changes the cost of an asset that
+// is already there, so it is listed with a note and no entry button (#6654); the lines of a replacement that an earlier entry already covers are not listed, and a short note counts them.
 function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; onEnter: (line: UnregisteredAsset) => void }) {
   const t = useTranslations('fixedAssets');
   const f = useFormat();
   const entity = useChosenEntity();
   const unregistered = useQuery({ ...orpc.fixedAssets.unregistered.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const found = unregistered.data;
-  if (!found || found.total === 0) return null;
+  if (!found || (found.total === 0 && found.covered === 0)) return null;
+  const covered = found.covered > 0 ? <p className="text-xs text-muted-foreground" data-testid="covered-assets">{t('coveredNote', { count: found.covered })}</p> : null;
+  if (found.total === 0) return <div className="mb-4">{covered}</div>;
   return (
     <section aria-labelledby="unregistered-assets" className="mb-4 rounded-lg border border-warning/40 bg-warning/5 p-4" data-testid="unregistered-assets">
       <h2 id="unregistered-assets" className="text-sm font-medium text-foreground">
@@ -390,9 +394,14 @@ function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; onEnter: 
               <div className="text-xs text-muted-foreground">
                 {f.date(line.invoiceDate)} <span className="font-mono">{line.account}</span> <Badge variant="outline">{t(`kinds.${line.kind}`)}</Badge>
               </div>
+              {line.adjustment && (
+                <p className="mt-1 text-xs text-foreground" data-testid="adjustment-note">
+                  {t('adjustmentNote')}
+                </p>
+              )}
             </div>
             <span className="text-sm tabular-nums text-foreground">{f.money(line.amount)}</span>
-            {canEnter && (
+            {canEnter && canEnterFromLine(line) && (
               <Button type="button" variant="outline" className="min-h-11" onClick={() => onEnter(line)}>
                 {t('registerLine')}
               </Button>
@@ -401,6 +410,7 @@ function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; onEnter: 
         ))}
       </ul>
       {found.total > found.lines.length && <p className="mt-2 text-xs text-muted-foreground">{t('unregisteredMore', { count: found.total - found.lines.length })}</p>}
+      {covered && <div className="mt-2">{covered}</div>}
     </section>
   );
 }

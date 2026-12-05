@@ -60,6 +60,7 @@ import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entr
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
 import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
+import { customerBriefSummaryQuery } from './customer-brief-summary.ts';
 import { einvoiceConnectionCommands, einvoiceConnectionQueries } from './einvoice-connections.ts';
 import { marketplaceColumnsCommands, marketplaceColumnsQueries } from './marketplace-columns.ts';
 import { marketplaceConnectionCommands, marketplaceConnectionQueries } from './marketplace-connections.ts';
@@ -396,6 +397,7 @@ export const financeQueries = [
   financeQuarterSummaryQuery,
   partyInvoiceSummaryQuery,
   supplierBriefSummaryQuery,
+  customerBriefSummaryQuery,
   openingBalancePreview,
   vouchersList,
   openForeignInvoices,
