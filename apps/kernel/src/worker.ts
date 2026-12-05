@@ -7,7 +7,7 @@ import type { Database, Db } from '@ludy/db';
 import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type UsageLimits } from '@ludy/kernel';
-import { aiDocumentFailure, type AdsCampaignWriter, type ConversationWriter, type InvoiceReader } from '@ludy/agent';
+import { aiDocumentFailure, type AdsCampaignWriter, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, Publisher, Refresher } from '@ludy/channel';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import { REFRESH_SWEEP_MS, refreshChannels } from './channel-refresh.ts';
@@ -69,7 +69,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepCrmImports } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepBookingPrep, sweepCrmImports } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
@@ -128,6 +128,7 @@ import {
   sweepSignPendingKycWork,
   sweepSignPendingWork,
   sweepSignPreExpiryReminders,
+  sweepSignCadenceReminders,
   type SignCaReconcileJob,
   type SignEnvelopeDocumentInspectJob,
   type SignEnvelopeJob,
@@ -883,6 +884,8 @@ export interface WorkerDeps {
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
   // AI (a request is settled as none with the code AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
+  // Dy's words before a customer booking (#6512): the model that writes a short summary and points from a contact's deal facts; null prepares every booking as facts alone.
+  bookingBriefReader?: Pick<InboxReader, 'meetingBrief'> | null;
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
   // null runs without AI (cron unscheduled, no runs or writes).
   meetingsBriefWriter?: MeetingsBriefWriter | null;
@@ -1783,9 +1786,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (raised > 0) console.log(`[crm-deal-stale] raised ${raised} next steps in ${orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmDealStale, CRM_DEAL_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // Dy's brief before a customer booking (#6512): every 15 minutes, the confirmed bookings with a known contact that start within 18 hours, in the orgs that turned it on. A missed tick needs
+    // no catch-up: the next one finds what is due, and each booking is prepared once per start time.
+    await boss.work(QUEUES.crmBookingPrep, { batchSize: 1 }, async () => {
+      const { orgs, prepared } = await sweepBookingPrep({ runtime: deps.runtime, workerDb: deps.workerDb, reader: deps.bookingBriefReader ?? null, meter: deps.bookingBriefReader ? aiMeter : null });
+      if (prepared > 0) console.log(`[crm-booking-prep] prepared ${prepared} bookings in ${orgs} orgs`);
+    });
+    await boss.schedule(QUEUES.crmBookingPrep, CRM_BOOKING_PREP_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.crmImportExpire);
     await dropCron(QUEUES.crmDealStale);
+    await dropCron(QUEUES.crmBookingPrep);
   }
 
   // Meetings transcription (#2578, M4b): one job per run the recorder started, never retried by the queue (a retry would send the audio again).
@@ -1986,6 +1997,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (reminded.remindedSigners > 0) {
           console.log(
             `[sign-pre-expiry-remind] envelopes=${reminded.envelopes} signers=${reminded.remindedSigners} queued=${reminded.queuedEmails} suppressed=${reminded.suppressedEmails}`,
+          );
+        }
+      } catch (error) {
+        failure ??= error;
+      }
+      try {
+        const cadence = await sweepSignCadenceReminders({ workerDb: deps.workerDb, runtime: deps.runtime });
+        if (cadence.remindedSigners > 0) {
+          console.log(
+            `[sign-cadence-remind] envelopes=${cadence.envelopes} signers=${cadence.remindedSigners} queued=${cadence.queuedEmails} suppressed=${cadence.suppressedEmails}`,
           );
         }
       } catch (error) {
@@ -2864,11 +2885,32 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   }
 
   // In-app notifications of the kernel and finance (#671): the module's dispatch reads the event from the outbox.
-  await boss.work<AgentDispatchJob & { type: string; bankFeedConnectionId?: string }>(QUEUES.notify, { batchSize: 1 }, async ([job]) => {
+  await boss.work<AgentDispatchJob & { type: string; bankFeedConnectionId?: string; financeConnectionNotice?: boolean }>(QUEUES.notify, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
+    // The expiry of an e-invoice provider connection (#6557): finance's own dispatch of the event, as the bank feed branch below does for its expiry.
+    if (job.data.financeConnectionNotice === true) {
+      if (!deps.runtime.installed('finance')) return;
+      try {
+        await deps.runtime.execute('finance.notification.dispatch', { eventId: job.data.eventId }, { actor: { type: 'system', component: 'kernel.notify' }, orgId: job.data.orgId });
+      } catch (error) {
+        // Finance switched off for the org since the event: nothing to tell.
+        if (moduleOffOf(error) === null) throw error;
+      }
+      return;
+    }
     if (typeof job.data.bankFeedConnectionId === 'string') {
       if (!deps.runtime.installed('finance')) return;
       await pruneBankFeedListings({ runtime: deps.runtime }, { orgId: job.data.orgId, connectionId: job.data.bankFeedConnectionId });
+      // An expired bank feed also tells the owners and admins (#6549): the kernel's dispatch of `kernel.channel.expired` tells ad providers only, so finance's own dispatch reads the same event.
+      // A disconnect is a person's own act and tells nobody. A retry of this job writes nothing twice (one notice per member and event).
+      if (job.data.type === 'kernel.channel.expired') {
+        try {
+          await deps.runtime.execute('finance.notification.dispatch', { eventId: job.data.eventId }, { actor: { type: 'system', component: 'kernel.notify' }, orgId: job.data.orgId });
+        } catch (error) {
+          // Finance switched off for the org since the event: nothing to tell.
+          if (moduleOffOf(error) === null) throw error;
+        }
+      }
       return;
     }
     // The wake-up of an AI app for the minutes of an org-visible meeting (#3803): stored and handed to the wake queue here, by the worker (a module cannot build the signed body).
@@ -4148,6 +4190,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   },
                   {
                     singletonKey: jobKey(row.org_id, QUEUES.notify, `bank-feed-prune:${row.event_id}`),
+                    retryLimit: NOTIFY_RETRY_LIMIT,
+                    retryDelay: 20,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              // An e-invoice provider connection that expired (its credential refused, or the member who connected it left; #6557): finance's dispatch tells the owners and admins. The kernel's own dispatch
+              // of `kernel.channel.expired` tells ad providers only and the bank feed branch above is for `bank_*`, so this is its own route. Ids only in the job; a retry writes nothing twice.
+              if (
+                finance &&
+                row.type === 'kernel.channel.expired' &&
+                typeof row.payload.provider === 'string' &&
+                String(row.payload.provider).startsWith('einvoice_') &&
+                typeof row.payload.connection_id === 'string'
+              ) {
+                await boss.send(
+                  QUEUES.notify,
+                  { orgId: row.org_id, eventId: row.event_id, type: row.type, financeConnectionNotice: true } satisfies AgentDispatchJob & {
+                    type: string;
+                    financeConnectionNotice?: boolean;
+                  },
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.notify, `einvoice-expired:${row.event_id}`),
                     retryLimit: NOTIFY_RETRY_LIMIT,
                     retryDelay: 20,
                     retryBackoff: true,

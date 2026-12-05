@@ -47,6 +47,8 @@ import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
+import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
+import { SignSmartRemindDialog } from '../components/sign/sign-smart-remind-dialog.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { SignerPanel, type AddSignerFormInput } from '../components/sign/signer-panel.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
@@ -106,6 +108,11 @@ import {
 } from '../lib/sign-fields.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard, rememberSignToken } from '../lib/sign-hash.ts';
 import { extractPdfPagesText } from '../lib/sign-pdf.ts';
+import {
+  canEditEnvelopeCadence,
+  getEligibleEmailRemindSigners,
+  isSignerStalledAfterReminders,
+} from '../lib/sign-reminders.ts';
 import { toast } from '../lib/toast.ts';
 
 export type ResolveDetailDocxWarningsResult =
@@ -515,6 +522,8 @@ export function SignEnvelopeDetailPage() {
   const [expiresAtInput, setExpiresAtInput] = useState('');
   const [autoRemindInput, setAutoRemindInput] = useState(true);
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
+  const [smartRemindOpen, setSmartRemindOpen] = useState(false);
+  const [smartRemindSignerId, setSmartRemindSignerId] = useState<string | null>(null);
   const [followupOpen, setFollowupOpen] = useState(false);
   const [revisionOpen, setRevisionOpen] = useState(false);
   const [vyOpen, setVyOpen] = useState(false);
@@ -699,6 +708,31 @@ export function SignEnvelopeDetailPage() {
       (envelope.status === 'sent' || envelope.status === 'in_progress') &&
       meQuery.data &&
       (roleHere === 'owner' || roleHere === 'admin' || (currentUserId !== null && envelope.createdBy === currentUserId)),
+  );
+  const eligibleEmailSigners = useMemo(() => getEligibleEmailRemindSigners(signers), [signers]);
+  const hasStalledSigner = useMemo(
+    () =>
+      Boolean(
+        envelope &&
+          signers.some((s) =>
+            isSignerStalledAfterReminders(s, {
+              status: envelope.status,
+              autoRemindCadenceEnabled: envelope.autoRemindCadenceEnabled,
+              reminderMaxCount: envelope.reminderMaxCount,
+            }),
+          ),
+      ),
+    [envelope, signers],
+  );
+  const canEditCadence = Boolean(
+    envelope &&
+      canChangeDraft &&
+      canEditEnvelopeCadence({
+        role: roleHere,
+        currentUserId,
+        createdBy: envelope.createdBy,
+        status: envelope.status,
+      }),
   );
 
   useEffect(() => {
@@ -1093,6 +1127,47 @@ export function SignEnvelopeDetailPage() {
     mutationFn: () => signApi.acknowledgeDecline(id),
     onSuccess: async () => {
       toast(t('actions.declineAcknowledgedToast'));
+      await invalidateAll();
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  const saveCadenceMutation = useMutation({
+    mutationFn: async (input: {
+      autoRemindCadenceEnabled: boolean;
+      reminderFirstDays: number;
+      reminderRepeatDays: number;
+      reminderMaxCount: number;
+      reminderCustomNote: string | null;
+    }) =>
+      signApi.setEnvelopeReminderSchedule({
+        envelopeId: id,
+        ...input,
+        ...(envelope?.version !== undefined ? { expectedVersion: envelope.version } : {}),
+      }),
+    onSuccess: async (res) => {
+      syncMetaBaseVersion(res.version);
+      toast(t('reminders.envelope.savedToast'));
+      await invalidateAll();
+    },
+    onError: async (err) => {
+      toast(errorMessage(err), 'error');
+      const fresh = await detailQuery.refetch();
+      if (fresh.data) {
+        metaBaseVersionRef.current = fresh.data.envelope.version;
+      }
+    },
+  });
+
+  const smartRemindMutation = useMutation({
+    mutationFn: (input: { signerId?: string | undefined; subject: string | null; message: string | null }) =>
+      signApi.remindEnvelope(id, input.signerId, {
+        subject: input.subject,
+        message: input.message,
+      }),
+    onSuccess: async (res) => {
+      toast(t('reminders.smartRemind.sentToast', { count: res.remindedSignerIds.length }));
+      setSmartRemindOpen(false);
       await invalidateAll();
     },
     onError: (err) => toast(errorMessage(err), 'error'),
@@ -1749,13 +1824,14 @@ export function SignEnvelopeDetailPage() {
     }
   };
 
+  const openSmartRemindDialog = (signerId: string | null = null) => {
+    smartRemindMutation.reset();
+    setSmartRemindSignerId(signerId);
+    setSmartRemindOpen(true);
+  };
+
   const handleRemindSigner = async (signerId: string) => {
-    try {
-      await signApi.remindEnvelope(id, signerId);
-      toast(t('actions.remindedToast'));
-    } catch (err) {
-      toast(errorMessage(err), 'error');
-    }
+    openSmartRemindDialog(signerId);
   };
 
   const [downloadingDossierZip, setDownloadingDossierZip] = useState(false);
@@ -1926,6 +2002,19 @@ export function SignEnvelopeDetailPage() {
             {canVoid && (envelope.status === 'sent' || envelope.status === 'in_progress') ? (
               <Button type="button" variant="destructive" onClick={() => setVoidDialogOpen(true)}>
                 {t('actions.void')}
+              </Button>
+            ) : null}
+            {canRemind &&
+            (envelope.status === 'sent' || envelope.status === 'in_progress') &&
+            eligibleEmailSigners.length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => openSmartRemindDialog(null)}
+                data-testid="sign-smart-remind-open-btn"
+              >
+                {t('reminders.smartRemind.openButton')}
               </Button>
             ) : null}
             {canCreateFollowup ? (
@@ -2125,6 +2214,8 @@ export function SignEnvelopeDetailPage() {
             envelopeStatus={envelope.status}
             canEditDraft={canEditDraft}
             routingMode={envelope.routingMode}
+            autoRemindCadenceEnabled={envelope.autoRemindCadenceEnabled}
+            reminderMaxCount={envelope.reminderMaxCount}
             signers={signers}
             activeSignerId={activeSignerId}
             busy={updateMetaMutation.isPending}
@@ -2573,6 +2664,30 @@ export function SignEnvelopeDetailPage() {
             fields={draftFields}
             onDownloadFile={(fileId, filename) => handleDownload(fileId, filename)}
           />
+
+          {envelope.status === 'draft' ||
+          envelope.status === 'sent' ||
+          envelope.status === 'in_progress' ||
+          Boolean(envelope.autoRemindCadenceEnabled) ? (
+            <SignEnvelopeCadenceCard
+              envelopeId={envelope.id}
+              envelopeStatus={envelope.status}
+              autoRemindCadenceEnabled={envelope.autoRemindCadenceEnabled}
+              reminderFirstDays={envelope.reminderFirstDays}
+              reminderRepeatDays={envelope.reminderRepeatDays}
+              reminderMaxCount={envelope.reminderMaxCount}
+              reminderCustomNote={envelope.reminderCustomNote}
+              canEdit={canEditCadence}
+              hasStalledSigner={hasStalledSigner}
+              canManualRemind={canRemind && eligibleEmailSigners.length > 0}
+              onOpenSmartRemind={() => openSmartRemindDialog(null)}
+              saving={saveCadenceMutation.isPending}
+              saveError={saveCadenceMutation.error}
+              onSave={async (input) => {
+                await saveCadenceMutation.mutateAsync(input);
+              }}
+            />
+          ) : null}
 
           {envelope.status === 'completed' &&
           envelope.sealStatus === 'sealed' &&
@@ -3125,25 +3240,38 @@ export function SignEnvelopeDetailPage() {
                   <div className="space-y-1.5 border-t pt-2">
                     <p className="font-medium text-foreground">{t('evidence.eventsHeading')}</p>
                     <ul className="max-h-60 space-y-1.5 overflow-y-auto">
-                      {eventsQuery.data.events.map((ev) => (
-                        <li key={ev.id} className="rounded border bg-card px-2 py-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono text-[11px] font-medium">{ev.eventType}</span>
-                              {ev.hostUserId ? (
-                                <Badge variant="outline" className="text-[10px]">
-                                  {t('evidence.inPersonHostBadge')}
-                                </Badge>
-                              ) : null}
+                      {eventsQuery.data.events.map((ev) => {
+                        const eventLabel =
+                          ev.eventType === 'signer_auto_reminded' ||
+                          ev.eventType === 'reminder_schedule_updated' ||
+                          ev.eventType === 'signer_reminded'
+                            ? t(`evidence.events.${ev.eventType}`)
+                            : ev.eventType;
+                        return (
+                          <li key={ev.id} className="rounded border bg-card px-2 py-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className="text-[11px] font-medium text-foreground [overflow-wrap:anywhere]"
+                                  data-testid={`sign-event-label-${ev.eventType}`}
+                                >
+                                  {eventLabel}
+                                </span>
+                                {ev.hostUserId ? (
+                                  <Badge variant="outline" className="text-[10px]">
+                                    {t('evidence.inPersonHostBadge')}
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <span className="text-[11px] text-muted-foreground">#{ev.seq}</span>
                             </div>
-                            <span className="text-[11px] text-muted-foreground">#{ev.seq}</span>
-                          </div>
-                          <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                            <span className="truncate">{ev.actorLabel ?? ev.actorType}</span>
-                            <span>{f.dateTime(ev.occurredAt)}</span>
-                          </div>
-                        </li>
-                      ))}
+                            <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                              <span className="truncate">{ev.actorLabel ?? ev.actorType}</span>
+                              <span>{f.dateTime(ev.occurredAt)}</span>
+                            </div>
+                          </li>
+                        );
+                      })}
                     </ul>
                   </div>
                 ) : null}
@@ -3152,6 +3280,26 @@ export function SignEnvelopeDetailPage() {
           ) : null}
         </div>
       </div>
+
+      {smartRemindOpen ? (
+        <SignSmartRemindDialog
+          open={smartRemindOpen}
+          onOpenChange={(open) => {
+            setSmartRemindOpen(open);
+            if (!open) {
+              smartRemindMutation.reset();
+              setSmartRemindSignerId(null);
+            }
+          }}
+          envelopeId={envelope.id}
+          docTitle={envelope.title}
+          signers={signers}
+          initialSignerId={smartRemindSignerId}
+          sending={smartRemindMutation.isPending}
+          sendError={smartRemindMutation.error}
+          onSend={async (input) => smartRemindMutation.mutateAsync(input)}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={sendDialogOpen}

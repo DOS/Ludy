@@ -36,7 +36,7 @@ export async function recordLivePiece(
   ctx: CommandContext,
   input: MeetingLiveChunk,
   userId: string,
-  gate: { check?: (meeting: LivePieceMeeting) => void; before?: () => Promise<void> },
+  gate: { check?: (meeting: LivePieceMeeting) => void; before?: () => Promise<void>; allowWithoutLiveNotes?: boolean },
 ): Promise<MeetingLiveChunkRecorded> {
   const meeting = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
@@ -57,8 +57,10 @@ export async function recordLivePiece(
   if (!meeting || (meeting.text_day !== null && meeting.text_day <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
   gate.check?.(meeting);
-  // Off unless the recorder ticked it at the consent step: a meeting that did not accepts no piece, whoever asks.
-  if (!meeting.live_notes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+  // Off unless the recorder ticked it at the consent step (or the meeting bot is recording audio without live notes); browser/extension pieces still require live_notes.
+  if (!gate.allowWithoutLiveNotes && !meeting.live_notes) {
+    throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+  }
   // No audio without the record of who told the participants (ADR-0047 point 6). The columns cannot be null, so the check reads what a record is: confirmed by the
   // recorder, with a notice version.
   if (meeting.consent_confirmed_by !== meeting.recorder_user_id || meeting.consent_notice_version.trim() === '') {

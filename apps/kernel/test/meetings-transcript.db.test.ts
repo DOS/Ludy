@@ -439,4 +439,215 @@ suite('the meeting transcript (#2578, M4a)', () => {
     expect(updated.text).toBe('Email mới demo@example.com trước thứ sáu');
     expect(updated.corrected).toBe(true);
   });
+
+  it('merges adjacent draft lines, keeps timestamps, guards speaker differences and chapters, and audits ids only (#6565)', async () => {
+    const meetingId = await newMeeting('Họp gộp dòng bản ghi');
+    await storeDraft('recorder', meetingId, [
+      segment(0.5, 4.2, 'Chào anh Nam,', 'Anh Minh'),
+      segment(4.2, 8.9, 'bên em gửi báo giá mới.', 'Anh Minh'),
+      segment(9.0, 15.0, 'Cảm ơn Minh nhé.', 'Anh Nam'),
+    ]);
+    const initial = await rows(meetingId);
+    expect(initial).toHaveLength(3);
+
+    // Non-recorder and system/agent actors are refused.
+    expect((await rpc('meetings/transcript/mergeLines', 'attendee', { meetingId, firstSegmentId: initial[0]!.id, secondSegmentId: initial[1]!.id })).status).toBe(403);
+    await expect(
+      runtime.execute(
+        'meetings.transcript.merge_lines',
+        { meetingId, firstSegmentId: initial[0]!.id, secondSegmentId: initial[1]!.id },
+        { actor: { type: 'system', component: 'kernel.agent' } as never, orgId },
+      ),
+    ).rejects.toThrow();
+
+    // Non-adjacent (0 -> 2), reversed (1 -> 0), and identical IDs are refused.
+    const nonAdj = await rpc('meetings/transcript/mergeLines', 'recorder', { meetingId, firstSegmentId: initial[0]!.id, secondSegmentId: initial[2]!.id });
+    expect(nonAdj.status).toBe(409);
+    expect(nonAdj.body.code).toBe('TRANSCRIPT_MERGE_NOT_ADJACENT');
+    const reversed = await rpc('meetings/transcript/mergeLines', 'recorder', { meetingId, firstSegmentId: initial[1]!.id, secondSegmentId: initial[0]!.id });
+    expect(reversed.status).toBe(409);
+    expect(reversed.body.code).toBe('TRANSCRIPT_MERGE_NOT_ADJACENT');
+    expect((await rpc('meetings/transcript/mergeLines', 'recorder', { meetingId, firstSegmentId: initial[0]!.id, secondSegmentId: initial[0]!.id })).status).toBe(400);
+
+    // Published segments and missing/cross-org segments are refused cleanly.
+    const pubId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         VALUES ($1, $2, $3, 100, 110, 'Anh Minh', 'Đã công bố', 'published')`,
+        [orgId, pubId, meetingId],
+      ),
+    );
+    const pubRefusal = await rpc('meetings/transcript/mergeLines', 'recorder', { meetingId, firstSegmentId: initial[2]!.id, secondSegmentId: pubId });
+    expect(pubRefusal.status).toBe(409);
+    expect(pubRefusal.body.code).toBe('TRANSCRIPT_NOT_DRAFT');
+    const missingRefusal = await rpc('meetings/transcript/mergeLines', 'recorder', { meetingId, firstSegmentId: initial[0]!.id, secondSegmentId: randomUUID() });
+    expect(missingRefusal.status).toBe(404);
+    expect(missingRefusal.body.code).toBe('TRANSCRIPT_SEGMENT_NOT_FOUND');
+
+    // Adjacent same-speaker merge succeeds and preserves first.startSeconds -> second.endSeconds.
+    const mergedSame = await rpc('meetings/transcript/mergeLines', 'recorder', { meetingId, firstSegmentId: initial[0]!.id, secondSegmentId: initial[1]!.id });
+    expect(mergedSame.status).toBe(200);
+    expect(mergedSame.body).toMatchObject({
+      meetingId,
+      removedSegmentIds: [initial[0]!.id, initial[1]!.id],
+      startSeconds: 0.5,
+      endSeconds: 8.9,
+      speakerLabel: 'Anh Minh',
+      text: 'Chào anh Nam, bên em gửi báo giá mới.',
+    });
+    const mergedId = String(mergedSame.body.mergedSegmentId);
+
+    // Audit records IDs only, never transcript text or speaker labels.
+    const mergeAudits = await auditOf('meetings.transcript.merge_lines');
+    const succeededForMerged = mergeAudits.filter((row) => row.detail.mergedSegmentId === mergedId);
+    expect(succeededForMerged).toHaveLength(1);
+    expect(succeededForMerged[0]!.detail).toMatchObject({ meetingId, mergedSegmentId: mergedId, removedSegmentIds: [initial[0]!.id, initial[1]!.id] });
+    for (const row of mergeAudits) {
+      expect(JSON.stringify(row.detail)).not.toContain('báo giá');
+      expect(JSON.stringify(row.detail)).not.toContain('Anh Minh');
+    }
+
+    // Draft chapter anchored on second segment's startSeconds (9) refuses merge cleanly.
+    const savedChapter = await rpc('meetings/results/chaptersSave', 'recorder', {
+      meetingId,
+      chapters: [{ title: 'Phần tiếp theo', startSeconds: 9 }],
+    });
+    expect(savedChapter.status).toBe(200);
+    const chapterBlocked = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId,
+      firstSegmentId: mergedId,
+      secondSegmentId: initial[2]!.id,
+      confirmDifferentSpeaker: true,
+    });
+    expect(chapterBlocked.status).toBe(409);
+    expect(chapterBlocked.body.code).toBe('TRANSCRIPT_MERGE_CHAPTER_ANCHOR');
+
+    // Moving chapter to the first line's startSeconds (0) allows merging; different speakers require confirmDifferentSpeaker: true.
+    expect((await rpc('meetings/results/chaptersSave', 'recorder', { meetingId, chapters: [{ title: 'Mở đầu', startSeconds: 0 }] })).status).toBe(200);
+    const diffSpeakerBlocked = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId,
+      firstSegmentId: mergedId,
+      secondSegmentId: initial[2]!.id,
+    });
+    expect(diffSpeakerBlocked.status).toBe(409);
+    expect(diffSpeakerBlocked.body.code).toBe('TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS');
+
+    const diffSpeakerMerged = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId,
+      firstSegmentId: mergedId,
+      secondSegmentId: initial[2]!.id,
+      confirmDifferentSpeaker: true,
+    });
+    expect(diffSpeakerMerged.status).toBe(200);
+    expect(diffSpeakerMerged.body).toMatchObject({
+      startSeconds: 0.5,
+      endSeconds: 15,
+      speakerLabel: 'Anh Minh',
+      text: 'Chào anh Nam, bên em gửi báo giá mới. Cảm ơn Minh nhé.',
+    });
+
+    // Imported (non-ludy) draft segments merge cleanly while preserving source and taint.
+    const importMeetingId = await newMeeting('Họp nhập Google Meet');
+    const impA = randomUUID();
+    const impB = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage, tainted, source)
+         VALUES ($1, $2, $4, 0, 3, 'Khách', 'Đoạn một', 'draft', true, 'google_meet'),
+                ($1, $3, $4, 3, 6, 'Khách', 'đoạn hai', 'draft', true, 'google_meet')`,
+        [orgId, impA, impB, importMeetingId],
+      ),
+    );
+    const mergedImp = await rpc('meetings/transcript/mergeLines', 'recorder', { meetingId: importMeetingId, firstSegmentId: impA, secondSegmentId: impB });
+    expect(mergedImp.status).toBe(200);
+    const impAfter = await admin((c) =>
+      c.query<{ text: string; source: string; tainted: boolean; corrected: boolean }>(
+        `SELECT text, source, tainted, corrected FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'`,
+        [importMeetingId],
+      ),
+    );
+    expect(impAfter.rows).toEqual([{ text: 'Đoạn một đoạn hai', source: 'google_meet', tainted: true, corrected: true }]);
+
+    // Exceeding TRANSCRIPT_TEXT_MAX (4000) is refused.
+    const longMeetingId = await newMeeting('Họp dòng quá dài');
+    await storeDraft('recorder', longMeetingId, [segment(0, 5, 'a'.repeat(2500)), segment(5, 10, 'b'.repeat(2500))]);
+    const longRows = await rows(longMeetingId);
+    const tooLong = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId: longMeetingId,
+      firstSegmentId: longRows[0]!.id,
+      secondSegmentId: longRows[1]!.id,
+    });
+    expect(tooLong.status).toBe(422);
+    expect(tooLong.body.code).toBe('TRANSCRIPT_TEXT_TOO_LONG');
+
+    // Draft chapter anchored on second segment's start floor (9) still blocks merging A(0.5) and B(9.0) even when C(9.4) shares floor 9.
+    const sharedFloorMeetingId = await newMeeting('Họp cùng giây mốc chương');
+    await storeDraft('recorder', sharedFloorMeetingId, [
+      segment(0.5, 4.0, 'Đoạn A', 'Anh Minh'),
+      segment(9.0, 9.3, 'Đoạn B', 'Anh Minh'),
+      segment(9.4, 12.0, 'Đoạn C', 'Anh Minh'),
+    ]);
+    const sharedRows = await rows(sharedFloorMeetingId);
+    expect((await rpc('meetings/results/chaptersSave', 'recorder', {
+      meetingId: sharedFloorMeetingId,
+      chapters: [{ title: 'Mục lúc giây 9', startSeconds: 9 }],
+    })).status).toBe(200);
+    const sharedBlocked = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId: sharedFloorMeetingId,
+      firstSegmentId: sharedRows[0]!.id,
+      secondSegmentId: sharedRows[1]!.id,
+    });
+    expect(sharedBlocked.status).toBe(409);
+    expect(sharedBlocked.body.code).toBe('TRANSCRIPT_MERGE_CHAPTER_ANCHOR');
+
+    // Draft chapter anchored between (firstFloor, secondFloor) e.g. at second 5 when merging A(0.5) and B(9.0) is also blocked.
+    const midChapterMeetingId = await newMeeting('Họp mốc chương giữa hai dòng');
+    await storeDraft('recorder', midChapterMeetingId, [
+      segment(0.5, 4.0, 'Đoạn đầu', 'Anh Minh'),
+      segment(9.0, 12.0, 'Đoạn cuối', 'Anh Minh'),
+    ]);
+    const midRows = await rows(midChapterMeetingId);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.meeting_chapter (org_id, meeting_id, stage, position, title, start_seconds)
+         VALUES ($1, $2, 'draft', 1, 'Mục giữa khoảng', 5)`,
+        [orgId, midChapterMeetingId],
+      ),
+    );
+    const midBlocked = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId: midChapterMeetingId,
+      firstSegmentId: midRows[0]!.id,
+      secondSegmentId: midRows[1]!.id,
+    });
+    expect(midBlocked.status).toBe(409);
+    expect(midBlocked.body.code).toBe('TRANSCRIPT_MERGE_CHAPTER_ANCHOR');
+
+    // Mixed source provenance does not attach a ludy source_run_id onto a google_meet merged segment.
+    const mixedMeetingId = await newMeeting('Họp trộn nguồn');
+    const mixA = randomUUID();
+    const mixB = randomUUID();
+    const fakeRunId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage, tainted, source, source_run_id)
+         VALUES ($1, $2, $4, 0, 3, 'Khách', 'Phần một', 'draft', true, 'ludy', $5),
+                ($1, $3, $4, 3, 6, 'Khách', 'phần hai', 'draft', true, 'google_meet', NULL)`,
+        [orgId, mixA, mixB, mixedMeetingId, fakeRunId],
+      ),
+    );
+    const mergedMix = await rpc('meetings/transcript/mergeLines', 'recorder', {
+      meetingId: mixedMeetingId,
+      firstSegmentId: mixA,
+      secondSegmentId: mixB,
+    });
+    expect(mergedMix.status).toBe(200);
+    const mixAfter = await admin((c) =>
+      c.query<{ source: string; source_run_id: string | null; tainted: boolean }>(
+        `SELECT source, source_run_id, tainted FROM ludy_meetings.transcript_segment WHERE meeting_id = $1 AND stage = 'draft'`,
+        [mixedMeetingId],
+      ),
+    );
+    expect(mixAfter.rows).toEqual([{ source: 'google_meet', source_run_id: null, tainted: true }]);
+  });
 });

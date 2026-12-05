@@ -211,7 +211,7 @@ export const payPromiseCheck = defineQuery({
     const proposal = detectPayPromise(loaded.lines, {
       meetingDay: loaded.meetingDay,
       today: vnDay(now),
-      maxDay: new Date(now.getTime() + PAY_PROMISE_PAUSE_MAX_DAYS * DAY_MS).toISOString().slice(0, 10),
+      maxDay: vnDay(new Date(now.getTime() + PAY_PROMISE_PAUSE_MAX_DAYS * DAY_MS)),
     });
 
     const { parties } = await loadLinkedOverdueParties(ctx, input.meetingId);
@@ -245,7 +245,7 @@ export const payPromiseFacts = defineQuery({
 
     const now = new Date();
     const today = vnDay(now);
-    const maxDay = new Date(now.getTime() + PAY_PROMISE_PAUSE_MAX_DAYS * DAY_MS).toISOString().slice(0, 10);
+    const maxDay = vnDay(new Date(now.getTime() + PAY_PROMISE_PAUSE_MAX_DAYS * DAY_MS));
 
     const loaded = await loadPublishedPayPromiseLines(ctx.trx, ctx.orgId, input.meetingId);
     if (!loaded || loaded.lines.length === 0) {

@@ -491,7 +491,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
           findButtonsByText(root, VIETNAMESE.signIn).length,
         ).toBeGreaterThan(0);
       } else if (opts.rejectMe) {
-        expect(findAlerts(root).map((a) => a.textContentValue())).toContain(VIETNAMESE.loadFailed);
+        expect(findAlerts(root).map((a) => a.textContentValue())).toContain(VIETNAMESE.loadFailedTransient);
       } else if (opts.hangMe) {
         expect(findButtonsByText(root, VIETNAMESE.stop).length > 0 || idMap.has('lost')).toBe(true);
       } else {
@@ -977,6 +977,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
         expect(uploadedWithMeFailure.buttonsNamed(VIETNAMESE.stop)).toHaveLength(0);
       });
       expect(uploadedWithMeFailure.alerts()).not.toContain(VIETNAMESE.loadFailed);
+      expect(uploadedWithMeFailure.alerts()).not.toContain(VIETNAMESE.loadFailedTransient);
     } finally {
       await uploadedWithMeFailure.cleanup();
     }

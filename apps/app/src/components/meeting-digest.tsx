@@ -18,6 +18,7 @@ import { useAiAvailability } from '../lib/ai-availability.ts';
 import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // Reading the facts is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -104,7 +105,7 @@ function Meetings({ slug, facts }: { slug: string; facts: DigestFacts }) {
       {facts.meetings.map((meeting) => (
         <section key={meeting.meetingId} className="space-y-1" data-testid="digest-meeting">
           <h3 className="flex flex-wrap items-center gap-2 text-sm font-medium">
-            <Link to="/o/$slug/meetings/$id" params={{ slug, id: meeting.meetingId }} className="text-link underline" data-testid="digest-open-meeting">
+            <Link to="/o/$slug/meetings/$id" params={{ slug, id: meeting.meetingId }} className={`text-link underline ${PHONE_TARGET}`} data-testid="digest-open-meeting">
               {meeting.title}
             </Link>
             <span className="text-xs font-normal text-muted-foreground">{vnDateOf(meeting.startedAt)}</span>

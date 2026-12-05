@@ -70,6 +70,7 @@ const signInviteTemplate = (isReminder: boolean): MailTemplate => ({
       signerName: data.signerName,
       signerRole,
       message: data.message,
+      ...(isReminder && parsed.reminderNote ? { reminderNote: parsed.reminderNote } : {}),
       isReminder,
     });
     let subject = input.subject;

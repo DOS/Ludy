@@ -12,6 +12,7 @@ import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts'
 import { needsAdminConsent, takeAdminLink } from '../lib/calendar-oauth.ts';
 import { MEETINGS_TEAMS_GUIDE } from '../lib/meeting-platform.ts';
 import { takeOAuthAttempt } from '../lib/oauth.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 type Callback =
   | { kind: 'finish'; slug: string; state: string; code: string; adminLink: string | null }
@@ -52,7 +53,7 @@ export function AdminConsent({ link }: { link: string | null }) {
           </code>
         </>
       )}
-      <a href={MEETINGS_TEAMS_GUIDE} target="_blank" rel="noreferrer" className="text-xs font-medium text-primary hover:underline" data-testid="meeting-platform-guide">
+      <a href={MEETINGS_TEAMS_GUIDE} target="_blank" rel="noreferrer" className={`text-xs font-medium text-primary hover:underline ${PHONE_TARGET}`} data-testid="meeting-platform-guide">
         {t('guide')}
       </a>
     </div>
@@ -90,11 +91,11 @@ export function MeetingPlatformOAuthCallbackPage() {
   // Waiting for the first read or for the server.
   const busy = !callback || (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
   const back = slug ? (
-    <Link to="/o/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className="text-sm font-medium text-primary hover:underline">
+    <Link to="/o/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className={`text-sm font-medium text-primary hover:underline ${PHONE_TARGET}`}>
       {t('back')}
     </Link>
   ) : (
-    <Link to="/" className="text-sm font-medium text-primary hover:underline">
+    <Link to="/" className={`text-sm font-medium text-primary hover:underline ${PHONE_TARGET}`}>
       {t('back')}
     </Link>
   );

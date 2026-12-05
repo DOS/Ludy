@@ -18,6 +18,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { BriefBody } from './meeting-brief.tsx';
 import { ContactMeetingFacts } from './contact-meeting-facts.tsx';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // Where a join address leads, by its host: the badge names the service, never the address.
 export function joinService(url: string | null): 'meet' | 'zoom' | 'teams' | null {
@@ -90,7 +91,7 @@ function AgendaDisabledNotice({
     return (
       <p className="text-xs text-muted-foreground" data-testid={offTestId}>
         {t('off')}{' '}
-        <Link to="/o/$slug/settings/sales" params={{ slug }} hash="booking-settings" className="font-medium text-foreground underline">
+        <Link to="/o/$slug/settings/sales" params={{ slug }} hash="booking-settings" className={`font-medium text-foreground underline ${PHONE_TARGET}`}>
           {t('offLink')}
         </Link>
       </p>

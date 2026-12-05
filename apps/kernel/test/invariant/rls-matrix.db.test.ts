@@ -153,11 +153,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 11 HR (#6513, #6514, #6515, #6516, Step 0): org holiday/compensatory overrides, annual leave carryover entries, ESS profile/bank change requests, employment/income letter requests, and recognition/discipline records (org_id, le_scope, apply_tenant_rls).
+  // Stage 11 HR (#6513, #6515, #6516, Step 0): org holiday/compensatory overrides, ESS profile/bank change requests, employment/income letter requests, and recognition/discipline records (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.employee_profile_change_request',
   'ludy_hr.employee_recognition_discipline',
   'ludy_hr.employment_letter_request',
-  'ludy_hr.leave_carryover_entry',
   'ludy_hr.org_holiday_override',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
@@ -166,8 +165,6 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #6519 (eSign Slice 11a, step 0): per-org custom auto-reminder cadence settings. Lands before its table.
-  'ludy_sign.reminder_settings',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -3438,7 +3435,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6514 (Stage 11B, Step 0): annual leave year-end carry-over and unused-leave payout settlement entry (owner/admin management and linked self-employee read in a user context; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6514 (Stage 11B): annual leave year-end carry-over, Q1 expiry, and unused-leave payout ledger (owners and admins in a user context; system and agent contexts read and write none).
   'ludy_hr.leave_carryover_entry': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -3449,11 +3446,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           org_id: o.id,
           id: randomUUID(),
           employee_id: employee,
-          from_year: 2025,
-          to_year: 2026,
+          from_year: 2026,
+          to_year: 2027,
           unused_days: '5',
-          carried_days: '3',
-          expires_on: '2026-03-31',
+          carried_days: '5',
+          expires_on: '2027-03-31',
           status: 'preview',
         },
       };

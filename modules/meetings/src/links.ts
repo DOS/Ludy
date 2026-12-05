@@ -29,7 +29,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vnDay } from './retention.ts';
 import { readingStage } from './reading-stage.ts';
-import { openItemsOf } from './series.ts';
+import { openItemsOfBatch } from './series.ts';
 import { openMeeting } from './transcript.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -311,20 +311,15 @@ export const meetingLinkProjectCard = defineQuery({
     // Published decisions only, read under the caller's own row security (a published result is read by the readers of its meeting).
     const results = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select(['meeting_id', 'decisions']).where('org_id', '=', ctx.orgId).where('stage', '=', 'published').where('meeting_id', 'in', ids).execute();
     const decisionsOf = new Map(results.map((r) => [r.meeting_id, (Array.isArray(r.decisions) ? (r.decisions as unknown[]) : []).filter((d): d is string => typeof d === 'string' && d.trim() !== '').length] as const));
-    // Only a meeting that has a published item is asked for its open items (one read each, at most PROJECT_MEETINGS_MAX).
-    const withItems = new Set((await ctx.trx.selectFrom('ludy_meetings.action_item').select('meeting_id').distinct().where('org_id', '=', ctx.orgId).where('stage', '=', 'published').where('meeting_id', 'in', ids).execute()).map((r) => r.meeting_id));
-    const out: ProjectMeeting[] = [];
-    for (const r of rows) {
-      out.push({
-        meetingId: r.meeting_id,
-        title: r.title,
-        startedAt: r.started_at ? new Date(r.started_at as Date | string).toISOString() : null,
-        visibility: r.visibility as MeetingVisibility,
-        decisions: decisionsOf.get(r.meeting_id) ?? 0,
-        openItems: withItems.has(r.meeting_id) ? (await openItemsOf(ctx.trx, ctx.orgId, r.meeting_id)).length : 0,
-      });
-    }
-    return out;
+    const openByMeeting = await openItemsOfBatch(ctx.trx, ctx.orgId, ids);
+    return rows.map((r) => ({
+      meetingId: r.meeting_id,
+      title: r.title,
+      startedAt: r.started_at ? new Date(r.started_at as Date | string).toISOString() : null,
+      visibility: r.visibility as MeetingVisibility,
+      decisions: decisionsOf.get(r.meeting_id) ?? 0,
+      openItems: (openByMeeting.get(r.meeting_id) ?? []).length,
+    }));
   },
 });
 

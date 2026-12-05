@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Regression tests for popup UX & accessibility fixes (#6545): two-step discard confirmation,
+// transient /me retry vs 401 sign-in, no internal issue IDs in noticeDraft, ARIA tablist keyboard navigation,
+// and accessible inline consent blocker hint near #start.
+import { describe, expect, it, vi } from 'vitest';
+import { pendingScopeKey } from '../src/messages.ts';
+import { ENGLISH, VIETNAMESE } from '../src/strings.ts';
+
+interface FakeEvent {
+  key: string;
+  prevented: boolean;
+  preventDefault: () => void;
+}
+
+interface FakeNode {
+  tag: string;
+  id: string;
+  className: string;
+  type: string;
+  value: string;
+  checked: boolean;
+  disabled: boolean;
+  hidden: boolean;
+  lang: string;
+  attributes: Record<string, string>;
+  children: Array<FakeNode | string>;
+  listeners: Map<string, Array<(event?: FakeEvent) => void>>;
+  isConnected: boolean;
+  textContent: string;
+  setAttribute: (k: string, v: string) => void;
+  removeAttribute: (k: string) => void;
+  append: (...items: Array<FakeNode | string>) => void;
+  replaceChildren: (...items: Array<FakeNode | string>) => void;
+  addEventListener: (event: string, cb: (event?: FakeEvent) => void) => void;
+  after: (...items: Array<FakeNode | string>) => void;
+  remove: () => void;
+  focus: () => void;
+  click: () => void;
+  pressKey: (key: string) => FakeEvent;
+  setChecked: (next: boolean) => void;
+  setValue: (next: string) => void;
+  selectOption: (next: string) => void;
+  textContentValue: () => string;
+}
+
+function makeFakeNode(
+  tag: string,
+  idMap: Map<string, FakeNode>,
+  focusState: { active: FakeNode | null },
+): FakeNode {
+  const node: FakeNode = {
+    tag,
+    id: '',
+    className: '',
+    type: '',
+    value: '',
+    checked: false,
+    disabled: false,
+    hidden: false,
+    lang: '',
+    attributes: {},
+    children: [],
+    listeners: new Map(),
+    isConnected: false,
+    get textContent() {
+      return node.textContentValue();
+    },
+    set textContent(next: string) {
+      node.children = next ? [next] : [];
+    },
+    setAttribute(k, v) {
+      node.attributes[k] = v;
+      if (k === 'id') {
+        node.id = v;
+        idMap.set(v, node);
+      } else if (k === 'class') {
+        node.className = v;
+      } else if (k === 'type') {
+        node.type = v;
+      } else if (k === 'value') {
+        node.value = v;
+      }
+    },
+    removeAttribute(k) {
+      delete node.attributes[k];
+    },
+    append(...items) {
+      for (const item of items) {
+        node.children.push(item);
+        if (typeof item !== 'string') markConnected(item, node.isConnected);
+      }
+    },
+    replaceChildren(...items) {
+      for (const child of node.children) {
+        if (typeof child !== 'string') markConnected(child, false);
+      }
+      node.children = [];
+      node.append(...items);
+      rebuildIds(node, idMap);
+    },
+    addEventListener(event, cb) {
+      const list = node.listeners.get(event) ?? [];
+      list.push(cb);
+      node.listeners.set(event, list);
+    },
+    after() {},
+    remove() {},
+    focus() {
+      focusState.active = node;
+    },
+    click() {
+      for (const cb of node.listeners.get('click') ?? []) cb();
+    },
+    pressKey(key) {
+      const event: FakeEvent = {
+        key,
+        prevented: false,
+        preventDefault() {
+          event.prevented = true;
+        },
+      };
+      for (const cb of node.listeners.get('keydown') ?? []) cb(event);
+      return event;
+    },
+    setChecked(next) {
+      node.checked = next;
+      for (const cb of node.listeners.get('change') ?? []) cb();
+    },
+    setValue(next) {
+      node.value = next;
+      for (const cb of node.listeners.get('input') ?? []) cb();
+    },
+    selectOption(next) {
+      node.value = next;
+      for (const cb of node.listeners.get('change') ?? []) cb();
+    },
+    textContentValue() {
+      return node.children
+        .map((c) => (typeof c === 'string' ? c : c.textContentValue()))
+        .join('');
+    },
+  };
+  return node;
+}
+
+function markConnected(node: FakeNode, connected: boolean): void {
+  node.isConnected = connected;
+  for (const c of node.children) {
+    if (typeof c !== 'string') markConnected(c, connected);
+  }
+}
+
+function rebuildIds(root: FakeNode, idMap: Map<string, FakeNode>): void {
+  idMap.clear();
+  const visit = (n: FakeNode) => {
+    if (n.id) idMap.set(n.id, n);
+    for (const c of n.children) {
+      if (typeof c !== 'string') visit(c);
+    }
+  };
+  visit(root);
+}
+
+function findButtonsByText(root: FakeNode, label: string): FakeNode[] {
+  const out: FakeNode[] = [];
+  const visit = (n: FakeNode) => {
+    if (n.tag === 'button' && n.textContentValue() === label) out.push(n);
+    for (const c of n.children) {
+      if (typeof c !== 'string') visit(c);
+    }
+  };
+  visit(root);
+  return out;
+}
+
+function findAlerts(root: FakeNode): FakeNode[] {
+  const out: FakeNode[] = [];
+  const visit = (n: FakeNode) => {
+    if (n.attributes.role === 'alert') out.push(n);
+    for (const c of n.children) {
+      if (typeof c !== 'string') visit(c);
+    }
+  };
+  visit(root);
+  return out;
+}
+
+const settle = async (): Promise<void> => {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+};
+
+async function waitForUi(check: () => void): Promise<void> {
+  await vi.waitFor(check, { timeout: 2_000, interval: 5 });
+}
+
+describe('popup UX & accessibility fixes (#6545)', () => {
+  async function mountPopup(opts: {
+    meHandler?: () => Promise<Response>;
+    initialPermissions?: string[];
+    initialEnabled?: Record<string, boolean>;
+    failRemove?: boolean;
+    pendingRecordings?: Array<{
+      id: string;
+      scope: string;
+      address: string;
+      tokenId: string;
+      meetingId: string;
+      title: string;
+      kind: 'audio' | 'video';
+      mimeType: string;
+      startedAt: number;
+      elapsedMs: number;
+      chunkCount: number;
+      updatedAt: number;
+    }>;
+  }) {
+    vi.resetModules();
+    const held = new Set<string>(opts.initialPermissions ?? ['offscreen', 'tabCapture', 'activeTab']);
+    const storageData: Record<string, unknown> = {
+      'ludy-extension-state': {
+        appAddress: 'https://app.ludy.vn',
+        apiAddress: 'https://api.ludy.vn',
+        accounts: {
+          org1: {
+            orgId: 'org1',
+            orgSlug: 'cong-ty',
+            token: 'crx_test',
+            expiresAt: '2027-01-01T00:00:00Z',
+            tokenId: 'tok-1',
+          },
+        },
+        activeOrg: 'org1',
+        enabled: opts.initialEnabled ?? { meetings: true },
+      },
+      ...(opts.pendingRecordings
+        ? Object.fromEntries(
+            opts.pendingRecordings.map((r) => [
+              pendingScopeKey(r.meetingId),
+              { orgId: r.scope, address: r.address, tokenId: r.tokenId },
+            ]),
+          )
+        : {}),
+    };
+    const pendingItems = [...(opts.pendingRecordings ?? [])].map(({ address: _a, tokenId: _t, ...meta }) => meta);
+    const removedIds: string[] = [];
+    const stoppedMeetingIds: string[] = [];
+
+    const idMap = new Map<string, FakeNode>();
+    const focusState: { active: FakeNode | null } = { active: null };
+    const root = makeFakeNode('div', idMap, focusState);
+    root.isConnected = true;
+    root.setAttribute('id', 'root');
+
+    vi.stubGlobal('document', {
+      getElementById: (id: string) => (id === 'root' ? root : (idMap.get(id) ?? null)),
+      createElement: (tag: string) => makeFakeNode(tag, idMap, focusState),
+    });
+    vi.stubGlobal('IDBKeyRange', {
+      bound: (lower: unknown, upper: unknown) => ({ lower, upper }),
+    });
+    vi.stubGlobal('indexedDB', {
+      databases: async () => [],
+      open: () => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          onversionchange: null as null | (() => void),
+          close: () => undefined,
+          transaction: () => {
+            let doneScheduled = false;
+            const tx = {
+              oncomplete: null as null | (() => void),
+              onerror: null as null | (() => void),
+              onabort: null as null | (() => void),
+              error: null as null | Error,
+              objectStore: (name: string) => ({
+                getAll: () => {
+                  const req = {
+                    result: name === 'recordings' ? [...pendingItems] : [],
+                    onsuccess: null as null | (() => void),
+                    onerror: null as null | (() => void),
+                  };
+                  queueMicrotask(() => req.onsuccess?.());
+                  return req;
+                },
+                delete: (key: unknown) => {
+                  if (opts.failRemove) {
+                    if (!doneScheduled) {
+                      doneScheduled = true;
+                      tx.error = new Error('IDB delete failed');
+                      queueMicrotask(() => tx.onerror?.());
+                    }
+                    return;
+                  }
+                  if (name === 'recordings' && typeof key === 'string') {
+                    removedIds.push(key);
+                    const idx = pendingItems.findIndex((m) => m.id === key);
+                    if (idx >= 0) pendingItems.splice(idx, 1);
+                  }
+                  if (!doneScheduled) {
+                    doneScheduled = true;
+                    queueMicrotask(() => tx.oncomplete?.());
+                  }
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        const req = {
+          result: db,
+          onupgradeneeded: null as null | (() => void),
+          onsuccess: null as null | (() => void),
+          onerror: null as null | (() => void),
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    });
+    vi.stubGlobal('navigator', {
+      language: 'vi-VN',
+      userAgent: 'TestBrowser',
+      permissions: { query: async () => ({ state: 'granted' }) },
+      clipboard: { writeText: async () => undefined },
+    });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/extension/me')) {
+        if (opts.meHandler) return opts.meHandler();
+        return new Response(
+          JSON.stringify({
+            tokenId: 'tok-1',
+            orgId: 'org1',
+            scopes: ['meetings', 'notes'],
+            expiresAt: '2027-01-01T00:00:00Z',
+            features: { meetings: true, agenda: false, notes: true },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/rpc/meetings/recordingStopped')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { json?: { meetingId?: string } };
+        if (parsed.json?.meetingId) stoppedMeetingIds.push(parsed.json.meetingId);
+        return new Response(JSON.stringify({ json: {} }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('chrome', {
+      i18n: { getUILanguage: () => 'vi' },
+      runtime: {
+        getURL: (path: string) => `chrome-extension://test/${path}`,
+        getManifest: () => ({ web_accessible_resources: [] }),
+        sendMessage: async () => ({ ok: true }),
+      },
+      identity: { getRedirectURL: () => 'https://test.chromiumapp.org/connect', launchWebAuthFlow: async () => '' },
+      action: { setBadgeText: async () => undefined, setTitle: async () => undefined },
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter((k) => k in storageData).map((k) => [k, storageData[k]]));
+          },
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(storageData, items);
+          },
+          remove: async (key: string) => {
+            delete storageData[key];
+          },
+        },
+        session: {
+          get: async () => ({}),
+          set: async () => undefined,
+          remove: async () => undefined,
+        },
+      },
+      permissions: {
+        contains: async ({ permissions = [] }: { permissions?: string[] }) => permissions.every((p) => held.has(p)),
+        request: async () => true,
+        remove: async () => true,
+      },
+      tabs: { query: async () => [{ id: 1, url: 'https://meet.google.com/abc' }], create: async () => undefined },
+    });
+
+    await import('../src/popup.ts');
+    return {
+      root,
+      storageData,
+      removedIds,
+      stoppedMeetingIds,
+      getActiveElement: () => focusState.active,
+      getById: (id: string) => idMap.get(id),
+      buttonsNamed: (label: string) => findButtonsByText(root, label),
+      alerts: () => findAlerts(root).map((a) => a.textContentValue()),
+      cleanup: async () => {
+        await settle();
+        vi.unstubAllGlobals();
+      },
+    };
+  }
+
+  it('requires two-step inline confirmation before discarding a pending local recording', async () => {
+    const ui = await mountPopup({
+      pendingRecordings: [
+        {
+          id: 'rec-1',
+          scope: 'org1',
+          address: 'https://api.ludy.vn',
+          tokenId: 'tok-1',
+          meetingId: 'mtg-1',
+          title: 'Cuộc họp quan trọng',
+          kind: 'audio',
+          mimeType: 'audio/webm',
+          startedAt: Date.now() - 60_000,
+          elapsedMs: 30_000,
+          chunkCount: 2,
+          updatedAt: Date.now() - 30_000,
+        },
+      ],
+    });
+    try {
+      await waitForUi(() => {
+        expect(ui.buttonsNamed(VIETNAMESE.discard)).toHaveLength(1);
+      });
+
+      // Step 1: clicking Discard opens inline confirmation and deletes nothing yet.
+      ui.buttonsNamed(VIETNAMESE.discard)[0]!.click();
+      await waitForUi(() => {
+        expect(ui.buttonsNamed(VIETNAMESE.discardConfirmAction)).toHaveLength(1);
+        expect(ui.buttonsNamed(VIETNAMESE.discardCancel)).toHaveLength(1);
+      });
+      expect(ui.getActiveElement()?.id).toBe('pending-confirm-cancel-rec-1');
+      expect(ui.root.textContentValue()).toContain(VIETNAMESE.discardConfirm);
+      expect(ui.removedIds).toEqual([]);
+      expect(ui.stoppedMeetingIds).toEqual([]);
+
+      // Step 2a: clicking Keep cancels without deleting and returns focus to Discard.
+      ui.buttonsNamed(VIETNAMESE.discardCancel)[0]!.click();
+      await waitForUi(() => {
+        expect(ui.buttonsNamed(VIETNAMESE.discard)).toHaveLength(1);
+      });
+      expect(ui.getActiveElement()?.id).toBe('pending-discard-rec-1');
+      expect(ui.removedIds).toEqual([]);
+      expect(ui.stoppedMeetingIds).toEqual([]);
+
+      // Step 2b: clicking Discard then confirming removes the local recording and notifies the server.
+      ui.buttonsNamed(VIETNAMESE.discard)[0]!.click();
+      await waitForUi(() => {
+        expect(ui.buttonsNamed(VIETNAMESE.discardConfirmAction)).toHaveLength(1);
+      });
+      ui.buttonsNamed(VIETNAMESE.discardConfirmAction)[0]!.click();
+      await waitForUi(() => {
+        expect(ui.removedIds).toEqual(['rec-1']);
+      });
+      expect(ui.stoppedMeetingIds).toEqual(['mtg-1']);
+      expect(ui.root.textContentValue()).not.toContain('Cuộc họp quan trọng');
+    } finally {
+      await ui.cleanup();
+    }
+
+    // Step 3: IndexedDB delete failure resets busy/confirm state cleanly without stranding disabled buttons.
+    const failUi = await mountPopup({
+      failRemove: true,
+      pendingRecordings: [
+        {
+          id: 'rec-fail',
+          scope: 'org1',
+          address: 'https://api.ludy.vn',
+          tokenId: 'tok-1',
+          meetingId: 'mtg-fail',
+          title: 'Cuộc họp lỗi xóa',
+          kind: 'audio',
+          mimeType: 'audio/webm',
+          startedAt: Date.now() - 60_000,
+          elapsedMs: 15_000,
+          chunkCount: 1,
+          updatedAt: Date.now() - 15_000,
+        },
+      ],
+    });
+    try {
+      await waitForUi(() => {
+        expect(failUi.buttonsNamed(VIETNAMESE.discard)).toHaveLength(1);
+      });
+      failUi.buttonsNamed(VIETNAMESE.discard)[0]!.click();
+      await waitForUi(() => {
+        expect(failUi.buttonsNamed(VIETNAMESE.discardConfirmAction)).toHaveLength(1);
+      });
+      failUi.buttonsNamed(VIETNAMESE.discardConfirmAction)[0]!.click();
+      await waitForUi(() => {
+        expect(failUi.buttonsNamed(VIETNAMESE.discard)).toHaveLength(1);
+      });
+      expect(failUi.buttonsNamed(VIETNAMESE.discard)[0]!.disabled).toBe(false);
+    } finally {
+      await failUi.cleanup();
+    }
+  });
+
+  it('distinguishes transient /me failures (with Retry + Sign-in) from 401 auth expiry', async () => {
+    let mode: 'network' | '500' | 'ok' | '401' = 'network';
+    const transientUi = await mountPopup({
+      meHandler: async () => {
+        if (mode === 'network') throw new TypeError('Failed to fetch');
+        if (mode === '500') return new Response('{}', { status: 500 });
+        if (mode === '401') return new Response('{}', { status: 401 });
+        return new Response(
+          JSON.stringify({
+            tokenId: 'tok-1',
+            orgId: 'org1',
+            scopes: ['meetings', 'notes'],
+            expiresAt: '2027-01-01T00:00:00Z',
+            features: { meetings: true, agenda: false, notes: true },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+    try {
+      // Network error shows transient notice + Retry + Sign in again without dropping account.
+      await waitForUi(() => {
+        expect(transientUi.getById('me-load-error')).toBeDefined();
+      });
+      expect(transientUi.alerts()).toContain(VIETNAMESE.loadFailedTransient);
+      expect(transientUi.alerts()).not.toContain(VIETNAMESE.loadFailed);
+      expect(transientUi.getById('retry-load')).toBeDefined();
+      expect(transientUi.getById('reauth-sign-in')).toBeDefined();
+
+      // HTTP 500 also stays on transient error path.
+      mode = '500';
+      transientUi.getById('retry-load')!.click();
+      await waitForUi(() => {
+        expect(transientUi.alerts()).toContain(VIETNAMESE.loadFailedTransient);
+        expect(transientUi.getById('retry-load')?.disabled).toBe(false);
+      });
+
+      // Retry succeeds when server recovers, clearing the transient alert.
+      mode = 'ok';
+      transientUi.getById('retry-load')!.click();
+      await waitForUi(() => {
+        expect(transientUi.getById('tab-meetings')).toBeDefined();
+      });
+      expect(transientUi.getById('me-load-error')).toBeUndefined();
+      expect(transientUi.alerts()).toEqual([]);
+    } finally {
+      await transientUi.cleanup();
+    }
+
+    // 401 drops the account and shows auth loadFailed + Sign-in view (no #me-load-error retry card).
+    mode = '401';
+    const authUi = await mountPopup({
+      meHandler: async () => new Response('{}', { status: 401 }),
+    });
+    try {
+      await waitForUi(() => {
+        expect(authUi.buttonsNamed(VIETNAMESE.signIn)).toHaveLength(1);
+      });
+      expect(authUi.alerts()).toContain(VIETNAMESE.loadFailed);
+      expect(authUi.getById('me-load-error')).toBeUndefined();
+    } finally {
+      await authUi.cleanup();
+    }
+  });
+
+  it('supports ARIA tablist arrow/Home/End keyboard navigation and shows #start consent blocker hints', async () => {
+    const ui = await mountPopup({});
+    try {
+      await waitForUi(() => {
+        expect(ui.getById('tab-meetings')).toBeDefined();
+        expect(ui.getById('start')).toBeDefined();
+      });
+
+      const tabMeetings = ui.getById('tab-meetings')!;
+      const tabNotes = ui.getById('tab-notes')!;
+      const panelMeetings = ui.getById('panel-meetings')!;
+      const panelNotes = ui.getById('panel-notes')!;
+
+      expect(tabMeetings.attributes.tabindex).toBe('0');
+      expect(tabNotes.attributes.tabindex).toBe('-1');
+      expect(panelMeetings.hidden).toBe(false);
+      expect(panelNotes.hidden).toBe(true);
+
+      const evRight = tabMeetings.pressKey('ArrowRight');
+      expect(evRight.prevented).toBe(true);
+      expect(ui.getActiveElement()).toBe(tabNotes);
+      expect(tabNotes.attributes['aria-selected']).toBe('true');
+      expect(tabNotes.attributes.tabindex).toBe('0');
+      expect(tabMeetings.attributes['aria-selected']).toBe('false');
+      expect(tabMeetings.attributes.tabindex).toBe('-1');
+      expect(panelMeetings.hidden).toBe(true);
+      expect(panelNotes.hidden).toBe(false);
+
+      const evLeft = tabNotes.pressKey('ArrowLeft');
+      expect(evLeft.prevented).toBe(true);
+      expect(ui.getActiveElement()).toBe(tabMeetings);
+      expect(tabMeetings.attributes['aria-selected']).toBe('true');
+      expect(panelMeetings.hidden).toBe(false);
+
+      tabMeetings.pressKey('End');
+      expect(ui.getActiveElement()).toBe(tabNotes);
+      expect(tabNotes.attributes['aria-selected']).toBe('true');
+
+      tabNotes.pressKey('Home');
+      expect(ui.getActiveElement()).toBe(tabMeetings);
+      expect(tabMeetings.attributes['aria-selected']).toBe('true');
+
+      // #start blocker hint tracks each missing requirement in real time.
+      const startBtn = ui.getById('start')!;
+      const startHint = ui.getById('start-hint')!;
+      expect(startBtn.disabled).toBe(true);
+      expect(startBtn.attributes['aria-describedby']).toBe('start-hint');
+      expect(startHint.hidden).toBe(false);
+      expect(startHint.textContentValue()).toBe(VIETNAMESE.blockers.title);
+
+      ui.getById('title')!.setValue('Họp sản phẩm');
+      expect(startBtn.disabled).toBe(true);
+      expect(startHint.textContentValue()).toBe(VIETNAMESE.blockers.consentMethod);
+
+      ui.getById('method')!.selectOption('in_call_chat');
+      expect(startBtn.disabled).toBe(true);
+      expect(startHint.textContentValue()).toBe(VIETNAMESE.blockers.consentAgreed);
+
+      ui.getById('agreed')!.setChecked(true);
+      expect(startBtn.disabled).toBe(false);
+      expect(startBtn.attributes['aria-describedby']).toBeUndefined();
+      expect(startHint.hidden).toBe(true);
+      expect(startHint.textContentValue()).toBe('');
+    } finally {
+      await ui.cleanup();
+    }
+  });
+
+  it('excludes internal issue reference #2585 from noticeDraft in both EN and VI', () => {
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      expect(strings.noticeDraft).not.toContain('#2585');
+      expect(strings.noticeDraft.length).toBeGreaterThan(0);
+    }
+  });
+});

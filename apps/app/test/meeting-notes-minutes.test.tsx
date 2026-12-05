@@ -2,11 +2,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { IntlProvider } from 'use-intl';
 import type { NotesMinutesAnswer, NotesMinutesStatus } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -47,8 +47,9 @@ function renderBody(
 ): string {
   const qc = new QueryClient();
   client.current = qc;
+  setActiveLocale(locale);
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)}>
+    <I18nProvider>
       <QueryClientProvider client={qc}>
         <NotesMinutesBody
           meetingId={MEETING_ID}
@@ -63,7 +64,7 @@ function renderBody(
           {...props}
         />
       </QueryClientProvider>
-    </IntlProvider>,
+    </I18nProvider>,
   );
 }
 
@@ -78,12 +79,13 @@ describe('MeetingNotesMinutes (#5129)', () => {
         reason,
         estimate: null,
       } satisfies NotesMinutesStatus);
+      setActiveLocale('vi');
       const html = renderToStaticMarkup(
-        <IntlProvider locale="vi" messages={catalog('vi')}>
+        <I18nProvider>
           <QueryClientProvider client={qc}>
             <MeetingNotesMinutes meetingId={MEETING_ID} />
           </QueryClientProvider>
-        </IntlProvider>,
+        </I18nProvider>,
       );
       expect(html, `reason ${reason}`).toBe('');
     }
@@ -95,12 +97,13 @@ describe('MeetingNotesMinutes (#5129)', () => {
       reason: null,
       estimate: { inputTokens: 1800, outputTokens: 600, cost: null },
     } satisfies NotesMinutesStatus);
+    setActiveLocale('vi');
     const readyHtml = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={catalog('vi')}>
+      <I18nProvider>
         <QueryClientProvider client={readyQc}>
           <MeetingNotesMinutes meetingId={MEETING_ID} />
         </QueryClientProvider>
-      </IntlProvider>,
+      </I18nProvider>,
     );
     expect(readyHtml).toContain('<button');
     expect(readyHtml).toContain(escaped(viMessages.meetings.notesMinutes.button));
@@ -144,7 +147,13 @@ describe('MeetingNotesMinutes (#5129)', () => {
     const readyHtml = renderBody({ status: readyStatus });
     expect(readyHtml).toContain('<button');
     expect(readyHtml).toContain(escaped(viMessages.meetings.notesMinutes.button));
-    expect(readyHtml).toContain('2400');
+    expect(readyHtml).toContain('2.400');
+
+    const readyCostEn = renderBody({
+      status: { ...readyStatus, estimate: { inputTokens: 1800, outputTokens: 600, cost: '0.0035' } },
+    }, 'en');
+    expect(readyCostEn).toContain('2,400 tokens (around 0.0035)');
+    expect(readyCostEn).not.toContain('USD');
 
     const drafted: NotesMinutesAnswer = {
       state: 'drafted',

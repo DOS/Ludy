@@ -148,4 +148,69 @@ describe('hr.absence_coverage_summary (Ly)', () => {
       }),
     ).rejects.toBeInstanceOf(PayrollPromptLeakError);
   });
+
+  it('includes pseudonymized year-end carry-over and payout liability summary with zero raw names or salaries in prompts', async () => {
+    const withCarryover: AbsenceCoverageSummaryInput = {
+      ...baseInput,
+      absences: [],
+      carryoverSummary: {
+        toYear: 2027,
+        totalEntries: 1,
+        committedEntries: 1,
+        expiringSoonEntries: 1,
+        totalCarriedDays: '5',
+        totalRemainingCarriedDays: '3',
+        totalPayoutDays: '2',
+        totalPayoutAmount: '2500000',
+        entries: [
+          {
+            employeeId: '33333333-3333-4333-8333-333333333333',
+            employeeName: 'Nguyễn Văn An',
+            departmentId: '11111111-1111-4111-8111-111111111111',
+            departmentName: 'Kỹ thuật',
+            carriedDays: '5',
+            remainingCarriedDays: '3',
+            payoutDays: '2',
+            expiresOn: '2027-03-31',
+            status: 'committed',
+          },
+        ],
+      },
+    };
+
+    const offRes = await summarizeAbsenceCoverage(withCarryover, { generate: null });
+    expect(offRes.ai).toEqual({ ok: false, reason: 'off' });
+    expect(offRes.summary).toContain('2027');
+    expect(offRes.summary).toContain('2,500,000');
+
+    let seenPrompt = '';
+    const liveRes = await summarizeAbsenceCoverage(withCarryover, {
+      generate: async ({ prompt }) => {
+        seenPrompt = prompt;
+        const parsed = JSON.parse(prompt) as {
+          carryoverSummary: {
+            toYear: number;
+            totalRemainingCarriedDays: string;
+            totalPayoutDays: string;
+            entries: Array<{ alias: string; deptAlias: string }>;
+          };
+        };
+        const e1 = parsed.carryoverSummary.entries[0]!.alias;
+        const d1 = parsed.carryoverSummary.entries[0]!.deptAlias;
+        return {
+          output: {
+            summary: `Năm ${parsed.carryoverSummary.toYear}, ${d1} (${e1}) còn ${parsed.carryoverSummary.totalRemainingCarriedDays} ngày phép chuyển kỳ và ${parsed.carryoverSummary.totalPayoutDays} ngày chờ thanh toán.`,
+            highlights: [],
+          },
+        };
+      },
+    });
+
+    expect(seenPrompt).not.toContain('Nguyễn Văn An');
+    expect(seenPrompt).not.toContain('Kỹ thuật');
+    expect(seenPrompt).not.toContain('2500000');
+    expect(liveRes.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(liveRes.summary).toContain('Nguyễn Văn An');
+    expect(liveRes.summary).toContain('Kỹ thuật');
+  });
 });

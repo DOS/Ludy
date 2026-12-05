@@ -7,6 +7,7 @@ import {
   projectList,
   projectMemberCompletedTasks,
   projectTaskProjects,
+  projectTitles,
   projectUnassignedTasks,
 } from './projects.ts';
 import { projectsToday } from './today.ts';
@@ -464,6 +465,7 @@ export {
   projectTaskProjects,
   projectTaskRemove,
   projectTaskReorder,
+  projectTitles,
   projectUnassignedTasks,
   projectUpdate,
 } from './projects.ts';
@@ -515,6 +517,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectBoardSnapshots,
   projectMemberCompletedTasks,
   projectGet,
+  projectTitles,
   projectBoard,
   projectUnassignedTasks,
   projectTaskProjects,

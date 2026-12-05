@@ -39,7 +39,7 @@ export interface MeetingBriefSource {
 }
 
 // "09:30" on the wall clock of the zone.
-function timeOf(timeZone: string, at: number): string {
+export function timeOf(timeZone: string, at: number): string {
   const minutes = Math.floor((((at + zoneOffsetMs(timeZone, at)) % DAY_MS) + DAY_MS) % DAY_MS / 60_000);
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 }
