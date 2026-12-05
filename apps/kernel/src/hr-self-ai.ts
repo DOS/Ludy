@@ -16,7 +16,8 @@ import {
 } from '@ludy/agent';
 import {
   extractHrPolicyKeywords,
-  isVietnamHoliday,
+  isCompensatoryWorkday,
+  isEffectiveHoliday,
   type HrSelfPolicyQaAsk,
   type HrSelfPolicyQaResult,
   type HrSelfRequestDraftAsk,
@@ -96,7 +97,10 @@ export async function draftSelfHrRequest(
   const baseInput = {
     text: input.text,
     language,
-    isHoliday: isVietnamHoliday,
+    isHoliday: (d: string) => isEffectiveHoliday(d, context.holidayOverrides),
+    isCompensatoryWorkday: (d: string) => isCompensatoryWorkday(d, context.holidayOverrides),
+    ...(context.ytdOvertimeHours !== undefined ? { ytdOvertimeHours: context.ytdOvertimeHours } : {}),
+    ...(context.annualCapHours !== undefined ? { annualCapHours: context.annualCapHours } : {}),
     referenceDate: resolvedRefDate,
   };
 
