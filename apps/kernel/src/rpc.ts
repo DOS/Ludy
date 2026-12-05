@@ -2050,6 +2050,17 @@ export function createRpcHandler(
           submit: os.hr.self.pulse.submit.handler(hrCommand('hr.self.pulse.submit')),
           results: os.hr.self.pulse.results.handler(hrQuery('hr.pulse.survey.results')),
         },
+        profileChanges: {
+          get: os.hr.self.profileChanges.get.handler(hrQuery('hr.self.profile_changes.get')),
+          submit: os.hr.self.profileChanges.submit.handler(hrCommand('hr.self.profile_change.submit')),
+          cancel: os.hr.self.profileChanges.cancel.handler(hrCommand('hr.self.profile_change.cancel')),
+        },
+        letters: {
+          list: os.hr.self.letters.list.handler(hrQuery('hr.self.employment_letter.list')),
+          submit: os.hr.self.letters.submit.handler(hrCommand('hr.self.employment_letter.submit')),
+          cancel: os.hr.self.letters.cancel.handler(hrCommand('hr.self.employment_letter.cancel')),
+          pdf: os.hr.self.letters.pdf.handler(hrQuery('hr.employment_letter.pdf')),
+        },
       },
       shifts: {
         templates: {
@@ -2640,6 +2651,16 @@ export function createRpcHandler(
         list: os.hr.minutesCopy.list.handler(hrQuery('hr.minutes_copy.list')),
         get: os.hr.minutesCopy.get.handler(hrQuery('hr.minutes_copy.get')),
         delete: os.hr.minutesCopy.delete.handler(hrCommand('hr.minutes_copy.delete')),
+      },
+      profileChanges: {
+        list: os.hr.profileChanges.list.handler(hrQuery('hr.profile_change.list')),
+        decide: os.hr.profileChanges.decide.handler(hrCommand('hr.profile_change.decide')),
+      },
+      employmentLetters: {
+        list: os.hr.employmentLetters.list.handler(hrQuery('hr.employment_letter.list')),
+        decide: os.hr.employmentLetters.decide.handler(hrCommand('hr.employment_letter.decide')),
+        attachEnvelope: os.hr.employmentLetters.attachEnvelope.handler(hrCommand('hr.employment_letter.attach_envelope')),
+        pdf: os.hr.employmentLetters.pdf.handler(hrQuery('hr.employment_letter.pdf')),
       },
     },
     notes: {
