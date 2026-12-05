@@ -16409,6 +16409,11 @@ export const en = {
     disableConfirm: 'Turn it off',
     enabled: 'Two-factor authentication is on. Your next sign-in will ask for a code from the app.',
     disabled: 'Two-factor authentication is off.',
+    oauthProviderFallback: 'your sign-in provider',
+    oauthSignInIntro: 'Two-factor verification is completed on {provider}. Continue to {provider} to finish signing in.',
+    oauthSignInButton: 'Verify with {provider}',
+    oauthManagedIntro: 'Two-factor authentication for this account is managed directly in your account settings on {provider}.',
+    oauthRedirectFailed: 'Could not open the verification page. Please try again.',
     stepUp: {
       title: 'Verify again to continue',
       recent: 'This needs a two-factor code entered in the last 5 minutes.',
@@ -16417,6 +16422,8 @@ export const en = {
       enrollHere: 'This needs two-factor authentication. Turn it on for your account and {brand} will retry right after.',
       enrollBeside: 'This needs two-factor authentication. Turn it on in the card next to this one, then try again.',
       enrollTitle: 'Turn on two-factor to approve',
+      oauthIntro: 'This action requires fresh two-factor verification on {provider}. You will return to this page after verifying.',
+      oauthButton: 'Re-verify with {provider}',
     },
     offer: {
       title: 'Turn on two-factor before you approve',

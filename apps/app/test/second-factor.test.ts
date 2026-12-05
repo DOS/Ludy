@@ -49,6 +49,50 @@ describe('needsSecondFactorNow', () => {
     await expect(needsSecondFactorNow(fakeClient({ currentLevel: 'aal1', nextLevel: 'aal1' }, null).client)).rejects.toThrow('network');
     await expect(needsSecondFactorNow(fakeClient(new Error('no session'), []).client)).rejects.toThrow('no session');
   });
+
+  // Under OAuth App sign-in (#6650), Supabase Auth refuses `/factors` for OAuth client access tokens (403):
+  // needsSecondFactorNow must rely on the token's own aal claims and never call listFactors().
+  it('skips listFactors when oauthSignIn is configured (#6650)', async () => {
+    vi.resetModules();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          authUrl: 'https://id.example.test/auth/v1',
+          authAnonKey: null,
+          signIn: 'oauth',
+          oauthSignIn: {
+            clientId: '3f2b8a9e-6c1d-4e7a-9b5f-0d1c2e3f4a5b',
+            authorizeUrl: 'https://id.example.test/auth/v1/oauth/authorize',
+            tokenUrl: 'https://id.example.test/auth/v1/oauth/token',
+            name: 'DOS ID',
+          },
+          aiEnabled: false,
+          inboundEnabled: false,
+          mailEnabled: false,
+          modules: ['kernel'],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as typeof fetch;
+    try {
+      const freshAuth = await import('../src/lib/auth.ts');
+      await freshAuth.loadConfig();
+      const aal1Only = fakeClient({ currentLevel: 'aal1', nextLevel: 'aal1' }, null);
+      expect(await freshAuth.needsSecondFactorNow(aal1Only.client)).toBe(false);
+      expect(aal1Only.listed()).toBe(0);
+
+      const needsAal2 = fakeClient({ currentLevel: 'aal1', nextLevel: 'aal2' }, null);
+      expect(await freshAuth.needsSecondFactorNow(needsAal2.client)).toBe(true);
+      expect(needsAal2.listed()).toBe(0);
+
+      const alreadyAal2 = fakeClient({ currentLevel: 'aal2', nextLevel: 'aal2' }, null);
+      expect(await freshAuth.needsSecondFactorNow(alreadyAal2.client)).toBe(false);
+      expect(alreadyAal2.listed()).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      vi.resetModules();
+    }
+  });
 });
 
 // A request sent just before this tab verified a factor comes back MFA_REQUIRED (#1611): the answer waits for the
