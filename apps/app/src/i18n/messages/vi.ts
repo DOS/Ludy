@@ -455,6 +455,8 @@ export const vi = {
         envelopeDeclinedToday: 'Một hồ sơ ký kết vừa bị từ chối hôm nay',
         envelopeDeclinedDays: 'Một hồ sơ ký kết đã bị từ chối {days, plural, other {# ngày}} trước',
         envelopeExpiringHours: 'Một hồ sơ ký kết sẽ hết hạn trong {hours, plural, other {# giờ}} tới',
+        envelopeStalledAfterReminders:
+          'Một hồ sơ ký kết vẫn đang chờ ký sau {days, plural, other {# ngày}} kể từ {count, plural, other {# lần nhắc tự động}}',
         more: '{count, plural, other {# hồ sơ ký kết khác}} cần bạn xem',
         obligationExpiryToday: 'Một hợp đồng đã ký hết hạn hôm nay',
         obligationRenewalWindowOpen: 'Một hợp đồng đã ký đang trong thời hạn báo trước gia hạn và còn {days, plural, other {# ngày}} đến ngày hết hạn',
@@ -23764,6 +23766,7 @@ export const vi = {
       SIGN_BRAND_LOGO_INVALID: 'Logo phải là ảnh PNG, JPEG hoặc WebP hợp lệ.',
       SIGN_BRAND_LOGO_TOO_LARGE: 'Dung lượng ảnh logo sau giải mã không được vượt quá 64 KB.',
       SIGN_BRAND_TEXT_TOO_LONG: 'Nội dung chữ trong cấu hình thương hiệu vượt quá độ dài cho phép.',
+      SIGN_REMINDER_NOTE_TOO_LONG: 'Tiêu đề hoặc ghi chú nhắc ký vượt quá độ dài cho phép.',
       GITHUB_APP_NOT_CONFIGURED: 'Máy chủ chưa cấu hình tích hợp GitHub App. Hãy chuyển sang dùng Token PAT giới hạn quyền.',
       GITHUB_BAD_REQUEST: 'Yêu cầu gửi tới GitHub không hợp lệ.',
       GITHUB_BINDING_NOT_FOUND: 'Không tìm thấy cấu hình GitHub cho dự án này.',
@@ -26820,6 +26823,7 @@ export const vi = {
         },
         approval_brief_source: 'Đọc dữ kiện và trích đoạn cho bản tóm tắt sẵn sàng duyệt của Vy',
         by_source: 'Xem hồ sơ ký theo nguồn chứng từ',
+        cadence_remind_sweep: 'Gửi email nhắc ký tự động theo lịch định kỳ cho người đang chờ ký (hệ thống)',
         completed_mail_data: 'Chuẩn bị dữ liệu email chứng thư hoàn tất hồ sơ ký (hệ thống)',
         create: 'Tạo bản nháp hồ sơ ký',
         create_followup: 'Tạo hồ sơ ký gia hạn, phụ lục hoặc thanh lý từ hợp đồng đã hoàn tất',
@@ -26843,6 +26847,7 @@ export const vi = {
         pre_expiry_remind_sweep: 'Gửi email nhắc hạn trước 24 giờ cho người nhận đang chờ ký (hệ thống)',
         propose_fields: 'Lưu đề xuất ô ký và điều khoản của Vy cho hồ sơ ký nháp',
         remind: 'Gửi nhắc ký tới những người đang chờ ký',
+        reminder_schedule_set: 'Cấu hình lịch nhắc ký tự động riêng trên một hồ sơ ký',
         seal_complete: 'Ghi nhận tệp PDF đã niêm phong và chứng thư số (hệ thống)',
         seal_job_data: 'Đọc dữ liệu niêm phong cho hồ sơ đã ký xong (hệ thống)',
         send: 'Gửi hồ sơ ký tới các người nhận',
@@ -26920,6 +26925,11 @@ export const vi = {
       },
       public: {
         otp_mail_data: 'Chuẩn bị dữ liệu email gửi mã xác thực OTP (hệ thống)',
+      },
+      reminder_settings: {
+        get: 'Xem cấu hình lịch nhắc ký tự động mặc định của tổ chức',
+        reset: 'Đặt lại cấu hình lịch nhắc ký tự động của tổ chức về mặc định',
+        save: 'Lưu cấu hình lịch nhắc ký tự động mặc định của tổ chức',
       },
       signer: {
         add: 'Thêm người nhận vào bản nháp hồ sơ ký',

@@ -24,6 +24,7 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './approval.ts';
 import { signBrandingQueries } from './branding.ts';
+import { signReminderQueries } from './reminders.ts';
 import { signSignalQueries } from './signals.ts';
 import { signApiKeyQueries } from './api-keys.ts';
 import {
@@ -478,6 +479,8 @@ export const envelopeGet = defineQuery({
         'status',
         'token_last_reminded_at',
         'pre_expiry_reminded_at',
+        'auto_reminder_count',
+        'last_auto_reminded_at',
         'viewed_at',
         'signed_at',
         'declined_at',
@@ -678,6 +681,11 @@ export const envelopeGet = defineQuery({
         certificateCode: env.certificate_code,
         expiresAt: isoOrNull(env.expires_at),
         autoRemindBeforeExpiry: env.auto_remind_before_expiry,
+        autoRemindCadenceEnabled: env.auto_remind_cadence_enabled,
+        reminderFirstDays: env.reminder_first_days,
+        reminderRepeatDays: env.reminder_repeat_days,
+        reminderMaxCount: env.reminder_max_count,
+        reminderCustomNote: env.reminder_custom_note,
         sentAt: isoOrNull(env.sent_at),
         completedAt: isoOrNull(env.completed_at),
         declinedAt: isoOrNull(env.declined_at),
@@ -714,6 +722,8 @@ export const envelopeGet = defineQuery({
         status: s.status,
         tokenLastRemindedAt: isoOrNull(s.token_last_reminded_at),
         preExpiryRemindedAt: isoOrNull(s.pre_expiry_reminded_at),
+        autoReminderCount: s.auto_reminder_count,
+        lastAutoRemindedAt: isoOrNull(s.last_auto_reminded_at),
         preExpiryRemindStatus:
           (preExpiryMailStatusBySigner.get(s.id) as
             | 'queued'
@@ -1740,4 +1750,5 @@ export const signQueries = [
   ...signBulkQueries,
   ...signApprovalQueries,
   ...signBrandingQueries,
+  ...signReminderQueries,
 ];

@@ -128,6 +128,7 @@ import {
   sweepSignPendingKycWork,
   sweepSignPendingWork,
   sweepSignPreExpiryReminders,
+  sweepSignCadenceReminders,
   type SignCaReconcileJob,
   type SignEnvelopeDocumentInspectJob,
   type SignEnvelopeJob,
@@ -1996,6 +1997,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (reminded.remindedSigners > 0) {
           console.log(
             `[sign-pre-expiry-remind] envelopes=${reminded.envelopes} signers=${reminded.remindedSigners} queued=${reminded.queuedEmails} suppressed=${reminded.suppressedEmails}`,
+          );
+        }
+      } catch (error) {
+        failure ??= error;
+      }
+      try {
+        const cadence = await sweepSignCadenceReminders({ workerDb: deps.workerDb, runtime: deps.runtime });
+        if (cadence.remindedSigners > 0) {
+          console.log(
+            `[sign-cadence-remind] envelopes=${cadence.envelopes} signers=${cadence.remindedSigners} queued=${cadence.queuedEmails} suppressed=${cadence.suppressedEmails}`,
           );
         }
       } catch (error) {

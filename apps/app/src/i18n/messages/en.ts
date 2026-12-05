@@ -453,6 +453,8 @@ export const en = {
         envelopeDeclinedToday: 'A signing envelope was declined today',
         envelopeDeclinedDays: 'A signing envelope was declined {days, plural, one {# day} other {# days}} ago',
         envelopeExpiringHours: 'A signing envelope expires in {hours, plural, one {# hour} other {# hours}}',
+        envelopeStalledAfterReminders:
+          'A signing envelope is still awaiting signature {days, plural, one {# day} other {# days}} after {count, plural, one {# automatic reminder} other {# automatic reminders}}',
         more: '{count, plural, one {# more signing envelope needs} other {# more signing envelopes need}} your attention',
         obligationExpiryToday: 'A signed contract expires today',
         obligationRenewalWindowOpen: 'A signed contract is in its renewal notice window and expires in {days, plural, one {# day} other {# days}}',
@@ -23760,6 +23762,7 @@ export const en = {
       SIGN_BRAND_LOGO_INVALID: 'Logo must be a valid PNG, JPEG, or WebP image data URL.',
       SIGN_BRAND_LOGO_TOO_LARGE: 'Logo image must be 64 KB or smaller after decoding.',
       SIGN_BRAND_TEXT_TOO_LONG: 'Branding text exceeds the allowed character length.',
+      SIGN_REMINDER_NOTE_TOO_LONG: 'Reminder note or subject exceeds the allowed character length.',
       GITHUB_APP_NOT_CONFIGURED: 'GitHub App integration is not configured on this server. Use the Fine-grained PAT option instead.',
       GITHUB_BAD_REQUEST: 'The request sent to GitHub was rejected as invalid.',
       GITHUB_BINDING_NOT_FOUND: 'GitHub integration settings were not found for this project.',
@@ -26816,6 +26819,7 @@ export const en = {
         },
         approval_brief_source: 'Read deterministic facts and excerpts for the Vy pre-send readiness brief',
         by_source: 'Look up signing envelopes by source record',
+        cadence_remind_sweep: 'Send scheduled auto-reminder cadence emails to pending signers (system)',
         completed_mail_data: 'Prepare completed envelope certificate email data (system)',
         create: 'Create a signing envelope draft',
         create_followup: 'Create a draft renewal, addendum, or termination envelope from a completed contract',
@@ -26839,6 +26843,7 @@ export const en = {
         pre_expiry_remind_sweep: 'Send 24-hour pre-expiry reminder emails to pending signers (system)',
         propose_fields: 'Save Vy proposed fields and clause review on a draft envelope',
         remind: 'Send a reminder to pending signers',
+        reminder_schedule_set: 'Configure custom auto-reminder cadence on a signing envelope',
         seal_complete: 'Record sealed PDF and certificate files (system)',
         seal_job_data: 'Read PDF sealing input for a completed envelope (system)',
         send: 'Send a signing envelope to its recipients',
@@ -26916,6 +26921,11 @@ export const en = {
       },
       public: {
         otp_mail_data: 'Prepare an email OTP challenge message (system)',
+      },
+      reminder_settings: {
+        get: 'Read organization eSign auto-reminder cadence defaults',
+        reset: 'Reset organization eSign auto-reminder cadence defaults',
+        save: 'Save organization eSign auto-reminder cadence defaults',
       },
       signer: {
         add: 'Add a recipient to a draft signing envelope',
