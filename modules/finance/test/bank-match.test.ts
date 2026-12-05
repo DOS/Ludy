@@ -1,7 +1,6 @@
 // Who a bank statement line paid or was paid by (#326, stage 2a): the reasons in order (tax code, invoice number with
 // the amount, name without its legal form, open balance), a tie leaving the choice to the user, and the text helpers.
 import { describe, expect, it } from 'vitest';
-import { Decimal } from '@ludy/l10n-vn';
 import { hasInvoiceSum, matchLine, nameKey, numbersIn, SUM_MAX, SUM_POOL, taxCodesIn, type MatchBalance, type MatchInvoice, type MatchParty } from '../src/index.ts';
 
 const P1 = '00000000-0000-7000-8000-000000000001';
@@ -123,7 +122,7 @@ describe('matchLine', () => {
     // Which invoices are open (the balance laid over the invoices newest first, whole invoices only) is decided by the database read; apps/kernel/test/finance-bank-match-amount.db.test.ts covers it.
 
     it('finds two to four of the oldest invoices that add up to the amount, and nothing from one invoice', () => {
-      const amount = (n: string) => new Decimal(n);
+      const amount = (n: string) => n;
       expect(hasInvoiceSum(['2200000', '3300000', '5500000'], amount('5500000'))).toBe(true);
       expect(hasInvoiceSum(['2200000', '3300000'], amount('5500000'))).toBe(true);
       // One invoice of the amount is the other reason; a sum needs at least two.

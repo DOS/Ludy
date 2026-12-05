@@ -247,7 +247,7 @@ async function lineVoucherFor(ctx: QueryContext, line: StoredBankLine, state: Ba
 // newest first, the oldest taken as paid first, whole invoices only (an invoice the balance covers only in part is left out, and so is everything older). The database does the laying (a running total over the
 // party's invoices, kept while it stays within the balance), so only open invoices come back, oldest first within a party. Two bounded reads (OPEN_PARTIES parties, OPEN_INVOICE_ROWS open invoices); `complete` is
 // false when either bound was hit. It follows aging and the reminders in laying the balance newest first, but not in grouping duplicate parties or settling foreign-currency invoices: a hint, which a person confirms.
-async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: boolean, amount: Decimal): Promise<OpenInvoices> {
+async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: boolean, amount: string): Promise<OpenInvoices> {
   const side = inflow ? sql<string>`pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit)` : sql<string>`pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit)`;
   const holders = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
@@ -259,7 +259,7 @@ async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: b
     .where('l.account_code', 'like', inflow ? '131%' : '331%')
     .where('e.entry_date', '<=', line.date)
     .groupBy('l.party_id')
-    .having(side, '>=', amount.toFixed())
+    .having(side, '>=', amount)
     .orderBy(side)
     .limit(OPEN_PARTIES + 1)
     .execute();
@@ -333,7 +333,7 @@ export async function lineMatchFor(
         .limit(CANDIDATE_ROWS)
         .execute();
 
-  const open = withBalances ? await openInvoicesOf(ctx, line, inflow, amount) : undefined;
+  const open = withBalances ? await openInvoicesOf(ctx, line, inflow, amount.toFixed()) : undefined;
   const learnedHits = await learnedParties(ctx, line);
   const match = matchLine(
     { description: line.description, amount: line.amount },

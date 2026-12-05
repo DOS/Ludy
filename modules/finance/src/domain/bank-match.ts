@@ -52,16 +52,17 @@ export const SUM_POOL = 12;
 export const SUM_MAX = 4;
 
 // Whether two to SUM_MAX of the first SUM_POOL totals add up to the amount exactly. Bounded: at most 781 sums.
-export function hasInvoiceSum(totals: readonly string[], amount: Decimal): boolean {
+export function hasInvoiceSum(totals: readonly string[], amount: string): boolean {
+  const target = new Decimal(amount);
   const values = totals.slice(0, SUM_POOL).map((t) => new Decimal(t)).filter((v) => v.greaterThan(0));
-  const walk = (from: number, size: number, sum: Decimal): boolean => {
-    if (size >= 2 && sum.equals(amount)) return true;
+  const walk = (from: number, size: number, sum: InstanceType<typeof Decimal>): boolean => {
+    if (size >= 2 && sum.equals(target)) return true;
     if (size === SUM_MAX) return false;
     for (let i = from; i < values.length; i++) {
       const value = values[i];
       if (value === undefined) continue;
       const next = sum.plus(value);
-      if (next.greaterThan(amount)) continue;
+      if (next.greaterThan(target)) continue;
       if (walk(i + 1, size + 1, next)) return true;
     }
     return false;
@@ -228,7 +229,7 @@ export function matchLine(
     const byParty = new Map<string, string[]>();
     for (const invoice of open.invoices) byParty.set(invoice.partyId, [...(byParty.get(invoice.partyId) ?? []), invoice.total]);
     for (const [partyId, totals] of byParty) {
-      if (hasInvoiceSum(totals, amount)) add({ partyId, reason: 'invoices_sum' });
+      if (hasInvoiceSum(totals, amount.toFixed())) add({ partyId, reason: 'invoices_sum' });
     }
   }
 
