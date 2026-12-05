@@ -316,8 +316,6 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
       name: 'Dispatch Project',
     });
     await exec(owner.userId, org.orgId, 'projects.column.init_defaults', { projectId });
-
-    await exec(owner.userId, org.orgId, 'projects.column.init_defaults', { projectId });
     const board = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', { projectId });
     const boardColumns = board.columns ?? [];
     const inProgressCol = boardColumns.find((c) => c.taskStatus === 'in_progress') ?? boardColumns[1]!;
@@ -601,6 +599,54 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
     const dueMatch = overdueDue.rows.find((r) => r.task_id === tChained);
     expect(dueMatch).toBeDefined();
     expect(dueMatch?.due instanceof Date).toBe(true);
+
+    // Semantic priority ranking (low < high <= urgent) and armed overdue threshold (skip before threshold without poisoning idempotency).
+    await exec(owner.userId, org.orgId, 'projects.automation.rule.create', {
+      projectId,
+      name: 'Overdue High Rank Threshold',
+      triggerEvent: 'task.overdue',
+      conditions: [
+        { field: 'priority', op: 'gte', value: 'high' },
+        { field: 'overdue_days', op: 'gte', value: 5 },
+      ],
+      actions: [{ type: 'notify_member', target: 'project_owner' }],
+    });
+    const { taskId: tLowOverdue } = await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId,
+      title: 'Low Priority Overdue Task',
+      assigneePositionId: null,
+      priority: 'low',
+    });
+    const overdueKey = randomUUID();
+    const lowDay6 = await workerRt.execute<ProjectAutomationDispatchResult>(
+      'projects.automation.dispatch',
+      { projectId, taskId: tLowOverdue, triggerEventId: randomUUID(), triggerEvent: 'task.overdue', overdueDays: 6, depth: 0 },
+      { actor: sysActor, orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    // Only unconditional Overdue Alert fires on priority=low; gte high rank rule stays false for low.
+    expect(lowDay6.applied).toBe(1);
+
+    const urgentDay2 = await workerRt.execute<ProjectAutomationDispatchResult>(
+      'projects.automation.dispatch',
+      { projectId, taskId: tChained, triggerEventId: overdueKey, triggerEvent: 'task.overdue', overdueDays: 2, depth: 0 },
+      { actor: sysActor, orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(urgentDay2.applied).toBe(1);
+
+    const urgentDay6 = await workerRt.execute<ProjectAutomationDispatchResult>(
+      'projects.automation.dispatch',
+      { projectId, taskId: tChained, triggerEventId: overdueKey, triggerEvent: 'task.overdue', overdueDays: 6, depth: 0 },
+      { actor: sysActor, orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(urgentDay6.applied).toBe(1);
+
+    const urgentDay7 = await workerRt.execute<ProjectAutomationDispatchResult>(
+      'projects.automation.dispatch',
+      { projectId, taskId: tChained, triggerEventId: overdueKey, triggerEvent: 'task.overdue', overdueDays: 7, depth: 0 },
+      { actor: sysActor, orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(urgentDay7.evaluated).toBe(0);
+    expect(urgentDay7.applied).toBe(0);
   });
 
   it('queues outbox webhook & ID-only MCP wake events, honors company grants, and refuses member grants or payload text', async () => {

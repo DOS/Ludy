@@ -523,10 +523,28 @@ function compareDecimalCondition(actualRaw: string | number | null, expectedRaw:
   }
 }
 
+const PRIORITY_RANK: Readonly<Record<string, number>> = {
+  none: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  urgent: 4,
+};
+
+const STATUS_RANK: Readonly<Record<string, number>> = {
+  todo: 0,
+  in_progress: 1,
+  waiting: 2,
+  in_review: 3,
+  done: 4,
+  cancelled: 5,
+};
+
 function evaluateScalarCondition(
   actual: string | null,
   op: ProjectAutomationCondition['op'],
   expected: ProjectAutomationCondition['value'],
+  options?: { rank?: Readonly<Record<string, number>>; allowOrder?: boolean },
 ): boolean {
   switch (op) {
     case 'is_set':
@@ -542,9 +560,17 @@ function evaluateScalarCondition(
     case 'not_in':
       return actual === null || (Array.isArray(expected) && !expected.includes(actual));
     case 'gte':
-      return actual !== null && typeof expected === 'string' ? actual >= expected : false;
-    case 'lte':
-      return actual !== null && typeof expected === 'string' ? actual <= expected : false;
+    case 'lte': {
+      if (actual === null || typeof expected !== 'string') return false;
+      if (options?.rank) {
+        const aRank = options.rank[actual];
+        const eRank = options.rank[expected];
+        if (aRank === undefined || eRank === undefined) return false;
+        return op === 'gte' ? aRank >= eRank : aRank <= eRank;
+      }
+      if (!options?.allowOrder) return false;
+      return op === 'gte' ? actual >= expected : actual <= expected;
+    }
   }
 }
 
@@ -590,7 +616,7 @@ function evaluateCustomFieldCondition(
     return evaluateScalarCondition(val, op, exp);
   }
   if (row.field_type === 'date') {
-    return evaluateScalarCondition(row.date_value, op, expected);
+    return evaluateScalarCondition(row.date_value, op, expected, { allowOrder: true });
   }
   return evaluateScalarCondition(row.text_value, op, expected);
 }
@@ -612,10 +638,10 @@ function evaluateRuleConditions(
   for (const cond of conditions) {
     switch (cond.field) {
       case 'status':
-        if (!evaluateScalarCondition(task.status, cond.op, cond.value)) return false;
+        if (!evaluateScalarCondition(task.status, cond.op, cond.value, { rank: STATUS_RANK })) return false;
         break;
       case 'priority':
-        if (!evaluateScalarCondition(task.priority, cond.op, cond.value)) return false;
+        if (!evaluateScalarCondition(task.priority, cond.op, cond.value, { rank: PRIORITY_RANK })) return false;
         break;
       case 'column_id':
         if (!evaluateScalarCondition(task.columnId, cond.op, cond.value)) return false;
@@ -2376,16 +2402,19 @@ export const projectAutomationDispatch = defineCommand({
 
         if (!evaluateRuleConditions(conditions, conditionTaskState, fieldValues, input.overdueDays, ctx.now)) {
           skippedRuns += 1;
-          await recordAutomationRun(ctx, {
-            projectId: projectRow.id,
-            ruleId: rule.id,
-            taskId: taskState?.taskId ?? targetTaskId,
-            triggerEventId: currentTriggerEventId,
-            triggerEvent,
-            depth,
-            status: 'skipped',
-            detail: { reason: 'conditions_not_matched' },
-          });
+          // Do not burn the per-(rule, due) idempotency key for threshold rules on task.overdue before overdue_days is reached.
+          if (triggerEvent !== 'task.overdue') {
+            await recordAutomationRun(ctx, {
+              projectId: projectRow.id,
+              ruleId: rule.id,
+              taskId: taskState?.taskId ?? targetTaskId,
+              triggerEventId: currentTriggerEventId,
+              triggerEvent,
+              depth,
+              status: 'skipped',
+              detail: { reason: 'conditions_not_matched' },
+            });
+          }
           continue;
         }
 
@@ -2425,6 +2454,8 @@ export const projectAutomationDispatch = defineCommand({
         }> = [];
         let actionErrorCode: string | null = null;
         let actionErrorMessage: string | null = null;
+        let ruleStatusChanged = false;
+        let rulePriorityChanged = false;
 
         try {
           if (taskState !== null && hasMutatingAction) {
@@ -2448,7 +2479,7 @@ export const projectAutomationDispatch = defineCommand({
                   action.status,
                   null,
                 );
-                if (changed) statusChangedByRule = true;
+                if (changed) ruleStatusChanged = true;
                 executedActions.push('set_status');
                 break;
               }
@@ -2469,7 +2500,7 @@ export const projectAutomationDispatch = defineCommand({
                   col.task_status as TaskStatus,
                   col.id,
                 );
-                if (changed) statusChangedByRule = true;
+                if (changed) ruleStatusChanged = true;
                 executedActions.push('set_column');
                 break;
               }
@@ -2484,7 +2515,7 @@ export const projectAutomationDispatch = defineCommand({
                     .where('task_id', '=', taskState.taskId)
                     .executeTakeFirst();
                   taskState.priority = action.priority;
-                  priorityChangedByRule = true;
+                  rulePriorityChanged = true;
                 }
                 executedActions.push('set_priority');
                 break;
@@ -2730,6 +2761,9 @@ export const projectAutomationDispatch = defineCommand({
           });
           continue;
         }
+
+        if (ruleStatusChanged) statusChangedByRule = true;
+        if (rulePriorityChanged) priorityChangedByRule = true;
 
         const runId = await recordAutomationRun(ctx, {
           projectId: projectRow.id,
