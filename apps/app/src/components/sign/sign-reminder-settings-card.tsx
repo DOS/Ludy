@@ -431,7 +431,14 @@ export function SignReminderSettingsCard({
           queryKey: ['sign', 'reminderSettings', 'get', 'noop'],
           queryFn: async () => ({
             configured: false,
-            settings: { ...DEFAULT_REMINDER_CADENCE_VALUES, version: 0, updatedAt: null },
+            settings: {
+              ...DEFAULT_REMINDER_CADENCE_VALUES,
+              defaultExpiryDays: null,
+              autoRemindBeforeExpiryDefault: true,
+              zaloRemindEnabled: true,
+              version: 0,
+              updatedAt: null,
+            },
           }),
           enabled: false,
         },
