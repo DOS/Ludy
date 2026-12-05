@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autoboost_rule (
   -- A rule that is on names its approval in full.
   CONSTRAINT ad_autoboost_rule_on_ck CHECK (NOT enabled OR (rule_hash IS NOT NULL AND proposal_id IS NOT NULL AND approved_by IS NOT NULL AND approved_at IS NOT NULL AND expires_at IS NOT NULL))
 );
+-- The supporting indexes of the foreign keys (the legal-entity cascade and the Page's deletion read them).
+CREATE INDEX IF NOT EXISTS ad_autoboost_rule_account_idx ON ludy_ads.ad_autoboost_rule (org_id, ad_account_id, legal_entity_id);
+CREATE INDEX IF NOT EXISTS ad_autoboost_rule_page_idx ON ludy_ads.ad_autoboost_rule (org_id, page_connection_id);
 SELECT ludy_kernel.apply_tenant_rls('ludy_ads.ad_autoboost_rule');
 REVOKE UPDATE, DELETE ON ludy_ads.ad_autoboost_rule FROM ludy_tenant;
 GRANT UPDATE (enabled, currency, monthly_cap, daily_budget, days, objective, audience, page_connection_id, threshold, within_days, rule_hash, proposal_id, approved_by, approved_at, expires_at, switched_off_by, switched_off_at, updated_at)
@@ -92,6 +95,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.ad_autoboost_post (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ad_autoboost_post_draft_uq ON ludy_ads.ad_autoboost_post (org_id, draft_id) WHERE draft_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ad_autoboost_post_rule_idx ON ludy_ads.ad_autoboost_post (org_id, rule_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ad_autoboost_post_account_idx ON ludy_ads.ad_autoboost_post (org_id, ad_account_id, legal_entity_id);
 SELECT ludy_kernel.apply_tenant_rls('ludy_ads.ad_autoboost_post');
 REVOKE UPDATE, DELETE ON ludy_ads.ad_autoboost_post FROM ludy_tenant;
 GRANT UPDATE (launch_id) ON ludy_ads.ad_autoboost_post TO ludy_tenant;

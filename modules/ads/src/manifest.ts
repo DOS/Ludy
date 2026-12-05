@@ -21,14 +21,14 @@ export const adsManifest = defineModule({
         ],
         { granted_by_hash: 'sensitive', write_granted_by_hash: 'sensitive' },
       ),
+      // The posts a rule dealt with, one row per post (exactly once): the post's id only, no words, and where its boost went (a launch, or a draft waiting for a person).
+      ad_autoboost_post: columns(['org_id', 'id', 'rule_id', 'ad_account_id', 'legal_entity_id', 'post_id', 'outcome', 'draft_id', 'launch_id', 'amount', 'created_at']),
       // An automatic Boost rule of an ad account (W6, #6511): the values an approval froze (the month's cap, one boost's budget and days, the goal, the audience preset, the Page, what qualifies), the hash and the
       // approval that stamped them, and when it lapses. Ids, amounts, codes and dates only, in the account's legal entity.
       ad_autoboost_rule: columns([
         'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'enabled', 'currency', 'monthly_cap', 'daily_budget', 'days', 'objective', 'audience', 'page_connection_id', 'threshold', 'within_days',
         'rule_hash', 'proposal_id', 'approved_by', 'approved_at', 'expires_at', 'switched_off_by', 'switched_off_at', 'created_at', 'updated_at',
       ]),
-      // The posts a rule dealt with, one row per post (exactly once): the post's id only, no words, and where its boost went (a launch, or a draft waiting for a person).
-      ad_autoboost_post: columns(['org_id', 'id', 'rule_id', 'ad_account_id', 'legal_entity_id', 'post_id', 'outcome', 'draft_id', 'launch_id', 'amount', 'created_at']),
       // A campaign draft (W1, #2295): one campaign with its ad set and ad, in the account's legal entity. The names and texts are business text the
       // owner or the AI coworker wrote for an ad, never a customer's, so internal.
       ad_campaign_draft: columns([

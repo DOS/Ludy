@@ -23647,6 +23647,13 @@ export const vi = {
         write_ready: 'Xem tài khoản quảng cáo nào đã đọc được số liệu để tạo kết nối chạy quảng cáo',
         write_target: 'Xem tài khoản quảng cáo cần tạo kết nối chạy quảng cáo',
       },
+      autoboost: {
+        disable: 'Tắt tự động đẩy bài cho một tài khoản quảng cáo',
+        enable: 'Bật tự động đẩy bài trong một trần chi tiêu tháng (yêu cầu cần duyệt)',
+        prepare_enable: 'Chuẩn bị yêu cầu bật tự động đẩy bài',
+        run_one: 'Đẩy một bài đủ điều kiện trong trần chi tiêu tháng',
+        state: 'Xem quy tắc tự động đẩy bài, trần và phần còn lại',
+      },
       boost: {
         draft: 'Tạo bản nháp để đẩy một bài đã đăng',
         options: 'Xem một bài có đẩy được không và với tài khoản quảng cáo nào',

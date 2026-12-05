@@ -70,6 +70,8 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Quảng cáo thử', $4)", [orgId, connectionId, `act-${randomUUID().slice(0, 8)}`, owner]);
     await rows("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'facebook_page', $3, 'Trang thử', $4)", [orgId, pageId, String(100_000_000 + Math.floor(Math.random() * 899_999_999)), owner]);
     await rows("INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Tài khoản thử', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')", [orgId, accountId, connectionId, `act-${randomUUID().slice(0, 8)}`]);
+    // A launch needs a spend cap in force (no cap, no launch): the org's own, well above the rule's.
+    await rows("INSERT INTO ludy_ads.ad_spend_cap (org_id, id, scope, period, amount, currency, set_by) VALUES ($1, $2, 'org', 'daily', '1000000', 'VND', $4), ($1, $3, 'org', 'monthly', '50000000', 'VND', $4)", [orgId, randomUUID(), randomUUID(), owner]);
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
