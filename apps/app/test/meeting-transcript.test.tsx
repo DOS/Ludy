@@ -7,7 +7,8 @@ import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TRANSCRIPT_SEGMENTS_MAX, type Transcript } from '@ludy/kernel-contract';
+import type { SpeakerGuessAnswer, Transcript } from '@ludy/kernel-contract';
+import { TRANSCRIPT_SEGMENTS_MAX } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -18,6 +19,8 @@ const client = vi.hoisted(() => ({
   correctCalls: [] as unknown[],
   nameSpeakerCalls: [] as unknown[],
   mergeLinesCalls: [] as unknown[],
+  speakerGuessCalls: [] as unknown[],
+  speakerGuessResponse: { state: 'none', errorCode: null, guesses: [], dropped: 0 } as SpeakerGuessAnswer,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -50,6 +53,10 @@ vi.mock('../src/lib/api.ts', async () => {
             if (key === 'meetings.transcript.mergeLines') {
               client.mergeLinesCalls.push(input);
               return { meetingId: 'm1', mergedSegmentId: 'merged-1', removedSegmentIds: ['s1', 's2'], startSeconds: 0, endSeconds: 15, speakerLabel: 'Lan', text: 'Merged' };
+            }
+            if (key === 'meetings.results.speakerGuess') {
+              client.speakerGuessCalls.push(input);
+              return client.speakerGuessResponse;
             }
             return {};
           };
@@ -520,5 +527,177 @@ describe('SpeakerMergeBar and adjacent line merge UI (#6565 Slice 1)', () => {
       secondSegmentId: 's3',
       confirmDifferentSpeaker: true,
     });
+  });
+});
+
+describe('Vy speaker guessing UI (#6565 Slice 2)', () => {
+  const domHarness = createScopedDomHarness(() => {
+    client.correctCalls.length = 0;
+    client.nameSpeakerCalls.length = 0;
+    client.mergeLinesCalls.length = 0;
+    client.speakerGuessCalls.length = 0;
+    client.speakerGuessResponse = { state: 'none', errorCode: null, guesses: [], dropped: 0 };
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  function seedBaseQueries() {
+    client.current.setQueryData(['meetings', 'transcript', 'get'], {
+      meetingId: 'm1',
+      stage: 'draft',
+      isRecorder: true,
+      segments: [
+        segment('s1', 0, 'Xin chào cả nhà.', { speakerLabel: 'Anh Minh', stage: 'draft' }),
+        segment('s2', 12, 'Em là Tuấn bên đối tác.', { speakerLabel: 'Người nói 2', stage: 'draft' }),
+        segment('s3', 24, 'Tôi là Minh đây.', { speakerLabel: 'Speaker 3', stage: 'draft' }),
+      ],
+    });
+    client.current.setQueryData(['meetings', 'get'], {
+      id: 'm1',
+      title: 'Họp thử Vy đoán người nói',
+      recorderUserId: 'u-rec',
+      readers: ['u-2'],
+    });
+    client.current.setQueryData(['org', 'get'], {
+      members: [
+        { userId: 'u-rec', displayName: 'Anh Minh' },
+        { userId: 'u-2', displayName: 'Lan' },
+      ],
+    });
+    client.current.setQueryData(['meetings', 'links', 'list'], []);
+    client.current.setQueryData(['meetings', 'transcript', 'status'], { meetingId: 'm1', enabled: false, state: 'none', runId: null, errorCode: null });
+    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates'], { candidates: [], truncated: false });
+    client.current.setQueryData(['meetings', 'highlight', 'list'], { highlights: [] });
+    client.current.setQueryData(['meetings', 'translation', 'transcriptStatus'], { enabled: false, state: 'none', to: 'en', done: 0, total: 0, remaining: 0, errorCode: null });
+    client.current.setQueryData(['meetings', 'translation', 'transcriptGet'], { meetingId: 'm1', to: 'en', parts: [] });
+  }
+
+  it('disables Vy đoán tên người nói with clear explanation when AI is off', async () => {
+    seedBaseQueries();
+    client.current.setQueryData(['meetings', 'results', 'speakerGuessStatus'], {
+      meetingId: 'm1',
+      available: false,
+      reason: 'off',
+      estimate: null,
+    });
+
+    const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/o/acme/meetings/m1', search: '' };
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client.current}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <MeetingTranscript meetingId="m1" />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const trigger = container.querySelector('[data-testid="speaker-guess-trigger"]');
+    expect(trigger).not.toBeNull();
+    expect(trigger?.hasAttribute('disabled')).toBe(true);
+    expect(trigger?.textContent).toBe(viMessages.meetings.transcript.speakers.vy.ask);
+    expect(container.querySelector('[data-testid="speaker-guess-blocked"]')?.textContent).toBe(viMessages.meetings.transcript.speakers.vy.off);
+    expect(client.speakerGuessCalls).toEqual([]);
+  });
+
+  it('shows formatted cost, fetches Vy guesses on click, and applies via explicit approval with confirmMerge on collision', async () => {
+    seedBaseQueries();
+    client.current.setQueryData(['meetings', 'results', 'speakerGuessStatus'], {
+      meetingId: 'm1',
+      available: true,
+      reason: null,
+      estimate: { inputTokens: 800, outputTokens: 500, cost: '0.0012' },
+    });
+    client.speakerGuessResponse = {
+      state: 'ready',
+      errorCode: null,
+      guesses: [
+        {
+          label: 'Người nói 2',
+          suggestedName: 'Khách mời Tuấn',
+          contactId: null,
+          kind: 'guest',
+          confidence: 'high',
+          seconds: 12,
+          reason: 'Người nói tự giới thiệu tên Tuấn.',
+        },
+        {
+          label: 'Speaker 3',
+          suggestedName: 'Anh Minh',
+          contactId: null,
+          kind: 'attendee',
+          confidence: 'medium',
+          seconds: 24,
+          reason: 'Trùng khớp người tham dự Anh Minh.',
+        },
+      ],
+      dropped: 0,
+    };
+
+    const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/o/acme/meetings/m1', search: '' };
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client.current}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <MeetingTranscript meetingId="m1" />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const estimateText = container.querySelector('[data-testid="speaker-guess-estimate"]')?.textContent ?? '';
+    expect(estimateText).toMatch(/1[.,]300/);
+    expect(estimateText).toMatch(/0[.,]0012/);
+
+    const trigger = container.querySelector('[data-testid="speaker-guess-trigger"]');
+    expect(trigger?.className).toContain('max-md:min-h-11');
+    await act(async () => {
+      trigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    expect(client.speakerGuessCalls).toEqual([{ meetingId: 'm1' }]);
+    const cards = container.querySelectorAll('[data-testid="speaker-guess-card"]');
+    expect(cards).toHaveLength(2);
+    expect(client.nameSpeakerCalls).toEqual([]);
+
+    const applyButtons = container.querySelectorAll('[data-testid="speaker-guess-apply"]');
+    expect(applyButtons).toHaveLength(2);
+    // WCAG 2.5.3: aria-label starts with visible text ("Áp dụng") and touch target >= 44px on mobile.
+    expect(applyButtons[0]?.getAttribute('aria-label')?.startsWith(viMessages.meetings.transcript.speakers.vy.apply)).toBe(true);
+    expect(applyButtons[0]?.className).toContain('max-md:min-h-11');
+
+    // Applying guest guess without collision calls nameSpeaker once.
+    await act(async () => {
+      applyButtons[0]?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(client.nameSpeakerCalls).toEqual([{ meetingId: 'm1', label: 'Người nói 2', name: 'Khách mời Tuấn' }]);
+
+    // Applying guess whose name collides with existing "Anh Minh" opens confirmMerge first, then calls with confirmMerge: true.
+    const remainingApply = container.querySelector('[data-testid="speaker-guess-apply"]');
+    await act(async () => {
+      remainingApply?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(client.nameSpeakerCalls).toHaveLength(1);
+    const confirmYes = container.querySelector('[data-testid="speaker-merge-confirm-yes"]');
+    expect(confirmYes).not.toBeNull();
+    await act(async () => {
+      confirmYes?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(client.nameSpeakerCalls).toHaveLength(2);
+    expect(client.nameSpeakerCalls[1]).toEqual({ meetingId: 'm1', label: 'Speaker 3', name: 'Anh Minh', confirmMerge: true });
   });
 });

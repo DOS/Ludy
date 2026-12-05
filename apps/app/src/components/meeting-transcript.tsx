@@ -11,7 +11,11 @@ import {
   TRANSCRIPT_SEGMENTS_MAX,
   TRANSCRIPT_SPEAKER_MAX,
   cleanSpeakerName,
+  isGenericSpeakerLabel,
   plainSpeakerName,
+  type SpeakerGuessAnswer,
+  type SpeakerGuessItem,
+  type SpeakerGuessStatus,
   type TranscriptRedacted,
   type TranscriptSegment,
   type TranslationTarget,
@@ -28,6 +32,7 @@ import { MarkError, useLineMarks } from './meeting-line-marks.tsx';
 import { TranscriptTranslationPanel, TranslatedLine, useTranscriptParts } from './meeting-transcript-translation.tsx';
 import { TranscriptExport } from './meeting-transcript-export.tsx';
 import { WordFixOffer } from './meeting-transcript-word-fix.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { covers, ownSingleAt } from '../lib/highlights.ts';
 import { platformTranscript } from '../lib/meeting-platform.ts';
@@ -323,7 +328,181 @@ function refusalText(t: ReturnType<typeof useTranslations>, error: unknown): str
 
 const DEFAULT_SPEAKER_LABEL_RE = /^(?:Người nói|Speaker)\s+\d+$/i;
 
-// Compact bar on draft transcripts (#6565 Slice 1): batch-rename any draft speaker label to an attendee, linked CRM contact, or typed guest name, with explicit confirmation before merging onto an existing speaker label.
+const KNOWN_SPEAKER_GUESS_CODES = new Set([
+  'SPEAKER_GUESS_BUSY',
+  'SPEAKER_GUESS_TIMEOUT',
+  'SPEAKER_GUESS_FAILED',
+  'SPEAKER_GUESS_UNPARSABLE',
+  'SPEAKER_GUESS_TOO_LONG',
+  'SPEAKER_GUESS_NO_TARGETS',
+  'AI_BUDGET_EXHAUSTED',
+  'AI_STOPPED',
+]);
+
+function speakerGuessErrorKey(
+  code: string | null,
+):
+  | 'SPEAKER_GUESS_BUSY'
+  | 'SPEAKER_GUESS_TIMEOUT'
+  | 'SPEAKER_GUESS_FAILED'
+  | 'SPEAKER_GUESS_UNPARSABLE'
+  | 'SPEAKER_GUESS_TOO_LONG'
+  | 'SPEAKER_GUESS_NO_TARGETS'
+  | 'AI_BUDGET_EXHAUSTED'
+  | 'AI_STOPPED'
+  | 'default' {
+  if (code !== null && KNOWN_SPEAKER_GUESS_CODES.has(code)) {
+    return code as
+      | 'SPEAKER_GUESS_BUSY'
+      | 'SPEAKER_GUESS_TIMEOUT'
+      | 'SPEAKER_GUESS_FAILED'
+      | 'SPEAKER_GUESS_UNPARSABLE'
+      | 'SPEAKER_GUESS_TOO_LONG'
+      | 'SPEAKER_GUESS_NO_TARGETS'
+      | 'AI_BUDGET_EXHAUSTED'
+      | 'AI_STOPPED';
+  }
+  return 'default';
+}
+
+function SpeakerGuessSection({
+  status,
+  busy,
+  error,
+  answer,
+  visibleGuesses,
+  renaming,
+  onAsk,
+  onApply,
+  onDismiss,
+}: {
+  status: SpeakerGuessStatus;
+  busy: boolean;
+  error: string | null;
+  answer: SpeakerGuessAnswer | null;
+  visibleGuesses: readonly SpeakerGuessItem[];
+  renaming: boolean;
+  onAsk: () => void;
+  onApply: (guess: SpeakerGuessItem) => void;
+  onDismiss: (label: string) => void;
+}) {
+  const t = useTranslations('meetings.transcript');
+  const f = useFormat();
+
+  if (status.reason === 'not_recorder' || status.reason === 'not_draft' || status.reason === 'no_targets') {
+    return null;
+  }
+
+  if (!status.available) {
+    const reasonKey =
+      status.reason === 'paused' || status.reason === 'budget' || status.reason === 'forbidden' || status.reason === 'transcribing'
+        ? status.reason
+        : 'off';
+    return (
+      <div className="space-y-1.5 rounded-md border border-border bg-background p-2.5" data-testid="speaker-guess-section">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled data-testid="speaker-guess-trigger">
+            {t('speakers.vy.ask')}
+          </Button>
+          <span className="text-xs text-muted-foreground" data-testid="speaker-guess-blocked">
+            {t(`speakers.vy.${reasonKey}`)}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  const totalTokens = status.estimate ? status.estimate.inputTokens + status.estimate.outputTokens : null;
+
+  return (
+    <div className="space-y-2 rounded-md border border-border bg-background p-2.5" data-testid="speaker-guess-section">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          loading={busy}
+          disabled={busy || renaming}
+          onClick={onAsk}
+          data-testid="speaker-guess-trigger"
+        >
+          {busy ? t('speakers.vy.asking') : t('speakers.vy.ask')}
+        </Button>
+        {status.estimate && totalTokens !== null && (
+          <span className="text-xs text-muted-foreground" data-testid="speaker-guess-estimate">
+            {status.estimate.cost !== null
+              ? t('speakers.vy.estimateCost', { tokens: f.number(totalTokens), cost: f.aiAmount(status.estimate.cost) })
+              : t('speakers.vy.estimateTokens', { tokens: f.number(totalTokens) })}
+          </span>
+        )}
+      </div>
+      {error && <ErrorText>{error}</ErrorText>}
+      {answer && answer.state === 'none' && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="speaker-guess-none">
+          {t('speakers.vy.none')}
+        </p>
+      )}
+      {visibleGuesses.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">{t('speakers.vy.hint')}</p>
+          <ul className="space-y-1.5" data-testid="speaker-guess-list">
+            {visibleGuesses.map((guess) => {
+              const kindKey =
+                guess.kind === 'attendee' ? 'speakers.attendeeTag' : guess.kind === 'contact' ? 'speakers.contactTag' : 'speakers.vy.guestTag';
+              return (
+                <li
+                  key={guess.label}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-muted/20 p-2"
+                  data-testid="speaker-guess-card"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-foreground">{guess.label}</span>
+                      <span className="text-muted-foreground">→</span>
+                      <span className="font-medium text-foreground">{guess.suggestedName}</span>
+                      <Badge variant="outline">{t(kindKey)}</Badge>
+                      <Badge variant="outline">{t(`speakers.vy.confidence.${guess.confidence}`)}</Badge>
+                      <span className="font-mono text-muted-foreground">{t('speakers.vy.citedAt', { time: clock(guess.seconds) })}</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{guess.reason}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      disabled={renaming}
+                      aria-label={t('speakers.vy.applyAria', { name: guess.suggestedName, label: guess.label })}
+                      data-testid="speaker-guess-apply"
+                      onClick={() => onApply(guess)}
+                    >
+                      {t('speakers.vy.apply')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="max-md:min-h-11"
+                      disabled={renaming}
+                      aria-label={t('speakers.vy.dismissAria', { label: guess.label })}
+                      data-testid="speaker-guess-dismiss"
+                      onClick={() => onDismiss(guess.label)}
+                    >
+                      {t('speakers.vy.dismiss')}
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Compact bar on draft transcripts (#6565 Slice 1 & 2): batch-rename any draft speaker label to an attendee, linked CRM contact, or typed guest name, with optional Vy speaker guess and explicit confirmation before merging onto an existing speaker label.
 function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments: readonly TranscriptSegment[] }) {
   const t = useTranslations('meetings.transcript');
   const guestInputId = useId();
@@ -339,6 +518,15 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
     return [...counts.entries()].map(([label, count]) => ({ label, count }));
   }, [segments]);
 
+  const hasGenericSpeakers = useMemo(() => speakers.some((s) => isGenericSpeakerLabel(s.label)), [speakers]);
+  const guessStatusQuery = useQuery({
+    ...orpc.meetings.results.speakerGuessStatus.queryOptions({ input: { meetingId } }),
+    enabled: hasGenericSpeakers,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
   const [selectedLabel, setSelectedLabel] = useState<string>(() => speakers.find((s) => DEFAULT_SPEAKER_LABEL_RE.test(s.label))?.label ?? speakers[0]?.label ?? '');
   useEffect(() => {
     if (speakers.length === 0) {
@@ -353,6 +541,7 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
   const [guestName, setGuestName] = useState('');
   const [pendingMerge, setPendingMerge] = useState<{ label: string; name: string } | null>(null);
   const [statusText, setStatusText] = useState<string | null>(null);
+  const [dismissedGuessLabels, setDismissedGuessLabels] = useState<ReadonlySet<string>>(() => new Set());
 
   const quickPicks = useMemo(() => {
     const out: Array<{ name: string; kind: 'attendee' | 'contact' }> = [];
@@ -387,6 +576,12 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
     onSuccess: (res) => {
       setPendingMerge(null);
       setGuestName('');
+      setDismissedGuessLabels((prev) => {
+        if (prev.has(res.label)) return prev;
+        const next = new Set(prev);
+        next.add(res.label);
+        return next;
+      });
       setStatusText(t('speakers.renamed', { count: String(res.lines), from: res.label, to: res.name }));
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
@@ -400,18 +595,36 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
     },
   });
 
+  const guessMutation = useMutation({
+    mutationFn: () => orpc.meetings.results.speakerGuess.call({ meetingId }),
+    onSuccess: () => {
+      setDismissedGuessLabels(new Set());
+    },
+  });
+
   if (speakers.length === 0) return null;
 
-  const submitRename = (rawName: string, confirmMerge = false) => {
+  const submitLabelRename = (targetLabel: string, rawName: string, confirmMerge = false) => {
     const cleaned = cleanSpeakerName(rawName);
-    if (!selectedLabel || !cleaned || cleaned === selectedLabel || renameMutation.isPending) return;
+    if (!targetLabel || !cleaned || cleaned === targetLabel || renameMutation.isPending) return;
     setStatusText(null);
-    if (!confirmMerge && speakers.some((s) => s.label !== selectedLabel && plainSpeakerName(s.label) === plainSpeakerName(cleaned))) {
-      setPendingMerge({ label: selectedLabel, name: cleaned });
+    if (!confirmMerge && speakers.some((s) => s.label !== targetLabel && plainSpeakerName(s.label) === plainSpeakerName(cleaned))) {
+      setPendingMerge({ label: targetLabel, name: cleaned });
       return;
     }
-    renameMutation.mutate({ label: selectedLabel, name: cleaned, confirmMerge });
+    renameMutation.mutate({ label: targetLabel, name: cleaned, confirmMerge });
   };
+
+  const submitRename = (rawName: string, confirmMerge = false) => submitLabelRename(selectedLabel, rawName, confirmMerge);
+
+  const guessAnswer = guessMutation.data ?? null;
+  const speakerSet = new Set(speakers.map((s) => s.label));
+  const visibleGuesses = (guessAnswer?.guesses ?? []).filter((g) => speakerSet.has(g.label) && !dismissedGuessLabels.has(g.label));
+  const guessError = guessMutation.error
+    ? errorMessage(guessMutation.error)
+    : guessAnswer?.state === 'failed'
+      ? t(`speakers.vy.codes.${speakerGuessErrorKey(guessAnswer.errorCode)}`)
+      : null;
 
   const handleFormSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -498,6 +711,25 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
           {t('speakers.apply')}
         </Button>
       </form>
+      {hasGenericSpeakers && guessStatusQuery.data && (
+        <SpeakerGuessSection
+          status={guessStatusQuery.data}
+          busy={guessMutation.isPending}
+          error={guessError}
+          answer={guessAnswer}
+          visibleGuesses={visibleGuesses}
+          renaming={renameMutation.isPending}
+          onAsk={() => guessMutation.mutate()}
+          onApply={(guess) => submitLabelRename(guess.label, guess.suggestedName)}
+          onDismiss={(label) =>
+            setDismissedGuessLabels((prev) => {
+              const next = new Set(prev);
+              next.add(label);
+              return next;
+            })
+          }
+        />
+      )}
       {pendingMerge && (
         <div className="flex flex-wrap items-center gap-2 rounded border border-border bg-background p-2" role="region" aria-label={t('speakers.confirmMergeTitle')} data-testid="speaker-merge-confirm">
           <span>{t('speakers.confirmMergeBody', { label: pendingMerge.label, name: pendingMerge.name })}</span>
@@ -507,7 +739,7 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
             className="max-md:min-h-11"
             loading={renameMutation.isPending}
             data-testid="speaker-merge-confirm-yes"
-            onClick={() => submitRename(pendingMerge.name, true)}
+            onClick={() => submitLabelRename(pendingMerge.label, pendingMerge.name, true)}
           >
             {t('speakers.confirmMergeYes')}
           </Button>
