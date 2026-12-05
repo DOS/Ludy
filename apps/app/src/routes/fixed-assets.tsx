@@ -165,7 +165,7 @@ function AssetFormPanel({ onClose, line }: { onClose: () => void; line: Unregist
             value={form.cost}
             onChange={(cost) => edited('cost', { cost })}
             onBlur={(e) => fields.blur('cost', e.target.value)}
-            disabled={fromLine}
+            readOnly={fromLine}
             placeholder={groupAmount('36000000', locale)}
           />
         </label>

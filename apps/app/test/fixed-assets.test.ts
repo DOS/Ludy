@@ -39,7 +39,8 @@ describe('the form for a purchase line the register does not know (#6641)', () =
     expect(prepaid).toMatchObject({ kind: 'prepaid_cost', assetAccount: '242', accumulatedAccount: '', expenseAccount: '6422', cost: '12000000' });
     expect(fixedAssetFormProblem({ ...prepaid, months: '12' })).toBeNull();
     expect(fixedAssetInput({ ...prepaid, months: '12' }).accumulatedAccount).toBeNull();
-    expect(formFromUnregistered({ ...line, account: '2131' }).assetAccount).toBe('2131');
+    expect(formFromUnregistered({ ...line, account: '2131' })).toMatchObject({ assetAccount: '2131', accumulatedAccount: '2143' });
+    expect(formFromUnregistered(line).accumulatedAccount).toBe('2141');
     expect(fixedAssetInput(form())).not.toHaveProperty('source');
   });
 });
