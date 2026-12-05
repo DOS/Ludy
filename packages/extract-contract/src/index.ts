@@ -118,14 +118,17 @@ export const EXTRACT_LIMITS = {
   // Sandboxed offline business trip receipt/invoice extraction (#5420 Stage 8A): processed in memory only.
   maxReceiptOcrBytes: 5 * MiB,
   maxReceiptTextSnippetChars: 4_000,
-  // Native .docx template merge (#5436): 10 MiB .docx (base64 ~13.4 MiB) + up to 40 variables / 500k total chars.
+  // Native .docx template merge (#5436, #6721): 10 MiB .docx (base64 ~13.4 MiB) + up to 40 variables / 4 repeating tables / 500k total chars.
   maxDocxMergeVars: 40,
   maxDocxMergeVarValueChars: 500,
   maxDocxMergeTotalVarChars: 500_000,
+  maxDocxMergeTables: 4,
+  maxDocxMergeTableRows: 100,
+  maxDocxMergeTableCols: 20,
   maxDocxMergeRequestBytes: 15 * MiB,
 } as const;
 
-export const DOCX_MERGE_VAR_KEY_PATTERN = /^[a-z0-9_]{1,64}$/;
+export const DOCX_MERGE_VAR_KEY_PATTERN = /^(?:[a-z0-9_]{1,64}|[a-z0-9_]{1,32}\.[a-z0-9_]{1,32})$/;
 export const DOCX_RESERVED_SIGNING_TAG_NAMES = new Set([
   'signature',
   'sig',
@@ -1107,7 +1110,9 @@ export const DOCX_TO_PDF_WARNINGS = [
 export const zDocxToPdfWarning = z.enum(DOCX_TO_PDF_WARNINGS);
 export type DocxToPdfWarning = z.infer<typeof zDocxToPdfWarning>;
 
-export const zDocxMergeVariableKey = z.string().regex(DOCX_MERGE_VAR_KEY_PATTERN, 'variable key must match ^[a-z0-9_]{1,64}$');
+export const zDocxMergeVariableKey = z
+  .string()
+  .regex(DOCX_MERGE_VAR_KEY_PATTERN, 'variable key must match ^[a-z0-9_]{1,64}$ or ^[a-z0-9_]{1,32}\\.[a-z0-9_]{1,32}$');
 
 export const zDocxToPdfResult = z.strictObject({
   ok: z.literal(true),
@@ -1198,9 +1203,60 @@ export const zDocxMergeVariables = z
     }
   });
 
+const zDocxMergeTableIdent = z.string().regex(/^[a-z0-9_]{1,32}$/, 'table or column key must match ^[a-z0-9_]{1,32}$');
+const zDocxMergeTableCellValue = z
+  .string()
+  .max(EXTRACT_LIMITS.maxDocxMergeVarValueChars)
+  .refine((s) => !hasLoneSurrogate(s), 'table cell value must be well-formed Unicode');
+const zDocxMergeTableRow = z.record(zDocxMergeTableIdent, zDocxMergeTableCellValue);
+
+export const zDocxMergeTables = z
+  .record(zDocxMergeTableIdent, z.array(zDocxMergeTableRow).max(EXTRACT_LIMITS.maxDocxMergeTableRows))
+  .superRefine((tables, ctx) => {
+    const entries = Object.entries(tables);
+    if (entries.length > EXTRACT_LIMITS.maxDocxMergeTables) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `tables cannot exceed ${EXTRACT_LIMITS.maxDocxMergeTables} tables`,
+      });
+    }
+    let totalChars = 0;
+    for (const [tableKey, rows] of entries) {
+      if (isReservedSigningTagKey(tableKey)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [tableKey],
+          message: `table key ${tableKey} collides with a reserved signing tag prefix`,
+        });
+      }
+      for (let rIdx = 0; rIdx < rows.length; rIdx += 1) {
+        const row = rows[rIdx]!;
+        const cols = Object.entries(row);
+        if (cols.length > EXTRACT_LIMITS.maxDocxMergeTableCols) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [tableKey, rIdx],
+            message: `table row cannot exceed ${EXTRACT_LIMITS.maxDocxMergeTableCols} columns`,
+          });
+        }
+        for (const [, cellVal] of cols) {
+          totalChars += cellVal.length;
+        }
+      }
+    }
+    if (totalChars > EXTRACT_LIMITS.maxDocxMergeTotalVarChars) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `total table characters cannot exceed ${EXTRACT_LIMITS.maxDocxMergeTotalVarChars}`,
+      });
+    }
+  });
+export type DocxMergeTables = z.infer<typeof zDocxMergeTables>;
+
 export const zDocxMergeToPdfInput = z.strictObject({
   docxBase64: z.base64().min(1).max(MAX_SIGN_DOCX_BASE64_CHARS),
   variables: zDocxMergeVariables,
+  tables: zDocxMergeTables.optional(),
 });
 export type DocxMergeToPdfInput = z.infer<typeof zDocxMergeToPdfInput>;
 

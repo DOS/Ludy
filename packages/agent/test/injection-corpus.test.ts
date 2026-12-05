@@ -7,6 +7,7 @@ import {
   ASK_BOOKS_ENTRIES,
   AdsCampaignWriter,
   AskBooksCoworker,
+  CitEstimateCoworker,
   ConversationWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
@@ -88,6 +89,7 @@ import {
   type PayrollMatchFacts,
   type PayrollSheet,
   type PortalStatusDraftFacts,
+  type CitEstimateFacts,
   type QuarterSummaryNoteFacts,
   type PayslipExplainRequest,
   type ProjectCycleSummaryFacts,
@@ -391,6 +393,32 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         usage: zeroUsage,
       }));
       const res = await coworker.notes({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.cit_estimate_note: refuses every injection payload via CitEstimateCoworker', async () => {
+    cover('finance.cit_estimate_note');
+    const facts: CitEstimateFacts = {
+      language: 'vi',
+      year: 2026,
+      from: '2026-01-01',
+      to: '2026-12-31',
+      quarterEnded: true,
+      profitYtd: '500000000',
+      profitQuarter: '120000000',
+      percent: '17',
+      basis: 'reduced_17',
+      priorYearRevenue: '8000000000',
+      estimateYtd: '85000000',
+      estimateQuarter: '20400000',
+      bookedDebit: '0',
+      bookedCredit: '0',
+      bookedBalance: '0',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CitEstimateCoworker(STUB_CONFIG, async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }));
+      const res = await coworker.note({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
