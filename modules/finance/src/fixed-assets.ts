@@ -261,25 +261,25 @@ export const fixedAssetsQuery = defineQuery({
 // Whether the document `d` stands in for an earlier one that a register entry names (#6654): `d` replaces a voided document, either the same supplier invoice recorded again (replaces_document_id) or a replacement invoice
 // of the supplier (correction_kind 'replacement', corrects_document_id), and an entry of the register names that voided document or one before it in the chain (a replacement that was itself replaced). The replacement's
 // cost is then in the register through that entry, so its lines are not asked for again: entering them would make a second asset. An adjustment invoice is no replacement (its original stays in force) and is not here.
-// The chain stops at 10 links. The entry keeps its source: nothing is re-pointed.
+// The chain stops at 10 links; the recursive term reads the org from the CTE's own columns and not from the outer query (a recursive term must not hold an outer reference). The entry keeps its source: nothing is re-pointed.
 const COVERED_BY_EARLIER_ENTRY = sql<boolean>`(
   (d.replaces_document_id IS NOT NULL OR d.correction_kind = 'replacement')
   AND EXISTS (
-    WITH RECURSIVE earlier(id, depth) AS (
-      SELECT p.id, 1
+    WITH RECURSIVE earlier(id, org_id, depth) AS (
+      SELECT p.id, p.org_id, 1
       FROM ludy_finance.purchase_document p
       WHERE p.org_id = d.org_id AND (p.id = d.replaces_document_id OR (d.correction_kind = 'replacement' AND p.id = d.corrects_document_id))
       UNION ALL
-      SELECT p.id, e.depth + 1
+      SELECT p.id, e.org_id, e.depth + 1
       FROM earlier e
-      JOIN ludy_finance.purchase_document cur ON cur.org_id = d.org_id AND cur.id = e.id
-      JOIN ludy_finance.purchase_document p ON p.org_id = d.org_id AND (p.id = cur.replaces_document_id OR (cur.correction_kind = 'replacement' AND p.id = cur.corrects_document_id))
+      JOIN ludy_finance.purchase_document cur ON cur.org_id = e.org_id AND cur.id = e.id
+      JOIN ludy_finance.purchase_document p ON p.org_id = e.org_id AND (p.id = cur.replaces_document_id OR (cur.correction_kind = 'replacement' AND p.id = cur.corrects_document_id))
       WHERE e.depth < 10
     )
     SELECT 1
     FROM earlier e
-    JOIN ludy_finance.purchase_document_void v ON v.org_id = d.org_id AND v.document_id = e.id
-    JOIN ludy_finance.fixed_asset f ON f.org_id = d.org_id AND f.source_document_id = e.id
+    JOIN ludy_finance.purchase_document_void v ON v.org_id = e.org_id AND v.document_id = e.id
+    JOIN ludy_finance.fixed_asset f ON f.org_id = e.org_id AND f.source_document_id = e.id
   )
 )`;
 
