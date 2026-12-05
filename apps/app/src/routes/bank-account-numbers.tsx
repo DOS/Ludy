@@ -11,6 +11,7 @@ import type { BankAccountNumberView, LegalEntity } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { DuplicateHint } from '../components/form-panel.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
@@ -19,6 +20,14 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { accountLabel, type ChartAccount } from '../lib/accounts.ts';
 import { bankAccountChoices } from '../lib/bank-feeds.ts';
 import { duplicateBankNumber } from '../lib/duplicates.ts';
+import { BankSelect, bankLabel } from '../components/bank-select.tsx';
+import { bankByCode } from '@ludy/l10n-vn';
+
+// The bank's label from the list, or undefined for a code the list does not hold.
+const bankLabelOf = (code: string): string | undefined => {
+  const bank = bankByCode(code);
+  return bank ? bankLabel(bank) : undefined;
+};
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.bankAccountNumbers.list.key() });
 
@@ -38,7 +47,9 @@ export function AddBankNumberDialog({
   const [bankAccount, setBankAccount] = useState('');
   const [number, setNumber] = useState('');
   const [legalEntityId, setLegalEntityId] = useState(defaultEntity?.id ?? '');
+  const [bankCode, setBankCode] = useState('');
   const bankId = useId();
+  const bankCodeId = useId();
   const numberId = useId();
   const fields = useFieldErrors<'bankAccount' | 'number'>((name) => {
     if (name === 'bankAccount') return bankAccount ? null : t('bankAccountNeeded');
@@ -63,7 +74,7 @@ export function AddBankNumberDialog({
       return;
     }
     if (repeated) return;
-    set.mutate({ bankAccount, accountNumber: number.trim(), ...(several && legalEntityId ? { legalEntityId } : {}), idempotencyKey: crypto.randomUUID() });
+    set.mutate({ bankAccount, accountNumber: number.trim(), ...(bankCode ? { bankCode } : {}), ...(several && legalEntityId ? { legalEntityId } : {}), idempotencyKey: crypto.randomUUID() });
   };
   return (
     <FormDialog
@@ -71,7 +82,7 @@ export function AddBankNumberDialog({
       description={t('addHint')}
       label={t('form')}
       busy={set.isPending}
-      dirty={number.trim() !== '' || bankAccount !== '' || legalEntityId !== (defaultEntity?.id ?? '')}
+      dirty={number.trim() !== '' || bankAccount !== '' || bankCode !== '' || legalEntityId !== (defaultEntity?.id ?? '')}
       submitLabel={t('add')}
       submitDisabled={repeated !== null}
       onClose={onClose}
@@ -115,6 +126,11 @@ export function AddBankNumberDialog({
           </NativeSelect>
         )}
       </Field>
+      <div className="space-y-1">
+        <Label htmlFor={bankCodeId}>{t('bank')}</Label>
+        <BankSelect id={bankCodeId} value={bankCode} onChange={setBankCode} />
+      </div>
+      <p className="text-xs text-subtle-foreground">{t('bankHint')}</p>
       {several && (
         <Field label={t('legalEntity')}>
           {(control) => (
@@ -134,6 +150,45 @@ export function AddBankNumberDialog({
   );
 }
 
+// The bank of a number already recorded (#6709): the same number on the same account recorded again with the bank, which the module turns into a replace of the record.
+function ChangeBankDialog({ number, onClose }: { number: BankAccountNumberView; onClose: () => void }) {
+  const t = useTranslations('bankAccountNumbers');
+  const [bankCode, setBankCode] = useState(number.bankCode ?? '');
+  const bankCodeId = useId();
+  const set = useMutation(
+    orpc.bankAccountNumbers.set.mutationOptions({
+      onSuccess: async () => {
+        await refresh();
+        onClose();
+      },
+    }),
+  );
+  return (
+    <FormDialog
+      title={t('changeBankTitle')}
+      description={t('changeBankHint')}
+      label={t('changeBankTitle')}
+      busy={set.isPending}
+      dirty={bankCode !== (number.bankCode ?? '')}
+      submitLabel={t('saveBank')}
+      submitDisabled={bankCode === '' || bankCode === (number.bankCode ?? '')}
+      onClose={onClose}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (bankCode === '') return;
+        set.mutate({ bankAccount: number.bankAccount, accountNumber: number.accountNumber, legalEntityId: number.legalEntityId, bankCode, idempotencyKey: crypto.randomUUID() });
+      }}
+    >
+      <p className="font-mono text-sm">{number.accountNumber}</p>
+      <div className="space-y-1">
+        <Label htmlFor={bankCodeId}>{t('bank')}</Label>
+        <BankSelect id={bankCodeId} value={bankCode} onChange={setBankCode} />
+      </div>
+      {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
+    </FormDialog>
+  );
+}
+
 export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
   const t = useTranslations('bankAccountNumbers');
   const numbers = useQuery({ ...orpc.bankAccountNumbers.list.queryOptions(), enabled: canManage });
@@ -141,6 +196,7 @@ export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
   const entities = useQuery({ ...orpc.legalEntities.list.queryOptions(), enabled: canManage });
   const clear = useMutation(orpc.bankAccountNumbers.clear.mutationOptions({ onSuccess: () => refresh() }));
   const [adding, setAdding] = useState(false);
+  const [changing, setChanging] = useState<BankAccountNumberView | null>(null);
   // Recording a number is the owners' and admins'; nobody else is told anything about it.
   if (!canManage) return null;
   // With several legal entities the same bank account code may carry numbers in each: the row says which entity.
@@ -167,6 +223,10 @@ export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
                     <span className="font-mono">{n.accountNumber}</span> <span className="text-subtle-foreground">{t('on', { account: n.bankAccount })}</span>
                     {entityNames.size > 1 && <span className="text-subtle-foreground"> · {entityNames.get(n.legalEntityId) ?? ''}</span>}
                   </p>
+                  <span className="text-subtle-foreground">{n.bankCode ? (bankLabelOf(n.bankCode) ?? n.bankCode) : t('noBank')}</span>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setChanging(n)} aria-label={t('changeBankOf', { number: n.accountNumber })}>
+                    {t('changeBank')}
+                  </Button>
                   <Button
                     loading={clear.isPending && clear.variables?.id === n.id}
                     type="button"
@@ -187,6 +247,7 @@ export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
               {t('addTitle')}
             </Button>
           </div>
+          {changing && <ChangeBankDialog number={changing} onClose={() => setChanging(null)} />}
           {adding && <AddBankNumberDialog bankAccounts={chart.data ?? []} entities={entities.data ?? []} numbers={numbers.data ?? []} onClose={() => setAdding(false)} />}
         </>
       )}

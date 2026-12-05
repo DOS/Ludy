@@ -5,6 +5,8 @@
 // - finance.bank_account_number.set: records a number on a bank account (a 112 account or an org sub-account under it, in
 //   use). One number belongs to one bank account of an org: the same number on the same account is a no-op, on another
 //   account (or as a bank feed mapping of another account) is BANK_ACCOUNT_NUMBER_TAKEN. A bank account may hold several.
+//   The bank the number is at (a code of the bank list, #6709) may be given with it; the same number on the same account with another bank replaces the record (a row is never updated: it is removed and made
+//   again in one transaction with the same id, recorder and time; one set event is audited, with the previous bank).
 // - finance.bank_account_number.clear: removes a number; the lines already imported stay. Changing a number is a clear
 //   and a set; both are audited, with the number replaced by its class (the audit trail never holds an account number).
 // - finance.bank_account_number.list: the numbers the caller's entities hold, for the Settings card (owners and admins).
@@ -15,6 +17,7 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { auditValue, zBankAccountNumberSet, zId, type BankAccountNumberView } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { isBankCode } from '@ludy/l10n-vn';
 import { accountNumberDigits, feedAccountNumberSql } from './account-number.ts';
 import { bankAccount } from './bank.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -43,6 +46,8 @@ export const bankAccountNumberSet = defineCommand({
   handler: async (ctx, input): Promise<{ id: string }> => {
     const digits = accountNumberDigits(input.accountNumber);
     if (digits === null) throw new DomainError('BANK_ACCOUNT_NUMBER_INVALID', 422, 'Số tài khoản chỉ gồm chữ số (6 đến 20 chữ số); khoảng trắng, dấu chấm và dấu gạch ngang giữa các nhóm số được bỏ qua');
+    // The bank is one of the list (never typed free), so the QR names a bank the list holds (#6709).
+    if (input.bankCode !== undefined && !isBankCode(input.bankCode)) throw new DomainError('BANK_CODE_UNKNOWN', 422, 'Ngân hàng này chưa có trong danh sách; hãy chọn một ngân hàng trong danh sách');
     await bankAccount(ctx, input.bankAccount, true);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     // Two records of one number at once: the second waits, then finds the first's row (a lookup of a row that does not
@@ -50,13 +55,17 @@ export const bankAccountNumberSet = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.bank_account_number:${ctx.orgId}:${digits}`}, 0))`.execute(ctx.trx);
     const existing = await ctx.trx
       .selectFrom('ludy_finance.bank_account_number')
-      .select(['id', 'bank_account', 'legal_entity_id'])
+      .select(['id', 'bank_account', 'legal_entity_id', 'bank_code', 'created_by', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('account_number', '=', digits)
       .executeTakeFirst();
+    // The row replaced when the same number on the same account is recorded again with another bank (#6709): a row is never updated, so it is removed and made again in this transaction, under the number's lock,
+    // with the same id, recorder and time, so a reminder draft holding its id and the order of the accounts stay as they were. Nothing is removed until every refusal below has been passed.
+    let replaced: { id: string; bankCode: string | null; createdBy: string | null; createdAt: Date | string } | null = null;
     if (existing) {
       if (existing.bank_account !== input.bankAccount || existing.legal_entity_id !== legalEntityId) throw taken();
-      return { id: existing.id };
+      if (input.bankCode === undefined || input.bankCode === existing.bank_code) return { id: existing.id };
+      replaced = { id: existing.id, bankCode: existing.bank_code, createdBy: existing.created_by, createdAt: existing.created_at };
     }
     // The same number as a bank feed mapping of another bank account would make a statement for it ambiguous. Owners and
     // admins, the only callers, always hold the org-wide entity scope (enter_context seals '*' for them), so no mapping of
@@ -69,26 +78,43 @@ export const bankAccountNumberSet = defineCommand({
       .execute();
     if (fed.some((f) => f.bank_account !== input.bankAccount || f.legal_entity_id !== legalEntityId)) throw taken();
     // A new record only while the card can still list them all (counted after the lookups, so the same number again is a
-    // no-op even at the limit; under the org's lock, so two records at once cannot both take the last place).
+    // no-op even at the limit; under the org's lock, so two records at once cannot both take the last place). A replaced
+    // record is not a new one: it takes its own place again.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.bank_account_number:${ctx.orgId}`}, 0))`.execute(ctx.trx);
     const held = await ctx.trx
       .selectFrom('ludy_finance.bank_account_number')
       .select((eb) => eb.fn.countAll<string>().as('n'))
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirstOrThrow();
-    if (Number(held.n) >= BANK_ACCOUNT_NUMBER_MAX) {
+    if (replaced === null && Number(held.n) >= BANK_ACCOUNT_NUMBER_MAX) {
       throw new DomainError('BANK_ACCOUNT_NUMBER_LIMIT', 422, `Tổ chức đã ghi đủ số tài khoản cho phép (${BANK_ACCOUNT_NUMBER_MAX}); hãy gỡ bớt số không dùng trước khi ghi thêm`);
     }
+    if (replaced) await ctx.trx.deleteFrom('ludy_finance.bank_account_number').where('org_id', '=', ctx.orgId).where('id', '=', replaced.id).execute();
     // Under the number's lock the lookups above have seen every row the caller may read. A conflict here is a row that
     // row security hides from the caller (another entity's): the same answer as a visible one.
     const inserted = await ctx.trx
       .insertInto('ludy_finance.bank_account_number')
-      .values({ org_id: ctx.orgId, legal_entity_id: legalEntityId, bank_account: input.bankAccount, account_number: digits, created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null })
+      .values({
+        org_id: ctx.orgId,
+        ...(replaced ? { id: replaced.id, created_at: replaced.createdAt } : {}),
+        legal_entity_id: legalEntityId,
+        bank_account: input.bankAccount,
+        account_number: digits,
+        created_by: replaced ? replaced.createdBy : ctx.actor.type === 'user' ? ctx.actor.userId : null,
+        bank_code: input.bankCode ?? null,
+      })
       .onConflict((oc) => oc.columns(['org_id', 'account_number']).doNothing())
       .returning('id')
       .executeTakeFirst();
     if (!inserted) throw taken();
-    ctx.audit({ numberId: inserted.id, bankAccount: input.bankAccount, legalEntityId, accountNumber: auditValue(NUMBER, 'account_number', digits) });
+    ctx.audit({
+      numberId: inserted.id,
+      bankAccount: input.bankAccount,
+      legalEntityId,
+      accountNumber: auditValue(NUMBER, 'account_number', digits),
+      ...(input.bankCode === undefined ? {} : { bankCode: input.bankCode }),
+      ...(replaced ? { previousBankCode: replaced.bankCode } : {}),
+    });
     return { id: inserted.id };
   },
 });
@@ -119,13 +145,13 @@ export const bankAccountNumberList = defineQuery({
   handler: async (ctx): Promise<BankAccountNumberView[]> => {
     const rows = await ctx.trx
       .selectFrom('ludy_finance.bank_account_number')
-      .select(['id', 'bank_account', 'account_number', 'legal_entity_id', 'created_at'])
+      .select(['id', 'bank_account', 'account_number', 'legal_entity_id', 'bank_code', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .orderBy('bank_account')
       .orderBy('account_number')
       .limit(BANK_ACCOUNT_NUMBER_MAX)
       .execute();
-    return rows.map((r) => ({ id: r.id, bankAccount: r.bank_account, accountNumber: r.account_number, legalEntityId: r.legal_entity_id, createdAt: new Date(r.created_at).toISOString() }));
+    return rows.map((r) => ({ id: r.id, bankAccount: r.bank_account, accountNumber: r.account_number, legalEntityId: r.legal_entity_id, createdAt: new Date(r.created_at).toISOString(), bankCode: r.bank_code }));
   },
 });
 
