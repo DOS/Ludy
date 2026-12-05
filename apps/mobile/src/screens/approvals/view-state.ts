@@ -205,6 +205,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một hồ sơ ký kết sẽ hết hạn trong {hours} giờ tới',
     en: 'A signing envelope expires in {hours} hour(s)',
   },
+  'sign.envelopeStalledAfterReminders': {
+    vi: 'Một hồ sơ ký kết vẫn đang chờ ký sau {days} ngày kể từ {count} lần nhắc tự động',
+    en: 'A signing envelope is still awaiting signature {days} day(s) after {count} automatic reminder(s)',
+  },
   'sign.more': {
     vi: '{count} hồ sơ ký kết khác cần bạn xem',
     en: '{count} more signing envelope(s) need your attention',

@@ -496,6 +496,49 @@ export const zConversationFollowUp = z.strictObject({
 });
 export const zConversationFollowedUp = z.strictObject({ taskId: zId });
 export type ConversationFollowedUp = z.infer<typeof zConversationFollowedUp>;
+// Dy's task title suggestion in "Tạo việc" from a conversation (#6577, CV3): read-only, tainted, and editable before saving.
+export const CONVERSATION_TASK_TITLE_AI_STATES = ['off', 'stopped', 'budget', 'ok', 'failed'] as const;
+export type ConversationTaskTitleAiState = (typeof CONVERSATION_TASK_TITLE_AI_STATES)[number];
+export const CONVERSATION_TASK_TITLE_MAX = 120;
+export const CONVERSATION_TASK_TITLE_MESSAGES_MAX = 6;
+export const CONVERSATION_TASK_TITLE_MESSAGE_CHARS = 500;
+export const CONVERSATION_TASK_TITLE_SUBJECT_CHARS = 200;
+export const CONVERSATION_TASK_TITLE_CHANNEL_CHARS = 80;
+export const zConversationTaskTitleSuggestInput = z.strictObject({ conversationId: zId });
+export type ConversationTaskTitleSuggestInput = z.infer<typeof zConversationTaskTitleSuggestInput>;
+export const zConversationTaskTitleSuggestOutput = z.strictObject({
+  ai: z.enum(CONVERSATION_TASK_TITLE_AI_STATES),
+  title: z.string().max(CONVERSATION_TASK_TITLE_MAX).nullable(),
+  tainted: z.literal(true),
+});
+export type ConversationTaskTitleSuggestOutput = z.infer<typeof zConversationTaskTitleSuggestOutput>;
+export const zConversationTaskTitleSourceOutput = z.strictObject({
+  conversationId: zId,
+  kind: zConversationKind,
+  channelName: z.string().max(CONVERSATION_TASK_TITLE_CHANNEL_CHARS),
+  subject: z.string().max(CONVERSATION_TASK_TITLE_SUBJECT_CHARS).nullable(),
+  aiStopped: z.boolean(),
+  aiBudgetSpent: z.boolean(),
+  wordsAllowed: z.boolean(),
+  messages: z
+    .array(
+      z.strictObject({
+        from: z.enum(['customer', 'business']),
+        text: z.string().max(CONVERSATION_TASK_TITLE_MESSAGE_CHARS),
+      }),
+    )
+    .max(CONVERSATION_TASK_TITLE_MESSAGES_MAX),
+});
+export type ConversationTaskTitleSourceOutput = z.infer<typeof zConversationTaskTitleSourceOutput>;
+export const zConversationTaskTitleAuditInput = z.strictObject({
+  conversationId: zId,
+  aiState: z.enum(CONVERSATION_TASK_TITLE_AI_STATES),
+  messagesCount: z.number().int().min(0).max(CONVERSATION_TASK_TITLE_MESSAGES_MAX),
+  sourceChars: z.number().int().min(0),
+  suggested: z.boolean(),
+  refusedCode: z.string().max(40).nullable(),
+});
+export type ConversationTaskTitleAuditInput = z.infer<typeof zConversationTaskTitleAuditInput>;
 // The open tasks of one thread (any status but done and cancelled), the newest first, at most CONVERSATION_TASKS_MAX.
 export const CONVERSATION_TASKS_MAX = 20;
 export const zConversationTaskList = z.strictObject({

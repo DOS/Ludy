@@ -4,7 +4,8 @@
 //   names its kind of the seal;
 // - the scope is a company grant's alone (a CHECK), and an MCP post is an AI post and tainted whatever wrote the row (a CHECK);
 // - in the sealed context the write guard lets a draft post by the sealed grantor and its draft channels in, and nothing else: no post that is a person's, approved, assigned, planned for publish,
-//   repeated or archived, no channel of another post or past draft, no update, no delete, no other table, no event, no idempotency key;
+//   repeated or archived, no channel of another post or past draft, no delete, no other table, no event, no idempotency key, and no update of a draft that is not an AI draft of the grantor sent back in every
+//   channel (the narrow revision of #6510 is pinned in mcp-social-draft-revise.db.test.ts);
 // - the read context of a company grant is unchanged: it still writes only its audit row.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -302,7 +303,7 @@ suite('the write context of the MCP draft command (#3227)', () => {
       ] as const) {
         expect(await attempt(sql, [...args]), label).toMatch(FORBIDDEN);
       }
-      // No update and no delete of anything, its own post included, and no other table.
+      // No update of a draft that is not sent back (these are plain drafts), no delete of anything, its own post included, and no other table.
       expect(await attempt(`UPDATE ludy_social.post SET body = 'y' WHERE org_id = $1 AND id = $2`, [orgId, id])).toMatch(FORBIDDEN);
       expect(await attempt(`UPDATE ludy_social.post SET status = 'approved' WHERE org_id = $1 AND id = $2`, [orgId, id])).toMatch(FORBIDDEN);
       expect(await attempt(`UPDATE ludy_social.post_variant SET status = 'approved' WHERE org_id = $1 AND post_id = $2`, [orgId, id])).toMatch(FORBIDDEN);

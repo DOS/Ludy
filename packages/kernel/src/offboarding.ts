@@ -367,6 +367,7 @@ export const EXPORT_TABLES = {
   },
   // eSign (#3323, #3526, #3554, #3811, #3821): envelopes, post-signature obligations, signers (omitting deployment-keyed signer_ip_hash), fields, AI analysis summaries, hash-chained signing events, reusable templates, and CA PAdES signing requests (omitting idempotency_key); credential-bearing ca_connection, signing_token, signing_otp, and template_direct_link tables stay out, and attendees-only meeting_minutes envelopes stay out under ADR-0047 point 7.
   'sign.brand_settings': { from: 'ludy_sign.brand_settings', omit: [] },
+  'sign.reminder_settings': { from: 'ludy_sign.reminder_settings', omit: [] },
   'sign.deposit_profile': { from: 'ludy_sign.deposit_profile', omit: [] },
   'sign.envelope': {
     from: '(SELECT e.* FROM ludy_sign.envelope e WHERE ludy_sign.is_exportable_envelope_id(e.org_id, e.id))',

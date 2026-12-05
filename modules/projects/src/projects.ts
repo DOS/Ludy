@@ -975,6 +975,23 @@ export const projectGet = defineQuery({
   },
 });
 
+export const projectTitles = defineQuery({
+  name: 'projects.project.titles',
+  input: z.strictObject({ projectIds: z.array(zId).max(50) }),
+  access: READERS,
+  handler: async (ctx, input): Promise<Array<{ id: string; name: string }>> => {
+    userOf(ctx.actor);
+    if (input.projectIds.length === 0) return [];
+    const { rows } = await sql<{ id: string; name: string }>`
+      SELECT p.id, p.name
+      FROM ludy_projects.project p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.id = ANY(${sql.val(input.projectIds)}::uuid[])
+        AND NOT p.is_template`.execute(ctx.trx);
+    return rows.map((r) => ({ id: r.id, name: r.name }));
+  },
+});
+
 export const projectBoard = defineQuery({
   name: 'projects.board',
   input: zProjectBoardInput,
