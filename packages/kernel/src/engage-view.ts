@@ -215,8 +215,8 @@ async function postAbout(trx: Transaction<Database>, orgId: string, p: Record<st
 async function campaignAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
   const campaignId = idOf(p.id);
   if (!campaignId) return [];
-  const { rows } = await sql<{ name: string | null; subject: string | null; status: string | null; audience: string | null; topic: string | null; ai: boolean | null }>`
-    SELECT c.name AS name, c.subject AS subject, c.status AS status, a.name AS audience, t.name AS topic, c.ai_drafted AS ai
+  const { rows } = await sql<{ name: string | null; subject: string | null; status: string | null; revision: string | null; audience: string | null; topic: string | null; ai: boolean | null }>`
+    SELECT c.name AS name, c.subject AS subject, c.status AS status, c.revision::text AS revision, a.name AS audience, t.name AS topic, c.ai_drafted AS ai
     FROM ludy_email.campaign c
     LEFT JOIN ludy_email.audience a ON a.org_id = c.org_id AND a.id = c.audience_id
     LEFT JOIN ludy_email.topic t ON t.org_id = c.org_id AND t.id = c.topic_id
@@ -228,6 +228,8 @@ async function campaignAbout(trx: Transaction<Database>, orgId: string, p: Recor
   push(out, 'campaign', row.name);
   push(out, 'campaignSubject', row.subject, 240);
   push(out, 'campaignState', row.status);
+  // The revision as it stands now: an ask made on an earlier revision is sent on the one a person has approved when this is approved, so the approver sees which one that is.
+  push(out, 'campaignRevision', row.revision);
   push(out, 'campaignAudience', row.audience);
   push(out, 'campaignTopic', row.topic);
   if (row.ai === true) push(out, 'campaignAi', 'yes');

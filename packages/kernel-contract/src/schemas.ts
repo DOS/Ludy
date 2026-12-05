@@ -921,6 +921,7 @@ export const zEngageProposalAbout = z.object({
     'campaign',
     'campaignSubject',
     'campaignState',
+    'campaignRevision',
     'campaignAudience',
     'campaignTopic',
     'campaignAi',

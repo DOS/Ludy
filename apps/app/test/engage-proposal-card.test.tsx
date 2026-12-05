@@ -252,6 +252,7 @@ describe('the Email campaign send card (#6441)', () => {
       { label: 'campaign', value: 'Khuyến mãi cuối năm' },
       { label: 'campaignSubject', value: 'Ưu đãi cuối năm cho bạn' },
       { label: 'campaignState', value: 'approved' },
+      { label: 'campaignRevision', value: '3' },
       { label: 'campaignAudience', value: 'Tệp khách quen' },
       { label: 'campaignTopic', value: 'Bản tin tháng' },
       { label: 'campaignAi', value: 'yes' },
@@ -260,9 +261,9 @@ describe('the Email campaign send card (#6441)', () => {
 
   it('says in words what approving does, the campaign, its audience and topic, its state and that an AI wrote it, in both languages, with no bare key', () => {
     const vi = render('vi', 'pending', send(true), 'email.campaign_schedule');
-    for (const word of ['Gửi chiến dịch email này', 'Chiến dịch', 'Khuyến mãi cuối năm', 'Gửi tới (tệp khách hàng)', 'Tệp khách quen', 'Bản tin tháng', 'Đã duyệt', 'Do AI soạn', 'Có', 'Gửi lúc', 'thư đã gửi đi thì không thu lại được', 'Mở màn hình Email']) expect(vi, word).toContain(word);
+    for (const word of ['Gửi chiến dịch email này', 'Chiến dịch', 'Khuyến mãi cuối năm', 'Gửi tới (tệp khách hàng)', 'Tệp khách quen', 'Bản tin tháng', 'Đã duyệt', 'Bản hiện tại của chiến dịch', 'Mã chiến dịch', 'Do AI soạn', 'Có', 'Gửi lúc', 'thư đã gửi đi thì không thu lại được', 'Mở màn hình Email']) expect(vi, word).toContain(word);
     const en = render('en', 'pending', send(true), 'email.campaign_schedule');
-    for (const word of ['Send this Email campaign', 'Goes to (audience)', 'Tệp khách quen', 'Approved', 'Written by AI', 'Send at', 'cannot be taken back', 'Open the Email screen']) expect(en, word).toContain(word);
+    for (const word of ['Send this Email campaign', 'Goes to (audience)', 'Tệp khách quen', 'Approved', 'Revision as it stands now', 'Campaign id', 'Written by AI', 'Send at', 'cannot be taken back', 'Open the Email screen']) expect(en, word).toContain(word);
     // The time the AI named is shown in the reader\'s clock beside what it wrote.
     expect(en).toContain('2030-01-15T02:00:00.000Z');
     for (const html of [vi, en]) {
@@ -271,6 +272,14 @@ describe('the Email campaign send card (#6441)', () => {
       expect(html).not.toContain('engageField');
       expect(html).not.toContain('engageEmail');
     }
+  });
+
+  it('names the payload key `id` a campaign id on the Email send card only, and shows it as it is on any other card', () => {
+    const other: EngageProposalView = { command: 'social.post.submit_approved', fields: [{ key: 'id', value: '7d1f', long: false }], about: [] };
+    const html = render('en', 'pending', other, 'social.post_submit');
+    expect(html).not.toContain('Campaign id');
+    expect(html).toContain('>id<');
+    expect(render('en', 'pending', send(true), 'email.campaign_schedule')).toContain('Campaign id');
   });
 
   it('says it goes out as soon as the approver approves when the AI named no time, and not when it named one', () => {
