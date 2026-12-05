@@ -14,6 +14,10 @@ import {
   groupNotifications,
   groupSubjectCount,
   isEInvoiceConnectionNotice,
+  MISA_CONNECTION_PRODUCTS,
+  MISA_CONNECTION_REASONS,
+  misaConnectionProduct,
+  misaConnectionReason,
   isKnownKind,
   kindKey,
   notificationApp,
@@ -408,6 +412,50 @@ describe('the notice of a connection that needs a person (#6549)', () => {
     expect(vi.notifications.detail.titles.finance_connection_attention).not.toMatch(/ngân hàng/i);
     expect(en.notifications.kinds.finance_connection_attention).not.toMatch(/bank/i);
     expect(en.notifications.detail.titles.finance_connection_attention).not.toMatch(/bank/i);
+  });
+
+  it('has one message in both languages for a MISA accounting connection, for the owner and for the accountant, naming the product and never a bank feed or an e-invoice provider (#6694)', () => {
+    for (const lang of [vi, en]) {
+      for (const key of ['connection_attention_misa_expired', 'connection_attention_accountant_misa_expired'] as const) {
+        const text = lang.notifications.text[key];
+        expect(text, key).toContain('{product}');
+        expect(text).not.toMatch(/ngân hàng|bank|hóa đơn điện tử|e-invoice/i);
+        expect(text).not.toMatch(/[\u2013\u2014]/);
+      }
+    }
+    // The accountant's copy says who can connect it again.
+    expect(vi.notifications.text.connection_attention_accountant_misa_expired).toMatch(/chủ hoặc quản trị viên/);
+    expect(en.notifications.text.connection_attention_accountant_misa_expired).toMatch(/owner or an admin/);
+    // Only the two MISA provider ids pick the branch, and they pick their own product name.
+    expect(misaConnectionProduct({ provider: 'accounting_misa_amis' })).toBe('MISA AMIS');
+    expect(misaConnectionProduct({ provider: 'accounting_misa_asp' })).toBe('MISA ASP');
+    expect(Object.keys(MISA_CONNECTION_PRODUCTS).sort()).toEqual(['accounting_misa_amis', 'accounting_misa_asp']);
+    for (const provider of ['accounting_other', 'accounting_', 'bank_sepay', 'einvoice_misa', 'constructor', 'toString', '']) expect(misaConnectionProduct({ provider }), provider).toBeNull();
+    expect(misaConnectionProduct({})).toBeNull();
+    // The notice opens Settings > Connections like the other connection notices.
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: 'c1', detail: { provider: 'accounting_misa_amis', reason: 'expired' } })).toEqual({ to: 'connections' });
+  });
+
+  it('has a message per reason in both languages for a MISA connection (owner_left and the plain expiry), for the owner and for the accountant, and reads an unknown reason as the plain one (#6700)', () => {
+    expect([...MISA_CONNECTION_REASONS].sort()).toEqual(['expired', 'owner_left']);
+    for (const reason of MISA_CONNECTION_REASONS) {
+      for (const lang of [vi, en]) {
+        for (const key of [`connection_attention_misa_${reason}`, `connection_attention_accountant_misa_${reason}`] as const) {
+          const text = lang.notifications.text[key as keyof typeof lang.notifications.text];
+          expect(text, key).toContain('{product}');
+          expect(text).not.toMatch(/ngân hàng|bank|hóa đơn điện tử|e-invoice/i);
+          expect(text).not.toMatch(/[\u2013\u2014]/);
+        }
+      }
+      expect(misaConnectionReason(reason)).toBe(reason);
+    }
+    // owner_left says the member who connected it is no longer an owner or admin; the accountant's copy says who can connect it again.
+    expect(vi.notifications.text.connection_attention_misa_owner_left).toMatch(/không còn là chủ hoặc quản trị viên/);
+    expect(en.notifications.text.connection_attention_misa_owner_left).toMatch(/no longer an owner or admin/);
+    expect(vi.notifications.text.connection_attention_accountant_misa_owner_left).toMatch(/chủ hoặc quản trị viên kết nối lại/);
+    expect(en.notifications.text.connection_attention_accountant_misa_owner_left).toMatch(/ask the owner or an admin/);
+    // Anything else, or no reason, is the plain expiry.
+    for (const reason of ['credentials_refused', 'token_revoked', 'something_new', '', 'constructor', undefined]) expect(misaConnectionReason(reason), String(reason)).toBe('expired');
   });
 
   it('names the reasons a bank feed can end a pull in, no more and no fewer than the bank feed outcomes and the expiry', () => {

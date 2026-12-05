@@ -1,7 +1,7 @@
 // The register form (#919): its defaults per kind, its checks and the input it sends, and the months offered for a
 // depreciation.
 import { describe, expect, it } from 'vitest';
-import { defaultAccounts, findDuplicateAsset, FIXED_ASSET_FORM_FIELDS, fixedAssetFieldProblem, fixedAssetFormProblem, fixedAssetInput, formFromUnregistered, monthLabel, previousMonth, recentMonths, type FixedAssetForm } from '../src/lib/fixed-assets.ts';
+import { canEnterFromLine, defaultAccounts, findDuplicateAsset, FIXED_ASSET_FORM_FIELDS, fixedAssetFieldProblem, fixedAssetFormProblem, fixedAssetInput, formFromUnregistered, monthLabel, previousMonth, recentMonths, type FixedAssetForm } from '../src/lib/fixed-assets.ts';
 
 const form = (over: Partial<FixedAssetForm> = {}): FixedAssetForm => ({
   kind: 'fixed_asset',
@@ -13,8 +13,15 @@ const form = (over: Partial<FixedAssetForm> = {}): FixedAssetForm => ({
   ...over,
 });
 
+describe('the new entry from a purchase line (#6654)', () => {
+  it('is offered for an ordinary line and for a line of a replacement that is still to enter, and not for the line of an adjustment invoice', () => {
+    expect(canEnterFromLine({ adjustment: false })).toBe(true);
+    expect(canEnterFromLine({ adjustment: true })).toBe(false);
+  });
+});
+
 describe('the form for a purchase line the register does not know (#6641)', () => {
-  const line = { documentId: '0190a000-0000-7000-8000-0000000000d1', lineNo: 2, description: '  Laptop Dell Latitude  ', invoiceDate: '2026-10-05', account: '2111', amount: '45000000', kind: 'fixed_asset' as const };
+  const line = { documentId: '0190a000-0000-7000-8000-0000000000d1', lineNo: 2, description: '  Laptop Dell Latitude  ', invoiceDate: '2026-10-05', account: '2111', amount: '45000000', kind: 'fixed_asset' as const, adjustment: false };
 
   it('is filled from the line, leaves the months to the person and sends the line as the source', () => {
     const filled = formFromUnregistered(line);

@@ -70,7 +70,10 @@ export const zUnregisteredAsset = z.object({
   account: z.string(),
   amount: zMoney,
   kind: zFixedAssetKind,
+  // The line is of an adjustment invoice (#6654): it changes the cost of an asset that is already there (Circular 45/2013/TT-BTC), so the screen lists it with a note and offers no new entry. It still counts at year end.
+  adjustment: z.boolean(),
 });
 export type UnregisteredAsset = z.infer<typeof zUnregisteredAsset>;
-export const zUnregisteredAssets = z.object({ lines: z.array(zUnregisteredAsset).max(UNREGISTERED_ASSET_LINES_MAX), total: z.number().int().nonnegative() });
+// covered (#6654): how many lines of a replacement are left off the list because the document they replace is named by a register entry (the replacement's cost is already in the register through that entry).
+export const zUnregisteredAssets = z.object({ lines: z.array(zUnregisteredAsset).max(UNREGISTERED_ASSET_LINES_MAX), total: z.number().int().nonnegative(), covered: z.number().int().nonnegative() });
 export type UnregisteredAssets = z.infer<typeof zUnregisteredAssets>;

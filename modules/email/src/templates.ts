@@ -626,11 +626,11 @@ export const emailTemplatePreviewHtml = defineQuery({
 
     const template = (await ctx.trx
       .selectFrom('ludy_email.template')
-      .select(['id', 'kind', 'locale', 'subject', 'preheader', 'blocks'])
+      .select(['id', 'kind', 'locale', 'subject', 'preheader', 'blocks', 'ai_drafted'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.target.templateId)
       .where('archived_at', 'is', null)
-      .executeTakeFirst()) as Pick<TemplateRow, 'id' | 'kind' | 'locale' | 'subject' | 'preheader' | 'blocks'> | undefined;
+      .executeTakeFirst()) as Pick<TemplateRow, 'id' | 'kind' | 'locale' | 'subject' | 'preheader' | 'blocks' | 'ai_drafted'> | undefined;
     if (!template) throw templateNotFound();
 
     let subject = template.subject;
@@ -661,7 +661,8 @@ export const emailTemplatePreviewHtml = defineQuery({
       },
       fields,
     );
-    return { subject: rendered.subject, html: rendered.html, text: rendered.text };
+    // A template an AI app wrote loads no remote image in the preview either (the page's CSP follows this flag).
+    return { subject: rendered.subject, html: rendered.html, text: rendered.text, ...(template.ai_drafted ? { blockRemoteImages: true } : {}) };
   },
 });
 

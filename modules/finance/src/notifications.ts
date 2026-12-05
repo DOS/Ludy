@@ -11,6 +11,7 @@
 //   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens Settings > Connections, where it is connected again.
 //   Also an e-invoice provider connection that expired (#6557, slice 2): the provider refused its credential (`credentials_refused`) or the member who connected it left (`owner_left`); the same
 //   notice, with the e-invoice provider's id, opens the same page.
+//   Also a MISA AMIS or MISA ASP accounting connection that expired (#6694): the same notice with the provider id (`accounting_misa_amis`, `accounting_misa_asp`) and a closed reason word: `owner_left` (#6700), else the plain `expired`.
 //   A bank feed whose pulls stopped (`reason` is the closed kind the last pull ended in: credentials, clock, config, bad_page, too_many_lines, rate_limited, upstream), told from the event
 //   `finance.bank_feed.stopped` that `finance.bank_feed.record_outcome` emits when an account turns from fine to bad (domain/bank-feed-stop.ts: the first five at once, the last two once the
 //   pull before failed the same way 6 hours or more earlier, or there has been no good pull for 2 days). Same kind, same recipients, once per trouble and class: the key is the connection, its
@@ -23,6 +24,7 @@ import type { Db } from '@ludy/db';
 import { notifyMembers, outboxEvent, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
 import { notifyConnectionAttention } from './connection-attention.ts';
+import { isMisaChannelProvider } from './misa-amis-connections.ts';
 import { bankFeedStopClass } from './domain/bank-feed-stop.ts';
 
 export const BANK_ATTENTION = 'finance.bank_attention';
@@ -33,6 +35,9 @@ export const CONNECTION_ATTENTION = 'finance.connection_attention';
 // The closed reason words of an e-invoice connection's expiry notice: the reason the event carries is the job's own text, so only these two are kept and any other one is the plain word `expired`.
 const EINVOICE_EXPIRY_REASONS = ['credentials_refused', 'owner_left'] as const;
 const einvoiceExpiryReason = (reason: string | undefined): string => ((EINVOICE_EXPIRY_REASONS as readonly string[]).includes(reason ?? '') ? (reason as string) : 'expired');
+// The closed reason words of a MISA accounting connection's expiry notice (#6700): its jobs mark it expired only with `owner_left` (the member who connected it is no longer an owner or admin); any other reason is the plain `expired`.
+const MISA_EXPIRY_REASONS = ['owner_left'] as const;
+const misaExpiryReason = (reason: string | undefined): string => ((MISA_EXPIRY_REASONS as readonly string[]).includes(reason ?? '') ? (reason as string) : 'expired');
 // A channel provider id of an e-invoice adapter this build knows (`einvoice_misa`, `einvoice_sandbox`).
 const isEInvoiceChannelProvider = (provider: string): boolean => provider.startsWith('einvoice_') && isEInvoiceProvider(provider.slice('einvoice_'.length));
 
@@ -148,12 +153,13 @@ export const notificationDispatch = defineCommand({
         return { sent };
       }
       case 'kernel.channel.expired': {
-        // A bank feed connection (#6549) or an e-invoice provider connection (#6557) that expired. The kernel's handler of this event tells ad providers only; this one is reached from the worker, which
-        // hands it the event for a bank feed (its cleanup) and for an e-invoice provider (its own route).
+        // A bank feed connection (#6549), an e-invoice provider connection (#6557) or a MISA accounting connection (#6694) that expired. The kernel's handler of this event tells ad providers only; this one is
+        // reached from the worker, which hands it the event for a bank feed (its cleanup), for an e-invoice provider and for a MISA connection (their own route).
         const e = z.object({ connection_id: zId, provider: z.string().max(32), reason: z.string().max(200).optional() }).safeParse(event.payload);
         if (!e.success) return { sent: 0 };
         const einvoice = isEInvoiceChannelProvider(e.data.provider);
-        if (!einvoice && !isBankFeedProviderId(e.data.provider)) return { sent: 0 };
+        // A MISA accounting connection (#6694) expires only through its jobs, with `owner_left` (#6700): that closed word is kept, anything else reads as the plain `expired`.
+        if (!einvoice && !isBankFeedProviderId(e.data.provider) && !isMisaChannelProvider(e.data.provider)) return { sent: 0 };
         // Still expired: a connection connected again since is not waiting for anyone.
         const connection = await ctx.trx
           .selectFrom('ludy_kernel.channel_connection')
@@ -167,7 +173,7 @@ export const notificationDispatch = defineCommand({
           key: `connection_attention:expired:${e.data.connection_id}:${event.id}`,
           connectionId: e.data.connection_id,
           // The platform's id and a closed reason word only: the account's name and number, the tax code and the provider's text are never here; the screen the notice opens (Settings > Connections) shows what it needs.
-          detail: { provider: e.data.provider, reason: einvoice ? einvoiceExpiryReason(e.data.reason) : 'expired' },
+          detail: { provider: e.data.provider, reason: einvoice ? einvoiceExpiryReason(e.data.reason) : isMisaChannelProvider(e.data.provider) ? misaExpiryReason(e.data.reason) : 'expired' },
           eventId: event.id,
         });
         return { sent };

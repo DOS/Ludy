@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Contract and deterministic client portal status update draft builder for linked published project meetings (#6674, Round 4 #932).
+// Pure schemas + deterministic formatter (works 100% with AI off from published minutes, decisions, and accepted action items only).
+import { z } from 'zod';
+import { plainLine, plainText } from './plain-line.ts';
+import { zId } from './schemas.ts';
+
+export const MEETING_PORTAL_UPDATE_TITLE_MAX = 200;
+export const MEETING_PORTAL_UPDATE_BODY_MAX = 4000;
+export const MEETING_PORTAL_UPDATE_PROJECTS_MAX = 10;
+export const MEETING_PORTAL_UPDATE_LINKS_MAX = 50;
+export const MEETING_PORTAL_UPDATE_DECISIONS_MAX = 10;
+export const MEETING_PORTAL_UPDATE_ITEMS_MAX = 15;
+export const MEETING_PORTAL_UPDATE_ESTIMATE = { inputTokens: 1_200, outputTokens: 450 } as const;
+
+export const MEETING_PORTAL_UPDATE_AI_REASONS = ['off', 'paused', 'budget'] as const;
+export type MeetingPortalUpdateAiReason = (typeof MEETING_PORTAL_UPDATE_AI_REASONS)[number];
+
+export const MEETING_PORTAL_UPDATE_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'empty',
+  'refused',
+  'failed',
+] as const;
+export type MeetingPortalUpdateAiState = (typeof MEETING_PORTAL_UPDATE_AI_STATES)[number];
+
+export const zMeetingPortalUpdateSourceInput = z.strictObject({
+  meetingId: zId,
+});
+export type MeetingPortalUpdateSourceInput = z.infer<typeof zMeetingPortalUpdateSourceInput>;
+
+export const zMeetingPortalUpdateLink = z.strictObject({
+  portalLinkId: zId,
+  label: z.string().max(120),
+});
+export type MeetingPortalUpdateLink = z.infer<typeof zMeetingPortalUpdateLink>;
+
+export const zMeetingPortalUpdateProject = z.strictObject({
+  projectId: zId,
+  projectName: z.string().max(200),
+  links: z.array(zMeetingPortalUpdateLink).max(MEETING_PORTAL_UPDATE_LINKS_MAX),
+});
+export type MeetingPortalUpdateProject = z.infer<typeof zMeetingPortalUpdateProject>;
+
+export const zMeetingPortalUpdateDraftContent = z.strictObject({
+  title: z.string().max(MEETING_PORTAL_UPDATE_TITLE_MAX),
+  bodyMd: z.string().max(MEETING_PORTAL_UPDATE_BODY_MAX),
+});
+export type MeetingPortalUpdateDraftContent = z.infer<typeof zMeetingPortalUpdateDraftContent>;
+
+export const zMeetingPortalUpdateAiEstimate = z.strictObject({
+  inputTokens: z.number().int().min(0),
+  outputTokens: z.number().int().min(0),
+  cost: z.string().nullable(),
+});
+export type MeetingPortalUpdateAiEstimate = z.infer<typeof zMeetingPortalUpdateAiEstimate>;
+
+export const zMeetingPortalUpdateAiInfo = z.strictObject({
+  enabled: z.boolean(),
+  reason: z.enum(MEETING_PORTAL_UPDATE_AI_REASONS).nullable(),
+  estimate: zMeetingPortalUpdateAiEstimate.nullable(),
+});
+export type MeetingPortalUpdateAiInfo = z.infer<typeof zMeetingPortalUpdateAiInfo>;
+
+export const zMeetingPortalUpdateAcceptedItem = z.strictObject({
+  id: zId,
+  title: z.string().max(300),
+  whenDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).nullable(),
+});
+export type MeetingPortalUpdateAcceptedItem = z.infer<typeof zMeetingPortalUpdateAcceptedItem>;
+
+export const zMeetingPortalUpdateMinutes = z.strictObject({
+  title: z.string().max(300),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  language: z.enum(['vi', 'en']),
+  summary: z.string().max(8000),
+  decisions: z.array(z.string().max(500)).max(MEETING_PORTAL_UPDATE_DECISIONS_MAX),
+  items: z.array(zMeetingPortalUpdateAcceptedItem).max(MEETING_PORTAL_UPDATE_ITEMS_MAX),
+});
+export type MeetingPortalUpdateMinutes = z.infer<typeof zMeetingPortalUpdateMinutes>;
+
+export const zMeetingPortalUpdateSource = z.strictObject({
+  meetingId: zId,
+  hasPublishedMinutes: z.boolean(),
+  projects: z.array(zMeetingPortalUpdateProject).max(MEETING_PORTAL_UPDATE_PROJECTS_MAX),
+  defaultDraft: zMeetingPortalUpdateDraftContent.nullable(),
+  ai: zMeetingPortalUpdateAiInfo,
+  minutes: zMeetingPortalUpdateMinutes.nullable(),
+});
+export type MeetingPortalUpdateSource = z.infer<typeof zMeetingPortalUpdateSource>;
+
+export const zMeetingPortalUpdateDraftWithVyInput = z.strictObject({
+  meetingId: zId,
+  portalLinkId: zId.optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type MeetingPortalUpdateDraftWithVyInput = z.infer<typeof zMeetingPortalUpdateDraftWithVyInput>;
+
+export const zMeetingPortalUpdateDraftWithVyResult = z.strictObject({
+  ai: z.enum(MEETING_PORTAL_UPDATE_AI_STATES),
+  title: z.string().max(MEETING_PORTAL_UPDATE_TITLE_MAX).nullable(),
+  bodyMd: z.string().max(MEETING_PORTAL_UPDATE_BODY_MAX).nullable(),
+  tainted: z.literal(true),
+});
+export type MeetingPortalUpdateDraftWithVyResult = z.infer<typeof zMeetingPortalUpdateDraftWithVyResult>;
+
+export interface DeterministicPortalUpdateDraftInput {
+  language: 'vi' | 'en';
+  meetingTitle: string;
+  meetingDate: string;
+  summary: string;
+  decisions: readonly string[];
+  items: readonly { title: string; whenDate: string | null }[];
+}
+
+function formatDayDisplay(date: string, language: 'vi' | 'en'): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
+  if (!m) return plainLine(date, 20);
+  const [, year, month, day] = m as unknown as [string, string, string, string];
+  if (language === 'vi') return `${day}/${month}/${year}`;
+  return date;
+}
+
+/**
+ * Builds a deterministic, AI-off client-facing status update draft from published meeting minutes,
+ * published decisions, and accepted action items (never draft minutes, internal notes, or attendees).
+ */
+export function buildDeterministicPortalUpdateDraft(
+  input: DeterministicPortalUpdateDraftInput,
+): MeetingPortalUpdateDraftContent {
+  const lang = input.language;
+  const cleanTitle = plainLine(input.meetingTitle, 140);
+  const dateDisplay = formatDayDisplay(input.meetingDate, lang);
+
+  const rawHeading =
+    lang === 'vi'
+      ? cleanTitle
+        ? `Cập nhật sau cuộc họp: ${cleanTitle} (${dateDisplay})`
+        : `Cập nhật tiến độ cuộc họp (${dateDisplay})`
+      : cleanTitle
+        ? `Meeting status update: ${cleanTitle} (${dateDisplay})`
+        : `Project meeting update (${dateDisplay})`;
+  const title = plainLine(rawHeading, MEETING_PORTAL_UPDATE_TITLE_MAX);
+
+  const sections: string[] = [];
+  const cleanSummary = plainText(input.summary, 2400).text;
+  if (cleanSummary) {
+    sections.push(
+      lang === 'vi'
+        ? `Tóm tắt trao đổi:\n${cleanSummary}`
+        : `Meeting summary:\n${cleanSummary}`,
+    );
+  }
+
+  const decisions = input.decisions
+    .slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX)
+    .map((d) => plainLine(d, 300))
+    .filter(Boolean);
+  if (decisions.length > 0) {
+    const header = lang === 'vi' ? 'Các nội dung đã thống nhất:' : 'Agreed decisions:';
+    sections.push([header, ...decisions.map((d) => `- ${d}`)].join('\n'));
+  }
+
+  const items = input.items
+    .slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX)
+    .map((item) => {
+      const text = plainLine(item.title, 260);
+      if (!text) return '';
+      if (item.whenDate) {
+        const due = formatDayDisplay(item.whenDate, lang);
+        return lang === 'vi' ? `- ${text} (dự kiến ${due})` : `- ${text} (target ${due})`;
+      }
+      return `- ${text}`;
+    })
+    .filter(Boolean);
+  if (items.length > 0) {
+    const header = lang === 'vi' ? 'Các bước tiếp theo:' : 'Next deliverables:';
+    sections.push([header, ...items].join('\n'));
+  }
+
+  const rawBody = sections.join('\n\n').trim();
+  const bodyPoints = [...rawBody];
+  const bodyMd =
+    bodyPoints.length <= MEETING_PORTAL_UPDATE_BODY_MAX
+      ? rawBody
+      : bodyPoints.slice(0, MEETING_PORTAL_UPDATE_BODY_MAX).join('').trim();
+
+  return { title, bodyMd };
+}
