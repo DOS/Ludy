@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Ludy Engage / CRM (issue #6556, review follow-up of #6512): Dy's words before a booking are cleared once the booking has ended (data minimization).
+-- Ludy Engage / CRM (issue #6556, review follow-up of #6512): Dy's words before a booking are cleared once the booking has ended or is no longer confirmed (data minimization).
 -- - booking_prep_words_idx: the bookings that still hold words, so the sweep's lookup of those that have ended reads only them.
--- - ludy_crm.booking_prep_ended_orgs: the active orgs with a booking that holds words and has ended (worker login only), in org id order, whatever the
+-- - ludy_crm.booking_prep_ended_orgs: the active orgs with a booking that holds words and has ended or was cancelled (worker login only), in org id order, whatever the
 --   org's switch says now (what was prepared stays after the switch is turned off, until the booking ends).
 -- Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -20,7 +20,7 @@ BEGIN
   FROM ludy_crm.booking b
   JOIN ludy_kernel.tenant t ON t.org_id = b.org_id AND t.status = 'active'
   WHERE (b.prep_summary IS NOT NULL OR b.prep_points IS NOT NULL)
-    AND b.ends_at <= pg_catalog.now()
+    AND (b.ends_at <= pg_catalog.now() OR b.status <> 'confirmed')
     AND (p_after IS NULL OR b.org_id > p_after)
   ORDER BY b.org_id
   LIMIT LEAST(GREATEST(p_limit, 1), 1000);

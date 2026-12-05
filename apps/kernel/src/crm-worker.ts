@@ -79,7 +79,8 @@ const PREP_ACTOR = { type: 'system' as const, component: 'crm.booking_prep' };
 // A booking this process asked the model about is not asked again for this long, whatever became of the store (two sweeps that overlap, or a store that keeps failing, never meter a second call). Per
 // process: a second worker could still ask once more, which the stored result (once per start time) keeps harmless.
 const PREP_ASK_AGAIN_MS = 2 * 3_600_000;
-const askedAt = new Map<string, number>();
+// `inflight`: the model call or the store of it is still running in this process, so another sweep leaves the booking to it.
+const askedAt = new Map<string, { at: number; inflight: boolean }>();
 
 export interface BookingPrepDeps {
   runtime: Runtime;
@@ -118,7 +119,7 @@ export async function sweepBookingPrep(deps: BookingPrepDeps): Promise<{ orgs: n
   let after: string | null = null;
   let orgs = 0;
   let prepared = 0;
-  for (const [key, at] of askedAt) if (Date.now() - at >= PREP_ASK_AGAIN_MS) askedAt.delete(key);
+  for (const [key, ask] of askedAt) if (!ask.inflight && Date.now() - ask.at >= PREP_ASK_AGAIN_MS) askedAt.delete(key);
   for (let batch = 0; batch < PREP_MAX_BATCHES; batch++) {
     const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.booking_prep_orgs(${after}::uuid, ${PREP_ORGS_BATCH}::int) ORDER BY org_id`.execute(deps.workerDb);
     for (const row of rows) {
@@ -133,19 +134,26 @@ export async function sweepBookingPrep(deps: BookingPrepDeps): Promise<{ orgs: n
             if (!source) continue;
             // A contact nobody knows yet has nothing to prepare: no model call, and the booking is marked so it is not looked at again.
             const askKey = `${booking.bookingId}:${booking.startsAt}`;
-            const ask = source.known && !askedAt.has(askKey);
-            if (ask) askedAt.set(askKey, Date.now());
+            const before = askedAt.get(askKey);
+            // Another sweep of this process is asking for this booking right now: it keeps the words it pays for.
+            if (before?.inflight) continue;
+            const ask = source.known && before === undefined;
+            if (source.known && before === undefined) askedAt.set(askKey, { at: Date.now(), inflight: true });
             const words = ask ? await wordBookingPrep(deps, row.org_id, source) : null;
             const store = (w: typeof words) =>
               deps.runtime.execute<{ stored: boolean }>('crm.booking_prep.store', { bookingId: booking.bookingId, startsAt: booking.startsAt, partyId: source.partyId, known: source.known, words: w }, options);
             let stored: { stored: boolean };
             try {
-              stored = await store(words);
-            } catch (error) {
-              if (words === null) throw error;
-              // Words the store would not take are not asked for again: the booking is stored with the facts alone.
-              console.warn(`[crm-booking-prep] store with words failed, storing the facts alone: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
-              stored = await store(null);
+              try {
+                stored = await store(words);
+              } catch (error) {
+                if (words === null) throw error;
+                // Words the store would not take are not asked for again: the booking is stored with the facts alone.
+                console.warn(`[crm-booking-prep] store with words failed, storing the facts alone: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
+                stored = await store(null);
+              }
+            } finally {
+              if (ask) askedAt.set(askKey, { at: Date.now(), inflight: false });
             }
             if (stored.stored) prepared += 1;
           } catch (error) {

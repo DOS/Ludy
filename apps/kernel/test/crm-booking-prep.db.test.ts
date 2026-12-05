@@ -463,20 +463,28 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect(await o.prep(o.owner, booking.id)).toMatchObject({ state: 'plain', conversations: { count: 1 } });
   });
 
-  it("clears Dy's words once the booking has ended, whatever the switch says, and keeps the facts alone", async () => {
+  it("clears Dy's words once the booking has ended or is cancelled, whatever the switch says, and keeps the facts alone", async () => {
+    // The orgs of the tests before this one stay in the database: what they hold is cleared first, so the counts below are this org's.
+    await sweepBookingPrepEnded({ runtime: worker, workerDb });
     const o = await org();
     await o.enable();
     const ended = await o.book(5);
-    const upcoming = await o.book(6);
-    for (const b of [ended, upcoming]) await o.deal(b.partyId);
+    const cancelled = await o.book(6);
+    const upcoming = await o.book(7);
+    for (const b of [ended, cancelled, upcoming]) await o.deal(b.partyId);
     const { reader } = model();
-    expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 2 });
+    expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 3 });
     expect((await o.stored(ended.id)).prep_summary).toBe(WORDS.summary);
-    // Nothing has ended yet: nothing is cleared, and a person cannot run the clear.
+    // Nothing has ended or been cancelled yet: nothing is cleared, and a person cannot run the clear or list the orgs.
     expect(await sweepBookingPrepEnded({ runtime: worker, workerDb })).toEqual({ orgs: 0, cleared: 0 });
     await expect(o.exec(o.owner, 'crm.booking_prep.clear_ended', {})).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(appPool.query('SELECT * FROM ludy_crm.booking_prep_ended_orgs(NULL, 10)')).rejects.toMatchObject({ code: '42501' });
-    // The switch is turned off and one booking has ended (its brief following its time, as a meeting that took place): its words go, the other booking keeps them.
+    // A cancelled booking loses its words, the other two keep them.
+    await o.exec(o.host, 'crm.booking.cancel', { bookingId: cancelled.id });
+    expect(await sweepBookingPrepEnded({ runtime: worker, workerDb })).toEqual({ orgs: 1, cleared: 1 });
+    expect(await o.stored(cancelled.id)).toMatchObject({ prep_state: 'plain', prep_summary: null, prep_points: null });
+    expect((await o.stored(ended.id)).prep_summary).toBe(WORDS.summary);
+    // The switch is turned off and one booking has ended (its brief following its time, as a meeting that took place): its words go, the upcoming booking keeps them.
     await o.enable(false);
     await rows("UPDATE ludy_crm.booking SET starts_at = now() - interval '2 hours', ends_at = now() - interval '90 minutes', prep_starts_at = now() - interval '2 hours' WHERE org_id = $1 AND id = $2", [o.orgId, ended.id]);
     expect(await sweepBookingPrepEnded({ runtime: worker, workerDb })).toEqual({ orgs: 1, cleared: 1 });

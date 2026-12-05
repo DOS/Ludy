@@ -248,7 +248,7 @@ export const bookingPrepStore = defineCommand({
   },
 });
 
-// Dy's words are cleared once the booking has ended (data minimization, #6556): the booking keeps its state as the facts alone, and nothing else changes. System only, whatever the org's switch says now.
+// Dy's words are cleared once the booking has ended or is no longer confirmed (data minimization, #6556): the booking keeps its state as the facts alone, and nothing else changes. System only, whatever the org's switch says now.
 export const bookingPrepClearEnded = defineCommand({
   name: 'crm.booking_prep.clear_ended',
   input: z.strictObject({}),
@@ -259,7 +259,7 @@ export const bookingPrepClearEnded = defineCommand({
     const result = await sql`
       UPDATE ludy_crm.booking
          SET prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN prep_state = 'ai' THEN 'plain' ELSE prep_state END
-       WHERE org_id = ${ctx.orgId}::uuid AND (prep_summary IS NOT NULL OR prep_points IS NOT NULL) AND ends_at <= ${ctx.now}`.execute(ctx.trx);
+       WHERE org_id = ${ctx.orgId}::uuid AND (prep_summary IS NOT NULL OR prep_points IS NOT NULL) AND (ends_at <= ${ctx.now} OR status <> 'confirmed')`.execute(ctx.trx);
     const cleared = Number(result.numAffectedRows ?? 0);
     // A count only: no word goes to the audit log.
     if (cleared > 0) ctx.audit({ cleared });
