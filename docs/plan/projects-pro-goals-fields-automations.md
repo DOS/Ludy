@@ -49,7 +49,7 @@ Ludy already has a quarterly OKR engine in `modules/hr` (`ludy_hr.okr_objective`
      - `goal_id uuid NOT NULL` -> `ludy_projects.project_goal (org_id, id)`
      - `project_id uuid NOT NULL` -> `ludy_projects.project (org_id, id)`
      - `milestone_id uuid` -> nullable `ludy_projects.project_milestone (org_id, id)`
-     - Unique active link constraint per `(org_id, goal_id, project_id, COALESCE(milestone_id, nil_uuid))` so each Goal cleanly aligns multiple Projects or specific delivery Milestones.
+     - Unique active link constraint per `(org_id, goal_id, project_id, milestone_id)` (`UNIQUE NULLS NOT DISTINCT` or partial unique indexes when `milestone_id IS NULL` vs `IS NOT NULL`) so each Goal cleanly aligns multiple Projects or specific delivery Milestones.
 
 3. **Contract-first HR OKR Synchronization & Progress Rollup:**
    - When the `hr` module is active (`MODULE_ON`) and a `project_goal` links an `hr_okr_objective_id` or `hr_okr_key_result_id`, `modules/projects` validates existence and visibility through `ctx.query('hr.okr.*', ...)` (respecting employee/department RLS; non-HR-visible IDs return null/masked fallback labels rather than leaking private employee OKRs).
@@ -64,7 +64,7 @@ Small engineering and delivery teams outgrow fixed metadata once they track Rele
 1. **Bounded schema & field definitions (`ludy_projects.project_custom_field`):**
    - Limit: **max 15 active fields per project** (archived fields preserved for history but hidden from quick pickers).
    - Supported types (`8` typed modes): `'text'`, `'number'`, `'money'`, `'date'`, `'select'`, `'multi_select'`, `'url'`, `'checkbox'`.
-   - `key text NOT NULL CHECK (key ~ '^[a-z][a-z0-9_]{1,39}$')` unique per `(org_id, project_id)`.
+   - `key text NOT NULL CHECK (key ~ '^[a-z][a-z0-9_]{1,39}$')` unique on `(org_id, project_id, key)`.
    - `name text NOT NULL CHECK (pg_catalog.length(pg_catalog.btrim(name)) BETWEEN 1 AND 50)` (`pii`).
    - `options jsonb` (required when `field_type IN ('select', 'multi_select')`, max 30 options, bounded <= 8192 bytes, each option `{ key, label, color }`).
    - `show_on_card boolean NOT NULL DEFAULT false` (keep cards uncluttered by default).
@@ -110,7 +110,7 @@ Inspired by **Linear (Triage Intelligence + Loops)**, **Plane (assignable/`@ment
   - `actions jsonb NOT NULL` (max 5 actions per rule, max 4096 bytes):
     - Deterministic actions: `set_status`, `set_column`, `set_priority`, `assign_member`, `add_label`, `remove_label`, `set_custom_field`, `create_subtasks_from_template`, `move_to_next_cycle`, `notify_member`, `emit_webhook` (HTTPS SSRF-safe allowlisted destination, outbox-queued).
     - Optional Tier 2 actions (only executed when AI feature enabled or external MCP agent grant active).
-  - **Loop & Recursion Guard:** Every automation-initiated write passes `automationDepth` in execution metadata and writes an idempotency row in `ludy_projects.project_automation_run` (`(org_id, rule_id, trigger_event_id)` unique key). Rules stop strictly at `depth <= 2` and never re-trigger themselves on the same task/event cycle. Automation never bypasses `TASK_CHECKED_OUT` leases: if a task is locked by an active org-chart agent run, automation records status `'deferred_locked'` rather than clobbering work.
+  - **Loop & Recursion Guard:** Every automation-initiated write passes `automationDepth` in execution metadata and writes an idempotency row in `ludy_projects.project_automation_run` (`(org_id, rule_id, trigger_event_id, task_id)` unique key, with nullable/sentinel task key where non-task-scoped). Rules stop strictly at `depth <= 2` and never re-trigger themselves on the same task/event cycle. Automation never bypasses `TASK_CHECKED_OUT` leases: if a task is locked by an active org-chart agent run, automation records status `'deferred_locked'` rather than clobbering work.
 
 - **Plain-Language Rule Drafter (`Vy`, `projects.automation.draft_rule`):**
   - Named coworker `Vy` (`AI_FEATURES` metered under `'projects'`, `tools: []`, `ADR-0018` fenced input).
