@@ -38,23 +38,52 @@ export interface ElectronWorkerBridge {
   onWorkerEnded(cb: (reason: 'device_lost' | 'unknown') => void): () => void;
 }
 
+export const MAX_QUEUED_PIECES = 256;
+
 class AsyncPieceQueue implements AsyncIterable<CapturePiece> {
   private readonly items: CapturePiece[] = [];
-  private readonly waiters: Array<(result: IteratorResult<CapturePiece>) => void> = [];
+  private readonly waiters: Array<{
+    resolve: (result: IteratorResult<CapturePiece>) => void;
+    reject: (error: unknown) => void;
+  }> = [];
   private closed = false;
+  private failure: Error | null = null;
+  private readonly maxBuffered: number;
 
-  push(piece: CapturePiece): void {
-    if (this.closed) return;
+  constructor(maxBuffered = MAX_QUEUED_PIECES) {
+    this.maxBuffered = maxBuffered;
+  }
+
+  push(piece: CapturePiece): boolean {
+    if (this.closed) return false;
     const waiter = this.waiters.shift();
-    if (waiter) waiter({ value: piece, done: false });
-    else this.items.push(piece);
+    if (waiter) {
+      waiter.resolve({ value: piece, done: false });
+      return true;
+    }
+    if (this.items.length >= this.maxBuffered) {
+      this.fail(new Error('CAPTURE_PIECE_QUEUE_OVERFLOW'));
+      return false;
+    }
+    this.items.push(piece);
+    return true;
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
     while (this.waiters.length > 0) {
-      this.waiters.shift()!({ value: undefined, done: true });
+      this.waiters.shift()!.resolve({ value: undefined, done: true });
+    }
+  }
+
+  fail(error: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.failure = error;
+    this.items.length = 0;
+    while (this.waiters.length > 0) {
+      this.waiters.shift()!.reject(error);
     }
   }
 
@@ -64,10 +93,13 @@ class AsyncPieceQueue implements AsyncIterable<CapturePiece> {
         if (this.items.length > 0) {
           return Promise.resolve({ value: this.items.shift()!, done: false });
         }
+        if (this.failure) {
+          return Promise.reject(this.failure);
+        }
         if (this.closed) {
           return Promise.resolve({ value: undefined, done: true });
         }
-        return new Promise<IteratorResult<CapturePiece>>((resolve) => this.waiters.push(resolve));
+        return new Promise<IteratorResult<CapturePiece>>((resolve, reject) => this.waiters.push({ resolve, reject }));
       },
     };
   }
@@ -82,6 +114,7 @@ export interface DesktopCaptureDeps {
   resolveHelperPath?: (options: { isPackaged: boolean; resourcesPath: string }) => string | null;
   requestMicPermission?: () => Promise<boolean>;
   startupTimeoutMs?: number;
+  maxQueuedPieces?: number;
   platform?: NodeJS.Platform;
   darwinRelease?: string;
 }
@@ -145,10 +178,46 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
   const spawnHelper = deps.spawnHelper ?? ((exePath, args) => spawn(exePath, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }));
   const findHelper = deps.resolveHelperPath ?? resolveHelperExePath;
   const startupTimeoutMs = deps.startupTimeoutMs ?? 10_000;
+  const maxQueuedPieces = deps.maxQueuedPieces ?? MAX_QUEUED_PIECES;
   let helper: ChildProcessWithoutNullStreams | null = null;
   let queue: AsyncPieceQueue | null = null;
   let activeCleanup: Array<() => void> = [];
   let stopFn: (() => Promise<void>) | null = null;
+
+  const hasProcessExited = (proc: ChildProcessWithoutNullStreams): boolean =>
+    (proc.exitCode !== null && proc.exitCode !== undefined) || proc.killed === true;
+
+  const checkDarwinSupport = (source: CaptureSource, options?: CaptureStartOptions): void => {
+    if (source === 'microphone') return;
+    if (!isMacOsCoreAudioSupported(getDarwinRelease())) {
+      throw new ProcessLoopbackUnsupportedError({
+        systemFallbackAvailable: false,
+        messages: {
+          vi: 'Máy Mac này cần macOS 14.2 trở lên để ghi âm thanh hệ thống qua Core Audio. Bạn vẫn có thể chọn Ghi âm trực tiếp (Micro).',
+          en: 'This Mac requires macOS 14.2 or newer for Core Audio system loopback. You can still select Microphone-only capture.',
+        },
+      });
+    }
+    // ADR-0055: refuse per-app or unconfirmed whole-system loopback on macOS without explicit user consent.
+    if (options?.targetPid !== undefined && !options.allowSystemFallback) {
+      throw new ProcessLoopbackUnsupportedError({
+        systemFallbackAvailable: true,
+        messages: {
+          vi: 'Trên macOS, Ludy chưa tách riêng âm thanh từng ứng dụng. Chỉ đánh dấu xác nhận bên dưới nếu bạn đồng ý ghi toàn bộ âm thanh hệ thống qua Core Audio.',
+          en: 'Per-app audio capture is not supported on macOS yet. Tick confirmation below only if you agree to capture whole-system audio via Core Audio instead.',
+        },
+      });
+    }
+    if (!options?.allowSystemFallback) {
+      throw new ProcessLoopbackUnsupportedError({
+        systemFallbackAvailable: true,
+        messages: {
+          vi: 'Ghi âm thanh hệ thống trên macOS sẽ thu toàn bộ âm thanh máy qua Core Audio (không tách riêng từng ứng dụng). Chỉ đánh dấu xác nhận bên dưới nếu bạn đồng ý.',
+          en: 'System audio capture on macOS records whole-machine audio via Core Audio. Tick confirmation below only if you agree to continue.',
+        },
+      });
+    }
+  };
 
   const cleanupAll = () => {
     for (const fn of activeCleanup.splice(0)) {
@@ -171,6 +240,104 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
   };
 
   return {
+    async probe(source: CaptureSource, _meetingKey: string, options?: CaptureStartOptions): Promise<void> {
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        throw new CaptureCancelledError();
+      }
+      const isDarwin = platform === 'darwin';
+      if (isDarwin) {
+        checkDarwinSupport(source, options);
+        return;
+      }
+      if (source === 'microphone') return;
+      const useWasapi = options?.targetPid !== undefined && !options.allowSystemFallback;
+      if (!useWasapi) {
+        if (!options?.allowSystemFallback) {
+          throw new ProcessLoopbackUnsupportedError();
+        }
+        return;
+      }
+
+      const exePath = findHelper({ isPackaged: deps.isPackaged, resourcesPath: deps.resourcesPath });
+      if (!exePath) {
+        throw new ProcessLoopbackUnsupportedError();
+      }
+
+      const probeProc = spawnHelper(exePath, ['--probe-pid', String(options!.targetPid)]);
+      let stderrTail = '';
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let detach = () => {};
+      const killProbe = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        detach();
+        try {
+          probeProc.stdin.end();
+          probeProc.kill();
+        } catch {
+          // ignore probe kill error
+        }
+      };
+
+      const probePromise = new Promise<void>((resolve, reject) => {
+        const finishOk = () => {
+          if (settled) return;
+          settled = true;
+          killProbe();
+          resolve();
+        };
+        const finishErr = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          killProbe();
+          reject(err);
+        };
+        const onStderr = (chunk: Buffer) => {
+          stderrTail = (stderrTail + chunk.toString('utf8')).slice(-4096);
+          if (stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
+            finishErr(new ProcessLoopbackUnsupportedError());
+          }
+        };
+        const onError = () => finishErr(new ProcessLoopbackUnsupportedError());
+        const onExit = (code: number | null) => {
+          if (code === 0) {
+            finishOk();
+          } else if (code === 42 || stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
+            finishErr(new ProcessLoopbackUnsupportedError());
+          } else {
+            finishErr(new Error(`WASAPI probe exited (${String(code)}): ${stderrTail.trim() || 'unknown'}`));
+          }
+        };
+        detach = () => {
+          probeProc.stderr.off('data', onStderr);
+          probeProc.off('error', onError);
+          probeProc.off('exit', onExit);
+          probeProc.off('close', onExit);
+        };
+        probeProc.stderr.on('data', onStderr);
+        probeProc.once('error', onError);
+        probeProc.once('exit', onExit);
+        probeProc.once('close', onExit);
+        timer = setTimeout(() => {
+          finishErr(new Error(`WASAPI probe timed out (${startupTimeoutMs} ms)`));
+        }, startupTimeoutMs);
+      });
+
+      try {
+        await raceAbort(probePromise, signal);
+      } catch (error) {
+        if (!settled) {
+          settled = true;
+          killProbe();
+        }
+        throw error;
+      }
+    },
+
     async start(source: CaptureSource, _meetingKey: string, options?: CaptureStartOptions): Promise<void> {
       if (stopFn) throw new Error('capture already running');
       const signal = options?.signal;
@@ -181,100 +348,175 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
       const useWasapi = !isDarwin && source !== 'microphone' && options?.targetPid !== undefined && !options.allowSystemFallback;
       const mode: 'wasapi' | 'system-fallback' | 'mic-only' = source === 'microphone' ? 'mic-only' : useWasapi ? 'wasapi' : 'system-fallback';
 
+      let helperContext: {
+        proc: ChildProcessWithoutNullStreams;
+        isExited: () => boolean;
+        waitForEarlyExit: () => Promise<never>;
+        markIntentionalStop: () => void;
+      } | null = null;
+
       try {
         if (isDarwin && source !== 'microphone') {
-        if (!isMacOsCoreAudioSupported(getDarwinRelease())) {
-          throw new ProcessLoopbackUnsupportedError({
-            systemFallbackAvailable: false,
-            messages: {
-              vi: 'Máy Mac này cần macOS 14.2 trở lên để ghi âm thanh hệ thống qua Core Audio. Bạn vẫn có thể chọn Ghi âm trực tiếp (Micro).',
-              en: 'This Mac requires macOS 14.2 or newer for Core Audio system loopback. You can still select Microphone-only capture.',
-            },
+          checkDarwinSupport(source, options);
+          deps.bridge.armSystemFallback();
+        } else if (useWasapi) {
+          const exePath = findHelper({ isPackaged: deps.isPackaged, resourcesPath: deps.resourcesPath });
+          if (!exePath) {
+            throw new ProcessLoopbackUnsupportedError();
+          }
+          const proc = spawnHelper(exePath, ['--pid', String(options!.targetPid)]);
+          helper = proc;
+
+          let startupSettled = false;
+          let stderrTail = '';
+          let deviceInvalidated = false;
+          let helperExited = false;
+          let helperExitCode: number | null = null;
+          let helperIntentionalStop = false;
+          let unexpectedEndReported = false;
+          let exitMicrotaskScheduled = false;
+          let earlyExitReject: ((err: Error) => void) | null = null;
+          let startupTimer: ReturnType<typeof setTimeout> | undefined;
+
+          const earlyExitPromise = new Promise<never>((_resolve, reject) => {
+            earlyExitReject = reject;
           });
-        }
-        // ADR-0055: refuse per-app or unconfirmed whole-system loopback on macOS without explicit user consent.
-        if (options?.targetPid !== undefined && !options.allowSystemFallback) {
-          throw new ProcessLoopbackUnsupportedError({
-            systemFallbackAvailable: true,
-            messages: {
-              vi: 'Trên macOS, Ludy chưa tách riêng âm thanh từng ứng dụng. Chỉ đánh dấu xác nhận bên dưới nếu bạn đồng ý ghi toàn bộ âm thanh hệ thống qua Core Audio.',
-              en: 'Per-app audio capture is not supported on macOS yet. Tick confirmation below only if you agree to capture whole-system audio via Core Audio instead.',
-            },
-          });
-        }
-        if (!options?.allowSystemFallback) {
-          throw new ProcessLoopbackUnsupportedError({
-            systemFallbackAvailable: true,
-            messages: {
-              vi: 'Ghi âm thanh hệ thống trên macOS sẽ thu toàn bộ âm thanh máy qua Core Audio (không tách riêng từng ứng dụng). Chỉ đánh dấu xác nhận bên dưới nếu bạn đồng ý.',
-              en: 'System audio capture on macOS records whole-machine audio via Core Audio. Tick confirmation below only if you agree to continue.',
-            },
-          });
-        }
-        deps.bridge.armSystemFallback();
-      } else if (useWasapi) {
-        const exePath = findHelper({ isPackaged: deps.isPackaged, resourcesPath: deps.resourcesPath });
-        if (!exePath) {
-          throw new ProcessLoopbackUnsupportedError();
-        }
-        helper = spawnHelper(exePath, ['--pid', String(options!.targetPid)]);
-        await new Promise<void>((resolve, reject) => {
-          const proc = helper!;
-          let settled = false;
-          let stderr = '';
-          const finishOk = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(startupTimer);
-            detachStartup();
-            resolve();
+          earlyExitPromise.catch(() => undefined);
+
+          const reportUnexpectedEnd = () => {
+            if (unexpectedEndReported || helperIntentionalStop || !stopFn) return;
+            unexpectedEndReported = true;
+            log(`wasapi helper exited mid-capture (code ${String(helperExitCode)})`);
+            options?.onUnexpectedEnd?.(deviceInvalidated ? 'device_lost' : 'unknown');
           };
-          const finishErr = (err: Error) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(startupTimer);
-            detachStartup();
-            cleanupAll();
-            reject(err);
+
+          const triggerEarlyExit = (err: Error) => {
+            if (helperIntentionalStop || stopFn) return;
+            earlyExitReject?.(err);
+            earlyExitReject = null;
           };
+
+          let finishStartupOk = () => {};
+          let finishStartupErr = (_err: Error) => {};
+
           const onStderr = (chunk: Buffer) => {
-            stderr += chunk.toString('utf8');
-            if (stderr.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
-              finishErr(new ProcessLoopbackUnsupportedError());
+            const text = chunk.toString('utf8');
+            stderrTail = (stderrTail + text).slice(-4096);
+            if (/\bDEVICE_INVALIDATED\b/.test(stderrTail)) {
+              deviceInvalidated = true;
+            }
+            if (!startupSettled) {
+              if (stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
+                finishStartupErr(new ProcessLoopbackUnsupportedError());
+                return;
+              }
+              if (/\bWASAPI_READY\b/.test(stderrTail)) {
+                finishStartupOk();
+              }
+            } else if (text.trim()) {
+              log(`wasapi: ${text.trim()}`);
+            }
+          };
+
+          const onError = () => {
+            helperExited = true;
+            if (!startupSettled) {
+              finishStartupErr(new ProcessLoopbackUnsupportedError());
+            } else if (!stopFn) {
+              triggerEarlyExit(new ProcessLoopbackUnsupportedError());
+            } else {
+              reportUnexpectedEnd();
+            }
+          };
+
+          const handleProcessEnd = (code: number | null, deferMidCapture: boolean) => {
+            helperExited = true;
+            if (helperExitCode === null) helperExitCode = code;
+            if (!startupSettled) {
+              if (code === 42 || stderrTail.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
+                finishStartupErr(new ProcessLoopbackUnsupportedError());
+              } else {
+                finishStartupErr(new Error(`WASAPI loopback exited (${String(code)}): ${stderrTail.trim() || 'unknown'}`));
+              }
               return;
             }
-            if (/\bWASAPI_READY\b/.test(stderr)) {
-              finishOk();
+            if (!stopFn) {
+              triggerEarlyExit(new Error(`WASAPI loopback exited before capture started (${String(code)})`));
+              return;
             }
-          };
-          const onError = () => finishErr(new ProcessLoopbackUnsupportedError());
-          const onExit = (code: number | null) => {
-            if (!settled) {
-              if (code === 42 || stderr.includes('PROCESS_LOOPBACK_UNSUPPORTED')) {
-                finishErr(new ProcessLoopbackUnsupportedError());
-              } else {
-                finishErr(new Error(`WASAPI loopback exited (${String(code)}): ${stderr.trim() || 'unknown'}`));
+            if (deferMidCapture) {
+              if (!exitMicrotaskScheduled) {
+                exitMicrotaskScheduled = true;
+                queueMicrotask(reportUnexpectedEnd);
               }
+            } else {
+              reportUnexpectedEnd();
             }
           };
-          const detachStartup = () => {
+
+          const onExit = (code: number | null) => handleProcessEnd(code, true);
+          const onClose = (code: number | null) => handleProcessEnd(code, false);
+
+          const detachAllHelperListeners = () => {
+            helperIntentionalStop = true;
+            if (startupTimer !== undefined) {
+              clearTimeout(startupTimer);
+              startupTimer = undefined;
+            }
             proc.stderr.off('data', onStderr);
             proc.off('error', onError);
             proc.off('exit', onExit);
+            proc.off('close', onClose);
           };
+
           proc.stderr.on('data', onStderr);
           proc.once('error', onError);
           proc.once('exit', onExit);
-          const startupTimer = setTimeout(() => {
-            finishErr(new Error(`WASAPI loopback helper timed out waiting for WASAPI_READY (${startupTimeoutMs} ms)`));
-          }, startupTimeoutMs);
-        });
-      } else if (mode === 'system-fallback') {
-        if (!options?.allowSystemFallback) {
-          throw new ProcessLoopbackUnsupportedError();
+          proc.once('close', onClose);
+          activeCleanup.push(detachAllHelperListeners);
+
+          const startupPromise = new Promise<void>((resolve, reject) => {
+            finishStartupOk = () => {
+              if (startupSettled) return;
+              startupSettled = true;
+              if (startupTimer !== undefined) {
+                clearTimeout(startupTimer);
+                startupTimer = undefined;
+              }
+              resolve();
+            };
+            finishStartupErr = (err: Error) => {
+              if (startupSettled) return;
+              startupSettled = true;
+              detachAllHelperListeners();
+              cleanupAll();
+              reject(err);
+            };
+            startupTimer = setTimeout(() => {
+              finishStartupErr(new Error(`WASAPI loopback helper timed out waiting for WASAPI_READY (${startupTimeoutMs} ms)`));
+            }, startupTimeoutMs);
+          });
+
+          await raceAbort(startupPromise, signal);
+
+          if (helperExited || hasProcessExited(proc)) {
+            throw new Error(`WASAPI loopback exited before worker started (${String(proc.exitCode ?? helperExitCode)})`);
+          }
+
+          helperContext = {
+            proc,
+            isExited: () => helperExited || hasProcessExited(proc),
+            waitForEarlyExit: () => earlyExitPromise,
+            markIntentionalStop: () => {
+              helperIntentionalStop = true;
+            },
+          };
+        } else if (mode === 'system-fallback') {
+          if (!options?.allowSystemFallback) {
+            throw new ProcessLoopbackUnsupportedError();
+          }
+          deps.bridge.armSystemFallback();
         }
-        deps.bridge.armSystemFallback();
-      }
 
         if (isDarwin && source !== 'system-audio' && deps.requestMicPermission) {
           const micAllowed = await raceAbort(deps.requestMicPermission().catch(() => true), signal);
@@ -293,7 +535,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         throw error;
       }
 
-      const pieceQueue = new AsyncPieceQueue();
+      const pieceQueue = new AsyncPieceQueue(maxQueuedPieces);
       queue = pieceQueue;
 
       const monitor = createSilenceMonitor({
@@ -303,10 +545,14 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
       });
 
       try {
+        if (helperContext?.isExited()) {
+          throw new Error('WASAPI loopback helper exited before worker window opened');
+        }
+
         const workerPromise = deps.bridge.openWorkerWindow();
         void workerPromise
           .then((opened) => {
-            if (signal?.aborted) {
+            if (signal?.aborted || helperContext?.isExited()) {
               try {
                 opened.close();
               } catch {
@@ -315,35 +561,35 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             }
           })
           .catch(() => undefined);
-        const worker = await raceAbort(workerPromise, signal);
+        const worker = await raceAbort(
+          helperContext ? Promise.race([workerPromise, helperContext.waitForEarlyExit()]) : workerPromise,
+          signal,
+        );
         activeCleanup.push(() => worker.close());
+
+        if (helperContext?.isExited()) {
+          throw new Error('WASAPI loopback helper exited before capture started');
+        }
 
         if (helper) {
           const proc = helper;
           const chunker = createPcmFrameChunker((buf) => worker.sendPcm(buf));
           const onStdout = (chunk: Buffer) => chunker.push(chunk);
-          const onStderr = (d: Buffer) => log(`wasapi: ${d.toString('utf8').trim()}`);
-          const onClose = (code: number | null) => {
-            if (stopFn) {
-              log(`wasapi helper exited mid-capture (code ${String(code)})`);
-              options?.onUnexpectedEnd?.('unknown');
-            }
-          };
           proc.stdout.on('data', onStdout);
-          proc.stderr.on('data', onStderr);
-          proc.once('close', onClose);
           activeCleanup.push(() => {
             chunker.reset();
             proc.stdout.off('data', onStdout);
-            proc.stderr.off('data', onStderr);
-            proc.off('close', onClose);
           });
         }
 
         const offChunk = deps.bridge.onWorkerChunk((chunk) => {
           const bytes = new Uint8Array(chunk.bytes);
           if (chunk.kind === 'main') {
-            pieceQueue.push({ sequence: chunk.seq, offsetMs: chunk.offsetMs, mimeType: chunk.mimeType, data: bytes });
+            const pushed = pieceQueue.push({ sequence: chunk.seq, offsetMs: chunk.offsetMs, mimeType: chunk.mimeType, data: bytes });
+            if (!pushed && stopFn) {
+              log('capture piece queue overflowed; ending capture');
+              options?.onUnexpectedEnd?.('unknown');
+            }
           } else {
             options?.onLiveChunk?.({ bytes, mimeType: chunk.mimeType, durationMs: chunk.durationMs });
           }
@@ -364,27 +610,28 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         }
         const readyRef: { off: (() => void) | null } = { off: null };
         try {
-          await raceAbort(
-            new Promise<void>((resolve, reject) => {
-              let settled = false;
-              const unsubscribe = deps.bridge.onWorkerReady((res) => {
-                settled = true;
-                readyRef.off?.();
-                readyRef.off = null;
-                if (!res.ok) {
-                  reject(new Error(res.error ?? 'CAPTURE_WORKER_FAILED'));
-                  return;
-                }
-                if (res.micMissing) options?.onMicMissing?.();
-                resolve();
-              });
-              if (settled) {
-                unsubscribe();
-              } else {
-                readyRef.off = unsubscribe;
+          const workerReadyPromise = new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const unsubscribe = deps.bridge.onWorkerReady((res) => {
+              settled = true;
+              readyRef.off?.();
+              readyRef.off = null;
+              if (!res.ok) {
+                reject(new Error(res.error ?? 'CAPTURE_WORKER_FAILED'));
+                return;
               }
-              worker.sendStart({ source, mode, liveNotes: Boolean(options?.onLiveChunk) });
-            }),
+              if (res.micMissing) options?.onMicMissing?.();
+              resolve();
+            });
+            if (settled) {
+              unsubscribe();
+            } else {
+              readyRef.off = unsubscribe;
+            }
+            worker.sendStart({ source, mode, liveNotes: Boolean(options?.onLiveChunk) });
+          });
+          await raceAbort(
+            helperContext ? Promise.race([workerReadyPromise, helperContext.waitForEarlyExit()]) : workerReadyPromise,
             signal,
           );
         } finally {
@@ -392,17 +639,28 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           readyRef.off = null;
         }
 
+        if (helperContext?.isExited()) {
+          throw new Error('WASAPI loopback helper exited before capture armed');
+        }
+
         let stopping: Promise<void> | null = null;
         stopFn = () => {
           if (stopping) return stopping;
+          helperContext?.markIntentionalStop();
           stopping = (async () => {
             await new Promise<void>((resolve) => {
-              const timeout = setTimeout(resolve, 4000);
-              const offStopped = deps.bridge.onWorkerStopped(() => {
+              let settled = false;
+              let offStopped: () => void = () => {};
+              const finish = () => {
+                if (settled) return;
+                settled = true;
                 clearTimeout(timeout);
                 offStopped();
                 resolve();
-              });
+              };
+              const timeout = setTimeout(finish, 4000);
+              offStopped = deps.bridge.onWorkerStopped(finish);
+              if (settled) offStopped();
               worker.sendStop();
             });
             cleanupAll();
@@ -414,7 +672,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         };
       } catch (error) {
         cleanupAll();
-        pieceQueue.close();
+        pieceQueue.fail(error instanceof Error ? error : new Error(String(error)));
         queue = null;
         stopFn = null;
         throw error;

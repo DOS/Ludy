@@ -70,7 +70,12 @@ export async function startLoopback(options: LoopbackOptions): Promise<LoopbackL
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     // The Host header must be the loopback address and port we gave out, so a page that rebinds a name to 127.0.0.1 cannot reach this.
     if (done || req.headers.host !== `${host}:${port}`) return reply(res, 400, 'invalid');
-    const url = new URL(req.url ?? '/', `http://${host}:${port}`);
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', `http://${host}:${port}`);
+    } catch {
+      return reply(res, 400, 'invalid');
+    }
     if (req.method !== 'GET' || url.pathname !== CALLBACK_PATH) return reply(res, 404, 'invalid');
     const state = url.searchParams.get('state') ?? '';
     if (!equal(state, options.state)) return reply(res, 400, 'invalid');

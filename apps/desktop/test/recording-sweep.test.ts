@@ -410,4 +410,130 @@ describe('recording sweep', () => {
       expect(h.uploads).toEqual([]);
     });
   });
+
+  it('clears running before onPending, coalesces concurrent run() into one rerun, deletes RECORDING_PIECES_MISSING, re-reads session per entry, and invokes onUnauthorized on 401', async () => {
+    await withHarness(async (h) => {
+      // 1. RECORDING_PIECES_MISSING is deleted permanently as unrecoverable.
+      await h.store.prepareDir('rec-missing-piece');
+      await h.store.appendChunk('rec-missing-piece', 0, PIECE);
+      await h.store.appendChunk('rec-missing-piece', 1, PIECE);
+      await h.store.writeMeta('rec-missing-piece', metaOf({ meetingId: 'mtg-missing' }));
+      await rm(join(h.root, 'recordings', 'rec-missing-piece', '000000.bin'));
+
+      const missingRes = await createRecordingSweeper({
+        store: h.store,
+        getSession: () => SESSION,
+        upload: async () => ({ fileId: 'unused' }),
+        isBusy: () => false,
+        onPending: (count) => h.pending.push(count),
+        now: () => NOW,
+        sleep: async () => undefined,
+      }).run();
+      expect(missingRes).toEqual({ skipped: false, uploaded: 0, deleted: 1, pending: 0 });
+      expect(await folders(h.root)).toEqual([]);
+
+      // 2. Concurrent run() sets rerunRequested, running=false is cleared before onPending, and coalesces into one rerun.
+      await keep(h.store, 'rec-coalesce', metaOf({ meetingId: 'mtg-c' }));
+      let currentSession: SweepSession | null = null;
+      let releaseFirstUpload: () => void = () => undefined;
+      let onPendingSawRunning = false;
+      const pendingEvents: number[] = [];
+      let uploadCalls = 0;
+
+      const coalesceSweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => currentSession,
+        upload: async (_s, input) => {
+          uploadCalls += 1;
+          h.uploads.push({ ...input, bytes: Uint8Array.from(input.bytes) });
+          return { fileId: 'f' };
+        },
+        isBusy: () => false,
+        onPending: (count) => {
+          pendingEvents.push(count);
+          // Invoke run() synchronously inside onPending only once (for the very first pending event where count === 1) to verify running is already false.
+          if (pendingEvents.length === 1) {
+            onPendingSawRunning = false;
+            void coalesceSweeper.run().then((r) => {
+              if (r.skipped) onPendingSawRunning = true;
+            });
+          }
+        },
+        now: () => NOW,
+        sleep: async () => undefined,
+      });
+
+      // Wrap store.list to pause the first sweep mid-run so a second and third run() arrive while running=true.
+      const origList = h.store.list.bind(h.store);
+      let listCall = 0;
+      h.store.list = async () => {
+        listCall += 1;
+        if (listCall === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstUpload = resolve;
+          });
+        }
+        return origList();
+      };
+
+      const firstRun = coalesceSweeper.run();
+      await vi.waitFor(() => expect(listCall).toBe(1));
+      // Sign in while the startup sweep is still running and call run() twice: coalesced into a single rerun!
+      currentSession = SESSION;
+      expect((await coalesceSweeper.run()).skipped).toBe(true);
+      expect((await coalesceSweeper.run()).skipped).toBe(true);
+      releaseFirstUpload();
+      await firstRun;
+      // Wait a tick for any synchronous onPending microtask check.
+      await Promise.resolve();
+      expect(onPendingSawRunning).toBe(false);
+      expect(uploadCalls).toBe(1);
+      expect(await folders(h.root)).toEqual([]);
+
+      // 3. Re-reads getSession() on each entry and invokes onUnauthorized on 401.
+      await keep(h.store, 'rec-1', metaOf({ meetingId: 'mtg-1' }));
+      await keep(h.store, 'rec-2', metaOf({ meetingId: 'mtg-2' }));
+      let sess: SweepSession | null = SESSION;
+      let unauthorizedCalls = 0;
+      const seenMeetings: string[] = [];
+      const loopSweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => sess,
+        upload: async (_s, input) => {
+          seenMeetings.push(input.meetingId);
+          // Switch session to another user mid-loop after first upload.
+          sess = { ...SESSION, userId: 'user-other' };
+          return { fileId: 'f' };
+        },
+        isBusy: () => false,
+        onPending: () => undefined,
+        onUnauthorized: () => {
+          unauthorizedCalls += 1;
+        },
+        now: () => NOW,
+        sleep: async () => undefined,
+      });
+      const loopRes = await loopSweeper.run();
+      expect(seenMeetings).toEqual(['mtg-1']);
+      expect(loopRes).toEqual({ skipped: false, uploaded: 1, deleted: 0, pending: 1 });
+      expect(unauthorizedCalls).toBe(0);
+
+      // Now test 401 triggers onUnauthorized.
+      sess = SESSION;
+      const unauthSweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => sess,
+        upload: async () => Promise.reject(failure(401)),
+        isBusy: () => false,
+        onPending: () => undefined,
+        onUnauthorized: () => {
+          unauthorizedCalls += 1;
+        },
+        now: () => NOW,
+        sleep: async () => undefined,
+      });
+      await unauthSweeper.run();
+      expect(unauthorizedCalls).toBe(1);
+    });
+  });
 });
