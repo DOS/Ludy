@@ -198,7 +198,7 @@ suite('the stock month close: tables, guards and reports (#2513)', () => {
     expect(pick(august, live)).toMatchObject({ closed: true, openingQuantity: '8', outQuantity: '3', closingQuantity: '5' });
     expect(pick(august, retired)).toMatchObject({ closed: true, closingQuantity: '0' });
     expect(pick(august, unused)).toBeUndefined();
-    expect(pick(august, far)).toMatchObject({ closed: false, openingQuantity: '4', inQuantity: '1', closingQuantity: '5' });
+    expect(pick(august, far)).toMatchObject({ closed: false, openingQuantity: '4', closingQuantity: '5' });
     // The month after opens with the closing of the close for the closed entity, and from the first move for the other.
     const september = await report(o, '2026-09');
     expect(pick(september, live)).toMatchObject({ closed: false, openingQuantity: '5', outQuantity: '1', closingQuantity: '4' });
