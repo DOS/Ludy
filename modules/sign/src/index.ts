@@ -85,7 +85,9 @@ export {
 export {
   FOLLOWUP_CONTRACT_TEMPLATES,
   STARTER_CONTRACT_TEMPLATES,
+  STARTER_TEMPLATE_CATALOG,
   buildDefaultFollowupClauses,
+  buildDeterministicStarterVariables,
   buildFollowupContractFilename,
   buildFollowupContractTitle,
   buildStarterContractClauses,
@@ -96,11 +98,14 @@ export {
   relationshipToFollowupTemplateKind,
   renderFollowupContractPdf,
   renderStarterContractPdf,
+  type DeterministicStarterVariablesInput,
   type FollowupContractClauseInput,
   type FollowupContractParty,
   type FollowupContractPdfInput,
   type FollowupTemplateMeta,
   type RenderedStarterContractPdf,
+  type StarterCrmContactContext,
+  type StarterPreplacedField,
   type StarterTemplateMeta,
 } from './contract-drafter.ts';
 export {

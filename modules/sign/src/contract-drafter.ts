@@ -10,6 +10,7 @@ import type {
   SignContractDraftVariables,
   SignFollowupRelationshipKind,
   SignFollowupTemplateKind,
+  SignStarterCatalogItem,
   SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -34,16 +35,6 @@ export interface StarterTemplateMeta {
 }
 
 export const STARTER_CONTRACT_TEMPLATES: Readonly<Record<SignStarterTemplateKind, StarterTemplateMeta>> = {
-  nda_mutual: {
-    kind: 'nda_mutual',
-    labelVi: 'NDA 2 chiều',
-    labelEn: 'Mutual NDA',
-    headingVi: 'THỎA THUẬN BẢO MẬT HAI CHIỀU',
-    headingEn: 'MUTUAL NON-DISCLOSURE AGREEMENT',
-    partyARoleVi: 'BÊN A (Bên tiết lộ / Bên nhận thông tin)',
-    partyBRoleVi: 'BÊN B (Bên nhận / Bên tiết lộ thông tin)',
-    requiresValue: false,
-  },
   service_agreement: {
     kind: 'service_agreement',
     labelVi: 'Hợp đồng dịch vụ',
@@ -53,6 +44,26 @@ export const STARTER_CONTRACT_TEMPLATES: Readonly<Record<SignStarterTemplateKind
     partyARoleVi: 'BÊN A (Bên thuê dịch vụ / Client)',
     partyBRoleVi: 'BÊN B (Bên cung cấp dịch vụ / Provider)',
     requiresValue: true,
+  },
+  office_house_lease: {
+    kind: 'office_house_lease',
+    labelVi: 'Hợp đồng thuê văn phòng / nhà ở',
+    labelEn: 'Office & House Lease Agreement',
+    headingVi: 'HỢP ĐỒNG THUÊ VĂN PHÒNG / NHÀ Ở',
+    headingEn: 'OFFICE & HOUSE LEASE AGREEMENT',
+    partyARoleVi: 'BÊN A (Bên cho thuê / Lessor)',
+    partyBRoleVi: 'BÊN B (Bên thuê / Lessee)',
+    requiresValue: true,
+  },
+  nda_mutual: {
+    kind: 'nda_mutual',
+    labelVi: 'NDA 2 chiều',
+    labelEn: 'Mutual NDA',
+    headingVi: 'THỎA THUẬN BẢO MẬT HAI CHIỀU',
+    headingEn: 'MUTUAL NON-DISCLOSURE AGREEMENT',
+    partyARoleVi: 'BÊN A (Bên tiết lộ / Bên nhận thông tin)',
+    partyBRoleVi: 'BÊN B (Bên nhận / Bên tiết lộ thông tin)',
+    requiresValue: false,
   },
   acceptance_minutes: {
     kind: 'acceptance_minutes',
@@ -85,6 +96,179 @@ export const STARTER_CONTRACT_TEMPLATES: Readonly<Record<SignStarterTemplateKind
     requiresValue: true,
   },
 };
+
+export const STARTER_TEMPLATE_CATALOG: readonly SignStarterCatalogItem[] = [
+  {
+    kind: 'service_agreement',
+    category: 'commercial',
+    labelVi: 'Hợp đồng dịch vụ',
+    labelEn: 'Service Agreement',
+    descriptionVi: 'Mẫu hợp đồng cung cấp dịch vụ B2B chuẩn Bộ luật Dân sự 2015, có phạm vi, phí dịch vụ và điều khoản nghiệm thu.',
+    descriptionEn: 'Standard B2B service agreement under Vietnam Civil Code 2015 with scope, fees, and acceptance terms.',
+    estimatedMinutes: 3,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 1,
+  },
+  {
+    kind: 'office_house_lease',
+    category: 'lease',
+    labelVi: 'Hợp đồng thuê văn phòng / nhà ở',
+    labelEn: 'Office & House Lease Agreement',
+    descriptionVi: 'Mẫu hợp đồng thuê mặt bằng văn phòng hoặc nhà ở theo Bộ luật Dân sự 2015, gồm đặt cọc, tiền thuê, điện nước và báo trước.',
+    descriptionEn: 'Office or residential lease agreement under Vietnam Civil Code 2015 covering deposit, rent, utilities, and early notice.',
+    estimatedMinutes: 4,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 2,
+  },
+  {
+    kind: 'nda_mutual',
+    category: 'confidentiality',
+    labelVi: 'NDA 2 chiều',
+    labelEn: 'Mutual NDA',
+    descriptionVi: 'Thỏa thuận bảo mật thông tin hai chiều khi trao đổi báo giá, tài liệu kỹ thuật hoặc hợp tác kinh doanh.',
+    descriptionEn: 'Mutual non-disclosure agreement for protecting quotes, technical docs, and business discussions.',
+    estimatedMinutes: 2,
+    requiresValue: false,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 3,
+  },
+  {
+    kind: 'acceptance_minutes',
+    category: 'handover',
+    labelVi: 'Biên bản nghiệm thu',
+    labelEn: 'Acceptance Minutes',
+    descriptionVi: 'Biên bản xác nhận bàn giao và nghiệm thu khối lượng công việc làm căn cứ xuất hóa đơn và thanh toán.',
+    descriptionEn: 'Work handover and acceptance minutes supporting invoicing and payment settlement.',
+    estimatedMinutes: 2,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 4,
+  },
+  {
+    kind: 'liquidation_minutes',
+    category: 'handover',
+    labelVi: 'Biên bản thanh lý',
+    labelEn: 'Liquidation Minutes',
+    descriptionVi: 'Biên bản chốt công nợ, quyết toán tài chính và chấm dứt hợp đồng sau khi hoàn thành nghĩa vụ.',
+    descriptionEn: 'Contract settlement and liquidation minutes confirming final balance and closure.',
+    estimatedMinutes: 2,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 5,
+  },
+  {
+    kind: 'freelancer_contract',
+    category: 'freelance',
+    labelVi: 'Hợp đồng cộng tác viên',
+    labelEn: 'Freelancer Contract',
+    descriptionVi: 'Hợp đồng dịch vụ giao khoán cho cộng tác viên độc lập, nêu rõ bàn giao sản phẩm và khấu trừ thuế TNCN.',
+    descriptionEn: 'Independent contractor agreement with deliverables, IP handover, and Vietnam PIT withholding.',
+    estimatedMinutes: 3,
+    requiresValue: true,
+    defaultRolesCount: 2,
+    defaultFieldsCount: 6,
+    featuredOrder: 6,
+  },
+];
+
+export interface StarterCrmContactContext {
+  readonly name: string;
+  readonly companyName?: string | null | undefined;
+  readonly taxCode?: string | null | undefined;
+  readonly address?: string | null | undefined;
+  readonly email?: string | null | undefined;
+}
+
+export interface DeterministicStarterVariablesInput {
+  readonly kind: SignStarterTemplateKind;
+  readonly orgName?: string | null | undefined;
+  readonly orgTaxCode?: string | null | undefined;
+  readonly orgAddress?: string | null | undefined;
+  readonly orgRepresentative?: string | null | undefined;
+  readonly crmContact?: StarterCrmContactContext | null | undefined;
+  readonly todayIso?: string | null | undefined;
+}
+
+const DEFAULT_STARTER_SCOPE_VI: Readonly<Record<SignStarterTemplateKind, string>> = {
+  service_agreement: 'Cung cấp dịch vụ chuyên môn theo báo giá và lịch bàn giao đã thống nhất giữa hai bên.',
+  office_house_lease: 'Cho thuê mặt bằng văn phòng / nhà ở để làm việc và kinh doanh hợp pháp theo hiện trạng bàn giao.',
+  nda_mutual: 'Trao đổi thông tin kinh doanh, tài liệu kỹ thuật và báo giá phục vụ đánh giá cơ hội hợp tác giữa hai bên.',
+  acceptance_minutes: 'Nghiệm thu toàn bộ hạng mục công việc và sản phẩm bàn giao đạt chất lượng theo hợp đồng đã ký.',
+  liquidation_minutes: 'Đối chiếu hoàn tất nghĩa vụ bàn giao, quyết toán công nợ và thanh lý hợp đồng giữa hai bên.',
+  freelancer_contract: 'Thực hiện độc lập các đầu việc chuyên môn theo mô tả công việc và tiến độ bàn giao đã thỏa thuận.',
+};
+
+function addMonthsToIsoDate(isoDate: string, months: number): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) return null;
+  const year = Number.parseInt(match[1]!, 10);
+  const month = Number.parseInt(match[2]!, 10);
+  const day = Number.parseInt(match[3]!, 10);
+  const target = new Date(Date.UTC(year, month - 1 + months, day));
+  if (Number.isNaN(target.getTime())) return null;
+  return target.toISOString().slice(0, 10);
+}
+
+export function buildDeterministicStarterVariables(
+  input: DeterministicStarterVariablesInput,
+): SignContractDraftVariables {
+  const todayIso =
+    input.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(input.todayIso.trim())
+      ? input.todayIso.trim()
+      : new Date().toISOString().slice(0, 10);
+
+  const orgNameClean = input.orgName ? neutralizeContractInputText(input.orgName) : '';
+  const orgTaxCodeClean = input.orgTaxCode ? neutralizeContractInputText(input.orgTaxCode) : null;
+  const orgAddressClean = input.orgAddress ? neutralizeContractInputText(input.orgAddress) : null;
+  const orgRepClean = input.orgRepresentative ? neutralizeContractInputText(input.orgRepresentative) : null;
+
+  const contactNameClean = input.crmContact?.name ? neutralizeContractInputText(input.crmContact.name) : '';
+  const contactCompanyClean = input.crmContact?.companyName
+    ? neutralizeContractInputText(input.crmContact.companyName)
+    : '';
+  const partyBName = contactCompanyClean || contactNameClean || 'Đối tác / Khách hàng (Bên B)';
+  const partyBRep = contactCompanyClean && contactNameClean ? contactNameClean : null;
+  const partyBTaxCode = input.crmContact?.taxCode ? neutralizeContractInputText(input.crmContact.taxCode) : null;
+  const partyBAddress = input.crmContact?.address ? neutralizeContractInputText(input.crmContact.address) : null;
+
+  const defaultExpiryMonths =
+    input.kind === 'office_house_lease'
+      ? 12
+      : input.kind === 'acceptance_minutes' || input.kind === 'liquidation_minutes'
+        ? null
+        : 6;
+  const expiryDate = defaultExpiryMonths ? addMonthsToIsoDate(todayIso, defaultExpiryMonths) : null;
+
+  return {
+    templateKind: input.kind,
+    contractNumber: null,
+    partyA: {
+      name: orgNameClean || 'Doanh nghiệp của bạn (Bên A)',
+      taxCode: orgTaxCodeClean || null,
+      address: orgAddressClean || null,
+      representative: orgRepClean || null,
+    },
+    partyB: {
+      name: partyBName,
+      taxCode: partyBTaxCode || null,
+      address: partyBAddress || null,
+      representative: partyBRep || null,
+    },
+    scopeSummary: DEFAULT_STARTER_SCOPE_VI[input.kind],
+    contractValue: null,
+    currency: 'VND',
+    effectiveDate: todayIso,
+    expiryDate,
+    customClauses: [],
+  };
+}
 
 const FORMAT_CONTROL_RE = /\p{Cf}+/gu;
 const DECIMAL_VALUE_RE = /^(0|[1-9]\d{0,17})(?:\.(\d{1,4}))?$/;
@@ -144,6 +328,35 @@ export function buildStarterContractClauses(input: SignContractDraftVariables): 
           body: expiryDate
             ? `Thỏa thuận có hiệu lực từ ngày ${effectiveDate} đến ngày ${expiryDate}. Nghĩa vụ bảo mật tiếp tục duy trì sau khi kết thúc trao đổi.`
             : `Thỏa thuận có hiệu lực kể từ ngày ${effectiveDate} và nghĩa vụ bảo mật tiếp tục có hiệu lực trong suốt thời gian hợp tác và 24 tháng sau khi chấm dứt.`,
+        },
+      );
+      break;
+
+    case 'office_house_lease':
+      baseClauses.push(
+        {
+          heading: 'Điều 1. Đối tượng cho thuê và Mục đích sử dụng (Leased Premises & Purpose)',
+          body: `Bên A đồng ý cho thuê và Bên B đồng ý thuê mặt bằng / nhà ở theo thông tin và mục đích sử dụng sau: ${scope}. Bên B sử dụng đúng mục đích hợp pháp, tuân thủ quy định phòng cháy chữa cháy, an ninh trật tự và nội quy tòa nhà hoặc khu dân cư theo Bộ luật Dân sự 2015.`,
+        },
+        {
+          heading: 'Điều 2. Thời hạn thuê (Lease Term)',
+          body: expiryDate
+            ? `Thời hạn thuê bắt đầu từ ngày ${effectiveDate} đến hết ngày ${expiryDate}. Khi có nhu cầu gia hạn, Bên B thông báo bằng văn bản cho Bên A trước ít nhất 30 ngày trước ngày hết hạn.`
+            : `Thời hạn thuê bắt đầu từ ngày ${effectiveDate} và kéo dài theo chu kỳ thỏa thuận giữa hai bên. Khi có nhu cầu gia hạn hoặc điều chỉnh thời hạn, hai bên thông báo bằng văn bản trước ít nhất 30 ngày.`,
+        },
+        {
+          heading: 'Điều 3. Giá thuê hàng tháng, Tiền đặt cọc và Thanh toán (Monthly Rent, Security Deposit & Payment)',
+          body: formattedValue
+            ? `Giá thuê hàng tháng là ${formattedValue} (chưa bao gồm chi phí điện, nước và phí dịch vụ tòa nhà nếu không có thỏa thuận khác). Bên B thanh toán tiền thuê định kỳ trong vòng 05 ngày đầu của mỗi kỳ thanh toán. Tiền đặt cọc bảo đảm thực hiện hợp đồng được hoàn trả không tính lãi cho Bên B trong vòng 15 ngày kể từ khi kết thúc hợp đồng, hoàn tất bàn giao mặt bằng nguyên trạng và thanh toán đầy đủ các khoản phí phát sinh.`
+            : 'Giá thuê hàng tháng, lịch thanh toán định kỳ và mức tiền đặt cọc thực hiện theo phụ lục xác nhận giữa hai bên. Tiền đặt cọc được hoàn trả cho Bên B trong vòng 15 ngày sau khi bàn giao mặt bằng nguyên trạng và tất toán đầy đủ chi phí phát sinh.',
+        },
+        {
+          heading: 'Điều 4. Chi phí điện, nước, quản lý và Bảo trì (Utilities & Maintenance)',
+          body: 'Trong thời gian thuê, Bên B chịu trách nhiệm thanh toán đúng hạn chi phí điện, nước, internet, vệ sinh và phí quản lý vận hành theo chỉ số sử dụng thực tế. Bên A chịu trách nhiệm sửa chữa hư hỏng thuộc kết cấu chính của bất động sản; Bên B chịu trách nhiệm bảo quản trang thiết bị bàn giao và khắc phục hư hỏng do lỗi sử dụng.',
+        },
+        {
+          heading: 'Điều 5. Chấm dứt trước hạn, Bất khả kháng và Giải quyết tranh chấp (Early Termination, Force Majeure & Disputes)',
+          body: 'Mỗi bên muốn chấm dứt hợp đồng trước hạn phải thông báo bằng văn bản cho bên kia trước ít nhất 30 ngày. Trường hợp xảy ra sự kiện bất khả kháng theo Bộ luật Dân sự 2015 (thiên tai, dịch bệnh, quyết định của cơ quan nhà nước có thẩm quyền), hai bên được miễn trách nhiệm bồi thường trong phạm vi ảnh hưởng trực tiếp. Mọi tranh chấp được ưu tiên thương lượng hòa giải; nếu không đạt thỏa thuận, tranh chấp được giải quyết tại Tòa án nhân dân có thẩm quyền tại Việt Nam.',
         },
       );
       break;
@@ -359,12 +572,124 @@ export function buildStarterContractFilename(input: SignContractDraftVariables):
   return `${slugKind}-${datePart}.pdf`;
 }
 
+export interface StarterPreplacedField {
+  readonly roleKey: 'r1' | 'r2';
+  readonly fieldType: 'signature' | 'date' | 'text';
+  readonly pageNumber: number;
+  readonly xNorm: number;
+  readonly yNorm: number;
+  readonly wNorm: number;
+  readonly hNorm: number;
+  readonly label: string;
+  readonly required: boolean;
+  readonly fontSizePt?: number;
+}
+
 export interface RenderedStarterContractPdf {
   readonly title: string;
   readonly filename: string;
   readonly bytes: Uint8Array;
   readonly sha256: string;
   readonly pageCount: number;
+  readonly preplacedFields: readonly StarterPreplacedField[];
+}
+
+function roundNorm(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+function pdfRectToNorm(pdfLeft: number, pdfBottom: number, pdfWidth: number, pdfTop: number): {
+  xNorm: number;
+  yNorm: number;
+  wNorm: number;
+  hNorm: number;
+} {
+  const clampedLeft = Math.max(0, Math.min(SIGN_PDF_A4_WIDTH - 1, pdfLeft));
+  const clampedWidth = Math.max(1, Math.min(SIGN_PDF_A4_WIDTH - clampedLeft, pdfWidth));
+  const clampedTop = Math.max(1, Math.min(SIGN_PDF_A4_HEIGHT, pdfTop));
+  const clampedBottom = Math.max(0, Math.min(clampedTop - 1, pdfBottom));
+
+  const xNorm = roundNorm(clampedLeft / SIGN_PDF_A4_WIDTH);
+  const wNorm = roundNorm(Math.min(1 - xNorm, clampedWidth / SIGN_PDF_A4_WIDTH));
+  const yNorm = roundNorm((SIGN_PDF_A4_HEIGHT - clampedTop) / SIGN_PDF_A4_HEIGHT);
+  const hNorm = roundNorm(Math.min(1 - yNorm, (clampedTop - clampedBottom) / SIGN_PDF_A4_HEIGHT));
+  return { xNorm, yNorm, wNorm, hNorm };
+}
+
+function buildTwoColumnPreplacedFields(params: {
+  pageNumber: number;
+  leftX: number;
+  rightX: number;
+  colWidth: number;
+  boxTop: number;
+  boxBottom: number;
+}): readonly StarterPreplacedField[] {
+  const { pageNumber, leftX, rightX, colWidth, boxTop, boxBottom } = params;
+  const fieldXLeft = leftX + 10;
+  const fieldXRight = rightX + 10;
+  const fieldW = colWidth - 20;
+
+  const sigBottom = boxBottom + 28;
+  const sigTop = boxTop - 4;
+  const dateBottom = boxBottom + 6;
+  const dateTop = boxBottom + 24;
+  const nameBottom = Math.max(MARGIN + 18, boxBottom - 22);
+  const nameTop = Math.max(nameBottom + 16, boxBottom - 2);
+
+  return [
+    {
+      roleKey: 'r1',
+      fieldType: 'signature',
+      pageNumber,
+      ...pdfRectToNorm(fieldXLeft, sigBottom, fieldW, sigTop),
+      label: 'Chữ ký Bên A',
+      required: true,
+    },
+    {
+      roleKey: 'r1',
+      fieldType: 'date',
+      pageNumber,
+      ...pdfRectToNorm(fieldXLeft, dateBottom, fieldW, dateTop),
+      label: 'Ngày ký Bên A',
+      required: true,
+      fontSizePt: 10,
+    },
+    {
+      roleKey: 'r1',
+      fieldType: 'text',
+      pageNumber,
+      ...pdfRectToNorm(fieldXLeft, nameBottom, fieldW, nameTop),
+      label: 'Họ tên & chức vụ Bên A',
+      required: true,
+      fontSizePt: 10,
+    },
+    {
+      roleKey: 'r2',
+      fieldType: 'signature',
+      pageNumber,
+      ...pdfRectToNorm(fieldXRight, sigBottom, fieldW, sigTop),
+      label: 'Chữ ký Bên B',
+      required: true,
+    },
+    {
+      roleKey: 'r2',
+      fieldType: 'date',
+      pageNumber,
+      ...pdfRectToNorm(fieldXRight, dateBottom, fieldW, dateTop),
+      label: 'Ngày ký Bên B',
+      required: true,
+      fontSizePt: 10,
+    },
+    {
+      roleKey: 'r2',
+      fieldType: 'text',
+      pageNumber,
+      ...pdfRectToNorm(fieldXRight, nameBottom, fieldW, nameTop),
+      label: 'Họ tên & chức vụ Bên B',
+      required: true,
+      fontSizePt: 10,
+    },
+  ];
 }
 
 export function renderStarterContractPdf(
@@ -506,6 +831,14 @@ export function renderStarterContractPdf(
 
   const bytes = cursor.doc.toBytes();
   const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const preplacedFields = buildTwoColumnPreplacedFields({
+    pageNumber: totalPages,
+    leftX,
+    rightX,
+    colWidth,
+    boxTop,
+    boxBottom,
+  });
 
   return {
     title,
@@ -513,6 +846,7 @@ export function renderStarterContractPdf(
     bytes,
     sha256,
     pageCount: totalPages,
+    preplacedFields,
   };
 }
 
@@ -871,6 +1205,14 @@ export function renderFollowupContractPdf(
 
   const bytes = cursor.doc.toBytes();
   const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const preplacedFields = buildTwoColumnPreplacedFields({
+    pageNumber: totalPages,
+    leftX,
+    rightX,
+    colWidth,
+    boxTop,
+    boxBottom,
+  });
 
   return {
     title,
@@ -878,5 +1220,6 @@ export function renderFollowupContractPdf(
     bytes,
     sha256,
     pageCount: totalPages,
+    preplacedFields,
   };
 }

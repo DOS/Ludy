@@ -28749,8 +28749,9 @@ export const en = {
       dialogDescription: 'Generate clean A4 PDFs with embedded signature tags for Party A & Party B offline when AI is off, or ask Vy for editable proposed clauses.',
       templateKindLabel: 'Starter template',
       kinds: {
-        nda_mutual: 'Mutual NDA (NDA 2 chieu)',
         service_agreement: 'Service Agreement',
+        office_house_lease: 'Office & House Lease Agreement',
+        nda_mutual: 'Mutual NDA (NDA 2 chieu)',
         acceptance_minutes: 'Acceptance Minutes',
         liquidation_minutes: 'Liquidation Minutes',
         freelancer_contract: 'Freelancer Contract',
