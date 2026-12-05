@@ -20,8 +20,9 @@ import {
   kernelQueries,
   upsertIdentity,
 } from '@ludy/kernel';
-import type { SignEnvelopeDetail, SignReminderSettingsGetResult, TodayItem } from '@ludy/kernel-contract';
+import type { SignReminderSettingsGetResult, TodayItem, zSignEnvelopeDetail } from '@ludy/kernel-contract';
 import { Runtime, contentGeneration, fileKey, mintContextToken, sha256Hex } from '@ludy/kernel-runtime';
+import type { z } from 'zod';
 import {
   SIGN_CADENCE_REMIND_MAIL_SOURCE,
   SIGN_REMIND_MAIL_SOURCE,
@@ -31,6 +32,7 @@ import {
 } from '../src/index.ts';
 
 type Pool = ReturnType<typeof createPool>;
+type SignEnvelopeDetail = z.infer<typeof zSignEnvelopeDetail>;
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
