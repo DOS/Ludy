@@ -65,7 +65,7 @@ Mục Webhook ghi: địa chỉ tạo lúc nào, thông báo gần nhất từ T
 
 Khi nguồn giao dịch ngân hàng cần một người xử lý, Ludy báo trong ứng dụng (danh sách thông báo), để bạn không phải tự mở màn hình lên xem.
 
-- **Ai nhận:** chủ sở hữu và quản trị viên của tổ chức.
+- **Ai nhận:** chủ sở hữu và quản trị viên của tổ chức, là những người kết nối lại được. Kế toán của pháp nhân mà nguồn này nối vào cũng được báo: người giữ vai trò Kế toán trưởng, Kế toán viên hoặc Kế toán thuê ngoài của pháp nhân đó, và Kế toán trưởng của pháp nhân (vai trò giao riêng cho từng pháp nhân). Họ không tự kết nối lại được, nên thông báo của họ dặn báo chủ hoặc quản trị viên. Người chỉ có vai trò xem số liệu kế toán, và thành viên chỉ thấy các pháp nhân khác, không nhận thông báo. Ai vừa là chủ hoặc quản trị viên vừa là kế toán thì chỉ nhận một thông báo, theo vai trò chủ hoặc quản trị viên.
 - **Kết nối hết hạn** (Ludy không dùng được Client ID và Secret Token đã lưu nữa): báo ngay, một lần.
 - **Nguồn dừng vì lỗi cần người xử lý:** báo ngay, lúc nguồn chuyển từ ổn sang lỗi. Đó là: thông tin kết nối bị từ chối; bên ngân hàng từ chối giờ của lần gọi (hãy kiểm tra giờ của máy chủ); cấu hình kết nối chưa đúng; một trang giao dịch không đọc được; một ngày có quá nhiều giao dịch cho một lần lấy.
 - **Bên ngân hàng giới hạn số lần gọi hoặc chưa trả lời được:** thường tự khỏi, nên một lần lỗi không báo. Ludy chỉ báo khi lỗi kéo dài: lần lấy trước đó cũng gặp lỗi kiểu này và cách đây từ 6 giờ trở lên, hoặc từ 2 ngày không lấy được giao dịch nào.
@@ -113,7 +113,7 @@ Choose the bank account of the books that takes the transactions (and the legal 
 
 When the bank feed needs a person, Ludy tells you in the app (the notification list), so you do not have to open the screen to find out.
 
-- **Who is told:** the owners and admins of the organization.
+- **Who is told:** the owners and admins of the organization, who can connect it again. The accountants of the legal entity the feed is mapped to are told too: whoever holds the Chief accountant, Accountant or Outside accountant role for that entity, and the Entity chief accountant (a role assigned per entity). They cannot connect it again themselves, so their notice tells them to ask the owner or an admin. Someone who only has the Accounting viewer role, and a member who sees only other legal entities, is not told. A person who is both an owner or admin and an accountant gets one notice, as the owner or admin.
 - **The connection expired** (Ludy can no longer use the stored Client ID and Secret Token): told at once, once.
 - **The feed stopped on an error a person must fix:** told at once, when the feed turns from fine to bad. These are: the connection details were refused; the bank refused the time of the call (check the server clock); the connection is not set up correctly; a page of transactions could not be read; one day has too many transactions for one pull.
 - **The bank limits how often it can be called, or has not answered properly:** this usually heals, so one failure tells nobody. Ludy tells you only when it lasts: the pull before also failed this way 6 hours or more earlier, or there has been no good pull for 2 days.
