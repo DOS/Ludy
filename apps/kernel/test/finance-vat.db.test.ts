@@ -986,7 +986,7 @@ suite('VAT working per month or quarter (#316)', () => {
 
   it('resolves same-entity suggestedVoucher from supplier payment and matchedBy.invoice, isolates entities and reversed vouchers, and paginates supplier-filtered vouchers beyond 100 (#6645)', async () => {
     const owned = await tokenFor(owner);
-    const created = await rpc('org/create', owned, { name: 'VAT Proof Prefill Test' });
+    const created = await rpc('org/create', owned, { name: 'VAT Proof Prefill Test', idempotencyKey: randomUUID() }, null);
     expect(created.status).toBe(200);
     const testOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
 
@@ -1069,9 +1069,9 @@ suite('VAT working per month or quarter (#316)', () => {
 
       // Source 1: paid supplier_payment + recorded bank_debit voucher in entityA.
       await c.query(
-        `INSERT INTO ludy_finance.supplier_payment (org_id, id, legal_entity_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, status, proposal_id, approver_step_up_at)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, 9900000, 'VND', $6::uuid, 'hash-1', 'key-1', 'paid', $7::uuid, now())`,
-        [testOrg.orgId, supplierPaymentId, entityA, supplierA, docPaid, randomUUID(), propPaid],
+        `INSERT INTO ludy_finance.supplier_payment (org_id, id, legal_entity_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, status, proposal_id, approver_step_up_at, paid_at)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, 9900000, 'VND', $6::uuid, $7::text, 'key-1', 'paid', $8::uuid, now(), now())`,
+        [testOrg.orgId, supplierPaymentId, entityA, supplierA, docPaid, randomUUID(), 'a'.repeat(64), propPaid],
       );
       await c.query(
         `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, supplier_payment_id, legal_entity_id)
@@ -1092,7 +1092,7 @@ suite('VAT working per month or quarter (#316)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, proposal_id, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, 'bank_debit', 1, '2026-08-12', '1121', $3::uuid, 'BN chi nhánh B', 9900000, $4::uuid, $5::uuid)`,
+         VALUES ($1::uuid, $2::uuid, 'bank_debit', 4, '2026-08-12', '1121', $3::uuid, 'BN chi nhánh B', 9900000, $4::uuid, $5::uuid)`,
         [testOrg.orgId, cvCrossEntity, supplierA, propCrossEntity, entityB],
       );
       await c.query(
