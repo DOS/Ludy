@@ -569,6 +569,19 @@ import {
   zHrSelfRecognitionDisciplineResult,
 } from './hr-recognition-discipline.ts';
 import {
+  zHrApprovalDelegationCreate,
+  zHrApprovalDelegationList,
+  zHrApprovalDelegationListResult,
+  zHrApprovalDelegationRevoke,
+  zHrApprovalDelegationView,
+  zHrApprovalTriageAsk,
+  zHrApprovalTriageResult,
+  zHrApprovalsBatchDecide,
+  zHrApprovalsBatchDecideResult,
+  zHrApprovalsInboxAsk,
+  zHrApprovalsInboxResult,
+} from './hr-stage12b.ts';
+import {
   zHrOkrDraftCheckinAsk,
   zHrOkrDraftCheckinResult,
   zHrOkrKeyResultAdd,
@@ -1421,5 +1434,16 @@ export const hrContract = {
     decide: oc.input(zHrEmploymentLetterDecide).output(zHrEmploymentLetterActionResult),
     attachEnvelope: oc.input(zHrEmploymentLetterAttachEnvelope).output(zHrEmploymentLetterActionResult),
     pdf: oc.input(zHrEmploymentLetterPdfAsk).output(zHrEmploymentLetterPdfResult),
+  },
+  // Stage 12B (S12-2, #6671): Unified HR Approval Hub, clean operational batch approve & OOO delegation.
+  approvals: {
+    inbox: oc.input(zHrApprovalsInboxAsk).output(zHrApprovalsInboxResult),
+    batchDecide: oc.input(zHrApprovalsBatchDecide).output(zHrApprovalsBatchDecideResult),
+    triage: oc.input(zHrApprovalTriageAsk).output(zHrApprovalTriageResult),
+    delegation: {
+      list: oc.input(zHrApprovalDelegationList).output(zHrApprovalDelegationListResult),
+      create: oc.input(zHrApprovalDelegationCreate).output(zHrApprovalDelegationView),
+      revoke: oc.input(zHrApprovalDelegationRevoke).output(zHrApprovalDelegationView),
+    },
   },
 };

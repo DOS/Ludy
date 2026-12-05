@@ -18,7 +18,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { MANAGERS, lockEmployeeErasure, userOf } from './employees.ts';
-import { resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './leave-requests.ts';
+import { resolveOperationalL1Authority, resolveSelfEmployee, selfNotLinked, STAFF_ROLES } from './self-helpers.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { computeTeammateOverlaps } from './team-directory.ts';
@@ -393,7 +393,29 @@ export const businessTripApproveL1 = defineCommand({
       throw invalidTripState('Đơn công tác không ở trạng thái chờ duyệt cấp 1');
     }
 
-    const { role, selfApproved } = await assertStage6bL1Authority(ctx.trx, ctx.orgId, callerUserId, existing);
+    let role: 'owner' | 'admin' | 'member';
+    let selfApproved = false;
+    try {
+      const l1 = await resolveOperationalL1Authority(ctx.trx, ctx.orgId, callerUserId, existing, ctx.now);
+      role = l1.role;
+      selfApproved = await assertStage6bNotSelfApprover(
+        ctx.trx,
+        ctx.orgId,
+        callerUserId,
+        role,
+        existing.employee_id,
+        existing.created_by,
+        true,
+      );
+    } catch (err) {
+      if (err instanceof DomainError && err.code === 'HR_LEAVE_REQUEST_SELF_APPROVAL') {
+        const res = await assertStage6bL1Authority(ctx.trx, ctx.orgId, callerUserId, existing);
+        role = res.role;
+        selfApproved = res.selfApproved;
+      } else {
+        throw err;
+      }
+    }
     const updated = await ctx.trx
       .updateTable('ludy_hr.business_trip_request')
       .set({
@@ -512,7 +534,7 @@ export const businessTripReject = defineCommand({
     await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
     const existing = await ctx.trx
       .selectFrom('ludy_hr.business_trip_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
+      .select(['id', 'employee_id', 'department_id', 'status', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .executeTakeFirst();
@@ -521,7 +543,30 @@ export const businessTripReject = defineCommand({
       throw invalidTripState('Chỉ từ chối được đơn công tác đang chờ duyệt');
     }
 
-    const role = await assertStage6bRejectAuthority(ctx.trx, ctx.orgId, callerUserId, existing);
+    let role: 'owner' | 'admin' | 'member';
+    if (existing.status === 'pending_l1') {
+      try {
+        const l1 = await resolveOperationalL1Authority(ctx.trx, ctx.orgId, callerUserId, existing, ctx.now);
+        role = l1.role;
+        await assertStage6bNotSelfApprover(
+          ctx.trx,
+          ctx.orgId,
+          callerUserId,
+          role,
+          existing.employee_id,
+          existing.created_by,
+          true,
+        );
+      } catch (err) {
+        if (err instanceof DomainError && err.code === 'HR_LEAVE_REQUEST_SELF_APPROVAL') {
+          role = await assertStage6bRejectAuthority(ctx.trx, ctx.orgId, callerUserId, existing);
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      role = await assertStage6bRejectAuthority(ctx.trx, ctx.orgId, callerUserId, existing);
+    }
     const isAdminOrOwner = role === 'owner' || role === 'admin';
     const updated = await ctx.trx
       .updateTable('ludy_hr.business_trip_request')

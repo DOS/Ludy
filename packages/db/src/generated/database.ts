@@ -141,6 +141,7 @@ export interface LudyFinanceSchema {
 }
 
 export interface LudyHrSchema {
+  'ludy_hr.approval_delegation': HrApprovalDelegationTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
@@ -2481,6 +2482,25 @@ export interface FinanceVendorAccountRuleTable {
   party_id: string;
   debit_account: string;
   confirmed_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.approval_delegation */
+export interface HrApprovalDelegationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  delegator_user_id: ColumnType<string, string, NotGranted>;
+  delegate_user_id: ColumnType<string, string, NotGranted>;
+  starts_on: ColumnType<string, string, NotGranted>;
+  ends_on: ColumnType<string, string, NotGranted>;
+  scope: ColumnType<string, string | undefined, NotGranted>;
+  note: string | null;
+  status: Generated<string>;
+  revoked_by: string | null;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

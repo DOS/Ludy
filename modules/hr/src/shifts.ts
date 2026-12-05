@@ -446,6 +446,24 @@ async function assertCanManageDepartment(
   }
 }
 
+async function assertCanDecideShiftSwapDepartment(
+  trx: Trx,
+  orgId: string,
+  isAdmin: boolean,
+  departmentId: string | null,
+): Promise<void> {
+  if (isAdmin) return;
+  if (!departmentId) {
+    throw forbiddenRosterError();
+  }
+  const { rows } = await sql<{ locked: boolean }>`
+    SELECT ludy_hr.lock_active_department_l1_actor(${orgId}::uuid, ${departmentId}::uuid) AS locked
+  `.execute(trx);
+  if (!rows[0]?.locked) {
+    throw forbiddenRosterError();
+  }
+}
+
 async function mapAssignmentViews(
   trx: Trx,
   orgId: string,
@@ -1735,7 +1753,7 @@ async function lockSwapDecisionPair(
     .executeTakeFirst();
   if (!swap) throw swapNotFound();
 
-  await assertCanManageDepartment(ctx.trx, ctx.orgId, isAdmin, swap.department_id);
+  await assertCanDecideShiftSwapDepartment(ctx.trx, ctx.orgId, isAdmin, swap.department_id);
 
   const callerInSwap =
     callerUserId === reqEmp.user_id || callerUserId === tgtEmp.user_id || callerUserId === swap.created_by;
@@ -1824,7 +1842,7 @@ export const shiftSwapApprove = defineCommand({
         throw new DomainError('HR_SHIFT_SWAP_IDENTICAL_SHIFT', 422, 'Hai nhân viên đang được xếp cùng một mẫu ca');
       }
       if (!isAdmin && currentTgtAssign.department_id !== swap.department_id) {
-        await assertCanManageDepartment(ctx.trx, ctx.orgId, false, currentTgtAssign.department_id);
+        await assertCanDecideShiftSwapDepartment(ctx.trx, ctx.orgId, false, currentTgtAssign.department_id);
       }
 
       await ctx.trx
@@ -1849,7 +1867,7 @@ export const shiftSwapApprove = defineCommand({
         );
       }
       if (!isAdmin && tgtEmp.department_id !== swap.department_id) {
-        await assertCanManageDepartment(ctx.trx, ctx.orgId, false, tgtEmp.department_id);
+        await assertCanDecideShiftSwapDepartment(ctx.trx, ctx.orgId, false, tgtEmp.department_id);
       }
       await ctx.trx
         .updateTable('ludy_hr.shift_assignment')
