@@ -257,6 +257,7 @@ export * from './meeting-portal-update.ts';
 export * from './meeting-zalo-draft.ts';
 export * from './meeting-platform.ts';
 export * from './projects.ts';
+export * from './projects-custom-fields.ts';
 export * from './ads.ts';
 export * from './channel-providers.ts';
 export * from './ads-autoboost.ts';

@@ -8,7 +8,9 @@ import {
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
   validProjectTaskBulkUpdateInput,
+  type ProjectBulkCustomFieldUpdateItem,
   type ProjectColumn,
+  type ProjectCustomField,
   type ProjectCycle,
   type ProjectLabel,
   type ProjectMilestone,
@@ -22,6 +24,13 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
+import {
+  ProjectCustomFieldTypedControl,
+  draftToCustomFieldWriteValue,
+  emptyCustomFieldInputDraft,
+  validateCustomFieldDraft,
+  type CustomFieldInputDraft,
+} from './project-custom-fields-dialog.tsx';
 import { refreshProjectQueries, seatOptionLabel } from './project-task-dialog.tsx';
 import { ErrorText } from './ui.tsx';
 import { clientForOrg, errorMessage } from '../lib/api.ts';
@@ -32,6 +41,12 @@ const KEEP = '__keep__';
 const UNASSIGN = '__unassign__';
 const CLEAR = '__clear__';
 
+export interface BulkCustomFieldDraftEntry {
+  action: 'set' | 'clear';
+  fieldType: ProjectCustomField['fieldType'];
+  draft: CustomFieldInputDraft;
+}
+
 export interface BulkDraftState {
   columnId: string;
   priority: string;
@@ -41,6 +56,7 @@ export interface BulkDraftState {
   cycleValue: string;
   addLabelIds: string[];
   removeLabelIds: string[];
+  customFieldUpdates: Record<string, BulkCustomFieldDraftEntry>;
 }
 
 export const INITIAL_BULK_DRAFT: BulkDraftState = {
@@ -52,13 +68,39 @@ export const INITIAL_BULK_DRAFT: BulkDraftState = {
   cycleValue: KEEP,
   addLabelIds: [],
   removeLabelIds: [],
+  customFieldUpdates: {},
 };
+
+export function buildBulkCustomFieldUpdates(
+  entries: Readonly<Record<string, BulkCustomFieldDraftEntry>>,
+): ProjectBulkCustomFieldUpdateItem[] {
+  const out: ProjectBulkCustomFieldUpdateItem[] = [];
+  for (const [fieldId, entry] of Object.entries(entries)) {
+    if (entry.action === 'clear') {
+      out.push({ fieldId, value: null });
+      continue;
+    }
+    if (validateCustomFieldDraft(entry.fieldType, entry.draft) !== null) {
+      return [];
+    }
+    const writeVal = draftToCustomFieldWriteValue(entry.fieldType, entry.draft);
+    if (writeVal === null) continue;
+    out.push({ fieldId, value: writeVal });
+  }
+  return out;
+}
 
 export function buildBulkUpdatePayload(
   projectId: string,
   taskIds: readonly string[],
   draft: BulkDraftState,
 ): ProjectTaskBulkUpdateInput | null {
+  const invalidCustomField = Object.values(draft.customFieldUpdates).some(
+    (entry) => entry.action === 'set' && validateCustomFieldDraft(entry.fieldType, entry.draft) !== null,
+  );
+  if (invalidCustomField) return null;
+  const customFieldUpdates = buildBulkCustomFieldUpdates(draft.customFieldUpdates);
+
   const payload: ProjectTaskBulkUpdateInput = {
     projectId,
     taskIds: [...taskIds],
@@ -82,6 +124,7 @@ export function buildBulkUpdatePayload(
         : {}),
     ...(draft.addLabelIds.length > 0 ? { addLabelIds: draft.addLabelIds } : {}),
     ...(draft.removeLabelIds.length > 0 ? { removeLabelIds: draft.removeLabelIds } : {}),
+    ...(customFieldUpdates.length > 0 ? { customFieldUpdates } : {}),
   };
 
   if (
@@ -103,6 +146,7 @@ export function ProjectBulkActionBar({
   milestones,
   cycles,
   labels,
+  customFields = [],
   cyclesEnabled,
   onClearSelection,
 }: {
@@ -114,17 +158,30 @@ export function ProjectBulkActionBar({
   milestones: readonly ProjectMilestone[];
   cycles: readonly ProjectCycle[];
   labels: readonly ProjectLabel[];
+  customFields?: readonly ProjectCustomField[] | undefined;
   cyclesEnabled: boolean;
   onClearSelection: () => void;
 }) {
   const t = useTranslations('projects');
   const [draft, setDraft] = useState<BulkDraftState>(INITIAL_BULK_DRAFT);
   const [submitError, setSubmitError] = useState<unknown>(null);
+  const activeCustomFields = customFields.filter((f) => f.archivedAt === null);
+  const [pickedFieldId, setPickedFieldId] = useState<string>(activeCustomFields[0]?.id ?? '');
+  const [pickedAction, setPickedAction] = useState<'set' | 'clear'>('set');
+  const [pickedDraft, setPickedDraft] = useState<CustomFieldInputDraft>(emptyCustomFieldInputDraft());
+  const pickedField = activeCustomFields.find((f) => f.id === pickedFieldId) ?? activeCustomFields[0];
 
   useEffect(() => {
     setDraft(INITIAL_BULK_DRAFT);
     setSubmitError(null);
   }, [projectId]);
+
+  useEffect(() => {
+    if ((pickedFieldId !== '' || activeCustomFields.length > 0) && !activeCustomFields.some((f) => f.id === pickedFieldId)) {
+      setPickedFieldId(activeCustomFields[0]?.id ?? '');
+      setPickedDraft(emptyCustomFieldInputDraft());
+    }
+  }, [pickedFieldId, activeCustomFields]);
 
   const bulkUpdate = useMutation({
     mutationFn: (payload: ProjectTaskBulkUpdateInput) =>
@@ -336,6 +393,127 @@ export function ProjectBulkActionBar({
                     ))}
                   </div>
                 </div>
+              </div>
+            </PopoverContent>
+          </Popover>
+        )}
+
+        {activeCustomFields.length > 0 && pickedField && (
+          <Popover>
+            <PopoverTrigger
+              data-testid="bulk-custom-field-trigger"
+              render={<Button type="button" variant="outline" size="sm" className="min-h-11 md:min-h-8" />}
+            >
+              {Object.keys(draft.customFieldUpdates).length > 0
+                ? t('softwareMeta.bulk.customFieldsSelectedButton', {
+                    count: String(Object.keys(draft.customFieldUpdates).length),
+                  })
+                : t('softwareMeta.bulk.customFieldsButton')}
+            </PopoverTrigger>
+            <PopoverContent className="w-80 space-y-3" data-testid="bulk-custom-field-popover">
+              <PopoverTitle className="text-xs">{t('customFields.heading')}</PopoverTitle>
+
+              {Object.entries(draft.customFieldUpdates).length > 0 && (
+                <ul className="space-y-1">
+                  {Object.entries(draft.customFieldUpdates).map(([fieldId, entry]) => {
+                    const cf = activeCustomFields.find((f) => f.id === fieldId);
+                    return (
+                      <li
+                        key={fieldId}
+                        className="flex items-center justify-between gap-2 rounded border border-border bg-muted/30 px-2 py-1 text-xs"
+                      >
+                        <span className="truncate">
+                          {`${cf?.name ?? fieldId} · ${
+                            entry.action === 'clear'
+                              ? t('softwareMeta.bulk.customFieldActionClear')
+                              : t('softwareMeta.bulk.customFieldActionSet')
+                          }`}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={t('softwareMeta.bulk.customFieldRemoveRule')}
+                          onClick={() =>
+                            setDraft((prev) => {
+                              const next = { ...prev.customFieldUpdates };
+                              delete next[fieldId];
+                              return { ...prev, customFieldUpdates: next };
+                            })
+                          }
+                          className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded text-muted-foreground hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6 md:min-w-6"
+                        >
+                          ×
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
+              <div className="space-y-2">
+                <NativeSelect
+                  aria-label={t('softwareMeta.bulk.customFieldPick')}
+                  value={pickedField.id}
+                  onChange={(e) => {
+                    setPickedFieldId(e.target.value);
+                    setPickedDraft(emptyCustomFieldInputDraft());
+                  }}
+                  data-testid="bulk-custom-field-select"
+                  className="w-full max-md:[&>select]:min-h-11"
+                >
+                  {activeCustomFields.map((cf) => (
+                    <NativeSelectOption key={cf.id} value={cf.id}>
+                      {cf.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+
+                <NativeSelect
+                  aria-label={t('softwareMeta.bulk.customFieldActionSet')}
+                  value={pickedAction}
+                  onChange={(e) => setPickedAction(e.target.value as 'set' | 'clear')}
+                  data-testid="bulk-custom-field-action-select"
+                  className="w-full max-md:[&>select]:min-h-11"
+                >
+                  <NativeSelectOption value="set">{t('softwareMeta.bulk.customFieldActionSet')}</NativeSelectOption>
+                  <NativeSelectOption value="clear">{t('softwareMeta.bulk.customFieldActionClear')}</NativeSelectOption>
+                </NativeSelect>
+
+                {pickedAction === 'set' && (
+                  <ProjectCustomFieldTypedControl
+                    idPrefix="bulk-cf"
+                    field={pickedField}
+                    draft={pickedDraft}
+                    errorKind={validateCustomFieldDraft(pickedField.fieldType, pickedDraft)}
+                    onChange={setPickedDraft}
+                  />
+                )}
+
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={
+                    pickedAction === 'set' &&
+                    (validateCustomFieldDraft(pickedField.fieldType, pickedDraft) !== null ||
+                      draftToCustomFieldWriteValue(pickedField.fieldType, pickedDraft) === null)
+                  }
+                  onClick={() => {
+                    setDraft((prev) => ({
+                      ...prev,
+                      customFieldUpdates: {
+                        ...prev.customFieldUpdates,
+                        [pickedField.id]: {
+                          action: pickedAction,
+                          fieldType: pickedField.fieldType,
+                          draft: pickedDraft,
+                        },
+                      },
+                    }));
+                  }}
+                  data-testid="bulk-custom-field-stage-btn"
+                  className="min-h-11 md:min-h-8"
+                >
+                  {t('softwareMeta.bulk.customFieldAddRule')}
+                </Button>
               </div>
             </PopoverContent>
           </Popover>

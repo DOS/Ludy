@@ -27,6 +27,10 @@ import {
   NOTEBOOK_NAME_MAX,
   NOTEBOOK_STACK_MAX,
   PROJECT_COLUMN_NAME_MAX,
+  PROJECT_CUSTOM_FIELD_NAME_MAX,
+  PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
+  PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX,
+  PROJECT_CUSTOM_FIELD_TEXT_MAX,
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
@@ -879,6 +883,21 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project board column's name, which may name a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_custom_field.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project custom field's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_custom_field.options': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Select option labels stored on a project custom field, which may mention a person: matching option labels are replaced with a redaction marker',
+  },
+  'ludy_projects.project_task_field_value.text_value': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "Text or URL value stored in a task's custom field, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_cycle.name': {
     kind: 'free_text',
@@ -1829,6 +1848,51 @@ const templateTasksRedact = (probe: Probe, column: RawBuilder<unknown>, mark: st
     '[]'::jsonb
   )`;
 
+const projectCustomFieldOptionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS opt(elem)
+     WHERE pg_catalog.jsonb_typeof(opt.elem) = 'object'
+       AND pg_catalog.jsonb_typeof(opt.elem -> 'label') = 'string'
+       AND ${freeTextMatch(probe, sql`opt.elem ->> 'label'`)}
+  )`;
+
+const projectCustomFieldOptionsRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH redacted_opts AS (
+      SELECT COALESCE(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            CASE
+              WHEN pg_catalog.jsonb_typeof(opt.elem) = 'object'
+                AND pg_catalog.jsonb_typeof(opt.elem -> 'label') = 'string'
+                AND ${freeTextMatch(probe, sql`opt.elem ->> 'label'`)}
+              THEN pg_catalog.jsonb_set(
+                opt.elem,
+                '{label}',
+                pg_catalog.to_jsonb(
+                  COALESCE(
+                    NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`opt.elem ->> 'label'`, mark)}, ${PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX}::int)), ''),
+                    ${mark}::text
+                  )
+                )
+              )
+              ELSE opt.elem
+            END
+            ORDER BY opt.ord
+          )
+          FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS opt(elem, ord)
+        ),
+        ${column}
+      ) AS next_opts
+    )
+    SELECT CASE
+             WHEN pg_catalog.octet_length(next_opts::text) <= ${PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES}::int THEN next_opts
+             ELSE pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('key', 'redacted', 'label', ${mark}::text, 'colorToken', 'neutral'))
+           END
+      FROM redacted_opts
+  )`;
+
 const projectSavedViewFiltersMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
@@ -1887,6 +1951,45 @@ const projectSavedViewFiltersRedact = (probe: Probe, column: RawBuilder<unknown>
                   ),
                   '[]'::jsonb
                 )
+              )
+              WHEN kv.key = 'customFields'
+                AND pg_catalog.jsonb_typeof(kv.value) = 'array'
+              THEN COALESCE(
+                (
+                  SELECT pg_catalog.jsonb_agg(
+                    CASE
+                      WHEN pg_catalog.jsonb_typeof(c.cond) = 'object'
+                        AND pg_catalog.jsonb_typeof(c.cond -> 'value') = 'string'
+                        AND ${freeTextMatch(probe, sql`c.cond ->> 'value'`)}
+                      THEN pg_catalog.jsonb_set(c.cond, '{value}', pg_catalog.to_jsonb(${freeTextRedact(probe, sql`c.cond ->> 'value'`, mark)}))
+                      WHEN pg_catalog.jsonb_typeof(c.cond) = 'object'
+                        AND pg_catalog.jsonb_typeof(c.cond -> 'value') = 'array'
+                      THEN pg_catalog.jsonb_set(
+                        c.cond,
+                        '{value}',
+                        COALESCE(
+                          (
+                            SELECT pg_catalog.jsonb_agg(
+                              CASE
+                                WHEN pg_catalog.jsonb_typeof(el.val) = 'string'
+                                  AND ${freeTextMatch(probe, sql`(el.val #>> '{}')`)}
+                                THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(el.val #>> '{}')`, mark)})
+                                ELSE el.val
+                              END
+                              ORDER BY el.ord
+                            )
+                            FROM pg_catalog.jsonb_array_elements(c.cond -> 'value') WITH ORDINALITY AS el(val, ord)
+                          ),
+                          '[]'::jsonb
+                        )
+                      )
+                      ELSE c.cond
+                    END
+                    ORDER BY c.ord
+                  )
+                  FROM pg_catalog.jsonb_array_elements(kv.value) WITH ORDINALITY AS c(cond, ord)
+                ),
+                '[]'::jsonb
               )
               WHEN pg_catalog.jsonb_typeof(kv.value) = 'string'
                 AND ${freeTextMatch(probe, sql`(kv.value #>> '{}')`)}
@@ -2265,7 +2368,9 @@ async function findPersonalData(
           ? templateTasksMatch(probe, ref)
           : key === 'ludy_projects.project_saved_view.filters'
             ? projectSavedViewFiltersMatch(probe, ref)
-            : key === 'ludy_hr.record_minutes.decisions'
+            : key === 'ludy_projects.project_custom_field.options'
+              ? projectCustomFieldOptionsMatch(probe, ref)
+              : key === 'ludy_hr.record_minutes.decisions'
             ? recordMinutesDecisionsMatch(probe, ref)
             : key === 'ludy_hr.record_minutes.action_items'
               ? recordMinutesActionItemsMatch(probe, ref)
@@ -2674,6 +2779,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_goal.description',
   'ludy_projects.project_saved_view.name',
   'ludy_projects.project_saved_view.filters',
+  'ludy_projects.project_custom_field.name',
+  'ludy_projects.project_custom_field.options',
+  'ludy_projects.project_task_field_value.text_value',
   'ludy_projects.project_issue_template.name',
   'ludy_projects.project_issue_template.title_prefix',
   'ludy_projects.project_issue_template.body_template',
@@ -4654,6 +4762,92 @@ export const personalDataErase = defineCommand({
       }
       add('ludy_projects.project_saved_view.name', projectSavedViews.filter((v) => v.name).length);
       add('ludy_projects.project_saved_view.filters', projectSavedViews.filter((v) => v.filters).length);
+
+      const customFieldNameMatch = freeTextMatch(probe, sql.ref('pcf.name'));
+      const customFieldOptionsMatch = projectCustomFieldOptionsMatch(probe, sql.ref('pcf.options'));
+      const { rows: customFields } = await sql<{ name: boolean; options: boolean }>`
+        WITH matched AS (
+          SELECT pcf.org_id,
+                 pcf.id,
+                 pcf.project_id,
+                 pcf.archived_at,
+                 ${customFieldNameMatch} AS name_matched,
+                 (pcf.options IS NOT NULL AND coalesce(${customFieldOptionsMatch}, false)) AS options_matched,
+                 CASE
+                   WHEN ${customFieldNameMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcf.name'), REDACTED_MARK)}, ${PROJECT_CUSTOM_FIELD_NAME_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pcf.name
+                 END AS base_name,
+                 CASE
+                   WHEN pcf.options IS NOT NULL AND coalesce(${customFieldOptionsMatch}, false)
+                     THEN ${projectCustomFieldOptionsRedact(probe, sql.ref('pcf.options'), REDACTED_MARK)}
+                   ELSE pcf.options
+                 END AS next_options
+            FROM ludy_projects.project_custom_field pcf
+           WHERE pcf.org_id = ${ctx.orgId}::uuid
+             AND (${customFieldNameMatch} OR (pcf.options IS NOT NULL AND coalesce(${customFieldOptionsMatch}, false)))
+        ),
+        deduped AS (
+          SELECT m.org_id,
+                 m.id,
+                 m.name_matched,
+                 m.options_matched,
+                 m.next_options,
+                 CASE
+                   WHEN m.name_matched AND m.archived_at IS NULL AND (
+                     EXISTS (
+                       SELECT 1
+                         FROM ludy_projects.project_custom_field ex
+                        WHERE ex.org_id = m.org_id
+                          AND ex.project_id = m.project_id
+                          AND ex.archived_at IS NULL
+                          AND ex.id <> m.id
+                          AND NOT EXISTS (
+                            SELECT 1
+                              FROM matched m2
+                             WHERE m2.org_id = ex.org_id
+                               AND m2.id = ex.id
+                               AND m2.name_matched
+                          )
+                          AND pg_catalog.lower(ex.name) = pg_catalog.lower(m.base_name)
+                     )
+                     OR pg_catalog.row_number() OVER (
+                       PARTITION BY m.org_id, m.project_id, pg_catalog.lower(m.base_name), m.name_matched, (m.archived_at IS NULL)
+                       ORDER BY m.id
+                     ) > 1
+                   )
+                     THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_CUSTOM_FIELD_NAME_MAX - 9}::int)) || ' ' || pg_catalog.right(m.id::text, 8)
+                   ELSE m.base_name
+                 END AS final_name
+            FROM matched m
+        )
+        UPDATE ludy_projects.project_custom_field pcf
+           SET name = d.final_name,
+               options = d.next_options,
+               updated_at = ${ctx.now}
+          FROM deduped d
+         WHERE pcf.org_id = d.org_id
+           AND pcf.id = d.id
+         RETURNING d.name_matched AS name, d.options_matched AS options`.execute(ctx.trx);
+      add('ludy_projects.project_custom_field.name', customFields.filter((f) => f.name).length);
+      add('ludy_projects.project_custom_field.options', customFields.filter((f) => f.options).length);
+
+      const customFieldValueMatch = freeTextMatch(probe, sql.ref('ptfv.text_value'));
+      const { rows: customFieldValues } = await sql<{ id: string }>`
+        UPDATE ludy_projects.project_task_field_value ptfv
+           SET text_value = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('ptfv.text_value'), REDACTED_MARK)}, ${PROJECT_CUSTOM_FIELD_TEXT_MAX}::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+         WHERE ptfv.org_id = ${ctx.orgId}::uuid
+           AND ptfv.text_value IS NOT NULL
+           AND ${customFieldValueMatch}
+         RETURNING ptfv.id`.execute(ctx.trx);
+      add('ludy_projects.project_task_field_value.text_value', customFieldValues.length);
 
       const templateNameMatch = freeTextMatch(probe, sql.ref('pit.name'));
       const templatePrefixMatch = freeTextMatch(probe, sql.ref('pit.title_prefix'));

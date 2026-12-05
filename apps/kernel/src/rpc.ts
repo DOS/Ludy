@@ -7441,6 +7441,7 @@ export function createRpcHandler(
       task: {
         setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
         bulkUpdate: os.projects.task.bulkUpdate.handler(projectsCommand('projects.task.bulk_update')),
+        setCustomField: os.projects.task.setCustomField.handler(projectsCommand('projects.task.set_custom_field')),
         listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
         createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),
         setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
@@ -7488,6 +7489,12 @@ export function createRpcHandler(
         rename: os.projects.savedView.rename.handler(projectsCommand('projects.saved_view.rename')),
         setShared: os.projects.savedView.setShared.handler(projectsCommand('projects.saved_view.set_shared')),
         delete: os.projects.savedView.delete.handler(projectsCommand('projects.saved_view.delete')),
+      },
+      customFields: {
+        list: os.projects.customFields.list.handler(projectsQuery('projects.custom_field.list')),
+        create: os.projects.customFields.create.handler(projectsCommand('projects.custom_field.create')),
+        update: os.projects.customFields.update.handler(projectsCommand('projects.custom_field.update')),
+        archive: os.projects.customFields.archive.handler(projectsCommand('projects.custom_field.archive')),
       },
       settings: {
         get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),
