@@ -9,9 +9,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { DecisionRegister } from '@ludy/kernel-contract';
+import type { Deal, DecisionRegister } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -31,6 +33,7 @@ suite('the decision register (#6257)', () => {
   let orgId = '';
   let otherOrgId = '';
   let runtime: Runtime;
+  let runtimeWithModules: Runtime;
   const users: Record<string, string> = {};
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
   const list = (who: string, input: Record<string, unknown> = {}, org = orgId) => runtime.query<DecisionRegister>('meetings.decisions.list', input, { actor: asUser(who), orgId: org });
@@ -92,6 +95,10 @@ suite('the decision register (#6257)', () => {
     pools.push(appPool);
     const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
+    runtimeWithModules = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
+    });
     for (const key of ['owner', 'rec', 'lan', 'other', 'out']) users[key] = await upsertIdentity(createDb(appPool), { issuer: 'dec', subject: key, email: `${key}@dec.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Sổ Quyết Định')).orgId;
     otherOrgId = (await createOrg(runtime, asUser('out'), 'Công ty Khác')).orgId;
@@ -265,5 +272,77 @@ suite('the decision register (#6257)', () => {
     await list('rec', { q: 'bat bien' });
     expect(await snapshot()).toBe(before);
     expect(m).toBeTruthy();
+  });
+
+  it('batch-resolves dealOptions and projectOptions under caller RLS and omits missing, private, or off-module targets (#6566)', async () => {
+    const partyId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Công ty Minh Anh', 'organization') RETURNING id`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    await runtimeWithModules.execute('crm.pipeline.setup', {}, { actor: asUser('rec'), orgId });
+    const olderDeal = (
+      await runtimeWithModules.execute<Deal>(
+        'crm.deal.create',
+        { partyId, title: 'Gói A', amount: '1000000', expectedClose: '2026-12-31' },
+        { actor: asUser('rec'), orgId },
+      )
+    ).id;
+    const newerDeal = (
+      await runtimeWithModules.execute<Deal>(
+        'crm.deal.create',
+        { partyId, title: 'Gói B', amount: '2000000', expectedClose: '2026-12-31' },
+        { actor: asUser('rec'), orgId },
+      )
+    ).id;
+    const missingDeal = randomUUID();
+
+    const publicProject = (
+      await runtimeWithModules.execute<{ projectId: string }>(
+        'projects.project.create',
+        { name: 'Dự án Chung', visibility: 'org' },
+        { actor: asUser('rec'), orgId },
+      )
+    ).projectId;
+    const privateProject = (
+      await runtimeWithModules.execute<{ projectId: string }>(
+        'projects.project.create',
+        { name: 'Dự án Kín', visibility: 'private' },
+        { actor: asUser('rec'), orgId },
+      )
+    ).projectId;
+
+    const mOld = await meeting({ daysAgo: 5, decisions: ['Quyết định 1'] });
+    const mMid = await meeting({ daysAgo: 3, decisions: ['Quyết định 2'] });
+    const mNew = await meeting({ daysAgo: 1, decisions: ['Quyết định 3'] });
+    await link(mOld, 'deal_id', olderDeal);
+    await link(mMid, 'deal_id', missingDeal);
+    await link(mNew, 'deal_id', newerDeal);
+    await link(mOld, 'project_id', publicProject);
+    await link(mNew, 'project_id', privateProject);
+
+    const recList = await runtimeWithModules.query<DecisionRegister>('meetings.decisions.list', {}, { actor: asUser('rec'), orgId });
+    expect(recList.deals).toEqual([newerDeal, missingDeal, olderDeal]);
+    expect(recList.dealOptions).toEqual([
+      { id: newerDeal, name: 'Gói B (Công ty Minh Anh)' },
+      { id: olderDeal, name: 'Gói A (Công ty Minh Anh)' },
+    ]);
+    expect(recList.projects).toEqual([privateProject, publicProject]);
+    expect(recList.projectOptions).toEqual([
+      { id: privateProject, name: 'Dự án Kín' },
+      { id: publicProject, name: 'Dự án Chung' },
+    ]);
+
+    // A member who is not in the private project sees only the org-visible project in projectOptions.
+    const lanList = await runtimeWithModules.query<DecisionRegister>('meetings.decisions.list', {}, { actor: asUser('lan'), orgId });
+    expect(lanList.projectOptions).toEqual([{ id: publicProject, name: 'Dự án Chung' }]);
+    expect(JSON.stringify(lanList.projectOptions)).not.toContain('Dự án Kín');
+
+    // Without CRM/Projects installed, options are cleanly empty while raw link ids remain intact.
+    const noModules = await list('rec');
+    expect(noModules.deals).toEqual([newerDeal, missingDeal, olderDeal]);
+    expect(noModules.dealOptions).toEqual([]);
+    expect(noModules.projectOptions).toEqual([]);
   });
 });

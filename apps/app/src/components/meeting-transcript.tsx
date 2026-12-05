@@ -5,13 +5,26 @@
 // recorder's own click copies it here as the draft. Without AI (or with transcription off) there is no button and no
 // transcript, and the recording and its playback work as before.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { TRANSCRIPT_SEGMENTS_MAX, type TranscriptRedacted, type TranscriptSegment, type TranslationTarget } from '@ludy/kernel-contract';
+import {
+  TRANSCRIPT_SEGMENTS_MAX,
+  TRANSCRIPT_SPEAKER_MAX,
+  cleanSpeakerName,
+  isGenericSpeakerLabel,
+  plainSpeakerName,
+  type SpeakerGuessAnswer,
+  type SpeakerGuessItem,
+  type SpeakerGuessStatus,
+  type TranscriptRedacted,
+  type TranscriptSegment,
+  type TranslationTarget,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { Empty, ErrorText } from './ui.tsx';
 import { DraftRedactionDialog, RedactionNudge, useRedactCandidatesQuery } from './meeting-redaction.tsx';
@@ -19,6 +32,7 @@ import { MarkError, useLineMarks } from './meeting-line-marks.tsx';
 import { TranscriptTranslationPanel, TranslatedLine, useTranscriptParts } from './meeting-transcript-translation.tsx';
 import { TranscriptExport } from './meeting-transcript-export.tsx';
 import { WordFixOffer } from './meeting-transcript-word-fix.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { covers, ownSingleAt } from '../lib/highlights.ts';
 import { platformTranscript } from '../lib/meeting-platform.ts';
@@ -64,6 +78,10 @@ export interface LineProps {
   onShow?: ((segmentId: string) => void) | undefined;
   onSeek?: ((second: number) => void) | undefined;
   onSave: (input: SaveLineInput) => Promise<void>;
+  previousSegmentId?: string | undefined;
+  previousSpeakerLabel?: string | undefined;
+  mergingUp?: boolean | undefined;
+  onMergeUp?: ((firstSegmentId: string, secondSegmentId: string, confirmDifferentSpeaker: boolean) => Promise<void>) | undefined;
   translationPart?: TranslationPart | undefined;
   translationTo?: string | undefined;
   t: TranscriptTranslator;
@@ -83,6 +101,10 @@ export const TranscriptLine = memo(function Line({
   onShow,
   onSeek,
   onSave,
+  previousSegmentId,
+  previousSpeakerLabel,
+  mergingUp,
+  onMergeUp,
   translationPart,
   translationTo,
   t,
@@ -93,6 +115,12 @@ export const TranscriptLine = memo(function Line({
   const [speaker, setSpeaker] = useState(segment.speakerLabel);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>(null);
+  const [confirmMergeUp, setConfirmMergeUp] = useState(false);
+  const [mergeError, setMergeError] = useState<unknown>(null);
+  useEffect(() => {
+    setConfirmMergeUp(false);
+    setMergeError(null);
+  }, [segment.id, previousSegmentId]);
   const prevServerRef = useRef({ text: segment.text, speakerLabel: segment.speakerLabel });
   useEffect(() => {
     if (prevServerRef.current.text !== segment.text || prevServerRef.current.speakerLabel !== segment.speakerLabel) {
@@ -199,13 +227,61 @@ export const TranscriptLine = memo(function Line({
           </div>
         </div>
       ) : (
-        <div className="flex items-start justify-between gap-3">
-          <p className="whitespace-pre-wrap">{segment.text}</p>
-          {editable && segment.stage === 'draft' && (
-            <Button size="sm" variant="ghost" aria-label={t('editLine', { time: clock(segment.startSeconds) })} onClick={() => setEditing(true)}>
-              {t('edit')}
-            </Button>
+        <div className="space-y-1">
+          <div className="flex items-start justify-between gap-3">
+            <p className="whitespace-pre-wrap">{segment.text}</p>
+            {editable && segment.stage === 'draft' && (
+              <div className="flex shrink-0 flex-wrap items-center gap-1">
+                {previousSegmentId !== undefined && onMergeUp !== undefined && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="max-md:min-h-11"
+                    loading={Boolean(mergingUp)}
+                    disabled={Boolean(mergingUp)}
+                    aria-label={t('mergeUpLine', { time: clock(segment.startSeconds) })}
+                    data-testid="transcript-merge-up"
+                    onClick={() => {
+                      setMergeError(null);
+                      if (previousSpeakerLabel !== undefined && previousSpeakerLabel !== segment.speakerLabel) {
+                        setConfirmMergeUp(true);
+                        return;
+                      }
+                      void onMergeUp(previousSegmentId, segment.id, false).catch((err) => setMergeError(err));
+                    }}
+                  >
+                    {t('mergeUp')}
+                  </Button>
+                )}
+                <Button size="sm" variant="ghost" className="max-md:min-h-11" aria-label={t('editLine', { time: clock(segment.startSeconds) })} onClick={() => setEditing(true)}>
+                  {t('edit')}
+                </Button>
+              </div>
+            )}
+          </div>
+          {confirmMergeUp && previousSegmentId !== undefined && onMergeUp !== undefined && (
+            <div className="flex flex-wrap items-center gap-2 rounded border border-border bg-muted/40 p-2 text-xs" role="group" aria-label={t('mergeUpConfirm')} data-testid="transcript-merge-up-confirm">
+              <span>{t('mergeUpDifferentSpeaker', { prevSpeaker: previousSpeakerLabel ?? segment.speakerLabel })}</span>
+              <Button
+                size="sm"
+                className="max-md:min-h-11"
+                loading={Boolean(mergingUp)}
+                disabled={Boolean(mergingUp)}
+                onClick={() => {
+                  setMergeError(null);
+                  void onMergeUp(previousSegmentId, segment.id, true)
+                    .then(() => setConfirmMergeUp(false))
+                    .catch((err) => setMergeError(err));
+                }}
+              >
+                {t('mergeUpConfirm')}
+              </Button>
+              <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setConfirmMergeUp(false)}>
+                {t('cancel')}
+              </Button>
+            </div>
           )}
+          {mergeError !== null && <ErrorText>{errorMessage(mergeError)}</ErrorText>}
         </div>
       )}
       {translationPart && translationTo !== undefined && !editing && <TranslatedLine part={translationPart} to={translationTo} />}
@@ -248,6 +324,436 @@ function codeText(t: ReturnType<typeof useTranslations>, code: unknown): string 
 // A refusal as the recorder reads it: the words for its code, else the generic message.
 function refusalText(t: ReturnType<typeof useTranslations>, error: unknown): string {
   return codeText(t, (error as { code?: unknown } | null)?.code) ?? errorMessage(error);
+}
+
+const DEFAULT_SPEAKER_LABEL_RE = /^(?:Người nói|Speaker)\s+\d+$/i;
+
+const KNOWN_SPEAKER_GUESS_CODES = new Set([
+  'SPEAKER_GUESS_BUSY',
+  'SPEAKER_GUESS_TIMEOUT',
+  'SPEAKER_GUESS_FAILED',
+  'SPEAKER_GUESS_UNPARSABLE',
+  'SPEAKER_GUESS_TOO_LONG',
+  'SPEAKER_GUESS_NO_TARGETS',
+  'AI_BUDGET_EXHAUSTED',
+  'AI_STOPPED',
+]);
+
+function speakerGuessErrorKey(
+  code: string | null,
+):
+  | 'SPEAKER_GUESS_BUSY'
+  | 'SPEAKER_GUESS_TIMEOUT'
+  | 'SPEAKER_GUESS_FAILED'
+  | 'SPEAKER_GUESS_UNPARSABLE'
+  | 'SPEAKER_GUESS_TOO_LONG'
+  | 'SPEAKER_GUESS_NO_TARGETS'
+  | 'AI_BUDGET_EXHAUSTED'
+  | 'AI_STOPPED'
+  | 'default' {
+  if (code !== null && KNOWN_SPEAKER_GUESS_CODES.has(code)) {
+    return code as
+      | 'SPEAKER_GUESS_BUSY'
+      | 'SPEAKER_GUESS_TIMEOUT'
+      | 'SPEAKER_GUESS_FAILED'
+      | 'SPEAKER_GUESS_UNPARSABLE'
+      | 'SPEAKER_GUESS_TOO_LONG'
+      | 'SPEAKER_GUESS_NO_TARGETS'
+      | 'AI_BUDGET_EXHAUSTED'
+      | 'AI_STOPPED';
+  }
+  return 'default';
+}
+
+function SpeakerGuessSection({
+  status,
+  busy,
+  error,
+  answer,
+  visibleGuesses,
+  renaming,
+  onAsk,
+  onApply,
+  onDismiss,
+}: {
+  status: SpeakerGuessStatus;
+  busy: boolean;
+  error: string | null;
+  answer: SpeakerGuessAnswer | null;
+  visibleGuesses: readonly SpeakerGuessItem[];
+  renaming: boolean;
+  onAsk: () => void;
+  onApply: (guess: SpeakerGuessItem) => void;
+  onDismiss: (label: string) => void;
+}) {
+  const t = useTranslations('meetings.transcript');
+  const f = useFormat();
+
+  if (status.reason === 'not_recorder' || status.reason === 'not_draft' || status.reason === 'no_targets') {
+    return null;
+  }
+
+  if (!status.available) {
+    const reasonKey =
+      status.reason === 'paused' || status.reason === 'budget' || status.reason === 'forbidden' || status.reason === 'transcribing'
+        ? status.reason
+        : 'off';
+    return (
+      <div className="space-y-1.5 rounded-md border border-border bg-background p-2.5" data-testid="speaker-guess-section">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled data-testid="speaker-guess-trigger">
+            {t('speakers.vy.ask')}
+          </Button>
+          <span className="text-xs text-muted-foreground" data-testid="speaker-guess-blocked">
+            {t(`speakers.vy.${reasonKey}`)}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  const totalTokens = status.estimate ? status.estimate.inputTokens + status.estimate.outputTokens : null;
+
+  return (
+    <div className="space-y-2 rounded-md border border-border bg-background p-2.5" data-testid="speaker-guess-section">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          loading={busy}
+          disabled={busy || renaming}
+          onClick={onAsk}
+          data-testid="speaker-guess-trigger"
+        >
+          {busy ? t('speakers.vy.asking') : t('speakers.vy.ask')}
+        </Button>
+        {status.estimate && totalTokens !== null && (
+          <span className="text-xs text-muted-foreground" data-testid="speaker-guess-estimate">
+            {status.estimate.cost !== null
+              ? t('speakers.vy.estimateCost', { tokens: f.number(totalTokens), cost: f.aiAmount(status.estimate.cost) })
+              : t('speakers.vy.estimateTokens', { tokens: f.number(totalTokens) })}
+          </span>
+        )}
+      </div>
+      {error && <ErrorText>{error}</ErrorText>}
+      {answer && answer.state === 'none' && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="speaker-guess-none">
+          {t('speakers.vy.none')}
+        </p>
+      )}
+      {visibleGuesses.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">{t('speakers.vy.hint')}</p>
+          <ul className="space-y-1.5" data-testid="speaker-guess-list">
+            {visibleGuesses.map((guess) => {
+              const kindKey =
+                guess.kind === 'attendee' ? 'speakers.attendeeTag' : guess.kind === 'contact' ? 'speakers.contactTag' : 'speakers.vy.guestTag';
+              return (
+                <li
+                  key={guess.label}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-muted/20 p-2"
+                  data-testid="speaker-guess-card"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-foreground">{guess.label}</span>
+                      <span className="text-muted-foreground">→</span>
+                      <span className="font-medium text-foreground">{guess.suggestedName}</span>
+                      <Badge variant="outline">{t(kindKey)}</Badge>
+                      <Badge variant="outline">{t(`speakers.vy.confidence.${guess.confidence}`)}</Badge>
+                      <span className="font-mono text-muted-foreground">{t('speakers.vy.citedAt', { time: clock(guess.seconds) })}</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{guess.reason}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      disabled={renaming}
+                      aria-label={t('speakers.vy.applyAria', { name: guess.suggestedName, label: guess.label })}
+                      data-testid="speaker-guess-apply"
+                      onClick={() => onApply(guess)}
+                    >
+                      {t('speakers.vy.apply')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="max-md:min-h-11"
+                      disabled={renaming}
+                      aria-label={t('speakers.vy.dismissAria', { label: guess.label })}
+                      data-testid="speaker-guess-dismiss"
+                      onClick={() => onDismiss(guess.label)}
+                    >
+                      {t('speakers.vy.dismiss')}
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Compact bar on draft transcripts (#6565 Slice 1 & 2): batch-rename any draft speaker label to an attendee, linked CRM contact, or typed guest name, with optional Vy speaker guess and explicit confirmation before merging onto an existing speaker label.
+function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments: readonly TranscriptSegment[] }) {
+  const t = useTranslations('meetings.transcript');
+  const guestInputId = useId();
+  const meetingQuery = useQuery({ ...orpc.meetings.get.queryOptions({ input: { meetingId } }), staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
+  const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
+  const linksQuery = useQuery({ ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }), staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
+
+  const speakers = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const seg of segments) {
+      counts.set(seg.speakerLabel, (counts.get(seg.speakerLabel) ?? 0) + 1);
+    }
+    return [...counts.entries()].map(([label, count]) => ({ label, count }));
+  }, [segments]);
+
+  const hasGenericSpeakers = useMemo(() => speakers.some((s) => isGenericSpeakerLabel(s.label)), [speakers]);
+  const guessStatusQuery = useQuery({
+    ...orpc.meetings.results.speakerGuessStatus.queryOptions({ input: { meetingId } }),
+    enabled: hasGenericSpeakers,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const [selectedLabel, setSelectedLabel] = useState<string>(() => speakers.find((s) => DEFAULT_SPEAKER_LABEL_RE.test(s.label))?.label ?? speakers[0]?.label ?? '');
+  useEffect(() => {
+    if (speakers.length === 0) {
+      setSelectedLabel('');
+      return;
+    }
+    if (!speakers.some((s) => s.label === selectedLabel)) {
+      setSelectedLabel(speakers.find((s) => DEFAULT_SPEAKER_LABEL_RE.test(s.label))?.label ?? speakers[0]!.label);
+    }
+  }, [speakers, selectedLabel]);
+
+  const [guestName, setGuestName] = useState('');
+  const [pendingMerge, setPendingMerge] = useState<{ label: string; name: string } | null>(null);
+  const [statusText, setStatusText] = useState<string | null>(null);
+  const [dismissedGuessLabels, setDismissedGuessLabels] = useState<ReadonlySet<string>>(() => new Set());
+
+  const quickPicks = useMemo(() => {
+    const out: Array<{ name: string; kind: 'attendee' | 'contact' }> = [];
+    const seen = new Set<string>();
+    const add = (raw: string | null | undefined, kind: 'attendee' | 'contact') => {
+      const cleaned = cleanSpeakerName(raw);
+      if (!cleaned || seen.has(cleaned)) return;
+      seen.add(cleaned);
+      out.push({ name: cleaned, kind });
+    };
+    const members = orgQuery.data?.members ?? [];
+    const byId = new Map(members.map((m) => [m.userId, m.displayName]));
+    const meeting = meetingQuery.data;
+    if (meeting) {
+      add(byId.get(meeting.recorderUserId), 'attendee');
+      for (const readerId of meeting.readers) add(byId.get(readerId), 'attendee');
+    }
+    for (const link of linksQuery.data ?? []) {
+      if (link.kind === 'party') add(link.label, 'contact');
+    }
+    return out;
+  }, [linksQuery.data, meetingQuery.data, orgQuery.data?.members]);
+
+  const renameMutation = useMutation({
+    mutationFn: (input: { label: string; name: string; confirmMerge?: boolean }) =>
+      orpc.meetings.results.nameSpeaker.call({
+        meetingId,
+        label: input.label,
+        name: input.name,
+        ...(input.confirmMerge ? { confirmMerge: true } : {}),
+      }),
+    onSuccess: (res) => {
+      setPendingMerge(null);
+      setGuestName('');
+      setDismissedGuessLabels((prev) => {
+        if (prev.has(res.label)) return prev;
+        const next = new Set(prev);
+        next.add(res.label);
+        return next;
+      });
+      setStatusText(t('speakers.renamed', { count: String(res.lines), from: res.label, to: res.name }));
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+    },
+    onError: (err, vars) => {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 'SPEAKER_NAME_TAKEN' && !vars.confirmMerge) {
+        setPendingMerge({ label: vars.label, name: vars.name });
+      }
+    },
+  });
+
+  const guessMutation = useMutation({
+    mutationFn: () => orpc.meetings.results.speakerGuess.call({ meetingId }),
+    onSuccess: () => {
+      setDismissedGuessLabels(new Set());
+    },
+  });
+
+  if (speakers.length === 0) return null;
+
+  const submitLabelRename = (targetLabel: string, rawName: string, confirmMerge = false) => {
+    const cleaned = cleanSpeakerName(rawName);
+    if (!targetLabel || !cleaned || cleaned === targetLabel || renameMutation.isPending) return;
+    setStatusText(null);
+    if (!confirmMerge && speakers.some((s) => s.label !== targetLabel && plainSpeakerName(s.label) === plainSpeakerName(cleaned))) {
+      setPendingMerge({ label: targetLabel, name: cleaned });
+      return;
+    }
+    renameMutation.mutate({ label: targetLabel, name: cleaned, confirmMerge });
+  };
+
+  const submitRename = (rawName: string, confirmMerge = false) => submitLabelRename(selectedLabel, rawName, confirmMerge);
+
+  const guessAnswer = guessMutation.data ?? null;
+  const speakerSet = new Set(speakers.map((s) => s.label));
+  const visibleGuesses = (guessAnswer?.guesses ?? []).filter((g) => speakerSet.has(g.label) && !dismissedGuessLabels.has(g.label));
+  const guessError = guessMutation.error
+    ? errorMessage(guessMutation.error)
+    : guessAnswer?.state === 'failed'
+      ? t(`speakers.vy.codes.${speakerGuessErrorKey(guessAnswer.errorCode)}`)
+      : null;
+
+  const handleFormSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    submitRename(guestName);
+  };
+
+  const availablePicks = quickPicks.filter((p) => p.name !== selectedLabel);
+  const cleanedGuest = cleanSpeakerName(guestName);
+
+  return (
+    <section aria-label={t('speakers.title')} className="mb-3 space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs" data-testid="speaker-merge-bar">
+      <div className="space-y-0.5">
+        <h3 className="text-sm font-medium text-foreground">{t('speakers.title')}</h3>
+        <p className="text-muted-foreground">{t('speakers.hint')}</p>
+      </div>
+      <div role="group" aria-label={t('speakers.pickSpeaker')} className="flex flex-wrap gap-1.5" data-testid="speaker-merge-labels">
+        {speakers.map((s) => {
+          const active = selectedLabel === s.label;
+          return (
+            <button
+              key={s.label}
+              type="button"
+              aria-pressed={active}
+              data-testid="speaker-pill"
+              className={
+                active
+                  ? 'inline-flex min-h-8 items-center rounded-md border border-primary bg-primary px-2.5 py-1 font-medium text-primary-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11'
+                  : 'inline-flex min-h-8 items-center rounded-md border border-border bg-background px-2.5 py-1 text-foreground hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11'
+              }
+              onClick={() => {
+                setSelectedLabel(s.label);
+                setPendingMerge(null);
+                renameMutation.reset();
+              }}
+            >
+              {t('speakers.lineCount', { label: s.label, count: String(s.count) })}
+            </button>
+          );
+        })}
+      </div>
+      {availablePicks.length > 0 && (
+        <div role="group" aria-label={t('speakers.quickPicks')} className="flex flex-wrap items-center gap-1.5" data-testid="speaker-quick-picks">
+          <span className="text-muted-foreground">{t('speakers.quickPicks')}:</span>
+          {availablePicks.map((pick) => (
+            <Button
+              key={`${pick.kind}:${pick.name}`}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              disabled={!selectedLabel || renameMutation.isPending}
+              data-testid={`speaker-pick-${pick.kind}`}
+              onClick={() => submitRename(pick.name)}
+            >
+              <span>{pick.name}</span>
+              <span className="ml-1 text-muted-foreground">({t(pick.kind === 'attendee' ? 'speakers.attendeeTag' : 'speakers.contactTag')})</span>
+            </Button>
+          ))}
+        </div>
+      )}
+      <form onSubmit={handleFormSubmit} className="flex flex-wrap items-end gap-2">
+        <div className="min-w-48 flex-1 space-y-1">
+          <Label htmlFor={guestInputId}>{t('speakers.guestLabel')}</Label>
+          <Input
+            id={guestInputId}
+            value={guestName}
+            maxLength={TRANSCRIPT_SPEAKER_MAX}
+            placeholder={t('speakers.guestPlaceholder')}
+            className="h-9 bg-background text-xs max-md:min-h-11"
+            onChange={(e) => {
+              setGuestName(e.target.value);
+              setPendingMerge(null);
+            }}
+          />
+        </div>
+        <Button
+          type="submit"
+          size="sm"
+          className="max-md:min-h-11"
+          loading={renameMutation.isPending}
+          disabled={!selectedLabel || !cleanedGuest || cleanedGuest === selectedLabel}
+          data-testid="speaker-rename-submit"
+        >
+          {t('speakers.apply')}
+        </Button>
+      </form>
+      {hasGenericSpeakers && guessStatusQuery.data && (
+        <SpeakerGuessSection
+          status={guessStatusQuery.data}
+          busy={guessMutation.isPending}
+          error={guessError}
+          answer={guessAnswer}
+          visibleGuesses={visibleGuesses}
+          renaming={renameMutation.isPending}
+          onAsk={() => guessMutation.mutate()}
+          onApply={(guess) => submitLabelRename(guess.label, guess.suggestedName)}
+          onDismiss={(label) =>
+            setDismissedGuessLabels((prev) => {
+              const next = new Set(prev);
+              next.add(label);
+              return next;
+            })
+          }
+        />
+      )}
+      {pendingMerge && (
+        <div className="flex flex-wrap items-center gap-2 rounded border border-border bg-background p-2" role="region" aria-label={t('speakers.confirmMergeTitle')} data-testid="speaker-merge-confirm">
+          <span>{t('speakers.confirmMergeBody', { label: pendingMerge.label, name: pendingMerge.name })}</span>
+          <Button
+            type="button"
+            size="sm"
+            className="max-md:min-h-11"
+            loading={renameMutation.isPending}
+            data-testid="speaker-merge-confirm-yes"
+            onClick={() => submitLabelRename(pendingMerge.label, pendingMerge.name, true)}
+          >
+            {t('speakers.confirmMergeYes')}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setPendingMerge(null)}>
+            {t('cancel')}
+          </Button>
+        </div>
+      )}
+      <p role="status" className="text-muted-foreground empty:hidden" data-testid="speaker-merge-status">
+        {statusText}
+      </p>
+      {renameMutation.error && !pendingMerge && <ErrorText>{errorMessage(renameMutation.error)}</ErrorText>}
+    </section>
+  );
 }
 
 // The recorder's own Vy transcribing this meeting: start it, see how it goes, copy the result into the draft. Shown to the recorder only, and only when this
@@ -441,6 +947,34 @@ export function MeetingTranscript({
   const handleSeek = useCallback((second: number) => {
     onSeekRef.current?.(second);
   }, []);
+  const [mergingSegmentId, setMergingSegmentId] = useState<string | null>(null);
+  const [mergeStatus, setMergeStatus] = useState<string | null>(null);
+  const mergeLinesMutation = useMutation({
+    mutationFn: (input: { firstSegmentId: string; secondSegmentId: string; confirmDifferentSpeaker?: boolean }) =>
+      orpc.meetings.transcript.mergeLines.call({
+        meetingId,
+        firstSegmentId: input.firstSegmentId,
+        secondSegmentId: input.secondSegmentId,
+        ...(input.confirmDifferentSpeaker ? { confirmDifferentSpeaker: true } : {}),
+      }),
+    onSuccess: () => {
+      setMergeStatus(t('mergedUp'));
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+    },
+  });
+  const mergeMutateRef = useRef(mergeLinesMutation.mutateAsync);
+  mergeMutateRef.current = mergeLinesMutation.mutateAsync;
+  const handleMergeUp = useCallback(async (firstSegmentId: string, secondSegmentId: string, confirmDifferentSpeaker: boolean) => {
+    setMergingSegmentId(secondSegmentId);
+    setMergeStatus(null);
+    try {
+      await mergeMutateRef.current({ firstSegmentId, secondSegmentId, confirmDifferentSpeaker });
+    } finally {
+      setMergingSegmentId((curr) => (curr === secondSegmentId ? null : curr));
+    }
+  }, []);
   if (query.isPending) return null;
   if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
   const transcript = query.data;
@@ -535,18 +1069,23 @@ export function MeetingTranscript({
         <p className="mb-1 text-xs text-muted-foreground empty:hidden" role="status" data-testid="transcript-filter-note">
           {lineFilter ? (visible.length === 0 ? t('filters.none') : t('filters.note', { count: visible.length })) : null}
         </p>
+        {transcript.isRecorder && draft && <SpeakerMergeBar meetingId={meetingId} segments={transcript.segments} />}
         {transcript.isRecorder && draft && fix && (
           <div className="mb-2">
             <WordFixOffer key={`${fix.from}>${fix.to}`} meetingId={meetingId} from={fix.from} to={fix.to} segments={transcript.segments} onClose={() => setFix(null)} />
           </div>
         )}
+        <p className="mb-1 text-xs text-muted-foreground empty:hidden" role="status" data-testid="transcript-merge-status">
+          {mergeStatus}
+        </p>
         <ul className="divide-y">
-          {visible.map((segment) => {
+          {visible.map((segment, index) => {
             // Only a published line can be marked: the readers read published lines, and a mark on the recorder's draft would tell them where it is.
             const markable = segment.stage === 'published';
             const markCovered = markable && marks.highlights.some((h) => covers(h, segment.startSeconds));
             const markPressed = markable && ownSingleAt(marks.highlights, segment.startSeconds) !== undefined;
             const translationPart = translated.parts.get(segment.id);
+            const prev = lineFilter === null && index > 0 ? visible[index - 1] : undefined;
             return (
               <TranscriptLine
                 key={segment.id}
@@ -562,6 +1101,10 @@ export function MeetingTranscript({
                 onShow={lineFilter !== null ? handleShowInContext : undefined}
                 onSeek={onSeek ? handleSeek : undefined}
                 onSave={handleSaveLine}
+                previousSegmentId={prev?.id}
+                previousSpeakerLabel={prev?.speakerLabel}
+                mergingUp={mergingSegmentId === segment.id}
+                onMergeUp={transcript.isRecorder && draft ? handleMergeUp : undefined}
                 translationPart={translationPart}
                 translationTo={translationPart ? translated.to : undefined}
                 t={t}

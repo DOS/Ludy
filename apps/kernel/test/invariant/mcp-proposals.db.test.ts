@@ -109,10 +109,16 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       // Step 1 of 2 for #4148: the twin that creates a team task linked to a thread (it runs only from an approved proposal, as the approver, so the task, its event and the assignee agent's wake-up happen outside the sealed write context); the change that adds it is the next PR.
       'kernel.conversation.follow_up_approved': 'ludy.engage.write',
     };
+    // Step 0 two-step allowances for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by ENGAGE_TWINS.
+    const ENGAGE_TWINS_PENDING: Record<string, string> = {
+      // Step 1 of 2 for #6576: the twin that books a meeting for a known contact on an event type, run as the approver once approved; the change that adds it is the next PR.
+      'crm.booking.create_approved': 'ludy.engage.write',
+    };
+    const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
-    expect(declared.filter((c) => !Object.hasOwn(ENGAGE_TWINS, c.name)).map((c) => c.name)).toEqual([]);
-    for (const c of declared) expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(ENGAGE_TWINS[c.name]);
+    expect(declared.filter((c) => !Object.hasOwn(allowedTwins, c.name)).map((c) => c.name)).toEqual([]);
+    for (const c of declared) expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(allowedTwins[c.name]);
   });
 });
 

@@ -570,7 +570,14 @@ export function MeetingDetailPage() {
       />
       {/* The open items of the previous meeting of its series (#3542), and the recorder's way to put a meeting in a series */}
       <MeetingSeries meetingId={id} isRecorder={meeting.isRecorder} startedAt={meeting.startedAt} />
-      {meeting.isRecorder && <MeetingNotes meetingId={id} minutesTemplate={meeting.minutesTemplate} redactedEpoch={redactedEpoch} />}
+      {meeting.isRecorder && (
+        <MeetingNotes
+          meetingId={id}
+          minutesTemplate={meeting.minutesTemplate}
+          redactedEpoch={redactedEpoch}
+          {...(audioUrl || videoUrl ? { onSeek: seekTo } : {})}
+        />
+      )}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <SendToTriageDialog
           slug={slug}

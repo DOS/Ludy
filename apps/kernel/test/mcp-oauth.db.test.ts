@@ -1054,10 +1054,13 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     // The tool list is filtered by scope: the Social draft tool is not listed for a grant that does not hold its scope.
     const names = await toolNames(access);
     expect(names).not.toContain('ludy_social_draft_create');
+    expect(names).not.toContain('ludy_social_draft_revise');
+    expect(names).not.toContain('ludy_social_change_requests');
     expect(names).toContain('ludy_about');
     const both = await tokenOf(await consent('owner', orgId, 'approve', undefined, { scope: ALL_WRITES, writes: [DRAFT, ADS] }));
     expect(claimsOf(both).scope.split(' ').sort()).toEqual(['ludy.ads.draft', 'ludy.read', DRAFT]);
     expect(await toolNames(both)).toContain('ludy_social_draft_create');
+    expect(await toolNames(both)).toEqual(expect.arrayContaining(['ludy_social_draft_revise', 'ludy_social_change_requests']));
     // Ticking nothing leaves the read scope alone, whatever the client asked for.
     const none = await tokenOf(await consent('owner', orgId, 'approve', undefined, { scope: ALL_WRITES, writes: [] }));
     expect(claimsOf(none).scope).toBe('ludy.read');

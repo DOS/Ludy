@@ -19,6 +19,11 @@ const NOT_SHOWN: Record<string, string> = {
   CONVERSATION_MERGE_INVALID: 'conversation merge',
   // The ads draft an AI app saves over MCP (#3861) is a new draft only: the refusal answers a connected app, and no screen sends that command.
   ADS_DRAFT_AI_NEW_ONLY: 'mcp ads draft',
+  // The revision of its own sent-back Social draft that an AI app makes over MCP (#6510): the refusals answer a connected app, and no screen sends that command.
+  DRAFT_NOT_REVISABLE: 'mcp social draft revise',
+  DRAFT_NOT_SENT_BACK: 'mcp social draft revise',
+  CHANNEL_REPEATED: 'mcp social draft revise',
+  NOTHING_TO_REVISE: 'mcp social draft revise',
   // The check against the firm's MISA catalogue (#4112): the worker's record of a check, which no screen sends.
   MISA_AMIS_MATCH_INVALID: 'misa amis match record',
   // Browsing the items of a MISA catalogue (#4153): the worker's record of a list, which no screen sends.
@@ -384,9 +389,12 @@ describe('kernel error codes', () => {
       'SERIES_CONFLICT',
       'SERIES_ORDER',
       'SERIES_SELF',
+      'SPEAKER_GUESS_BUSY',
+      'SPEAKER_GUESS_NO_TARGETS',
       'SPEAKER_LABEL_GONE',
+      'SPEAKER_NAME_INVALID',
       'SPEAKER_NAME_TAKEN',
-      'SPEAKER_NOT_ATTENDEE',
+      'SPEAKER_NAME_UNCHANGED',
       'SUMMARY_ALREADY_COPIED',
       'SUMMARY_BUSY',
       'SUMMARY_OFF',
@@ -409,6 +417,9 @@ describe('kernel error codes', () => {
       'TRANSCRIPT_ALREADY_COPIED',
       'TRANSCRIPT_EMPTY',
       'TRANSCRIPT_EXPORT_EMPTY',
+      'TRANSCRIPT_MERGE_CHAPTER_ANCHOR',
+      'TRANSCRIPT_MERGE_DIFFERENT_SPEAKERS',
+      'TRANSCRIPT_MERGE_NOT_ADJACENT',
       'TRANSCRIPT_NOT_DRAFT',
       'TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA',
       'TRANSCRIPT_RESULT_INVALID',

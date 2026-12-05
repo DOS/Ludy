@@ -27,6 +27,8 @@ const state = vi.hoisted(() => ({
   aiMeter: null as MockMeter | null,
   askCalls: [] as DecisionAskInput[],
   askHandler: null as null | ((input: DecisionAskInput) => Promise<DecisionAskAnswer>),
+  dealGetCalls: 0,
+  projectGetCalls: 0,
   toasts: [] as Array<{ message: string; tone?: string }>,
 }));
 
@@ -85,9 +87,11 @@ vi.mock('../src/lib/api.ts', async () => {
                   return state.aiMeter;
                 }
                 if (route === 'crm.deals.get') {
+                  state.dealGetCalls += 1;
                   return { id: DEAL_ID, title: 'Gói triển khai Q4', partyName: 'Công ty Hoa Sen' };
                 }
                 if (route === 'projects.get') {
+                  state.projectGetCalls += 1;
                   return { id: PROJECT_ID, name: 'Dự án Chuyển đổi số' };
                 }
                 return null;
@@ -148,6 +152,8 @@ const SAMPLE_REGISTER: DecisionRegister = {
   series: [{ seriesId: SERIES_ID, title: 'Giao ban tuần', meetings: 2 }],
   deals: [DEAL_ID],
   projects: [PROJECT_ID],
+  dealOptions: [{ id: DEAL_ID, name: 'Gói triển khai Q4 (Công ty Hoa Sen)' }],
+  projectOptions: [{ id: PROJECT_ID, name: 'Dự án Chuyển đổi số' }],
 };
 
 async function flushAsync(): Promise<void> {
@@ -201,6 +207,8 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     state.aiMeter = null;
     state.askCalls = [];
     state.askHandler = null;
+    state.dealGetCalls = 0;
+    state.projectGetCalls = 0;
     state.toasts = [];
   });
 
@@ -253,8 +261,24 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
         const wrapper = select?.parentNode;
         expect(wrapper?.className).toContain('w-full');
       }
+      expect(container.querySelector('#decisions-deal')?.textContent).toContain('Gói triển khai Q4 (Công ty Hoa Sen)');
+      expect(container.querySelector('#decisions-project')?.textContent).toContain('Dự án Chuyển đổi số');
+      // Zero per-row useQueries waterfall: deal and project titles come directly from decisions.list.
+      expect(state.dealGetCalls).toBe(0);
+      expect(state.projectGetCalls).toBe(0);
       await domHarness.teardownScopedDom();
     }
+  });
+
+  it('omits deal and project filter selects when server returns empty options (e.g. off-module or deleted links)', async () => {
+    state.listHandler = async () => ({ ...SAMPLE_REGISTER, dealOptions: [], projectOptions: [] });
+    const container = await mountDecisions('vi');
+    await waitUntil(() => container.querySelector('[data-testid="decision-card"]') !== null, 'cards with empty options');
+    expect(container.querySelector('#decisions-series')).not.toBeNull();
+    expect(container.querySelector('#decisions-deal')).toBeNull();
+    expect(container.querySelector('#decisions-project')).toBeNull();
+    expect(state.dealGetCalls).toBe(0);
+    expect(state.projectGetCalls).toBe(0);
   });
 
   it('renders LoadError on initial failure and recovers on Retry in vi and en', async () => {

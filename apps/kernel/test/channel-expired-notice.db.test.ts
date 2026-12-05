@@ -3,7 +3,8 @@
 // (packages/kernel/src/notifications.ts) writes a notice only for an ad provider, and still does: that is pinned here. A bank feed connection (`bank_*`)
 // emits the same event and, since #6549 (slice 1 of the notice), finance's own dispatch tells the owners and admins (kind `finance.connection_attention`,
 // reached in production from the worker's bank feed cleanup of the event). This is a DELIBERATE change of the case this test was first written for, which
-// said nobody was told. A marketplace connection (`marketplace_*`) is still told by nobody: it is a later slice, after a real marketplace connection exists (#2522).
+// said nobody was told. An e-invoice provider connection (`einvoice_*`) is told the same way since #6557 (slice 2): its credential refused or the member who connected it gone, with a
+// closed reason word, reached in production from the worker's own route for that provider. A marketplace connection (`marketplace_*`) is still told by nobody: it is a later slice, after a real marketplace connection exists (#2522).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -72,8 +73,8 @@ suite('who is told when a channel connection expires, as it is today (#2524)', (
   }
 
   // Expires the connection as the worker does, then runs the kernel's dispatch of the event it emitted. Returns the event and the count of notices the dispatch reports (`sent`).
-  async function expire(orgId: string, connectionId: string) {
-    await worker.execute('kernel.channel.mark_expired', { connectionId, reason: 'token_revoked' }, { actor: system, orgId });
+  async function expire(orgId: string, connectionId: string, reason = 'token_revoked') {
+    await worker.execute('kernel.channel.mark_expired', { connectionId, reason }, { actor: system, orgId });
     const events = await admin(
       async (c) =>
         (await c.query<{ id: string; payload: { connection_id: string; provider: string; reason: string } }>(
@@ -179,6 +180,47 @@ suite('who is told when a channel connection expires, as it is today (#2524)', (
     await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = $2`, [o.orgId, id]));
     expect(await financeDispatch(o.orgId, event.id)).toBe(0);
     expect(await noticesOf(o.orgId, id, 'finance.connection_attention')).toEqual([]);
+  });
+
+  it.each([
+    ['einvoice_misa', 'credentials_refused', 'credentials_refused'],
+    ['einvoice_misa', 'owner_left', 'owner_left'],
+    ['einvoice_sandbox', 'credentials_refused', 'credentials_refused'],
+    // Any other reason text is the plain word: the notice never carries the job's own text.
+    ['einvoice_misa', 'something the provider said about a person', 'expired'],
+  ])(
+    'tells the owner and the admin once that the %s connection expired for %j, with the provider and the closed word %j (slice 2 of #2524)',
+    async (provider, reason, word) => {
+      const o = await org();
+      const id = await connection(o.orgId, o.owner, provider);
+      const { event, sent } = await expire(o.orgId, id, reason);
+      // The event carries the connection, the provider and a reason text (the outbox keeps only a short, safe form of a free text, so it is not compared word for word here); the notice below carries the closed word.
+      expect(event.payload).toMatchObject({ connection_id: id, provider });
+      // The kernel's own dispatch tells ad providers only; finance's dispatch, reached from the worker's own route for an e-invoice provider, tells the owner and the admin once.
+      expect(sent).toBe(0);
+      expect(await financeDispatch(o.orgId, event.id)).toBe(2);
+      expect(await financeDispatch(o.orgId, event.id)).toBe(0);
+      const told = await noticesOf(o.orgId, id, 'finance.connection_attention');
+      expect(told.map((n) => n.user_id).sort()).toEqual([o.owner, o.admin].sort());
+      expect(told.map((n) => n.user_id)).not.toContain(o.member);
+      expect(told.map((n) => n.user_id)).not.toContain(o.viewer);
+      // The provider id and a closed word only: no tax code, no credential, no provider text.
+      expect(told).toHaveLength(2);
+      for (const notice of told) expect(notice.detail).toEqual({ provider, reason: word });
+    },
+  );
+
+  it('tells nobody about an e-invoice connection that was connected again before the notice was written, or about an adapter this build does not know', async () => {
+    const o = await org();
+    const id = await connection(o.orgId, o.owner, 'einvoice_misa');
+    const { event } = await expire(o.orgId, id, 'credentials_refused');
+    await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = $2`, [o.orgId, id]));
+    expect(await financeDispatch(o.orgId, event.id)).toBe(0);
+    const unknown = await connection(o.orgId, o.owner, 'einvoice_other');
+    const { event: unknownEvent } = await expire(o.orgId, unknown, 'credentials_refused');
+    expect(await financeDispatch(o.orgId, unknownEvent.id)).toBe(0);
+    expect(await noticesOf(o.orgId, id, 'finance.connection_attention')).toEqual([]);
+    expect(await noticesOf(o.orgId, unknown, 'finance.connection_attention')).toEqual([]);
   });
 
   it.each(['marketplace_lazada', 'marketplace_tiktok_shop', 'marketplace_shopee'])(

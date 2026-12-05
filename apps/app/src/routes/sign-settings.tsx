@@ -18,6 +18,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { PlaybookRulesCard } from '../components/sign/playbook-rules-card.tsx';
 import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
 import { SignDepositProfileSettingsCard } from '../components/sign/sign-deposit-profile-card.tsx';
+import { SignReminderSettingsCard } from '../components/sign/sign-reminder-settings-card.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { SignWebhooksSection } from '../components/sign/sign-webhooks-card.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
@@ -1561,7 +1562,10 @@ export function SignSettingsPage() {
   return (
     <div className="space-y-8">
       {!orgQuery.isPending ? (
-        <SignBrandingCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
+        <>
+          <SignBrandingCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
+          <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
+        </>
       ) : null}
       {canRenderProfilesSection ? <SignMemberSignaturesAndStampsSection slug={slug} /> : null}
       {canRenderProfilesSection ? <SignDepositProfileSettingsCard slug={slug} /> : null}

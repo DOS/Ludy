@@ -374,6 +374,7 @@ export interface LudySignSchema {
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
+  'ludy_sign.reminder_settings': SignReminderSettingsTable;
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
@@ -6162,6 +6163,11 @@ export interface SignEnvelopeTable {
   approval_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   approval_requested_by: string | null;
   approval_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  auto_remind_cadence_enabled: Generated<boolean>;
+  reminder_first_days: Generated<number>;
+  reminder_repeat_days: Generated<number>;
+  reminder_max_count: Generated<number>;
+  reminder_custom_note: string | null;
 }
 
 /** ludy_sign.field */
@@ -6278,6 +6284,21 @@ export interface SignPlaybookRuleTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_sign.reminder_settings */
+export interface SignReminderSettingsTable {
+  org_id: string;
+  id: Generated<string>;
+  auto_remind_enabled: Generated<boolean>;
+  first_reminder_days: Generated<number>;
+  repeat_every_days: Generated<number>;
+  max_reminders: Generated<number>;
+  default_reminder_note: string | null;
+  version: Generated<number>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_sign.signer */
 export interface SignSignerTable {
   org_id: string;
@@ -6312,6 +6333,8 @@ export interface SignSignerTable {
   delegation_reason: string | null;
   delegation_count: Generated<number>;
   user_id: string | null;
+  auto_reminder_count: Generated<number>;
+  last_auto_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_sign.signing_event */
@@ -6900,6 +6923,7 @@ export interface SocialPostTable {
   due_soon_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   overdue_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   search_text: ColumnType<string | null, never, never>;
+  ai_grant_id: string | null;
 }
 
 /** ludy_social.post_variant */
