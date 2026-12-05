@@ -84,8 +84,12 @@ export function useNotificationLine(wantsTrackerWords = false) {
         // Some of the lines are references that came back with another date or amount (#2197): the text says so, with the number.
         return conflicts > 0 ? t('text.bank_attention_conflicts', { account: n.detail.bankAccount ?? '', lines, conflicts }) : t('text.bank_attention', { account: n.detail.bankAccount ?? '', lines });
       }
-      case 'finance.connection_attention':
-        return t('text.connection_attention');
+      case 'finance.connection_attention': {
+        // A bank feed connection, or an e-invoice provider connection with the closed reason word of why it stopped (#6557).
+        if (!n.detail.provider?.startsWith('einvoice_')) return t('text.connection_attention');
+        if (n.detail.reason === 'credentials_refused') return t('text.connection_attention_einvoice_credentials_refused');
+        return n.detail.reason === 'owner_left' ? t('text.connection_attention_einvoice_owner_left') : t('text.connection_attention_einvoice_expired');
+      }
       case 'finance.portal_attention': {
         const period = formatPeriod(n.detail.period, t);
         if (n.detail.failed === 'true') return t('text.portal_failed', { period });
@@ -273,6 +277,13 @@ export function NotificationTargetLink({
     case 'bank':
       return (
         <Link to="/o/$slug/bank" params={{ slug }} search={target.account ? { account: target.account } : {}} {...shared}>
+          {children}
+        </Link>
+      );
+    // The Settings page that holds the integrations, where an expired connection (an e-invoice provider's, #6557) is connected again.
+    case 'integrations':
+      return (
+        <Link to="/o/$slug/settings/connections" params={{ slug }} hash="integrations" {...shared}>
           {children}
         </Link>
       );

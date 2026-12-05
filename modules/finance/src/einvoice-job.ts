@@ -95,6 +95,8 @@ export type EInvoiceJobBegin =
       // The provider's reference, when it has given one.
       ref: string | null;
       connectionId: string;
+      // The channel connection's version (its `updated_at`), so a connection connected again meanwhile is not marked expired for the old credential's refusal (#6557).
+      connectionUpdatedAt: string;
       channelProvider: string;
       adapter: string;
       request: EInvoiceRequest;
@@ -177,7 +179,7 @@ export async function connectionFor(ctx: CommandContext, draft: Pick<DraftRow, '
   const rows = await ctx.trx
     .selectFrom('ludy_finance.einvoice_connection as c')
     .innerJoin('ludy_kernel.channel_connection as cc', (join) => join.onRef('cc.org_id', '=', 'c.org_id').onRef('cc.id', '=', 'c.channel_connection_id'))
-    .select(['c.channel_connection_id', 'c.provider', 'c.seller_tax_code'])
+    .select(['c.channel_connection_id', 'c.provider', 'c.seller_tax_code', 'cc.updated_at as connection_updated_at'])
     .where('c.org_id', '=', ctx.orgId)
     .where('c.legal_entity_id', '=', draft.legal_entity_id)
     .where('c.provider', '=', `einvoice_${series.provider}`)
@@ -198,6 +200,7 @@ export async function connectionFor(ctx: CommandContext, draft: Pick<DraftRow, '
   }
   return {
     connectionId: chosen.channel_connection_id,
+    connectionUpdatedAt: new Date(chosen.connection_updated_at).toISOString(),
     channelProvider: chosen.provider,
     adapter: series.provider,
     sellerTaxCode: chosen.seller_tax_code,
@@ -295,14 +298,14 @@ export const einvoiceJobBegin = defineCommand({
       return none(target.code);
     }
     const { request, consistent } = await requestFor(ctx, draft, target);
-    if (action === 'files') return { action, draftId: draft.id, legalEntityId: draft.legal_entity_id, key: draft.idempotency_key, ref: draft.provider_ref, connectionId: target.connectionId, channelProvider: target.channelProvider, adapter: target.adapter, request };
+    if (action === 'files') return { action, draftId: draft.id, legalEntityId: draft.legal_entity_id, key: draft.idempotency_key, ref: draft.provider_ref, connectionId: target.connectionId, connectionUpdatedAt: target.connectionUpdatedAt, channelProvider: target.channelProvider, adapter: target.adapter, request };
     if (action === 'eod') {
       const started = await startCall(ctx, { key: eodKey(draft.idempotency_key), target: target.channelProvider, step: 'eod', safety: 'safe' });
       if (started === 'closed') {
         await deferEod(ctx, draft);
         return none('EOD_CALL_CLOSED');
       }
-      return { action, draftId: draft.id, legalEntityId: draft.legal_entity_id, key: draft.idempotency_key, ref: draft.provider_ref, connectionId: target.connectionId, channelProvider: target.channelProvider, adapter: target.adapter, request };
+      return { action, draftId: draft.id, legalEntityId: draft.legal_entity_id, key: draft.idempotency_key, ref: draft.provider_ref, connectionId: target.connectionId, connectionUpdatedAt: target.connectionUpdatedAt, channelProvider: target.channelProvider, adapter: target.adapter, request };
     }
     if (action === 'issue' && !consistent) {
       await releaseDraft(ctx, draft, EINVOICE_ERROR_CODES.draftMismatch);
@@ -340,6 +343,7 @@ export const einvoiceJobBegin = defineCommand({
       key: draft.idempotency_key,
       ref: draft.provider_ref,
       connectionId: target.connectionId,
+      connectionUpdatedAt: target.connectionUpdatedAt,
       channelProvider: provider,
       adapter: target.adapter,
       request,

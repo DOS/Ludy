@@ -91,6 +91,9 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'finance.period_closing', subjectId: null, detail: {} })).toEqual({ to: 'ledger' });
     // The notice of a bank feed connection that expired opens the bank screen, where it is connected again (#6549).
     expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'bank_sepay', reason: 'expired' } })).toEqual({ to: 'bank' });
+    // An e-invoice provider connection that expired opens the Settings page of the integrations, where it is connected again (#6557).
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'einvoice_misa', reason: 'credentials_refused' } })).toEqual({ to: 'integrations' });
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'einvoice_misa', reason: 'owner_left' } })).toEqual({ to: 'integrations' });
     expect(notificationTarget({ kind: 'notes.todo_due', subjectId: id, detail: {} })).toEqual({ to: 'myWork' });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: id, detail: {} })).toEqual({ to: 'project', id });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: null, detail: {} })).toEqual({ to: 'projects' });

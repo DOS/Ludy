@@ -54,6 +54,7 @@ export type NotificationTarget =
   | { to: 'proposal'; id: string }
   | { to: 'inbox' }
   | { to: 'bank'; account?: string }
+  | { to: 'integrations' }
   | { to: 'portal'; sale?: true; legalEntityId?: string }
   | { to: 'ledger' }
   | { to: 'myWork' }
@@ -107,9 +108,9 @@ export function notificationTarget(item: {
     }
     case 'finance.period_closing':
       return { to: 'ledger' };
-    // A bank feed connection that expired opens the bank screen, where it is connected again (#6549).
+    // A bank feed connection that expired opens the bank screen, where it is connected again (#6549); an e-invoice provider connection opens the Settings page of the integrations (#6557).
     case 'finance.connection_attention':
-      return { to: 'bank' };
+      return item.detail.provider?.startsWith('einvoice_') ? { to: 'integrations' } : { to: 'bank' };
     case 'notes.todo_due':
       return { to: 'myWork' };
     case 'projects.weekly_status':

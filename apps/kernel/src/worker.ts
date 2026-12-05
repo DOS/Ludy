@@ -2864,8 +2864,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   }
 
   // In-app notifications of the kernel and finance (#671): the module's dispatch reads the event from the outbox.
-  await boss.work<AgentDispatchJob & { type: string; bankFeedConnectionId?: string }>(QUEUES.notify, { batchSize: 1 }, async ([job]) => {
+  await boss.work<AgentDispatchJob & { type: string; bankFeedConnectionId?: string; financeConnectionNotice?: boolean }>(QUEUES.notify, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
+    // The expiry of an e-invoice provider connection (#6557): finance's own dispatch of the event, as the bank feed branch below does for its expiry.
+    if (job.data.financeConnectionNotice === true) {
+      if (!deps.runtime.installed('finance')) return;
+      try {
+        await deps.runtime.execute('finance.notification.dispatch', { eventId: job.data.eventId }, { actor: { type: 'system', component: 'kernel.notify' }, orgId: job.data.orgId });
+      } catch (error) {
+        // Finance switched off for the org since the event: nothing to tell.
+        if (moduleOffOf(error) === null) throw error;
+      }
+      return;
+    }
     if (typeof job.data.bankFeedConnectionId === 'string') {
       if (!deps.runtime.installed('finance')) return;
       await pruneBankFeedListings({ runtime: deps.runtime }, { orgId: job.data.orgId, connectionId: job.data.bankFeedConnectionId });
@@ -4158,6 +4169,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   },
                   {
                     singletonKey: jobKey(row.org_id, QUEUES.notify, `bank-feed-prune:${row.event_id}`),
+                    retryLimit: NOTIFY_RETRY_LIMIT,
+                    retryDelay: 20,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              // An e-invoice provider connection that expired (its credential refused, or the member who connected it left; #6557): finance's dispatch tells the owners and admins. The kernel's own dispatch
+              // of `kernel.channel.expired` tells ad providers only and the bank feed branch above is for `bank_*`, so this is its own route. Ids only in the job; a retry writes nothing twice.
+              if (
+                finance &&
+                row.type === 'kernel.channel.expired' &&
+                typeof row.payload.provider === 'string' &&
+                String(row.payload.provider).startsWith('einvoice_') &&
+                typeof row.payload.connection_id === 'string'
+              ) {
+                await boss.send(
+                  QUEUES.notify,
+                  { orgId: row.org_id, eventId: row.event_id, type: row.type, financeConnectionNotice: true } satisfies AgentDispatchJob & {
+                    type: string;
+                    financeConnectionNotice?: boolean;
+                  },
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.notify, `einvoice-expired:${row.event_id}`),
                     retryLimit: NOTIFY_RETRY_LIMIT,
                     retryDelay: 20,
                     retryBackoff: true,
