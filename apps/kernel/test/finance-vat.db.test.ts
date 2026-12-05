@@ -545,8 +545,8 @@ suite('VAT working per month or quarter (#316)', () => {
     expect(before.indicators.find((i: { code: string }) => i.code === '24').amount).toBe('2880000');
     expect(before.paymentChecks).toMatchObject({ vatAtRisk: '1800000', notDeductibleVat: '0', unchecked: 2, suggested25: '2880000' });
     expect(before.paymentChecks.items).toEqual([
-      { documentId: cash.documentId, paymentMethod: 'TM', methodKind: 'cash', threshold: '5000000', total: '9900000', vatAmount: '900000', mark: null },
-      { documentId: either.documentId, paymentMethod: 'TM/CK', methodKind: 'unknown', threshold: '5000000', total: '9900000', vatAmount: '900000', mark: null },
+      { documentId: cash.documentId, partyId: expect.any(String), paymentMethod: 'TM', methodKind: 'cash', threshold: '5000000', total: '9900000', vatAmount: '900000', mark: null, suggestedVoucher: null },
+      { documentId: either.documentId, partyId: expect.any(String), paymentMethod: 'TM/CK', methodKind: 'unknown', threshold: '5000000', total: '9900000', vatAmount: '900000', mark: null, suggestedVoucher: null },
     ]);
     const warningsOf = (report: { input: { documents: Array<{ id: string; warnings: string[] }> } }, id: string) => report.input.documents.find((d) => d.id === id)?.warnings;
     expect(warningsOf(before, cash.documentId)).toContain('check_payment');
@@ -937,5 +937,202 @@ suite('VAT working per month or quarter (#316)', () => {
       await expect(runtime.query('finance.vat.period', { period: p }, bulkActor)).rejects.toMatchObject({ code: 'PERIOD_TOO_LARGE', status: 422 });
       await expect(runtime.query('finance.vat.declaration', { period: p }, bulkActor)).rejects.toMatchObject({ code: 'PERIOD_TOO_LARGE', status: 422 });
     }
+  });
+
+  it('resolves same-entity suggestedVoucher from supplier payment and matchedBy.invoice, isolates entities and reversed vouchers, and paginates supplier-filtered vouchers beyond 100 (#6645)', async () => {
+    const owned = await tokenFor(owner);
+    const created = await rpc('org/create', owned, { name: 'VAT Proof Prefill Test' });
+    expect(created.status).toBe(200);
+    const testOrg = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+
+    const entityA = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [testOrg.orgId]))).rows[0]?.id as string;
+    const entityB = randomUUID();
+    const supplierA = randomUUID();
+    const supplierB = randomUUID();
+
+    const docMatched = randomUUID();
+    const docPaid = randomUUID();
+    const docCrossEntity = randomUUID();
+    const docReversed = randomUUID();
+
+    const cvMatched = randomUUID();
+    const cvPaid = randomUUID();
+    const cvCrossEntity = randomUUID();
+    const cvReversed = randomUUID();
+
+    const propMatched = randomUUID();
+    const propCrossEntity = randomUUID();
+    const propReversed = randomUUID();
+    const propPaid = randomUUID();
+    const supplierPaymentId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, code, name, is_default)
+         VALUES ($1::uuid, $2::uuid, 'CN-B', 'Chi nhánh B', false)`,
+        [testOrg.orgId, entityB],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name)
+         VALUES ($1::uuid, $2::uuid, 'Nhà cung cấp A'), ($1::uuid, $3::uuid, 'Nhà cung cấp B')`,
+        [testOrg.orgId, supplierA, supplierB],
+      );
+
+      const docs = [
+        { id: docMatched, partyId: supplierA, series: 'C26TAA', number: '7001', date: '2026-08-05' },
+        { id: docPaid, partyId: supplierA, series: 'C26TAA', number: '7002', date: '2026-08-06' },
+        { id: docCrossEntity, partyId: supplierA, series: 'C26TAA', number: '7003', date: '2026-08-07' },
+        { id: docReversed, partyId: supplierA, series: 'C26TAA', number: '7004', date: '2026-08-08' },
+      ];
+      for (const d of docs) {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, payment_method, direction, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4::text, $5::text, $6::date, 9000000, 900000, 9900000, 'TM', 'purchase', $7::uuid)`,
+          [testOrg.orgId, d.id, d.partyId, d.series, d.number, d.date, entityA],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, vat_rate, vat_amount, debit_account, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, 1, 'Dịch vụ', 9000000, '10%', 900000, '642', $3::uuid)`,
+          [testOrg.orgId, d.id, entityA],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1::uuid, ludy_kernel.uuid_v7(), $2::date, 'HĐ mua', 'finance.purchase_document', $3::uuid, $4::uuid)`,
+          [testOrg.orgId, d.date, d.id, entityA],
+        );
+      }
+
+      // Source 2: matchedBy.invoice proposal + recorded bank_debit voucher in entityA.
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload)
+         VALUES ($1::uuid, $2::uuid, 'finance.cash_voucher', 'finance.voucher.record', 'approved', 'BN matched', $3::jsonb)`,
+        [testOrg.orgId, propMatched, JSON.stringify({ matchedBy: { kind: 'suggested', reason: 'invoice', invoice: { series: 'C26TAA', number: '7001' } } })],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, proposal_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 'bank_debit', 1, '2026-08-10', '1121', $3::uuid, 'Chuyển khoản HĐ 7001', 9900000, $4::uuid, $5::uuid)`,
+        [testOrg.orgId, cvMatched, supplierA, propMatched, entityA],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, ludy_kernel.uuid_v7(), '2026-08-10', 'BN 1', 'finance.cash_voucher', $2::uuid, $3::uuid)`,
+        [testOrg.orgId, cvMatched, entityA],
+      );
+
+      // Source 1: paid supplier_payment + recorded bank_debit voucher in entityA.
+      await c.query(
+        `INSERT INTO ludy_finance.supplier_payment (org_id, id, legal_entity_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, status, proposal_id, approver_step_up_at)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, 9900000, 'VND', $6::uuid, 'hash-1', 'key-1', 'paid', $7::uuid, now())`,
+        [testOrg.orgId, supplierPaymentId, entityA, supplierA, docPaid, randomUUID(), propPaid],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, supplier_payment_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 'bank_debit', 2, '2026-08-11', '1121', $3::uuid, 'Thanh toán NCC HĐ 7002', 9900000, $4::uuid, $5::uuid)`,
+        [testOrg.orgId, cvPaid, supplierA, supplierPaymentId, entityA],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, ludy_kernel.uuid_v7(), '2026-08-11', 'BN 2', 'finance.cash_voucher', $2::uuid, $3::uuid)`,
+        [testOrg.orgId, cvPaid, entityA],
+      );
+
+      // Cross-entity isolation: matchedBy.invoice voucher in entityB must NOT be suggested for entityA's docCrossEntity.
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload)
+         VALUES ($1::uuid, $2::uuid, 'finance.cash_voucher', 'finance.voucher.record', 'approved', 'BN entityB', $3::jsonb)`,
+        [testOrg.orgId, propCrossEntity, JSON.stringify({ matchedBy: { kind: 'suggested', reason: 'invoice', invoice: { series: 'C26TAA', number: '7003' } } })],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, proposal_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 'bank_debit', 1, '2026-08-12', '1121', $3::uuid, 'BN chi nhánh B', 9900000, $4::uuid, $5::uuid)`,
+        [testOrg.orgId, cvCrossEntity, supplierA, propCrossEntity, entityB],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, ludy_kernel.uuid_v7(), '2026-08-12', 'BN B1', 'finance.cash_voucher', $2::uuid, $3::uuid)`,
+        [testOrg.orgId, cvCrossEntity, entityB],
+      );
+
+      // Reversed voucher exclusion: reversed bank_debit voucher must NOT be suggested for docReversed.
+      const reversedEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload)
+         VALUES ($1::uuid, $2::uuid, 'finance.cash_voucher', 'finance.voucher.record', 'approved', 'BN reversed', $3::jsonb)`,
+        [testOrg.orgId, propReversed, JSON.stringify({ matchedBy: { kind: 'suggested', reason: 'invoice', invoice: { series: 'C26TAA', number: '7004' } } })],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, proposal_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, 'bank_debit', 3, '2026-08-13', '1121', $3::uuid, 'BN đã hủy', 9900000, $4::uuid, $5::uuid)`,
+        [testOrg.orgId, cvReversed, supplierA, propReversed, entityA],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-08-13', 'BN 3', 'finance.cash_voucher', $3::uuid, $4::uuid)`,
+        [testOrg.orgId, reversedEntryId, cvReversed, entityA],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+         VALUES ($1::uuid, ludy_kernel.uuid_v7(), '2026-08-14', 'Hủy BN 3', 'finance.journal_reversal', ludy_kernel.uuid_v7(), $2::uuid, $3::uuid)`,
+        [testOrg.orgId, reversedEntryId, entityA],
+      );
+
+      // Seed 102 additional bank_debit vouchers for supplierA (total 105 in entityA) + 4 for supplierB to test filter & >100 pagination.
+      await c.query(
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, legal_entity_id)
+         SELECT $1::uuid, ludy_kernel.uuid_v7(), 'bank_debit', 10 + g, ('2026-05-01'::date + (g % 90)), '1121', $2::uuid, 'Thanh toán định kỳ ' || g, 1000000, $3::uuid
+         FROM pg_catalog.generate_series(1, 102) g`,
+        [testOrg.orgId, supplierA, entityA],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, party_id, description, amount, legal_entity_id)
+         SELECT $1::uuid, ludy_kernel.uuid_v7(), 'bank_debit', 200 + g, ('2026-08-01'::date + g), '1121', $2::uuid, 'NCC B ' || g, 2000000, $3::uuid
+         FROM pg_catalog.generate_series(1, 4) g`,
+        [testOrg.orgId, supplierB, entityA],
+      );
+
+      await c.query('COMMIT');
+    });
+
+    const reportRes = await rpc('vat/period', owned, { period: '2026-08', legalEntityId: entityA }, testOrg.slug);
+    expect(reportRes.status).toBe(200);
+    const items = reportRes.body.paymentChecks.items as Array<{
+      documentId: string;
+      partyId?: string;
+      suggestedVoucher?: { id: string; code: string; date: string; amount: string; description: string } | null;
+    }>;
+    const byDoc = new Map(items.map((i) => [i.documentId, i]));
+
+    expect(byDoc.get(docMatched)).toMatchObject({
+      partyId: supplierA,
+      suggestedVoucher: { id: cvMatched, code: 'BN00001', date: '2026-08-10', amount: '9900000', description: 'Chuyển khoản HĐ 7001' },
+    });
+    expect(byDoc.get(docPaid)).toMatchObject({
+      partyId: supplierA,
+      suggestedVoucher: { id: cvPaid, code: 'BN00002', date: '2026-08-11', amount: '9900000', description: 'Thanh toán NCC HĐ 7002' },
+    });
+    expect(byDoc.get(docCrossEntity)?.suggestedVoucher).toBeNull();
+    expect(byDoc.get(docReversed)?.suggestedVoucher).toBeNull();
+
+    // Supplier-filtered voucher picker reaches older pages beyond 100 vouchers.
+    const page1Res = await rpc('vouchers/list', owned, { type: 'bank_debit', partyId: supplierA, legalEntityId: entityA }, testOrg.slug);
+    expect(page1Res.status).toBe(200);
+    expect(page1Res.body.items).toHaveLength(100);
+    expect(page1Res.body.more).toBe(true);
+    expect((page1Res.body.items as Array<{ party: { id: string } | null }>).every((v) => v.party?.id === supplierA)).toBe(true);
+
+    const last = page1Res.body.items.at(-1) as { date: string; id: string };
+    const page2Res = await rpc('vouchers/list', owned, { type: 'bank_debit', partyId: supplierA, legalEntityId: entityA, before: { date: last.date, id: last.id } }, testOrg.slug);
+    expect(page2Res.status).toBe(200);
+    expect(page2Res.body.items).toHaveLength(5);
+    expect(page2Res.body.more).toBe(false);
+    expect((page2Res.body.items as Array<{ party: { id: string } | null }>).every((v) => v.party?.id === supplierA)).toBe(true);
+
+    const supplierBRes = await rpc('vouchers/list', owned, { type: 'bank_debit', partyId: supplierB, legalEntityId: entityA }, testOrg.slug);
+    expect(supplierBRes.status).toBe(200);
+    expect(supplierBRes.body.items).toHaveLength(4);
+    expect(supplierBRes.body.more).toBe(false);
   });
 });

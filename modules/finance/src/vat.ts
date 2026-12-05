@@ -26,7 +26,17 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { INPUT_VAT_CHECK_OUTCOMES, VAT_WARNINGS, zId, zVatPeriod, zVatReturnMark, type DocumentDirection } from '@ludy/kernel-contract';
+import {
+  INPUT_VAT_CHECK_OUTCOMES,
+  VAT_WARNINGS,
+  voucherCode,
+  zId,
+  zVatPeriod,
+  zVatReturnMark,
+  type DocumentDirection,
+  type VatSuggestedVoucher,
+  type VoucherType,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, type Money } from '@ludy/l10n-vn';
 import {
@@ -49,6 +59,8 @@ import { legalEntityNotAllowed, resolveLegalEntity } from './legal-entity.ts';
 import { needsPaymentCheck, nonCashThreshold, paymentMethodKind, type PaymentMethodKind } from './domain/non-cash-payment.ts';
 import { HtkkAmountError, form01XmlValues } from './domain/vat-01gtgt-xml.ts';
 import { salesNumberGaps, type SalesNumberGaps } from './domain/number-gaps.ts';
+import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
+import { reversedSource } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -91,15 +103,18 @@ export interface VatSide {
   totals: SideTotals;
 }
 
-// An input invoice that needs proof of non-cash payment before its VAT is deducted (#917), with the accountant's mark.
+// An input invoice that needs proof of non-cash payment before its VAT is deducted (#917), with the accountant's mark
+// and any already-matched bank payment voucher of the same legal entity (#6645).
 export interface VatPaymentCheck {
   documentId: string;
+  partyId?: string;
   paymentMethod: string | null;
   methodKind: PaymentMethodKind;
   threshold: Money;
   total: Money;
   vatAmount: Money;
   mark: { outcome: 'paid_by_bank' | 'not_deductible'; voucherId: string | null; note: string | null; markedAt: string } | null;
+  suggestedVoucher: VatSuggestedVoucher | null;
 }
 
 export interface VatPaymentChecks {
@@ -227,6 +242,7 @@ function invoiceView(
 // with its entry (purchase_document_entry, #560), so the inner join drops none. A reversal is an entry of another source.
 interface PeriodInvoice {
   view: VatInvoiceView;
+  partyId?: string;
   paymentMethod: string | null;
   // When the document was recorded (its approval), which a sale invoiced late is compared with the moment its period was declared (#3535).
   recordedAt: Date;
@@ -234,6 +250,7 @@ interface PeriodInvoice {
 
 interface VatDocumentRow {
   id: string;
+  party_id?: string | null;
   invoice_date: string;
   sale_date?: string | null;
   entry_date: string;
@@ -260,6 +277,16 @@ interface CheckMarkRow {
   voucher_id: string | null;
   note: string | null;
   created_at: Date | string;
+}
+
+interface SuggestedVoucherRow {
+  document_id: string;
+  id: string;
+  voucher_type: string;
+  number: number;
+  voucher_date: string;
+  amount: string;
+  description: string;
 }
 
 interface FiledReturnRow {
@@ -299,6 +326,7 @@ interface VatReportDataRow {
   purchase_lines: VatLineTuple[];
   purchase_rates: VatRateTuple[];
   purchase_marks: CheckMarkRow[];
+  purchase_suggested_vouchers?: SuggestedVoucherRow[];
   sales: VatDocumentRow[];
   sale_lines: VatLineTuple[];
   sale_rates: VatRateTuple[];
@@ -334,6 +362,7 @@ function buildPeriodInvoices(
     ratesByDocument.set(documentId, list);
   }
   return docs.map((d) => ({
+    ...(d.party_id ? { partyId: d.party_id } : {}),
     paymentMethod: d.payment_method,
     recordedAt: new Date(d.created_at),
     view: invoiceView(
@@ -382,13 +411,34 @@ function toMarksMap(rows: readonly CheckMarkRow[]): Map<string, CheckMark> {
   return marks;
 }
 
-// The input invoices of the period that need proof of non-cash payment, and the [25] they leave (#917).
-function paymentChecks(input: PeriodInvoice[], marks: Map<string, CheckMark>, vat24: Money): VatPaymentChecks {
+// Suggested non-reversed bank_debit vouchers already matched to input invoices of the same legal entity (#6645).
+function toSuggestedVouchersMap(rows: readonly SuggestedVoucherRow[]): Map<string, VatSuggestedVoucher> {
+  const out = new Map<string, VatSuggestedVoucher>();
+  for (const row of rows) {
+    if (row.voucher_type !== 'bank_debit') continue;
+    out.set(row.document_id, {
+      id: row.id,
+      code: voucherCode(row.voucher_type as VoucherType, row.number),
+      date: row.voucher_date,
+      amount: money(row.amount).toFixed(),
+      description: row.description,
+    });
+  }
+  return out;
+}
+
+// The input invoices of the period that need proof of non-cash payment, and the [25] they leave (#917, #6645).
+function paymentChecks(
+  input: PeriodInvoice[],
+  marks: Map<string, CheckMark>,
+  suggestedVouchers: Map<string, VatSuggestedVoucher>,
+  vat24: Money,
+): VatPaymentChecks {
   const items: VatPaymentCheck[] = [];
   let atRisk = money(0);
   let notDeductible = money(0);
   let unchecked = 0;
-  for (const { view, paymentMethod } of input) {
+  for (const { view, partyId, paymentMethod } of input) {
     if (!needsPaymentCheck({ issueDate: view.issueDate, total: view.total, paymentMethod })) continue;
     const mark = marks.get(view.id) ?? null;
     if (mark?.outcome !== 'paid_by_bank') atRisk = atRisk.plus(money(view.vatAmount));
@@ -400,12 +450,14 @@ function paymentChecks(input: PeriodInvoice[], marks: Map<string, CheckMark>, va
     }
     items.push({
       documentId: view.id,
+      ...(partyId ? { partyId } : {}),
       paymentMethod,
       methodKind: paymentMethodKind(paymentMethod),
       threshold: nonCashThreshold(view.issueDate).amount,
       total: view.total,
       vatAmount: view.vatAmount,
       mark,
+      suggestedVoucher: suggestedVouchers.get(view.id) ?? null,
     });
   }
   return {
@@ -574,6 +626,7 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
     .leftJoinLateral(voidLateral(), (join) => join.onTrue())
     .select([
       'd.id',
+      'd.party_id',
       'd.invoice_date',
       'j.entry_date',
       'd.invoice_series',
@@ -773,6 +826,7 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
           json_agg(
             json_build_object(
               'id', d.id,
+              'party_id', d.party_id,
               'invoice_date', d.invoice_date::text,
               'entry_date', d.entry_date::text,
               'invoice_series', d.invoice_series,
@@ -828,7 +882,83 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
         SELECT coalesce(
           json_agg(
             json_build_object(
+              'document_id', sv.document_id,
+              'id', sv.id,
+              'voucher_type', sv.voucher_type,
+              'number', sv.number,
+              'voucher_date', sv.voucher_date::text,
+              'amount', sv.amount::text,
+              'description', sv.description
+            )
+          ),
+          '[]'::json
+        )
+        FROM (
+          SELECT DISTINCT ON (m.document_id)
+            m.document_id,
+            m.id,
+            m.voucher_type,
+            m.number,
+            m.voucher_date,
+            m.amount,
+            m.description
+          FROM (
+            SELECT
+              pd.id AS document_id,
+              1 AS priority,
+              cv.id,
+              cv.voucher_type,
+              cv.number,
+              cv.voucher_date,
+              cv.amount,
+              cv.description
+            FROM purchase_docs pd
+            JOIN ludy_finance.supplier_payment sp
+              ON sp.org_id = ${ctx.orgId}::uuid
+             AND sp.legal_entity_id = ${legalEntityId}::uuid
+             AND sp.purchase_document_id = pd.id
+             AND sp.status = 'paid'
+            JOIN ludy_finance.cash_voucher cv
+              ON cv.org_id = sp.org_id
+             AND cv.legal_entity_id = ${legalEntityId}::uuid
+             AND cv.supplier_payment_id = sp.id
+             AND cv.voucher_type = 'bank_debit'
+            WHERE (SELECT purchase_count BETWEEN 1 AND ${VAT_PERIOD_LIMIT} AND sale_count <= ${VAT_PERIOD_LIMIT} AND late_sale_count <= ${VAT_PERIOD_LIMIT} FROM within_limits)
+              AND NOT ${reversedSource('cv', VOUCHER_SOURCE)}
+            UNION ALL
+            SELECT
+              pd.id AS document_id,
+              2 AS priority,
+              cv.id,
+              cv.voucher_type,
+              cv.number,
+              cv.voucher_date,
+              cv.amount,
+              cv.description
+            FROM purchase_docs pd
+            JOIN ludy_finance.cash_voucher cv
+              ON cv.org_id = ${ctx.orgId}::uuid
+             AND cv.legal_entity_id = ${legalEntityId}::uuid
+             AND cv.voucher_type = 'bank_debit'
+             AND cv.party_id = pd.party_id
+             AND cv.proposal_id IS NOT NULL
+            JOIN ludy_kernel.proposal q
+              ON q.org_id = cv.org_id
+             AND q.id = cv.proposal_id
+             AND q.payload #>> '{matchedBy,invoice,series}' = pd.invoice_series
+             AND q.payload #>> '{matchedBy,invoice,number}' = pd.invoice_number
+            WHERE (SELECT purchase_count BETWEEN 1 AND ${VAT_PERIOD_LIMIT} AND sale_count <= ${VAT_PERIOD_LIMIT} AND late_sale_count <= ${VAT_PERIOD_LIMIT} FROM within_limits)
+              AND NOT ${reversedSource('cv', VOUCHER_SOURCE)}
+          ) m
+          ORDER BY m.document_id, m.priority ASC, m.voucher_date DESC, m.id DESC
+        ) sv
+      ) AS purchase_suggested_vouchers,
+      (
+        SELECT coalesce(
+          json_agg(
+            json_build_object(
               'id', d.id,
+              'party_id', d.party_id,
               'invoice_date', d.invoice_date::text,
               'sale_date', d.sale_date::text,
               'entry_date', d.entry_date::text,
@@ -936,6 +1066,7 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
 
   const purchases = buildPeriodInvoices(period, 'purchase', data.purchases, data.purchase_lines, data.purchase_rates);
   const marks = toMarksMap(data.purchase_marks);
+  const suggestedVouchers = toSuggestedVouchersMap(data.purchase_suggested_vouchers ?? []);
   const input = side(
     true,
     purchases.map((p) => p.view),
@@ -1005,7 +1136,7 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
     supplementary: { documents: supplementaryDocuments, totals: sideTotals(supplementaryDocuments) },
     lateSales,
     indicators: form01Indicators(input.totals, output.totals),
-    paymentChecks: paymentChecks(purchases, marks, input.totals.vat),
+    paymentChecks: paymentChecks(purchases, marks, suggestedVouchers, input.totals.vat),
     carryForward,
     filed,
   };

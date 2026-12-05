@@ -388,7 +388,14 @@ export const financeContractParts = {
   vouchers: {
     list: oc
       .input(
-        z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), type: zVoucherType.optional(), before: zVoucherCursor.optional(), legalEntityId: zId.optional() }),
+        z.object({
+          from: zLocalDate.optional(),
+          to: zLocalDate.optional(),
+          type: zVoucherType.optional(),
+          partyId: zId.optional(),
+          before: zVoucherCursor.optional(),
+          legalEntityId: zId.optional(),
+        }),
       )
       .output(zCashVoucherPage),
     // Open foreign-currency invoices for a party & direction (#963), available for settlement with FX gain/loss.

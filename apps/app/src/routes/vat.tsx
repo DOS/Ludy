@@ -1,8 +1,8 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { vatDueDate, vatLateFacts, vatLateKey, vatLateTemplate, type VAT_RATES, type VAT_WARNINGS } from '@ludy/kernel-contract';
+import { vatDueDate, vatLateFacts, vatLateKey, vatLateTemplate, type VAT_RATES, type VAT_WARNINGS, type VoucherCursor } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -16,6 +16,7 @@ import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from
 import { periodParts } from '../lib/clients.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { nextVoucherCursor } from '../lib/vouchers.ts';
 import {
   DEDUCT_CHOICES,
   canMarkFiled,
@@ -233,27 +234,148 @@ export function LateSales({ data }: { data: Pick<VatReport, 'lateSales'> }) {
   );
 }
 
-// Input invoices that need proof of non-cash payment before their VAT is deducted (#917), with the accountant's marks.
-function PaymentChecks({ data, canMark, legalEntityId }: { data: VatReport; canMark: boolean; legalEntityId: string | undefined }) {
+// What voucher is selected for a flagged payment-check row (#6645): the user's explicit choice when they changed the
+// picker, otherwise the pre-filled suggested voucher for an unmarked row (or the already-linked voucher when marked).
+export function selectedVoucherForCheck(item: Pick<PaymentCheck, 'documentId' | 'mark' | 'suggestedVoucher'>, voucherFor: Record<string, string>): string {
+  if (item.documentId in voucherFor) return voucherFor[item.documentId] ?? '';
+  if (!item.mark) return item.suggestedVoucher?.id ?? '';
+  return item.mark.voucherId ?? '';
+}
+
+// Supplier-filtered, paginated bank_debit voucher picker for one flagged invoice (#6645): starts on the invoice's
+// supplier and can load older pages beyond 100 vouchers or switch to all bank vouchers of the entity.
+function PaymentVoucherPicker({
+  partyId,
+  legalEntityId,
+  suggestedVoucher,
+  value,
+  disabled,
+  onChange,
+}: {
+  partyId: string | undefined;
+  legalEntityId: string | undefined;
+  suggestedVoucher: PaymentCheck['suggestedVoucher'];
+  value: string;
+  disabled: boolean;
+  onChange: (voucherId: string) => void;
+}) {
+  const t = useTranslations('vat.payment');
+  const f = useFormat();
+  const [showAll, setShowAll] = useState(!partyId);
+  const filters = {
+    type: 'bank_debit' as const,
+    ...(partyId && !showAll ? { partyId } : {}),
+    legalEntityId,
+  };
+  const vouchers = useInfiniteQuery({
+    ...orpc.vouchers.list.infiniteOptions({
+      input: (before: VoucherCursor | undefined) => ({ ...filters, ...(before ? { before } : {}) }),
+      initialPageParam: undefined as VoucherCursor | undefined,
+      getNextPageParam: nextVoucherCursor,
+    }),
+  });
+  const loaded = (vouchers.data?.pages.flatMap((p) => p.items) ?? []).filter((v) => !v.reversal);
+  const options: Array<{ id: string; code: string; date: string; amount: string }> =
+    suggestedVoucher && !loaded.some((v) => v.id === suggestedVoucher.id)
+      ? [suggestedVoucher, ...loaded]
+      : loaded;
+
+  return (
+    <div className="space-y-1">
+      <NativeSelect
+        aria-label={t('voucher')}
+        className="min-h-11 w-56 sm:min-h-9"
+        disabled={disabled}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}>
+        <NativeSelectOption value="">{t('noVoucher')}</NativeSelectOption>
+        {options.map((v) => (
+          <NativeSelectOption key={v.id} value={v.id}>
+            {`${v.code} · ${f.date(v.date)} · ${f.money(v.amount)}`}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+      {(vouchers.hasNextPage || partyId) && (
+        <div className="flex flex-wrap gap-1">
+          {vouchers.hasNextPage && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-11 sm:min-h-8"
+              disabled={disabled || vouchers.isFetchingNextPage}
+              onClick={() => vouchers.fetchNextPage()}>
+              {vouchers.isFetchingNextPage ? t('loadingMoreVouchers') : t('loadMoreVouchers')}
+            </Button>
+          )}
+          {partyId && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-11 sm:min-h-8"
+              disabled={disabled}
+              onClick={() => setShowAll((prev) => !prev)}>
+              {showAll ? t('filterSupplierVouchers') : t('showAllVouchers')}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Input invoices that need proof of non-cash payment before their VAT is deducted (#917, #6645), with pre-filled
+// matched bank vouchers, one-click bulk marking through the R1 command, and a supplier-filtered paginated picker.
+export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatReport; canMark: boolean; legalEntityId: string | undefined }) {
   const t = useTranslations('vat.payment');
   const f = useFormat();
   const checks = data.paymentChecks;
   const byId = new Map(data.input.documents.map((d) => [d.id, d]));
-  // The bank payment vouchers (báo Nợ) of the report's entity, to name the one that paid an invoice. The newest page is
-  // enough to pick from.
-  const vouchers = useQuery({ ...orpc.vouchers.list.queryOptions({ input: { type: 'bank_debit', legalEntityId } }), enabled: canMark && checks.items.length > 0 });
   const [voucherFor, setVoucherFor] = useState<Record<string, string>>({});
   const mark = useMutation({
     mutationFn: (v: { documentId: string; outcome: 'paid_by_bank' | 'not_deductible' | 'cleared'; voucherId?: string | null }) => client.vat.markPayment(v),
     onSettled: () => queryClient.invalidateQueries({ queryKey: orpc.vat.period.key() }),
   });
+  const markAll = useMutation({
+    mutationFn: async (rows: Array<{ documentId: string; voucherId: string }>) => {
+      for (const row of rows) {
+        await client.vat.markPayment({ documentId: row.documentId, outcome: 'paid_by_bank', voucherId: row.voucherId });
+      }
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: orpc.vat.period.key() }),
+  });
   const status = (item: PaymentCheck) => (item.mark ? t(`outcome.${item.mark.outcome}`) : t('unchecked'));
   // Nothing to check: no card (#3600).
   if (checks.items.length === 0) return null;
+  const readyToMark = checks.items.filter((item) => !item.mark && selectedVoucherForCheck(item, voucherFor) !== '');
+  const mutationError = mark.error ?? markAll.error;
   return (
     <section>
       <h2 className="mb-1 text-base font-semibold text-foreground">{t('title', { count: checks.items.length })}</h2>
       <p className="mb-2 text-xs text-subtle-foreground">{t('hint')}</p>
+      {canMark && readyToMark.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 sm:min-h-9"
+            data-testid="vat-mark-all-with-voucher"
+            disabled={mark.isPending || markAll.isPending}
+            loading={markAll.isPending}
+            onClick={() =>
+              markAll.mutate(
+                readyToMark.map((item) => ({
+                  documentId: item.documentId,
+                  voucherId: selectedVoucherForCheck(item, voucherFor),
+                })),
+              )
+            }>
+            {t('markAllWithVoucher', { count: readyToMark.length })}
+          </Button>
+        </div>
+      )}
       {
         <>
           <DataTable
@@ -263,7 +385,8 @@ function PaymentChecks({ data, canMark, legalEntityId }: { data: VatReport; canM
           >
             {checks.items.map((item) => {
               const doc = byId.get(item.documentId);
-              const busy = mark.isPending && mark.variables?.documentId === item.documentId;
+              const selectedVoucherId = selectedVoucherForCheck(item, voucherFor);
+              const busy = markAll.isPending || (mark.isPending && mark.variables?.documentId === item.documentId);
               return (
                 <TableRow key={item.documentId}>
                   <TableCell className="text-foreground">
@@ -277,38 +400,49 @@ function PaymentChecks({ data, canMark, legalEntityId }: { data: VatReport; canM
                   <TableCell>
                     <Badge variant={item.mark?.outcome === 'paid_by_bank' ? 'success' : 'warning'}>{status(item)}</Badge>
                     {item.mark?.voucherId && <span className="block text-xs text-subtle-foreground">{t('withVoucher')}</span>}
+                    {!item.mark && item.suggestedVoucher && (
+                      <span className="block text-xs text-subtle-foreground" data-testid="vat-suggested-voucher">
+                        {t('suggestedVoucher', { code: item.suggestedVoucher.code, date: f.date(item.suggestedVoucher.date) })}
+                      </span>
+                    )}
                   </TableCell>
                   {canMark && (
                     <TableCell className="space-y-2">
-                      {(vouchers.data?.items.length ?? 0) > 0 && (
-                        <NativeSelect
-                          aria-label={t('voucher')}
-                          className="w-48"
-                          value={voucherFor[item.documentId] ?? ''}
-                          onChange={(e) => setVoucherFor({ ...voucherFor, [item.documentId]: e.target.value })}>
-                          <NativeSelectOption value="">{t('noVoucher')}</NativeSelectOption>
-                          {vouchers.data?.items
-                            .filter((v) => !v.reversal)
-                            .map((v) => (
-                              <NativeSelectOption key={v.id} value={v.id}>
-                                {`${v.code} · ${f.date(v.date)} · ${f.money(v.amount)}`}
-                              </NativeSelectOption>
-                            ))}
-                        </NativeSelect>
-                      )}
+                      <PaymentVoucherPicker
+                        partyId={item.partyId}
+                        legalEntityId={legalEntityId}
+                        suggestedVoucher={item.suggestedVoucher}
+                        value={selectedVoucherId}
+                        disabled={busy}
+                        onChange={(voucherId) => setVoucherFor({ ...voucherFor, [item.documentId]: voucherId })}
+                      />
                       <div className="flex flex-wrap gap-1">
                         <Button
+                          type="button"
                           size="sm"
                           variant="outline"
+                          className="min-h-11 sm:min-h-8"
                           disabled={busy}
-                          onClick={() => mark.mutate({ documentId: item.documentId, outcome: 'paid_by_bank', voucherId: voucherFor[item.documentId] || null })}>
+                          onClick={() => mark.mutate({ documentId: item.documentId, outcome: 'paid_by_bank', voucherId: selectedVoucherId || null })}>
                           {t('markBank')}
                         </Button>
-                        <Button size="sm" variant="outline" disabled={busy} onClick={() => mark.mutate({ documentId: item.documentId, outcome: 'not_deductible' })}>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 sm:min-h-8"
+                          disabled={busy}
+                          onClick={() => mark.mutate({ documentId: item.documentId, outcome: 'not_deductible' })}>
                           {t('markNotDeductible')}
                         </Button>
                         {item.mark && (
-                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => mark.mutate({ documentId: item.documentId, outcome: 'cleared' })}>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="min-h-11 sm:min-h-8"
+                            disabled={busy}
+                            onClick={() => mark.mutate({ documentId: item.documentId, outcome: 'cleared' })}>
                             {t('clear')}
                           </Button>
                         )}
@@ -324,7 +458,7 @@ function PaymentChecks({ data, canMark, legalEntityId }: { data: VatReport; canM
           </p>
         </>
       }
-      {mark.error && <ErrorText>{errorMessage(mark.error)}</ErrorText>}
+      {mutationError && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
     </section>
   );
 }

@@ -20,6 +20,7 @@ interface VatRowOverrides {
   purchase_lines?: unknown[];
   purchase_rates?: unknown[];
   purchase_marks?: unknown[];
+  purchase_suggested_vouchers?: unknown[];
   sales?: unknown[];
   sale_lines?: unknown[];
   sale_rates?: unknown[];
@@ -41,6 +42,7 @@ function emptyVatRow(overrides: VatRowOverrides = {}) {
     purchase_lines: [],
     purchase_rates: [],
     purchase_marks: [],
+    purchase_suggested_vouchers: [],
     sales: [],
     sale_lines: [],
     sale_rates: [],
@@ -111,6 +113,9 @@ describe('loadVatReport single-statement SQL (#613)', () => {
         'ludy_finance.purchase_line',
         'ludy_finance.purchase_tax_rate',
         'ludy_finance.input_vat_check',
+        'ludy_finance.supplier_payment',
+        'ludy_finance.cash_voucher',
+        'ludy_kernel.proposal',
         'ludy_finance.vat_return_filed',
         'ludy_finance.period_lock',
         'ludy_kernel.audit_event',
@@ -344,6 +349,65 @@ describe('loadVatReport mapping parity (#613)', () => {
     expect(report.lateSales).toEqual([
       expect.objectContaining({ documentId: 'doc-ls1', originalPeriod: '2026-08', supplementary: true }),
       expect.objectContaining({ documentId: 'doc-ls2', originalPeriod: '2026-07', supplementary: false }),
+    ]);
+  });
+
+  it('maps suggestedVoucher and partyId onto paymentChecks items (#6645)', async () => {
+    const partyId = '0192a000-0000-7000-8000-000000000111';
+    const voucherId = '0192a000-0000-7000-8000-000000000222';
+    const { run } = captureVatQuery({
+      purchases: [
+        {
+          id: '0192a000-0000-7000-8000-000000000333',
+          party_id: partyId,
+          invoice_date: '2026-09-10',
+          entry_date: '2026-09-10',
+          invoice_series: 'C26TAA',
+          invoice_number: '101',
+          subtotal: '9000000.0000',
+          vat_amount: '900000.0000',
+          total: '9900000.0000',
+          payment_method: 'TM',
+          created_at: '2026-09-10T01:00:00.000Z',
+          name: 'Công ty An Phát',
+          tax_code: null,
+          correction_kind: null,
+          corrected_series: null,
+          corrected_number: null,
+        },
+      ],
+      purchase_lines: [['0192a000-0000-7000-8000-000000000333', '9000000.0000', '10%']],
+      purchase_suggested_vouchers: [
+        {
+          document_id: '0192a000-0000-7000-8000-000000000333',
+          id: voucherId,
+          voucher_type: 'bank_debit',
+          number: 7,
+          voucher_date: '2026-09-12',
+          amount: '9900000.0000',
+          description: 'Thanh toán hóa đơn 101',
+        },
+      ],
+    });
+    const report = await run('2026-09');
+    expect(report.paymentChecks.items).toEqual([
+      {
+        documentId: '0192a000-0000-7000-8000-000000000333',
+        partyId,
+        paymentMethod: 'TM',
+        methodKind: 'cash',
+        threshold: '5000000',
+        total: '9900000',
+        vatAmount: '900000',
+        mark: null,
+        suggestedVoucher: {
+          id: voucherId,
+          code: 'BN00007',
+          date: '2026-09-12',
+          amount: '9900000',
+          description: 'Thanh toán hóa đơn 101',
+        },
+      },
     ]);
   });
 

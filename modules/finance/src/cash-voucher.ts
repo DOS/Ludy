@@ -550,7 +550,14 @@ export const recordVoucher = defineCommand({
 // follow. A voucher has at most one entry and that entry at most one reversal, so each voucher is one row.
 export const vouchersList = defineQuery({
   name: 'finance.vouchers.list',
-  input: z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), type: zVoucherType.optional(), before: zVoucherCursor.optional(), legalEntityId: zId.optional() }),
+  input: z.object({
+    from: zLocalDate.optional(),
+    to: zLocalDate.optional(),
+    type: zVoucherType.optional(),
+    partyId: zId.optional(),
+    before: zVoucherCursor.optional(),
+    legalEntityId: zId.optional(),
+  }),
   access: ALL,
   handler: async (ctx, input): Promise<CashVoucherPage> => {
     // The vouchers of one legal entity (#1280).
@@ -589,6 +596,7 @@ export const vouchersList = defineQuery({
     if (input.from) query = query.where('v.voucher_date', '>=', input.from);
     if (input.to) query = query.where('v.voucher_date', '<=', input.to);
     if (input.type) query = query.where('v.voucher_type', '=', input.type);
+    if (input.partyId) query = query.where('v.party_id', '=', input.partyId);
     if (input.before) query = query.where(sql<boolean>`(v.voucher_date, v.id) < (${input.before.date}::date, ${input.before.id}::uuid)`);
     const rows = await query.execute();
     const page = rows.slice(0, VOUCHER_PAGE_SIZE);
