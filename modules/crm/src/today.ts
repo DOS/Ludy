@@ -129,7 +129,7 @@ export const crmToday = defineQuery({
               .select('id')
               .where('org_id', '=', ctx.orgId)
               .where('id', 'in', briefIds)
-              .where(sql<boolean>`prep_state IS NOT NULL AND prep_starts_at = starts_at`)
+              .where(sql<boolean>`prep_state IN ('plain', 'ai') AND prep_starts_at = starts_at`)
               .execute()
           ).map((r) => r.id),
     );

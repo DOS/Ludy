@@ -32,7 +32,7 @@ export const zBookingPrep = z.strictObject({
     count: z.number().int().nonnegative(),
     items: z.array(z.strictObject({ id: zId, title: z.string(), stage: z.string(), status: z.enum(DEAL_STAGE_KINDS), amount: z.string().nullable(), expectedClose: z.string().nullable() })).max(BOOKING_PREP_DEALS_MAX),
   }),
-  quote: z.strictObject({ id: zId, label: z.string(), total: z.string(), status: z.enum(MEETING_BRIEF_QUOTE_STATUSES), validUntil: z.string(), expired: z.boolean() }).nullable(),
+  quote: z.strictObject({ id: zId, dealId: zId, label: z.string(), total: z.string(), status: z.enum(MEETING_BRIEF_QUOTE_STATUSES), validUntil: z.string(), expired: z.boolean() }).nullable(),
   // The other bookings with this contact that the reader may read (the types they lead or hold, or all for an owner or admin) and the day of the latest one before this booking.
   pastBookings: z.strictObject({ count: z.number().int().nonnegative(), lastOn: z.string().nullable() }),
   // The conversations with the contact that the reader's row security lets them read, and the day of the latest message.

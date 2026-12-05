@@ -94,9 +94,11 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     const deal = (partyId: string, title = 'Gói kế toán năm') => exec<{ id: string }>(owner, 'crm.deal.create', { partyId, title, amount: '15000000', expectedClose: null });
     let n = 0;
     // A booking requested through the public page and confirmed by the worker (which makes the visitor's contact), then moved to start `hours` from now (the sweep prepares those within 18 hours).
-    const book = async (hours = 6, email = `khach${++n}@example.test`) => {
+    const book = async (hours = 6, emailOf?: string) => {
+      const k = ++n;
+      const email = emailOf ?? `khach${k}@example.test`;
       const day = bookableDay();
-      const request = await bookingRequest(app, slug, 'tu-van', { startsAt: at(day, 540 + (n % 20) * 30), name: 'Nguyễn Văn Khách', email, phone: '0901234567', note: null, timeZone: VN });
+      const request = await bookingRequest(app, slug, 'tu-van', { startsAt: at(day, 540 + (k % 20) * 30), name: 'Nguyễn Văn Khách', email, phone: '0901234567', note: null, timeZone: VN });
       if (!request) throw new Error('no request');
       const id = (await rows<{ id: string }>("SELECT id FROM ludy_crm.booking WHERE org_id = $1 AND status = 'pending' ORDER BY created_at DESC, id DESC LIMIT 1", [orgId]))[0]!.id;
       expect(await worker.execute<{ status: string }>('crm.booking.confirm', { bookingId: id }, { actor: SYSTEM, orgId })).toMatchObject({ status: 'confirmed' });
@@ -218,9 +220,9 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect(await o.stored(booking.id)).toEqual(row);
     expect((await rows('SELECT 1 FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = $2', [o.orgId, 'ai_cost'])).length).toBe(1);
     // The audit row holds ids and a state, never Dy's words.
-    const audits = await rows<{ payload: unknown }>("SELECT payload FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking_prep.store'", [o.orgId]);
+    const audits = await rows<{ detail: unknown }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking_prep.store'", [o.orgId]);
     expect(audits).toHaveLength(1);
-    expect(JSON.stringify(audits[0]?.payload)).not.toContain('quan tâm');
+    expect(JSON.stringify(audits[0]?.detail)).not.toContain('quan tâm');
   });
 
   it('prepares with the facts alone, once, when there is no model, no budget, or the words are refused; a contact with no open deal gets no call', async () => {
@@ -264,13 +266,13 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect(asked).toHaveLength(0);
     expect(await o.stored(fresh.id)).toMatchObject({ prep_state: 'none', prep_summary: null });
     expect(await o.prep(o.host, fresh.id)).toMatchObject({ state: 'off', summary: null, openDeals: { count: 0, items: [] } });
-    // The same visitor books again later: another confirmed booking of the contact makes them known, so the second booking is prepared (facts alone, no deal to write about).
+    // The same visitor books again later: another confirmed booking of the contact makes them known, so the second booking is prepared (facts alone, no deal to write about); the first booking is still upcoming, so it is not among the past ones.
     const again = await o.book(6, fresh.email);
     expect(again.partyId).toBe(fresh.partyId);
     expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 1 });
     expect(asked).toHaveLength(0);
     expect(await o.stored(again.id)).toMatchObject({ prep_state: 'plain' });
-    expect(await o.prep(o.host, again.id)).toMatchObject({ state: 'plain', pastBookings: { count: 1 } });
+    expect(await o.prep(o.host, again.id)).toMatchObject({ state: 'plain', pastBookings: { count: 0 } });
   });
 
   it('skips a cancelled booking, one outside the 18 hours and one that has started; a moved booking is prepared again for its new time', async () => {

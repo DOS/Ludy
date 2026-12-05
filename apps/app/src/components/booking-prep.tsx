@@ -77,7 +77,7 @@ export function BookingPrepBody({ prep, slug }: { prep: BookingPrep; slug: strin
           </Link>
         )}
         {quote && (
-          <Link to="/o/$slug/deals" params={{ slug }} search={{ quote: quote.id }} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-quote">
+          <Link to="/o/$slug/deals" params={{ slug }} search={{ deal: quote.dealId, quote: quote.id }} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-quote">
             {t('openQuote')}
           </Link>
         )}

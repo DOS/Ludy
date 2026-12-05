@@ -240,7 +240,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmBookingMeet]: 'none',
   [QUEUES.crmImportExpire]: 'none',
   [QUEUES.crmDealStale]: 'none',
-  [QUEUES.crmBookingPrep]: 'none',
+  // The sweep asks the AI endpoint (provider:ai) for Dy's words from a contact's deal facts: no customer message, email or phone is in the request.
+  [QUEUES.crmBookingPrep]: ['provider:ai'],
   [QUEUES.periodBalanceVerify]: 'none',
   [QUEUES.notesMemberPurge]: 'none',
   [QUEUES.notesTrash]: 'none',

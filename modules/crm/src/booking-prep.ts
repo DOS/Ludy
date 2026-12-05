@@ -36,7 +36,7 @@ export type BookingPrepStep = 'no_activity' | 'past_close' | 'quote_unanswered' 
 interface DealFacts {
   count: number;
   items: Array<{ id: string; title: string; stage: string; status: 'open' | 'won' | 'lost'; amount: string | null; expectedClose: string | null }>;
-  quote: { id: string; label: string; total: string; status: 'sent' | 'accepted' | 'declined' | 'superseded'; validUntil: string; expired: boolean; sentOn: string | null } | null;
+  quote: { id: string; dealId: string; label: string; total: string; status: 'sent' | 'accepted' | 'declined' | 'superseded'; validUntil: string; expired: boolean; sentOn: string | null } | null;
 }
 
 async function dealFacts(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: string): Promise<DealFacts> {
@@ -49,8 +49,8 @@ async function dealFacts(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: stri
     LIMIT ${BOOKING_PREP_DEALS_MAX}::int`.execute(ctx.trx);
   const total = await sql<{ n: number }>`SELECT count(*)::int AS n FROM ludy_crm.deal d WHERE d.org_id = ${ctx.orgId}::uuid AND d.party_id = ${partyId}::uuid AND d.closed_at IS NULL`.execute(ctx.trx);
   // The latest sent quote of the contact's open deals (a draft has no number; expiry is not stored, so a lapsed quote stays `sent` and is told apart here).
-  const quotes = await sql<{ id: string; number: string; revision: number; total: string; status: 'sent' | 'accepted' | 'declined' | 'superseded'; valid_until: string; expired: boolean; sent_on: string | null }>`
-    SELECT q.id, q.number, q.revision, q.total::text AS total, q.status, q.valid_until::text AS valid_until,
+  const quotes = await sql<{ id: string; deal_id: string; number: string; revision: number; total: string; status: 'sent' | 'accepted' | 'declined' | 'superseded'; valid_until: string; expired: boolean; sent_on: string | null }>`
+    SELECT q.id, q.deal_id, q.number, q.revision, q.total::text AS total, q.status, q.valid_until::text AS valid_until,
            (q.status = 'sent' AND q.valid_until < (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS expired,
            ((coalesce(q.sent_at, q.created_at)) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS sent_on
     FROM ludy_crm.quote q
@@ -66,7 +66,7 @@ async function dealFacts(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: stri
       return { id: r.id, title: r.title, stage: r.stage, status: r.kind, amount: amount.greaterThan(0) ? amount.toFixed() : null, expectedClose: r.expected_close };
     }),
     quote: quote
-      ? { id: quote.id, label: quote.revision > 1 ? `${quote.number}-R${quote.revision}` : quote.number, total: quote.total, status: quote.status, validUntil: quote.valid_until, expired: quote.expired, sentOn: quote.sent_on }
+      ? { id: quote.id, dealId: quote.deal_id, label: quote.revision > 1 ? `${quote.number}-R${quote.revision}` : quote.number, total: quote.total, status: quote.status, validUntil: quote.valid_until, expired: quote.expired, sentOn: quote.sent_on }
       : null,
   };
 }
@@ -300,7 +300,7 @@ export const bookingPrepGet = defineQuery({
       preparedAt: current && stored.prep_at !== null ? new Date(stored.prep_at).toISOString() : null,
       contact,
       openDeals: { count: deals.count, items: deals.items },
-      quote: deals.quote ? { id: deals.quote.id, label: deals.quote.label, total: deals.quote.total, status: deals.quote.status, validUntil: deals.quote.validUntil, expired: deals.quote.expired } : null,
+      quote: deals.quote ? { id: deals.quote.id, dealId: deals.quote.dealId, label: deals.quote.label, total: deals.quote.total, status: deals.quote.status, validUntil: deals.quote.validUntil, expired: deals.quote.expired } : null,
       pastBookings: { count: past.length, lastOn: past[0] ? zonedDate(ZONE, Date.parse(past[0].startsAt)) : null },
       conversations: { count: talked.rows[0]?.n ?? 0, lastOn: talked.rows[0]?.last_on ?? null },
       summary: current && state === 'ai' ? stored.prep_summary : null,

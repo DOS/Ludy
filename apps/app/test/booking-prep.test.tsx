@@ -39,7 +39,7 @@ const prep = (over: Partial<BookingPrep> = {}): BookingPrep => ({
   preparedAt: '2099-01-01T20:00:00.000Z',
   contact: { id: `${ID}30`, name: 'Nguyễn Văn Khách' },
   openDeals: { count: 1, items: [{ id: `${ID}40`, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', amount: '25000000.00', expectedClose: '2099-01-31' }] },
-  quote: { id: `${ID}50`, label: 'BG-2026-0042', total: '48250000.00', status: 'sent', validUntil: '2099-01-20', expired: false },
+  quote: { id: `${ID}50`, dealId: `${ID}40`, label: 'BG-2026-0042', total: '48250000.00', status: 'sent', validUntil: '2099-01-20', expired: false },
   pastBookings: { count: 2, lastOn: '2098-12-01' },
   conversations: { count: 3, lastOn: '2098-12-20' },
   summary: 'Cơ hội đang ở giai đoạn Báo giá.',
