@@ -453,6 +453,15 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
       return { booking, partyId };
     };
     const erase = (value: string) => app.execute('kernel.personal_data.erase', { value }, { actor: asMfa, orgId: o.orgId, idempotencyKey: randomUUID() });
+    // A recorded purchase document names the party (its ledger checks are switched off for this one insert, as in personal-data.db.test.ts; a cash voucher needs a posted entry).
+    let invoice = 0;
+    const document = (partyId: string) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query("SET LOCAL session_replication_role = 'replica'");
+        await c.query("INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total) VALUES ($1, $2, 'C26TAA', $3, '2026-09-01', 100, 10, 110)", [o.orgId, partyId, String((invoice += 1))]);
+        await c.query('COMMIT');
+      });
     const NONE = { visitor_name: null, email: null, phone: null, note: null };
     const forgotten = taxCode('010010911');
     const gone = await withTaxCode(forgotten);
@@ -461,13 +470,7 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     // A contact a voucher of the books names is kept (its name and tax code stay: Accounting Law 88/2015, Art. 41), but a booking is not a document: its guest fields go too.
     const named = taxCode('010010912');
     const kept = await withTaxCode(named);
-    // A recorded purchase document names the party (its ledger checks are switched off for this one insert, as in personal-data.db.test.ts).
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query("SET LOCAL session_replication_role = 'replica'");
-      await c.query("INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total) VALUES ($1, $2, 'C26TAA', '1', '2026-09-01', 100, 10, 110)", [o.orgId, kept.partyId]);
-      await c.query('COMMIT');
-    });
+    await document(kept.partyId);
     await erase(named);
     expect(await guest(kept.booking.id)).toEqual(NONE);
     expect((await rows<{ name: string; tax_code: string | null }>('SELECT name, tax_code FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, kept.partyId]))[0]).toEqual({ name: 'Lê Văn Minh', tax_code: named });
@@ -478,7 +481,7 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     await rows('INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, $3, $4)', [o.orgId, cpParty, 'person', 'Phạm Thị Hoa']);
     await rows("INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust) VALUES ($1, $2, $3, 'email', $4, 'external')", [o.orgId, randomUUID(), cpParty, alt]);
     await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Khách đặt hộ', email = $4, phone = '0900000111', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, booking.id, cpParty, `other-${randomUUID().slice(0, 8)}@prep.test`]);
-    await rows("INSERT INTO ludy_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, party_id) VALUES ($1, 'cash_payment', 2, '2026-09-30', '1111', 'x', '1', $2)", [o.orgId, cpParty]);
+    await document(cpParty);
     await erase(alt);
     expect(await guest(booking.id)).toEqual(NONE);
     expect((await rows<{ name: string }>('SELECT name FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [o.orgId, cpParty]))[0]?.name).toBe('Phạm Thị Hoa');
@@ -502,7 +505,7 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
       await rows("INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust) VALUES ($1, $2, $3, 'email', $4, 'external')", [o.orgId, randomUUID(), keptParty, value]);
     }
     await rows("UPDATE ludy_crm.booking SET party_id = $3, visitor_name = 'Khách đặt hộ', email = $4, phone = '0900000111', note = 'Ghi chú riêng' WHERE org_id = $1 AND id = $2", [o.orgId, keptBooking.id, keptParty, `other-${randomUUID().slice(0, 8)}@prep.test`]);
-    await rows("INSERT INTO ludy_finance.cash_voucher (org_id, voucher_type, number, voucher_date, cash_account, description, amount, party_id) VALUES ($1, 'cash_payment', 3, '2026-09-30', '1111', 'x', '1', $2)", [o.orgId, keptParty]);
+    await document(keptParty);
     await erase(first);
     expect(await guest(keptBooking.id)).toEqual({ visitor_name: 'Khách đặt hộ', email: expect.stringContaining('other-'), phone: '0900000111', note: 'Ghi chú riêng' });
   });
