@@ -171,7 +171,7 @@ suite('Uy revises its own sent-back Email campaign draft, and only that (#6590)'
 
   const revise = (id: string, set = `subject = 'Tiêu đề mới', blocks = '[{"type":"text","text":"mới"}]'::jsonb, content_hash = '${HASH}', revision = revision + 1, updated_by = $3, updated_at = now()`) => ({
     sql: `UPDATE ludy_email.campaign SET ${set} WHERE org_id = $1 AND id = $2`,
-    params: [orgA, id, users.owner],
+    params: set.includes('$3') ? [orgA, id, users.owner] : [orgA, id],
   });
 
   beforeAll(async () => {
@@ -379,8 +379,9 @@ suite('Uy revises its own sent-back Email campaign draft, and only that (#6590)'
       const g = await grantOf();
       const c = await seed({ grant: g, rejections: ['x'] });
       const input = { id: c.id, revision: c.revision, subject: 'Mới', blocks: NEW_BLOCKS };
-      const member = await insertGrant(orgA, 'member', [ENGAGE, 'ludy.read'], 'member');
-      await refusal(runtime.execute('email.mcp.campaign_revise', input, { actor: asGrantActor('member', member, ['ludy.read', ENGAGE], 'member'), orgId: orgA }));
+      // The database never lets a member-bound grant hold a write scope (agent_grant_scopes_ck), so this one holds the member scopes only and the command is refused by its own scope.
+      const member = await insertGrant(orgA, 'member', ['ludy.read', 'ludy.member.read'], 'member');
+      await refusal(runtime.execute('email.mcp.campaign_revise', input, { actor: asGrantActor('member', member, ['ludy.read', 'ludy.member.read'], 'member'), orgId: orgA }));
       await refusal(runtime.execute('email.mcp.campaign_revise', input, { actor: asUser('owner'), orgId: orgA }));
       expect((await state(c.id)).revision).toBe(c.revision);
     });
@@ -516,8 +517,8 @@ suite('Uy revises its own sent-back Email campaign draft, and only that (#6590)'
       expect((await refusal(read(readOnly, {}, asGrantActor('owner', readOnly, ['ludy.read'])))).status).toBe(403);
       const draftOnly = await insertGrant(orgA, 'owner', ['ludy.read', 'ludy.social.draft']);
       expect((await refusal(read(draftOnly, {}, asGrantActor('owner', draftOnly, ['ludy.read', 'ludy.social.draft'])))).status).toBe(403);
-      const member = await insertGrant(orgA, 'member', ['ludy.read', ENGAGE], 'member');
-      expect((await refusal(read(member, {}, asGrantActor('member', member, ['ludy.read', ENGAGE], 'member')))).status).toBe(403);
+      const member = await insertGrant(orgA, 'member', ['ludy.read', 'ludy.member.read'], 'member');
+      expect((await refusal(read(member, {}, asGrantActor('member', member, ['ludy.read', 'ludy.member.read'], 'member')))).status).toBe(403);
       expect((await refusal(runtime.query('email.mcp.change_requests', {}, { actor: asUser('owner'), orgId: orgA }))).status).toBe(403);
       const g = await grantOf();
       await expect(read(g, { limit: 26 })).rejects.toBeInstanceOf(DomainError);
