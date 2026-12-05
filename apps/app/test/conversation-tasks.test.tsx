@@ -102,14 +102,17 @@ await bootstrapDom.teardownScopedDom();
 
 const { ConversationTasks } = await import('../src/components/conversation-tasks.tsx');
 
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
 function inputValue(node: FakeDomNode, value: string): void {
-  node.value = value;
+  // React 19's isTextInputElement rejects <input> when node.type is ''; HTML DOM defaults untyped inputs to 'text'.
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, value);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
 async function flush(ticks = 6): Promise<void> {
