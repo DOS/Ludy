@@ -131,6 +131,19 @@ export const zPartyCreate = z.strictObject({
 });
 export type PartyCreate = z.infer<typeof zPartyCreate>;
 
+// Filling a missing email or phone on an existing contact from an Inbox conversation (#6626): never overwrites a value already on file.
+export const zPartyFillContact = z
+  .strictObject({
+    partyId: zId,
+    conversationId: zId,
+    email: z.string().max(1000).optional(),
+    phone: z.string().max(100).optional(),
+  })
+  .refine((v) => v.email !== undefined || v.phone !== undefined, {
+    message: 'Cần cung cấp ít nhất email hoặc số điện thoại',
+  });
+export type PartyFillContact = z.infer<typeof zPartyFillContact>;
+
 export const CONTACT_PAGE_DEFAULT = 50;
 export const CONTACT_PAGE_MAX = 100;
 

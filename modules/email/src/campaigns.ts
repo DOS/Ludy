@@ -65,6 +65,7 @@ import {
   lintEmailCampaign,
   nextWarmupCap,
   normalizeCampaignSubject,
+  withoutRemoteImages,
 } from './domain/campaigns.ts';
 import { renderEmailTemplate, sampleMergeFields, type MarketingFooterContext } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
@@ -2641,7 +2642,8 @@ export const emailCampaignRenderContext = defineQuery({
           locale: campaign.locale,
           subject: `[TEST] ${subjectTemplate}`,
           preheader: campaign.preheader,
-          blocks,
+          // A test mail of a draft an AI app wrote carries no remote image (a tracking pixel in it would tell a stranger's server when a member opened it): each shows as its description.
+          blocks: campaign.ai_drafted ? withoutRemoteImages(blocks, campaign.locale) : blocks,
         },
         {
           ...baseFields,

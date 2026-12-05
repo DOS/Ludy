@@ -9,7 +9,7 @@ import type { CommandContext } from '@ludy/kernel-runtime';
 // The marker of an accountant's copy in `detail`; an owner's or admin's notice has none.
 const ACCOUNTANT_AUDIENCE = 'accountant';
 
-// The legal entities the connection is for, in a fixed order: the entities of the bank accounts a bank feed connection feeds, or the one entity of an e-invoice provider connection. None when
+// The legal entities the connection is for, in a fixed order: the entities of the bank accounts a bank feed connection feeds, or the one entity of an e-invoice provider connection or of a MISA accounting connection (#6694). None when
 // no account is mapped (the connection was never mapped, or its accounts were unmapped).
 async function connectionEntities(ctx: Pick<CommandContext, 'trx' | 'orgId'>, connectionId: string): Promise<string[]> {
   const feed = await ctx.trx
@@ -24,7 +24,13 @@ async function connectionEntities(ctx: Pick<CommandContext, 'trx' | 'orgId'>, co
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .execute();
-  return [...new Set([...feed, ...einvoice].map((r) => r.legal_entity_id))].sort();
+  const misa = await ctx.trx
+    .selectFrom('ludy_finance.misa_amis_connection')
+    .select('legal_entity_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('channel_connection_id', '=', connectionId)
+    .execute();
+  return [...new Set([...feed, ...einvoice, ...misa].map((r) => r.legal_entity_id))].sort();
 }
 
 interface ConnectionAttentionInput {

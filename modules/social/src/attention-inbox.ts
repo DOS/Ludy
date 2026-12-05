@@ -4,9 +4,8 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { AD_PROVIDERS } from '@ludy/kernel-contract';
+import { AD_PROVIDERS, likePattern, OTHER_MODULE_PROVIDER_PREFIXES } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { likePattern, OTHER_MODULE_PROVIDER_PREFIXES } from './other-module-providers.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EXCERPT = 200;

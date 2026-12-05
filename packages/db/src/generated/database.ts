@@ -4581,6 +4581,7 @@ export interface KernelPartyTable {
   tainted: Generated<boolean>;
   job_title: string | null;
   website: string | null;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.permission_catalog */
