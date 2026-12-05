@@ -20,7 +20,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { bankLineKey } from './domain/bank-rule-key.ts';
-import { mappedAccounts } from './account-number.ts';
+import { mappedAccounts, maskAccountNumber } from './account-number.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -69,9 +69,10 @@ export async function learnFromVoucher(
 ): Promise<{ text?: string; account?: string } | null> {
   if (ctx.actor.type !== 'user') return null;
   const write = async (kind: 'text' | 'account', key: string): Promise<string | undefined> => {
+    const accountMask = kind === 'account' ? maskAccountNumber(key) : null;
     const { rows } = await sql<{ id: string }>`
-      INSERT INTO ludy_finance.bank_party_rule (org_id, legal_entity_id, kind, key_hash, party_id, confirmed_by, confirmed_at, source_voucher_id)
-      VALUES (${ctx.orgId}, ${input.legalEntityId}, ${kind}, ludy_finance.bank_party_rule_hash(${kind}, ${hashed(kind, key)}), ${input.partyId}, ${ctx.actor.type === 'user' ? ctx.actor.userId : null}, ${ctx.now}, ${input.voucherId})
+      INSERT INTO ludy_finance.bank_party_rule (org_id, legal_entity_id, kind, key_hash, account_mask, party_id, confirmed_by, confirmed_at, source_voucher_id)
+      VALUES (${ctx.orgId}, ${input.legalEntityId}, ${kind}, ludy_finance.bank_party_rule_hash(${kind}, ${hashed(kind, key)}), ${accountMask}, ${input.partyId}, ${ctx.actor.type === 'user' ? ctx.actor.userId : null}, ${ctx.now}, ${input.voucherId})
       ON CONFLICT ON CONSTRAINT bank_party_rule_key_uq DO NOTHING
       RETURNING id`.execute(ctx.trx);
     return rows[0]?.id;
@@ -108,7 +109,7 @@ export const bankPartyRulesList = defineQuery({
       .selectFrom('ludy_finance.bank_party_rule as r')
       .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'r.org_id').onRef('p.id', '=', 'r.party_id'))
       .innerJoin('ludy_finance.cash_voucher as v', (join) => join.onRef('v.org_id', '=', 'r.org_id').onRef('v.id', '=', 'r.source_voucher_id'))
-      .select(['r.id', 'r.kind', 'r.party_id', 'p.name as party_name', 'r.confirmed_by', 'r.confirmed_at', 'r.source_voucher_id', 'v.voucher_type', 'v.number'])
+      .select(['r.id', 'r.kind', 'r.account_mask', 'r.party_id', 'p.name as party_name', 'r.confirmed_by', 'r.confirmed_at', 'r.source_voucher_id', 'v.voucher_type', 'v.number'])
       .where('r.org_id', '=', ctx.orgId)
       .where('r.legal_entity_id', '=', legalEntityId)
       .orderBy('r.confirmed_at', 'desc')
@@ -120,6 +121,7 @@ export const bankPartyRulesList = defineQuery({
     return rows.map((r) => ({
       id: r.id,
       kind: r.kind,
+      accountMask: r.account_mask,
       party: { partyId: r.party_id, name: r.party_name },
       confirmedBy: r.confirmed_by ? (names.get(r.confirmed_by) ?? null) : null,
       confirmedAt: r.confirmed_at.toISOString(),

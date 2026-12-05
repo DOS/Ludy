@@ -299,6 +299,7 @@ suite('learned bank line rules (#2402)', () => {
     const actor = { type: 'user' as const, userId: ownerId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
     const erased = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>('kernel.personal_data.erase', { value: 'gamma@example.test' }, { actor, orgId: org.orgId, idempotencyKey: randomUUID() });
     expect(erased.erased).toEqual(expect.arrayContaining([{ column: 'ludy_finance.bank_party_rule.key_hash', rows: 1 }]));
+    expect(erased.erased.some((e) => e.column === 'ludy_finance.bank_party_rule.account_mask')).toBe(false);
     expect((await rules()).some((r) => r.party_id === gamma)).toBe(false);
     // The voucher the rule was learned from stays: the books keep it.
     expect(await admin(async (c) => (await c.query(`SELECT 1 FROM ludy_finance.cash_voucher WHERE party_id = $1`, [gamma])).rowCount)).toBe(1);
@@ -353,13 +354,26 @@ suite('learned bank line rules (#2402)', () => {
     await matchByHand('RA1', '2026-11-24', epsilon, '700000', { kind: 'manual' });
     const mine = (await rules()).filter((r) => r.party_id === epsilon);
     expect(mine.map((r) => r.kind)).toEqual(['account']);
+    expect(mine.map((r) => r.account_mask)).toEqual(['********4455']);
     expect(JSON.stringify(mine)).not.toContain('001122334455');
     expect((await suggestion('RA2')).suggested).toMatchObject({ party: { id: epsilon }, reason: 'account' });
     expect((await suggestion('RA3')).suggested).toBeNull();
-    // The list says what the rule is about, and never the number.
+    // The list says what the rule is about, with the masked tail only, never the full number.
     const item = (await listed()).find((r) => r.party.partyId === epsilon);
-    expect(item).toMatchObject({ kind: 'account', voucher: { code: expect.any(String) } });
+    expect(item).toMatchObject({ kind: 'account', accountMask: '********4455', voucher: { code: expect.any(String) } });
     expect(JSON.stringify(item)).not.toContain('001122334455');
+    // Legacy account rules with account_mask = NULL return accountMask: null.
+    const legacyId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_finance.bank_party_rule (org_id, id, kind, key_hash, account_mask, party_id, source_voucher_id)
+         VALUES ($1, $2, 'account', $3, NULL, $4, $5)`,
+        [org.orgId, legacyId, `k1:${'a'.repeat(64)}`, epsilon, mine[0]!.source_voucher_id],
+      );
+    });
+    const legacyItem = (await listed()).find((r) => r.id === legacyId);
+    expect(legacyItem).toMatchObject({ kind: 'account', accountMask: null });
+    expect((await rpc('bankPartyRules/remove', await tokenFor(owner, { mfa: true }), { id: legacyId })).status).toBe(200);
     // Another org with the same account number suggests nobody: the hash is bound to the org.
     await admin(async (c) => {
       await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Công ty Epsilon Trade')`, [other.orgId, randomUUID()]);
@@ -503,7 +517,12 @@ suite('learned bank line rules (#2402)', () => {
 
     // The account number of 20 digits, typed with spaces, removes exactly the rule learned from it: the erase and the learner build the same key.
     const erased = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>('kernel.personal_data.erase', { value: spaced }, { actor, orgId: org.orgId, idempotencyKey: randomUUID() });
-    expect(erased.erased).toEqual(expect.arrayContaining([{ column: 'ludy_finance.bank_party_rule.key_hash', rows: 1 }]));
+    expect(erased.erased).toEqual(
+      expect.arrayContaining([
+        { column: 'ludy_finance.bank_party_rule.key_hash', rows: 1 },
+        { column: 'ludy_finance.bank_party_rule.account_mask', rows: 1 },
+      ]),
+    );
     expect((await rules()).some((r) => r.party_id === mu)).toBe(false);
     expect((await rules()).some((r) => r.party_id === nu)).toBe(true);
     expect(await others()).toBe(othersBefore);
@@ -521,5 +540,165 @@ suite('learned bank line rules (#2402)', () => {
     // Erasing the same number again finds no rule and says nothing about one.
     const again = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>('kernel.personal_data.erase', { value: digits }, { actor, orgId: org.orgId, idempotencyKey: randomUUID() });
     expect(again.erased.some((e) => e.column === 'ludy_finance.bank_party_rule.key_hash')).toBe(false);
+    expect(again.erased.some((e) => e.column === 'ludy_finance.bank_party_rule.account_mask')).toBe(false);
+  });
+
+  it('sets counterpartyAccountMask on finance.voucher.prepare only for manual non-own counterparty accounts with a party (#6432)', async () => {
+    const kappa = randomUUID();
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Công ty Kappa Trade')`, [org.orgId, kappa]);
+    });
+    expect(
+      (
+        await importLines(
+          org.slug,
+          member,
+          [
+            row('08/12/2026', '510.000', 'RM1', 'GD 61', '001122334466'),
+            row('08/12/2026', '520.000', 'RM2', 'GD 62', '4455667788'),
+            row('08/12/2026', '530.000', 'RM3', 'CK MST 0312345670 TT CONG NO', '9988776655'),
+            row('08/12/2026', '540.000', 'RM4', 'GD 64'),
+          ],
+          'sao-ke-mask-prepare.xlsx',
+        )
+      ).status,
+    ).toBe(200);
+    await refresh();
+
+    const prepareAndGet = async (
+      ref: string,
+      opts: { partyId?: string; account: string; amount: string; matchedBy?: Record<string, unknown> },
+    ) => {
+      const asked = await rpc('inbox/request', await tokenFor(member), {
+        command: 'finance.voucher.record',
+        input: {
+          type: 'bank_debit',
+          date: '2026-12-08',
+          cashAccount: '1121',
+          ...(opts.partyId ? { partyId: opts.partyId } : {}),
+          description: 'Trả tiền hàng',
+          lines: [{ account: opts.account, amount: opts.amount }],
+          bankLineId: lineId[ref],
+          ...(opts.matchedBy ? { matchedBy: opts.matchedBy } : {}),
+        },
+        idempotencyKey: randomUUID(),
+      });
+      expect(asked.status).toBe(200);
+      const proposal = await rpc('inbox/get', await tokenFor(member), { id: asked.body.proposalId });
+      expect(proposal.status).toBe(200);
+      return { proposalId: asked.body.proposalId as string, voucher: proposal.body.voucher as Record<string, unknown> };
+    };
+
+    // 1. Manual + partyId + non-own counterpartyAccount -> masked tail present, never full digits.
+    const manual = await prepareAndGet('RM1', { partyId: kappa, account: '331', amount: '510000', matchedBy: { kind: 'manual' } });
+    expect(manual.voucher.counterpartyAccountMask).toBe('********4466');
+    expect(JSON.stringify(manual.voucher)).not.toContain('001122334466');
+    expect((await rpc('inbox/reject', await tokenFor(adminUser), { id: manual.proposalId })).status).toBe(200);
+
+    // 2. Manual + partyId === null on non-own counterpartyAccount -> omitted.
+    const noParty = await prepareAndGet('RM1', { account: '6422', amount: '510000', matchedBy: { kind: 'manual' } });
+    expect(noParty.voucher.counterpartyAccountMask).toBeUndefined();
+    expect((await rpc('inbox/reject', await tokenFor(adminUser), { id: noParty.proposalId })).status).toBe(200);
+
+    // 3. Org's own account -> omitted.
+    const ownAcc = await prepareAndGet('RM2', { partyId: kappa, account: '331', amount: '520000', matchedBy: { kind: 'manual' } });
+    expect(ownAcc.voucher.counterpartyAccountMask).toBeUndefined();
+
+    // 4. Suggested match -> omitted.
+    const suggested = await prepareAndGet('RM3', { partyId: hoaBinh, account: '331', amount: '530000', matchedBy: { kind: 'suggested', reason: 'tax_code' } });
+    expect(suggested.voucher.counterpartyAccountMask).toBeUndefined();
+
+    // 5. Missing counterpartyAccount -> omitted.
+    const missing = await prepareAndGet('RM4', { partyId: kappa, account: '331', amount: '540000', matchedBy: { kind: 'manual' } });
+    expect(missing.voucher.counterpartyAccountMask).toBeUndefined();
+  });
+
+  it('enforces the account_mask check constraint, never leaks full numbers to audit/activity/outbox/offboarding, and counts account_mask on party erasure (#6432)', async () => {
+    const omicron = randomUUID();
+    const digits = '882244669911';
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, email) VALUES ($1, $2, 'Công ty Omicron Trade', 'omicron@example.test')`,
+        [org.orgId, omicron],
+      );
+    });
+    expect(
+      (await importLines(org.slug, member, [row('09/12/2026', '610.000', 'RL1', 'GD 71', digits)], 'sao-ke-leak-check.xlsx')).status,
+    ).toBe(200);
+    await refresh();
+    const voucher = await matchByHand('RL1', '2026-12-09', omicron, '610000', { kind: 'manual' });
+    const rule = (await rules()).find((r) => r.party_id === omicron && r.kind === 'account');
+    expect(rule).toBeDefined();
+    expect(rule!.account_mask).toBe('********9911');
+
+    // CHECK constraint refuses unmasked numbers on account rules and non-null account_mask on text rules.
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_finance.bank_party_rule (org_id, kind, key_hash, account_mask, party_id, source_voucher_id)
+           VALUES ($1, 'account', $2, $3, $4, $5)`,
+          [org.orgId, `k1:${'b'.repeat(64)}`, digits, omicron, voucher.voucherId],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514', constraint: 'bank_party_rule_account_mask_check' });
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_finance.bank_party_rule (org_id, kind, key_hash, account_mask, party_id, source_voucher_id)
+           VALUES ($1, 'text', $2, '****1234', $3, $4)`,
+          [org.orgId, `k1:${'c'.repeat(64)}`, omicron, voucher.voucherId],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514', constraint: 'bank_party_rule_account_mask_check' });
+
+    // Full counterparty account never appears in audit_event, activity, or outbox_event.
+    for (const table of ['ludy_kernel.audit_event', 'ludy_kernel.activity', 'ludy_kernel.outbox_event']) {
+      const hits = await admin(async (c) => (await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} t WHERE to_jsonb(t)::text LIKE $1`, [`%${digits}%`])).rows[0]?.n);
+      expect(hits, table).toBe(0);
+    }
+
+    // Offboarding snapshot exports account_mask (masked) and omits key_hash, never leaking full digits.
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    try {
+      const workerDb = createDb(workerPool);
+      const workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register({
+        commands: [...kernelCommands, ...financeCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+      });
+      const exported: Array<Record<string, unknown>> = [];
+      await workerRuntime.stream(
+        'kernel.org.export.snapshot',
+        { table: 'finance.bank_party_rule' },
+        { actor: { type: 'system', component: 'org-export' }, orgId: org.orgId },
+        async (raw) => {
+          for (const line of (raw as { lines: string[] }).lines) exported.push(JSON.parse(line) as Record<string, unknown>);
+        },
+      );
+      const exportedRule = exported.find((r) => r.id === rule!.id);
+      expect(exportedRule).toBeDefined();
+      expect(exportedRule!.account_mask).toBe('********9911');
+      expect('key_hash' in exportedRule!).toBe(false);
+      expect(JSON.stringify(exported)).not.toContain(digits);
+    } finally {
+      await workerPool.end();
+    }
+
+    // Erasing by party counts and removes account_mask alongside key_hash.
+    const actor = { type: 'user' as const, userId: ownerId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    const erased = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>(
+      'kernel.personal_data.erase',
+      { value: 'omicron@example.test' },
+      { actor, orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erased.erased).toEqual(
+      expect.arrayContaining([
+        { column: 'ludy_finance.bank_party_rule.key_hash', rows: 1 },
+        { column: 'ludy_finance.bank_party_rule.account_mask', rows: 1 },
+      ]),
+    );
+    expect((await rules()).some((r) => r.party_id === omicron)).toBe(false);
   });
 });

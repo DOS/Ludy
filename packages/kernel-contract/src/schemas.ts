@@ -767,12 +767,14 @@ export const zBankMatchedBy = z.object({
 });
 export type BankMatchedBy = z.infer<typeof zBankMatchedBy>;
 
-// A learned bank-line rule as Settings lists it (#2402): the party its key points at, who confirmed it (their name while they are a
-// member), when, and the voucher whose approval taught it. The key itself is never returned: only its keyed hash is stored.
+// A learned bank-line rule as Settings lists it (#2402, #6432): the party its key points at, the masked counterparty
+// account tail for an account rule (when recorded), who confirmed it (their name while they are a member), when, and the
+// voucher whose approval taught it. The key itself is never returned: only its keyed hash is stored.
 export const BANK_PARTY_RULE_KINDS = ['text', 'account'] as const;
 export const zBankPartyRule = z.object({
   id: zId,
   kind: z.enum(BANK_PARTY_RULE_KINDS),
+  accountMask: z.string().nullable(),
   party: z.object({ partyId: zId, name: z.string() }),
   confirmedBy: z.string().nullable(),
   confirmedAt: z.string(),
@@ -809,6 +811,8 @@ export const zCashVoucherProposal = z.object({
   // How the voucher's party was found when it was made from a bank line (#2385): the matcher's suggestion or the person's
   // own choice, as the server checked it when the voucher was asked for.
   matchedBy: zBankMatchedBy.optional(),
+  // Masked counterparty account tail shown before approval when approving teaches an `account` rule (#6432).
+  counterpartyAccountMask: z.string().regex(/^[*]{4,8}[0-9]{2,4}$/).optional(),
   // The warnings the server raised when the voucher was asked for (#2419): an unusual amount of a payment. Absent when
   // there is none; an anomaly flag keeps the proposal out of a bulk approval, as on an invoice (#2380).
   checks: z.array(zCheck).max(10).optional(),

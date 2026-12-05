@@ -1371,6 +1371,7 @@ export interface FinanceBankPartyRuleTable {
   confirmed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   source_voucher_id: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  account_mask: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.cash_forecast_item */

@@ -53,6 +53,7 @@ describe('personal-data registry: legal entities (#1312)', () => {
 describe('personal-data registry: bank rules and extraction results (#2484)', () => {
   it('registers the learned rule key as a keyed hash found by no probe', () => {
     expect(entries['ludy_finance.bank_party_rule.key_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_finance.bank_party_rule.account_mask']).toMatchObject({ kind: 'other', handling: 'erase' });
   });
 
   it('registers the proposal payload as a record found by counts only, and says what is counted (#6389)', () => {
