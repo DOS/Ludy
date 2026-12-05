@@ -138,9 +138,16 @@ describe('protected-path detection (G6)', () => {
       'apps/desktop/src/smoke.ts',
       'apps/desktop/src/pkce.ts',
       'apps/desktop/src/prefs.ts',
+      'apps/desktop/src/redact.ts',
+      'apps/desktop/src/connect-url.ts',
+      'apps/desktop/src/session-check.ts',
+      'apps/desktop/src/squirrel.ts',
       'apps/desktop/src/capture/preload.cjs',
       'apps/desktop/src/capture/ui-bundle.ts',
       'apps/desktop/src/capture/session-handlers.ts',
+      'apps/desktop/src/capture/recording-store.ts',
+      'apps/desktop/src/capture/recording-sweep.ts',
+      'apps/desktop/native/ludy-wasapi-loopback.cpp',
       'apps/desktop/entitlements/darwin.plist',
       'apps/desktop/entitlements/darwin-helper.plist',
       'apps/desktop/scripts/package.mjs',
@@ -149,6 +156,8 @@ describe('protected-path detection (G6)', () => {
       'apps/desktop/scripts/macos-signing.mjs',
       'apps/desktop/scripts/build.mjs',
       'apps/desktop/scripts/fuses.mjs',
+      'apps/desktop/scripts/build-native.mjs',
+      'apps/desktop/scripts/smoke-windows.mjs',
       'apps/web/src/auth/login.tsx',
       'supabase/migrations/20261016000000_crove_finance_add_column.sql',
       'supabase/shared-variants/20261015120000_crove_kernel_revoke_temp.sql',
@@ -164,6 +173,23 @@ describe('protected-path detection (G6)', () => {
     ]);
     expect(classify(['apps/desktop/src/prefs.ts'])).toEqual([
       { path: 'apps/desktop/src/prefs.ts', reason: 'desktop credential, config, and update trust boundary' },
+    ]);
+    expect(classify(['apps/desktop/src/redact.ts', 'apps/desktop/src/connect-url.ts', 'apps/desktop/src/session-check.ts', 'apps/desktop/src/squirrel.ts'])).toEqual([
+      { path: 'apps/desktop/src/redact.ts', reason: 'desktop credential, config, and update trust boundary' },
+      { path: 'apps/desktop/src/connect-url.ts', reason: 'desktop credential, config, and update trust boundary' },
+      { path: 'apps/desktop/src/session-check.ts', reason: 'desktop credential, config, and update trust boundary' },
+      { path: 'apps/desktop/src/squirrel.ts', reason: 'desktop credential, config, and update trust boundary' },
+    ]);
+    expect(classify(['apps/desktop/src/capture/recording-store.ts', 'apps/desktop/src/capture/recording-sweep.ts'])).toEqual([
+      { path: 'apps/desktop/src/capture/recording-store.ts', reason: 'desktop capture preload, session permission, store/sweep, and local UI trust boundary' },
+      { path: 'apps/desktop/src/capture/recording-sweep.ts', reason: 'desktop capture preload, session permission, store/sweep, and local UI trust boundary' },
+    ]);
+    expect(classify(['apps/desktop/native/ludy-wasapi-loopback.cpp'])).toEqual([
+      { path: 'apps/desktop/native/ludy-wasapi-loopback.cpp', reason: 'desktop native Win32 WASAPI loopback helper' },
+    ]);
+    expect(classify(['apps/desktop/scripts/build-native.mjs', 'apps/desktop/scripts/smoke-windows.mjs'])).toEqual([
+      { path: 'apps/desktop/scripts/build-native.mjs', reason: 'desktop build and installer packaging' },
+      { path: 'apps/desktop/scripts/smoke-windows.mjs', reason: 'desktop build and installer packaging' },
     ]);
     expect(classify(['apps/extension/src/auth.ts'])).toEqual([
       { path: 'apps/extension/src/auth.ts', reason: 'authentication' },
@@ -235,6 +261,8 @@ describe('protected-path detection (G6)', () => {
       'e2e/playwright-report/index.html',
       'docs/playwright.config.md',
       'apps/desktop/src/tray-model.ts',
+      'apps/desktop/src/capture/controller.ts',
+      'apps/desktop/src/capture/ui/styles.css',
       'apps/desktop/test/config.test.ts',
       'apps/desktop/README.md',
       'apps/extension/src/popup.ts',
