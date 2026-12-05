@@ -722,7 +722,12 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
     expect(full.leftOut).toEqual([]);
     expect(full.lastSeq).toBe(3);
 
-    // Non-recorder cannot read the plan.
+    // Non-reader sees MEETING_NOT_FOUND, and even a reader who is not the recorder gets FORBIDDEN.
+    await refusedWith(
+      () => appRuntime.query('meetings.live.assemble_plan', { meetingId }, { actor: userActor('attendee'), orgId }),
+      'MEETING_NOT_FOUND',
+    );
+    await rows('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), meetingId, userIds.get('attendee')]);
     await refusedWith(
       () => appRuntime.query('meetings.live.assemble_plan', { meetingId }, { actor: userActor('attendee'), orgId }),
       'FORBIDDEN',
