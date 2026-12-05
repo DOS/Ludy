@@ -2,8 +2,13 @@
 // An ad flight on the Social calendar (ads W5, issue #6491): the chip drawn on each day a campaign covers, beside the date notes. A plan (a draft, or a request waiting for
 // approval) is dashed; a launch going or running is solid. The state is always in words, never colour alone, and a draft the AI coworker made says so. It links to the Campaigns
 // screen, where the campaign is edited, approved and launched: the calendar changes nothing.
+// The day's dialog also lists the day's flights and offers the two ways to plan one from that day (W5 slice 2, issue #6575): a new plan that starts that day, and the
+// AI coworker asked for a draft for it. Both only open the Campaigns screen; nothing is saved, approved or launched from the calendar.
 import { Link } from '@tanstack/react-router';
+import { useId } from 'react';
 import { useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
+import { buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { flightIsCoworkerDraft, flightIsPlan, type Flight } from '../lib/social-flights.ts';
@@ -31,5 +36,61 @@ export function FlightChip({ slug, flight }: { slug: string; flight: Flight }) {
     >
       {flight.name} · {state}
     </Link>
+  );
+}
+
+// One flight of the day in the day's dialog: its name linking to the draft, its state in words (the AI coworker's draft says so), the dates and the budget.
+function FlightRow({ slug, flight }: { slug: string; flight: Flight }) {
+  const t = useTranslations('social.calendarFlights');
+  const f = useFormat();
+  const mine = flightIsCoworkerDraft(flight);
+  return (
+    <li data-testid="day-flight" data-state={flight.state} className="space-y-1 rounded-lg border p-2.5">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-2">
+        <Link to="/o/$slug/ads/campaigns" params={{ slug }} search={{ draft: flight.draftId }} className="min-w-0 flex-1 truncate text-sm text-foreground hover:underline">
+          {flight.name}
+        </Link>
+        <Badge variant={mine ? 'proposal' : flightIsPlan(flight.state) ? 'outline' : 'success'}>{mine ? t('state.aiDraft') : t(`state.${flight.state}`)}</Badge>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {t('period', { from: f.date(flight.startOn), to: f.date(flight.endOn) })}
+        {flight.dailyBudget !== null && flight.currency !== null ? ` · ${t('budget', { amount: f.money(flight.dailyBudget, flight.currency) })}` : ''}
+      </p>
+    </li>
+  );
+}
+
+// The ads part of a day's dialog: the flights that cover the day, and (for a day not yet past) a new plan from that day and, with AI on, the AI coworker asked for a draft
+// for it. A past day offers no plan: nothing is planned into the past, as for posts.
+export function FlightDaySection({ slug, day, flights, past, aiOn }: { slug: string; day: string; flights: readonly Flight[]; past: boolean; aiOn: boolean }) {
+  const t = useTranslations('social.calendarFlights');
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} data-testid="day-flights" className="space-y-2">
+      <h4 id={headingId} className="text-xs font-medium text-muted-foreground">
+        {t('dayTitle')}
+      </h4>
+      {flights.length === 0 ? (
+        <p className="text-sm text-subtle-foreground">{t('dayNone')}</p>
+      ) : (
+        <ul className="space-y-2">
+          {flights.map((fl) => (
+            <FlightRow key={`${fl.draftId}:${fl.launchId ?? ''}`} slug={slug} flight={fl} />
+          ))}
+        </ul>
+      )}
+      {!past && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Link to="/o/$slug/ads/campaigns" params={{ slug }} search={{ start: day }} data-testid="day-flight-new" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+            {t('dayPlan')}
+          </Link>
+          {aiOn && (
+            <Link to="/o/$slug/ads/campaigns" params={{ slug }} search={{ start: day, ask: true }} data-testid="day-flight-ask" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+              {t('dayAsk')}
+            </Link>
+          )}
+        </div>
+      )}
+    </section>
   );
 }

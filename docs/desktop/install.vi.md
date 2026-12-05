@@ -98,7 +98,15 @@ Màu sắc biểu tượng:
 - Xanh lá: đã đăng nhập
 - Đỏ (có chấm trắng khi ghi): đang ghi âm cuộc họp (nếu máy chủ bật tính năng)
 - Xanh dương: đã tải xong bản cập nhật, sẵn sàng khởi động lại
-- Đỏ trơn: có lỗi (cấu hình sai, đăng nhập bị từ chối, hoặc kiểm tra cập nhật lỗi)
+- Đỏ trơn: có lỗi (cấu hình sai, đăng nhập bị từ chối, không đăng ký được phím tắt Lưu nhanh, hoặc kiểm tra cập nhật lỗi)
+
+## 5. Cài đặt, Thông báo trên máy tính và Lưu nhanh
+
+Mở **Cài đặt...** từ menu khay hệ thống (Windows) hoặc thanh menu (macOS) sau khi đăng nhập. Thiết lập được lưu riêng cho từng tài khoản và tổ chức trong tệp `prefs.json` cùng thư mục dữ liệu người dùng; cả Thông báo trên máy tính và phím tắt Lưu nhanh đều mặc định **tắt** cho tới khi bạn bật.
+
+- **Thông báo trên máy tính:** khi bật, ứng dụng kiểm tra mỗi 45 giây khi chạy ở khay hệ thống và hiện thông báo hệ điều hành khi có tin nhắn khách hàng, đề xuất chờ duyệt hoặc biên bản cuộc họp mới. Nội dung thông báo không hiển thị tên khách hàng hay dữ liệu nhạy cảm; bấm vào thông báo để mở thẳng trang tương ứng trên trình duyệt, hoặc bấm **Mở cài đặt thông báo trên web** để chỉnh chi tiết trên Ludy web.
+- **Lưu nhanh (Quick Add):** mở từ menu **Lưu nhanh...** trên khay hệ thống hoặc bằng phím tắt toàn cục (mặc định `Ctrl+Shift+L` trên Windows, `Cmd+Shift+L` trên macOS; có thể đổi sang tổ hợp phím khác trong **Cài đặt...**). Cửa sổ cho phép tạo **Ghi chú riêng tư** hoặc **Việc cần làm** và chỉ gửi lên máy chủ khi bạn bấm **Lưu vào Ludy** (không lưu bản nháp ngoại tuyến trên máy).
+- **Cấp lại quyền cho phiên cũ:** nếu bạn đăng nhập từ phiên bản cũ chưa có quyền `notifications` hoặc `notes`, ứng dụng sẽ hiện nhắc **Kết nối lại để cấp quyền** trong Cài đặt hoặc trên khay hệ thống để bạn xác nhận một lần qua trình duyệt.
 
 ## Mã đăng nhập được lưu ở đâu
 

@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 11A (S11-1, #6513): Org holiday & compensatory workday calendar panel and
+// annual 200h/300h overtime cap setting + employee YTD tracker rendered inside /hr/attendance.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useState, type FormEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  HR_HOLIDAY_OVERRIDE_KINDS,
+  HR_OVERTIME_ANNUAL_CAP_OPTIONS,
+  vietnamToday,
+  type HrHolidayOverrideKind,
+  type HrOvertimeAnnualCapHours,
+} from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { useFormat } from '../i18n/provider.tsx';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
+
+const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
+const PHONE_INPUT_TARGET = 'max-md:min-h-11';
+
+export interface HrHolidayCalendarPanelProps {
+  legalEntityId: string;
+  year: number;
+  onChanged?: () => void;
+}
+
+export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHolidayCalendarPanelProps) {
+  const t = useTranslations('hrAttendance.holidayCalendar');
+  const f = useFormat();
+  const [overrideDate, setOverrideDate] = useState(() => vietnamToday(new Date()));
+  const [kind, setKind] = useState<HrHolidayOverrideKind>('holiday');
+  const [label, setLabel] = useState('');
+  const [note, setNote] = useState('');
+
+  const q = useQuery({
+    ...orpc.hr.attendance.holidays.list.queryOptions({
+      input: { year, ...(legalEntityId ? { legalEntityId } : {}) },
+    }),
+    ...ONCE,
+  });
+
+  const invalidate = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.self.key() }),
+    ]);
+    onChanged?.();
+  };
+
+  const upsertMut = useMutation({
+    mutationFn: () =>
+      client.hr.attendance.holidays.upsert({
+        ...(legalEntityId ? { legalEntityId } : {}),
+        overrideDate,
+        kind,
+        label: label.trim(),
+        ...(note.trim() ? { note: note.trim() } : {}),
+      }),
+    onSuccess: async () => {
+      setLabel('');
+      setNote('');
+      await invalidate();
+    },
+  });
+
+  const deleteMut = useMutation({
+    mutationFn: (overrideId: string) => client.hr.attendance.holidays.delete({ overrideId }),
+    onSuccess: invalidate,
+  });
+
+  const canSave = overrideDate !== '' && label.trim().length > 0 && !upsertMut.isPending;
+
+  const handleSubmit = (ev: FormEvent) => {
+    ev.preventDefault();
+    if (!canSave) return;
+    upsertMut.mutate();
+  };
+
+  const holidays = q.data?.holidays ?? [];
+  const overrides = q.data?.overrides ?? [];
+  const overrideById = new Map(overrides.map((o) => [o.id, o]));
+
+  return (
+    <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-holiday-calendar">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold text-foreground">{t('title', { year: String(year) })}</h2>
+          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+        </div>
+        <Badge variant="outline" data-testid="hr-holiday-override-count">
+          {t('overrideCountBadge', { count: String(overrides.length) })}
+        </Badge>
+      </div>
+
+      <form onSubmit={handleSubmit} className="grid gap-3 sm:grid-cols-4" data-testid="hr-holiday-override-form">
+        <div className="space-y-1">
+          <Label htmlFor="hr-holiday-date" className="text-xs text-muted-foreground">
+            {t('dateLabel')}
+          </Label>
+          <Input
+            id="hr-holiday-date"
+            type="date"
+            value={overrideDate}
+            onChange={(ev) => setOverrideDate(ev.target.value)}
+            className={PHONE_INPUT_TARGET}
+            data-testid="hr-holiday-date"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-holiday-kind" className="text-xs text-muted-foreground">
+            {t('kindLabel')}
+          </Label>
+          <NativeSelect
+            id="hr-holiday-kind"
+            value={kind}
+            onChange={(ev) => setKind(ev.target.value as HrHolidayOverrideKind)}
+            className={`w-full ${PHONE_SELECT_TARGET}`}
+            data-testid="hr-holiday-kind"
+          >
+            {HR_HOLIDAY_OVERRIDE_KINDS.map((k) => (
+              <NativeSelectOption key={k} value={k}>
+                {t(`kinds.${k}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-holiday-label" className="text-xs text-muted-foreground">
+            {t('nameLabel')}
+          </Label>
+          <Input
+            id="hr-holiday-label"
+            value={label}
+            maxLength={120}
+            placeholder={t('namePlaceholder')}
+            onChange={(ev) => setLabel(ev.target.value)}
+            className={PHONE_INPUT_TARGET}
+            data-testid="hr-holiday-label"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="hr-holiday-note" className="text-xs text-muted-foreground">
+            {t('noteLabel')}
+          </Label>
+          <div className="flex gap-2">
+            <Input
+              id="hr-holiday-note"
+              value={note}
+              maxLength={300}
+              placeholder={t('notePlaceholder')}
+              onChange={(ev) => setNote(ev.target.value)}
+              className={`flex-1 ${PHONE_INPUT_TARGET}`}
+              data-testid="hr-holiday-note"
+            />
+            <Button
+              type="submit"
+              disabled={!canSave}
+              loading={upsertMut.isPending}
+              className={PHONE_TARGET}
+              data-testid="hr-holiday-save"
+            >
+              {t('saveBtn')}
+            </Button>
+          </div>
+        </div>
+      </form>
+
+      {upsertMut.error && <ErrorText>{errorMessage(upsertMut.error)}</ErrorText>}
+      {deleteMut.error && <ErrorText>{errorMessage(deleteMut.error)}</ErrorText>}
+      {q.error && <ErrorText>{errorMessage(q.error)}</ErrorText>}
+
+      {q.isLoading ? (
+        <TableSkeleton columns={4} rows={3} />
+      ) : holidays.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t('empty')}</p>
+      ) : (
+        <DataTable head={[t('colDate'), t('colName'), t('colKind'), t('colActions')]}>
+          {holidays.map((item) => {
+            const ov = item.overrideId ? overrideById.get(item.overrideId) : undefined;
+            return (
+              <TableRow key={`${item.date}:${item.kind}:${item.overrideId ?? 'stat'}`} data-testid="hr-holiday-row">
+                <TableCell className="tabular-nums font-medium">{f.date(item.date)}</TableCell>
+                <TableCell>
+                  <div className="font-medium text-foreground">{item.name}</div>
+                  {(item.note ?? ov?.note) && <div className="text-xs text-muted-foreground">{item.note ?? ov?.note}</div>}
+                </TableCell>
+                <TableCell>
+                  <Badge variant={item.kind === 'compensatory_workday' ? 'warning' : item.source !== 'statutory' ? 'brand' : 'secondary'}>
+                    {item.source !== 'statutory' ? t(`kinds.${item.kind}`) : t('statutoryBadge')}
+                  </Badge>
+                </TableCell>
+                <TableCell>
+                  {item.source !== 'statutory' && item.overrideId && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className={PHONE_TARGET}
+                      loading={deleteMut.isPending && deleteMut.variables === item.overrideId}
+                      onClick={() => deleteMut.mutate(item.overrideId!)}
+                      data-testid={`hr-holiday-delete-${item.overrideId}`}
+                    >
+                      {t('deleteBtn')}
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </DataTable>
+      )}
+    </Card>
+  );
+}
+
+export interface HrAnnualOvertimeCapPanelProps {
+  legalEntityId: string;
+  year: number;
+  onChanged?: () => void;
+}
+
+export function HrAnnualOvertimeCapPanel({ legalEntityId, year, onChanged }: HrAnnualOvertimeCapPanelProps) {
+  const t = useTranslations('hrAttendance.annualOvertimeCap');
+
+  const settingsQ = useQuery({
+    ...orpc.hr.overtimeRequests.settings.get.queryOptions({ input: {} }),
+    ...ONCE,
+  });
+
+  const ytdQ = useQuery({
+    ...orpc.hr.overtimeRequests.ytdSummary.queryOptions({
+      input: { year: String(year), ...(legalEntityId ? { legalEntityId } : {}) },
+    }),
+    ...ONCE,
+  });
+
+  const setCapMut = useMutation({
+    mutationFn: (annualCapHours: HrOvertimeAnnualCapHours) =>
+      client.hr.overtimeRequests.settings.set({ annualCapHours }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.hr.overtimeRequests.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.hr.self.key() }),
+      ]);
+      onChanged?.();
+    },
+  });
+
+  const activeCap: HrOvertimeAnnualCapHours =
+    ytdQ.data?.annualCapHours ?? settingsQ.data?.annualCapHours ?? 200;
+  const rows = ytdQ.data?.employees ?? [];
+
+  return (
+    <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-ot-cap-card">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-foreground">{t('title', { year: String(year) })}</h2>
+          <p className="text-sm text-muted-foreground">{t('subtitle', { cap: String(activeCap) })}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Label htmlFor="hr-ot-annual-cap-select" className="text-xs text-muted-foreground">
+            {t('capLabel')}
+          </Label>
+          <NativeSelect
+            id="hr-ot-annual-cap-select"
+            value={String(activeCap)}
+            disabled={setCapMut.isPending}
+            onChange={(ev) => {
+              const nextCap = Number(ev.target.value) === 300 ? 300 : 200;
+              if (nextCap !== activeCap) {
+                setCapMut.mutate(nextCap);
+              }
+            }}
+            className={PHONE_SELECT_TARGET}
+            data-testid="hr-ot-annual-cap-select"
+          >
+            {HR_OVERTIME_ANNUAL_CAP_OPTIONS.map((cap) => (
+              <NativeSelectOption key={cap} value={String(cap)}>
+                {t(`capOptions.${cap}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+      </div>
+
+      {setCapMut.error && <ErrorText>{errorMessage(setCapMut.error)}</ErrorText>}
+      {ytdQ.error && <ErrorText>{errorMessage(ytdQ.error)}</ErrorText>}
+
+      {ytdQ.isLoading ? (
+        <TableSkeleton columns={5} rows={2} />
+      ) : rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground" data-testid="hr-ot-ytd-empty">
+          {t('empty', { year: String(year) })}
+        </p>
+      ) : (
+        <DataTable head={[t('colEmployee'), t('colApproved'), t('colPending'), t('colYtdTotal'), t('colStatus')]}>
+          {rows.map((emp) => {
+            const barWidth = Math.min(100, Math.max(0, Math.round(emp.percentOfCap)));
+            const pendingHours = money(emp.ytdActiveHours).minus(emp.ytdApprovedHours).toDecimalPlaces(2).toString();
+            return (
+              <TableRow key={emp.employeeId} data-testid={`hr-ot-ytd-row-${emp.employeeId}`}>
+                <TableCell className="font-medium text-foreground">{emp.employeeName}</TableCell>
+                <TableCell className="tabular-nums">{t('hoursUnit', { hours: emp.ytdApprovedHours })}</TableCell>
+                <TableCell className="tabular-nums">{t('hoursUnit', { hours: pendingHours })}</TableCell>
+                <TableCell>
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium tabular-nums">
+                      {t('ytdProgress', {
+                        hours: emp.ytdActiveHours,
+                        cap: String(activeCap),
+                        percent: String(emp.percentOfCap),
+                      })}
+                    </div>
+                    <div className="h-1.5 w-28 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className={
+                          emp.exceedsAnnualCap
+                            ? 'h-full bg-destructive'
+                            : emp.nearAnnualCap
+                              ? 'h-full bg-warning'
+                              : 'h-full bg-primary'
+                        }
+                        style={{ width: `${barWidth}%` }}
+                      />
+                    </div>
+                  </div>
+                </TableCell>
+                <TableCell>
+                  {emp.exceedsAnnualCap ? (
+                    <Badge variant="destructive" data-testid="hr-ot-ytd-exceeded-badge">
+                      {t('statusExceeded')}
+                    </Badge>
+                  ) : emp.nearAnnualCap ? (
+                    <Badge variant="warning" data-testid="hr-ot-ytd-near-badge">
+                      {t('statusNearCap')}
+                    </Badge>
+                  ) : (
+                    <Badge variant="secondary">{t('statusOk')}</Badge>
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </DataTable>
+      )}
+    </Card>
+  );
+}
