@@ -14381,6 +14381,8 @@ export const vi = {
         account: 'Gợi ý khớp: số tài khoản đối tác đã khớp với đối tượng này ở lần duyệt trước',
         name: 'Gợi ý khớp: tên đối tượng có trong nội dung chuyển khoản',
         balance: 'Gợi ý khớp: số tiền bằng công nợ còn mở của đối tượng',
+        invoiceAmount: 'Gợi ý khớp: số tiền bằng đúng hóa đơn {number} còn mở của đối tượng, dù nội dung không ghi số hóa đơn',
+        invoicesSum: 'Gợi ý khớp: số tiền bằng tổng của vài hóa đơn còn mở của đối tượng',
         none: 'Chưa rõ cách khớp',
       },
       look: {
@@ -30273,6 +30275,8 @@ export const vi = {
       learned: 'theo quy tắc đã học',
       name: 'khớp tên đối tượng',
       balance: 'khớp số dư công nợ',
+      invoice_amount: 'số tiền bằng một hóa đơn còn mở',
+      invoices_sum: 'số tiền bằng tổng vài hóa đơn còn mở',
     },
   },
 } as const;
