@@ -39,27 +39,43 @@ vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['kernel', 'crm', 'meetings'] }),
 }));
 
-vi.mock('../src/lib/recording-controller.ts', () => ({
-  getRecorderSnapshot: () => ({
+vi.mock('../src/lib/recording-controller.ts', () => {
+  let cachedSnapshot = {
     phase: testState.phase,
-    error: null,
-    busyId: null,
+    error: null as string | null,
+    busyId: null as string | null,
     withVideo: false,
-    slug: 'acme',
+    slug: 'acme' as string | null,
     meetingId: testState.meetingId,
-    stream: null,
-  }),
-  subscribeRecorder: () => () => undefined,
-  recorderElapsedMs: () => testState.elapsedMs,
-  isOwnRecording: () => false,
-  clearRecorderError: vi.fn(),
-  startRecording: vi.fn(),
-  pauseOrResume: vi.fn(),
-  stop: () => {
-    testState.stopCalls += 1;
-  },
-  uploadRecording: vi.fn(),
-}));
+    stream: null as MediaStream | null,
+  };
+  return {
+    getRecorderSnapshot: () => {
+      if (cachedSnapshot.phase !== testState.phase || cachedSnapshot.meetingId !== testState.meetingId) {
+        cachedSnapshot = {
+          phase: testState.phase,
+          error: null,
+          busyId: null,
+          withVideo: false,
+          slug: 'acme',
+          meetingId: testState.meetingId,
+          stream: null,
+        };
+      }
+      return cachedSnapshot;
+    },
+    subscribeRecorder: () => () => undefined,
+    recorderElapsedMs: () => testState.elapsedMs,
+    isOwnRecording: () => false,
+    clearRecorderError: vi.fn(),
+    startRecording: vi.fn(),
+    pauseOrResume: vi.fn(),
+    stop: () => {
+      testState.stopCalls += 1;
+    },
+    uploadRecording: vi.fn(),
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -233,7 +249,7 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={testState.queryClient}>
-          <IntlProvider locale={locale} messages={catalog(locale)}>
+          <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
             {node}
           </IntlProvider>
         </QueryClientProvider>,
