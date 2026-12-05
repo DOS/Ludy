@@ -966,7 +966,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       AUTH_SESSION_CHECK: 'off',
       MIGRATIONS_DIR: MIGRATIONS,
       WEB_DIST: '/nonexistent',
-      PUBLIC_URL: 'http://localhost:8080/',
+      PUBLIC_URL: 'https://localhost:8443/',
     });
     const registry = {
       commands: [...kernelCommands, ...projectsCommands],
@@ -1092,7 +1092,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
       AUTH_SESSION_CHECK: 'off',
       MIGRATIONS_DIR: MIGRATIONS,
       WEB_DIST: '/nonexistent',
-      PUBLIC_URL: 'http://localhost:8080/',
+      PUBLIC_URL: 'https://localhost:8443/',
     });
     const edgeApp = createHttpApp({
       config,
@@ -1117,12 +1117,12 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const postPortal = async (
       path: string,
       body: unknown,
-      opts: { cookie?: string; sessionHeader?: string; https?: boolean } = {},
+      opts: { cookie?: string; sessionHeader?: string; spoofProto?: 'http' | 'https' } = {},
     ) => {
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       if (opts.cookie) headers.cookie = opts.cookie;
       if (opts.sessionHeader) headers[PORTAL_SESSION_HEADER] = opts.sessionHeader;
-      if (opts.https) headers['x-forwarded-proto'] = 'https';
+      if (opts.spoofProto) headers['x-forwarded-proto'] = opts.spoofProto;
       return edgeApp.request(`/api/projects/portal${path}`, {
         method: 'POST',
         headers,
@@ -1256,7 +1256,8 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(postLockReal.headers.get('set-cookie')).toBeNull();
     expect(await postLockReal.text()).toBe(unlistedVerifyText);
 
-    // Issue fresh OTP, verify over HTTPS, receive HttpOnly Secure SameSite=Lax cookie AND split-origin sessionToken.
+    // Issue fresh OTP, verify with PUBLIC_URL=https:// even under spoofed x-forwarded-proto: http (#6284),
+    // and receive HttpOnly Secure SameSite=Lax cookie AND split-origin sessionToken.
     expect((await postPortal('/otp/request', { token: otpLink.token, email: allowedEmail })).status).toBe(200);
     await drainMails();
     expect(sentMails).toHaveLength(2);
@@ -1266,7 +1267,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const okVerify = await postPortal(
       '/otp/verify',
       { token: otpLink.token, email: allowedEmail, code: code2 },
-      { https: true },
+      { spoofProto: 'http' },
     );
     expect(okVerify.status).toBe(200);
     const okVerifyJson = (await okVerify.json()) as { verified: boolean; sessionToken?: string };
@@ -1607,16 +1608,52 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     expect(fb201.status).toBe(429);
     expect(await fb201.json()).toMatchObject({ code: 'PORTAL_FEEDBACK_LIMIT' });
 
-    // Nightly keeping cleanup prunes old (>24h) portal_otp rows even when `projects` is toggled off.
+    // Nightly keeping cleanup prunes old (>24h) expired AND invalidated-only portal_otp rows using the dedicated
+    // sweep indexes (#6284) even when `projects` is toggled off, while keeping active fresh OTP rows untouched.
+    const idxRows = await sqlAdmin<{ idx: string; is_partial: boolean; valid: boolean }>(
+      `SELECT c.relname AS idx, i.indpred IS NOT NULL AS is_partial, i.indisvalid AS valid
+       FROM pg_catalog.pg_index i
+       JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+       JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+       WHERE n.nspname = 'ludy_projects'
+         AND t.relname = 'portal_otp'
+         AND c.relname IN ('portal_otp_expires_cleanup_idx', 'portal_otp_invalidated_cleanup_idx')
+       ORDER BY c.relname ASC`,
+    );
+    expect(idxRows.rows).toEqual([
+      { idx: 'portal_otp_expires_cleanup_idx', is_partial: false, valid: true },
+      { idx: 'portal_otp_invalidated_cleanup_idx', is_partial: true, valid: true },
+    ]);
+
     await sqlAdmin(
       `UPDATE ludy_projects.portal_otp SET created_at = now() - interval '3 days', expires_at = now() - interval '2 days'
        WHERE org_id = $1 AND portal_link_id = $2`,
       [orgId, otpLink.link.id],
     );
+    // Insert one invalidated-only due row (future expires_at, past invalidated_at) and one fresh active row.
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.portal_otp (org_id, portal_link_id, email, email_hash, ip_hash, otp_sha256, expires_at, invalidated_at, created_at)
+       VALUES
+         ($1, $2, 'invalidated-old@acme.test', $3, $4, NULL, now() + interval '1 day', now() - interval '2 days', now() - interval '2 days'),
+         ($1, $2, 'active-fresh@acme.test', $5, $4, NULL, now() + interval '10 minutes', NULL, now())`,
+      [
+        orgId,
+        otpLink.link.id,
+        sha256Hex('invalidated-old@acme.test'),
+        sha256Hex('127.0.0.1'),
+        sha256Hex('active-fresh@acme.test'),
+      ],
+    );
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['projects']::text[] WHERE org_id = $1`, [orgId]);
     try {
       const cleanupRes = await sweepPortalOtpCleanup({ workerDb, runtime: workerRuntime });
-      expect(cleanupRes.deleted).toBeGreaterThanOrEqual(2);
+      expect(cleanupRes.deleted).toBeGreaterThanOrEqual(3);
+      const remainingOtp = await sqlAdmin<{ email: string }>(
+        `SELECT email FROM ludy_projects.portal_otp WHERE org_id = $1 AND portal_link_id = $2`,
+        [orgId, otpLink.link.id],
+      );
+      expect(remainingOtp.rows.map((r) => r.email)).toEqual(['active-fresh@acme.test']);
     } finally {
       await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`, [orgId]);
     }
