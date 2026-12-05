@@ -104,7 +104,6 @@ export function canEditEnvelopeCadence(input: {
   currentUserId: string | null | undefined;
   createdBy: string | null | undefined;
   status: SignEnvelopeStatus;
-  sourceKind?: string | null | undefined;
 }): boolean {
   if (input.status !== 'draft' && input.status !== 'sent' && input.status !== 'in_progress') {
     return false;

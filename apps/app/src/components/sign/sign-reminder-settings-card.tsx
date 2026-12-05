@@ -149,21 +149,29 @@ export function SignReminderSettingsView({
       return;
     }
     setValidationError(null);
-    await onSave({
-      autoRemindEnabled: shown.autoRemindEnabled,
-      firstReminderDays: validation.value.firstDays,
-      repeatEveryDays: validation.value.repeatDays,
-      maxReminders: validation.value.maxCount,
-      defaultReminderNote: validation.value.note,
-    });
-    clearDrafts();
+    try {
+      await onSave({
+        autoRemindEnabled: shown.autoRemindEnabled,
+        firstReminderDays: validation.value.firstDays,
+        repeatEveryDays: validation.value.repeatDays,
+        maxReminders: validation.value.maxCount,
+        defaultReminderNote: validation.value.note,
+      });
+      clearDrafts();
+    } catch {
+      // Mutation errors are surfaced via saveError and toast.
+    }
   };
 
   const handleConfirmReset = async () => {
     if (!canEdit || !onReset || busy) return;
-    await onReset();
-    clearDrafts();
-    setConfirmResetOpen(false);
+    try {
+      await onReset();
+      clearDrafts();
+      setConfirmResetOpen(false);
+    } catch {
+      // Mutation errors are surfaced via resetError and toast.
+    }
   };
 
   return (

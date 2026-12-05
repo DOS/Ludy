@@ -101,9 +101,8 @@ const SAMPLE_ORG_SETTINGS: SignReminderSettings = {
   updatedAt: '2026-12-05T08:00:00.000Z',
 };
 
-const SAMPLE_EMAIL_SIGNER: SignSignerRecord = {
+const SAMPLE_EMAIL_SIGNER = {
   id: '01900000-0000-7000-8000-000000000801',
-  roleKey: 'signer_1',
   routingOrder: 1,
   signerRole: 'signer',
   roleLabel: 'Ben A',
@@ -128,9 +127,9 @@ const SAMPLE_EMAIL_SIGNER: SignSignerRecord = {
   consentAcceptedAt: null,
   createdAt: '2026-12-01T00:00:00.000Z',
   updatedAt: '2026-12-04T09:00:00.000Z',
-};
+} satisfies SignSignerRecord;
 
-const SAMPLE_STALLED_SIGNER: SignSignerRecord = {
+const SAMPLE_STALLED_SIGNER = {
   ...SAMPLE_EMAIL_SIGNER,
   id: '01900000-0000-7000-8000-000000000802',
   routingOrder: 2,
@@ -140,9 +139,9 @@ const SAMPLE_STALLED_SIGNER: SignSignerRecord = {
   status: 'viewed',
   autoReminderCount: 3,
   lastAutoRemindedAt: '2026-12-04T10:00:00.000Z',
-};
+} satisfies SignSignerRecord;
 
-const SAMPLE_LINK_SIGNER: SignSignerRecord = {
+const SAMPLE_LINK_SIGNER = {
   ...SAMPLE_EMAIL_SIGNER,
   id: '01900000-0000-7000-8000-000000000803',
   routingOrder: 3,
@@ -151,7 +150,7 @@ const SAMPLE_LINK_SIGNER: SignSignerRecord = {
   deliveryMode: 'link',
   autoReminderCount: 0,
   lastAutoRemindedAt: null,
-};
+} satisfies SignSignerRecord;
 
 function renderLocale(locale: 'en' | 'vi', node: ReactNode, qc = new QueryClient()): string {
   return renderToStaticMarkup(

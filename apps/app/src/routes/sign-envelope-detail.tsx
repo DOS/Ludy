@@ -732,7 +732,6 @@ export function SignEnvelopeDetailPage() {
         currentUserId,
         createdBy: envelope.createdBy,
         status: envelope.status,
-        sourceKind: envelope.sourceKind,
       }),
   );
 
@@ -1825,9 +1824,14 @@ export function SignEnvelopeDetailPage() {
     }
   };
 
-  const handleRemindSigner = async (signerId: string) => {
+  const openSmartRemindDialog = (signerId: string | null = null) => {
+    smartRemindMutation.reset();
     setSmartRemindSignerId(signerId);
     setSmartRemindOpen(true);
+  };
+
+  const handleRemindSigner = async (signerId: string) => {
+    openSmartRemindDialog(signerId);
   };
 
   const [downloadingDossierZip, setDownloadingDossierZip] = useState(false);
@@ -2007,10 +2011,7 @@ export function SignEnvelopeDetailPage() {
                 type="button"
                 variant="outline"
                 className="min-h-11"
-                onClick={() => {
-                  setSmartRemindSignerId(null);
-                  setSmartRemindOpen(true);
-                }}
+                onClick={() => openSmartRemindDialog(null)}
                 data-testid="sign-smart-remind-open-btn"
               >
                 {t('reminders.smartRemind.openButton')}
@@ -2679,10 +2680,7 @@ export function SignEnvelopeDetailPage() {
               canEdit={canEditCadence}
               hasStalledSigner={hasStalledSigner}
               canManualRemind={canRemind && eligibleEmailSigners.length > 0}
-              onOpenSmartRemind={() => {
-                setSmartRemindSignerId(null);
-                setSmartRemindOpen(true);
-              }}
+              onOpenSmartRemind={() => openSmartRemindDialog(null)}
               saving={saveCadenceMutation.isPending}
               saveError={saveCadenceMutation.error}
               onSave={async (input) => {
@@ -3288,7 +3286,10 @@ export function SignEnvelopeDetailPage() {
           open={smartRemindOpen}
           onOpenChange={(open) => {
             setSmartRemindOpen(open);
-            if (!open) setSmartRemindSignerId(null);
+            if (!open) {
+              smartRemindMutation.reset();
+              setSmartRemindSignerId(null);
+            }
           }}
           envelopeId={envelope.id}
           docTitle={envelope.title}

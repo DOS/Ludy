@@ -144,14 +144,18 @@ export function SignEnvelopeCadenceCard({
       return;
     }
     setValidationError(null);
-    await onSave({
-      autoRemindCadenceEnabled: shown.enabled,
-      reminderFirstDays: validation.value.firstDays,
-      reminderRepeatDays: validation.value.repeatDays,
-      reminderMaxCount: validation.value.maxCount,
-      reminderCustomNote: validation.value.note,
-    });
-    clearDrafts();
+    try {
+      await onSave({
+        autoRemindCadenceEnabled: shown.enabled,
+        reminderFirstDays: validation.value.firstDays,
+        reminderRepeatDays: validation.value.repeatDays,
+        reminderMaxCount: validation.value.maxCount,
+        reminderCustomNote: validation.value.note,
+      });
+      clearDrafts();
+    } catch {
+      // Mutation errors are surfaced via saveError and toast.
+    }
   };
 
   return (

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vy Smart Remind Dialog (#6520, Slice 11b): target pending email signers, draft polite reminder copy with Vy,
 // explicitly Apply into Subject/Message, and send only on explicit human click (works 100% with AI off).
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   SIGN_REMIND_MESSAGE_MAX,
@@ -74,35 +74,46 @@ export function SignSmartRemindDialog({
   const idPrefix = useId();
 
   const eligibleSigners = useMemo(() => getEligibleEmailRemindSigners(signers), [signers]);
+  const eligibleSignersRef = useRef(eligibleSigners);
+  eligibleSignersRef.current = eligibleSigners;
+  const wasOpenRef = useRef(false);
+  const prevInitialSignerIdRef = useRef(initialSignerId);
 
-  const resolveInitialTarget = () => {
-    if (initialSignerId && eligibleSigners.some((s) => s.id === initialSignerId)) {
-      return initialSignerId;
-    }
-    return SMART_REMIND_ALL_TARGET;
-  };
-
-  const [targetSignerId, setTargetSignerId] = useState<string>(resolveInitialTarget);
+  const [targetSignerId, setTargetSignerId] = useState<string>(() =>
+    initialSignerId && eligibleSigners.some((s) => s.id === initialSignerId)
+      ? initialSignerId
+      : SMART_REMIND_ALL_TARGET,
+  );
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    const opening = open && !wasOpenRef.current;
+    const signerChanged = open && prevInitialSignerIdRef.current !== initialSignerId;
+    wasOpenRef.current = open;
+    prevInitialSignerIdRef.current = initialSignerId;
+    if (!opening && !signerChanged) return;
+    const currentEligible = eligibleSignersRef.current;
     setTargetSignerId(
-      initialSignerId && eligibleSigners.some((s) => s.id === initialSignerId)
+      initialSignerId && currentEligible.some((s) => s.id === initialSignerId)
         ? initialSignerId
         : SMART_REMIND_ALL_TARGET,
     );
     setSubject('');
     setMessage('');
     setLocalError(null);
-  }, [open, initialSignerId, eligibleSigners]);
+  }, [open, initialSignerId]);
+
+  const activeTargetSignerId =
+    targetSignerId !== SMART_REMIND_ALL_TARGET && eligibleSigners.some((s) => s.id === targetSignerId)
+      ? targetSignerId
+      : SMART_REMIND_ALL_TARGET;
 
   const selectedSigner =
-    targetSignerId === SMART_REMIND_ALL_TARGET
+    activeTargetSignerId === SMART_REMIND_ALL_TARGET
       ? eligibleSigners[0] ?? null
-      : eligibleSigners.find((s) => s.id === targetSignerId) ?? null;
+      : eligibleSigners.find((s) => s.id === activeTargetSignerId) ?? null;
 
   const trimmedSubject = subject.trim();
   const trimmedMessage = message.trim();
@@ -123,7 +134,7 @@ export function SignSmartRemindDialog({
     setLocalError(null);
     try {
       await onSend({
-        ...(targetSignerId !== SMART_REMIND_ALL_TARGET ? { signerId: targetSignerId } : {}),
+        ...(activeTargetSignerId !== SMART_REMIND_ALL_TARGET ? { signerId: activeTargetSignerId } : {}),
         subject: trimmedSubject.length > 0 ? trimmedSubject : null,
         message: trimmedMessage.length > 0 ? trimmedMessage : null,
       });
@@ -176,7 +187,7 @@ export function SignSmartRemindDialog({
                 id={`${idPrefix}-target`}
                 className="min-h-11 w-full [&_select]:min-h-11"
                 disabled={sending}
-                value={targetSignerId}
+                value={activeTargetSignerId}
                 onChange={(e) => {
                   setTargetSignerId(e.target.value);
                   setLocalError(null);
