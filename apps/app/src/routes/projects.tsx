@@ -23,7 +23,7 @@ import {
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -70,13 +70,20 @@ import {
 } from '../components/project-task-dialog.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { ProjectBulkActionBar } from '../components/project-bulk-action-bar.tsx';
-import { ProjectSavedViewsBar, type ProjectSavedViewState } from '../components/project-saved-views-bar.tsx';
+import {
+  ProjectSavedViewsBar,
+  resolveSavedViewIssueTypes,
+  resolveSavedViewPriorities,
+  type ProjectSavedViewState,
+} from '../components/project-saved-views-bar.tsx';
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  ISSUE_TYPE_ICON_NAME,
+  PRIORITY_ICON_NAME,
   PROJECT_LABEL_SWATCH,
   PROJECT_STATUSES,
   PROJECT_TASK_ISSUE_TYPES,
@@ -364,6 +371,118 @@ export function countOtherProjectMembers(
   return currentUserId ? members.filter((m) => m.onProject && m.userId !== currentUserId).length : undefined;
 }
 
+function toggleFilterSelection<T extends string>(prev: readonly T[], value: T, checked: boolean): T[] {
+  return checked ? [...new Set([...prev, value])] : prev.filter((item) => item !== value);
+}
+
+function ToolbarMultiFilterPopover<T extends string>({
+  triggerTestId,
+  popoverTestId,
+  title,
+  triggerText,
+  triggerAriaLabel,
+  options,
+  selected,
+  onToggle,
+}: {
+  triggerTestId: string;
+  popoverTestId: string;
+  title: string;
+  triggerText: string;
+  triggerAriaLabel?: string | undefined;
+  options: ReadonlyArray<{
+    value: T;
+    label: string;
+    testId?: string | undefined;
+    leading?: ReactNode;
+  }>;
+  selected: readonly T[];
+  onToggle: (value: T, checked: boolean) => void;
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        data-testid={triggerTestId}
+        {...(triggerAriaLabel !== undefined ? { 'aria-label': triggerAriaLabel } : {})}
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 text-xs md:min-h-8"
+          />
+        }
+      >
+        {triggerText}
+      </PopoverTrigger>
+      <PopoverContent className="max-h-64 w-60 overflow-y-auto" data-testid={popoverTestId}>
+        <PopoverTitle className="text-xs">{title}</PopoverTitle>
+        <div className="mt-2 space-y-1">
+          {options.map((option) => (
+            <label
+              key={option.value}
+              className="flex min-h-11 cursor-pointer items-center gap-2 text-xs md:min-h-7"
+            >
+              <Checkbox
+                checked={selected.includes(option.value)}
+                {...(option.testId !== undefined ? { 'data-testid': option.testId } : {})}
+                onCheckedChange={(next) => onToggle(option.value, next === true)}
+              />
+              {option.leading}
+              <span className="truncate">{option.label}</span>
+            </label>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function buildProjectSavedViewFilters({
+  priorityFilters,
+  issueTypeFilters,
+  labelFilters,
+  milestoneFilter,
+  cycleFilter,
+  positionId,
+  includeCancelled,
+  filters,
+}: {
+  priorityFilters: readonly ProjectTaskPriority[];
+  issueTypeFilters: readonly ProjectTaskIssueType[];
+  labelFilters: readonly string[];
+  milestoneFilter: string;
+  cycleFilter: ProjectCycleFilter;
+  positionId: string;
+  includeCancelled: boolean;
+  filters: FilterAst;
+}): ProjectSavedViewFilters {
+  const uniquePriorities = [...new Set(priorityFilters)];
+  const uniqueIssueTypes = [...new Set(issueTypeFilters)];
+  const uniqueLabelIds = [...new Set(labelFilters)];
+  const singlePriority = uniquePriorities.length === 1 ? uniquePriorities[0] : undefined;
+  const singleIssueType = uniqueIssueTypes.length === 1 ? uniqueIssueTypes[0] : undefined;
+
+  return {
+    ...(singlePriority !== undefined
+      ? { priority: singlePriority }
+      : uniquePriorities.length > 1
+        ? { priorities: uniquePriorities }
+        : {}),
+    ...(singleIssueType !== undefined
+      ? { issueType: singleIssueType }
+      : uniqueIssueTypes.length > 1
+        ? { issueTypes: uniqueIssueTypes }
+        : {}),
+    ...(uniqueLabelIds.length > 0 ? { labelIds: uniqueLabelIds } : {}),
+    ...(milestoneFilter ? { milestoneId: milestoneFilter } : {}),
+    ...(cycleFilter.mode !== 'all' ? { cycleFilter } : {}),
+    ...(positionId ? { positionId } : {}),
+    ...(includeCancelled ? { includeCancelled: true } : {}),
+    ...(filters.all.length > 0 ? { bar: filters } : {}),
+  };
+}
+
 export function buildProjectBoardInput({
   projectId,
   positionId,
@@ -395,13 +514,13 @@ export function buildProjectBoardInput({
 }): ProjectBoardInput {
   const effectivePriorities =
     priorityFilters && priorityFilters.length > 0
-      ? [...priorityFilters]
+      ? [...new Set(priorityFilters)]
       : priorityFilter
         ? [priorityFilter]
         : undefined;
   const effectiveIssueTypes =
     issueTypeFilters && issueTypeFilters.length > 0
-      ? [...issueTypeFilters]
+      ? [...new Set(issueTypeFilters)]
       : issueTypeFilter
         ? [issueTypeFilter]
         : undefined;
@@ -497,8 +616,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const [bar, setBar] = useState<TaskFilterState>(EMPTY_TASK_FILTER);
   const [sort, setSort] = useState<SavedViewSort | null>(null);
   const [cycleFilter, setCycleFilter] = useState<ProjectCycleFilter>({ mode: 'all' });
-  const [priorityFilter, setPriorityFilter] = useState<ProjectTaskPriority | ''>('');
-  const [issueTypeFilter, setIssueTypeFilter] = useState<ProjectTaskIssueType | ''>('');
+  const [priorityFilters, setPriorityFilters] = useState<ProjectTaskPriority[]>([]);
+  const [issueTypeFilters, setIssueTypeFilters] = useState<ProjectTaskIssueType[]>([]);
   const [labelFilters, setLabelFilters] = useState<string[]>([]);
   const [milestoneFilter, setMilestoneFilter] = useState('');
   const [selectedMetricsCycleId, setSelectedMetricsCycleId] = useState('');
@@ -519,24 +638,24 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     sort && (sort.field === 'priority' || sort.field === 'story_points') ? null : sort;
   const effectiveSavedPositionId = view === 'timeline' ? timelinePositionId : positionId;
   const effectiveSavedIncludeCancelled = view === 'timeline' ? timelineIncludeCancelled : includeCancelled;
-  const currentSavedViewFilters: ProjectSavedViewFilters = {
-    ...(priorityFilter ? { priority: priorityFilter } : {}),
-    ...(issueTypeFilter ? { issueType: issueTypeFilter } : {}),
-    ...(labelFilters.length > 0 ? { labelIds: labelFilters } : {}),
-    ...(milestoneFilter ? { milestoneId: milestoneFilter } : {}),
-    ...(cycleFilter.mode !== 'all' ? { cycleFilter } : {}),
-    ...(effectiveSavedPositionId ? { positionId: effectiveSavedPositionId } : {}),
-    ...(effectiveSavedIncludeCancelled ? { includeCancelled: true } : {}),
-    ...(filters.all.length > 0 ? { bar: filters } : {}),
-  };
+  const currentSavedViewFilters: ProjectSavedViewFilters = buildProjectSavedViewFilters({
+    priorityFilters,
+    issueTypeFilters,
+    labelFilters,
+    milestoneFilter,
+    cycleFilter,
+    positionId: effectiveSavedPositionId,
+    includeCancelled: effectiveSavedIncludeCancelled,
+    filters,
+  });
   const applyKernelView = ({ filters: next, sort: nextSort }: ViewState) => {
     setBar(astToTaskFilter(next));
     setSort(nextSort);
     setSavedViewClearKey((n) => n + 1);
   };
   const applySavedView = (next: ProjectSavedViewState) => {
-    const nextPriority = next.filters.priority ?? next.filters.priorities?.[0] ?? '';
-    const nextIssueType = next.filters.issueType ?? next.filters.issueTypes?.[0] ?? '';
+    const nextPriorities = resolveSavedViewPriorities(next.filters);
+    const nextIssueTypes = resolveSavedViewIssueTypes(next.filters);
     const nextLabelIds = next.filters.labelIds ?? [];
     const nextMilestoneId = next.filters.milestoneId ?? '';
     const nextCycleFilter = next.filters.cycleFilter ?? { mode: 'all' as const };
@@ -549,8 +668,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
         ? next.viewMode
         : 'board',
     );
-    setPriorityFilter(nextPriority);
-    setIssueTypeFilter(nextIssueType);
+    setPriorityFilters(nextPriorities);
+    setIssueTypeFilters(nextIssueTypes);
     setLabelFilters([...nextLabelIds]);
     setMilestoneFilter(nextMilestoneId);
     setCycleFilter(nextCycleFilter);
@@ -584,8 +703,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     setCreateFromTemplateOpen(false);
     setGithubOpen(false);
     setCycleFilter({ mode: 'all' });
-    setPriorityFilter('');
-    setIssueTypeFilter('');
+    setPriorityFilters([]);
+    setIssueTypeFilters([]);
     setLabelFilters([]);
     setMilestoneFilter('');
     setSelectedMetricsCycleId('');
@@ -649,8 +768,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     positionId,
     includeCancelled,
     cycleFilter,
-    priorityFilter,
-    issueTypeFilter,
+    priorityFilters,
+    issueTypeFilters,
     labelFilters,
     milestoneFilter,
     filters: applied,
@@ -861,8 +980,8 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     Boolean(positionId) ||
     applied.all.length > 0 ||
     validCycleFilter.mode !== 'all' ||
-    Boolean(priorityFilter) ||
-    Boolean(issueTypeFilter) ||
+    priorityFilters.length > 0 ||
+    issueTypeFilters.length > 0 ||
     labelFilters.length > 0 ||
     Boolean(milestoneFilter);
   const pct = projectCompletionPct(openCount, doneCount);
@@ -1210,144 +1329,151 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
               <span>{t('detail.includeCancelled')}</span>
             </label>
 
-            {(view === 'board' || view === 'list') && (
-              <>
-                <div className="flex min-w-36 items-center gap-2">
-                  <Label htmlFor="project-priority-filter" className="sr-only">
-                    {t('softwareMeta.priorityLabel')}
-                  </Label>
-                  <NativeSelect
-                    id="project-priority-filter"
-                    data-testid="project-priority-filter"
-                    aria-label={t('softwareMeta.priorityLabel')}
-                    value={priorityFilter}
-                    onChange={(e) => setPriorityFilter(e.target.value as ProjectTaskPriority | '')}
-                    className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-                  >
-                    <NativeSelectOption value="">{t('softwareMeta.filters.priorityAll')}</NativeSelectOption>
-                    {PROJECT_TASK_PRIORITIES.map((p) => (
-                      <NativeSelectOption key={p} value={p}>
-                        {t(`softwareMeta.priorities.${p}`)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </div>
+            {(view === 'board' || view === 'list') && (() => {
+              const singlePriority = priorityFilters.length === 1 ? priorityFilters[0] : undefined;
+              const singleIssueType = issueTypeFilters.length === 1 ? issueTypeFilters[0] : undefined;
+              return (
+                <>
+                  <ToolbarMultiFilterPopover
+                    triggerTestId="project-priority-filter"
+                    popoverTestId="project-priority-filter-popover"
+                    title={t('softwareMeta.priorityLabel')}
+                    triggerText={
+                      singlePriority !== undefined
+                        ? t(`softwareMeta.priorities.${singlePriority}`)
+                        : priorityFilters.length > 1
+                          ? t('softwareMeta.priorityFilterSelected', { count: String(priorityFilters.length) })
+                          : t('softwareMeta.filters.priorityAll')
+                    }
+                    triggerAriaLabel={
+                      singlePriority !== undefined
+                        ? `${t('softwareMeta.priorityLabel')}: ${t(`softwareMeta.priorities.${singlePriority}`)}`
+                        : undefined
+                    }
+                    options={PROJECT_TASK_PRIORITIES.map((p) => ({
+                      value: p,
+                      label: t(`softwareMeta.priorities.${p}`),
+                      testId: `project-priority-option-${p}`,
+                      leading:
+                        p === 'none' ? (
+                          <span className="size-3.5 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <ProjectIcon
+                            name={PRIORITY_ICON_NAME[p]}
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        ),
+                    }))}
+                    selected={priorityFilters}
+                    onToggle={(p, checked) => setPriorityFilters((prev) => toggleFilterSelection(prev, p, checked))}
+                  />
 
-                <div className="flex min-w-36 items-center gap-2">
-                  <Label htmlFor="project-issue-type-filter" className="sr-only">
-                    {t('softwareMeta.issueTypeLabel')}
-                  </Label>
-                  <NativeSelect
-                    id="project-issue-type-filter"
-                    data-testid="project-issue-type-filter"
-                    aria-label={t('softwareMeta.issueTypeLabel')}
-                    value={issueTypeFilter}
-                    onChange={(e) => setIssueTypeFilter(e.target.value as ProjectTaskIssueType | '')}
-                    className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-                  >
-                    <NativeSelectOption value="">{t('softwareMeta.filters.issueTypeAll')}</NativeSelectOption>
-                    {PROJECT_TASK_ISSUE_TYPES.map((kind) => (
-                      <NativeSelectOption key={kind} value={kind}>
-                        {t(`softwareMeta.issueTypes.${kind}`)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </div>
+                  <ToolbarMultiFilterPopover
+                    triggerTestId="project-issue-type-filter"
+                    popoverTestId="project-issue-type-filter-popover"
+                    title={t('softwareMeta.issueTypeLabel')}
+                    triggerText={
+                      singleIssueType !== undefined
+                        ? t(`softwareMeta.issueTypes.${singleIssueType}`)
+                        : issueTypeFilters.length > 1
+                          ? t('softwareMeta.issueTypeFilterSelected', { count: String(issueTypeFilters.length) })
+                          : t('softwareMeta.filters.issueTypeAll')
+                    }
+                    triggerAriaLabel={
+                      singleIssueType !== undefined
+                        ? `${t('softwareMeta.issueTypeLabel')}: ${t(`softwareMeta.issueTypes.${singleIssueType}`)}`
+                        : undefined
+                    }
+                    options={PROJECT_TASK_ISSUE_TYPES.map((kind) => ({
+                      value: kind,
+                      label: t(`softwareMeta.issueTypes.${kind}`),
+                      testId: `project-issue-type-option-${kind}`,
+                      leading:
+                        kind === 'task' ? (
+                          <span className="size-3.5 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <ProjectIcon
+                            name={ISSUE_TYPE_ICON_NAME[kind]}
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                        ),
+                    }))}
+                    selected={issueTypeFilters}
+                    onToggle={(kind, checked) => setIssueTypeFilters((prev) => toggleFilterSelection(prev, kind, checked))}
+                  />
 
-                {(board.labels?.length ?? 0) > 0 && (
-                  <Popover>
-                    <PopoverTrigger
-                      data-testid="project-label-filter"
-                      render={
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="min-h-11 text-xs md:min-h-8"
-                        />
+                  {(board.labels?.length ?? 0) > 0 && (
+                    <ToolbarMultiFilterPopover
+                      triggerTestId="project-label-filter"
+                      popoverTestId="project-label-filter-popover"
+                      title={t('softwareMeta.labelsLabel')}
+                      triggerText={
+                        labelFilters.length > 0
+                          ? t('softwareMeta.labelsFilterSelected', { count: String(labelFilters.length) })
+                          : t('softwareMeta.filters.labelAll')
                       }
-                    >
-                      {labelFilters.length > 0
-                        ? t('softwareMeta.labelsFilterSelected', { count: String(labelFilters.length) })
-                        : t('softwareMeta.filters.labelAll')}
-                    </PopoverTrigger>
-                    <PopoverContent className="max-h-64 w-60 overflow-y-auto" data-testid="project-label-filter-popover">
-                      <PopoverTitle className="text-xs">{t('softwareMeta.labelsLabel')}</PopoverTitle>
-                      <div className="mt-2 space-y-1">
-                        {(board.labels ?? []).map((label) => {
-                          const checked = labelFilters.includes(label.id);
-                          return (
-                            <label
-                              key={label.id}
-                              className="flex min-h-11 cursor-pointer items-center gap-2 text-xs md:min-h-7"
-                            >
-                              <Checkbox
-                                checked={checked}
-                                onCheckedChange={(next) => {
-                                  setLabelFilters((prev) =>
-                                    next === true
-                                      ? [...new Set([...prev, label.id])]
-                                      : prev.filter((item) => item !== label.id),
-                                  );
-                                }}
-                              />
-                              <span className={`size-2 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[label.colorToken]}`} />
-                              <span className="truncate">{label.name}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                )}
+                      options={(board.labels ?? []).map((label) => ({
+                        value: label.id,
+                        label: label.name,
+                        leading: <span className={`size-2 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[label.colorToken]}`} />,
+                      }))}
+                      selected={labelFilters}
+                      onToggle={(labelId, checked) =>
+                        setLabelFilters((prev) => toggleFilterSelection(prev, labelId, checked))
+                      }
+                    />
+                  )}
 
-                {((board.milestones?.length ?? 0) > 0 || Boolean(milestoneFilter)) && (
-                  <div className="flex min-w-36 items-center gap-2">
-                    <Label htmlFor="project-milestone-filter" className="sr-only">
-                      {t('softwareMeta.milestonesLabel')}
-                    </Label>
-                    <NativeSelect
-                      id="project-milestone-filter"
-                      data-testid="project-milestone-filter"
-                      aria-label={t('softwareMeta.milestonesLabel')}
-                      value={milestoneFilter}
-                      onChange={(e) => setMilestoneFilter(e.target.value)}
-                      className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-                    >
-                      <NativeSelectOption value="">{t('softwareMeta.filters.milestoneAll')}</NativeSelectOption>
-                      {milestoneFilter &&
-                        !(board.milestones ?? []).some((m) => m.id === milestoneFilter) && (
-                          <NativeSelectOption value={milestoneFilter}>{milestoneFilter}</NativeSelectOption>
-                        )}
-                      {(board.milestones ?? []).map((ms) => (
-                        <NativeSelectOption key={ms.id} value={ms.id}>
-                          {ms.name}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </div>
-                )}
+                  {((board.milestones?.length ?? 0) > 0 || Boolean(milestoneFilter)) && (
+                    <div className="flex min-w-36 items-center gap-2">
+                      <Label htmlFor="project-milestone-filter" className="sr-only">
+                        {t('softwareMeta.milestonesLabel')}
+                      </Label>
+                      <NativeSelect
+                        id="project-milestone-filter"
+                        data-testid="project-milestone-filter"
+                        aria-label={t('softwareMeta.milestonesLabel')}
+                        value={milestoneFilter}
+                        onChange={(e) => setMilestoneFilter(e.target.value)}
+                        className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+                      >
+                        <NativeSelectOption value="">{t('softwareMeta.filters.milestoneAll')}</NativeSelectOption>
+                        {milestoneFilter &&
+                          !(board.milestones ?? []).some((m) => m.id === milestoneFilter) && (
+                            <NativeSelectOption value={milestoneFilter}>{milestoneFilter}</NativeSelectOption>
+                          )}
+                        {(board.milestones ?? []).map((ms) => (
+                          <NativeSelectOption key={ms.id} value={ms.id}>
+                            {ms.name}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                  )}
 
-                {(priorityFilter || issueTypeFilter || labelFilters.length > 0 || milestoneFilter) && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setPriorityFilter('');
-                      setIssueTypeFilter('');
-                      setLabelFilters([]);
-                      setMilestoneFilter('');
-                      setSavedViewClearKey((n) => n + 1);
-                    }}
-                    data-testid="project-software-filters-clear"
-                    className="min-h-11 md:min-h-8"
-                  >
-                    {t('softwareMeta.filters.clearAll')}
-                  </Button>
-                )}
-              </>
-            )}
+                  {(priorityFilters.length > 0 || issueTypeFilters.length > 0 || labelFilters.length > 0 || milestoneFilter) && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setPriorityFilters([]);
+                        setIssueTypeFilters([]);
+                        setLabelFilters([]);
+                        setMilestoneFilter('');
+                        setSavedViewClearKey((n) => n + 1);
+                      }}
+                      data-testid="project-software-filters-clear"
+                      className="min-h-11 md:min-h-8"
+                    >
+                      {t('softwareMeta.filters.clearAll')}
+                    </Button>
+                  )}
+                </>
+              );
+            })()}
           </div>
         )}
       </div>
