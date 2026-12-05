@@ -1531,6 +1531,7 @@ export function CandidateDetailPanel({
           <InterviewScorecardsPanel candidate={candidate} interviewers={interviewersQuery.data ?? []} />
           <JobOffersPanel candidate={candidate} opening={opening} />
           <CandidateEmailPanel
+            key={candidate.id}
             candidate={candidate}
             opening={opening}
             latestBookingPath={latestBookingPath}

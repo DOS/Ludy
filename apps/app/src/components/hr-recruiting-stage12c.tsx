@@ -3,7 +3,7 @@
 // Uses Email E1-E4 transport, optional verified 1-time booking link (never invents tokens),
 // metered Ly placeholder-only draft button with live preview before explicit human Send click, and delivery status badges.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_CANDIDATE_EMAIL_TEMPLATE_KINDS,
@@ -169,15 +169,46 @@ export function CandidateEmailPanel({
   const [body, setBody] = useState(initialFallback.body);
   const [draftMeta, setDraftMeta] = useState<HrCandidateEmailDraftResult | null>(null);
   const [sentNotice, setSentNotice] = useState<HrCandidateEmailSendResult | null>(null);
+  const prevCandidateIdRef = useRef(candidate.id);
+
+  useEffect(() => {
+    if (prevCandidateIdRef.current === candidate.id) return;
+    prevCandidateIdRef.current = candidate.id;
+    const nextTemplate = defaultCandidateEmailTemplateKind(candidate.stage);
+    const nextFallback = buildCandidateEmailFallbackDraft({
+      templateKind: nextTemplate,
+      lang: defaultLang,
+      candidateName: candidate.displayName,
+      roleTitle,
+      includeBookingLink: Boolean(latestBookingPath),
+    });
+    setOpen(initialOpen);
+    setTemplateKind(nextTemplate);
+    setLang(defaultLang);
+    setIncludeBookingLink(Boolean(latestBookingPath));
+    setBookingUrl(latestBookingPath ?? '');
+    setSubject(nextFallback.subject);
+    setBody(nextFallback.body);
+    setDraftMeta(null);
+    setSentNotice(null);
+  }, [candidate.id, candidate.stage, candidate.displayName, defaultLang, roleTitle, latestBookingPath, initialOpen]);
 
   useEffect(() => {
     if (latestBookingPath) {
       setBookingUrl(latestBookingPath);
       if (templateKind === 'interview_invite') {
         setIncludeBookingLink(true);
+        setBody((prev) => {
+          if (prev.includes('{{booking_link}}') || prev.includes('/-/interview#')) return prev;
+          const bookingLine =
+            lang === 'en'
+              ? 'Please choose an interview slot that works best for you using the link below:\n{{booking_link}}'
+              : 'Bạn vui lòng chọn khung giờ phỏng vấn phù hợp tại liên kết sau:\n{{booking_link}}';
+          return prev.trim() ? `${prev.trim()}\n\n${bookingLine}` : bookingLine;
+        });
       }
     }
-  }, [latestBookingPath, templateKind]);
+  }, [latestBookingPath, templateKind, lang]);
 
   const deliveriesQuery = useQuery({
     ...orpc.hr.recruiting.email.list.queryOptions({

@@ -96,8 +96,8 @@ export async function generateCandidateEmailDraft(
   } as const;
 
   let outcome: HrCandidateEmailDraftOutcome;
-  const ask = ai.reader?.hrCandidateEmailDraft;
-  if (input.withAi === false || !ask || source.aiStopped || (await ports.isAiStopped())) {
+  const reader = ai.reader;
+  if (input.withAi === false || !reader || source.aiStopped || (await ports.isAiStopped())) {
     outcome = await draftCandidateEmail(promptInput, {
       generate: null,
       aiDisabledReason: 'off',
@@ -128,7 +128,7 @@ export async function generateCandidateEmailDraft(
       });
       try {
         outcome = await withAiScope({ orgId, meter: guardedMeter }, () =>
-          ask(promptInput, { forbidden: source.forbiddenNames }),
+          reader.hrCandidateEmailDraft(promptInput, { forbidden: source.forbiddenNames }),
         );
         if (await ports.isAiStopped()) {
           throw new HrCandidateEmailStoppedError();
