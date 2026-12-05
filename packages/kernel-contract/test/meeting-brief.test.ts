@@ -2,7 +2,7 @@
 // The numbered facts of the brief before a meeting (#3543): one fixed order and numbering both the model's prompt and the page use, the day a task is due as the Vietnam day (a day starts at 17:00 UTC the
 // evening before, so a slice of the instant is a day early), and the amounts as the books write them.
 import { describe, expect, it } from 'vitest';
-import { briefItemDue, briefLines, groupedAmount, vnDateOf, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
+import { briefItemDue, briefLines, groupedAmount, vnDateOf, zBriefReceivable, zBriefSupplier, zBriefTarget, type BriefFacts } from '../src/meeting-brief.ts';
 
 const ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const item = (over: Partial<BriefFacts['items'][number]> = {}): BriefFacts['items'][number] => ({
@@ -15,6 +15,7 @@ const facts = (over: Partial<BriefFacts> = {}): BriefFacts => ({
   customer: { partyId: ID, name: 'Công ty A' },
   deals: [{ id: ID, title: 'Gói năm', stage: 'Mới', amount: '15000000.00', expectedClose: '2026-12-31' }],
   supplier: null,
+  receivable: null,
   empty: false,
   ...over,
 });
@@ -45,7 +46,7 @@ describe('the numbered facts', () => {
 
   it('list no decision and no item without a previous meeting the member read, and nothing for an empty brief', () => {
     expect(briefLines(facts({ previous: null, decisions: [], items: [] })).map((l) => l.kind)).toEqual(['deal']);
-    expect(briefLines(facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true }))).toEqual([]);
+    expect(briefLines(facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true }))).toEqual([]);
   });
 
   it('numbers supplier payables and recent bills after deals, omits payable line when count is zero, and caps at 27 lines', () => {
@@ -117,6 +118,79 @@ describe('the numbered facts', () => {
       },
     });
     expect(paidOnly.map((l) => l.kind)).toEqual(['supplier_bill']);
+  });
+
+  it('numbers customer receivables and recent sales invoices independently of supplier payables, omits summary line when openCount is zero, and defaults omittedCurrencyCount', () => {
+    const dualRole = facts({
+      previous: null,
+      decisions: [],
+      items: [],
+      deals: [],
+      customer: { partyId: ID, name: 'Công ty Đối tác Hai Chiều' },
+      supplier: {
+        partyId: ID,
+        payableCount: 1,
+        payableTotals: [{ currency: 'VND', amount: '5000000' }],
+        omittedCurrencyCount: 0,
+        oldestPayableDate: '2026-11-01',
+        recentBills: [{ id: ID, number: 'PM-01', date: '2026-11-01', total: '5000000', currency: 'VND', paid: false }],
+      },
+      receivable: {
+        partyId: ID,
+        openCount: 2,
+        overdueCount: 1,
+        openTotals: [
+          { currency: 'VND', amount: '15000000' },
+          { currency: 'USD', amount: '400.5' },
+        ],
+        overdueTotals: [{ currency: 'VND', amount: '10000000' }],
+        omittedCurrencyCount: 1,
+        oldestOverdueDate: '2026-10-15',
+        lastPaidDate: '2026-11-05',
+        recentInvoices: [
+          { id: ID, number: 'BH-003', issuedOn: '2026-11-20', dueOn: '2026-12-20', total: '400.5', currency: 'USD', status: 'open' },
+          { id: ID, number: 'BH-002', issuedOn: '2026-09-15', dueOn: '2026-10-15', total: '10000000', currency: 'VND', status: 'overdue' },
+          { id: ID, number: 'BH-001', issuedOn: '2026-08-10', dueOn: '2026-09-09', total: '3000000', currency: 'VND', status: 'paid' },
+        ],
+      },
+    });
+    const lines = briefLines(dualRole);
+    expect(lines.map((l) => [l.n, l.kind])).toEqual([
+      [1, 'supplier_payable'],
+      [2, 'supplier_bill'],
+      [3, 'customer_receivable'],
+      [4, 'customer_invoice'],
+      [5, 'customer_invoice'],
+      [6, 'customer_invoice'],
+    ]);
+    expect(lines[2]?.source).toEqual({ type: 'receivable', id: ID });
+    expect(lines[2]?.text).toBe(
+      'Customer receivable for Công ty Đối tác Hai Chiều: 15.000.000 VND, 400,5 USD; +1 other currency; 2 open invoices; 1 overdue; overdue: 10.000.000 VND; oldest overdue due: 2026-10-15; last paid: 2026-11-05',
+    );
+    expect(lines[3]?.text).toBe(
+      'Recent sales invoice for Công ty Đối tác Hai Chiều: number: BH-003; issued: 2026-11-20; due: 2026-12-20; total: 400,5 USD; open',
+    );
+    expect(lines[4]?.text).toBe(
+      'Recent sales invoice for Công ty Đối tác Hai Chiều: number: BH-002; issued: 2026-09-15; due: 2026-10-15; total: 10.000.000 VND; overdue',
+    );
+    expect(lines[5]?.text).toBe(
+      'Recent sales invoice for Công ty Đối tác Hai Chiều: number: BH-001; issued: 2026-08-10; due: 2026-09-09; total: 3.000.000 VND; paid',
+    );
+
+    const parsedDefaults = zBriefReceivable.parse({
+      partyId: ID,
+      openCount: 0,
+      overdueCount: 0,
+      openTotals: [],
+      overdueTotals: [],
+      oldestOverdueDate: null,
+      lastPaidDate: null,
+      recentInvoices: [{ id: ID, number: 'BH-001', issuedOn: '2026-08-10', dueOn: '2026-09-09', total: '3000000', currency: 'VND', status: 'paid' }],
+    });
+    expect(parsedDefaults.omittedCurrencyCount).toBe(0);
+    expect(briefLines(facts({ previous: null, decisions: [], items: [], deals: [], receivable: parsedDefaults })).map((l) => l.kind)).toEqual([
+      'customer_invoice',
+    ]);
   });
 });
 

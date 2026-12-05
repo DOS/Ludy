@@ -19,11 +19,15 @@ export const BRIEF_DEALS_MAX = 5;
 export const BRIEF_BILLS_MAX = 3;
 export const BRIEF_PAYABLE_CURRENCIES_MAX = 5;
 export const BRIEF_SUPPLIER_LINES_MAX = 1 + BRIEF_BILLS_MAX;
+export const BRIEF_INVOICES_MAX = 3;
+export const BRIEF_RECEIVABLE_CURRENCIES_MAX = BRIEF_PAYABLE_CURRENCIES_MAX;
+export const BRIEF_RECEIVABLE_LINES_MAX = 1 + BRIEF_INVOICES_MAX;
 // What goes to the model, and what it may write: two to three sentences ("Vy's two- or three-line summary").
-export const BRIEF_LINES_MAX = BRIEF_DECISIONS_MAX + BRIEF_ITEMS_MAX + BRIEF_DEALS_MAX + BRIEF_SUPPLIER_LINES_MAX;
+export const BRIEF_LINES_MAX =
+  BRIEF_DECISIONS_MAX + BRIEF_ITEMS_MAX + BRIEF_DEALS_MAX + BRIEF_SUPPLIER_LINES_MAX + BRIEF_RECEIVABLE_LINES_MAX;
 export const BRIEF_SENTENCES_MAX = 3;
 export const BRIEF_SENTENCE_CHARS_MAX = 400;
-// What one brief is expected to use (one short call over at most 27 short facts), for the cost shown before the member asks. An estimate, not a promise: the meter records what the provider reports.
+// What one brief is expected to use (one short call over at most 31 short facts), for the cost shown before the member asks. An estimate, not a promise: the meter records what the provider reports.
 export const BRIEF_ESTIMATE = { inputTokens: 1_800, outputTokens: 300 } as const;
 
 // The page is for a meeting the member reads, or for a calendar event of their own agenda (a meeting not recorded yet): exactly one of the two.
@@ -79,6 +83,35 @@ export type BriefSupplierSummaryInput = z.infer<typeof zBriefSupplierSummaryInpu
 export const zBriefSupplierSummaryOutput = z.strictObject({ supplier: zBriefSupplier.nullable() });
 export type BriefSupplierSummaryOutput = z.infer<typeof zBriefSupplierSummaryOutput>;
 
+export const zBriefReceivableInvoice = z.strictObject({
+  id: zId,
+  number: z.string().max(100),
+  issuedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  total: z.string().regex(/^\d+(?:\.\d+)?$/),
+  currency: z.string().min(1).max(10),
+  status: z.enum(['paid', 'open', 'overdue']),
+});
+export type BriefReceivableInvoice = z.infer<typeof zBriefReceivableInvoice>;
+
+export const zBriefReceivable = z.strictObject({
+  partyId: zId,
+  openCount: z.number().int().min(0),
+  overdueCount: z.number().int().min(0),
+  openTotals: z.array(zBriefSupplierPayableTotal).max(BRIEF_RECEIVABLE_CURRENCIES_MAX),
+  overdueTotals: z.array(zBriefSupplierPayableTotal).max(BRIEF_RECEIVABLE_CURRENCIES_MAX),
+  omittedCurrencyCount: z.number().int().min(0).default(0),
+  oldestOverdueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  lastPaidDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  recentInvoices: z.array(zBriefReceivableInvoice).max(BRIEF_INVOICES_MAX),
+});
+export type BriefReceivable = z.infer<typeof zBriefReceivable>;
+
+export const zBriefCustomerSummaryInput = z.strictObject({ partyId: zId });
+export type BriefCustomerSummaryInput = z.infer<typeof zBriefCustomerSummaryInput>;
+export const zBriefCustomerSummaryOutput = z.strictObject({ receivable: zBriefReceivable.nullable() });
+export type BriefCustomerSummaryOutput = z.infer<typeof zBriefCustomerSummaryOutput>;
+
 export const zBriefFacts = z.strictObject({
   // The latest earlier meeting of the series that the caller reads, or null (no series, nothing earlier, or one the caller did not read: nothing of it, not even that it exists, is told).
   previous: z.strictObject({ meetingId: zId, title: z.string(), startedAt: z.string() }).nullable(),
@@ -91,7 +124,9 @@ export const zBriefFacts = z.strictObject({
   deals: z.array(zBriefDeal).max(BRIEF_DEALS_MAX),
   // Unpaid payables and the last 3 purchase bills when the linked party is a supplier and the caller reads Finance.
   supplier: zBriefSupplier.nullable().default(null),
-  // Nothing to say: no decision, no open item, no open deal and no supplier billing facts. The page then shows no brief at all.
+  // Open/overdue receivables and the last 3 sales invoices when the linked party is a customer and the caller reads Finance.
+  receivable: zBriefReceivable.nullable().default(null),
+  // Nothing to say: no decision, no open item, no open deal and no supplier/receivable billing facts. The page then shows no brief at all.
   empty: z.boolean(),
 });
 export type BriefFacts = z.infer<typeof zBriefFacts>;
@@ -149,12 +184,16 @@ export type DailyBriefFacts = z.infer<typeof zDailyBriefFacts>;
 // The numbered facts
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-// Where a fact comes from, so the page can link to it: the previous meeting (a decision or an item), a deal, or a supplier.
-export type BriefSource = { type: 'meeting'; id: string } | { type: 'deal'; id: string } | { type: 'supplier'; id: string };
+// Where a fact comes from, so the page can link to it: the previous meeting (a decision or an item), a deal, a supplier, or a customer receivable.
+export type BriefSource =
+  | { type: 'meeting'; id: string }
+  | { type: 'deal'; id: string }
+  | { type: 'supplier'; id: string }
+  | { type: 'receivable'; id: string };
 export interface BriefLine {
   // Counting from 1: the number a sentence cites.
   n: number;
-  kind: 'decision' | 'item' | 'deal' | 'supplier_payable' | 'supplier_bill';
+  kind: 'decision' | 'item' | 'deal' | 'supplier_payable' | 'supplier_bill' | 'customer_receivable' | 'customer_invoice';
   // The fact as the model is given it (English words around the data, which stays as people wrote it).
   text: string;
   source: BriefSource;
@@ -178,8 +217,8 @@ export function groupedAmount(amount: string): string {
 const STATUS_TEXT: Record<string, string> = { todo: 'to do', in_progress: 'in progress', waiting: 'waiting', in_review: 'in review' };
 
 /**
- * The facts of a brief as numbered lines, in a fixed order (decisions, open items, open deals, supplier payables and recent bills), each with its source. The model is given exactly these lines, a sentence
- * cites their numbers, and the page lists the same lines: so a citation can only name a fact the member can see. Pure.
+ * The facts of a brief as numbered lines, in a fixed order (decisions, open items, open deals, supplier payables and recent bills, customer receivables and recent sales invoices), each with its source.
+ * The model is given exactly these lines, a sentence cites their numbers, and the page lists the same lines: so a citation can only name a fact the member can see. Pure.
  */
 export function briefLines(facts: BriefFacts): BriefLine[] {
   const lines: Omit<BriefLine, 'n'>[] = [];
@@ -225,6 +264,39 @@ export function briefLines(facts: BriefFacts): BriefLine[] {
         bill.paid ? 'paid' : 'unpaid',
       ];
       lines.push({ kind: 'supplier_bill', text: `Recent supplier bill${who}: ${parts.join('; ')}`, source: supplierSource });
+    }
+  }
+  if (facts.receivable !== null) {
+    const receivableSource: BriefSource = { type: 'receivable', id: facts.receivable.partyId };
+    const who = facts.customer ? ` for ${oneLine(facts.customer.name, 100)}` : '';
+    if (facts.receivable.openCount > 0 && facts.receivable.openTotals.length > 0) {
+      const totals = facts.receivable.openTotals.map((t) => `${groupedAmount(t.amount)} ${oneLine(t.currency, 10)}`).join(', ');
+      const omitted = facts.receivable.omittedCurrencyCount;
+      const overdueTotals =
+        facts.receivable.overdueCount > 0 && facts.receivable.overdueTotals.length > 0
+          ? `overdue: ${facts.receivable.overdueTotals.map((t) => `${groupedAmount(t.amount)} ${oneLine(t.currency, 10)}`).join(', ')}`
+          : null;
+      const parts = [
+        totals,
+        ...(omitted > 0 ? [`+${omitted} other ${omitted === 1 ? 'currency' : 'currencies'}`] : []),
+        `${facts.receivable.openCount} open ${facts.receivable.openCount === 1 ? 'invoice' : 'invoices'}`,
+        ...(facts.receivable.overdueCount > 0 ? [`${facts.receivable.overdueCount} overdue`] : []),
+        ...(overdueTotals !== null ? [overdueTotals] : []),
+        ...(facts.receivable.oldestOverdueDate !== null ? [`oldest overdue due: ${facts.receivable.oldestOverdueDate}`] : []),
+        ...(facts.receivable.lastPaidDate !== null ? [`last paid: ${facts.receivable.lastPaidDate}`] : []),
+      ];
+      lines.push({ kind: 'customer_receivable', text: `Customer receivable${who}: ${parts.join('; ')}`, source: receivableSource });
+    }
+    for (const inv of facts.receivable.recentInvoices.slice(0, BRIEF_INVOICES_MAX)) {
+      const num = oneLine(inv.number, 60);
+      const parts = [
+        ...(num !== '' ? [`number: ${num}`] : []),
+        `issued: ${inv.issuedOn}`,
+        `due: ${inv.dueOn}`,
+        `total: ${groupedAmount(inv.total)} ${oneLine(inv.currency, 10)}`,
+        inv.status,
+      ];
+      lines.push({ kind: 'customer_invoice', text: `Recent sales invoice${who}: ${parts.join('; ')}`, source: receivableSource });
     }
   }
   return lines.slice(0, BRIEF_LINES_MAX).map((line, index) => ({ ...line, n: index + 1 }));

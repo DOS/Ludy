@@ -70,6 +70,8 @@ async function resolveHashesMatchedParties(
   ctx: QueryContext,
   hashes: readonly string[],
   calendarEventIds: readonly string[],
+  linkedPartyIds: readonly string[] = [],
+  linkedDealIds: readonly string[] = [],
 ): Promise<MatchedParty[]> {
   const matched = new Map<string, MatchedParty>();
 
@@ -137,6 +139,42 @@ async function resolveHashesMatchedParties(
     }
   }
 
+  if (matched.size < MEETING_FACTS_CONTACTS_MAX && (linkedPartyIds.length > 0 || linkedDealIds.length > 0)) {
+    const dealPartyIds: string[] = [];
+    if (linkedDealIds.length > 0) {
+      const { rows: dealRows } = await sql<{ party_id: string }>`
+        SELECT d.party_id
+        FROM ludy_crm.deal d
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.id = ANY(${[...new Set(linkedDealIds)]}::uuid[])
+          AND d.party_id IS NOT NULL
+        ORDER BY d.updated_at DESC, d.id DESC
+        LIMIT 10
+      `.execute(ctx.trx);
+      for (const r of dealRows) dealPartyIds.push(r.party_id);
+    }
+
+    const candidatePartyIds = [...new Set([...linkedPartyIds, ...dealPartyIds])];
+    if (candidatePartyIds.length > 0) {
+      const { rows: extra } = await sql<MatchedParty>`
+        SELECT k.id, k.name
+        FROM (
+          SELECT DISTINCT COALESCE(p.duplicate_of, p.id) AS kept_id
+          FROM ludy_kernel.party p
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND p.id = ANY(${candidatePartyIds}::uuid[])
+        ) m
+        JOIN ludy_kernel.party k ON k.org_id = ${ctx.orgId}::uuid AND k.id = m.kept_id
+        ORDER BY k.name, k.id
+        LIMIT ${MEETING_FACTS_CONTACTS_MAX}
+      `.execute(ctx.trx);
+      for (const r of extra) {
+        if (matched.size >= MEETING_FACTS_CONTACTS_MAX) break;
+        if (!matched.has(r.id)) matched.set(r.id, r);
+      }
+    }
+  }
+
   return [...matched.values()].slice(0, MEETING_FACTS_CONTACTS_MAX);
 }
 
@@ -190,7 +228,14 @@ export const contactMeetingFactsQuery = defineQuery({
         if (input.targetKind === 'agenda') throw new DomainError('AGENDA_NOT_FOUND', 404, 'Không tìm thấy sự kiện lịch');
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp');
       }
-      parties = await resolveHashesMatchedParties(ctx, attendees.value.hashes, attendees.value.calendarEventIds);
+      const includeLinked = input.includeLinked !== false;
+      parties = await resolveHashesMatchedParties(
+        ctx,
+        attendees.value.hashes,
+        attendees.value.calendarEventIds,
+        includeLinked ? attendees.value.linkedPartyIds : [],
+        includeLinked ? attendees.value.linkedDealIds : [],
+      );
     }
 
     if (parties.length === 0) {
