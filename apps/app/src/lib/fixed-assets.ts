@@ -82,6 +82,10 @@ export function fixedAssetInput(form: FixedAssetForm): FixedAssetCreate {
   };
 }
 
+// Whether the screen offers a new entry for a line the register does not know (#6654): not for the line of an adjustment invoice, which changes the cost of an asset that is already there (Circular 45/2013/TT-BTC); the
+// line is still listed, with a note, so a person sees it.
+export const canEnterFromLine = (line: Pick<UnregisteredAsset, 'adjustment'>): boolean => !line.adjustment;
+
 // The form for an entry made from a purchase line the register does not know yet (#6641): the line gives the name, the cost, the asset account and the month of the invoice; the person gives the months
 // of use (left empty, so the form cannot be sent without them). The kind follows the account (242 is a prepaid cost), and the accumulated and expense accounts are the usual ones for it.
 export function formFromUnregistered(line: UnregisteredAsset): FixedAssetForm {
