@@ -2,9 +2,10 @@
 // Win32 WASAPI per-app process loopback & visible meeting window enumerator for Ludy Desktop (ADR-0055 slice 3, #4516).
 // Zero external dependencies; compiled with MSVC / Windows SDK on windows-latest.
 // Modes:
-//   --list-windows   Outputs a UTF-8 JSON array of visible top-level windows: [{"hwnd","pid","exe","title"}, ...]
-//   --pid <pid>      Streams 48 kHz 16-bit stereo PCM of the target process tree to binary stdout until stdin closes.
-//                    Exits with code 42 and stderr "PROCESS_LOOPBACK_UNSUPPORTED:0x..." when Win10 build lacks process loopback.
+//   --list-windows     Outputs a UTF-8 JSON array of visible top-level windows: [{"hwnd","pid","exe","title"}, ...]
+//   --pid <pid>        Streams 48 kHz 16-bit stereo PCM of the target process tree to binary stdout until stdin closes.
+//   --probe-pid <pid>  Verifies process loopback activation & initialization without calling IAudioClient::Start().
+//                      Exits with code 42 and stderr "PROCESS_LOOPBACK_UNSUPPORTED:0x..." when Win10 build lacks process loopback.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
@@ -18,6 +19,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -121,8 +123,13 @@ class ActivationHandler final : public IActivateAudioInterfaceCompletionHandler,
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
     if (!ppv) return E_POINTER;
-    if (riid == IID_IUnknown || riid == __uuidof(IAgileObject) || riid == __uuidof(IActivateAudioInterfaceCompletionHandler)) {
+    if (riid == IID_IUnknown || riid == __uuidof(IActivateAudioInterfaceCompletionHandler)) {
       *ppv = static_cast<IActivateAudioInterfaceCompletionHandler*>(this);
+      AddRef();
+      return S_OK;
+    }
+    if (riid == __uuidof(IAgileObject)) {
+      *ppv = static_cast<IAgileObject*>(this);
       AddRef();
       return S_OK;
     }
@@ -217,19 +224,22 @@ void stopWatchThread(HANDLE hStop, HANDLE hWatch) {
   }
 }
 
-int streamProcessLoopback(DWORD targetPid) {
-  _setmode(_fileno(stdout), _O_BINARY);
-  _setmode(_fileno(stdin), _O_BINARY);
+int runProcessLoopback(DWORD targetPid, bool probeOnly) {
+  if (!probeOnly) {
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stdin), _O_BINARY);
+  }
 
   HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (FAILED(hr)) {
     std::fprintf(stderr, "ACTIVATE_FAILED:0x%08lX\n", static_cast<unsigned long>(hr));
+    std::fflush(stderr);
     return 2;
   }
 
   HANDLE hReady = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  HANDLE hStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!hReady || !hStop) {
+  HANDLE hStop = probeOnly ? nullptr : CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (!hReady || (!probeOnly && !hStop)) {
     if (hReady) CloseHandle(hReady);
     if (hStop) CloseHandle(hStop);
     CoUninitialize();
@@ -238,7 +248,7 @@ int streamProcessLoopback(DWORD targetPid) {
 
   HANDLE hWatchStop = nullptr;
   HANDLE hWatch = nullptr;
-  if (DuplicateHandle(GetCurrentProcess(), hStop, GetCurrentProcess(), &hWatchStop, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+  if (!probeOnly && DuplicateHandle(GetCurrentProcess(), hStop, GetCurrentProcess(), &hWatchStop, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
     hWatch = CreateThread(nullptr, 0, watchStdinThread, static_cast<LPVOID>(hWatchStop), 0, nullptr);
     if (!hWatch) {
       CloseHandle(hWatchStop);
@@ -271,12 +281,15 @@ int streamProcessLoopback(DWORD targetPid) {
   if (FAILED(hr) || !audioClient) {
     HRESULT failHr = FAILED(hr) ? hr : E_FAIL;
     std::fprintf(stderr, "%s:0x%08lX\n", isProcessLoopbackUnsupportedHr(failHr) ? "PROCESS_LOOPBACK_UNSUPPORTED" : "ACTIVATE_FAILED", static_cast<unsigned long>(failHr));
+    std::fflush(stderr);
     int code = isProcessLoopbackUnsupportedHr(failHr) ? 42 : 2;
     if (audioClient) audioClient->Release();
     handler->Release();
-    stopWatchThread(hStop, hWatch);
+    if (!probeOnly) {
+      stopWatchThread(hStop, hWatch);
+      CloseHandle(hStop);
+    }
     CloseHandle(hReady);
-    CloseHandle(hStop);
     CoUninitialize();
     return code;
   }
@@ -304,14 +317,18 @@ int streamProcessLoopback(DWORD targetPid) {
   if (SUCCEEDED(hr)) {
     hr = audioClient->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void**>(&captureClient));
   }
-  if (SUCCEEDED(hr)) {
+  if (!probeOnly && SUCCEEDED(hr)) {
     hr = audioClient->Start();
   }
 
   int exitCode = 0;
   if (FAILED(hr) || !captureClient) {
     std::fprintf(stderr, "%s:0x%08lX\n", isProcessLoopbackUnsupportedHr(hr) ? "PROCESS_LOOPBACK_UNSUPPORTED" : "INIT_FAILED", static_cast<unsigned long>(hr));
+    std::fflush(stderr);
     exitCode = isProcessLoopbackUnsupportedHr(hr) ? 42 : 3;
+  } else if (probeOnly) {
+    std::fputs("WASAPI_PROBE_OK\n", stderr);
+    std::fflush(stderr);
   } else {
     std::fputs("WASAPI_READY\n", stderr);
     std::fflush(stderr);
@@ -321,7 +338,10 @@ int streamProcessLoopback(DWORD targetPid) {
       UINT32 packetFrames = 0;
       hr = captureClient->GetNextPacketSize(&packetFrames);
       if (FAILED(hr)) {
-        if (hr == AUDCLNT_E_DEVICE_INVALIDATED) std::fputs("DEVICE_INVALIDATED\n", stderr);
+        if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+          std::fputs("DEVICE_INVALIDATED\n", stderr);
+          std::fflush(stderr);
+        }
         break;
       }
       while (packetFrames > 0) {
@@ -354,11 +374,23 @@ int streamProcessLoopback(DWORD targetPid) {
   if (captureClient) captureClient->Release();
   audioClient->Release();
   handler->Release();
-  stopWatchThread(hStop, hWatch);
+  if (!probeOnly) {
+    stopWatchThread(hStop, hWatch);
+    CloseHandle(hStop);
+  }
   CloseHandle(hReady);
-  CloseHandle(hStop);
   CoUninitialize();
   return exitCode;
+}
+
+bool parsePidArg(const wchar_t* arg, DWORD& outPid) {
+  if (!arg || arg[0] < L'0' || arg[0] > L'9') return false;
+  errno = 0;
+  wchar_t* end = nullptr;
+  unsigned long pid = std::wcstoul(arg, &end, 10);
+  if (errno == ERANGE || end == arg || *end != L'\0' || pid == 0) return false;
+  outPid = static_cast<DWORD>(pid);
+  return true;
 }
 
 }  // namespace
@@ -367,15 +399,16 @@ int wmain(int argc, wchar_t** argv) {
   if (argc == 2 && std::wcscmp(argv[1], L"--list-windows") == 0) {
     return listWindows();
   }
-  if (argc == 3 && std::wcscmp(argv[1], L"--pid") == 0) {
-    wchar_t* end = nullptr;
-    unsigned long pid = std::wcstoul(argv[2], &end, 10);
-    if (end == argv[2] || *end != L'\0' || pid == 0) {
+  if (argc == 3 && (std::wcscmp(argv[1], L"--pid") == 0 || std::wcscmp(argv[1], L"--probe-pid") == 0)) {
+    DWORD pid = 0;
+    if (!parsePidArg(argv[2], pid)) {
       std::fputs("INVALID_PID\n", stderr);
+      std::fflush(stderr);
       return 1;
     }
-    return streamProcessLoopback(static_cast<DWORD>(pid));
+    bool probeOnly = std::wcscmp(argv[1], L"--probe-pid") == 0;
+    return runProcessLoopback(pid, probeOnly);
   }
-  std::fputs("Usage: ludy-wasapi-loopback --list-windows | --pid <pid>\n", stderr);
+  std::fputs("Usage: ludy-wasapi-loopback --list-windows | --pid <pid> | --probe-pid <pid>\n", stderr);
   return 1;
 }

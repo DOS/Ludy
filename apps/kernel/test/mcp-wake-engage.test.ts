@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { adsItems, conversationItems, crmItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { adsItems, conversationItems, crmItems, emailItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -76,6 +76,32 @@ describe('Engage wake feed helpers', () => {
       expect(i.key).toMatch(KEY);
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
+  });
+
+  it('turns the Email read into events: a campaign sent in the last week by Vietnam\'s day, and the guard\'s pause, and nothing for a draft, an old send or a guard that is not paused', () => {
+    const [sent, old, draft, org] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const now = new Date('2026-11-20T03:00:00.000Z');
+    // 18:00 UTC is 01:00 the next day in Vietnam.
+    const read = {
+      campaigns: [
+        { id: sent, status: 'sent', sentAt: '2026-11-19T18:00:00.000Z' },
+        { id: old, status: 'sent', sentAt: '2026-11-01T10:00:00.000Z' },
+        { id: draft, status: 'draft', sentAt: null },
+      ],
+      guard: { paused: true, pausedAt: '2026-11-19T10:00:00.000Z' },
+    };
+    const items = emailItems(read, org, now);
+    expect(items.map((i) => [i.type, i.key, i.data])).toEqual([
+      ['engage.email_campaign_sent', `engage_email_campaign_sent:${sent}:2026-11-20`, { campaign_id: sent, sent_on: '2026-11-20' }],
+      ['engage.email_marketing_paused', `engage_email_marketing_paused:${org}:2026-11-19`, { subject_id: org, paused_on: '2026-11-19' }],
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(emailItems({ campaigns: [], guard: { paused: false, pausedAt: null } }, org, now)).toEqual([]);
+    // A guard that is paused with no instant is left out rather than sent with a made-up day.
+    expect(emailItems({ campaigns: [], guard: { paused: true, pausedAt: null } }, org, now)).toEqual([]);
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

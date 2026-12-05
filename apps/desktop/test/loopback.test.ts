@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { request } from 'node:http';
+import { connect } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CALLBACK_PATH, startLoopback, type LoopbackListener } from '../src/loopback.ts';
 
@@ -56,5 +57,28 @@ describe('startLoopback', () => {
     const other = await startLoopback({ state: 's' });
     other.close();
     expect(await other.result).toEqual({ error: 'closed' });
+  });
+
+  it('answers HTTP 400 invalid on a malformed request target without crashing the listener', async () => {
+    listener = await startLoopback({ state: 'state-malformed' });
+    const url = new URL(listener.redirectUri);
+    const status = await new Promise<number>((resolve, reject) => {
+      const socket = connect({ host: url.hostname, port: Number(url.port) }, () => {
+        socket.write(`GET //[::1 HTTP/1.1\r\nHost: ${url.host}\r\nConnection: close\r\n\r\n`);
+      });
+      let raw = '';
+      socket.on('data', (chunk) => {
+        raw += chunk.toString('utf8');
+      });
+      socket.on('end', () => {
+        const match = /^HTTP\/\d\.\d\s+(\d{3})/.exec(raw);
+        resolve(match ? Number(match[1]) : 0);
+      });
+      socket.on('error', reject);
+    });
+    expect(status).toBe(400);
+    // Listener remains alive and accepts the valid callback afterwards.
+    expect(await get(listener.redirectUri, `${CALLBACK_PATH}?code=${CODE}&org=acme&state=state-malformed`)).toBe(200);
+    expect(await listener.result).toEqual({ code: CODE, org: 'acme' });
   });
 });
