@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for HR Stage 12C Ly candidate email draft (`hr.candidate_email_draft`, #6672).
 import { describe, expect, it, vi } from 'vitest';
+import { metered } from '../src/meter.ts';
 import {
   AI_FEATURES,
   AiBudgetExhaustedError,
@@ -143,13 +144,13 @@ describe('hr.candidate_email_draft (#6672 Stage 12C)', () => {
         expect(prompt).toContain('{{booking_link}}');
         expect(prompt).not.toContain('Nguyễn Thị Mai');
         expect(prompt).not.toContain('mai@example.com');
-        return {
+        return metered('hr.candidate_email_draft', async () => ({
           output: {
             subject: '[{{company_name}}] Mời phỏng vấn {{role_title}}',
             body: 'Chào {{candidate_name}}, mời bạn ứng tuyển {{role_title}} tại {{company_name}} chọn lịch tại {{booking_link}}.',
           },
           usage: { inputTokens: 60, outputTokens: 35 },
-        };
+        }));
       },
     });
 

@@ -716,6 +716,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrCandidateEmailDraft: async () => ({
+      output: {
+        subject: '[{{company_name}}] Thư mời phỏng vấn vị trí {{role_title}}',
+        body: 'Chào {{candidate_name}}, mời bạn ứng tuyển {{role_title}} tại {{company_name}} đặt lịch tại {{booking_link}}.',
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

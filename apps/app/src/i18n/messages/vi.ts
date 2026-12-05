@@ -16850,6 +16850,7 @@ export const vi = {
       hr_asset_clearance_summary: 'Tổng hợp tài sản chưa thu hồi và trạng thái quá hạn trả dưới nhãn ẩn danh P1 để nhân sự đối chiếu trước khi chốt nghỉ việc',
       hr_certificate_compliance_summary: 'Tóm tắt tình trạng chứng chỉ bắt buộc và danh sách việc cần gia hạn dưới dạng ẩn danh',
       hr_recognition_discipline_summary: 'Soạn ghi chú khen thưởng trung tính hoặc danh mục kiểm tra thủ tục kỷ luật Điều 122-126 dưới nhãn ẩn danh P1',
+      hr_candidate_email_draft: 'Soạn nháp email tuyển dụng (mời phỏng vấn, cảm ơn từ chối, thư mời nhận việc) bằng mẫu giữ chỗ không chứa PII',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -25869,6 +25870,7 @@ export const vi = {
           list: 'Xem nhật ký gửi email tuyển dụng của ứng viên',
           send: 'Gửi email tuyển dụng tới ứng viên qua hàng đợi Email E1-E4',
         },
+        email_settle: 'Ghi nhận kết quả gửi email tuyển dụng tới ứng viên từ hàng đợi thư',
         invite_draft: {
           audit: 'Ghi nhận lượt tạo nháp lời mời phỏng vấn Engage (chỉ mã ứng viên và kênh)',
           context: 'Đọc hồ sơ ứng viên và lịch trống phỏng vấn để tạo mẫu lời mời Engage',

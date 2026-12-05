@@ -13,8 +13,11 @@ import {
   hasInvisibleFormat,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
+  hasUngroundedMoneyOrIdToken,
+  hasUngroundedMoneyOrScaleWords,
 } from './injection-guards.ts';
 import { AiBudgetExhaustedError, metered } from './meter.ts';
+import { statedFiguresProblem } from './overview.ts';
 import { PayrollPromptLeakError } from './payroll-coworker.ts';
 import { hasMarkdownNoise } from './project-weekly-status.ts';
 import {
@@ -361,6 +364,9 @@ export async function draftCandidateEmail(
       hasAutonomousActionDirective(combinedNoPlaceholders) ||
       hasObfuscatedContactOrLink(combinedNoPlaceholders) ||
       hasPromptMarkupLeak(combinedNoPlaceholders) ||
+      hasUngroundedMoneyOrScaleWords(combinedNoPlaceholders) ||
+      hasUngroundedMoneyOrIdToken(combinedNoPlaceholders, []) ||
+      statedFiguresProblem(combinedNoPlaceholders, []) !== null ||
       AUTO_DECISION_RE.test(combinedNoPlaceholders)
     ) {
       return {

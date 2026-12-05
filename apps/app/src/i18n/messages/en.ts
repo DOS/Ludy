@@ -16847,6 +16847,7 @@ export const en = {
       hr_asset_clearance_summary: 'Summarizing pseudonymized P1 unreturned assigned assets and overdue clearance status for HR review',
       hr_certificate_compliance_summary: 'Summarizing mandatory certificate expiry posture and renewal checklist using anonymized counts and aliases',
       hr_recognition_discipline_summary: 'Drafting neutral recognition notes or Arts. 122-126 discipline procedural checklists under P1 pseudonymized aliases',
+      hr_candidate_email_draft: 'Drafting recruiting candidate email templates (interview invite, rejection thank-you, offer letter) using PII-free placeholders',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -25865,6 +25866,7 @@ export const en = {
           list: 'List candidate recruiting email delivery logs',
           send: 'Send a recruiting email to a candidate via Email E1-E4',
         },
+        email_settle: 'Record mail queue delivery outcome for a candidate recruiting email',
         invite_draft: {
           audit: 'Record an Engage interview invite draft generation (candidate ID and channel only)',
           context: 'Read candidate role and interviewer free slots to format an Engage invite draft',
