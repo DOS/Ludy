@@ -15704,6 +15704,7 @@ export const vi = {
       campaignState: 'Trạng thái chiến dịch hiện tại',
       campaignAudience: 'Gửi tới (tệp khách hàng)',
       campaignTopic: 'Chủ đề',
+      campaignRevision: 'Bản hiện tại của chiến dịch',
       campaignAi: 'Do AI soạn',
     },
     engageAboutValue: {
@@ -15820,7 +15821,7 @@ export const vi = {
       assigneePositionId: 'Vị trí nhận công việc (mã)',
       rootSeat: 'Không nêu vị trí: chủ sở hữu ở gốc sơ đồ tổ chức',
       due: 'Hạn',
-      id: 'Mã chiến dịch',
+      campaignId: 'Mã chiến dịch',
       sendAt: 'Gửi lúc',
     },
     issueCard: 'Hóa đơn sẽ được phát hành',
