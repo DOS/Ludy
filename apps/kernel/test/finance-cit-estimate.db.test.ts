@@ -116,12 +116,12 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     });
 
     // The main company. Its books begin on 1 January 2025, so the whole prior year is in them. 2025: sales of 2,000,000,000 (within the 3 billion band: 15%), then the year closed to 911 on 31 December, which
-    // must not take the revenue away, and 10,000,000 owed on 3334 at the end of the year (booked as CIT expense on 8211).
+    // must not take the revenue away, and 10,000,000 owed on 3334 at the end of the year (booked as CIT expense on 821: the TT133 chart has no 8211).
     await entry(main, '2025-01-01', [['131', 2000000000, 0], ['5111', 0, 2000000000]]);
-    await entry(main, '2025-12-31', [['8211', 10000000, 0], ['3334', 0, 10000000]]);
+    await entry(main, '2025-12-31', [['821', 10000000, 0], ['3334', 0, 10000000]]);
     await entry(main, '2025-12-31', [['5111', 2000000000, 0], ['911', 0, 2000000000]]);
     // 2026. Q1: sales 1,000,000,000 and cost 400,000,000 (profit 600,000,000). Q2: sales 500,000,000 and cost 800,000,000 (a loss of 300,000,000), and a provisional payment of 50,000,000 on 3334 on 30 April.
-    // Q3: sales 700,000,000, cost of goods 100,000,000 (profit 600,000,000) and the CIT expense of 120,000,000 booked on 8211 / 3334 on 30 September, which is not part of the profit before tax.
+    // Q3: sales 700,000,000, cost of goods 100,000,000 (profit 600,000,000) and the CIT expense of 120,000,000 booked on 821 / 3334 on 30 September, which is not part of the profit before tax.
     await entry(main, '2026-02-10', [['131', 1000000000, 0], ['5111', 0, 1000000000]]);
     await entry(main, '2026-02-20', [['6422', 400000000, 0], ['331', 0, 400000000]]);
     await entry(main, '2026-04-30', [['3334', 50000000, 0], ['1121', 0, 50000000]]);
@@ -129,7 +129,7 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     await entry(main, '2026-05-20', [['6422', 800000000, 0], ['331', 0, 800000000]]);
     await entry(main, '2026-08-10', [['131', 700000000, 0], ['5111', 0, 700000000]]);
     await entry(main, '2026-08-20', [['632', 100000000, 0], ['156', 0, 100000000]]);
-    await entry(main, '2026-09-30', [['8211', 120000000, 0], ['3334', 0, 120000000]]);
+    await entry(main, '2026-09-30', [['821', 120000000, 0], ['3334', 0, 120000000]]);
 
     // A company of 10 billion in 2025 (the 17% band) and one of 60 billion (above the top band), each with a profit of the first quarter of 2026.
     await entry(mid, '2025-01-01', [['131', 10000000000, 0], ['5111', 0, 10000000000]]);
@@ -186,7 +186,7 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
   });
 
   it('leaves the CIT expense 821 out of the profit and shows 3334 as the books hold it', async () => {
-    // The 8211 / 3334 entry of 120,000,000 on 30 September does not change the profit before tax (900,000,000 above).
+    // The 821 / 3334 entry of 120,000,000 on 30 September does not change the profit before tax (900,000,000 above).
     const q3 = await estimate({ quarter: '2026-Q3', legalEntityId: main });
     expect(q3.profitYtd).toBe('900000000');
     // This year: the payment of 50,000,000 debited and the 120,000,000 credited; the balance holds the 10,000,000 of the end of 2025 too (credit positive: owed).

@@ -190,7 +190,7 @@ Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 (effective 15 December 2025)
 
 **Where.** `finance.cit.estimate` and `financeCitEstimate.explain` (contract in `packages/kernel-contract/src/finance-cit-estimate.ts`), the rules in `modules/finance/src/domain/cit-estimate.ts`, the read in `modules/finance/src/cit-estimate.ts`, the API side of the coworker in `apps/kernel/src/finance-cit-estimate-ai.ts`, the card in `apps/app/src/routes/cit-estimate-card.tsx`. Every role reads it, as the other finance reports; a member sees the entities their role reaches. No migration.
 
-**Slice 2 (a separate PR, after this one):** at year end Ly proposes a voucher Dr 8211 / Cr 3334 for the estimated amount, as a proposal a person approves. Nothing posts by itself.
+**Slice 2 (a separate PR, after this one):** at year end Ly proposes a voucher Dr 8211 / Cr 3334 for the estimated amount, as a proposal a person approves. Nothing posts by itself. The expense account depends on the entity's books: the TT133 chart has only 821 (no 8211), the TT99 chart has 8211 (with 82111 for the tax of the CIT Law), so the proposal picks it from the books regime of the year.
 
 **Open for the accountant (#61).** The rate table; whether "không bao gồm các khoản giảm trừ doanh thu" means before or after the 521 deductions (the worksheet reads 511 before them); scaling a prior period under 12 months instead of using the standard rate; the calendar year as the tax period (a fiscal year is not read); rounding the estimate to the dong, half up; the related-company condition (not read).
 
