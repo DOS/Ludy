@@ -59,6 +59,7 @@ export interface Shell {
   currentSession(): ActiveDesktopSession | null;
   setCaptureState(patch: Partial<CaptureTrayState>): void;
   setDesktopState(state: DesktopTrayState | undefined): void;
+  setNotice(notice: string | null): void;
   stop(): void;
 }
 
@@ -347,6 +348,10 @@ export function createShell(deps: ShellDeps): Shell {
     },
     setDesktopState(state) {
       desktopTray = state;
+      emit();
+    },
+    setNotice(nextNotice) {
+      notice = nextNotice;
       emit();
     },
     stop() {

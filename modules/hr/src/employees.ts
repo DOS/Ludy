@@ -86,6 +86,8 @@ export const EMPLOYEE_COLUMNS = [
   'job_title',
   'display_name',
   'address',
+  'phone',
+  'emergency_contact',
   'national_id_sealed',
   'bank_account_sealed',
   'bank_code',
@@ -422,6 +424,8 @@ export const employeeAdd = defineCommand({
         job_title: input.jobTitle ?? null,
         display_name: input.displayName,
         address: input.address ?? null,
+        phone: input.phone ?? null,
+        emergency_contact: input.emergencyContact ?? null,
         national_id_sealed: identity,
         bank_account_sealed: account,
         bank_code: input.bankCode ?? null,
@@ -457,6 +461,8 @@ export const employeeAdd = defineCommand({
       hasJobTitle: input.jobTitle !== undefined,
       name: auditValue(EMPLOYEE, 'display_name', input.displayName),
       address: auditValue(EMPLOYEE, 'address', input.address ?? null),
+      phone: auditValue(EMPLOYEE, 'phone', input.phone ?? null),
+      emergencyContact: auditValue(EMPLOYEE, 'emergency_contact', input.emergencyContact ?? null),
       hasIdentityNumber: identity !== null,
       hasAccountNumber: account !== null,
       bank: auditValue(EMPLOYEE, 'bank_code', input.bankCode ?? null),
@@ -498,7 +504,7 @@ export const employeeEdit = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   target: targetOf,
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'national_id_sealed', 'bank_account_sealed', 'bank_code', 'birth_date', 'tax_code_sealed', 'insurance_number_sealed', 'is_foreign', 'work_permit_exempt', 'work_permit_number_sealed', 'work_permit_expires_on', 'department_id', 'job_title', 'updated_at'])],
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'phone', 'emergency_contact', 'national_id_sealed', 'bank_account_sealed', 'bank_code', 'birth_date', 'tax_code_sealed', 'insurance_number_sealed', 'is_foreign', 'work_permit_exempt', 'work_permit_number_sealed', 'work_permit_expires_on', 'department_id', 'job_title', 'updated_at'])],
   handler: async (ctx, input): Promise<HrWritten> => {
     // A former employee's record is kept as it is for the retention: no change, and no clearing of the numbers, the name or the address; the owner's erasure is the way out. The one
     // exceptions are what a leaver still needs: for the declarations (#2533) the birth date, the tax code and the insurance number, and for paying what is still owed (a final month, a
@@ -524,6 +530,8 @@ export const employeeEdit = defineCommand({
     const set: {
       display_name?: string;
       address?: string | null;
+      phone?: string | null;
+      emergency_contact?: string | null;
       national_id_sealed?: string | null;
       bank_account_sealed?: string | null;
       bank_code?: string | null;
@@ -545,6 +553,14 @@ export const employeeEdit = defineCommand({
     if (input.address !== undefined) {
       set.address = input.address;
       changed.push('address');
+    }
+    if (input.phone !== undefined) {
+      set.phone = input.phone;
+      changed.push('phone');
+    }
+    if (input.emergencyContact !== undefined) {
+      set.emergency_contact = input.emergencyContact;
+      changed.push('emergencyContact');
     }
     if (input.identityNumber !== undefined) {
       set.national_id_sealed = input.identityNumber === null ? null : await ctx.seal(subject, IDENTITY_PLACE, input.identityNumber);
@@ -911,7 +927,7 @@ export const employeeErase = defineCommand({
   access: OWNERS,
   target: targetOf,
   writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'birth_date', 'bank_code', 'work_permit_expires_on', 'department_id', 'job_title', 'user_id', 'erased_at', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'phone', 'emergency_contact', 'birth_date', 'bank_code', 'work_permit_expires_on', 'department_id', 'job_title', 'user_id', 'erased_at', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', ['display_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'dependent_request', ['status', 'full_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'leave_request', ['status', 'reason', 'decision_note', 'hospital_discharge_on', 'bhxh_certificate_no', 'updated_at']),
@@ -954,6 +970,20 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'offboarding_task', ['status', 'note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'one_on_one_note', ['summary', 'action_items', 'employee_reflection', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'record_minutes', ['summary', 'decisions', 'action_items', 'consent_subject_name', 'erased_at', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_profile_change_request', [
+      'status',
+      'proposed_bank_code',
+      'proposed_bank_name',
+      'proposed_bank_account_masked',
+      'proposed_bank_account_sealed',
+      'proposed_phone',
+      'proposed_address',
+      'proposed_emergency_contact',
+      'reason',
+      'decision_note',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employment_letter_request', ['status', 'purpose', 'decision_note', 'updated_at']),
     // The person's key, deleted by ludy_kernel.subject_key_shred.
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
@@ -1089,6 +1119,22 @@ export const employeeErase = defineCommand({
       .where('status', '=', 'draft')
       .returning('id')
       .execute();
+    const cancelledProfileChanges = await ctx.trx
+      .updateTable('ludy_hr.employee_profile_change_request')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', '=', 'pending')
+      .returning('id')
+      .execute();
+    const cancelledEmploymentLetters = await ctx.trx
+      .updateTable('ludy_hr.employment_letter_request')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', 'in', ['pending', 'approved'])
+      .returning('id')
+      .execute();
     const actorUserId = userOf(ctx.actor);
     const revokedKudos = await ctx.trx
       .updateTable('ludy_hr.employee_recognition_discipline')
@@ -1114,7 +1160,7 @@ export const employeeErase = defineCommand({
       .execute();
     await ctx.trx
       .updateTable('ludy_hr.payroll_employee')
-      .set({ display_name: HR_ERASED_NAME, address: null, birth_date: null, bank_code: null, work_permit_expires_on: null, department_id: null, job_title: null, user_id: null, erased_at: ctx.now, updated_at: ctx.now })
+      .set({ display_name: HR_ERASED_NAME, address: null, phone: null, emergency_contact: null, birth_date: null, bank_code: null, work_permit_expires_on: null, department_id: null, job_title: null, user_id: null, erased_at: ctx.now, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.employeeId)
       .execute();
@@ -1505,6 +1551,45 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
+    const erasedProfileChanges = await ctx.trx
+      .updateTable('ludy_hr.employee_profile_change_request')
+      .set({
+        proposed_bank_code: null,
+        proposed_bank_name: null,
+        proposed_bank_account_masked: null,
+        proposed_bank_account_sealed: null,
+        proposed_phone: null,
+        proposed_address: null,
+        proposed_emergency_contact: null,
+        reason: null,
+        decision_note: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('proposed_bank_code', 'is not', null),
+          eb('proposed_bank_name', 'is not', null),
+          eb('proposed_bank_account_masked', 'is not', null),
+          eb('proposed_bank_account_sealed', 'is not', null),
+          eb('proposed_phone', 'is not', null),
+          eb('proposed_address', 'is not', null),
+          eb('proposed_emergency_contact', 'is not', null),
+          eb('reason', 'is not', null),
+          eb('decision_note', 'is not', null),
+        ]),
+      )
+      .returning('id')
+      .execute();
+    const erasedEmploymentLetters = await ctx.trx
+      .updateTable('ludy_hr.employment_letter_request')
+      .set({ purpose: null, decision_note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) => eb.or([eb('purpose', 'is not', null), eb('decision_note', 'is not', null)]))
+      .returning('id')
+      .execute();
     const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.subject_key_shred(ARRAY[${subjectOf(input.employeeId)}]::text[]) AS n`.execute(ctx.trx);
     const shreddedKeys = Number(rows[0]?.n ?? 0);
     ctx.audit({
@@ -1524,6 +1609,8 @@ export const employeeErase = defineCommand({
       cancelledKpiCommissions: cancelledKpiCommissions.length,
       cancelledOffboardingTasks: cancelledOffboardingTasks.length,
       cancelledAttendanceCorrections: cancelledAttendanceCorrections.length,
+      cancelledProfileChanges: cancelledProfileChanges.length,
+      cancelledEmploymentLetters: cancelledEmploymentLetters.length,
       erasedOnboardingSubmissions: erasedOnboarding.length,
       erasedAttendanceCorrections: erasedAttendanceCorrections.length,
       erasedCompOffEntries: erasedCompOffEntries.length,
@@ -1546,6 +1633,8 @@ export const employeeErase = defineCommand({
       erasedOffboardingTasks: erasedOffboardingTasks.length,
       erasedOneOnOneNotes: erasedOneOnOneNotes.length,
       erasedRecordMinutes: erasedRecordMinutes.length,
+      erasedProfileChanges: erasedProfileChanges.length,
+      erasedEmploymentLetters: erasedEmploymentLetters.length,
       retentionEnded: until,
     });
     return {
@@ -1583,6 +1672,8 @@ export const employeeErase = defineCommand({
         'offboarding task notes',
         'one-on-one check-in summaries, action items and employee reflections',
         'attached meeting minutes copies',
+        'profile change requests',
+        'employment letter notes',
       ],
       kept: [
         { what: 'the identity number, the account number, the tax code, the insurance number and the work permit number', reason: 'They stay in their row, but the key that opens them is deleted: nobody can read them again' },
@@ -2070,6 +2161,8 @@ export const employeeGet = defineQuery({
         'e.job_title',
         'e.user_id',
         'e.address',
+        'e.phone',
+        'e.emergency_contact',
         'e.status',
         'e.ended_on',
         'e.erased_at',
@@ -2178,6 +2271,8 @@ export const employeeGet = defineQuery({
         ...workPermitAlertsFor({ status: e.status, erased, isForeign, workPermitExempt, workPermitExpiresOn }, today),
       ],
       address: e.address,
+      phone: erased ? null : e.phone,
+      emergencyContact: erased ? null : e.emergency_contact,
       identityNumber,
       accountNumber,
       workPermitNumber,

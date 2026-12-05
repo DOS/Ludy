@@ -23,7 +23,8 @@ import {
   type EmailSenderDomain,
   type EmailSenderDomainList,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { kernelManifest, notifyMembers, ownersAndAdmins } from '@ludy/kernel';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   MAX_SENDER_DOMAINS_PER_ORG,
   RECHECK_MIN_SECONDS,
@@ -43,6 +44,31 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 const notFound = () => new DomainError('SENDER_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền gửi thư này');
+
+type DomainFailingReason = 'dns_unavailable' | 'held_elsewhere' | 'dns_mismatch';
+
+/**
+ * Notify every owner and admin in the organization when a verified domain transitions to failing
+ * and stops marketing sends, deduplicated once per domain per UTC day (#6612).
+ */
+async function notifyDomainFailing(
+  ctx: CommandContext,
+  input: { id: string; domain: string; reason: DomainFailingReason },
+): Promise<void> {
+  const users = await ownersAndAdmins(ctx);
+  if (users.length === 0) return;
+  await notifyMembers(ctx, {
+    kind: 'email.domain_failing',
+    users,
+    key: `email_domain_failing:${ctx.orgId}:${input.id}:${ctx.now.toISOString().slice(0, 10)}`,
+    subject: { type: 'email.sender_domain', id: input.id },
+    required: true,
+    detail: {
+      domain: input.domain,
+      reason: input.reason,
+    },
+  });
+}
 
 interface Row {
   id: string;
@@ -177,6 +203,9 @@ export const emailSenderDomainRecordCheck = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'sender_domain', [
       'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'check_error', 'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'next_check_at', 'updated_at',
     ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', [
+      'org_id', 'id', 'user_id', 'kind', 'dedupe_key', 'event_id', 'subject_type', 'subject_id', 'detail', 'created_at',
+    ]),
   ],
   handler: async (ctx, input): Promise<{ status: SenderDomainStatus }> => {
     const row = await ctx.trx
@@ -231,6 +260,9 @@ export const emailSenderDomainRecordCheck = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.id)
         .execute();
+      if (stoppedMarketing) {
+        await notifyDomainFailing(ctx, { id: input.id, domain: row.domain, reason: 'dns_unavailable' });
+      }
       ctx.audit({
         domain: row.domain,
         previous,
@@ -261,6 +293,13 @@ export const emailSenderDomainRecordCheck = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .execute();
+    if (stoppedMarketing) {
+      await notifyDomainFailing(ctx, {
+        id: input.id,
+        domain: row.domain,
+        reason: step.heldElsewhere ? 'held_elsewhere' : 'dns_mismatch',
+      });
+    }
     // The audit row is the alert's record: a verified domain that turned failing stops marketing from it.
     ctx.audit({
       domain: row.domain,

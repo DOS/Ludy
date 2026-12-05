@@ -53,6 +53,7 @@ describe('personal-data registry: legal entities (#1312)', () => {
 describe('personal-data registry: bank rules and extraction results (#2484)', () => {
   it('registers the learned rule key as a keyed hash found by no probe', () => {
     expect(entries['ludy_finance.bank_party_rule.key_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_finance.bank_party_rule.account_mask']).toMatchObject({ kind: 'other', handling: 'erase' });
   });
 
   it('registers the proposal payload as a record found by counts only, and says what is counted (#6389)', () => {
@@ -185,6 +186,7 @@ describe('personal-data registry: payroll people (#2530)', () => {
       'ludy_finance.supplier_bank_account.number_sealed',
       'ludy_hr.dependent_request.national_id_sealed',
       'ludy_hr.dependent_request.tax_code_sealed',
+      'ludy_hr.employee_profile_change_request.proposed_bank_account_sealed',
       'ludy_hr.onboarding_submission.bank_account_sealed',
       'ludy_hr.onboarding_submission.insurance_number_sealed',
       'ludy_hr.onboarding_submission.national_id_sealed',

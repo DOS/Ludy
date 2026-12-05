@@ -68,6 +68,7 @@ export interface SignSmartRemindDialogProps {
     subject: string | null;
     message: string | null;
   }) => Promise<unknown>;
+  onRemindViaZalo?: ((signerId?: string) => void) | undefined;
   onDraftOverride?: ((input: SignInviteDraftInput) => Promise<SignInviteDraftResult>) | undefined;
   initialDraftResult?: SignInviteDraftResult | null | undefined;
 }
@@ -82,6 +83,7 @@ export function SignSmartRemindDialog({
   sending = false,
   sendError,
   onSend,
+  onRemindViaZalo,
   onDraftOverride,
   initialDraftResult = null,
 }: SignSmartRemindDialogProps) {
@@ -171,11 +173,38 @@ export function SignSmartRemindDialog({
         </DialogHeader>
 
         {eligibleSigners.length === 0 ? (
-          <Alert data-testid="smart-remind-empty-alert">
-            <AlertDescription className="[overflow-wrap:anywhere]">
-              {t('smartRemind.noEligibleSigners')}
-            </AlertDescription>
-          </Alert>
+          <div className="space-y-3">
+            <Alert data-testid="smart-remind-empty-alert">
+              <AlertDescription className="[overflow-wrap:anywhere]">
+                {t('smartRemind.noEligibleSigners')}
+              </AlertDescription>
+            </Alert>
+            <DialogFooter className="gap-2 pt-1">
+              {onRemindViaZalo ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="min-h-11"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onRemindViaZalo(initialSignerId ?? undefined);
+                  }}
+                  data-testid="smart-remind-zalo-btn"
+                >
+                  {t('smartRemind.remindViaZaloButton')}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => onOpenChange(false)}
+                data-testid="smart-remind-cancel-btn"
+              >
+                {t('smartRemind.cancelButton')}
+              </Button>
+            </DialogFooter>
+          </div>
         ) : (
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
             {displayedError ? (
@@ -283,7 +312,24 @@ export function SignSmartRemindDialog({
               }}
             />
 
-            <DialogFooter className="gap-2 pt-1">
+            <DialogFooter className="flex-wrap gap-2 pt-1">
+              {onRemindViaZalo ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="min-h-11"
+                  disabled={sending}
+                  onClick={() => {
+                    const targetId =
+                      targetSignerId !== SMART_REMIND_ALL_TARGET ? targetSignerId : (initialSignerId ?? undefined);
+                    onOpenChange(false);
+                    onRemindViaZalo(targetId);
+                  }}
+                  data-testid="smart-remind-zalo-btn"
+                >
+                  {t('smartRemind.remindViaZaloButton')}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
