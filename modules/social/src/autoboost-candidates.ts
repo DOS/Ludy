@@ -60,7 +60,7 @@ export const autoboostCandidates = defineQuery({
       story: boolean;
       metrics: Record<string, number> | null;
     }>`
-      SELECT v.id AS variant_id, v.post_id, coalesce(v.body, p.body) AS body, v.external_url, v.published_at,
+      SELECT v.id AS variant_id, v.post_id, coalesce(v.body, p.body, '') AS body, v.external_url, v.published_at,
              (p.archived_at IS NOT NULL) AS archived,
              (coalesce(v.settings->>'postType', 'feed') = 'story') AS story,
              s.metrics
@@ -76,8 +76,8 @@ export const autoboostCandidates = defineQuery({
       LIMIT ${PAGE_POSTS}::int`.execute(ctx.trx);
     // The Page's feed posts and reels with counts, newest first, are the history each post is set against (the posts before it).
     const counted = rows.filter((r) => !r.story && r.metrics !== null);
-    const { rows: windowed } = await sql<{ now: Date }>`SELECT pg_catalog.now() AS now`.execute(ctx.trx);
-    const since = (windowed[0]?.now.getTime() ?? 0) - input.withinDays * 86_400_000;
+    // The window is days wide, so the application's clock is as good as the database's.
+    const since = Date.now() - input.withinDays * 86_400_000;
     const excluded = new Set(input.excludePostIds.map((id) => id.toLowerCase()));
     const threshold = Number(input.threshold);
     const found: Array<AutoboostCandidate & { value: number }> = [];

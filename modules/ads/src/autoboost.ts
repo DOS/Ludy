@@ -424,7 +424,8 @@ export const adsAutoboostDue = defineQuery({
       .execute();
     if (rules.length === 0) return [];
     const handled = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_post').select('post_id').where('org_id', '=', ctx.orgId).orderBy('created_at', 'desc').orderBy('id').limit(500).execute();
-    return rules.map((r) => ({ ruleId: r.id, pageConnectionId: r.page_connection_id, threshold: r.threshold, withinDays: r.within_days, handledPostIds: handled.map((h) => h.post_id) }));
+    const handledPostIds = handled.map((h) => h.post_id);
+    return rules.map((r) => ({ ruleId: r.id, pageConnectionId: r.page_connection_id, threshold: r.threshold, withinDays: r.within_days, handledPostIds }));
   },
 });
 
