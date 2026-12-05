@@ -1088,6 +1088,20 @@ suite('projects templates & recurring tasks on PostgreSQL (#2607)', () => {
       name: 'Mẫu tổ chức khác',
       sourceProjectId: otherOrgProjectId,
     });
+    const otherOrgInstProject = await exec<ProjectCreateFromTemplateResult>(
+      otherOwner.userId,
+      otherOrg.orgId,
+      'projects.project.create_from_template',
+      {
+        templateId: otherOrgTpl.templateId,
+        name: 'Dự án từ mẫu tổ chức khác',
+      },
+    );
+    const otherOrgInstBoard = await query<ProjectBoard>(otherOwner.userId, otherOrg.orgId, 'projects.board', {
+      projectId: otherOrgInstProject.projectId,
+    });
+    const otherOrgInstTask = otherOrgInstBoard.tasks.find((t) => t.title === SECRET_ACTION)!;
+    expect(otherOrgInstTask).toBeDefined();
 
     const legacyMixedSnapshot = [
       { title: SECRET_ACTION, description: 'Ghi chú họp nội bộ', dueOffsetDays: 0 },
@@ -1206,6 +1220,10 @@ suite('projects templates & recurring tasks on PostgreSQL (#2607)', () => {
     expect(await sourceRefOf(org.orgId, preInstPlainTask.id)).toEqual({
       type: 'projects.project',
       id: preMixed.templateId,
+    });
+    expect(await sourceRefOf(otherOrg.orgId, otherOrgInstTask.id)).toEqual({
+      type: 'projects.project',
+      id: otherOrgTpl.templateId,
     });
 
     // 4) Idempotency: running the migration again touches zero rows (updated_at unchanged on template and task).

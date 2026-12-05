@@ -12,7 +12,7 @@
 -- 3) Accepted limits (documented in `docs/plan/projects-client-portal.md`):
 --    - Custom templates have no dedicated `source_project_id` column; source projects are resolved via `ludy_kernel.audit_event` (`command = 'projects.template.create'`, `outcome = 'ok'`). If that audit row is missing, the source
 --      project or meeting task was deleted before cleanup, or the template step was entered manually (`tasks: [...]`), no provenance link exists; the Client Portal share-time confirmation preview (#6123 Case 3) guards those cases.
---    - Multi-hop templates (`project -> template -> project -> template -> project`) are resolved iteratively in a bounded loop until no more affected tasks or template steps remain.
+--    - Multi-hop templates (`project -> template -> project -> template -> project`) stamp pre-cleanup tasks and their recurring descendants iteratively in a bounded loop first, then scrub matching template snapshots once after stamping finishes.
 --    - Only rows that actually change are updated (`updated_at` moves only when `via` is added or at least one step is dropped); re-running this migration touches zero rows.
 -- 4) Execution recording: emits a `RAISE NOTICE` summary with integer counts only (no PII or task titles).
 
@@ -23,8 +23,6 @@ DECLARE
   v_round integer := 0;
   v_round_stamped integer := 0;
   v_round_recurring integer := 0;
-  v_round_cleaned integer := 0;
-  v_round_removed integer := 0;
   v_total_stamped integer := 0;
   v_total_recurring integer := 0;
   v_total_cleaned integer := 0;
@@ -67,7 +65,13 @@ BEGIN
                  ELSE 'meetings.meeting'
                END
              ) AS meeting_type
-        FROM ludy_projects.project_task src_pt
+        FROM (
+          SELECT DISTINCT org_id, source_project_id
+            FROM template_sources
+        ) ts
+        JOIN ludy_projects.project_task src_pt
+          ON src_pt.org_id = ts.org_id
+         AND src_pt.project_id = ts.source_project_id
         JOIN ludy_kernel.task src_t
           ON src_t.org_id = src_pt.org_id
          AND src_t.id = src_pt.task_id
@@ -207,36 +211,45 @@ BEGIN
       v_total_recurring := v_total_recurring + v_round_recurring;
     END IF;
 
-    -- 3) Scrub meeting-derived steps from custom template snapshots whose step titles match meeting-derived tasks in the template's source project.
-    WITH template_sources AS (
-      SELECT DISTINCT
-             a.org_id,
-             CASE
-               WHEN pg_catalog.jsonb_typeof(a.detail) = 'object'
-                AND pg_catalog.lower(a.detail ->> 'templateId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-                 THEN (pg_catalog.lower(a.detail ->> 'templateId'))::uuid
-             END AS template_id,
-             CASE
-               WHEN pg_catalog.jsonb_typeof(a.detail) = 'object'
-                AND pg_catalog.lower(a.detail ->> 'sourceProjectId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-                 THEN (pg_catalog.lower(a.detail ->> 'sourceProjectId'))::uuid
-             END AS source_project_id
-        FROM ludy_kernel.audit_event a
-       WHERE a.command = 'projects.template.create'
-         AND a.outcome = 'ok'
-         AND pg_catalog.jsonb_typeof(a.detail) = 'object'
-         AND pg_catalog.lower(a.detail ->> 'templateId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-         AND pg_catalog.lower(a.detail ->> 'sourceProjectId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    ),
-    meeting_titles AS (
-      SELECT DISTINCT
-             src_pt.org_id,
-             src_pt.project_id,
-             pg_catalog.left(pg_catalog.btrim(src_t.title), 300) AS normalized_title
-        FROM ludy_projects.project_task src_pt
-        JOIN ludy_kernel.task src_t
-          ON src_t.org_id = src_pt.org_id
-         AND src_t.id = src_pt.task_id
+    EXIT WHEN v_round_stamped = 0 AND v_round_recurring = 0;
+  END LOOP;
+
+  -- 3) After multi-hop task stamping finishes, scrub meeting-derived steps once from custom template snapshots whose step titles match meeting-derived tasks in the template's source project.
+  WITH template_sources AS (
+    SELECT DISTINCT
+           a.org_id,
+           CASE
+             WHEN pg_catalog.jsonb_typeof(a.detail) = 'object'
+              AND pg_catalog.lower(a.detail ->> 'templateId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+               THEN (pg_catalog.lower(a.detail ->> 'templateId'))::uuid
+           END AS template_id,
+           CASE
+             WHEN pg_catalog.jsonb_typeof(a.detail) = 'object'
+              AND pg_catalog.lower(a.detail ->> 'sourceProjectId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+               THEN (pg_catalog.lower(a.detail ->> 'sourceProjectId'))::uuid
+           END AS source_project_id
+      FROM ludy_kernel.audit_event a
+     WHERE a.command = 'projects.template.create'
+       AND a.outcome = 'ok'
+       AND pg_catalog.jsonb_typeof(a.detail) = 'object'
+       AND pg_catalog.lower(a.detail ->> 'templateId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       AND pg_catalog.lower(a.detail ->> 'sourceProjectId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  ),
+  meeting_titles AS (
+    SELECT DISTINCT
+           src_pt.org_id,
+           src_pt.project_id,
+           pg_catalog.left(pg_catalog.btrim(src_t.title), 300) AS normalized_title
+      FROM (
+        SELECT DISTINCT org_id, source_project_id
+          FROM template_sources
+      ) ts
+      JOIN ludy_projects.project_task src_pt
+        ON src_pt.org_id = ts.org_id
+       AND src_pt.project_id = ts.source_project_id
+      JOIN ludy_kernel.task src_t
+        ON src_t.org_id = src_pt.org_id
+       AND src_t.id = src_pt.task_id
        WHERE pg_catalog.btrim(src_t.title) <> ''
          AND pg_catalog.btrim(src_t.title) <> '[đã xóa]'
          AND pg_catalog.jsonb_typeof(src_t.source_ref) = 'object'
@@ -342,14 +355,8 @@ BEGIN
        RETURNING c.removed_count
     )
     SELECT pg_catalog.count(*)::integer, COALESCE(pg_catalog.sum(u.removed_count), 0)::integer
-      INTO v_round_cleaned, v_round_removed
+      INTO v_total_cleaned, v_total_removed
       FROM updated u;
-
-    v_total_cleaned := v_total_cleaned + v_round_cleaned;
-    v_total_removed := v_total_removed + v_round_removed;
-
-    EXIT WHEN v_round_stamped = 0 AND v_round_recurring = 0 AND v_round_cleaned = 0;
-  END LOOP;
 
   RAISE NOTICE 'ludy_projects.project template meeting-title cleanup (#6163): cleaned % template(s), removed % step(s), stamped % pre-cleanup template task(s) and % recurring occurrence(s)',
     v_total_cleaned, v_total_removed, v_total_stamped, v_total_recurring;
