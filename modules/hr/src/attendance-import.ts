@@ -1220,7 +1220,6 @@ export const attendanceImportCommit = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   permission: 'hr.payroll.run',
-  target: () => null,
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_import_batch', [
       'org_id',
@@ -1503,12 +1502,11 @@ export const attendanceImportCommit = defineCommand({
     })();
 
     const auditBatchId = batch.id;
-    const auditSourceFilename = auditValue(ATTENDANCE_IMPORT_BATCH, 'source_filename', safeFilename);
     ctx.audit({
       batchId: auditBatchId,
       legalEntityId,
       vendorFormat: parsed.vendorFormat,
-      sourceFilename: auditSourceFilename,
+      sourceFilename: auditValue(ATTENDANCE_IMPORT_BATCH, 'source_filename', safeFilename),
       fileSha256: parsed.fileSha256,
       periodMonth,
       totalRows,
