@@ -10,6 +10,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { socialCommands, socialQueries, type NotificationItem, type PostView } from '@ludy/mod-social';
 import { reviewAnswer } from '../src/review-link.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -57,12 +58,12 @@ suite('social in-app notifications on PostgreSQL (#637)', () => {
     return { orgId, owner, ...roles, dispatched: new Set() };
   }
 
-  async function connection(orgId: string, owner: string) {
+  async function connection(orgId: string, owner: string, provider = 'sandbox') {
     const id = randomUUID();
     await admin((c) =>
       c.query(
         'INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, $5, $6)',
-        [orgId, id, 'sandbox', `acct-${id.slice(0, 8)}`, 'Kênh thử', owner],
+        [orgId, id, provider, `acct-${id.slice(0, 8)}`, 'Kênh thử', owner],
       ),
     );
     return id;
@@ -102,7 +103,7 @@ suite('social in-app notifications on PostgreSQL (#637)', () => {
     app.password = 'test-app-pw';
     pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
-    const registry = { commands: [...kernelCommands, ...socialCommands], queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries] };
+    const registry = { commands: [...kernelCommands, ...socialCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...financeQueries] };
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
     const asWorker = new URL(adminUrl);
     asWorker.username = 'ludy_worker';
@@ -205,6 +206,40 @@ suite('social in-app notifications on PostgreSQL (#637)', () => {
       expect((await list(o, user)).items).toEqual([expect.objectContaining({ kind: 'channel_expired', connectionId: conn, channel: 'Kênh thử', actorName: null, detail: { provider: 'sandbox' } })]);
     }
     expect(await kinds(o, o.member)).toEqual([]);
+  });
+
+  // #6563: the channel layer also holds the connections of finance's apps, which are not Social channels. Social's "channel expired" notice opens Social's channels screen, so it would mislead for them.
+  it('does not tell Social that a bank feed, an e-invoice provider or a marketplace account expired, and still tells it for a Social channel', async () => {
+    const o = await org();
+    const expired = async (connectionId: string) => {
+      await worker.execute('kernel.channel.mark_expired', { connectionId, reason: 'token_revoked' }, { actor: system, orgId: o.orgId });
+      return admin(async (c) => (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.channel.expired' AND payload->>'connection_id' = $2`, [o.orgId, connectionId])).rows);
+    };
+    const others = new Map<string, { id: string; eventId: string }>();
+    for (const provider of ['bank_sandbox', 'bank_sepay', 'einvoice_sandbox', 'marketplace_lazada']) {
+      const id = await connection(o.orgId, o.owner, provider);
+      const events = await expired(id);
+      expect(events).toHaveLength(1);
+      others.set(provider, { id, eventId: (events[0] as { id: string }).id });
+    }
+    const bank = others.get('bank_sandbox') as { id: string; eventId: string };
+    // Social's dispatch reads every one of those events and writes nothing.
+    expect(await deliver(o)).toBe(0);
+    for (const user of [o.owner, o.admin]) expect((await list(o, user)).items).toEqual([]);
+
+    // A bank feed is told by finance's own notice, to the same people (an e-invoice provider's is the next slice, #2524).
+    expect((await worker.execute<{ sent: number }>('finance.notification.dispatch', { eventId: bank.eventId }, { actor: system, orgId: o.orgId })).sent).toBe(2);
+    const finance = await admin(async (c) => (await c.query<{ user_id: string }>(`SELECT user_id FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'finance.connection_attention' AND subject_id = $2`, [o.orgId, bank.id])).rows);
+    expect(finance.map((n) => n.user_id).sort()).toEqual([o.owner, o.admin].sort());
+    expect((await list(o, o.owner)).items).toEqual([]);
+
+    // A Social channel is still told by Social.
+    const social = await connection(o.orgId, o.owner);
+    expect(await expired(social)).toHaveLength(1);
+    expect(await deliver(o)).toBe(2);
+    for (const user of [o.owner, o.admin]) {
+      expect((await list(o, user)).items).toEqual([expect.objectContaining({ kind: 'channel_expired', connectionId: social, detail: { provider: 'sandbox' } })]);
+    }
   });
 
   it('lets each member read, mark and turn off only their own', async () => {
