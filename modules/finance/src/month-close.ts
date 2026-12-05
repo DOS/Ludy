@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // finance.month_close: the month-close checklist of the Kế toán screen, read only. For one legal entity and one calendar month it counts, by a read of the books each, what a
 // person still has to do before the month can be locked: pending proposals dated in the month, tax-portal invoices that match no voucher, bank statement lines not booked, marketplace
-// settlements and payouts not recorded, the stock close not run, the VAT return not marked as filed, the period lock not covering the month. Every read is scoped by org_id and by the
+// settlements and payouts not recorded, the stock close not run, the VAT return not marked as filed, the month's depreciation and prepaid-cost allocation not posted, the period lock not covering the month. Every read is scoped by org_id and by the
 // entity (and the restrictive le_scope policy of each table applies on top), is a count and never a list, and reads no amount. The coworker's note over the open items is asked of the
 // model elsewhere (apps/kernel finance-month-close-ai.ts); nothing here writes or posts.
 import { sql } from 'kysely';
@@ -13,7 +13,7 @@ import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { declaringPeriods, vatPeriod } from './domain/vat-return.ts';
-import { buildMonthClose, lockCovers, monthBounds, monthOver, portalPeriods, vatMarkPeriod, type MonthBounds } from './domain/month-close.ts';
+import { buildMonthClose, depreciationOpen, lockCovers, monthBounds, monthOver, portalPeriods, vatMarkPeriod, type MonthBounds } from './domain/month-close.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { settlementMonthsFor } from './marketplace-settlement-months.ts';
@@ -229,6 +229,35 @@ async function vatMarkOpen(ctx: QueryContext, entity: string, period: string): P
   return !rows.some((r) => r.status === 'filed' && r.source !== null);
 }
 
+// Whether the depreciation of the month is still to be posted: null (does not apply) when the month is not over, or the entity has no fixed asset or prepaid cost that starts by the month; else true
+// when some asset has an amount above zero for the month and no depreciation line, the rule of the depreciation voucher itself (finance.depreciation.prepare) and of the year-end check. An asset
+// that starts later, or that was stopped before the month, has no amount for it, so it never holds the month open. A month the lock already covers is read the same way: the item says what is
+// missing, as the year-end item does, and the Fixed assets screen is where its refusal is shown.
+async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBounds, today: string): Promise<boolean | null> {
+  if (!monthOver(b, today)) return null;
+  const assets = await ctx.trx
+    .selectFrom('ludy_finance.fixed_asset')
+    .select(['id', 'cost', 'months', sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'), sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month')])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('start_month', '<=', b.from)
+    .execute();
+  if (assets.length === 0) return null;
+  const lines = await ctx.trx
+    .selectFrom('ludy_finance.depreciation_line')
+    .select('asset_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('month', '=', b.from)
+    .execute();
+  const posted = new Set(lines.map((l) => `${l.asset_id}|${b.from}`));
+  return depreciationOpen(
+    assets.map((a) => ({ id: a.id, cost: a.cost, startMonth: a.start_month, months: a.months, endedMonth: a.ended_month })),
+    posted,
+    b.from,
+  );
+}
+
 export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCloseInput): Promise<MonthClose> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const b = monthBounds(input.month);
@@ -242,6 +271,7 @@ export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCl
     marketplace: await openMarketplace(ctx, entity, b),
     stock: await stockCloseOpen(ctx, entity, b, today),
     vat: markPeriod === null ? null : { period: markPeriod, open: await vatMarkOpen(ctx, entity, markPeriod) },
+    depreciation: await depreciationOpenFor(ctx, entity, b, today),
     lock: !lockCovers(await periodLockedThrough(ctx, entity), b),
   });
 }

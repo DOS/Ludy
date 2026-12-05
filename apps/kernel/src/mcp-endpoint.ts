@@ -1095,7 +1095,7 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
       module: 'finance',
       title: 'Month-close checklist',
       description:
-        'What is still open before one calendar month of the books can be closed, the checklist of the Kế toán screen: `month` ("YYYY-MM", required: say which month you mean) and the `items` that apply to it, each with its `key` (proposals: finance proposals waiting for a decision; invoices: tax-portal invoices that match no voucher; bank: bank statement lines not booked; marketplace: marketplace settlements or payouts not recorded; stock: the stock close not run; vat: the VAT return not marked as filed; lock: the period lock does not yet cover the month), `count` (how many are open; 0 means done; stock, vat and lock are 1 while open) and `period` (the VAT period an item refers to, else null). Counts only: no amount, no name, no free text. An item that does not apply to the month is absent, not zero. Read only. It answers only for a company grant that sees the whole organization and an organization with one legal entity (otherwise SIGNAL_PARTIAL_VIEW or a refusal).',
+        'What is still open before one calendar month of the books can be closed, the checklist of the Kế toán screen: `month` ("YYYY-MM", required: say which month you mean) and the `items` that apply to it, each with its `key` (proposals: finance proposals waiting for a decision; invoices: tax-portal invoices that match no voucher; bank: bank statement lines not booked; marketplace: marketplace settlements or payouts not recorded; stock: the stock close not run; vat: the VAT return not marked as filed; depreciation: the depreciation of fixed assets and the allocation of prepaid costs of the month not posted; lock: the period lock does not yet cover the month), `count` (how many are open; 0 means done; stock, vat, depreciation and lock are 1 while open) and `period` (the VAT period an item refers to, else null). Counts only: no amount, no name, no free text. An item that does not apply to the month is absent, not zero. Read only. It answers only for a company grant that sees the whole organization and an organization with one legal entity (otherwise SIGNAL_PARTIAL_VIEW or a refusal).',
       inputSchema: schemaOf(zMcpMonthCloseInput),
       argsSchema: zMcpMonthCloseInput,
       outputSchema: {
@@ -1106,7 +1106,7 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
             type: 'array',
             items: {
               type: 'object',
-              properties: { key: { enum: ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'lock'] }, count: { type: 'integer' }, period: { type: ['string', 'null'] } },
+              properties: { key: { enum: ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'] }, count: { type: 'integer' }, period: { type: ['string', 'null'] } },
               required: ['key', 'count', 'period'],
             },
           },
