@@ -675,6 +675,7 @@ export const bookingCreate = defineCommand({
     const userId = ctx.actor.userId;
     const type = await ctx.trx.selectFrom('ludy_crm.event_type').selectAll().where('org_id', '=', ctx.orgId).where('id', '=', input.eventTypeId).executeTakeFirst();
     if (!type) throw new DomainError('EVENT_TYPE_NOT_FOUND', 404, 'Không tìm thấy loại lịch hẹn này');
+    if (!type.active) throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Loại lịch hẹn này đã ngừng nhận đặt lịch');
     if (ctx.role !== 'owner' && ctx.role !== 'admin' && type.host_user_id !== userId && !type.co_host_user_ids.includes(userId)) {
       throw new DomainError('BOOKING_HOST_FORBIDDEN', 403, 'Bạn chỉ tạo được lịch hẹn cho loại lịch hẹn do chính mình chủ trì');
     }

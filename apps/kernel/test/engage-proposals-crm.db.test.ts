@@ -286,7 +286,9 @@ suite('the CRM proposal twins (#3863)', () => {
     expect((await h.proposal(takenProp.proposalId)).status).toBe('pending');
     expect(await h.executions('crm.booking.create', takenProp.proposalId)).toBe(0);
 
-    // 2. Event type archived while waiting -> BOOKING_TIME_UNAVAILABLE.
+    // 2. Event type archived while waiting -> BOOKING_TIME_UNAVAILABLE even when the host's calendar is completely free at that slot; re-activating lets the same proposal succeed.
+    const freeArchiveDay = bookableDay(4);
+    const freeArchiveSlot = at(freeArchiveDay, 600);
     const archivedType = await exec<EventType>('crm.event_type.create', {
       slug: 'tam-dung',
       title: 'Tạm dừng',
@@ -301,10 +303,14 @@ suite('the CRM proposal twins (#3863)', () => {
       locationValue: null,
       hostUserId: h.owner,
     });
-    const archivedProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId: archivedType.id, partyId, startsAt: at(day, 1320) });
+    const archivedProp = await h.propose(actor, 'crm.booking.create_approved', { eventTypeId: archivedType.id, partyId, startsAt: freeArchiveSlot });
     await exec('crm.event_type.set_active', { eventTypeId: archivedType.id, active: false });
     await expect(h.approve(archivedProp.proposalId, approver)).rejects.toMatchObject({ code: 'BOOKING_TIME_UNAVAILABLE', status: 409 });
     expect((await h.proposal(archivedProp.proposalId)).status).toBe('pending');
+    expect(await h.executions('crm.booking.create', archivedProp.proposalId)).toBe(0);
+    await exec('crm.event_type.set_active', { eventTypeId: archivedType.id, active: true });
+    await expect(h.approve(archivedProp.proposalId, approver)).resolves.toMatchObject({ status: 'confirmed', startsAt: freeArchiveSlot });
+    expect(await h.executions('crm.booking.create', archivedProp.proposalId)).toBe(1);
 
     // 3. Cross-org event type or cross-org contact -> refused (404).
     const foreignUser = await upsertIdentity(h.db, { issuer: 'engage-crm', subject: `foreign-${randomUUID()}`, email: `foreign-${randomUUID().slice(0, 8)}@engage-crm.test`, name: 'Foreign' });
