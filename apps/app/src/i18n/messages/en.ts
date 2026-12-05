@@ -1241,6 +1241,11 @@ export const en = {
           done: 'The VAT return of this period is marked as filed',
           link: 'Open VAT return',
         },
+        depreciation: {
+          open: 'The depreciation and prepaid cost allocation of this month are not posted',
+          done: 'The depreciation and prepaid cost allocation of this month are posted',
+          link: 'Open Fixed assets',
+        },
         lock: {
           open: 'The period lock does not cover this month',
           done: 'The period lock covers this month',
@@ -26350,6 +26355,7 @@ export const en = {
         conversation: 'Let an AI app read one inbox conversation with its messages',
         conversations: 'Let an AI app list the inbox conversations',
         seats: 'Let an AI app read the org chart\'s active seats, by id and title',
+        saved_replies: 'Let an AI app read the saved replies of the inbox',
         about: 'Show an AI app the organization name and its own connection',
         engage_reads_notify: 'Tell, once, a person who connected an AI app earlier that it now also reads the Inbox, bookings and ads',
         grant: {

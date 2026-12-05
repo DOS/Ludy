@@ -31,7 +31,7 @@ Unlike the opt-in Public Roadmap (`#4397`, [ADR-0057](0057-projects-public-roadm
 
 ### D1. Capability links (`ludy_projects.portal_link`) & `publicPageAllowed` (`D-1`)
 
-- **Token format & storage:** Generate 32 CSPRNG bytes (`43`-char base64url, `^[A-Za-z0-9_-]{43}$`), return the plaintext URL `/-/portal/:token` once on create/rotate, and store only SHA-256 hex `token_hash` (`^[0-9a-f]{64}$`, `UNIQUE (token_hash)`).
+- **Token format & storage:** Generate 32 CSPRNG bytes (`43`-char base64url, `^[A-Za-z0-9_-]{43}$`), return the plaintext URL `/-/portal/:token` once on create/rotate, and store only SHA-256 hex `token_hash` (`^[0-9a-f]{64}$`, `UNIQUE (token_hash)`). The SPA and HTTP edge (`GET /-/portal` with the same 5 edge headers) also support `/-/portal#<token>` URL fragment routing for parity with `/-/sign#`, `/-/review#`, `/-/quote#`, and `/-/minutes#` while preserving backward-compatible `/-/portal/:token` links per `D-1` (`#6284`).
 - **Expiry & revocation:** Require `expires_at timestamptz NOT NULL` (default `now() + 30 days`, bounded `1..365` days) and support instant `revoked_at` or `token_hash` rotation.
 - **Per-org app & entitlement gate (`ADR-0053`):**
   - Extend `PublicPageSpec` in `apps/kernel/src/public-page-gate.ts` with `{ module: 'projects'; kind: 'portal_link' }`, invoking `ludy_projects.public_page_org('portal_link', key)` and `runtime.appEntitled(orgId, 'projects')`.

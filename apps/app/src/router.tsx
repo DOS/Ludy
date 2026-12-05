@@ -141,7 +141,7 @@ import {
 } from './lib/sign-hash.ts';
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
-import { PublicPortalPage } from './routes/portal.$token.tsx';
+import { PublicPortalHashPage, PublicPortalPage } from './routes/portal.$token.tsx';
 import { PublicCareersPage } from './routes/careers-public.tsx';
 import { InterviewBookingPublicPage } from './routes/interview-booking-public.tsx';
 
@@ -357,7 +357,14 @@ const publicRoadmapRoute = createRoute({
   },
 });
 
-// Public read-only Client Portal (#5893, ADR-0062): /-/portal/$token, no account.
+// Public read-only Client Portal (#5893, #6284, ADR-0062): /-/portal#<token> fragment parity plus backward-compatible /-/portal/$token, no account.
+const publicPortalHashRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: PROJECT_PORTAL_PAGE_PREFIX,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: PublicPortalHashPage,
+});
+
 const publicPortalRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: `${PROJECT_PORTAL_PAGE_PREFIX}/$token`,
@@ -931,6 +938,7 @@ const routeTree = rootRoute.addChildren([
   signDirectRoute,
   signPublicHubRoute,
   publicRoadmapRoute,
+  publicPortalHashRoute,
   publicPortalRoute,
   publicCareersRoute,
   publicInterviewBookingRoute,
