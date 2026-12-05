@@ -18,7 +18,7 @@ import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime'
 import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpPartyCreate } from '@ludy/kernel';
 import type { McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
-import { mcpEmailCampaignDraftSave } from '@ludy/mod-email';
+import { mcpEmailCampaignDraftSave, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
 import { mcpDealCreate, mcpDealMove, mcpNextStepDone, mcpNextStepSnooze, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
@@ -248,6 +248,24 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       },
       project: (v) => ({
         ...pick(v, ['id', 'status', 'revision', 'aiDrafted']),
+        issues: Array.isArray(v.lintIssues) ? (v.lintIssues as Obj[]).map((i) => pick(i, ['code', 'severity'])) : [],
+      }),
+    }),
+    tool({
+      name: 'ludy_email_template_draft_save',
+      dailyDraft: true,
+      module: 'email',
+      scope: ENGAGE,
+      title: 'Save an Email template draft',
+      description: `Saves ONE NEW Email marketing TEMPLATE, unpublished: a name, the language, the subject, the preheader and the content blocks (heading, text, button, image, divider, columns, promo, footer). Ludy applies the same checks a person's template gets and answers with the template's id, whether it is published (never, at first), the AI mark and the lint issues (code and severity). The template is marked as written by an AI coworker and is NOT published: a person reads it in Email, changes it and publishes it, and until then no campaign can use it. It is always a marketing template, never one of the system's transactional mails, and it edits, publishes and archives no template. Every call makes a new template, so do not repeat one that succeeded; a limited number of drafts a day is allowed per connection and per organization (shared with Social and campaign drafts), and over it the answer says when it starts again (midnight UTC). ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpEmailTemplateDraftSave,
+      outputSchema: {
+        type: 'object',
+        properties: { id: ID, locale: { enum: ['vi', 'en'] }, publishedVersion: { type: 'null' }, aiDrafted: { type: 'boolean' }, issues: { type: 'array', items: { type: 'object', properties: { code: ID, severity: { enum: ['error', 'warning'] } }, required: ['code', 'severity'] } } },
+        required: ['id', 'locale', 'publishedVersion', 'aiDrafted', 'issues'],
+      },
+      project: (v) => ({
+        ...pick(v, ['id', 'locale', 'publishedVersion', 'aiDrafted']),
         issues: Array.isArray(v.lintIssues) ? (v.lintIssues as Obj[]).map((i) => pick(i, ['code', 'severity'])) : [],
       }),
     }),

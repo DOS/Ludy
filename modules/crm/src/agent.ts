@@ -19,8 +19,8 @@ export const SCHEDULER_TEMPLATE = 'crm.scheduler';
 const TASKS_PER_RUN = 20;
 // Slots one comment proposes, and how far ahead it looks for them.
 const SLOTS_PROPOSED = 3;
-const LOOKAHEAD_DAYS = 14;
-const DAY_MS = 86_400_000;
+export const LOOKAHEAD_DAYS = 14;
+export const DAY_MS = 86_400_000;
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const HOST_ROLES = new Set(['owner', 'admin', 'member']);
 
@@ -70,7 +70,7 @@ type EventTypeRow = NonNullable<Awaited<ReturnType<typeof eventTypeRow>>>;
 // The free slots the type's booking page offers between from and to: each host's free slots (the type's daily limit
 // counted per local day of that host), then the team's (one host for a round-robin type, every host for a collective
 // one), as bookingView() computes them; with the lead host's zone. None for an archived type.
-async function typeSlots(ctx: Reader, type: EventTypeRow, from: number, to: number, now: number): Promise<{ timeZone: string; slots: Interval[] }> {
+export async function typeSlots(ctx: Reader, type: EventTypeRow, from: number, to: number, now: number): Promise<{ timeZone: string; slots: Interval[] }> {
   const ids = type.assignment === 'single' ? [type.host_user_id] : [type.host_user_id, ...type.co_host_user_ids];
   const members = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select(['user_id', 'role']).where('org_id', '=', ctx.orgId).where('user_id', 'in', ids).execute();
   const able = new Set(members.filter((m) => HOST_ROLES.has(m.role)).map((m) => m.user_id));
@@ -117,7 +117,7 @@ async function typeSlots(ctx: Reader, type: EventTypeRow, from: number, to: numb
   return { timeZone: lead.timeZone, slots: teamSlots(type.assignment === 'collective' ? 'all' : 'any', perHost) };
 }
 
-const isoSlot = (s: Interval) => ({ start: new Date(s.start).toISOString(), end: new Date(s.end).toISOString() });
+export const isoSlot = (s: Interval) => ({ start: new Date(s.start).toISOString(), end: new Date(s.end).toISOString() });
 
 // The slots to propose: the earliest of each day first, so a client gets a choice of days rather than three slots of
 // one morning, then the earliest of the rest when there are fewer days; in time order.

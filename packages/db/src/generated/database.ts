@@ -1236,6 +1236,7 @@ export interface EmailTemplateTable {
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  ai_drafted: ColumnType<boolean, boolean | undefined, NotGranted>;
 }
 
 /** ludy_email.template_version */
