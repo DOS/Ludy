@@ -153,9 +153,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 11 HR (#6513, #6515, #6516, Step 0): org holiday/compensatory overrides, ESS profile/bank change requests, employment/income letter requests, and recognition/discipline records (org_id, le_scope, apply_tenant_rls).
+  // Stage 11 HR (#6513, #6515, Step 0): org holiday/compensatory overrides, ESS profile/bank change requests, and employment/income letter requests (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.employee_profile_change_request',
-  'ludy_hr.employee_recognition_discipline',
   'ludy_hr.employment_letter_request',
   'ludy_hr.org_holiday_override',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
@@ -227,7 +226,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
   ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
   ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
-  ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR, as above (#6516, closed by member_vy_sealed_closed).
+  ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR (#6516): closed to agent and sealed contexts; peer kudos & own reads run only in a user context.
   ['ludy_hr.employment_letter_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
   ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
@@ -3326,7 +3325,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6516 (Stage 11D, Step 0): employee recognition, kudos, and labor discipline record (owner/admin and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6516 (Stage 11D, S11-4): employee recognition, peer kudos & Labor Code Arts. 122-126 discipline ledger (owner/admin management, peer kudos submit/read, and linked employee self-read in a user context; mcp_*, member_vy, and agent contexts read and write none).
   'ludy_hr.employee_recognition_discipline': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -3340,6 +3339,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           entry_kind: 'recognition',
           title: 'RLS matrix recognition',
           issued_on: '2026-11-01',
+          status: 'active',
         },
       };
     },
