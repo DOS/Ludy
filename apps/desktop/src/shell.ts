@@ -199,15 +199,15 @@ export function createShell(deps: ShellDeps): Shell {
       ...(publicCfg.meetingsDesktopCapture ? ['meetings', 'agenda'] : []),
     ];
     const pkce = makePkce();
+    const previousAuth = auth;
     let listener: LoopbackListener;
     try {
       listener = await loopback({ state: pkce.state });
     } catch {
-      setAuth({ kind: 'signed-out' }, SIGN_IN_FAILURES.unexpected ?? null);
+      setAuth(previousAuth.kind === 'signed-in' && token !== null ? previousAuth : { kind: 'signed-out' }, SIGN_IN_FAILURES.unexpected ?? null);
       return;
     }
     pending = listener;
-    const previousAuth = auth;
     setAuth({ kind: 'signing-in' });
     try {
       await deps.openExternal(
