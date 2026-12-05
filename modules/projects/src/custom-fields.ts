@@ -1143,13 +1143,15 @@ export const projectTaskSetCustomField = defineCommand({
             optionKeys: normalized.optionKeys,
           };
 
+    const cleared = normalized === null;
+    const textValue = normalized?.textValue ?? null;
     ctx.audit({
       projectId: project.id,
       taskId: task.id,
       fieldId: field.id,
       key: field.key,
-      cleared: normalized === null,
-      text: auditValue(PROJECT_TASK_FIELD_VALUE, 'text_value', normalized?.textValue ?? null),
+      cleared,
+      text: auditValue(PROJECT_TASK_FIELD_VALUE, 'text_value', textValue),
     });
     await ctx.activity('projects.project', project.id, 'projects.task.custom_field_updated', `Cập nhật trường "${field.key}"`);
 

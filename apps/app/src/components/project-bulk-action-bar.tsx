@@ -177,11 +177,11 @@ export function ProjectBulkActionBar({
   }, [projectId]);
 
   useEffect(() => {
-    if (!pickedField && activeCustomFields[0]) {
-      setPickedFieldId(activeCustomFields[0].id);
+    if ((pickedFieldId !== '' || activeCustomFields.length > 0) && !activeCustomFields.some((f) => f.id === pickedFieldId)) {
+      setPickedFieldId(activeCustomFields[0]?.id ?? '');
       setPickedDraft(emptyCustomFieldInputDraft());
     }
-  }, [pickedField, activeCustomFields]);
+  }, [pickedFieldId, activeCustomFields]);
 
   const bulkUpdate = useMutation({
     mutationFn: (payload: ProjectTaskBulkUpdateInput) =>

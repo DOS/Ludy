@@ -1157,14 +1157,15 @@ export function ProjectCustomFieldsFilterPopover({
   const [filterError, setFilterError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!activeField && fields[0]) {
-      setSelectedFieldId(fields[0].id);
-      setOp(defaultFilterOpForFieldType(fields[0].fieldType));
+    if ((selectedFieldId !== '' || fields.length > 0) && !fields.some((f) => f.id === selectedFieldId)) {
+      const fallback = fields[0];
+      setSelectedFieldId(fallback?.id ?? '');
+      setOp(fallback ? defaultFilterOpForFieldType(fallback.fieldType) : 'contains');
       setTextVal('');
       setOptionKeys([]);
       setFilterError(null);
     }
-  }, [activeField, fields]);
+  }, [selectedFieldId, fields]);
 
   if (fields.length === 0) return null;
 
@@ -1413,15 +1414,6 @@ export function ProjectTaskCustomFieldsSection({
   const [drafts, setDrafts] = useState<Record<string, CustomFieldInputDraft>>({});
   const [errors, setErrors] = useState<Record<string, 'url' | 'money' | null>>({});
 
-  useEffect(() => {
-    const next: Record<string, CustomFieldInputDraft> = {};
-    for (const f of fields) {
-      const match = taskValues.find((v) => v.fieldId === f.id);
-      next[f.id] = draftFromTaskCustomFieldValue(match);
-    }
-    setDrafts(next);
-  }, [fieldsQuery.data, boardQuery.data, taskId]);
-
   const setCustomField = useMutation({
     mutationFn: (input: { fieldId: string; value: ProjectCustomFieldWriteValue | null }) =>
       clientForOrg(slug).projects.task.setCustomField({
@@ -1436,6 +1428,22 @@ export function ProjectTaskCustomFieldsSection({
       void invalidateCustomFieldQueries();
     },
   });
+  const resetCustomFieldMutation = setCustomField.reset;
+
+  useEffect(() => {
+    const next: Record<string, CustomFieldInputDraft> = {};
+    for (const f of fields) {
+      const match = taskValues.find((v) => v.fieldId === f.id);
+      next[f.id] = draftFromTaskCustomFieldValue(match);
+    }
+    setDrafts(next);
+    setErrors({});
+  }, [fieldsQuery.data, boardQuery.data, projectId, taskId]);
+
+  useEffect(() => {
+    setErrors({});
+    resetCustomFieldMutation();
+  }, [projectId, taskId, resetCustomFieldMutation]);
 
   if (fields.length === 0) return null;
 

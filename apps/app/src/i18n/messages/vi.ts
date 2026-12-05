@@ -27093,6 +27093,12 @@ export const vi = {
         reorder: 'Đổi thứ tự các cột trên bảng dự án',
         update: 'Cập nhật cột tùy chỉnh trên bảng dự án',
       },
+      custom_field: {
+        archive: 'Lưu trữ trường tùy chỉnh của dự án',
+        create: 'Tạo trường tùy chỉnh cho dự án',
+        list: 'Xem danh sách trường tùy chỉnh của dự án',
+        update: 'Cập nhật trường tùy chỉnh của dự án',
+      },
       dependency: {
         add: 'Thêm phụ thuộc giữa hai công việc trong dự án',
         list: 'Xem danh sách phụ thuộc công việc trong dự án',
@@ -27242,6 +27248,7 @@ export const vi = {
         },
         remove: 'Gỡ việc khỏi dự án',
         reorder: 'Đổi thứ tự công việc trong dự án',
+        set_custom_field: 'Cập nhật giá trị trường tùy chỉnh của công việc dự án',
         set_dates: 'Cập nhật ngày bắt đầu và hạn hoàn thành cho công việc dự án',
         set_cycle: 'Gán công việc vào chu kỳ hoặc danh sách chờ',
         set_estimate: 'Đặt thời gian ước tính cho công việc dự án',

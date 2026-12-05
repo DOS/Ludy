@@ -2283,7 +2283,7 @@ export type ProjectCustomFieldType = (typeof PROJECT_CUSTOM_FIELD_TYPES)[number]
 export type ProjectsProjectCustomFieldTable = Refine<
   G.ProjectsProjectCustomFieldTable,
   {
-    field_type: ColumnType<ProjectCustomFieldType, ProjectCustomFieldType, NotGranted>;
+    field_type: ColumnType<ProjectCustomFieldType, ProjectCustomFieldType, G.NotGranted>;
   }
 >;
 

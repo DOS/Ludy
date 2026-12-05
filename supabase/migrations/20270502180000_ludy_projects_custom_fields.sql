@@ -60,7 +60,16 @@ CREATE INDEX IF NOT EXISTS project_custom_field_creator_idx
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_projects.project_custom_field');
 
-REVOKE ALL ON TABLE ludy_projects.project_custom_field FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ludy_projects.project_custom_field FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.project_custom_field FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.project_custom_field FROM authenticated';
+  END IF;
+END $$;
 REVOKE UPDATE ON TABLE ludy_projects.project_custom_field FROM ludy_tenant;
 GRANT SELECT, INSERT, DELETE ON TABLE ludy_projects.project_custom_field TO ludy_tenant;
 GRANT UPDATE (name, options, show_on_card, show_in_portal, position, archived_at, updated_at)
@@ -139,7 +148,16 @@ CREATE INDEX IF NOT EXISTS project_task_field_value_task_idx
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_projects.project_task_field_value');
 
-REVOKE ALL ON TABLE ludy_projects.project_task_field_value FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ludy_projects.project_task_field_value FROM PUBLIC;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.project_task_field_value FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE ludy_projects.project_task_field_value FROM authenticated';
+  END IF;
+END $$;
 REVOKE UPDATE ON TABLE ludy_projects.project_task_field_value FROM ludy_tenant;
 GRANT SELECT, INSERT, DELETE ON TABLE ludy_projects.project_task_field_value TO ludy_tenant;
 GRANT UPDATE (text_value, numeric_value, currency_code, date_value, bool_value, option_keys, updated_at)

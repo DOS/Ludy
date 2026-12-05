@@ -27089,6 +27089,12 @@ export const en = {
         reorder: 'Reorder custom board columns in a project',
         update: 'Update a custom board column in a project',
       },
+      custom_field: {
+        archive: 'Archive a project custom field',
+        create: 'Create a project custom field',
+        list: 'List custom fields of a project',
+        update: 'Update a project custom field',
+      },
       dependency: {
         add: 'Add a dependency between two project tasks',
         list: 'List task dependencies in a project',
@@ -27238,6 +27244,7 @@ export const en = {
         },
         remove: 'Remove a task from a project',
         reorder: 'Reorder a task in a project',
+        set_custom_field: 'Update custom field value on a project task',
         set_dates: 'Update start and due dates for a project task',
         set_cycle: 'Assign a project task to a cycle or backlog',
         set_estimate: 'Set estimated effort in minutes for a project task',
