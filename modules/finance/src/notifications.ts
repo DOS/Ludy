@@ -11,14 +11,15 @@
 //   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens Settings > Connections, where it is connected again.
 //   A bank feed whose pulls stopped (`reason` is the closed kind the last pull ended in: credentials, clock, config, bad_page, too_many_lines, rate_limited, upstream), told from the event
 //   `finance.bank_feed.stopped` that `finance.bank_feed.record_outcome` emits when an account turns from fine to bad (domain/bank-feed-stop.ts: the first five at once, the last two once the
-//   pull before failed the same way 6 hours or more earlier). Same kind, same recipients, once per trouble: the key is the connection and its last good pull, so the daily repeats of a
-//   rate limit write nothing again, and a good pull in between makes the next trouble a new one.
+//   pull before failed the same way 6 hours or more earlier, or there has been no good pull for 2 days). Same kind, same recipients, once per trouble and class: the key is the connection, its
+//   last good pull and whether the person is to act or to wait, so the daily repeats of a rate limit write nothing again, and a good pull in between makes the next trouble a new one.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { isBankFeedProviderId, nextVatDeadline, zBankFeedPullOutcome, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { Db } from '@ludy/db';
 import { notifyMembers, outboxEvent, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
+import { bankFeedStopClass } from './domain/bank-feed-stop.ts';
 
 export const BANK_ATTENTION = 'finance.bank_attention';
 export const PORTAL_ATTENTION = 'finance.portal_attention';
@@ -128,8 +129,8 @@ export const notificationDispatch = defineCommand({
         const sent = await notifyMembers(ctx, {
           kind: CONNECTION_ATTENTION,
           users: await ownersAndAdmins(ctx),
-          // One notice per trouble: the last good pull names it, and it moves with the next good pull.
-          key: `connection_attention:stopped:${e.data.connectionId}:${new Date(waiting.basis).getTime()}`,
+          // One notice per trouble and class (act or wait): the last good pull names the trouble, and it moves with the next good pull. A feed told to wait that then needs its connection fixed is told again.
+          key: `connection_attention:stopped:${bankFeedStopClass(e.data.kind)}:${e.data.connectionId}:${new Date(waiting.basis).getTime()}`,
           subject: { type: 'kernel.channel_connection', id: e.data.connectionId },
           // The platform's id and the closed kind only: the account's name and number are read where the notice opens (Settings > Connections).
           detail: { provider: e.data.provider, reason: e.data.kind },

@@ -415,7 +415,7 @@ export const bankFeedRecordOutcome = defineCommand({
     // The accounts this record reaches, locked, with how their last pull ended before it: the turn from fine to bad is decided from that (#6549), so two records at once cannot both see "fine".
     let reached = ctx.trx
       .selectFrom('ludy_finance.bank_feed_account')
-      .select(['id', 'last_pull_outcome', 'last_pull_outcome_at'])
+      .select(['id', 'last_pull_outcome', 'last_pull_outcome_at', 'last_synced_at', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', input.connectionId);
     if (input.feedAccountId !== undefined) {
@@ -449,11 +449,15 @@ export const bankFeedRecordOutcome = defineCommand({
     const recorded = before.length;
     ctx.audit({ connectionId: input.connectionId, kind: input.kind, accounts: recorded });
     // Told when an account of the connection turns from fine to bad (#6549): a refused credential, clock, config or page at once, a rate limit or an upstream failure once the pull before it
-    // failed the same way 6 hours or more earlier (domain/bank-feed-stop.ts). The event holds ids and the closed kind only; finance's dispatch writes the notice for the owners and admins,
+    // failed the same way 6 hours or more earlier, or there has been no good pull for 2 days (domain/bank-feed-stop.ts). The event holds ids and the closed kind only; finance's dispatch writes the notice for the owners and admins,
     // once per trouble however many events it emits.
     const after = { outcome: input.kind, outcomeAt: ctx.now };
     const turned = before.some((r) =>
-      bankFeedTurnedBad({ outcome: r.last_pull_outcome, outcomeAt: r.last_pull_outcome_at === null ? null : new Date(r.last_pull_outcome_at) }, after),
+      bankFeedTurnedBad(
+        { outcome: r.last_pull_outcome, outcomeAt: r.last_pull_outcome_at === null ? null : new Date(r.last_pull_outcome_at) },
+        after,
+        new Date(r.last_synced_at ?? r.created_at),
+      ),
     );
     if (turned) await ctx.emit('finance.bank_feed.stopped', { connectionId: input.connectionId, provider: connection.provider, kind: input.kind });
     return { recorded };

@@ -1408,7 +1408,7 @@ suite('bank statement import (#326)', () => {
       expect(await stopped()).toEqual([]);
 
       // The pull the next day fails the same way: the trouble has lasted a day, so it is emitted, and the retry a moment later is not a new turn.
-      await setState('upstream', DAY, DAY * 2);
+      await setState('upstream', DAY, 30 * 60);
       await record('upstream');
       expect(await stopped()).toHaveLength(1);
       expect((await stopped())[0]?.payload).toEqual({ connectionId, provider: 'bank_sandbox', kind: 'upstream' });
@@ -1426,23 +1426,25 @@ suite('bank statement import (#326)', () => {
       expect(await dispatch(again.id)).toBe(0);
       expect(await notices()).toHaveLength(ownersAndAdmins.length);
 
-      // A refused credential after a good pull is told at once; again the same way, or another such kind after it, is not a new turn.
-      await setState('ok', 10, 10);
+      // The bank's trouble then needs the connection fixed, with no good pull in between: told at once, as another notice (the person was told to wait, now to act), once.
+      await setState('upstream', 30, null);
       await record('credentials');
       expect(await stopped()).toHaveLength(3);
+      const needsFixing = (await stopped())[2] as { id: string };
+      expect(await dispatch(needsFixing.id)).toBe(ownersAndAdmins.length);
+      expect(await dispatch(needsFixing.id)).toBe(0);
       await record('credentials');
       await record('clock');
       expect(await stopped()).toHaveLength(3);
-      const credentials = (await stopped())[2] as { id: string };
-      expect(await dispatch(credentials.id)).toBe(ownersAndAdmins.length);
 
-      // A failure that heals turning into one that does not is told at once (a new trouble: the last good pull is another).
-      await setState('upstream', 30, 60);
+      // A refused credential after a good pull is told at once, as a new trouble (the last good pull moved); again the same way is not a new turn.
+      await setState('ok', 10, 10);
       await record('credentials');
       const events = await stopped();
       expect(events.map((e) => e.payload.kind)).toEqual(['upstream', 'rate_limited', 'credentials', 'credentials']);
-      const healed = events[3] as { id: string };
-      expect(await dispatch(healed.id)).toBe(ownersAndAdmins.length);
+      await record('credentials');
+      expect(await stopped()).toHaveLength(4);
+      expect(await dispatch((events[3] as { id: string }).id)).toBe(ownersAndAdmins.length);
 
       // The notices: the owners and admins only, with the provider and the kind only.
       const told = await notices();
@@ -1453,9 +1455,12 @@ suite('bank statement import (#326)', () => {
         ...ownersAndAdmins.map(() => ({ provider: 'bank_sandbox', reason: 'upstream' })),
       ]);
 
-      // An expired connection tells by its own notice, so this one writes nothing; nor does a feed that pulled well since the event.
-      await setState('upstream', DAY, DAY * 3);
+      // A feed that is pulled more often than every 6 hours (a bank's hook notice) never shows two failures that far apart, so no good pull for 2 days tells it: here the pull before failed an hour ago.
+      await setState('upstream', 60, DAY * 3);
       await record('upstream');
+      expect(await stopped()).toHaveLength(5);
+
+      // An expired connection tells by its own notice, so this one writes nothing; nor does a feed that pulled well since the event.
       const last = (await stopped()).at(-1) as { id: string };
       await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2`, [orgId, connectionId]));
       expect(await dispatch(last.id)).toBe(0);
