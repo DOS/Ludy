@@ -24077,6 +24077,7 @@ export const en = {
         move: 'Move a deal to another stage',
         quotes: 'See the quotes of a deal',
         sales_orders: 'See the sales orders of a deal',
+        titles: 'Read deal titles in batch by ID',
         update: 'Edit a deal',
       },
       booking_prep: {
@@ -26515,6 +26516,7 @@ export const en = {
         list: 'List projects',
         set_owner: 'Change project owner',
         set_status: 'Change project status',
+        titles: 'Read project titles in batch by ID',
         update: 'Update project details',
       },
       recurring: {

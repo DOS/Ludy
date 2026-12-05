@@ -45,9 +45,13 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
+const { I18nProvider } = await import('../src/i18n/provider.tsx');
+const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 const { MeetingLive, assembleView, createTickGate, liveActive, liveNotice, mergeLiveLines } = await import('../src/components/meeting-live.tsx');
 
 const status = (over: Partial<LiveStatus> = {}): LiveStatus => ({
@@ -207,7 +211,23 @@ describe('createTickGate', () => {
 describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
   const domHarness = createScopedDomHarness();
 
+  async function flushAsync(): Promise<void> {
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+    for (let i = 0; i < maxAttempts; i += 1) {
+      if (predicate()) return;
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 2));
+      });
+    }
+    throw new Error(`Timed out waiting for: ${label}`);
+  }
+
   afterEach(async () => {
+    setActiveLocale('vi');
     state.client.clear();
     state.liveStatusCalls = [];
     state.liveStatusHandler = null;
@@ -240,6 +260,7 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
     };
 
     const body = domHarness.installScopedDom();
+    setActiveLocale('vi');
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -249,35 +270,33 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
       await act(async () => {
         root.render(
           <QueryClientProvider client={state.client}>
-            <IntlProvider locale="vi" messages={catalog('vi')}>
+            <I18nProvider>
               <MeetingLive meetingId={meetingId} liveNotes={true} isRecorder={true} />
-            </IntlProvider>
+            </I18nProvider>
           </QueryClientProvider>,
         );
-        for (let i = 0; i < 6; i += 1) await Promise.resolve();
-        await new Promise((r) => setTimeout(r, 10));
+        await flushAsync();
       });
     };
 
     await renderMeeting('m1');
+    await waitUntil(() => container.textContent.includes('Dòng đầu'), 'initial m1 lines');
     expect(state.liveStatusCalls).toEqual([{ meetingId: 'm1' }]);
-    expect(container.textContent).toContain('Dòng đầu');
     expect(container.textContent).toContain('Dòng hai');
 
     // Trigger a refetch (simulates poll/invalidation): should send afterSeq = 1 and merge l2.
     await act(async () => {
       await state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
-      for (let i = 0; i < 6; i += 1) await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 10));
+      await flushAsync();
     });
+    await waitUntil(() => container.textContent.includes('Dòng ba'), 'polled m1 line l2');
     expect(state.liveStatusCalls).toEqual([{ meetingId: 'm1' }, { meetingId: 'm1', afterSeq: 1 }]);
     expect(container.textContent).toContain('Dòng đầu');
-    expect(container.textContent).toContain('Dòng ba');
 
     // Switching meetingId resets cursor so no afterSeq is sent for the new meeting.
     await renderMeeting('m2');
+    await waitUntil(() => container.textContent.includes('Cuộc họp khác'), 'switched m2 line');
     expect(state.liveStatusCalls.at(-1)).toEqual({ meetingId: 'm2' });
-    expect(container.textContent).toContain('Cuộc họp khác');
     expect(container.textContent).not.toContain('Dòng đầu');
   });
 
@@ -295,6 +314,7 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
     };
 
     const body = domHarness.installScopedDom();
+    setActiveLocale('vi');
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -303,31 +323,31 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={state.client}>
-          <IntlProvider locale="vi" messages={catalog('vi')}>
+          <I18nProvider>
             <MeetingLive meetingId="m3" liveNotes={true} isRecorder={true} />
-          </IntlProvider>
+          </I18nProvider>
         </QueryClientProvider>,
       );
-      for (let i = 0; i < 6; i += 1) await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 10));
+      await flushAsync();
     });
+    await waitUntil(() => container.querySelectorAll('[data-testid="live-line"]').length === 2, 'initial m3 lines');
     expect(state.liveStatusCalls).toEqual([{ meetingId: 'm3' }]);
 
     await act(async () => {
       await state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
-      for (let i = 0; i < 6; i += 1) await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 10));
+      await flushAsync();
     });
+    await waitUntil(() => container.querySelectorAll('[data-testid="live-line"]').length === 3, 'filled m3 line 1');
     expect(state.liveStatusCalls).toEqual([{ meetingId: 'm3' }, { meetingId: 'm3', afterSeq: 0 }]);
-    const texts = Array.from(container.querySelectorAll('[data-testid="live-line"] p')).map((p) => p.textContent);
+    const texts = container.querySelectorAll('[data-testid="live-line"]').map((li) => li.querySelector('p')?.textContent);
     expect(texts).toEqual(['a', 'mid', 'b']);
 
     // Next poll uses updated watermark nextAfterSeq = 2.
     await act(async () => {
       await state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
-      for (let i = 0; i < 6; i += 1) await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 10));
+      await flushAsync();
     });
+    await waitUntil(() => state.liveStatusCalls.length === 3, 'third poll m3');
     expect(state.liveStatusCalls.at(-1)).toEqual({ meetingId: 'm3', afterSeq: 2 });
   });
 });
