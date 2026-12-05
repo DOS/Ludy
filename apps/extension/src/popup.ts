@@ -38,6 +38,8 @@ let draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: fal
 let ticker: ReturnType<typeof setInterval> | undefined;
 let stopping = false;
 let activePanelTab: 'meetings' | 'notes' = 'meetings';
+let confirmDiscardId: string | null = null;
+let discardBusyId: string | null = null;
 let noticeExpanded = false;
 // The recording notice shown in the consent step (A1, #3159): the popup's language first, the other one a click away. The
 // extension knows no meeting language before the meeting exists, so the browser's language is the default.
@@ -250,7 +252,11 @@ async function render(): Promise<void> {
     ]).then(([s, r, l]) => [s, r, l] as const);
     if (!pass.isCurrent()) return null;
     const { changed } = captureDrafts.syncState(state);
-    if (changed && notice !== T.signingIn) notice = '';
+    if (changed) {
+      confirmDiscardId = null;
+      discardBusyId = null;
+      if (notice !== T.signingIn) notice = '';
+    }
     const view = h('div', { class: 'shell' });
     const account = activeAccount(state);
     if (!account) {
@@ -413,8 +419,10 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
   out.push(topbar);
 
   let me: Me | null = null;
+  let meTransientError = false;
   try {
     me = await createClient(state.apiAddress, account.token).me();
+    if (notice === T.loadFailed || notice === T.loadFailedTransient) notice = '';
     if (me.tokenId && me.orgId === account.orgId && account.tokenId !== me.tokenId) {
       const current = await loadState(area);
       const currentAccount = current.accounts[account.orgId];
@@ -437,11 +445,50 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
       const recovery = await renderRecoveryBanners(next, null, onMount);
       return [...recovery.nodes, ...signInView(next)];
     }
-    if (!STOP_NOTICES.has(notice)) notice = T.loadFailed;
+    meTransientError = true;
+    if (!STOP_NOTICES.has(notice)) notice = T.loadFailedTransient;
   }
   const recovery = await renderRecoveryBanners(state, me, onMount, account.token);
   out.push(...recovery.nodes);
-  if (!me) return out;
+  if (!me) {
+    if (meTransientError) {
+      const retryBtn = h(
+        'button',
+        {
+          class: 'primary btn-sm',
+          id: 'retry-load',
+          onclick: () => {
+            (retryBtn as HTMLButtonElement).disabled = true;
+            if (!STOP_NOTICES.has(notice)) notice = '';
+            void render();
+          },
+        },
+        T.retryLoad,
+      );
+      out.push(
+        h(
+          'div',
+          { class: 'card', id: 'me-load-error' },
+          h('p', { class: 'note' }, T.loadFailedTransientHint),
+          h(
+            'div',
+            { class: 'row' },
+            retryBtn,
+            h(
+              'button',
+              {
+                class: 'btn-secondary btn-sm',
+                id: 'reauth-sign-in',
+                onclick: () => void signIn(state),
+              },
+              T.signInAgain,
+            ),
+          ),
+        ),
+      );
+    }
+    return out;
+  }
   const features = visibleFeatures(me);
   let showNotesAsk = false;
   if (!me.scopes.includes(NOTES_SCOPE) && !(await loadNotesExcluded(chrome.storage.session)).has(account.orgId)) {
@@ -482,31 +529,53 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
     const notesPanel = h('div', { class: 'stack-sm', id: 'panel-notes', role: 'tabpanel', 'aria-labelledby': 'tab-notes', hidden: activePanelTab !== 'notes' }, ...notesNodes);
     const tabMeetings = h('button', {
       id: 'tab-meetings',
+      type: 'button',
       role: 'tab',
+      tabindex: activePanelTab === 'meetings' ? '0' : '-1',
       class: activePanelTab === 'meetings' ? 'active-tab' : undefined,
       'aria-selected': activePanelTab === 'meetings' ? 'true' : 'false',
       'aria-controls': 'panel-meetings',
     }, T.meetingsTab);
     const tabNotes = h('button', {
       id: 'tab-notes',
+      type: 'button',
       role: 'tab',
+      tabindex: activePanelTab === 'notes' ? '0' : '-1',
       class: activePanelTab === 'notes' ? 'active-tab' : undefined,
       'aria-selected': activePanelTab === 'notes' ? 'true' : 'false',
       'aria-controls': 'panel-notes',
     }, T.notesTab);
 
-    const selectTab = (nextTab: 'meetings' | 'notes') => {
+    const selectTab = (nextTab: 'meetings' | 'notes', focusTab = false) => {
       activePanelTab = nextTab;
       const isMeetings = nextTab === 'meetings';
       tabMeetings.className = isMeetings ? 'active-tab' : '';
       tabMeetings.setAttribute('aria-selected', isMeetings ? 'true' : 'false');
+      tabMeetings.setAttribute('tabindex', isMeetings ? '0' : '-1');
       tabNotes.className = isMeetings ? '' : 'active-tab';
       tabNotes.setAttribute('aria-selected', isMeetings ? 'false' : 'true');
+      tabNotes.setAttribute('tabindex', isMeetings ? '-1' : '0');
       meetingsPanel.hidden = !isMeetings;
       notesPanel.hidden = isMeetings;
+      if (focusTab) (isMeetings ? tabMeetings : tabNotes).focus();
+    };
+    const handleTabKey = (current: 'meetings' | 'notes', event: KeyboardEvent) => {
+      let nextTab: 'meetings' | 'notes' | null = null;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        nextTab = current === 'meetings' ? 'notes' : 'meetings';
+      } else if (event.key === 'Home') {
+        nextTab = 'meetings';
+      } else if (event.key === 'End') {
+        nextTab = 'notes';
+      }
+      if (!nextTab) return;
+      event.preventDefault();
+      selectTab(nextTab, true);
     };
     tabMeetings.addEventListener('click', () => selectTab('meetings'));
     tabNotes.addEventListener('click', () => selectTab('notes'));
+    tabMeetings.addEventListener('keydown', (e) => handleTabKey('meetings', e));
+    tabNotes.addEventListener('keydown', (e) => handleTabKey('notes', e));
 
     out.push(
       h('div', { class: 'segmented', role: 'tablist' }, tabMeetings, tabNotes),
@@ -830,14 +899,38 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
   }
   out.push(...(await agendaView(state, me, token)));
 
+  const initialBlocker = consentBlocker(draft);
+  const startHint = h(
+    'p',
+    {
+      class: 'note',
+      id: 'start-hint',
+      role: 'status',
+      'aria-live': 'polite',
+      hidden: initialBlocker === null,
+    },
+    initialBlocker ? T.blockers[initialBlocker] : '',
+  );
   const startBtn = h('button', {
     class: 'primary btn-block btn-lg',
     id: 'start',
-    disabled: consentBlocker(draft) !== null,
+    disabled: initialBlocker !== null,
+    'aria-describedby': initialBlocker !== null ? 'start-hint' : undefined,
     onclick: () => void startRecording(),
   }, T.start);
   const syncStartDisabled = () => {
-    (startBtn as HTMLButtonElement).disabled = consentBlocker(draft) !== null;
+    const blocker = consentBlocker(draft);
+    const blocked = blocker !== null;
+    (startBtn as HTMLButtonElement).disabled = blocked;
+    if (blocked) {
+      startBtn.setAttribute('aria-describedby', 'start-hint');
+      startHint.textContent = T.blockers[blocker];
+      startHint.hidden = false;
+    } else {
+      startBtn.removeAttribute?.('aria-describedby');
+      startHint.textContent = '';
+      startHint.hidden = true;
+    }
   };
 
   const title = h('input', { type: 'text', id: 'title', value: draft.title, maxlength: '200', placeholder: T.meetingTitlePlaceholder });
@@ -905,6 +998,7 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
         h('p', { class: 'note' }, T.liveNotesHint),
       ),
       startBtn,
+      startHint,
       h('button', { class: 'btn-outline btn-block btn-sm', onclick: () => void turnOff() }, T.meetingsOff),
     ),
   );
@@ -1180,6 +1274,21 @@ async function verifyLegacyPending(candidates: RecordingMeta[], state: State, me
   await enqueueFlush();
 }
 
+async function confirmDiscardRecording(client: ReturnType<typeof createClient>, meta: RecordingMeta): Promise<void> {
+  if (discardBusyId === meta.id) return;
+  discardBusyId = meta.id;
+  await render();
+  try {
+    await reportEnded(client, meta);
+    await store.remove(meta.id);
+    await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
+  } finally {
+    if (discardBusyId === meta.id) discardBusyId = null;
+    if (confirmDiscardId === meta.id) confirmDiscardId = null;
+  }
+  await render();
+}
+
 async function pendingView(state: State, me: Me, token: string): Promise<Node[]> {
   const left = await store.list(me.orgId).catch(() => [] as RecordingMeta[]);
   if (left.length === 0) return [];
@@ -1221,45 +1330,80 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
       'div',
       { class: 'card' },
       h('h2', {}, T.pending),
-      ...idle.map((meta) =>
-        h(
+      ...idle.map((meta) => {
+        const isConfirming = confirmDiscardId === meta.id;
+        const isBusy = discardBusyId === meta.id;
+        const actions = isConfirming
+          ? h(
+              'div',
+              { class: 'stack-xs pending-confirm', role: 'group', 'aria-label': T.discardConfirm },
+              h('p', { class: 'note' }, T.discardConfirm),
+              h(
+                'div',
+                { class: 'row' },
+                // Discarding a left-over copy ends that meeting's recording too (best effort), so the app's recording chip lets go (#3196).
+                h(
+                  'button',
+                  {
+                    class: 'btn-danger btn-sm',
+                    disabled: isBusy,
+                    onclick: () => void confirmDiscardRecording(client, meta),
+                  },
+                  T.discardConfirmAction,
+                ),
+                h(
+                  'button',
+                  {
+                    class: 'btn-secondary btn-sm',
+                    disabled: isBusy,
+                    onclick: () => {
+                      confirmDiscardId = null;
+                      void render();
+                    },
+                  },
+                  T.discardCancel,
+                ),
+              ),
+            )
+          : h(
+              'div',
+              { class: 'row' },
+              h(
+                'button',
+                {
+                  class: 'btn-secondary btn-sm',
+                  disabled: isBusy,
+                  onclick: () =>
+                    void (async () => {
+                      const { uploads } = await client.config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) }).catch(() => ({ uploads: 'direct' as const }));
+                      const done = await uploadSaved({ store }, client, uploads, meta);
+                      if (done.ok) await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
+                      notice = done.ok ? T.uploaded : T.uploadFailed;
+                      await render();
+                    })(),
+                },
+                T.retry,
+              ),
+              h(
+                'button',
+                {
+                  class: 'btn-outline btn-sm',
+                  disabled: isBusy,
+                  onclick: () => {
+                    confirmDiscardId = meta.id;
+                    void render();
+                  },
+                },
+                T.discard,
+              ),
+            );
+        return h(
           'div',
           { class: 'pending-row' },
           h('span', {}, `${meta.title} (${formatClock(meta.elapsedMs)})`),
-          h(
-            'div',
-            { class: 'row' },
-            h(
-              'button',
-              {
-                class: 'btn-secondary btn-sm',
-                onclick: () =>
-                  void (async () => {
-                    const { uploads } = await client.config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) }).catch(() => ({ uploads: 'direct' as const }));
-                    const done = await uploadSaved({ store }, client, uploads, meta);
-                    if (done.ok) await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
-                    notice = done.ok ? T.uploaded : T.uploadFailed;
-                    await render();
-                  })(),
-              },
-              T.retry,
-            ),
-            // Discarding a left-over copy ends that meeting's recording too (best effort), so the app's recording chip lets go (#3196).
-            h(
-              'button',
-              {
-                class: 'btn-outline btn-sm',
-                onclick: () =>
-                  void reportEnded(client, meta)
-                    .then(() => store.remove(meta.id))
-                    .then(() => area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined))
-                    .then(render),
-              },
-              T.discard,
-            ),
-          ),
-        ),
-      ),
+          actions,
+        );
+      }),
     ),
   ];
 }
