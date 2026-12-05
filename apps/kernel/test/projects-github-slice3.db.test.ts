@@ -541,7 +541,7 @@ suite('ludy_projects GitHub Sync Slice 3 (#6488, ADR-0065 D3)', () => {
         { id: taskId, status: 'done' },
         { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
       );
-      await runtime.execute(
+      await workerRuntime.execute(
         'projects.github.apply_inbound_event',
         {
           projectId,
@@ -556,7 +556,7 @@ suite('ludy_projects GitHub Sync Slice 3 (#6488, ADR-0065 D3)', () => {
           remoteUpdatedAt: '2027-02-01T10:00:00Z',
           matches: [{ taskId, linkSource: 'manual', closesTask: true }],
         },
-        { actor: { type: 'system', component: 'test' }, orgId: org.orgId },
+        { actor: { type: 'system', component: 'projects.github' }, orgId: org.orgId },
       );
     }
 

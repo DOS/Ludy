@@ -183,8 +183,8 @@ test('deeper GitHub sync controls: reopen toggle, branch copy, review/CI badges,
   });
 
   await page.route('**/api/rpc/projects/github/taskLinks', async (route) => {
-    const req = route.request().postDataJSON() as { json?: { taskId?: string } };
-    const taskId = req.json?.taskId ?? '00000000-0000-4000-8000-000000000999';
+    const req = route.request().postDataJSON() as { json?: { taskId?: string } } | null;
+    const taskId = req?.json?.taskId ?? '00000000-0000-4000-8000-000000000999';
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -261,9 +261,11 @@ test('deeper GitHub sync controls: reopen toggle, branch copy, review/CI badges,
   await page.getByTestId('github-save-settings-btn').click();
   expect(savedReopenFlag).toBe(true);
   await page.keyboard.press('Escape');
+  await expect(page.getByTestId('project-github-settings-dialog')).toBeHidden();
 
   // Open Edit task dialog: check PR badges, branch copy, and explicit Create GitHub Issue confirmation dialog.
-  await page.locator('[data-testid="project-task-card"] button[aria-label*="Sửa"]').first().click();
+  await page.locator('[data-testid="project-task-card"] button[aria-label^="Sửa "]').first().click();
+  await expect(page.getByTestId('edit-project-task-dialog')).toBeVisible();
   await expect(page.getByTestId('github-copy-branch-btn')).toBeVisible();
   await expect(page.getByTestId('github-link-review-badge')).toContainText('Đã duyệt PR');
   await expect(page.getByTestId('github-link-ci-badge')).toContainText('CI lỗi');

@@ -180,7 +180,7 @@ describe('Projects GitHub Integration Slice 3 UI & i18n (#6488)', () => {
       expect(typeof cmdGh.create_issue).toBe('string');
       expect(typeof cmdGh.create_issue_context).toBe('string');
       expect(typeof cmdGh.record_created_issue).toBe('string');
-      expect((data.errors.codes as Record<string, string>).GITHUB_REPO_REQUIRED).toBeTruthy();
+      expect((data.kernelErrors.codes as Record<string, string>).GITHUB_REPO_REQUIRED).toBeTruthy();
     }
     expect((viMessages.projects.github as Record<string, string>).inboundReopenLabel).toMatch(/[ăâđêôơưàáảãạ]/i);
   });

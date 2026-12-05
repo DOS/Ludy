@@ -390,7 +390,7 @@ describe('@ludy/github', () => {
         repoFullName: 'acme/web',
         title: 'Should reject bad url',
       }),
-    ).rejects.toMatchObject({ name: 'GithubError', kind: 'network' });
+    ).rejects.toMatchObject({ name: 'GithubError', kind: 'unreachable' });
   });
 
   it('parses pull_request_review and check_suite webhooks with strict ci_details_url and sanitization', () => {
@@ -546,7 +546,7 @@ describe('@ludy/github', () => {
       authorLogin: 'octo-bot[bot]',
       updatedAt: '2027-02-01T13:00:00Z',
     });
-    expect(seenBodies[0]).toBe('{"title":"Fix","body":"Body snippet"}');
+    expect(seenBodies[0]).toBe('{"title":"Fix issue","body":"Body snippet"}');
 
     await expect(
       client.createIssue({

@@ -1104,11 +1104,10 @@ async function runGithubCreateIssueJob(
       if (isPermanentGithub) return 'failed';
     } else {
       await sql`
-        UPDATE ludy_projects.github_sync_delivery d
-           SET error_code = 'RETRY_PENDING'
-         WHERE d.org_id = ${job.orgId}::uuid
-           AND d.id = ${ledgerId}::uuid
-           AND d.status = 'queued'`.execute(deps.workerDb).catch(() => {});
+        SELECT ludy_projects.github_create_issue_delivery_retry(
+          ${job.orgId}::uuid,
+          ${ledgerId}::uuid
+        )`.execute(deps.workerDb).catch(() => {});
     }
     throw error;
   }

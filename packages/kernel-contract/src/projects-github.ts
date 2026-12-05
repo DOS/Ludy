@@ -57,6 +57,14 @@ const BRANCH_ISSUE_TYPE_PREFIX: Readonly<Record<string, 'feat' | 'fix' | 'chore'
   task: 'chore',
 };
 
+function trimEdgeDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === '-') start += 1;
+  while (end > start && value[end - 1] === '-') end -= 1;
+  return value.slice(start, end);
+}
+
 export function buildProjectGitBranchName(input: {
   readonly issueType?: string | null | undefined;
   readonly taskKey?: string | null | undefined;
@@ -64,16 +72,14 @@ export function buildProjectGitBranchName(input: {
   readonly title: string;
 }): string {
   const prefix = (input.issueType ? BRANCH_ISSUE_TYPE_PREFIX[input.issueType] : undefined) ?? 'chore';
-  const asciiTitle = input.title
+  const collapsed = input.title
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48)
-    .replace(/-+$/g, '');
+    .replace(/[^a-z0-9]+/g, '-');
+  const asciiTitle = trimEdgeDashes(trimEdgeDashes(collapsed).slice(0, 48));
   const slug = asciiTitle || 'task';
   const cleanKey = input.taskKey?.trim().toUpperCase().replace(/[^A-Z0-9-]+/g, '') ?? '';
   if (cleanKey) {

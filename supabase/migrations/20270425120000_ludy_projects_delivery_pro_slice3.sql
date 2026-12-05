@@ -222,7 +222,7 @@ DECLARE
   v_ctx jsonb := ludy_kernel.ctx_verified();
   v_ctx_org uuid := ludy_kernel.ctx_org_id();
   v_ctx_actor text := ludy_kernel.ctx_actor_type();
-  v_repo_lower text := pg_catalog.lower(pg_catalog.coalesce(p_repo_full_name, ''));
+  v_repo_lower text := pg_catalog.lower(COALESCE(p_repo_full_name, ''));
   v_idem_key text;
   v_id uuid;
 BEGIN
@@ -686,10 +686,46 @@ BEGIN
   );
 END $$;
 
+CREATE OR REPLACE FUNCTION ludy_projects.github_create_issue_delivery_retry(
+  p_org_id uuid,
+  p_id uuid
+)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_ctx jsonb := ludy_kernel.ctx_verified();
+  v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_ctx_actor text := ludy_kernel.ctx_actor_type();
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'GITHUB_SYNC_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF (v_ctx ->> 'kind') = 'member_briefing'
+     OR (v_ctx_actor IS NOT NULL AND v_ctx_actor IS DISTINCT FROM 'system') THEN
+    RAISE EXCEPTION 'AGENT_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF v_ctx_org IS NOT NULL AND v_ctx_org IS DISTINCT FROM p_org_id THEN
+    RAISE EXCEPTION 'GITHUB_SYNC_ORG_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE ludy_projects.github_sync_delivery d
+     SET error_code = 'RETRY_PENDING'
+   WHERE d.org_id = p_org_id
+     AND d.id = p_id
+     AND d.direction = 'outbound'
+     AND d.event_type = 'issues.create'
+     AND d.status = 'queued';
+END $$;
+
 REVOKE ALL ON FUNCTION
   ludy_projects.github_webhook_pending_enqueue(text, text, text, bigint, bytea),
   ludy_projects.github_webhook_hook_put(uuid, text, integer, text, text, text, bytea),
   ludy_projects.github_create_issue_delivery_begin(uuid, uuid, uuid, text, text),
+  ludy_projects.github_create_issue_delivery_retry(uuid, uuid),
   ludy_projects.github_outbound_has_work(),
   ludy_projects.github_outbound_sweep(integer),
   ludy_projects.github_outbound_defer(uuid, uuid, integer),
@@ -707,7 +743,7 @@ BEGIN
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format(
-      'REVOKE ALL ON FUNCTION ludy_projects.github_webhook_pending_enqueue(text, text, text, bigint, bytea), ludy_projects.github_webhook_hook_put(uuid, text, integer, text, text, text, bytea), ludy_projects.github_create_issue_delivery_begin(uuid, uuid, uuid, text, text), ludy_projects.github_outbound_has_work(), ludy_projects.github_outbound_sweep(integer), ludy_projects.github_outbound_defer(uuid, uuid, integer), ludy_projects.github_outbound_delivery_claim(uuid, uuid), ludy_projects.github_outbound_delivery_is_active(uuid, uuid), ludy_projects.github_outbound_delivery_can_record(uuid, uuid) FROM %I',
+      'REVOKE ALL ON FUNCTION ludy_projects.github_webhook_pending_enqueue(text, text, text, bigint, bytea), ludy_projects.github_webhook_hook_put(uuid, text, integer, text, text, text, bytea), ludy_projects.github_create_issue_delivery_begin(uuid, uuid, uuid, text, text), ludy_projects.github_create_issue_delivery_retry(uuid, uuid), ludy_projects.github_outbound_has_work(), ludy_projects.github_outbound_sweep(integer), ludy_projects.github_outbound_defer(uuid, uuid, integer), ludy_projects.github_outbound_delivery_claim(uuid, uuid), ludy_projects.github_outbound_delivery_is_active(uuid, uuid), ludy_projects.github_outbound_delivery_can_record(uuid, uuid) FROM %I',
       r.rolname
     );
   END LOOP;
@@ -720,6 +756,7 @@ TO ludy_app;
 
 GRANT EXECUTE ON FUNCTION
   ludy_projects.github_create_issue_delivery_begin(uuid, uuid, uuid, text, text),
+  ludy_projects.github_create_issue_delivery_retry(uuid, uuid),
   ludy_projects.github_outbound_has_work(),
   ludy_projects.github_outbound_sweep(integer),
   ludy_projects.github_outbound_defer(uuid, uuid, integer),
