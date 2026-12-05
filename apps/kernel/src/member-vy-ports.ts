@@ -4826,8 +4826,8 @@ export async function runMeetingSpeakerGuess(
       serializeSpeakerGuessSubject({
         segments: facts.segments,
         participants: facts.participants,
-        meetingTitle: facts.meetingTitle,
-        calendarContext: facts.calendarContext,
+        ...(facts.meetingTitle !== undefined ? { meetingTitle: facts.meetingTitle } : {}),
+        ...(facts.calendarContext !== undefined ? { calendarContext: facts.calendarContext } : {}),
         language: facts.language,
       });
     } catch (error: unknown) {
@@ -4853,8 +4853,8 @@ export async function runMeetingSpeakerGuess(
             {
               segments: facts.segments,
               participants: facts.participants,
-              meetingTitle: facts.meetingTitle,
-              calendarContext: facts.calendarContext,
+              ...(facts.meetingTitle !== undefined ? { meetingTitle: facts.meetingTitle } : {}),
+              ...(facts.calendarContext !== undefined ? { calendarContext: facts.calendarContext } : {}),
               language: facts.language,
             },
             bound,

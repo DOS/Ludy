@@ -219,11 +219,19 @@ export const speakerGuessFacts = defineQuery({
     if (!rows.some((r) => isGenericSpeakerLabel(r.speaker_label))) {
       throw new DomainError('SPEAKER_GUESS_NO_TARGETS', 409, 'All speakers in this draft already have custom names');
     }
-    const { participants, calendarContext } = await gatherParticipantsAndCalendar(ctx, input.meetingId, userId);
-    const title = meeting.title.trim().slice(0, 200);
+    const [meta, { participants, calendarContext }] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select(['title', 'language'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.meetingId)
+        .executeTakeFirst(),
+      gatherParticipantsAndCalendar(ctx, input.meetingId, userId),
+    ]);
+    const title = (meta?.title ?? '').trim().slice(0, 200);
     return zSpeakerGuessFacts.parse({
       meetingId: input.meetingId,
-      language: meeting.language === 'en' ? 'en' : 'vi',
+      language: meta?.language === 'en' ? 'en' : 'vi',
       ...(title ? { meetingTitle: title } : {}),
       ...(calendarContext ? { calendarContext } : {}),
       participants,
