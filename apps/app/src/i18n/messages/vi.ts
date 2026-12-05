@@ -25437,6 +25437,7 @@ export const vi = {
       mcp: {
         deal_create: 'Cho ứng dụng AI tạo một cơ hội bán hàng',
         deal_move: 'Cho ứng dụng AI chuyển một cơ hội sang giai đoạn khác',
+        deal_update: 'Cho ứng dụng AI sửa tên, số tiền hoặc ngày chốt của cơ hội do chính nó tạo',
         next_step_done: 'Cho ứng dụng AI đánh dấu xong việc tiếp theo của cơ hội',
         next_step_snooze: 'Cho ứng dụng AI hoãn việc tiếp theo của cơ hội',
         quote_revise: 'Cho ứng dụng AI tạo bản nháp sửa đổi của một báo giá đã gửi',
