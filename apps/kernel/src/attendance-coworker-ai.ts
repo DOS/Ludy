@@ -48,16 +48,26 @@ export async function generateAttendanceAnomaliesBrief(
   });
 
   const pendingCorrections = snapshot.pendingCorrections ?? [];
+  const ytdOvertimeAlerts = snapshot.ytdOvertimeAlerts ?? [];
+  const compensatoryWorkdayOverlaps = snapshot.compensatoryWorkdayOverlaps ?? [];
   const cleanCorrectionCount = pendingCorrections.filter((c) => c.cleanMatch).length;
   const baseInput = {
     month: snapshot.month,
     language: snapshot.lang,
     anomalies: snapshot.anomalies,
     pendingCorrections,
+    ...(snapshot.annualCapHours !== undefined ? { annualCapHours: snapshot.annualCapHours } : {}),
+    ytdOvertimeAlerts,
+    compensatoryWorkdayOverlaps,
   };
 
   let result;
-  if (snapshot.anomalies.length === 0 && pendingCorrections.length === 0) {
+  if (
+    snapshot.anomalies.length === 0 &&
+    pendingCorrections.length === 0 &&
+    ytdOvertimeAlerts.length === 0 &&
+    compensatoryWorkdayOverlaps.length === 0
+  ) {
     result = await reviewAttendanceAnomalies(baseInput, { generate: null, aiDisabledReason: 'off' });
   } else if (!ai.reader) {
     result = await reviewAttendanceAnomalies(baseInput, { generate: null, aiDisabledReason: 'off' });
@@ -94,6 +104,9 @@ export async function generateAttendanceAnomaliesBrief(
     anomalies: snapshot.anomalies,
     pendingCorrections,
     cleanCorrectionCount,
+    ...(snapshot.annualCapHours !== undefined ? { annualCapHours: snapshot.annualCapHours } : {}),
+    ytdOvertimeAlerts,
+    compensatoryWorkdayOverlaps,
     summary: result.summary,
     highlights: result.highlights,
     ai: result.ai,

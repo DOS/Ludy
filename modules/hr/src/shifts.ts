@@ -4,8 +4,8 @@
 import { sql } from 'kysely';
 import {
   HR_DEFAULT_SHIFT_TEMPLATES,
+  isEffectiveHoliday,
   isValidShiftWindow,
-  isVietnamHoliday,
   shiftDurationMinutes,
   tableWrite,
   vietnamToday,
@@ -56,7 +56,9 @@ import {
   type HrShiftTemplateView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import type { OrgHolidayOverrideEntry } from '@ludy/kernel-contract';
 import { MANAGERS, resolveEntity, userOf } from './employees.ts';
+import { loadHolidayOverrides } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import {
@@ -655,12 +657,13 @@ export function analyzeWeeklyShiftCoverage(args: {
   employees: readonly CoverageAnalysisEmployee[];
   assignmentsInExtendedWindow: readonly CoverageAnalysisAssignment[];
   unavailabilities: readonly CoverageAnalysisUnavailability[];
+  holidayOverrides?: readonly OrgHolidayOverrideEntry[];
 }): {
   conflicts: HrShiftCoverageConflict[];
   gaps: HrShiftCoverageGap[];
   eligibleCandidates: HrShiftCoverageCandidate[];
 } {
-  const { weekStart, weekEnd, employees, assignmentsInExtendedWindow, unavailabilities } = args;
+  const { weekStart, weekEnd, employees, assignmentsInExtendedWindow, unavailabilities, holidayOverrides } = args;
   const byEmpExtended = new Map<string, CoverageAnalysisAssignment[]>();
   const weeklyCountByEmp = new Map<string, number>();
 
@@ -725,7 +728,8 @@ export function analyzeWeeklyShiftCoverage(args: {
       });
     }
 
-    if (isVietnamHoliday(a.workDate)) {
+    if (isEffectiveHoliday(a.workDate, holidayOverrides)) {
+      const ov = holidayOverrides?.find((o) => o.overrideDate === a.workDate && o.kind === 'holiday');
       conflicts.push({
         assignmentId: a.id,
         employeeId: a.employeeId,
@@ -737,7 +741,9 @@ export function analyzeWeeklyShiftCoverage(args: {
         shiftName: a.shiftName,
         workDate: a.workDate,
         kind: 'public_holiday',
-        detail: `Ngày ${a.workDate} là ngày nghỉ lễ theo quy định (BLLĐ Điều 112)`,
+        detail: ov
+          ? `Ngày ${a.workDate} là ngày nghỉ lễ/nghỉ bù của đơn vị (${ov.label})`
+          : `Ngày ${a.workDate} là ngày nghỉ lễ theo quy định (BLLĐ Điều 112)`,
       });
     }
 
@@ -1952,7 +1958,7 @@ export const shiftCoverageRead = defineQuery({
     const extStart = addDaysLocalDate(weekStart, -1);
     const extEnd = addDaysLocalDate(weekEnd, 1);
 
-    const [visibleEmps, assignRows, unavailRows] = await Promise.all([
+    const [visibleEmps, assignRows, unavailRows, holidayOverrides] = await Promise.all([
       loadVisibleEmployees(ctx.trx, ctx.orgId, legalEntityId),
       (() => {
         let q = ctx.trx
@@ -1970,6 +1976,7 @@ export const shiftCoverageRead = defineQuery({
         return q.execute();
       })(),
       loadUnavailableSpans(ctx.trx, ctx.orgId, legalEntityId, weekStart, weekEnd),
+      loadHolidayOverrides(ctx.trx, ctx.orgId, legalEntityId, weekStart, weekEnd),
     ]);
 
     const deptNames = await loadShiftDeptNames(ctx.trx, ctx.orgId, [
@@ -2020,6 +2027,7 @@ export const shiftCoverageRead = defineQuery({
           startOn: isoDateOnly(u.start_on),
           endOn: isoDateOnly(u.end_on),
         })),
+      holidayOverrides,
     });
 
     return {

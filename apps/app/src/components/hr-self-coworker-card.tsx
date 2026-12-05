@@ -267,7 +267,19 @@ export function HrSelfCoworkerCard({
                             {t(d.halfDaySession === 'morning' ? 'draft.halfDayMorning' : 'draft.halfDayAfternoon')}
                           </Badge>
                         )}
+                        {(d.excludedHolidayCount ?? 0) > 0 && (
+                          <Badge variant="outline" data-testid="hr-my-ly-excluded-holidays-chip">
+                            {t('draft.excludedHolidayChip', { count: String(d.excludedHolidayCount ?? 0) })}
+                          </Badge>
+                        )}
                       </div>
+                      {(d.warnings?.length ?? 0) > 0 && (
+                        <ul className="list-disc pl-4 text-xs text-warning space-y-0.5" data-testid="hr-my-ly-leave-warnings">
+                          {d.warnings?.map((w) => (
+                            <li key={w}>{w}</li>
+                          ))}
+                        </ul>
+                      )}
                       {d.reason && (
                         <p className="text-xs text-subtle-foreground">
                           {t('draft.reasonLabel', { reason: d.reason })}
@@ -314,7 +326,29 @@ export function HrSelfCoworkerCard({
                             {t('draft.compOffChip')}
                           </Badge>
                         )}
+                        {d.capStatus === 'exceeded' && (
+                          <Badge variant="destructive" data-testid="hr-my-ly-ot-cap-exceeded">
+                            {t('draft.otCapExceededChip')}
+                          </Badge>
+                        )}
+                        {d.capStatus === 'near_cap' && (
+                          <Badge variant="warning" data-testid="hr-my-ly-ot-cap-near">
+                            {t('draft.otCapNearChip')}
+                          </Badge>
+                        )}
+                        {d.compensatoryOverlap && (
+                          <Badge variant="warning" data-testid="hr-my-ly-comp-workday-chip">
+                            {t('draft.compWorkdayChip')}
+                          </Badge>
+                        )}
                       </div>
+                      {(d.warnings?.length ?? 0) > 0 && (
+                        <ul className="list-disc pl-4 text-xs text-warning space-y-0.5" data-testid="hr-my-ly-ot-warnings">
+                          {d.warnings?.map((w) => (
+                            <li key={w}>{w}</li>
+                          ))}
+                        </ul>
+                      )}
                       {d.reason && (
                         <p className="text-xs text-subtle-foreground">
                           {t('draft.reasonLabel', { reason: d.reason })}
