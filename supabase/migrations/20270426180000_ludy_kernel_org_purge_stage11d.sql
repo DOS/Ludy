@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Stage 11D (#6516, S11-4):
--- Restate ludy_kernel.org_purge verbatim from 20270426100100_ludy_kernel_org_purge_stage11b.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270426160000_ludy_kernel_org_purge_sign_reminders.sql
 -- deleting ludy_hr.employee_recognition_discipline inside the ludy.org_purge GUC window ahead of
 -- ludy_hr.payroll_adjustment_item and ludy_hr.payroll_employee.
 SET LOCAL lock_timeout = '2s';
@@ -43,7 +43,7 @@ DECLARE
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',
-    'ludy_sign.brand_settings', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
+    'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
