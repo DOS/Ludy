@@ -42,6 +42,11 @@ export function CitEstimateTable({ data, note }: { data: FinanceCitEstimate; not
         </span>
         <span>{t('period', { from: f.date(data.from), to: f.date(data.to) })}</span>
       </p>
+      {!data.calendarYear && (
+        <p className="mb-2 text-xs text-warning" data-testid="cit-fiscal-year">
+          {t('fiscalYear')}
+        </p>
+      )}
       {!data.quarterEnded && (
         <p className="mb-2 text-xs text-warning" data-testid="cit-running">
           {t('running', { to: f.date(data.to) })}
@@ -190,7 +195,7 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
         ) : (
           <>
             <CitEstimateTable data={data} note={note} />
-            {data.quarterEnded && quarter.endsWith('-Q4') && !data.empty && !/^0+(\.0+)?$/.test(data.toBook) && (
+            {data.calendarYear && data.quarterEnded && quarter.endsWith('-Q4') && !data.empty && !/^0+(\.0+)?$/.test(data.toBook) && (
               <CitProposePanel key={`${quarter}:${legalEntityId ?? ''}`} slug={slug} year={String(data.year)} legalEntityId={legalEntityId} amount={data.toBook} />
             )}
           </>

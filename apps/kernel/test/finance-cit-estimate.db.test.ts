@@ -163,6 +163,7 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
       from: '2026-01-01',
       to: '2026-03-31',
       quarterEnded: true,
+      calendarYear: true,
       empty: false,
       profitYtd: '600000000',
       profitQuarter: '600000000',

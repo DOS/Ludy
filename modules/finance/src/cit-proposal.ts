@@ -2,7 +2,7 @@
 // The year-end CIT entry (#6710, slice 2): the voucher a person approves to book the year's estimated corporate income tax, built by the server from the books, never from the requester. It is an ordinary general
 // journal voucher (finance.journal_voucher.record), asked for with {cit: {year}} instead of lines, so every gate of a posting applies unchanged (R3, four-eyes, fresh MFA, the database's effect check) and nothing in the
 // database changes. The key of the entry is a tag in its description (domain/cit-proposal.ts), as the month-end fee accrual's is; the voucher's preparer and its approval both ask this module:
-// - citVoucherRequest builds the voucher when it is asked for: the year must have ended, must not be closed to 911 (a CIT entry dated after the closing would never reach 911), and must have something to book,
+// - citVoucherRequest builds the voucher when it is asked for: the entity's fiscal year must be the calendar year (CIT_FISCAL_YEAR otherwise: the worksheet reads calendar years), the year must have ended, must not be closed to 911 (a CIT entry dated after the closing would never reach 911), and must have something to book,
 //   the year's estimate (finance.cit.estimate, fourth quarter) less the credits already on 3334 in the year (entries that still stand); a household pays no CIT. A locked period is refused by the voucher's own guard.
 // - refuseSecondCitEntry: one entry for an entity and year at a time: one that still stands (not reversed) refuses a second (CIT_ENTRY_STANDS), one waiting for approval refuses another request (CIT_PROPOSAL_PENDING).
 // - checkCitVoucher: at approval, a voucher with the key must be exactly what the books say now (CIT_STALE otherwise): the amount is worked out again, so a stale or a hand-made one is refused.
@@ -13,20 +13,29 @@ import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { booksOn } from './books.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import { CIT_PAYABLE_ACCOUNT, citDescription, citExpenseAccount, citKey, citVoucherLines, isCitVoucher, parseCitKey, type CitExpected } from './domain/cit-proposal.ts';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { isClosed } from './year-closed.ts';
 
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
 
+export const citFiscalYear = () =>
+  new DomainError('CIT_FISCAL_YEAR', 422, 'Pháp nhân này kết thúc năm tài chính không vào 31/12; bảng ước tính thuế TNDN đọc theo năm dương lịch nên chưa đề xuất được bút toán chi phí thuế của cả năm');
 export const citYearNotEnded = (year: number) => new DomainError('CIT_YEAR_NOT_ENDED', 422, `Năm ${year} chưa kết thúc nên chưa lập được bút toán chi phí thuế TNDN của cả năm`);
 export const citYearClosed = (year: number) =>
   new DomainError('CIT_YEAR_CLOSED', 409, `Năm ${year} đã kết chuyển về 911 nên bút toán thuế TNDN lập sau sẽ không được kết chuyển; hãy đảo bút toán kết chuyển, lập bút toán thuế TNDN rồi kết chuyển lại`);
 export const citNothingToBook = (year: number) => new DomainError('CIT_NOTHING_TO_BOOK', 422, `Năm ${year} không có khoản thuế TNDN nào cần ghi thêm: số ước tính không vượt quá số đã ghi có trên 3334`);
 
+// The worksheet reads calendar years and the entry is dated 31 December: for a fiscal year that ends in another month neither the estimate nor the date nor the closing check would be the entity's year, so it is refused.
+async function refuseNonCalendarYear(ctx: Ctx, legalEntityId: string): Promise<void> {
+  if ((await readFiscalYearEndMonth(ctx, legalEntityId)) !== 12) throw citFiscalYear();
+}
+
 // The entry the books ask for in an entity and year, now: the date, the account and the amount. Refuses a year that has not ended, a year closed to 911 and a year with nothing to book.
 async function citExpected(ctx: QueryContext, legalEntityId: string, year: number): Promise<CitExpected> {
   const date = `${year}-12-31`;
+  await refuseNonCalendarYear(ctx, legalEntityId);
   if (date >= (await databaseToday(ctx.trx))) throw citYearNotEnded(year);
   if (await isClosed(ctx, year, legalEntityId)) throw citYearClosed(year);
   // The estimate of the whole year: the fourth quarter has ended, so it runs to 31 December. It refuses a household and a year before the rate table.
@@ -42,6 +51,7 @@ async function citExpected(ctx: QueryContext, legalEntityId: string, year: numbe
 export async function citVoucherRequest(ctx: QueryContext, request: CitProposalRequest): Promise<JournalVoucherRequest> {
   const legalEntityId = await resolveLegalEntity(ctx, request.cit.legalEntityId);
   const year = request.cit.year;
+  await refuseNonCalendarYear(ctx, legalEntityId);
   // The second entry is refused before the amount is read: after one is posted the amount would read as nothing to book, which says less.
   await refuseSecondCitEntry(ctx, legalEntityId, citDescription(year));
   const expected = await citExpected(ctx, legalEntityId, year);

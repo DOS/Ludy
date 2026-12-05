@@ -14,6 +14,7 @@ import { bookedOn3334, citFigures, citRateFor, priorYearKnown, profitBeforeTax, 
 import { citAmount } from './domain/cit-proposal.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { databaseToday } from './period-lock.ts';
 import { balances, type BalanceRow } from './statements.ts';
 
@@ -120,6 +121,7 @@ export async function financeCitEstimate(ctx: QueryContext, input: { quarter: st
     from: yearStart,
     to,
     quarterEnded,
+    calendarYear: (await readFiscalYearEndMonth(ctx, entity)) === 12,
     empty: booksStart === null || booksStart > to,
     profitYtd,
     profitQuarter: figures.profitQuarter,

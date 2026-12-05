@@ -276,6 +276,16 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     expect(await net(ids.forged!, '821')).toBe(0);
   });
 
+  it('refuses the entry of an entity whose fiscal year does not end on 31 December, and says the worksheet reads calendar years', async () => {
+    expect((await estimate(main)).calendarYear).toBe(true);
+    await rt.execute('kernel.tax_profile.save', { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 3 }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    expect((await estimate(main)).calendarYear).toBe(false);
+    await expect(askCit(ids.loss!)).rejects.toMatchObject({ code: 'CIT_FISCAL_YEAR', status: 422 });
+    await expect(askCit(ids.pending!)).rejects.toMatchObject({ code: 'CIT_FISCAL_YEAR', status: 422 });
+    await rt.execute('kernel.tax_profile.save', { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 12 }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    expect((await estimate(main)).calendarYear).toBe(true);
+  });
+
   it('is the voucher\'s own command: no new command, table or row kind, and a refusal writes nothing', async () => {
     const before = await countsOfTables();
     await expect(askCit(ids.loss!)).rejects.toMatchObject({ code: 'CIT_NOTHING_TO_BOOK' });

@@ -18,6 +18,7 @@ const ESTIMATE: FinanceCitEstimate = {
   from: '2026-01-01',
   to: '2026-09-30',
   quarterEnded: true,
+  calendarYear: true,
   empty: false,
   profitYtd: '500000000',
   profitQuarter: '120000000',

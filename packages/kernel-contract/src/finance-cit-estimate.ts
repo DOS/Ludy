@@ -36,6 +36,9 @@ export const zFinanceCitEstimate = z.object({
   from: zLocalDate,
   to: zLocalDate,
   quarterEnded: z.boolean(),
+  // True when the entity's fiscal year is the calendar year (it ends 31 December). The worksheet reads calendar years only, as the tax period; for a fiscal year that ends in another month it still reads, with a warning,
+  // and the year-end entry is not offered (CIT_FISCAL_YEAR): its tax period is not read here.
+  calendarYear: z.boolean(),
   // True while the entity's books hold no entry at all up to `to`.
   empty: z.boolean(),
   // Profit before tax (revenue and income of classes 5 and 7 against the costs and expenses of classes 6 and 8, without the CIT expense 821, as the year closing reads them): positive for a profit, negative for a loss.

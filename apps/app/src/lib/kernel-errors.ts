@@ -1230,6 +1230,7 @@ export const KERNEL_ERROR_CODES = [
   'CIT_YEAR_UNSUPPORTED',
   'CIT_QUARTER_NOT_STARTED',
   // The year-end CIT entry (#6710 slice 2): the year must have ended and not be closed to 911, there must be an amount to book, and one entry stands or waits per entity and year.
+  'CIT_FISCAL_YEAR',
   'CIT_YEAR_NOT_ENDED',
   'CIT_YEAR_CLOSED',
   'CIT_NOTHING_TO_BOOK',

@@ -20,6 +20,7 @@ const DATA: FinanceCitEstimate = {
   from: '2026-01-01',
   to: '2026-09-30',
   quarterEnded: true,
+  calendarYear: true,
   empty: false,
   profitYtd: '500000000',
   profitQuarter: '-120000000',
@@ -115,6 +116,12 @@ describe('the worksheet', () => {
   it('says a quarter that is still running is read up to its date, and not otherwise', () => {
     expect(render('vi', { ...DATA, quarterEnded: false })).toContain('data-testid="cit-running"');
     expect(render('vi', DATA)).not.toContain('cit-running');
+  });
+
+  it('warns when the fiscal year is not the calendar year, and not otherwise', () => {
+    expect(render('vi', { ...DATA, calendarYear: false })).toContain('data-testid="cit-fiscal-year"');
+    expect(render('en', { ...DATA, calendarYear: false })).toContain('does not end on 31 December');
+    expect(render('vi', DATA)).not.toContain('cit-fiscal-year');
   });
 
   it('shows the empty line, and no figures, for an entity with no books', () => {
