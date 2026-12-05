@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- HR Stage 12D (#6673, S12-4):
--- Restate ludy_kernel.org_purge verbatim from 20270503120000_ludy_kernel_org_purge_wave13_slice1.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270503140000_ludy_kernel_org_purge_stage12a.sql
 -- deleting ludy_hr.attendance_import_batch inside the ludy.org_purge GUC window ahead of ludy_hr.payroll_employee.
 SET LOCAL lock_timeout = '2s';
 
@@ -230,6 +230,9 @@ BEGIN
   DELETE FROM ludy_hr.employee_certificate ec WHERE ec.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_certificate', v_n);
+  DELETE FROM ludy_hr.employee_document ed WHERE ed.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_document', v_n);
   DELETE FROM ludy_hr.payroll_employment e WHERE e.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_employment', v_n);

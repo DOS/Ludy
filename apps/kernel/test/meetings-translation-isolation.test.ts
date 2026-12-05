@@ -262,6 +262,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage11c.sql',
       // #6619 (Wave 13 Slice 1): org_purge restates the full table list adding project_goal_link and project_goal before project_milestone and project.
       'ludy_kernel_org_purge_wave13_slice1.sql',
+      // #6670 (Stage 12A): org_purge restates the full table list with ludy_hr.employee_document deleted ahead of payroll_employee.
+      'ludy_kernel_org_purge_stage12a.sql',
       // #6673 (Stage 12D S12-4): org_purge restates the full table list with attendance_import_batch ahead of payroll_employee.
       'ludy_kernel_org_purge_stage12d.sql',
     ]);

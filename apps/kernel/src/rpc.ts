@@ -147,6 +147,11 @@ import {
   type HrCertificatesPorts,
 } from './hr-certificates-ai.ts';
 import {
+  hrEmployeeDocumentsAi,
+  summarizeEmployeeDocumentsChecklist,
+  type HrEmployeeDocumentsPorts,
+} from './hr-employee-documents-ai.ts';
+import {
   hrRecognitionDisciplineAi,
   summarizeEmployeeRecognitionDiscipline,
   type HrRecognitionDisciplinePorts,
@@ -191,6 +196,7 @@ import type {
   HrCandidateCvMeta,
   HrCertificateComplianceSource,
   HrContractRenewalCheckSource,
+  HrEmployeeDocumentChecklistAiSource,
   HrExecutiveDigestSource,
   HrInviteDraftContext,
   HrLaborCheckSnapshot,
@@ -994,6 +1000,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const employeeDocumentsAi = hrEmployeeDocumentsAi(
+    conversationReader?.hrEmployeeDocumentChecklistSummary
+      ? {
+          hrEmployeeDocumentChecklistSummary:
+            conversationReader.hrEmployeeDocumentChecklistSummary.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const recognitionDisciplineAi = hrRecognitionDisciplineAi(
     conversationReader?.hrRecognitionDisciplineSummary
       ? {
@@ -1429,6 +1444,15 @@ export function createRpcHandler(
   const hrCertificatesPorts = (orgId: string, actor: UserActor): HrCertificatesPorts => ({
     readSource: (input) => runtime.query<HrCertificateComplianceSource>('hr.certificates.compliance_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.certificates.compliance_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrEmployeeDocumentsPorts = (orgId: string, actor: UserActor): HrEmployeeDocumentsPorts => ({
+    readSource: (input) =>
+      runtime.query<HrEmployeeDocumentChecklistAiSource>('hr.employee_document.checklist_ai_source', input, {
+        actor,
+        orgId,
+      }),
+    recordAudit: (input) => runtime.execute('hr.employee_document.checklist_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrRecognitionDisciplinePorts = (orgId: string, actor: UserActor): HrRecognitionDisciplinePorts => ({
@@ -2055,6 +2079,10 @@ export function createRpcHandler(
         certificates: {
           list: os.hr.self.certificates.list.handler(hrQuery('hr.self.certificates.list')),
         },
+        employeeDocuments: {
+          list: os.hr.self.employeeDocuments.list.handler(hrQuery('hr.self.employee_document.list')),
+          submit: os.hr.self.employeeDocuments.submit.handler(hrCommand('hr.self.employee_document.submit')),
+        },
         recognitionDiscipline: {
           list: os.hr.self.recognitionDiscipline.list.handler(hrQuery('hr.self.recognition_discipline.list')),
           submitKudos: os.hr.self.recognitionDiscipline.submitKudos.handler(hrCommand('hr.self.kudos.submit')),
@@ -2309,6 +2337,27 @@ export function createRpcHandler(
             summarizeEmployeeCertificates(
               certificatesAi,
               hrCertificatesPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
+      },
+      employeeDocuments: {
+        list: os.hr.employeeDocuments.list.handler(hrQuery('hr.employee_document.list')),
+        upsert: os.hr.employeeDocuments.upsert.handler(hrCommand('hr.employee_document.upsert')),
+        verify: os.hr.employeeDocuments.verify.handler(hrCommand('hr.employee_document.verify')),
+        revoke: os.hr.employeeDocuments.revoke.handler(hrCommand('hr.employee_document.revoke')),
+        checklist: os.hr.employeeDocuments.checklist.handler(hrQuery('hr.employee_document.checklist')),
+        checklistSummary: os.hr.employeeDocuments.checklistSummary.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            summarizeEmployeeDocumentsChecklist(
+              employeeDocumentsAi,
+              hrEmployeeDocumentsPorts(orgId, actor),
               runtime,
               orgId,
               actor,
