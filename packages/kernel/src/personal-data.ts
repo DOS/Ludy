@@ -3181,7 +3181,8 @@ export const personalDataErase = defineCommand({
     // Bookings the visitor made on a public booking page (#1318), matched by their email or phone: the visitor's name,
     // email, phone and note all go (the booking keeps its time and its link to the calendar event).
     // A booking linked to a contact this erasure forgot (its name replaced, so the books keep nothing of it) also loses the guest's fields when its own email and phone do not match the probe: the link
-    // is the proof it is that person's. A contact the books or the record keep (a company, a party a document names) is not forgotten, so its bookings keep their guests.
+    // is the proof it is that contact's. This holds for any forgotten contact, a matched company no document names included (its name is replaced too). A contact the books or the record keep (a party a document
+    // names, a contact left with another live contact point, a company found only by one contact point) is not forgotten, so its bookings keep their guests.
     const forgottenLinked = [...new Set([...forgottenPartyIds, ...forgottenCpPartyIds])];
     const bookingMatch = sql<boolean>`(${match('email', 'b.email') ?? never} OR ${match('phone', 'b.phone') ?? never}${forgottenLinked.length > 0 ? sql` OR b.party_id = ANY(${forgottenLinked}::uuid[])` : sql``})`;
     const { rows: bookings } = await sql<{ visitor_name: boolean; email: boolean; phone: boolean; note: boolean; prep_summary: boolean; prep_points: boolean }>`
