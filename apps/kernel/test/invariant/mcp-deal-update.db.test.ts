@@ -246,7 +246,7 @@ suite('the sealed write context edits a deal its own grant made, and only that (
     });
   });
 
-  it('refuses an edit that skips or repeats the version, one in another person\'s name, a no-field update dressed as an edit, and a delete', async () => {
+  it('refuses an edit that skips or repeats the version, one in another person\'s name, and a delete', async () => {
     const g = await grant(users.owner);
     const mine = await seed({ grant: g });
     await inWrite(g, async (attempt) => {
