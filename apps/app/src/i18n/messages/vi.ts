@@ -24860,6 +24860,7 @@ export const vi = {
       },
       autoboost: {
         disable: 'Tắt tự động đẩy bài cho một tài khoản quảng cáo',
+        due: 'Liệt kê các quy tắc tự động đẩy bài đến lượt chạy',
         enable: 'Bật tự động đẩy bài trong một trần chi tiêu tháng (yêu cầu cần duyệt)',
         prepare_enable: 'Chuẩn bị yêu cầu bật tự động đẩy bài',
         run_one: 'Đẩy một bài đủ điều kiện trong trần chi tiêu tháng',
@@ -28024,6 +28025,9 @@ export const vi = {
       auto_reply: {
         begin: 'Bắt đầu tự trả lời bình luận',
         record: 'Ghi kết quả tự trả lời bình luận',
+      },
+      autoboost: {
+        candidates: 'Liệt kê các bài của một Trang đạt kết quả vượt hẳn mức thường, cho tự động đẩy bài',
       },
       banned_word: {
         add: 'Thêm từ cấm',
