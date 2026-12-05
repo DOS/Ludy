@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // `ludy_saved_replies`: the org's saved replies an AI coworker may reuse when it proposes a reply to a customer (#6609, epic #3857; ADR-0051 decisions 2 and 11; docs/plan/conversations.md CV8). A person in
 // the Inbox picks a saved reply for "how much is shipping?"; a coworker that proposes the same reply (`ludy_conversation_reply`, whose `savedReplyId` was reachable by no tool until this read) should say what the
-// business already wrote instead of inventing a price or an hour. This is that read, for a company grant's owner or admin only (a member-bound grant is neither offered the tool nor allowed the query).
+// business already wrote instead of inventing a price or an hour. This is that read, for a company grant's owner or admin that holds `ludy.engage.write` only (any other grant is neither offered the tool nor allowed the query).
 //
 // Privacy review. What leaves: for each reply (at most MCP_SAVED_REPLIES_MAX, the most used first) its id, its title as one plain line, its body (the org's own text, line breaks kept, control and invisible characters
 // removed, at most SAVED_REPLY_BODY_MAX characters), its keywords (plain lines) and how many times it was used. All of it is text the org's own members typed, so `tainted: true` on the answer: data for the client,
@@ -30,9 +30,11 @@ export interface McpSavedReply {
   useCount: number;
 }
 
-// A company grant's alone, as the seats and Ads reads are: the tool list does not offer this to a member-bound grant, and the query refuses one too, so the two layers say the same thing.
+// A company grant's alone that also holds the Engage write scope this read serves (`ludy.engage.write`): the tool list offers it on the same terms (a query cannot declare a write scope), and the query refuses a
+// member-bound grant and a grant holding only `ludy.read` too, so the two layers say the same thing.
 function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
   if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+  if (!ctx.actor.mcp.scopes.includes('ludy.engage.write')) throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP này không có quyền gửi yêu cầu Engage');
 }
 
 export const mcpSavedReplies = defineQuery({

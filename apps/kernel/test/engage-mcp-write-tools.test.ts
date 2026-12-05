@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { toolsFor } from '../src/mcp-endpoint.ts';
+import { toolsFor, visibleTools } from '../src/mcp-endpoint.ts';
 import { McpWriteBudget } from '../src/mcp-write-limit.ts';
 
 const grant = (scopes: string[], kind: 'company' | 'member' = 'company', id = 'g1'): UserActor => ({ type: 'user', userId: 'u1', aal: 'aal1', mcp: { grantId: id, clientId: 'c', clientName: 'Test', scopes, kind } });
@@ -198,6 +198,13 @@ describe('the saved replies read that serves the reply proposal (#6609)', () => 
     expect(tool?.description).toMatch(/Read only/);
     expect(tool?.outputSchema).toMatchObject({ properties: { replies: { items: { required: ['id', 'title', 'body', 'keywords', 'useCount'] } } }, required: ['replies', 'truncated', 'tainted'] });
     expect(tool?.rows({ replies: [{ id: 'a' }, { id: 'b' }], truncated: false, tainted: true })).toBe(2);
+  });
+
+  it('is neither listed nor callable for a grant that holds only `ludy.read`: the tool list is the gate a call goes through', () => {
+    const readOnly = grant(['ludy.read']);
+    expect(visibleTools(listed(readOnly), readOnly).map((t) => t.name)).not.toContain(TOOL);
+    const engage = grant(['ludy.read', 'ludy.engage.write']);
+    expect(visibleTools(listed(engage), engage).map((t) => t.name)).toContain(TOOL);
   });
 
   it('runs the query as the grant and answers what it got', async () => {

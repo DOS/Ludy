@@ -740,7 +740,12 @@ suite('the results MCP reads: Social metrics and Ads spend, flags and today (#38
       truncated: boolean;
       tainted: true;
     }
-    const replies = async (who = 'owner', org = orgs.a, input: unknown = {}) => runtime.query<RepliesView>('kernel.mcp.saved_replies', input, await as(who, 'company', org));
+    // The read serves the reply proposal, so the grant holds the Engage write scope as well (the tool list offers it on those terms; the query refuses any other grant).
+    const asEngage = async (who: string, kind: 'company' | 'member' = 'company', org = orgs.a, scopes = ['ludy.read', 'ludy.engage.write']) => {
+      const base = await as(who, kind, org);
+      return { actor: { ...base.actor, mcp: { ...(base.actor.mcp as NonNullable<UserActor['mcp']>), scopes } } satisfies UserActor, orgId: org };
+    };
+    const replies = async (who = 'owner', org = orgs.a, input: unknown = {}) => runtime.query<RepliesView>('kernel.mcp.saved_replies', input, await asEngage(who, 'company', org));
     const reply = async (orgId: string, title: string, body: string, keywords: string[] = [], useCount = 0) => {
       const id = randomUUID();
       await sqlAdmin(`INSERT INTO ludy_kernel.saved_reply (org_id, id, title, body, keywords, use_count, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [orgId, id, title, body, keywords, useCount, users.owner]);
@@ -791,6 +796,20 @@ suite('the results MCP reads: Social metrics and Ads spend, flags and today (#38
       for (const who of ['owner', 'admin']) await expect(replies(who), who).resolves.toMatchObject({ truncated: false });
     });
 
+    it('refuses a grant that holds only `ludy.read` (no Engage write scope), a member-bound grant, a browser session and a grant of another org, on the read itself', async () => {
+      const readOnly = await refusal(runtime.query('kernel.mcp.saved_replies', {}, await asEngage('owner', 'company', orgs.a, ['ludy.read'])));
+      expect(readOnly.code).toBe('FORBIDDEN');
+      expect(readOnly.status).toBe(403);
+      for (const who of ['owner', 'admin', 'member', 'viewer']) {
+        const error = await refusal(runtime.query('kernel.mcp.saved_replies', {}, await asEngage(who, 'member')));
+        expect(error.code, `member-bound ${who}`).toBe('FORBIDDEN');
+      }
+      expect((await refusal(runtime.query('kernel.mcp.saved_replies', {}, browser('owner')))).status).toBe(403);
+      const noScope = await refusal(runtime.query('kernel.mcp.saved_replies', {}, await asEngage('owner', 'company', orgs.a, [])));
+      expect(noScope.details).toMatchObject({ rule: 'mcp_scope' });
+      await refusal(runtime.query('kernel.mcp.saved_replies', {}, { actor: (await asEngage('owner')).actor, orgId: orgs.b }));
+    });
+
     it('stops at 20 replies and says there are more', async () => {
       for (let i = 0; i < 25; i += 1) await reply(orgs.d, `Mẫu ${String(i).padStart(2, '0')}`, `Nội dung ${i}`);
       const got = await replies('owner', orgs.d);
@@ -813,8 +832,6 @@ suite('the results MCP reads: Social metrics and Ads spend, flags and today (#38
       ['ads.mcp.pages', {}],
       // Added by #4369: the org chart's active seats, the ids a proposed follow-up task names.
       ['kernel.mcp.seats', {}],
-      // Added by #6609: the org's saved replies, the wording a proposed reply reuses.
-      ['kernel.mcp.saved_replies', {}],
     ];
 
     it('lets a company grant of an owner or an admin read each of them', async () => {
