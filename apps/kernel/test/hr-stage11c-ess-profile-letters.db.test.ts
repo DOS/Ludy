@@ -361,10 +361,10 @@ suite('HR Stage 11C ESS profile changes and verification letters (#6515 S11-3)',
     });
     expect(issuedLetter.status).toBe('approved');
 
-    // Staff B cannot download Staff A's approved letter PDF.
+    // Staff B cannot download Staff A's approved letter PDF (RLS hides the row -> 404 without an ID existence oracle).
     await expect(
       o.query(o.staffB, 'hr.employment_letter.pdf', { requestId: incomeLetter.requestId }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'HR_EMPLOYMENT_LETTER_NOT_FOUND', status: 404 });
 
     // Owner and Staff A (linked member via advance_terms_snapshot RLS parity) fetch identical %PDF-1.7 letter PDF; with includeSignTags for Ludy Sign handoff.
     const staffPdf = await o.query<HrEmploymentLetterPdfResult>(o.staffA, 'hr.employment_letter.pdf', {
