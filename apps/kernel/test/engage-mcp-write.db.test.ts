@@ -229,6 +229,9 @@ suite('the Engage R1 write tools (#3861)', () => {
     const edited = await run<Deal>('crm.mcp.deal_update', { dealId: deal.id, version: deal.version, title: 'Gói mới', amount: '2500000.25' }, g);
     expect(edited).toMatchObject({ title: 'Gói mới', amount: '2500000.25', version: deal.version + 1, stageId: deal.stageId, partyId: deal.partyId, ownerUserId: users.member });
     expect(await one(`SELECT updated_by, ai_grant_id, actor_origin FROM ludy_crm.deal WHERE id = $1`, [deal.id])).toMatchObject({ updated_by: users.owner, ai_grant_id: g.grantId, actor_origin: 'mcp' });
+    // One audit row for the change, naming the grant and the client.
+    const audit = await one<{ detail: Record<string, unknown>; outcome: string }>(`SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.mcp.deal_update' ORDER BY occurred_at DESC LIMIT 1`, [orgA]);
+    expect(audit).toMatchObject({ outcome: 'ok', detail: { mcpCall: true, mcpGrant: g.grantId } });
     // A stale version is refused; the other fields stay.
     expect((await refusal(run('crm.mcp.deal_update', { dealId: deal.id, version: deal.version, title: 'Muộn' }, g))).code).toBe('STALE_VERSION');
     // Another grant, even of the same person, does not own it.
