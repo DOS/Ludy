@@ -84,7 +84,7 @@ suite('social autoboost candidates on PostgreSQL (#6539)', () => {
       if (metrics) {
         await c.query('INSERT INTO ludy_social.metric_snapshot (org_id, variant_id, capture_key, metrics, captured_at) VALUES ($1, $2, $3, $4, now())', [o.orgId, variantId, `k-${randomUUID().slice(0, 8)}`, JSON.stringify(metrics)]);
       }
-      if (opts.archived) await c.query('UPDATE ludy_social.post SET archived_at = now() WHERE id = $1', [postId]);
+      if (opts.archived) await c.query('UPDATE ludy_social.post SET archived_at = now(), archived_by = $2 WHERE id = $1', [postId, o.owner]);
       return { postId, variantId };
     });
   }

@@ -294,7 +294,13 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     const made = await request(o, o.owner);
     await approve(o, o.admin, made.proposalId);
     expect(await due()).toHaveLength(1);
-    await admin((c) => c.query('UPDATE ludy_ads.ad_org_setting SET launches_blocked = true WHERE org_id = $1', [o.orgId]));
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
+      await c.query('UPDATE ludy_ads.ad_org_setting SET launches_blocked = true WHERE org_id = $1', [o.orgId]);
+      await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
+      await c.query('COMMIT');
+    });
     expect(await due()).toEqual([]);
   });
 
