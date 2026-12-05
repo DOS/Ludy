@@ -1021,6 +1021,59 @@ async function updateCampaignDraftRow(
   return campaignView(loaded, setting.qcLabelEnabled);
 }
 
+// The revision of an AI campaign draft that a person sent back (#6590, owner decision 2026-12-05, "Cho làm, phạm vi hẹp"; docs/plan/email.md): the draft an AI app saved with `email.mcp.campaign_draft_save` is
+// rewritten in its subject and blocks by the same grant, once a person rejected it in review (`email.campaign.decide`), through the screen's own writer (`updateCampaignDraftRow`: the same [QC] label, lint
+// and content hash, a revision one up, so an approval never carries over). Only a draft this very grant made (`ai_grant_id`, set by the database from the sealed context; NULL for every older or person's draft),
+// only while it is sent back (its latest decision is a rejection of the revision before the current one), and only its subject and blocks: the audience, sender, language, name and schedule are not in the input
+// and stay as they are. The database says the same (`agent_write_guard`, migration 20270502103000). It never submits, so a person reviews and decides again.
+export async function reviseSentBackCampaignDraftRow(
+  ctx: CommandContext,
+  input: { id: string; revision: number; subject: string; blocks: readonly EmailBlock[] },
+): Promise<EmailCampaign> {
+  if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được lệnh này');
+  const grant = ctx.actor.mcp;
+  const meta = await ctx.trx
+    .selectFrom('ludy_email.campaign')
+    .select(['status', 'revision', 'preheader', 'topic_id', 'audience_id', 'locale', 'from_local_part', 'reply_to', 'content_hash', 'ai_drafted', 'created_by', 'ai_grant_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!meta) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+  if (!meta.ai_drafted || meta.created_by !== ctx.actor.userId || meta.ai_grant_id === null || meta.ai_grant_id !== grant.grantId) {
+    throw new DomainError('DRAFT_NOT_REVISABLE', 403, 'Chỉ sửa được bản nháp do chính kết nối này tạo', { campaignId: input.id });
+  }
+  if (meta.revision !== input.revision) throw new DomainError('STALE_REVISION', 409, 'Chiến dịch đã được sửa ở nơi khác, hãy đọc lại yêu cầu sửa', { revision: meta.revision });
+  const last = await ctx.trx
+    .selectFrom('ludy_email.campaign_approval')
+    .select(['decision', 'revision'])
+    .where('org_id', '=', ctx.orgId)
+    .where('campaign_id', '=', input.id)
+    .orderBy('revision', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  if (meta.status !== 'draft' || !last || last.decision !== 'rejected' || last.revision !== meta.revision - 1) {
+    throw new DomainError('DRAFT_NOT_SENT_BACK', 409, 'Bản nháp chưa được người duyệt gửi lại để sửa', { campaignId: input.id, status: meta.status });
+  }
+  const setting = settingView(await readMarketingSettingRow(ctx));
+  // Nothing to revise when the content the writer would save hashes to what is saved (the same hash the writer computes, so key order and spacing do not matter).
+  const nextHash = campaignContentHash({
+    topicId: meta.topic_id,
+    audienceId: meta.audience_id,
+    locale: meta.locale,
+    fromLocalPart: meta.from_local_part,
+    replyTo: meta.reply_to,
+    subject: normalizeCampaignSubject(input.subject, setting.qcLabelEnabled),
+    preheader: meta.preheader,
+    blocks: input.blocks,
+  });
+  if (nextHash === meta.content_hash) {
+    throw new DomainError('NOTHING_TO_REVISE', 422, 'Nội dung mới giống nội dung hiện có, không có gì để sửa');
+  }
+  return updateCampaignDraftRow(ctx, { id: input.id, subject: input.subject, preheader: meta.preheader, blocks: input.blocks, aiDrafted: true, expectedRevision: input.revision });
+}
+
 export const emailCampaignCreate = defineCommand({
   name: 'email.campaign.create',
   input: zEmailCampaignCreateCall.omit({ idempotencyKey: true }),

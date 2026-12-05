@@ -1056,11 +1056,14 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect(names).not.toContain('ludy_social_draft_create');
     expect(names).not.toContain('ludy_social_draft_revise');
     expect(names).not.toContain('ludy_social_change_requests');
+    // The Engage scope's tools, the Email campaign revision among them (#6590), are listed for the grant that holds it.
+    expect(names).toEqual(expect.arrayContaining(['ludy_email_campaign_revise', 'ludy_email_change_requests']));
     expect(names).toContain('ludy_about');
     const both = await tokenOf(await consent('owner', orgId, 'approve', undefined, { scope: ALL_WRITES, writes: [DRAFT, ADS] }));
     expect(claimsOf(both).scope.split(' ').sort()).toEqual(['ludy.ads.draft', 'ludy.read', DRAFT]);
     expect(await toolNames(both)).toContain('ludy_social_draft_create');
     expect(await toolNames(both)).toEqual(expect.arrayContaining(['ludy_social_draft_revise', 'ludy_social_change_requests']));
+    expect(await toolNames(both)).not.toEqual(expect.arrayContaining(['ludy_email_campaign_revise']));
     // Ticking nothing leaves the read scope alone, whatever the client asked for.
     const none = await tokenOf(await consent('owner', orgId, 'approve', undefined, { scope: ALL_WRITES, writes: [] }));
     expect(claimsOf(none).scope).toBe('ludy.read');

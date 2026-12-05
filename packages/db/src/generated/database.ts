@@ -1137,6 +1137,7 @@ export interface EmailCampaignTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  ai_grant_id: string | null;
 }
 
 /** ludy_email.consent_event */
