@@ -6,9 +6,12 @@
 // reaches the Inbox.
 import { z } from 'zod';
 import { PAYMENT_REMINDER_TEXT_MAX, zId } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { money, qrPng } from '@ludy/l10n-vn';
 import { allForeignAmountsOf } from './domain/payment-reminder.ts';
 import { formatAmount, formatDate, escapeHtml, oneLine, type RenderedMail } from './missing-invoices.ts';
+
+// What the reminder renders: the shared mail shape plus the QR image, when there is a code to draw.
+export type RenderedReminderMail = RenderedMail & { attachments?: ReadonlyArray<{ filename: string; contentType: string; content: Uint8Array }> };
 
 export const PAYMENT_REMINDER_TEMPLATE = 'finance.payment_reminder';
 // The mail's `source` is this plus the notice level and `.e<entityHex>`: both the level and the legal entity sit on the
@@ -66,6 +69,8 @@ export const zPaymentReminderMail = z.object({
   payTo: zPaymentReminderPayTo.nullable(),
   // The transfer note (#6709, reminder-memo.ts: `LN` and eight characters of a bank-safe alphabet), printed with the account when there is one. A mail made before it has none.
   memo: z.string().regex(/^LN[A-HJ-NP-Z2-9]{8}$/).optional(),
+  // The VietQR payload (packages/l10n-vn vietqr.ts) the worker draws as a PNG attached to the mail: printable ASCII, within what one code holds. Only with an account and its note.
+  qr: z.string().min(1).max(271).regex(/^[\x20-\x7E]+$/).optional(),
 });
 export type PaymentReminderMail = z.infer<typeof zPaymentReminderMail>;
 export type PaymentReminderInvoice = z.infer<typeof zPaymentReminderInvoice>;
@@ -88,6 +93,7 @@ const LABELS = {
     number: 'Số tài khoản',
     holder: 'Chủ tài khoản',
     memo: 'Nội dung chuyển khoản',
+    qrNote: 'Quý khách cũng có thể quét mã QR đính kèm trong thư này bằng ứng dụng ngân hàng.',
     signoff: 'Trân trọng,',
     footer: (brand: string) => `Thư này được gửi qua ${brand}. Quý khách có thể trả lời thư này.`,
   },
@@ -108,6 +114,7 @@ const LABELS = {
     number: 'Account number',
     holder: 'Account holder',
     memo: 'Transfer note',
+    qrNote: 'You can also scan the QR code attached to this message with your banking app.',
     signoff: 'Kind regards,',
     footer: (brand: string) => `This message was sent through ${brand}. You can reply to it.`,
   },
@@ -154,7 +161,7 @@ function invoiceAmountDisplay(
 
 // The mail from its stored merge data. replyTo: the org's inbound address when the deployment receives mail. brand: the product name users
 // see (BRAND_NAME, #1040).
-export function renderPaymentReminderMail(raw: unknown, context: { replyTo: string | null; brand?: string }): RenderedMail {
+export function renderPaymentReminderMail(raw: unknown, context: { replyTo: string | null; brand?: string }): RenderedReminderMail {
   const mail = zPaymentReminderMail.parse(raw);
   const t = LABELS[mail.lang];
   const brand = context.brand ?? 'Ludy';
@@ -196,6 +203,9 @@ export function renderPaymentReminderMail(raw: unknown, context: { replyTo: stri
         ...(mail.memo ? [`${t.memo}: ${mail.memo}`] : []),
       ]
     : [];
+  // The code is drawn here from the stored text; a text one code cannot hold leaves the mail without it (the lines above still say how to pay).
+  const qrImage = mail.payTo && mail.memo && mail.qr ? qrPng(mail.qr) : null;
+  const qrLines = qrImage ? [t.qrNote] : [];
 
   const text = [
     mail.greeting,
@@ -206,7 +216,7 @@ export function renderPaymentReminderMail(raw: unknown, context: { replyTo: stri
     ...(more > 0 ? ['', t.more(more)] : []),
     '',
     totalLine,
-    ...(payLines.length > 0 ? ['', `${t.payTo}:`, ...payLines] : []),
+    ...(payLines.length > 0 ? ['', `${t.payTo}:`, ...payLines, ...qrLines] : []),
     '',
     mail.closing,
     '',
@@ -239,10 +249,15 @@ export function renderPaymentReminderMail(raw: unknown, context: { replyTo: stri
 <table style="border-collapse:collapse;width:100%;font-size:14px"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>
 ${more > 0 ? `<p>${escapeHtml(t.more(more))}</p>` : ''}
 <p><strong>${escapeHtml(totalLine)}</strong></p>
-${payLines.length > 0 ? `<p>${escapeHtml(t.payTo)}:<br>${payLines.map(escapeHtml).join('<br>')}</p>` : ''}
+${payLines.length > 0 ? `<p>${escapeHtml(t.payTo)}:<br>${[...payLines, ...qrLines].map(escapeHtml).join('<br>')}</p>` : ''}
 <p>${escapeHtml(mail.closing)}</p>
 <p>${escapeHtml(t.signoff)}<br>${escapeHtml(org)}</p>
 <p style="font-size:13px;color:#57606a">${escapeHtml(t.footer(brand))}</p>
 </body></html>`;
-  return { text, html, ...(context.replyTo ? { replyTo: context.replyTo } : {}) };
+  return {
+    text,
+    html,
+    ...(context.replyTo ? { replyTo: context.replyTo } : {}),
+    ...(qrImage ? { attachments: [{ filename: 'vietqr.png', contentType: 'image/png', content: qrImage }] } : {}),
+  };
 }

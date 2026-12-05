@@ -2548,6 +2548,46 @@ suite('bank statement import (#326)', () => {
         expect(await stageFor(NO_FEED)).toMatchObject({ outcome: 'staged', summary: { bankAccount: '1121' } });
       });
 
+      it('records the bank of a number from the bank list, and replaces the record when the same number is recorded with another bank (#6709)', async () => {
+        const setBank = async (accountNumber: string, bankCode: string | undefined, bankAccount = '1121', who: Account = owner) =>
+          rpc('bankAccountNumbers/set', await tokenFor(who), { bankAccount, accountNumber, ...(bankCode === undefined ? {} : { bankCode }), idempotencyKey: randomUUID() }, slug);
+        const first = await setBank('6660001111', 'VCB');
+        expect(first.status).toBe(200);
+        const listed = async () => ((await numbers()).body as Array<{ id: string; accountNumber: string; bankCode: string | null; createdAt: string }>).filter((n) => n.accountNumber === '6660001111');
+        expect(await listed()).toEqual([expect.objectContaining({ id: first.body.id, bankCode: 'VCB' })]);
+        // The same number and bank again is the same record; the same number without a bank keeps the bank it has.
+        expect((await setBank('6660001111', 'VCB')).body.id).toBe(first.body.id);
+        expect((await setBank('6660001111', undefined)).body.id).toBe(first.body.id);
+        expect(await listed()).toEqual([expect.objectContaining({ bankCode: 'VCB' })]);
+        // Another bank replaces the record in one transaction: one row, the new bank, the same id and time, and one audit event naming the previous bank.
+        const before = (await listed())[0] as { id: string; createdAt: string };
+        const changed = await setBank('6660001111', 'BIDV');
+        expect(changed.status).toBe(200);
+        expect(changed.body.id).toBe(first.body.id);
+        expect(await listed()).toEqual([expect.objectContaining({ id: first.body.id, bankCode: 'BIDV', createdAt: before.createdAt })]);
+        // A number recorded with no bank gets one later; a bank not in the list, or a code of the wrong shape, is refused.
+        const bare = await setBank('6660002222', undefined);
+        expect((await listed()).length).toBe(1);
+        expect(((await numbers()).body as Array<{ accountNumber: string; bankCode: string | null }>).find((n) => n.accountNumber === '6660002222')?.bankCode).toBeNull();
+        expect((await setBank('6660002222', 'TCB')).status).toBe(200);
+        expect(await setBank('6660002222', 'NOSUCHBANK')).toMatchObject({ status: 422, body: { code: 'BANK_CODE_UNKNOWN' } });
+        expect((await setBank('6660002222', 'vcb')).status).toBe(400);
+        expect((await setBank('6660002222', 'X')).status).toBe(400);
+        // A bank change cannot move the number to another account, and only an owner or admin may make it.
+        expect(await setBank('6660002222', 'BIDV', '1121.VCB')).toMatchObject({ status: 409, body: { code: 'BANK_ACCOUNT_NUMBER_TAKEN' } });
+        expect((await setBank('6660002222', 'BIDV', '1121', member)).status).toBe(403);
+        // The audit names the bank code and the previous one, never the digits.
+        const audit = await admin((c) =>
+          c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_account_number.set' AND outcome = 'ok' AND detail ->> 'bankCode' = 'BIDV' ORDER BY occurred_at DESC LIMIT 1`, [orgId]),
+        );
+        expect(audit.rows[0]?.detail).toMatchObject({ bankCode: 'BIDV', previousBankCode: 'VCB' });
+        expect(JSON.stringify(audit.rows[0]?.detail)).not.toContain('6660001111');
+        // The database refuses a code of the wrong shape on its own.
+        await expect(admin((c) => c.query(`UPDATE ludy_finance.bank_account_number SET bank_code = 'bad code' WHERE org_id = $1 AND id = $2`, [orgId, bare.body.id]))).rejects.toThrow(/bank_account_number_bank_code_check/);
+        for (const n of await listed()) expect((await clearNumber(n.id)).status).toBe(200);
+        expect((await clearNumber(bare.body.id)).status).toBe(200);
+      });
+
       it('refuses what is not a number, a bank account the org does not use, and any role but owner or admin', async () => {
         for (const bad of ['12345', '0123 abc 789', '123456789012345678901']) {
           expect(await setNumber('1121', bad), bad).toMatchObject({ status: 422, body: { code: 'BANK_ACCOUNT_NUMBER_INVALID' } });
