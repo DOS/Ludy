@@ -17,6 +17,7 @@ import {
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { ErrorText } from './ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 function clock(seconds: number): string {
@@ -274,6 +275,7 @@ export function WordFixVySection({
   onDismiss?: () => void;
 }) {
   const t = useTranslations('meetings.transcript.wordFix');
+  const f = useFormat();
   const totalTokens = status.estimate ? status.estimate.inputTokens + status.estimate.outputTokens : null;
 
   if (!status.available) {
@@ -303,8 +305,8 @@ export function WordFixVySection({
           {status.estimate && totalTokens !== null && (
             <span className="text-xs text-muted-foreground" data-testid="word-fix-vy-estimate">
               {status.estimate.cost !== null
-                ? t('estimateCost', { tokens: String(totalTokens), cost: status.estimate.cost })
-                : t('estimateTokens', { tokens: String(totalTokens) })}
+                ? t('estimateCost', { tokens: f.number(totalTokens), cost: f.aiAmount(status.estimate.cost) })
+                : t('estimateTokens', { tokens: f.number(totalTokens) })}
             </span>
           )}
           {onDismiss && (

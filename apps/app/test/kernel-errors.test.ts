@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
 import { translatorFor } from '../src/i18n/runtime.ts';
+import { describeError } from '../src/lib/errors.ts';
 import { KERNEL_ERROR_CODES, KERNEL_ERROR_RULES, kernelErrorMessage } from '../src/lib/kernel-errors.ts';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
@@ -31,14 +32,6 @@ const NOT_SHOWN: Record<string, string> = {
   BOT_PLATFORM_UNSUPPORTED: 'meetings bot start',
   // The meeting bot's audio pieces (#6081, ADR-0052 L4b-3): sent by the bot container, never by a screen, so the code keeps the kernel's own text.
   BOT_NOTICE_PENDING: 'meetings bot chunk',
-  // The live pane (#3110) words what it needs itself (its states and the budget and kill switch lines), so the codes of its commands stay the kernel's own text.
-  LIVE_NO_AUDIO: 'meetings live notes',
-  LIVE_NOTES_ALREADY_COPIED: 'meetings live notes',
-  LIVE_NOTES_NOT_FOUND: 'meetings live notes',
-  LIVE_NOTES_NOT_READY: 'meetings live notes',
-  LIVE_OTHER_RUNNING: 'meetings live notes',
-  LIVE_RESULT_INVALID: 'meetings live notes',
-  LIVE_RUNNING: 'meetings live notes',
   // The chapters card (#3844) words the refusals of its own editor itself (the anchor and the repeated second, beside the title ones it maps by code), so these stay the kernel's own text elsewhere.
   CHAPTER_NOT_ANCHORED: 'meetings chapters',
   CHAPTER_DUPLICATE_SECOND: 'meetings chapters',
@@ -49,10 +42,9 @@ const NOT_SHOWN: Record<string, string> = {
   TRACKER_TERM_TAKEN: 'meetings trackers',
   TRACKER_MAX: 'meetings trackers',
   TRACKER_TERM_NOT_FOUND: 'meetings trackers',
-  // The highlights (#4819) word the two refusals a person can cause themselves on the transcript (the limit and a line that is not published), and a mark that was removed meanwhile is the kernel's own text.
+  // The highlights (#4819) word the two refusals a person can cause themselves on the transcript (the limit and a line that is not published).
   HIGHLIGHT_LIMIT: 'meetings highlights',
   HIGHLIGHT_NOT_ANCHORED: 'meetings highlights',
-  HIGHLIGHT_NOT_FOUND: 'meetings highlights',
   // The labels (#4955) word the refusals a person can cause themselves when typing a label (a text that cannot be one, the limit of five), and a label removed meanwhile.
   MEETING_LABEL_INVALID: 'meetings labels',
   MEETING_LABEL_LIMIT: 'meetings labels',
@@ -147,8 +139,7 @@ const NOT_SHOWN: Record<string, string> = {
   EXPORT_RECORD_STALE: 'bug',
   // Bulk intake (#314): only the worker records an opened archive.
   NOT_ARCHIVE: 'bug',
-  // AI Meeting Notes (#2576): the video of a meeting that has none (the page asks only when the meeting says it has one). The other media codes now have messages (#2703).
-  VIDEO_NOT_FOUND: 'meetings',
+  // AI Meeting Notes (#2576): staged upload refusal stays internal; media and video codes now have localized messages (#6544).
   STAGED_UPLOAD_REQUIRED: 'meetings',
   // A playback stream whose file changed under it (#2579): the player's request fails and the page reloads the meeting.
   MEDIA_REPLACED: 'meetings',
@@ -193,6 +184,9 @@ function kernelCodes(): Set<string> {
     for (const m of text.matchAll(/c\.json\(\s*\{\s*code:\s*'([A-Z][A-Z0-9_]+)'/g)) codes.add(m[1] as string);
     const agentRefusals = /AGENT_REFUSALS = new Set\(\[([^\]]*)\]/.exec(text)?.[1];
     for (const m of agentRefusals?.matchAll(/'([A-Z][A-Z0-9_]+)'/g) ?? []) codes.add(m[1] as string);
+    for (const m of text.matchAll(/\bexport const (MEDIA_[A-Z0-9_]+) = '([A-Z][A-Z0-9_]+)'/g)) {
+      if (m[1] === m[2]) codes.add(m[2] as string);
+    }
   }
   return codes;
 }
@@ -279,5 +273,175 @@ describe('kernel error codes', () => {
     expect(kernelErrorMessage('TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA', null, tVi, { server: 'Corrected text cannot add new personal data' })).toBe(
       vi.kernelErrors.codes.TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA,
     );
+  });
+
+  it('uses localized Vietnamese messages instead of English server text for meetings error codes (#6544)', () => {
+    const tVi = translatorFor('vi');
+    const meetingsCodes = [
+      'ACTION_ITEM_ACCEPTED',
+      'ACTION_ITEM_NOT_FOUND',
+      'ADHERENCE_BUSY',
+      'ADHERENCE_OFF',
+      'AGENDA_EVENT_LINKED',
+      'AGENDA_MEETING_LINKED',
+      'AGENDA_NOT_FOUND',
+      'ASK_BUSY',
+      'ASK_OFF',
+      'ASSIGNEE_BUSY',
+      'ASSIGNEE_OFF',
+      'BOT_SESSION_NOT_FOUND',
+      'BRIEF_BUSY',
+      'BRIEF_OFF',
+      'CATCH_UP_BUSY',
+      'CATCH_UP_NOT_PUBLISHED',
+      'CATCH_UP_OFF',
+      'CATCH_UP_REDACTED',
+      'CHAPTER_ANCHOR_LOST',
+      'COMMITMENTS_BUSY',
+      'CONSENT_METHOD_NOT_ALLOWED',
+      'DEAL_LINK_UNAVAILABLE',
+      'DECISION_CONFLICT_BUSY',
+      'DIGEST_BUSY',
+      'DIGEST_OFF',
+      'DRAFT_CHANGED',
+      'DRAFT_EXISTS',
+      'DRAFT_STALE',
+      'DRAFT_SUMMARY_EXISTS',
+      'GLOSSARY_MAX',
+      'GLOSSARY_TERM_NOT_FOUND',
+      'GLOSSARY_TERM_TAKEN',
+      'HIGHLIGHT_NOT_FOUND',
+      'IMPORT_ONLY',
+      'INVALID_MEDIA_CONTAINER',
+      'INVALID_READER',
+      'LABELS_FULL',
+      'LABEL_SUGGEST_BUSY',
+      'LINK_NOT_FOUND',
+      'LINK_TARGET_NOT_FOUND',
+      'LIVE_ASSEMBLE_TIMEOUT',
+      'LIVE_FIRST_PIECE_MISSING',
+      'LIVE_NO_AUDIO',
+      'LIVE_NOTES_ALREADY_COPIED',
+      'LIVE_NOTES_NOT_FOUND',
+      'LIVE_NOTES_NOT_READY',
+      'LIVE_NOTES_STALE',
+      'LIVE_NO_PIECES',
+      'LIVE_OTHER_RUNNING',
+      'LIVE_PIECES_CHANGED',
+      'LIVE_PIECE_UNREADABLE',
+      'LIVE_RESULT_INVALID',
+      'LIVE_RUNNING',
+      'LIVE_STILL_OPEN',
+      'MEDIA_ALREADY_RECORDED',
+      'MEDIA_JOINED_IN_USE',
+      'MEDIA_JOIN_UNAVAILABLE',
+      'MEDIA_PROBE_FAILED',
+      'MEDIA_PROBE_UNAVAILABLE',
+      'MEDIA_RETENTION_PASSED',
+      'MEDIA_TOO_LONG',
+      'MEETING_HAS_DEAL',
+      'MEETING_HAS_PROJECT',
+      'MEETING_NOT_FOUND',
+      'MEETING_NO_AUDIO',
+      'MEETING_PLACE_TOO_LONG',
+      'MEETING_SETTINGS_INVALID',
+      'MEETING_TITLE_EMPTY',
+      'MEETING_TITLE_TOO_LONG',
+      'MINUTES_NOT_PUBLISHED',
+      'MINUTES_TEMPLATES_MAX',
+      'MINUTES_TEMPLATE_ARCHIVED',
+      'MINUTES_TEMPLATE_NAME_TAKEN',
+      'MINUTES_TEMPLATE_NOT_FOUND',
+      'MINUTES_TEMPLATE_SECTIONS_INVALID',
+      'MINUTES_VERSION_INCOMPLETE',
+      'MINUTES_VERSION_SEGMENTS_INVALID',
+      'MINUTES_VERSION_STALE',
+      'MINUTES_VERSION_TEXT_REJECTED',
+      'MINUTES_VERSION_TOO_LARGE',
+      'NOTES_EMPTY',
+      'NOTES_MINUTES_BUSY',
+      'NOTES_MINUTES_EMPTY',
+      'NOTES_MINUTES_HAS_TRANSCRIPT',
+      'NOTES_MINUTES_NO_NOTES',
+      'NOTES_MINUTES_OFF',
+      'NOTES_MINUTES_PUBLISHED',
+      'NOTES_MINUTES_REDACTED',
+      'NOTES_MINUTES_RESULT_GONE',
+      'NOTES_MINUTES_RESULT_INVALID',
+      'NOTES_MINUTES_STALE',
+      'NOTES_STALE',
+      'NOTES_TOO_LONG',
+      'NOTHING_TO_PUBLISH',
+      'NO_CLEAN_ITEMS',
+      'OPEN_POINTS_BUSY',
+      'PAY_PROMISE_BUSY',
+      'PROCEDURE_BUSY',
+      'PROCEDURE_RESULT_GONE',
+      'PROCEDURE_RESULT_INVALID',
+      'PROCEDURE_STALE',
+      'PROCEDURE_STEP_REFUSED',
+      'PROJECT_LINK_UNAVAILABLE',
+      'SERIES_CONFLICT',
+      'SERIES_ORDER',
+      'SERIES_SELF',
+      'SPEAKER_LABEL_GONE',
+      'SPEAKER_NAME_TAKEN',
+      'SPEAKER_NOT_ATTENDEE',
+      'SUMMARY_ALREADY_COPIED',
+      'SUMMARY_BUSY',
+      'SUMMARY_OFF',
+      'SUMMARY_REQUIRED',
+      'SUMMARY_RESULT_INVALID',
+      'SUMMARY_RESULT_NOT_FOUND',
+      'SUMMARY_RESULT_NOT_READY',
+      'SUMMARY_SOURCE_CHANGED',
+      'SUMMARY_TEMPLATE_CHANGED',
+      'TEMPLATE_MISMATCH',
+      'TEMPLATE_SUGGEST_BUSY',
+      'TEMPLATE_SUGGEST_NOT_NEEDED',
+      'TITLE_BUSY',
+      'TOO_MANY_ITEMS',
+      'TRANSCRIBE_DONE',
+      'TRANSCRIBE_NO_BROKER',
+      'TRANSCRIBE_OFF',
+      'TRANSCRIBE_OTHER_RUNNING',
+      'TRANSCRIBE_RUNNING',
+      'TRANSCRIPT_ALREADY_COPIED',
+      'TRANSCRIPT_EMPTY',
+      'TRANSCRIPT_EXPORT_EMPTY',
+      'TRANSCRIPT_NOT_DRAFT',
+      'TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA',
+      'TRANSCRIPT_RESULT_INVALID',
+      'TRANSCRIPT_RESULT_NOT_FOUND',
+      'TRANSCRIPT_RESULT_NOT_READY',
+      'TRANSCRIPT_SEGMENT_NOT_FOUND',
+      'TRANSCRIPT_SEGMENT_STALE',
+      'TRANSCRIPT_TEXT_TOO_LONG',
+      'TRANSCRIPT_TOO_LONG',
+      'TRANSCRIPT_WORD_INVALID',
+      'TRANSCRIPT_WORD_NOT_FOUND',
+      'TRANSCRIPT_WORD_UNCHANGED',
+      'TRANSLATE_OFF',
+      'TRANSLATE_RUNNING',
+      'TRANSLATION_DONE',
+      'TRANSLATION_LANGUAGE_OFF',
+      'TRANSLATION_NOTHING',
+      'TRANSLATION_NOT_FOUND',
+      'TRANSLATION_RESULT_INVALID',
+      'TRANSLATION_RESULT_NOT_FOUND',
+      'TRANSLATION_RESULT_NOT_READY',
+      'TRANSLATION_STALE',
+      'TRANSLATION_TOO_LARGE',
+      'VIDEO_NOT_ENABLED',
+      'VIDEO_NOT_FOUND',
+      'VIDEO_TICKET_INVALID',
+      'WORD_LOOKALIKES_BUSY',
+    ] as const;
+
+    for (const code of meetingsCodes) {
+      const msg = describeError({ code, message: `Raw English error for ${code}` }, tVi, 'vi');
+      expect(msg, code).toBe(vi.kernelErrors.codes[code]);
+      expect(msg, code).not.toContain('Raw English error');
+    }
   });
 });

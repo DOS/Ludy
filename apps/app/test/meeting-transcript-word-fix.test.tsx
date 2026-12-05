@@ -2,10 +2,10 @@
 // "Sửa ở mọi dòng" (#6190, slice 1): the offer under a corrected draft line, rendered on the server with the answer given. It asks "fix X to Y on N other lines?", lists each offered line with its time, its text and a
 // checkbox (ticked unless the recorder unticked it), says how many lines the button will fix, never changes anything by itself, and is written in both languages without a dash.
 import { renderToStaticMarkup } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { TranscriptSegment } from '@ludy/kernel-contract';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -24,10 +24,11 @@ const isDisabled = (tag: string): boolean => /\sdisabled(?:[=\s>])/.test(tag);
 const buttonWith = (html: string, text: string): string => (html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*<\/button>/g) ?? []).find((b) => b.includes(text))?.match(/^<button[^>]*>/)?.[0] ?? '';
 
 function offer(props: { matches: Array<{ segmentId: string; occurrences: number }>; unticked?: string[]; capped?: boolean; busy?: boolean; error?: string | null }, locale: 'en' | 'vi' = 'en') {
+  setActiveLocale(locale);
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)}>
+    <I18nProvider>
       <WordFixList from="Crôp" to="Crove" segments={SEGMENTS} matches={props.matches} capped={props.capped ?? false} unticked={new Set(props.unticked ?? [])} busy={props.busy ?? false} error={props.error ?? null} onToggle={NOOP} onApply={NOOP} onSkip={NOOP} />
-    </IntlProvider>,
+    </I18nProvider>,
   );
 }
 
@@ -82,8 +83,9 @@ describe('WordFixList', () => {
   });
 
   it('supports unticked look-alike suggestion lists with distinct heading ids and 44px touch targets', () => {
+    setActiveLocale('vi');
     const html = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={catalog('vi')}>
+      <I18nProvider>
         <WordFixList
           titleId="word-fix-lookalike-title-0"
           testId="word-fix-lookalike"
@@ -103,7 +105,7 @@ describe('WordFixList', () => {
           onApply={NOOP}
           onSkip={NOOP}
         />
-      </IntlProvider>,
+      </I18nProvider>,
     );
     expect(html).toContain('id="word-fix-lookalike-title-0"');
     expect(html.match(/aria-checked="false"/g)).toHaveLength(2);
@@ -115,8 +117,9 @@ describe('WordFixList', () => {
 
 describe('WordFixVySection & WordFixGlossarySection (#6190 slice 2)', () => {
   it('shows budget estimate before the Vy click and renders blocked/empty states cleanly without dashes', () => {
+    setActiveLocale('en');
     const readyEn = renderToStaticMarkup(
-      <IntlProvider locale="en" messages={catalog('en')}>
+      <I18nProvider>
         <WordFixVySection
           status={{ meetingId: 'm1', available: true, reason: null, estimate: { inputTokens: 1500, outputTokens: 120, cost: '0.0012' } }}
           busy={false}
@@ -126,29 +129,46 @@ describe('WordFixVySection & WordFixGlossarySection (#6190 slice 2)', () => {
           onAsk={NOOP}
           onDismiss={NOOP}
         />
-      </IntlProvider>,
+      </I18nProvider>,
     );
     expect(readyEn).toContain('Ask Vy to spot look-alike mishearings');
-    expect(readyEn).toContain('about 1620 tokens (around 0.0012 USD)');
+    expect(readyEn).toContain('about 1,620 tokens (around 0.0012)');
+    expect(readyEn).not.toContain('USD');
     expect(readyEn).not.toMatch(/[–—]/);
 
+    setActiveLocale('vi');
     const readyVi = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={catalog('vi')}>
+      <I18nProvider>
         <WordFixVySection
-          status={{ meetingId: 'm1', available: true, reason: null, estimate: { inputTokens: 1500, outputTokens: 120, cost: null } }}
+          status={{ meetingId: 'm1', available: true, reason: null, estimate: { inputTokens: 1500, outputTokens: 120, cost: '0.0012' } }}
           busy={false}
           error={null}
           answer={{ state: 'none', errorCode: null, suggestions: [], dropped: 0 }}
           hasVisibleSuggestions={false}
           onAsk={NOOP}
         />
-      </IntlProvider>,
+      </I18nProvider>,
     );
     expect(readyVi).toContain('Vy không tìm thấy từ nào khác');
     expect(readyVi).not.toMatch(/[–—]/);
 
+    const readyViEstimate = renderToStaticMarkup(
+      <I18nProvider>
+        <WordFixVySection
+          status={{ meetingId: 'm1', available: true, reason: null, estimate: { inputTokens: 1500, outputTokens: 120, cost: '0.0012' } }}
+          busy={false}
+          error={null}
+          answer={null}
+          hasVisibleSuggestions={false}
+          onAsk={NOOP}
+        />
+      </I18nProvider>,
+    );
+    expect(readyViEstimate).toContain('1.620 token (khoảng 0,0012)');
+    expect(readyViEstimate).not.toContain('USD');
+
     const pausedVi = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={catalog('vi')}>
+      <I18nProvider>
         <WordFixVySection
           status={{ meetingId: 'm1', available: false, reason: 'paused', estimate: null }}
           busy={false}
@@ -157,13 +177,14 @@ describe('WordFixVySection & WordFixGlossarySection (#6190 slice 2)', () => {
           hasVisibleSuggestions={false}
           onAsk={NOOP}
         />
-      </IntlProvider>,
+      </I18nProvider>,
     );
     expect(pausedVi).toContain('Vy đang tạm dừng');
     expect(pausedVi).not.toMatch(/[–—]/);
 
+    setActiveLocale('en');
     const transcribingEn = renderToStaticMarkup(
-      <IntlProvider locale="en" messages={catalog('en')}>
+      <I18nProvider>
         <WordFixVySection
           status={{ meetingId: 'm1', available: false, reason: 'transcribing', estimate: null }}
           busy={false}
@@ -172,25 +193,27 @@ describe('WordFixVySection & WordFixGlossarySection (#6190 slice 2)', () => {
           hasVisibleSuggestions={false}
           onAsk={NOOP}
         />
-      </IntlProvider>,
+      </I18nProvider>,
     );
     expect(transcribingEn).toContain('still being transcribed');
     expect(transcribingEn).not.toMatch(/[–—]/);
   });
 
   it('offers owner/admin glossary add button and confirmation in vi and en without dashes', () => {
+    setActiveLocale('vi');
     const addVi = renderToStaticMarkup(
-      <IntlProvider locale="vi" messages={catalog('vi')}>
+      <I18nProvider>
         <WordFixGlossarySection word="Crove" added={false} busy={false} error={null} onAdd={NOOP} />
-      </IntlProvider>,
+      </I18nProvider>,
     );
     expect(addVi).toContain('Thêm &quot;Crove&quot; vào bảng thuật ngữ');
     expect(addVi).not.toMatch(/[–—]/);
 
+    setActiveLocale('en');
     const doneEn = renderToStaticMarkup(
-      <IntlProvider locale="en" messages={catalog('en')}>
+      <I18nProvider>
         <WordFixGlossarySection word="Crove" added={true} busy={false} error={null} onAdd={NOOP} />
-      </IntlProvider>,
+      </I18nProvider>,
     );
     expect(doneEn).toContain('Added &quot;Crove&quot; to glossary.');
     expect(doneEn).not.toMatch(/[–—]/);
