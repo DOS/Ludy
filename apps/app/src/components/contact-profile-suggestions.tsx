@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Deterministic first-party contact profile suggestions (#6494, Phase 1a of #6362):
-// surfaces missing email, phone, and (for companies) taxCode found in verified senders,
-// confirmed bookings, or inbound messages, applied via 1-click kernel.party.update.
+// Contact profile suggestions (#6494 Phase 1a, #6496 Phase 1c of #6362):
+// - Tier-1 deterministic suggestions (email, phone, website, and taxCode for organizations)
+// - Optional on-demand Tier-2 Dy signature extraction (jobTitle, website, phone, companyHint)
+//   triggered strictly by clicking "Ask Dy to read signature" and applied via 1-click kernel.party.update.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { ContactProfileSuggestionItem, ContactProfileSuggestions as ContactProfileSuggestionsData } from '@ludy/kernel-contract';
+import type {
+  ContactProfileExtractOutput,
+  ContactProfileSuggestionItem,
+  ContactProfileSuggestions as ContactProfileSuggestionsData,
+  ProfileSuggestionField,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
@@ -21,17 +27,30 @@ function isEmpty(value: string | null | undefined): boolean {
   return value === null || value === undefined || value.trim() === '';
 }
 
+function isFieldMissing(
+  party: ContactProfileSuggestionsData['currentParty'],
+  field: ProfileSuggestionField,
+): boolean {
+  if (field === 'email') return isEmpty(party.email);
+  if (field === 'phone') return isEmpty(party.phone);
+  if (field === 'taxCode') return party.kind === 'organization' && isEmpty(party.taxCode);
+  if (field === 'jobTitle') return isEmpty(party.jobTitle);
+  return isEmpty(party.website);
+}
+
 export function buildProfileSuggestionPartyPatch(
   currentParty: ContactProfileSuggestionsData['currentParty'],
   accepted: readonly ContactProfileSuggestionItem[],
 ) {
-  const nextValues: Partial<Record<'email' | 'phone' | 'taxCode', string>> = {};
+  const nextValues: Partial<Record<ProfileSuggestionField, string>> = {};
   for (const item of accepted) {
     if (item.field === 'email' && isEmpty(currentParty.email)) nextValues.email = item.value;
     if (item.field === 'phone' && isEmpty(currentParty.phone)) nextValues.phone = item.value;
     if (item.field === 'taxCode' && currentParty.kind === 'organization' && isEmpty(currentParty.taxCode)) {
       nextValues.taxCode = item.value;
     }
+    if (item.field === 'jobTitle' && isEmpty(currentParty.jobTitle)) nextValues.jobTitle = item.value;
+    if (item.field === 'website' && isEmpty(currentParty.website)) nextValues.website = item.value;
   }
   return {
     partyId: currentParty.id,
@@ -41,23 +60,38 @@ export function buildProfileSuggestionPartyPatch(
     email: isEmpty(currentParty.email) ? (nextValues.email ?? null) : currentParty.email,
     phone: isEmpty(currentParty.phone) ? (nextValues.phone ?? null) : currentParty.phone,
     taxCode: isEmpty(currentParty.taxCode) ? (nextValues.taxCode ?? null) : currentParty.taxCode,
+    jobTitle: isEmpty(currentParty.jobTitle) ? (nextValues.jobTitle ?? null) : currentParty.jobTitle,
+    website: isEmpty(currentParty.website) ? (nextValues.website ?? null) : currentParty.website,
   };
 }
 
 export function ContactProfileSuggestions({
   partyId,
   conversationId,
+  hasCompany = false,
   canEdit,
 }: {
   partyId: string;
-  conversationId?: string;
+  conversationId?: string | undefined;
+  hasCompany?: boolean | undefined;
   canEdit: boolean;
 }) {
   const t = useTranslations('contacts.profileSuggestions');
   const headingId = useId();
+  const [prevPartyId, setPrevPartyId] = useState(partyId);
   const [dismissedKeys, setDismissedKeys] = useState<string[]>(() => dismissedProfileSuggestions());
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const [dyResult, setDyResult] = useState<ContactProfileExtractOutput | null>(null);
+  const [dyError, setDyError] = useState<string | null>(null);
+
+  if (prevPartyId !== partyId) {
+    setPrevPartyId(partyId);
+    setStatusMessage(null);
+    setPendingKey(null);
+    setDyResult(null);
+    setDyError(null);
+  }
 
   const suggestions = useQuery({
     ...orpc.crm.contacts.profileSuggestions.queryOptions({
@@ -67,6 +101,21 @@ export function ContactProfileSuggestions({
     staleTime: SUGGESTIONS_STALE_MS,
     retry: false,
     refetchOnWindowFocus: false,
+  });
+
+  const askDy = useMutation({
+    mutationFn: () =>
+      orpc.crm.contacts.profileExtract.call(conversationId ? { partyId, conversationId } : { partyId }),
+    onMutate: () => {
+      setDyError(null);
+      setStatusMessage(null);
+    },
+    onSuccess: (res) => {
+      setDyResult(res);
+    },
+    onError: (err) => {
+      setDyError(errorMessage(err));
+    },
   });
 
   const apply = useMutation(
@@ -93,17 +142,55 @@ export function ContactProfileSuggestions({
   const data = suggestions.data;
   if (!data) return null;
 
-  const visibleFields = data.fields.filter(
-    (item) => !dismissedKeys.includes(profileSuggestionDismissKey(partyId, item.field, item.value)),
-  );
-  if (visibleFields.length === 0) return null;
+  const currentDyResult = dyResult?.partyId === partyId ? dyResult : null;
+  const activeParty =
+    currentDyResult && currentDyResult.currentParty.version > data.currentParty.version
+      ? currentDyResult.currentParty
+      : data.currentParty;
+  const partyHasCompany = hasCompany || activeParty.hasCompany === true;
+
+  const visibleFields: ContactProfileSuggestionItem[] = [];
+  const seenFields = new Set<ProfileSuggestionField>();
+  for (const item of data.fields) {
+    if (!isFieldMissing(activeParty, item.field)) continue;
+    if (dismissedKeys.includes(profileSuggestionDismissKey(partyId, item.field, item.value))) continue;
+    seenFields.add(item.field);
+    visibleFields.push(item);
+  }
+  for (const item of currentDyResult?.fields ?? []) {
+    if (seenFields.has(item.field)) continue;
+    if (!isFieldMissing(activeParty, item.field)) continue;
+    if (dismissedKeys.includes(profileSuggestionDismissKey(partyId, item.field, item.value))) continue;
+    seenFields.add(item.field);
+    visibleFields.push(item);
+  }
+
+  const hasMissingDyFields =
+    isEmpty(activeParty.jobTitle) ||
+    isEmpty(activeParty.website) ||
+    isEmpty(activeParty.phone) ||
+    (activeParty.kind === 'person' && !partyHasCompany);
+
+  const companyHint = activeParty.kind === 'person' && !partyHasCompany ? (currentDyResult?.companyHint ?? null) : null;
+  const dyNotice =
+    currentDyResult === null
+      ? null
+      : currentDyResult.ai !== 'ok'
+        ? t(`dyStates.${currentDyResult.ai}`)
+        : currentDyResult.fields.length === 0 && !companyHint
+          ? t('dyEmpty')
+          : null;
+
+  if (visibleFields.length === 0 && !hasMissingDyFields && !dyNotice && !dyError && !companyHint) {
+    return null;
+  }
 
   const touchClass = `${TOUCH_BUTTON} ${PHONE_TARGET}`;
 
   const handleApply = (items: readonly ContactProfileSuggestionItem[], key: string) => {
     setPendingKey(key);
     setStatusMessage(null);
-    apply.mutate(buildProfileSuggestionPartyPatch(data.currentParty, items));
+    apply.mutate(buildProfileSuggestionPartyPatch(activeParty, items));
   };
 
   const handleDismiss = (item: ContactProfileSuggestionItem) => {
@@ -112,6 +199,44 @@ export function ContactProfileSuggestions({
     setDismissedKeys((prev) => [...new Set([...prev, key])]);
     setStatusMessage(t('dismissed', { field: t(`fields.${item.field}`) }));
   };
+
+  const askDyButton = hasMissingDyFields ? (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      className={touchClass}
+      disabled={askDy.isPending || apply.isPending}
+      loading={askDy.isPending}
+      data-testid="profile-suggestions-ask-dy"
+      onClick={() => askDy.mutate()}
+    >
+      {askDy.isPending ? t('askingDy') : t('askDy')}
+    </Button>
+  ) : null;
+
+  if (visibleFields.length === 0) {
+    return (
+      <section className="space-y-2" data-testid="contact-profile-suggestions">
+        <div className="flex flex-wrap items-center gap-2">{askDyButton}</div>
+        {companyHint ? (
+          <p className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-foreground" data-testid="profile-suggestions-company-hint">
+            {t('companyHint', { name: companyHint })}
+          </p>
+        ) : null}
+        {dyNotice ? (
+          <p className="text-xs text-muted-foreground" role="status" data-testid="profile-suggestions-dy-notice">
+            {dyNotice}
+          </p>
+        ) : null}
+        {dyError ? (
+          <div data-testid="profile-suggestions-dy-error">
+            <ErrorText>{dyError}</ErrorText>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
 
   return (
     <section
@@ -123,21 +248,24 @@ export function ContactProfileSuggestions({
         <h3 id={headingId} className="text-sm font-semibold text-foreground">
           {t('title')}
         </h3>
-        {visibleFields.length >= 2 && (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={touchClass}
-            disabled={apply.isPending}
-            loading={apply.isPending && pendingKey === 'all'}
-            aria-label={t('applyAllAria')}
-            data-testid="profile-suggestions-apply-all"
-            onClick={() => handleApply(visibleFields, 'all')}
-          >
-            {t('applyAll')}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {askDyButton}
+          {visibleFields.length >= 2 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={touchClass}
+              disabled={apply.isPending}
+              loading={apply.isPending && pendingKey === 'all'}
+              aria-label={t('applyAllAria')}
+              data-testid="profile-suggestions-apply-all"
+              onClick={() => handleApply(visibleFields, 'all')}
+            >
+              {t('applyAll')}
+            </Button>
+          )}
+        </div>
       </div>
       <p className="text-xs text-muted-foreground">{t('hint')}</p>
       <p className="sr-only" aria-live="polite" data-testid="profile-suggestions-status">
@@ -151,7 +279,9 @@ export function ContactProfileSuggestions({
             <li key={itemKey} className="space-y-1.5 px-2.5 py-2" data-testid={`profile-suggestion-${item.field}`}>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="text-xs font-medium text-muted-foreground">{fieldLabel}</span>
-                <Badge variant="outline">{t(`source.${item.sourceKind}`)}</Badge>
+                <Badge variant={item.sourceKind === 'dy_signature' ? 'secondary' : 'outline'}>
+                  {t(`source.${item.sourceKind}`)}
+                </Badge>
               </div>
               <p className="break-all text-sm font-medium text-foreground">{item.value}</p>
               {item.excerpt && <p className="break-words text-xs text-muted-foreground">{item.excerpt}</p>}
@@ -186,6 +316,21 @@ export function ContactProfileSuggestions({
           );
         })}
       </ul>
+      {companyHint ? (
+        <p className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-foreground" data-testid="profile-suggestions-company-hint">
+          {t('companyHint', { name: companyHint })}
+        </p>
+      ) : null}
+      {dyNotice ? (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="profile-suggestions-dy-notice">
+          {dyNotice}
+        </p>
+      ) : null}
+      {dyError ? (
+        <div data-testid="profile-suggestions-dy-error">
+          <ErrorText>{dyError}</ErrorText>
+        </div>
+      ) : null}
       {apply.error ? (
         <div data-testid="profile-suggestions-error">
           <ErrorText>{errorMessage(apply.error)}</ErrorText>

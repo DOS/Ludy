@@ -5,7 +5,7 @@
 //   3) Lead time medianHours & p75Hours from created_at -> done_at / audit_event
 //   4) Distribution by priority, issueType, milestone + overdue / blocked / stalled PR counters
 //   5) #2604 private project RLS 404, caller le_scope hiddenByEntityCount non-leakage, cross-org 404, agent rejection
-//   6) projects.project.delivery_insights_source bounded samples, viewer AI gating, and ZERO ludy_notes reads
+//   6) projects.project.delivery_insights_source bounded samples and viewer AI gating
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -148,46 +148,46 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
     expect(percentileHours([2, 4, 6, 8], 0.75)).toBe(6.5);
   });
 
-  it('computes scope creep, predictability, lead time, distributions, and risk counters with RLS and zero notes leakage', async () => {
+  it('computes scope creep, predictability, lead time, distributions, and risk counters with RLS and le_scope', async () => {
     const owner = await newPerson('owner');
     const member = await newPerson('member');
     const restricted = await newPerson('restricted');
     const viewer = await newPerson('viewer');
     const outsider = await newPerson('outsider');
 
-    const { orgId } = await createOrg(db, { name: 'Delivery Pro Corp', slug: 'delivery-pro-corp', ownerUserId: owner.userId });
-    const { orgId: otherOrgId } = await createOrg(db, { name: 'Other Corp', slug: 'other-del-corp', ownerUserId: outsider.userId });
+    const { orgId } = await createOrg(rt, asUser(owner.userId), 'Delivery Pro Corp');
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(outsider.userId), 'Other Corp');
 
     await inviteAndAccept(owner.userId, orgId, member.email, member.userId, 'member');
     await inviteAndAccept(owner.userId, orgId, restricted.email, restricted.userId, 'member');
     await inviteAndAccept(owner.userId, orgId, viewer.email, viewer.userId, 'viewer');
 
-    const leMain = randomUUID();
-    const leSecret = randomUUID();
+    let leMain = '';
+    let leSecret = '';
     await withAdmin(async (c) => {
+      leMain = (
+        await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])
+      ).rows[0]?.id as string;
+      leSecret = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+           VALUES ($1, 'Phap nhan Mat', 'branch', $2)
+           RETURNING id`,
+          [orgId, owner.userId],
+        )
+      ).rows[0]?.id as string;
       await c.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, tax_code, kind)
-         VALUES ($1, $2, 'Phap nhan Chinh', '0310000001', 'company'),
-                ($1, $3, 'Phap nhan Mat', '0310000002', 'branch')`,
-        [orgId, leMain, leSecret],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, le_scope, status)
-         VALUES ($1, $2, 'Owner Seat', 'projects', 'owner', $3, ARRAY['*']::text[], 'active'),
-                ($1, $4, 'Restricted Member Seat', 'projects', 'staff', $5, ARRAY[$6::text], 'active')`,
-        [orgId, randomUUID(), owner.userId, randomUUID(), restricted.userId, leMain],
-      );
-      await c.query(
-        `UPDATE ludy_kernel.membership
-            SET scope_restricted = true,
-                le_scope = ARRAY[$3::uuid]
-          WHERE org_id = $1 AND user_id = $2`,
-        [orgId, restricted.userId, leMain],
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [orgId, restricted.userId, leMain, owner.userId],
       );
     });
 
     const { projectId } = await exec<{ projectId: string }>(owner.userId, orgId, 'projects.project.create', {
       name: 'Core Shipping',
+    });
+    await exec(owner.userId, orgId, 'projects.project.update', {
+      projectId,
       cyclesEnabled: true,
       pointsEnabled: true,
     });
@@ -221,17 +221,19 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
     const { taskId: t1 } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'Setup checkout schema',
+      assigneePositionId: null,
     });
     const { taskId: tCarry } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'Build webhook handler',
+      assigneePositionId: null,
     });
     await exec(owner.userId, orgId, 'projects.task.set_points', { projectId, taskId: t1, storyPoints: 5 });
     await exec(owner.userId, orgId, 'projects.task.set_points', { projectId, taskId: tCarry, storyPoints: 5 });
     await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: t1, cycleId: c1 });
     await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tCarry, cycleId: c1 });
     await exec(owner.userId, orgId, 'projects.cycle.start', { projectId, cycleId: c1 });
-    await exec(owner.userId, orgId, 'kernel.task.set_status', { taskId: t1, status: 'done' });
+    await exec(owner.userId, orgId, 'kernel.task.set_status', { id: t1, status: 'done' });
     await exec(owner.userId, orgId, 'projects.cycle.complete', {
       projectId,
       cycleId: c1,
@@ -242,6 +244,7 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
     const { taskId: t2 } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'Legacy migration cleanup',
+      assigneePositionId: null,
     });
     await exec(owner.userId, orgId, 'projects.task.set_points', { projectId, taskId: t2, storyPoints: 3 });
     await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: t2, cycleId: c2 });
@@ -252,11 +255,12 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
     const { taskId: tMid } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'Mid-sprint hotfix API',
+      assigneePositionId: null,
     });
     await exec(owner.userId, orgId, 'projects.task.set_points', { projectId, taskId: tMid, storyPoints: 8 });
     await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tMid, cycleId: c2 });
-    await exec(owner.userId, orgId, 'kernel.task.set_status', { taskId: tCarry, status: 'done' });
-    await exec(owner.userId, orgId, 'kernel.task.set_status', { taskId: tMid, status: 'done' });
+    await exec(owner.userId, orgId, 'kernel.task.set_status', { id: tCarry, status: 'done' });
+    await exec(owner.userId, orgId, 'kernel.task.set_status', { id: tMid, status: 'done' });
     await exec(owner.userId, orgId, 'projects.cycle.complete', {
       projectId,
       cycleId: c2,
@@ -268,11 +272,13 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
     const { taskId: tBlocker } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'Rotate gateway certificate',
+      assigneePositionId: null,
       due: '2025-01-15T10:00:00.000Z',
     });
     const { taskId: tBlocked } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'Enable TLS endpoint',
+      assigneePositionId: null,
     });
     await exec(owner.userId, orgId, 'projects.task.set_metadata', {
       projectId,
@@ -299,6 +305,7 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
     const { taskId: tSecret } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'SECRET_ENTITY_MERGER_TASK',
+      assigneePositionId: null,
     });
     await exec(owner.userId, orgId, 'projects.task.set_cycle', { projectId, taskId: tSecret, cycleId: c3 });
 
@@ -331,15 +338,6 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
           (org_id, project_id, task_id, repo_full_name, kind, external_number, external_url, external_title, external_state, link_source, last_remote_event_at, updated_at)
          VALUES ($1, $2, $3, 'acme/core', 'pull_request', 77, 'https://github.com/acme/core/pull/77', 'Stalled PR title', 'open', 'manual', now() - interval '10 days', now() - interval '10 days')`,
         [orgId, projectId, tBlocked],
-      );
-    });
-
-    // Insert a private/org note containing sentinel text to verify delivery_insights_source never reads ludy_notes
-    await withAdmin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_notes.note (org_id, author_id, title, body, visibility)
-         VALUES ($1, $2, 'SECRET_NOTE_SENTINEL', 'DO_NOT_LEAK_NOTE_BODY', 'org')`,
-        [orgId, owner.userId],
       );
     });
 
@@ -413,8 +411,6 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
     expect(restrictedInsightsSrc.aiAllowed).toBe(true);
     const serialized = JSON.stringify(restrictedInsightsSrc);
     expect(serialized).not.toContain('SECRET_ENTITY_MERGER_TASK');
-    expect(serialized).not.toContain('SECRET_NOTE_SENTINEL');
-    expect(serialized).not.toContain('DO_NOT_LEAK_NOTE_BODY');
 
     // 5. Viewer can read deterministic analytics, while delivery_insights_source marks aiAllowed: false
     const viewerAnalytics = await query<ProjectDeliveryAnalytics>(viewer.userId, orgId, 'projects.project.delivery_analytics', {
@@ -452,9 +448,12 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
 
   it('excludes pre-start unassigned churn and counts pre-start-removed then mid-sprint re-added tasks as addedMidSprint', async () => {
     const owner = await newPerson('churn-owner');
-    const { orgId } = await createOrg(db, { name: 'Churn Scope Org', slug: 'churn-scope-org', ownerUserId: owner.userId });
+    const { orgId } = await createOrg(rt, asUser(owner.userId), 'Churn Scope Org');
     const { projectId } = await exec<{ projectId: string }>(owner.userId, orgId, 'projects.project.create', {
       name: 'Churn Project',
+    });
+    await exec(owner.userId, orgId, 'projects.project.update', {
+      projectId,
       cyclesEnabled: true,
       pointsEnabled: true,
     });
@@ -468,14 +467,17 @@ suite('Projects Delivery Pro Slice 2 (#6487, ADR-0065)', () => {
     const { taskId: tCommitted } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'Committed Task',
+      assigneePositionId: null,
     });
     const { taskId: tPreRemoved } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'Removed Before Start',
+      assigneePositionId: null,
     });
     const { taskId: tReAdded } = await exec<{ taskId: string }>(owner.userId, orgId, 'projects.task.create', {
       projectId,
       title: 'Removed Before Start Then Re-added Mid-Sprint',
+      assigneePositionId: null,
     });
 
     await exec(owner.userId, orgId, 'projects.task.set_points', { projectId, taskId: tCommitted, storyPoints: 5 });

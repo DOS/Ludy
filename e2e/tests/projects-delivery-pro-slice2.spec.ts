@@ -63,11 +63,14 @@ test('Delivery Analytics tab renders metrics, formula-safe CSV export, AI-off fa
 
   await test.step('add tasks to project so deterministic distribution and analytics load', async () => {
     await expect(page.getByTestId('project-board')).toBeVisible();
-    await page.getByTestId('quick-add-todo').fill('Việc 1 - Giao hàng');
-    await page.getByTestId('quick-add-todo').press('Enter');
-    await expect(page.getByTestId('project-task-card')).toHaveCount(1);
-    await page.getByTestId('quick-add-todo').fill('Việc 2 - Kiểm thử');
-    await page.getByTestId('quick-add-todo').press('Enter');
+    for (const title of ['Việc 1 - Giao hàng', 'Việc 2 - Kiểm thử']) {
+      await page.getByTestId('quick-add-todo').click();
+      const form = page.getByTestId('quick-add-form-todo');
+      await expect(form).toBeVisible();
+      await form.getByLabel('Tên việc').fill(title);
+      await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+      await expect(form).toBeHidden();
+    }
     await expect(page.getByTestId('project-task-card')).toHaveCount(2);
   });
 

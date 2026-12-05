@@ -106,7 +106,7 @@ function validOutput() {
     summary: 'Du an Web Ban Hang trong Sprint 4 da hoan thanh 4 tren 6 viec (10/15 diem), do on dinh trung binh dat 80%.',
     risks: ['Co 1 viec qua han va 1 viec them giua chu ky (3 diem).'],
     bottlenecks: ['Co 1 viec bi chan va PR #42 da cho duyet 9 ngay.'],
-    retroSummary: 'Thoi gian hoan thanh trung vi 14,5h va P75 la 24h; can giam viec phat sinh giua Sprint 4.',
+    retroSummary: 'Thoi gian hoan thanh trung vi 14,5h va moc cham nhat la 24h; can giam viec phat sinh giua Sprint 4.',
     suggestedNoteTitle: 'Tong ket tien do Web Ban Hang Sprint 4',
     suggestedNoteBody: '- Hoan thanh 4/6 viec (10/15 diem).\n- Do on dinh 80%, trung vi 14,5h.\n- Xu ly 1 viec qua han va PR #42.',
   };
@@ -178,7 +178,7 @@ describe('projects.delivery_insights (#6487, ADR-0065 section D2)', () => {
       summary: 'Web Ban Hang in Sprint 4 finished 4 of 6 tasks (10 of 15 points) with 80% average predictability.',
       risks: ['1 overdue task needs attention before close.'],
       bottlenecks: ['1 blocked task and PR #42 open for 9 days.'],
-      retroSummary: 'Median lead time is 14.5h and P75 is 24h across 4 completed tasks.',
+      retroSummary: 'Median lead time is 14.5h and upper-quartile lead time is 24h across 4 completed tasks.',
       suggestedNoteTitle: 'Web Ban Hang Sprint 4 delivery retro',
       suggestedNoteBody: '- Completed 4/6 tasks (10/15 points).\n- Average predictability 80%, median 14.5h.',
     });

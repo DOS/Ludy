@@ -13,6 +13,8 @@ function baseParty(overrides: Partial<ProfileSuggestParty> = {}): ProfileSuggest
     email: null,
     phone: null,
     taxCode: null,
+    jobTitle: null,
+    website: null,
     version: 1,
     ...overrides,
   };
@@ -146,6 +148,7 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
         email: 'existing@congty.test',
         phone: '0900000001',
         taxCode: '0123456780',
+        website: 'https://congty.test',
       }),
       channelIdentities: [
         { conversationId: 'c1', sourceKind: 'email_sender', value: 'other@congty.test' },
@@ -160,7 +163,7 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
 
   it('applies priority: verified channel identity > confirmed booking > newest inbound message, and prioritizes preferredConversationId', () => {
     const result = extractDeterministicProfileCandidates({
-      party: baseParty({ kind: 'organization', name: 'Công ty Ưu Tiên' }),
+      party: baseParty({ kind: 'organization', name: 'Công ty Ưu Tiên', website: 'https://existing-priority.test' }),
       preferredConversationId: 'c-selected',
       channelIdentities: [
         { conversationId: 'c-other', sourceKind: 'email_sender', value: 'other-thread@acme.test' },
@@ -202,6 +205,94 @@ describe('extractDeterministicProfileCandidates (#6494)', () => {
         tainted: true,
       },
     ]);
+  });
+
+  it('extracts deterministic website from verified email_sender domain, booking note, or inbound message URL without overwriting existing website or suggesting jobTitle', () => {
+    const freeEmail = ['khach', 'gmail.com'].join('@');
+    // 1. Verified non-free-mail email_sender derives https://<domain>, skipping org excludedDomains.
+    const fromVerifiedSender = extractDeterministicProfileCandidates({
+      party: baseParty({ email: 'kept@partner.test' }),
+      excludedDomains: ['ourshop.test'],
+      channelIdentities: [
+        { conversationId: 'c-own', sourceKind: 'email_sender', value: 'support@ourshop.test' },
+        { conversationId: 'c-free', sourceKind: 'email_sender', value: freeEmail },
+        { conversationId: 'c-partner', sourceKind: 'email_sender', value: 'sales@partner.test' },
+      ],
+      messages: [
+        {
+          id: 'm1',
+          conversationId: 'c-partner',
+          head: 'Giám đốc Kinh doanh - xem thêm https://secondary.test',
+          tail: '',
+        },
+      ],
+    });
+    expect(fromVerifiedSender.fields).toEqual([
+      {
+        field: 'website',
+        value: 'https://partner.test',
+        sourceKind: 'email_sender',
+        sourceId: 'c-partner',
+        excerpt: 'sales@partner.test',
+        tainted: true,
+      },
+    ]);
+    expect(fromVerifiedSender.fields.find((f) => f.field === 'jobTitle')).toBeUndefined();
+
+    // 2. Confirmed booking note URL when no verified corporate email_sender exists, ignoring private/localhost URLs.
+    const fromBooking = extractDeterministicProfileCandidates({
+      party: baseParty(),
+      excludedDomains: ['ourshop.test'],
+      bookings: [
+        {
+          id: 'b1',
+          title: 'Tư vấn',
+          email: null,
+          phone: null,
+          note: 'Đặt từ http://localhost:3000 hoặc https://ourshop.test/home - web chính: https://booking-client.test/gioi-thieu.',
+        },
+      ],
+    });
+    expect(fromBooking.fields).toEqual([
+      {
+        field: 'website',
+        value: 'https://booking-client.test/gioi-thieu',
+        sourceKind: 'booking',
+        sourceId: 'b1',
+        excerpt: expect.stringContaining('https://booking-client.test/gioi-thieu'),
+        tainted: true,
+      },
+    ]);
+
+    // 3. Explicit URL in inbound message tail, and never overwrite existing website.
+    const fromMsg = extractDeterministicProfileCandidates({
+      party: baseParty(),
+      messages: [
+        {
+          id: 'm2',
+          conversationId: 'c1',
+          head: 'Chào bạn,',
+          tail: 'Xem bảng giá tại https://hoamai.test/bang-gia.',
+        },
+      ],
+    });
+    expect(fromMsg.fields).toEqual([
+      {
+        field: 'website',
+        value: 'https://hoamai.test/bang-gia',
+        sourceKind: 'conversation_message',
+        sourceId: 'm2',
+        excerpt: expect.stringContaining('https://hoamai.test/bang-gia'),
+        tainted: true,
+      },
+    ]);
+
+    const alreadyPopulated = extractDeterministicProfileCandidates({
+      party: baseParty({ email: 'kept@partner.test', website: 'https://existing.test' }),
+      channelIdentities: [{ conversationId: 'c1', sourceKind: 'email_sender', value: 'sales@partner.test' }],
+      messages: [{ id: 'm3', conversationId: 'c1', head: 'https://other.test', tail: '' }],
+    });
+    expect(alreadyPopulated.fields).toEqual([]);
   });
 
   it('excludes org own contact domain and inbound tokens from email suggestions', () => {

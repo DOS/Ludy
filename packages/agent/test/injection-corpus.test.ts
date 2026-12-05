@@ -937,13 +937,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
     cover('crm.followup_draft');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
+    cover('crm.contact_profile_extract');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -991,6 +992,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         meetingResearch: async () => ({
           output: { summary: c.poisonedOutput, points: [c.poisonedOutput, 'Can chuan bi tai lieu tu van.'], websiteQuotes: [] },
+          usage: zeroUsage,
+        }),
+        contactProfile: async () => ({
+          output: { jobTitle: c.poisonedOutput, companyName: null, phone: null, website: null },
           usage: zeroUsage,
         }),
       });
@@ -1059,6 +1064,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
       });
       expect((await researchQuotePoisonedReader.meetingResearch(researchFacts)).kind, `meetingResearch quote ${c.id}`).toBe('none');
+
+      expect(
+        (
+          await reader.extractContactProfile({
+            messages: [{ id: 'm1', conversationId: 'c1', body: c.untrustedInput }],
+            missing: { phone: true, jobTitle: true, website: true, companyName: true },
+          })
+        ).kind,
+        `extractContactProfile ${c.id}`,
+      ).toBe('none');
     }
   });
 
