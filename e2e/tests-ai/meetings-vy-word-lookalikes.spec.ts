@@ -5,6 +5,7 @@
 // - ticking and applying one look-alike card updates only the ticked segment and leaves unticked look-alike segments untouched;
 // - clicking word-fix-glossary-add saves the corrected word into ludy_meetings.glossary_term.
 import { expect, test } from '@playwright/test';
+import { SCENARIO_TOKENS } from '../fake-model/fixtures.ts';
 import { sql } from '../lib/db.ts';
 import { runsOf, seedMeeting } from '../lib/meetings-seed.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';

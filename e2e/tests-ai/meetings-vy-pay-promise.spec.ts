@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { SCENARIO_TOKENS } from '../fake-model/fixtures.ts';
 import { exec, sql } from '../lib/db.ts';
-import { publishOutcome, runsOf, seedMeeting } from '../lib/meetings-seed.ts';
+import { publishOutcome, runsOf, seedMeeting, waitOutVietnamMidnight } from '../lib/meetings-seed.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 function seedOverdueCustomer(slug: string, name: string, invoiceNo: string): string {
@@ -26,34 +26,22 @@ function seedOverdueCustomer(slug: string, name: string, invoiceNo: string): str
          FROM ludy_kernel.tenant t
          JOIN ludy_kernel.legal_entity l ON l.org_id = t.org_id AND l.is_default
         WHERE t.slug = :'slug'
-     )
-     INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-     SELECT org_id, :'doc'::uuid, :'party'::uuid, 'C26TAA', :'inv', inv_date, 'VND', 2000000, 0, 2000000, 'sale', legal_entity_id FROM ctx`,
-    { slug, doc: docId, party: partyId, inv: invoiceNo },
-  );
-  exec(
-    `WITH ctx AS (
-       SELECT t.org_id, l.id AS legal_entity_id, ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 60) AS inv_date
-         FROM ludy_kernel.tenant t
-         JOIN ludy_kernel.legal_entity l ON l.org_id = t.org_id AND l.is_default
-        WHERE t.slug = :'slug'
-     )
-     INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-     SELECT org_id, :'entry'::uuid, inv_date, 'HĐ bán ' || :'inv', 'finance.purchase_document', :'doc'::uuid, legal_entity_id FROM ctx`,
-    { slug, entry: entryId, doc: docId, inv: invoiceNo },
-  );
-  exec(
-    `WITH ctx AS (
-       SELECT t.org_id, l.id AS legal_entity_id
-         FROM ludy_kernel.tenant t
-         JOIN ludy_kernel.legal_entity l ON l.org_id = t.org_id AND l.is_default
-        WHERE t.slug = :'slug'
+     ),
+     doc AS (
+       INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+       SELECT org_id, :'doc'::uuid, :'party'::uuid, 'C26TAA', :'inv', inv_date, 'VND', 2000000, 0, 2000000, 'sale', legal_entity_id FROM ctx
+       RETURNING org_id, id, party_id, invoice_date, legal_entity_id
+     ),
+     entry AS (
+       INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+       SELECT org_id, :'entry'::uuid, invoice_date, 'HĐ bán ' || :'inv', 'finance.purchase_document', id, legal_entity_id FROM doc
+       RETURNING org_id, id, legal_entity_id
      )
      INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-     SELECT org_id, :'entry'::uuid, 1, '131', 2000000, 0, :'party'::uuid, legal_entity_id FROM ctx
+     SELECT entry.org_id, entry.id, 1, '131', 2000000, 0, doc.party_id, entry.legal_entity_id FROM entry, doc
      UNION ALL
-     SELECT org_id, :'entry'::uuid, 2, '511', 0, 2000000, NULL, legal_entity_id FROM ctx`,
-    { slug, entry: entryId, party: partyId },
+     SELECT entry.org_id, entry.id, 2, '511', 0, 2000000, NULL, entry.legal_entity_id FROM entry, doc`,
+    { slug, doc: docId, entry: entryId, party: partyId, inv: invoiceNo },
   );
   return partyId;
 }
@@ -84,6 +72,7 @@ test('pay-promise Step 2: Vy resolves relative date into human pause confirmatio
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Công ty Hẹn Thanh Toán');
 
+  waitOutVietnamMidnight();
   const partyId = seedOverdueCustomer(slug, 'Công ty Khách Nợ A', '0000101');
   const goodMeeting = seedMeeting(slug, email, 'Họp công nợ thứ sáu tuần sau');
   publishOutcome(goodMeeting, ['Khách hẹn thanh toán vào thứ sáu tuần sau.'], []);

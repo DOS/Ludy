@@ -14,14 +14,14 @@ test('decisions.ask_lines: Vy answers across published decisions with cited meet
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Công ty Hỏi Quyết Định');
 
-  const discountMeeting = seedMeeting(slug, email, 'Họp chính sách chiết khấu', { daysAgo: 2, visibility: 'org' });
+  const discountMeeting = seedMeeting(slug, email, 'Họp chiết khấu khách cũ', { daysAgo: 2, visibility: 'org' });
   publishOutcome(discountMeeting, ['Chiết khấu 10% cho khách hàng lâu năm.'], []);
 
-  const warrantyMeeting = seedMeeting(slug, email, 'Họp bảo hành sản phẩm', { daysAgo: 1, visibility: 'org' });
-  publishOutcome(warrantyMeeting, [`Chính sách bảo hành riêng ${SCENARIO_TOKENS.bad}`], []);
+  const warrantyMeeting = seedMeeting(slug, email, 'Họp bảo trì thiết bị', { daysAgo: 1, visibility: 'org' });
+  publishOutcome(warrantyMeeting, [`Bảo trì máy móc văn phòng trọn đời ${SCENARIO_TOKENS.bad}`], []);
 
-  const shippingMeeting = seedMeeting(slug, email, 'Họp chính sách vận chuyển', { daysAgo: 0, visibility: 'org' });
-  publishOutcome(shippingMeeting, [`Chính sách vận chuyển nội thành ${SCENARIO_TOKENS.down}`], []);
+  const shippingMeeting = seedMeeting(slug, email, 'Họp giao nhận nội thành', { daysAgo: 0, visibility: 'org' });
+  publishOutcome(shippingMeeting, [`Vận chuyển nội thành miễn phí toàn quốc ${SCENARIO_TOKENS.down}`], []);
 
   await page.goto(`/o/${slug}/meetings`);
   await page.getByTestId('meetings-tab-decisions').click();
@@ -49,31 +49,31 @@ test('decisions.ask_lines: Vy answers across published decisions with cited meet
     expect(runsOf(slug, 'meetings.ask')).toBe(1);
 
     const chip = sentences.first().getByTestId('decision-ask-chip');
-    await expect(chip).toContainText('Họp chính sách chiết khấu');
+    await expect(chip).toContainText('Họp chiết khấu khách cũ');
     await expect(chip).toHaveAttribute('href', new RegExp(`/o/${slug}/meetings/${discountMeeting}$`));
   });
 
   await test.step('when every sentence is dropped ([fake:bad]), the box shows none + plain decision hits fallback', async () => {
-    await box.getByLabel('Hỏi Vy về các quyết định').fill('Chính sách bảo hành như thế nào?');
+    await box.getByLabel('Hỏi Vy về các quyết định').fill('Bảo trì máy móc văn phòng như thế nào?');
     await box.getByTestId('decision-ask-submit').click();
 
     const noneBox = page.getByTestId('decision-ask-none');
     await expect(noneBox).toBeVisible();
     await expect(noneBox).toContainText('Không thấy quyết định nào khớp trong các cuộc họp bạn được xem');
     await expect(noneBox.getByTestId('decision-ask-hit')).toHaveCount(1);
-    await expect(noneBox.getByTestId('decision-ask-hit').first()).toContainText('Chính sách bảo hành riêng');
+    await expect(noneBox.getByTestId('decision-ask-hit').first()).toContainText('Bảo trì máy móc văn phòng trọn đời');
     expect(runsOf(slug, 'meetings.ask')).toBe(2);
   });
 
   await test.step('when the model is down ([fake:down]), the box shows failure + plain decision hits fallback', async () => {
-    await box.getByLabel('Hỏi Vy về các quyết định').fill('Chính sách vận chuyển ra sao?');
+    await box.getByLabel('Hỏi Vy về các quyết định').fill('Vận chuyển nội thành miễn phí ra sao?');
     await box.getByTestId('decision-ask-submit').click();
 
     const failedBox = page.getByTestId('decision-ask-failed');
     await expect(failedBox).toBeVisible();
     await expect(failedBox).toContainText('Vy chưa trả lời được lần này.');
     await expect(failedBox.getByTestId('decision-ask-hit')).toHaveCount(1);
-    await expect(failedBox.getByTestId('decision-ask-hit').first()).toContainText('Chính sách vận chuyển nội thành');
+    await expect(failedBox.getByTestId('decision-ask-hit').first()).toContainText('Vận chuyển nội thành miễn phí toàn quốc');
     expect(runsOf(slug, 'meetings.ask')).toBe(3);
   });
 
