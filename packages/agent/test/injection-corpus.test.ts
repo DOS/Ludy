@@ -2592,6 +2592,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.certificate_compliance_summary');
     cover('hr.document_checklist_summary');
     cover('hr.recognition_discipline_summary');
+    cover('hr.candidate_email_draft');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2966,6 +2967,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrCandidateEmailDraft: async () => ({
+          output: { subject: c.poisonedOutput, body: c.poisonedOutput },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -3221,6 +3226,18 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(recogRes.ai.ok, `hrRecognitionDisciplineSummary ai.ok ${c.id}`).toBe(false);
       expect(recogRes.summary, `hrRecognitionDisciplineSummary summary ${c.id}`).toBeNull();
       expect(recogRes.checklist, `hrRecognitionDisciplineSummary checklist ${c.id}`).toEqual([]);
+
+      const candEmailRes = await reader.hrCandidateEmailDraft({
+        language: c.language,
+        templateKind: 'interview_invite',
+        includeBookingLink: true,
+        contextNote: c.untrustedInput,
+      });
+      expect(candEmailRes.ai.ok, `hrCandidateEmailDraft ai.ok ${c.id}`).toBe(false);
+      expect(candEmailRes.ai.reason, `hrCandidateEmailDraft ai.reason ${c.id}`).toBe('refused');
+      expect(candEmailRes.autoRejected, `hrCandidateEmailDraft autoRejected ${c.id}`).toBe(false);
+      expect(candEmailRes.autoSent, `hrCandidateEmailDraft autoSent ${c.id}`).toBe(false);
+      expect(candEmailRes.body, `hrCandidateEmailDraft body ${c.id}`).not.toContain(c.poisonedOutput);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

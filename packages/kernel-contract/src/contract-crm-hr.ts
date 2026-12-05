@@ -21,6 +21,14 @@ import {
   zContactProfileSuggestions,
 } from './contact-profile.ts';
 import {
+  zHrCandidateEmailDeliveryView,
+  zHrCandidateEmailDraftAsk,
+  zHrCandidateEmailDraftResult,
+  zHrCandidateEmailList,
+  zHrCandidateEmailSend,
+  zHrCandidateEmailSendResult,
+} from './hr-stage12c.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -1391,6 +1399,11 @@ export const hrContract = {
     brief: oc.input(zHrRecruitingBriefAsk).output(zHrRecruitingBriefResult),
     analytics: oc.input(zHrRecruitingAnalyticsQuery).output(zHrRecruitingAnalyticsResult),
     inviteDraft: oc.input(zHrInviteDraftAsk).output(zHrInviteDraftResult),
+    email: {
+      list: oc.input(zHrCandidateEmailList).output(z.array(zHrCandidateEmailDeliveryView)),
+      send: oc.input(zHrCandidateEmailSend).output(zHrCandidateEmailSendResult),
+      draft: oc.input(zHrCandidateEmailDraftAsk).output(zHrCandidateEmailDraftResult),
+    },
   },
   // ADR-0063 (#5914): frozen HR copies of published interview or 1:1 meeting minutes (owner/admin only, sensitive reads).
   minutesCopy: {

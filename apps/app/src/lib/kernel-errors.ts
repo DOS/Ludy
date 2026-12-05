@@ -537,6 +537,10 @@ export const KERNEL_ERROR_CODES = [
   // Stage 7F public careers portal, referrals, scorecards, and Offer Letter PDF (#5383).
   'CAREERS_QUERY_TOKEN_FORBIDDEN',
   'HR_CANDIDATE_CV_NOT_FOUND',
+  // Stage 12C 1-click candidate recruiting email (#6672).
+  'HR_CANDIDATE_EMAIL_MISSING',
+  'HR_CANDIDATE_EMAIL_BOOKING_LINK_INVALID',
+  'HR_CANDIDATE_EMAIL_EMPTY',
   'HR_CV_EMPTY',
   'HR_CV_TOO_LARGE',
   'HR_CV_UNSUPPORTED_TYPE',

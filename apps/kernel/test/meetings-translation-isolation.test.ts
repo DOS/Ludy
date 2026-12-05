@@ -268,6 +268,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage12d.sql',
       // #6620 (Projects Pro Wave 13 Slice 2): org_purge restates the full table list with project_task_field_value before project_custom_field ahead of project.
       'ludy_kernel_org_purge_wave13_slice2.sql',
+      // #6672 (Stage 12C): org_purge restates the full table list with candidate_email_delivery ahead of candidate and job_opening.
+      'ludy_kernel_org_purge_stage12c.sql',
     ]);
   });
 });

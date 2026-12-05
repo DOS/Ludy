@@ -148,6 +148,7 @@ export interface LudyHrSchema {
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
+  'ludy_hr.candidate_email_delivery': HrCandidateEmailDeliveryTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
@@ -2617,6 +2618,30 @@ export interface HrBusinessTripRequestTable {
   final_acted_by: string | null;
   final_acted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   decision_note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.candidate_email_delivery */
+export interface HrCandidateEmailDeliveryTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  candidate_id: ColumnType<string, string, NotGranted>;
+  opening_id: ColumnType<string | null, string | null, NotGranted>;
+  template_kind: ColumnType<string, string, NotGranted>;
+  recipient_email: string | null;
+  subject: string | null;
+  body_preview: string | null;
+  include_booking_link: ColumnType<boolean, boolean | undefined, NotGranted>;
+  outbox_id: ColumnType<string | null, string | null, NotGranted>;
+  provider_message_id: ColumnType<string | null, string | null, NotGranted>;
+  status: ColumnType<string, string | undefined, NotGranted>;
+  failure_reason: string | null;
+  sent_by: ColumnType<string | null, string | null, NotGranted>;
+  sent_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

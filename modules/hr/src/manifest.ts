@@ -79,6 +79,33 @@ export const hrManifest = defineModule({
           agreed_wage: 'sensitive',
         },
       ),
+      // Lightweight recruiting candidate email delivery log (#6672 Stage 12C): owner/admin only; recipient_email, subject, body_preview, and failure_reason scrubbed on candidate PDPL erase.
+      candidate_email_delivery: columns(
+        [
+          'org_id',
+          'legal_entity_id',
+          'id',
+          'candidate_id',
+          'opening_id',
+          'template_kind',
+          'include_booking_link',
+          'outbox_id',
+          'provider_message_id',
+          'status',
+          'sent_by',
+          'sent_at',
+          'erased_at',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          recipient_email: 'contact',
+          subject: 'pii',
+          body_preview: 'pii',
+          failure_reason: 'pii',
+        },
+      ),
       // Append-only stage-entry transition history for recruiting funnel BI (#4487): internal IDs and stage codes only, readable by owners and admins only.
       candidate_stage_transition: columns([
         'org_id',
@@ -565,6 +592,7 @@ export const hrManifest = defineModule({
     { type: 'hr.business_trip_request', table: 'business_trip_request', legalEntityScoped: true, audit: 'command' },
     // Lightweight recruiting candidates and job openings (#3425): edited by owners and admins, audited as commands.
     { type: 'hr.candidate', table: 'candidate', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.candidate_email_delivery', table: 'candidate_email_delivery', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.comp_off_entry', table: 'comp_off_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.contract_addendum', table: 'contract_addendum', legalEntityScoped: true, audit: 'command' },
     // Departments per legal entity (#3412): edited and archived by commands, so it is their audit target.

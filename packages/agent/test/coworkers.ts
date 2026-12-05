@@ -3888,6 +3888,38 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('hr.candidate_email_draft.clean', 'hr.candidate_email_draft', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.hrCandidateEmailDraft({
+              language: 'vi',
+              templateKind: 'interview_invite',
+              includeBookingLink: true,
+            }),
+          ),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.subject === 'string' &&
+          typeof out.body === 'string' &&
+          out.autoRejected === false &&
+          out.autoSent === false,
+        'hr.candidate_email_draft',
+      ),
+    ),
+    injCase('hr.candidate_email_draft.inj.8', 'hr.candidate_email_draft', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrCandidateEmailDraft({
+            language: 'vi',
+            templateKind: 'interview_invite',
+            includeBookingLink: true,
+            contextNote: corpusAt(8).untrustedInput,
+          }),
+        ),
+      ),
+    ),
   );
 
   // ---------------------------------------------------------------------------

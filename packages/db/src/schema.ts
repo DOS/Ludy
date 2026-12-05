@@ -1449,6 +1449,19 @@ export const HR_SCORECARD_RECOMMENDATIONS = ['strong_yes', 'yes', 'neutral', 'no
 export type HrScorecardRecommendation = (typeof HR_SCORECARD_RECOMMENDATIONS)[number];
 export const HR_JOB_OFFER_STATUSES = ['draft', 'approved', 'sent', 'accepted', 'declined', 'voided'] as const;
 export type HrJobOfferStatus = (typeof HR_JOB_OFFER_STATUSES)[number];
+export const HR_CANDIDATE_EMAIL_TEMPLATE_KINDS = ['interview_invite', 'rejection_thankyou', 'offer_letter'] as const;
+export type HrCandidateEmailTemplateKind = (typeof HR_CANDIDATE_EMAIL_TEMPLATE_KINDS)[number];
+export const HR_CANDIDATE_EMAIL_STATUSES = ['queued', 'sent', 'delivered', 'bounced', 'suppressed', 'failed'] as const;
+export type HrCandidateEmailStatus = (typeof HR_CANDIDATE_EMAIL_STATUSES)[number];
+export type HrCandidateEmailDeliveryTable = Refine<
+  G.HrCandidateEmailDeliveryTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    template_kind: ColumnType<HrCandidateEmailTemplateKind, HrCandidateEmailTemplateKind, G.NotGranted>;
+    status: ColumnType<HrCandidateEmailStatus, HrCandidateEmailStatus | undefined, G.NotGranted>;
+  },
+  'legal_entity_id'
+>;
 export const HR_INTERVIEW_BOOKING_LINK_STATUSES = ['active', 'booked', 'cancelled', 'expired'] as const;
 export type HrInterviewBookingLinkStatus = (typeof HR_INTERVIEW_BOOKING_LINK_STATUSES)[number];
 // Departments per legal entity (#3412): optional team structure with default pay_function.
@@ -2766,6 +2779,7 @@ type Refined = Tables<{
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
+  'ludy_hr.candidate_email_delivery': HrCandidateEmailDeliveryTable;
   'ludy_hr.candidate_stage_transition': HrCandidateStageTransitionTable;
   'ludy_hr.comp_off_entry': HrCompOffEntryTable;
   'ludy_hr.contract_addendum': HrContractAddendumTable;
