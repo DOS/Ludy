@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi } from 'vitest';
-import type { Kysely } from 'kysely';
-import type { Database } from '@ludy/db';
+import type { Db } from '@ludy/db';
 import type { Runtime } from '@ludy/kernel-runtime';
 import { sweepProjectsAutomationOverdue } from '../src/projects-automations-worker.ts';
 
-function fakeOverdueDb(rows: Array<{ org_id: string; project_id: string; task_id: string; due: Date }>): Kysely<Database> {
+function fakeOverdueDb(rows: Array<{ org_id: string; project_id: string; task_id: string; due: Date }>): Db {
   return {
     getExecutor: () => ({
       transformQuery: (node: unknown) => node,
       compileQuery: () => ({ query: {}, sql: 'SELECT 1', parameters: [] }),
       executeQuery: async () => ({ rows }),
     }),
-  } as unknown as Kysely<Database>;
+  } as unknown as Db;
 }
 
 describe('sweepProjectsAutomationOverdue', () => {

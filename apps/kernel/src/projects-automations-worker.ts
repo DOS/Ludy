@@ -5,7 +5,7 @@
 // - projects-automation-overdue (egress: 'none'): bounded sweep of overdue open project tasks (<= 200/pass) via worker-only definer.
 // - projects-automation-webhook (egress: ['tenant_url']): delivers outbound automation webhooks through egressFetch.
 import { createHash } from 'node:crypto';
-import type { Database } from '@ludy/db';
+import type { Db } from '@ludy/db';
 import {
   PROJECT_AUTOMATION_OVERDUE_SWEEP_BATCH,
   type ProjectAutomationDispatchResult,
@@ -13,7 +13,7 @@ import {
   normalizeSafeHttpsAutomationUrl,
 } from '@ludy/kernel-contract';
 import { egressFetch, type EgressOptions, type Runtime } from '@ludy/kernel-runtime';
-import { sql, type Kysely } from 'kysely';
+import { sql } from 'kysely';
 
 const ACTOR = { type: 'system' as const, component: 'projects.automations' };
 const WEBHOOK_TIMEOUT_MS = 10_000;
@@ -164,7 +164,7 @@ export async function runProjectsAutomationDispatchJob(
 }
 
 export async function sweepProjectsAutomationOverdue(
-  deps: { runtime: Runtime; workerDb: Kysely<Database>; now?: () => Date },
+  deps: { runtime: Runtime; workerDb: Db; now?: () => Date },
 ): Promise<{ checked: number; applied: number; deferredLocked: number }> {
   const now = deps.now ? deps.now() : new Date();
   const { rows } = await sql<{ org_id: string; project_id: string; task_id: string; due: Date | string }>`

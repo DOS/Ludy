@@ -2337,6 +2337,10 @@ export const projectAutomationDispatch = defineCommand({
       let priorityChangedByRule = false;
 
       for (const rule of rules) {
+        const lockScope = `${rule.id}:${currentTriggerEventId}`;
+        await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${ctx.orgId}), pg_catalog.hashtext(${lockScope}))`.execute(
+          ctx.trx,
+        );
         const existingRun = await ctx.trx
           .selectFrom('ludy_projects.project_automation_run')
           .select('id')
