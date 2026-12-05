@@ -2778,7 +2778,7 @@ function draftTool(runtime: Runtime, actor: UserActor, orgId: string, draftBudge
 }
 
 // The revision of an AI draft a person sent back (#6510, owner decision 2026-12-04, plan section 3.8): the other write a Social draft grant has. It runs `social.mcp.draft_revise` as the grant, in the same sealed write
-// context, which may update the text of a draft this grant's person made while every channel of it is sent back, and nothing else. A revision is charged like a new draft, so a client that loops is stopped by
+// context, which may update the text of a draft this grant itself made while every channel of it is sent back, and nothing else. A revision is charged like a new draft, so a client that loops is stopped by
 // the same minute budget and the same daily caps (a revision is as much work for the reviewer as a draft); it never sends the draft back to review: a person does.
 function reviseTool(runtime: Runtime, actor: UserActor, orgId: string, draftBudget: DraftBudget, caps: DraftDailyCaps): ToolDescriptor {
   return {

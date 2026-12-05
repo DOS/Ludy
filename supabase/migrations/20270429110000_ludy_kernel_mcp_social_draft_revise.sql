@@ -6,7 +6,7 @@
 -- Bound to the grant, not just its person: the insert branch writes the sealed grant's id into `post.ai_grant_id` (20270429100000), and both UPDATE branches and the predicates require it, so another grant of
 -- the same person cannot rewrite the draft. The channels may land back in draft only in the transaction that revised their post: the post branch (which needs every live channel sent back) stamps the post's
 -- `updated_at` with the transaction time, and the channel branch requires that stamp, so the guard alone never moves a channel of a mixed post.
--- This file only restates `ludy_kernel.agent_write_guard` whole from 20270330050000 with one new UPDATE block for that kind and one assignment in the insert branch, and adds the two read-only predicates the block uses. The entry
+-- This file only restates `ludy_kernel.agent_write_guard` whole from 20270330050000 with one new UPDATE block for that kind and one assignment in the insert branch, and adds the two read-only predicates the block uses. A channel may also be inserted only into a draft this very grant made (the post's `ai_grant_id`; a new draft's post and channels are inserted by the same grant, so the draft command is unaffected). The entry
 -- (enter_mcp_company_draft_context) is unchanged, so a read-only transaction, a member-bound grant, a grant without the scope, a revoked or expired grant and a demoted grantor are refused as before.
 SET LOCAL lock_timeout = '2s';
 
@@ -89,7 +89,7 @@ BEGIN
            AND (NEW.settings -> 'signature' IS NULL OR pg_catalog.jsonb_typeof(NEW.settings -> 'signature') = 'string')
            AND EXISTS (SELECT 1 FROM ludy_social.post p
                        WHERE p.org_id = NEW.org_id AND p.id = NEW.post_id AND p.origin = 'ai' AND p.actor_origin = 'mcp'
-                         AND p.tainted IS TRUE AND p.author_user_id = (v_ctx ->> 'grantor')::uuid AND p.status = 'draft') THEN
+                         AND p.tainted IS TRUE AND p.author_user_id = (v_ctx ->> 'grantor')::uuid AND p.ai_grant_id = v_agent AND p.status = 'draft') THEN
           RETURN NEW;
         END IF;
       END IF;

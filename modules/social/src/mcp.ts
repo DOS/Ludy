@@ -323,11 +323,11 @@ export const mcpChannels = defineQuery({
   },
 });
 
-// `ludy_social_change_requests` (#6510, owner decision 2026-12-04, plan section 3.8): what a person asked to change on the AI drafts this grant's person got from an AI app, so the app knows what to revise with
-// `ludy_social_draft_revise`. Exactly the drafts that command may revise: origin ai, from MCP, tainted, authored by the grant's person, not archived, with a channel sent back for changes and no live channel in any
+// `ludy_social_change_requests` (#6510, owner decision 2026-12-04, plan section 3.8): what a person asked to change on the AI drafts this grant's own app made, so the app knows what to revise with
+// `ludy_social_draft_revise`. Exactly the drafts that command may revise: origin ai, from MCP, tainted, authored by the grant's person, recorded against this grant, not archived, with a channel sent back for changes and no live channel in any
 // other state. Per post its id, revision, title and text and per channel what it goes out with, its revision and the reviewer's note (the comment of the latest decision on that channel, one plain line cut at
 // MCP_NOTE_MAX; text a person typed, so data and never an instruction) with the time it was written. Never returned: who decided, the checklist, the other decisions' comments, internal comments, a person's own
-// draft, another person's draft and any post that is not sent back. Newest change first, at most MCP_POSTS_MAX.
+// draft, another person's or another grant's draft and any post that is not sent back. Newest change first, at most MCP_POSTS_MAX.
 export const mcpChangeRequests = defineQuery({
   name: 'social.mcp.change_requests',
   input: zMcpChangeRequestsInput,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The privacy pins of the Social read of a reviewer's note (#6510, owner decision 2026-12-04; docs/plan/social.md section 3.8): `social.mcp.change_requests` lists only the AI drafts that the grant's own person got
-// from an AI app (origin ai, from MCP, tainted, authored by that person, not archived) and that a person sent back for changes in every live channel, with the exact keys below and nothing more: the note is the
+// The privacy pins of the Social read of a reviewer's note (#6510, owner decision 2026-12-04; docs/plan/social.md section 3.8): `social.mcp.change_requests` lists only the AI drafts that this grant's own app made
+// (origin ai, from MCP, tainted, authored by the grant's person, recorded against this grant, not archived) and that a person sent back for changes in every live channel, with the exact keys below and nothing more: the note is the
 // comment of the latest decision of the channel when that decision is a request for changes, one plain line cut at 500 characters; never who decided, the checklist, an older decision's comment, a person's
 // own draft, another person's draft, another grant's draft (even of the same person), another org's, a draft that is not sent back or is sent back in only some channels, and a note that belongs to an earlier
 // revision of the channel. Only a company grant of an owner or admin that holds the read scope and the Social draft scope may ask.

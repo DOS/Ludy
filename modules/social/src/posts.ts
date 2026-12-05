@@ -384,8 +384,8 @@ export const mcpDraftCreate = defineCommand({
 // The revision of an AI draft that a person sent back for changes (#6510, owner decision 2026-12-04, "Cho sửa, phạm vi hẹp"; plan section 3.8): the one other write an MCP grant has in Social. The AI app that made
 // a draft reads the reviewer's note (`social.mcp.change_requests`) and sends a new text for the same draft, which this command writes as the person's own edit would: the post's text and title, or a channel's
 // own text and title, each changed channel with a new revision and content hash (an approval binds to the hash, so none carries over) and back in draft. It touches only the text: no schedule, channel, media, link,
-// setting, label or approval, and it does not send the draft back to review (a person does: `social.post.submit` is R2 and alerts the team) or publish anything. It works only on a post the same grant's person made
-// through MCP (origin ai, from MCP, tainted, authored by the grantor) while every live channel of it is sent back; any other post, a draft in any other state or a mixed post is refused here and, as the
+// setting, label or approval, and it does not send the draft back to review (a person does: `social.post.submit` is R2 and alerts the team) or publish anything. It works only on a post this very grant made
+// through MCP (origin ai, from MCP, tainted, authored by the grantor, recorded against this grant) while every live channel of it is sent back; any other post, a draft in any other state or a mixed post is refused here and, as the
 // last line, by the database (the sealed write context may update exactly that: `agent_write_guard`, migration 20270429110000). The post is written before its channels, while they are still sent back, because
 // the database reads the channels' states. The endpoint takes the drafts budget and the daily draft charge before it runs, as for a new draft. A revision appends no saved version (the sealed context may not
 // write the versions table); the review panel's diff reads the last decision's snapshot, which is what the reviewer saw.

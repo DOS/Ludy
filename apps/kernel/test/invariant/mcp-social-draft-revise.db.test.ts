@@ -338,6 +338,19 @@ suite('the sealed write context revises an AI draft a person sent back, and only
     });
   });
 
+  it('inserts a channel only into a draft this very grant made: another grant of the same person cannot add one to it', async () => {
+    const other = await grant(users.owner);
+    const g = await grant(users.owner);
+    const theirs = await seed({ grant: other, channels: ['draft'] });
+    const mine = await seed({ grant: g, channels: ['draft'] });
+    const add = (postId: string) => ({ sql: `INSERT INTO ludy_social.post_variant (org_id, post_id, channel_connection_id, provider, position, content_hash) VALUES ($1, $2, $3, 'sandbox', 5, '${HASH}')`, params: [orgId, postId, conns[1]] });
+    await inWrite(g, async (attempt) => {
+      expect(await attempt(add(theirs.postId).sql, add(theirs.postId).params), 'another grant\'s draft').toMatch(FORBIDDEN);
+      // The control: the same statement on this grant's own draft goes through.
+      expect(await attempt(add(mine.postId).sql, add(mine.postId).params)).toBeNull();
+    });
+  });
+
   it('is the grantor\'s alone: a grant of another person revises none of the first person\'s drafts', async () => {
     const g = await grant(users.admin);
     const sent = await seed({ channels: ['changes_requested'] });
