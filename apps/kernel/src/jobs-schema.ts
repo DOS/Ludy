@@ -66,6 +66,8 @@ export const QUEUES = {
   crmImportExpire: 'crm-import-expire',
   // Created by the stale-deal next step migration (20261120110000): the daily rule that raises a next step for a stale open deal (#2381).
   crmDealStale: 'crm-deal-stale',
+  // Created by the booking prep migration (20270426100000): the sweep every 15 minutes that prepares Dy's brief before a customer booking (#6512).
+  crmBookingPrep: 'crm-booking-prep',
   // Created by the period balance migration (20261101160000).
   periodBalanceVerify: 'finance-period-balance-verify',
   // Created by the notes core migration (20261103130000).
@@ -238,6 +240,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmBookingMeet]: 'none',
   [QUEUES.crmImportExpire]: 'none',
   [QUEUES.crmDealStale]: 'none',
+  // The sweep asks the AI endpoint (provider:ai) for Dy's words from a contact's deal facts: no customer message, email or phone is in the request.
+  [QUEUES.crmBookingPrep]: ['provider:ai'],
   [QUEUES.periodBalanceVerify]: 'none',
   [QUEUES.notesMemberPurge]: 'none',
   [QUEUES.notesTrash]: 'none',

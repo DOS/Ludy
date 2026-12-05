@@ -8,6 +8,7 @@ import type { CatchUpAnswer, CatchUpCitation, CatchUpStatus } from '@ludy/kernel
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount (#5792).
@@ -91,6 +92,7 @@ export function CatchUpResult({ answer }: { answer: CatchUpAnswer }) {
 /** Reader-only catch-up panel showing code-built "Việc của bạn" and Vy's cited summary. */
 export function MeetingCatchUp({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.catchUp');
+  const f = useFormat();
   const statusQuery = useQuery({ ...orpc.meetings.catchUp.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const run = useMutation({ mutationFn: () => orpc.meetings.catchUp.write.call({ meetingId }) });
   const status: CatchUpStatus | undefined = statusQuery.data;
@@ -164,8 +166,8 @@ export function MeetingCatchUp({ meetingId }: { meetingId: string }) {
             {status.estimate && totalEstimateTokens !== null && (
               <span className="text-xs text-muted-foreground" data-testid="catch-up-estimate">
                 {status.estimate.cost !== null
-                  ? t('estimateCost', { tokens: String(totalEstimateTokens), cost: status.estimate.cost })
-                  : t('estimateTokens', { tokens: String(totalEstimateTokens) })}
+                  ? t('estimateCost', { tokens: f.number(totalEstimateTokens), cost: f.aiAmount(status.estimate.cost) })
+                  : t('estimateTokens', { tokens: f.number(totalEstimateTokens) })}
               </span>
             )}
           </div>

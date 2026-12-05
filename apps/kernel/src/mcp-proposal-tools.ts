@@ -77,7 +77,7 @@ const SPECS: readonly ToolSpec[] = [
     command: 'crm.booking.move_approved',
     tool: 'ludy_booking_move',
     title: 'Propose moving a booking',
-    description: 'Proposes moving a confirmed booking to a new start time (bookingId from ludy_bookings_list; startsAt: an ISO time with an offset). The guest is mailed the new time when a person approves; a time already taken or outside working hours refuses it.' + HOW,
+    description: 'Proposes moving a confirmed booking to a new start time (bookingId from ludy_bookings_list; startsAt: an ISO time with an offset, a free time from ludy_booking_slots). The guest is mailed the new time when a person approves; a time already taken or outside working hours refuses it.' + HOW,
     module: 'crm',
   },
   {

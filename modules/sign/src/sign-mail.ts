@@ -23,6 +23,7 @@ export const SIGN_DIRECT_OTP_MAIL_SOURCE = 'sign.direct.request_otp';
 export const SIGN_COMPLETED_MAIL_SOURCE = 'sign.envelope.seal_complete';
 export const SIGN_REMIND_MAIL_SOURCE = 'sign.envelope.remind';
 export const SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE = 'sign.envelope.pre_expiry_remind_sweep';
+export const SIGN_CADENCE_REMIND_MAIL_SOURCE = 'sign.envelope.cadence_remind_sweep';
 
 export const zSignInviteMailPayload = z.strictObject({
   lang: z.literal('vi'),
@@ -33,6 +34,7 @@ export const zSignInviteMailPayload = z.strictObject({
   roleLabel: z.string().min(1).max(120),
   signerRole: z.enum(['signer', 'approver']).optional(),
   preExpiry: z.boolean().optional(),
+  reminderNote: z.string().min(1).max(1000).nullable().optional(),
   expiresAt: z.string().min(1).max(64).nullable(),
 });
 
@@ -163,6 +165,7 @@ export function renderSignInviteMail(
     signerName?: string;
     signerRole?: 'signer' | 'approver';
     message?: string | null;
+    reminderNote?: string | null;
     isReminder?: boolean;
     preExpiry?: boolean;
   },
@@ -182,7 +185,11 @@ export function renderSignInviteMail(
   const isApprover = (context.signerRole ?? mail.signerRole) === 'approver';
   const isPreExpiry = Boolean(context.preExpiry ?? mail.preExpiry);
   const signerName = context.signerName ? oneLine(context.signerName, 200) : null;
-  const effectiveMessage = context.message && context.message.trim().length > 0 ? context.message : defaultGreeting;
+  const rawReminderNote = context.isReminder ? (context.reminderNote ?? mail.reminderNote ?? null) : null;
+  const effectiveReminderNote =
+    rawReminderNote && rawReminderNote.trim().length > 0 ? oneLine(rawReminderNote, 1000) : null;
+  const effectiveMessage =
+    effectiveReminderNote || (context.message && context.message.trim().length > 0 ? context.message : defaultGreeting);
   const note = effectiveMessage ? oneLine(effectiveMessage, 1000) : null;
   const expiryTime = formatViTime(mail.expiresAt);
   const url = `${cleanBaseUrl(context.publicUrl)}${SIGN_PAGE_PATH}#${context.token}`;
@@ -458,12 +465,15 @@ export async function queueSignInviteEmail(
     signerId: string;
     signerRole?: 'signer' | 'approver';
     preExpiry?: boolean;
+    subject?: string | null;
+    reminderNote?: string | null;
     to: string;
     docTitle: string;
     roleLabel: string;
     expiresAt: string | null;
   },
 ): Promise<{ id: string; status: 'sending' | 'queued' | 'suppressed' }> {
+  const cleanReminderNote = input.reminderNote ? oneLine(input.reminderNote, 1000) : '';
   const payload = zSignInviteMailPayload.parse({
     lang: 'vi',
     orgName: oneLine(input.orgName, 200) || 'Ludy',
@@ -471,6 +481,7 @@ export async function queueSignInviteEmail(
     signerId: input.signerId,
     ...(input.signerRole ? { signerRole: input.signerRole } : {}),
     ...(input.preExpiry ? { preExpiry: true } : {}),
+    ...(cleanReminderNote ? { reminderNote: cleanReminderNote } : {}),
     docTitle: oneLine(input.docTitle, 300) || 'Tai lieu',
     roleLabel: oneLine(input.roleLabel, 120) || (input.signerRole === 'approver' ? 'Nguoi duyet' : 'Nguoi ky'),
     expiresAt: input.expiresAt,
@@ -483,13 +494,15 @@ export async function queueSignInviteEmail(
       : input.templateKey === SIGN_REMIND_MAIL_TEMPLATE
         ? 'Nhac ky'
         : 'Moi ky';
+  const customSubject = input.subject ? oneLine(input.subject, 200) : '';
+  const subject = (customSubject || `${prefix}: ${payload.docTitle}`).slice(0, 300);
   const mail = await createMailMessage(ctx, {
     stream: 'transactional',
     source: input.source,
     sourceId: input.signerId,
     templateKey: input.templateKey,
     to: input.to,
-    subject: `${prefix}: ${payload.docTitle}`.slice(0, 300),
+    subject,
     payload,
     status: 'queued',
   });

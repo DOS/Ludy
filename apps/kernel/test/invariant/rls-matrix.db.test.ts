@@ -143,6 +143,9 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #6511 (Ads W6 automated Boost, step 0): the rule of an ad account (one per account, frozen values, standing approval) and the post rows that make each post boost once. Land before their tables.
+  'ludy_ads.ad_autoboost_post',
+  'ludy_ads.ad_autoboost_rule',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -221,19 +224,22 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
   ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
-  ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above.
-  ['ludy_hr.employment_letter_request', () => 'false'], // HR, as above.
+  ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
+  ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR (#6516): closed to agent and sealed contexts; peer kudos & own reads run only in a user context.
+  ['ludy_hr.employment_letter_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
   ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
   ['ludy_hr.job_opening', () => 'false'], // HR, as above.
   ['ludy_hr.kpi_commission_entry', () => 'false'], // HR, as above.
+  ['ludy_hr.leave_carryover_entry', () => 'false'], // HR, as above.
   ['ludy_hr.leave_request', () => 'false'], // HR, as above.
   ['ludy_hr.offboarding_task', () => 'false'], // HR, as above.
   ['ludy_hr.okr_key_result', () => 'false'], // HR, as above.
   ['ludy_hr.okr_objective', () => 'false'], // HR, as above.
   ['ludy_hr.onboarding_submission', () => 'false'], // HR, as above.
   ['ludy_hr.one_on_one_note', () => 'false'], // HR, as above.
+  ['ludy_hr.org_holiday_override', () => 'false'], // HR, as above.
   ['ludy_hr.overtime_request', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
@@ -350,6 +356,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
+  ['ludy_sign.reminder_settings', () => 'false'], // Per-org eSign auto-reminder cadence settings (#6519 Slice 11a); user or system context only, agent reads none.
   ['ludy_sign.template_approver', () => 'false'], // Default internal pre-send approver on a template (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_social.notification', () => 'false'], // Per member.
   ['ludy_social.notification_mail_off', () => 'false'], // Per member.
@@ -417,18 +424,21 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.employee_asset_handover', 'false'],
   ['ludy_hr.employee_certificate', 'false'],
   ['ludy_hr.employee_profile_change_request', 'false'],
+  ['ludy_hr.employee_recognition_discipline', 'false'],
   ['ludy_hr.employment_letter_request', 'false'],
   ['ludy_hr.interview_booking_link', 'false'],
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
   ['ludy_hr.job_opening', 'false'],
   ['ludy_hr.kpi_commission_entry', 'false'],
+  ['ludy_hr.leave_carryover_entry', 'false'],
   ['ludy_hr.leave_request', 'false'],
   ['ludy_hr.offboarding_task', 'false'],
   ['ludy_hr.okr_key_result', 'false'],
   ['ludy_hr.okr_objective', 'false'],
   ['ludy_hr.onboarding_submission', 'false'],
   ['ludy_hr.one_on_one_note', 'false'],
+  ['ludy_hr.org_holiday_override', 'false'],
   ['ludy_hr.overtime_request', 'false'],
   ['ludy_hr.payroll_adjustment_item', 'false'],
   // The bank bulk-salary layout an org sets once (#2532): owners and admins alone, like the pay it exports.
@@ -1271,6 +1281,63 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' },
+      };
+    },
+  },
+  // The post rows of the automated Boost (W6, #6511): one per published post a rule looked at, launched or waiting for a person. The entity is the account's (b_legal_entity, the composite
+  // foreign key). Written by the system context alone in the rule's run; only the launch id is set afterwards, so the update probes assign it to itself.
+  'ludy_ads.ad_autoboost_post': {
+    update: { set: 'launch_id = launch_id' },
+    noInsertControl: 'only the system inserts a post row, in the automated Boost run of an enabled rule; every other context of the org is refused by its guard (ads-autoboost.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const page = channelConnectionRow(o);
+      const account = randomUUID();
+      const rule = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.channel_connection', values: page },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          {
+            table: 'ludy_ads.ad_autoboost_rule',
+            values: { org_id: o.id, id: rule, ad_account_id: account, currency: 'VND', monthly_cap: '1000000', daily_budget: '100000', days: 3, objective: 'traffic', audience: 'vn_all', page_connection_id: page.id, threshold: '2', within_days: 7 },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), rule_id: rule, ad_account_id: account, post_id: randomUUID(), outcome: 'needs_approval', amount: '300000' },
+      };
+    },
+  },
+  // The automated Boost rule of an ad account (W6, #6511): one per account, with the frozen values its standing approval covers. The entity is the account's (b_legal_entity, the composite
+  // foreign key). Tenant roles update some columns only (a column grant; the guard holds who changes what), so the update probes assign the daily budget to itself. A rule is written
+  // only by the execution of its approved ads.autoboost.enable proposal (turning on) or by an owner or admin (turning off); the seed rows are inserted outside any org context.
+  'ludy_ads.ad_autoboost_rule': {
+    update: { set: 'daily_budget = daily_budget' },
+    noInsertControl: 'only the execution of an approved ads.autoboost.enable proposal inserts a rule, in a context of its org; every other context of the org is refused by its guard (ads-autoboost.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const page = channelConnectionRow(o);
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.channel_connection', values: page },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          ad_account_id: account,
+          currency: 'VND',
+          monthly_cap: '1000000',
+          daily_budget: '100000',
+          days: 3,
+          objective: 'traffic',
+          audience: 'vn_all',
+          page_connection_id: page.id,
+          threshold: '2',
+          within_days: 7,
+        },
       };
     },
   },
@@ -3315,6 +3382,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6516 (Stage 11D, S11-4): employee recognition, peer kudos & Labor Code Arts. 122-126 discipline ledger (owner/admin management, peer kudos submit/read, and linked employee self-read in a user context; mcp_*, member_vy, and agent contexts read and write none).
+  'ludy_hr.employee_recognition_discipline': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          entry_kind: 'recognition',
+          title: 'RLS matrix recognition',
+          issued_on: '2026-11-01',
+          status: 'active',
+        },
+      };
+    },
+  },
   // #6515 (Stage 11C, S11-3): employee self-service employment and income verification letter requests (owner/admin and linked member in a user context; system, agent, MCP, and member_vy contexts read and write none).
   'ludy_hr.employment_letter_request': {
     update: { set: 'updated_at = updated_at' },
@@ -3403,6 +3489,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, period_month: payrollMonth(), kind: 'commission', amount: '1000000', status: 'draft' },
+      };
+    },
+  },
+  // #6514 (Stage 11B): annual leave year-end carry-over, Q1 expiry, and unused-leave payout ledger (owners and admins in a user context; system and agent contexts read and write none).
+  'ludy_hr.leave_carryover_entry': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          from_year: 2026,
+          to_year: 2027,
+          unused_days: '5',
+          carried_days: '5',
+          expires_on: '2027-03-31',
+          status: 'preview',
+        },
       };
     },
   },
@@ -3505,6 +3612,19 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, manager_member_id: o.owner, note_date: `${payrollMonth()}-02`, summary: 'RLS matrix' },
       };
     },
+  },
+  // #6513 (Stage 11A, Step 0 / S11-1): per-org and legal-entity holiday or compensatory workday override (owner/admin write and linked self-employee/L1 manager read in a user context; system and agent contexts read and write none).
+  'ludy_hr.org_holiday_override': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        override_date: hrShiftDate(),
+        kind: 'holiday',
+        label: 'RLS matrix holiday',
+      },
+    }),
   },
   // #4448: employee overtime request with 2-level approval (owner/admin, linked employee, and L1 department manager in a user context; system and agent contexts read and write none).
   'ludy_hr.overtime_request': {
@@ -6381,6 +6501,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         match_keywords: '{phat}',
         active: 'true',
         created_by: o.owner,
+      },
+    }),
+  },
+  // eSign Slice 11a (#6519, step 0): per-org custom auto-reminder cadence settings (UNIQUE (org_id)); user or system context only, agent reads none.
+  'ludy_sign.reminder_settings': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        auto_remind_enabled: 'true',
+        first_reminder_days: 3,
+        repeat_every_days: 3,
+        max_reminders: 3,
+        updated_by: o.owner,
       },
     }),
   },

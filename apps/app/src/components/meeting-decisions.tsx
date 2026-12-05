@@ -3,7 +3,7 @@
 // with the decision, its meeting and day, the series when there is one, and a link to the meeting. The filters are the series, the linked deal, the linked project, the days between which the meeting was
 // held, and words of the decision (typed with or without Vietnamese marks). Everything is read at the time of the question, under the member's own row security: nothing is copied, an attendees-only
 // meeting the member does not read is not there, and an erased or deleted meeting is gone with no code of its own. No AI takes part, so it works with AI off.
-import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -18,27 +18,7 @@ import { MeetingDecisionsAsk } from './meeting-decisions-ask.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { NO_FILTERS, decisionInput, type Filters } from '../lib/decision-filters.ts';
-import { installedModules } from '../lib/org-modules.ts';
 import { markMatches } from '../lib/search-fold.ts';
-
-const crmInstalled = (): boolean => installedModules().includes('crm');
-const projectsInstalled = (): boolean => installedModules().includes('projects');
-
-// The names of the linked deals and projects, asked of CRM and Projects one by one (a deployment without the module offers none, and one the member cannot open is left out of the list).
-function useDealOptions(ids: readonly string[]): Array<{ id: string; name: string }> {
-  const results = useQueries({ queries: ids.map((dealId) => ({ ...orpc.crm.deals.get.queryOptions({ input: { dealId } }), enabled: crmInstalled(), retry: false, staleTime: 300_000 })) });
-  return ids.flatMap((id, i) => {
-    const deal = results[i]?.data;
-    return deal ? [{ id, name: `${deal.title} (${deal.partyName})` }] : [];
-  });
-}
-function useProjectOptions(ids: readonly string[]): Array<{ id: string; name: string }> {
-  const results = useQueries({ queries: ids.map((id) => ({ ...orpc.projects.get.queryOptions({ input: { id } }), enabled: projectsInstalled(), retry: false, staleTime: 300_000 })) });
-  return ids.flatMap((id, i) => {
-    const project = results[i]?.data;
-    return project ? [{ id, name: project.name }] : [];
-  });
-}
 
 function DecisionCard({ slug, row, typed, seriesTitle }: { slug: string; row: DecisionRegisterRow; typed: string; seriesTitle: string | null }) {
   const t = useTranslations('meetings.decisions');
@@ -80,8 +60,8 @@ export function MeetingDecisions({ slug }: { slug: string }) {
     refetchOnWindowFocus: false,
   });
   const data = query.data;
-  const deals = useDealOptions(data?.deals ?? []);
-  const projects = useProjectOptions(data?.projects ?? []);
+  const deals = data?.dealOptions ?? [];
+  const projects = data?.projectOptions ?? [];
   const seriesTitles = new Map((data?.series ?? []).map((s) => [s.seriesId, s.title]));
 
   const change = (patch: Partial<Filters>) => {

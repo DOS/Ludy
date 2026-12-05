@@ -11,6 +11,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { ErrorText } from './ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 const NOTES_MINUTES_RUN_CODES = [
@@ -78,6 +79,7 @@ export function NotesMinutesBody({
   onApply: (draft: NotesMinutesAnswer, replace: boolean, draftVersion?: string) => void;
 }) {
   const t = useTranslations('meetings.notesMinutes');
+  const f = useFormat();
   const estimate = status.estimate;
   const totalTokens = estimate ? estimate.inputTokens + estimate.outputTokens : 0;
   const estimateCost = estimate?.cost ?? null;
@@ -118,8 +120,8 @@ export function NotesMinutesBody({
             {totalTokens > 0 && (
               <p className="text-xs text-muted-foreground">
                 {estimateCost !== null
-                  ? t('estimateCost', { tokens: String(totalTokens), cost: String(estimateCost) })
-                  : t('estimateTokens', { tokens: String(totalTokens) })}
+                  ? t('estimateCost', { tokens: f.number(totalTokens), cost: f.aiAmount(estimateCost) })
+                  : t('estimateTokens', { tokens: f.number(totalTokens) })}
               </p>
             )}
           </div>

@@ -695,6 +695,8 @@ export const SIGN_EVENT_TYPES = [
   'in_person_session_started',
   'signer_reminded',
   'signer_pre_expiry_reminded',
+  'signer_auto_reminded',
+  'reminder_schedule_updated',
   'signer_corrected',
   'signer_delegated',
   'signer_viewed',
@@ -1239,6 +1241,11 @@ export const zSignEnvelopeDetail = z.strictObject({
     certificateSha256: z.string().nullable(),
     certificateCode: z.string().nullable(),
     autoRemindBeforeExpiry: z.boolean().optional(),
+    autoRemindCadenceEnabled: z.boolean().optional(),
+    reminderFirstDays: z.number().int().min(1).max(30).optional(),
+    reminderRepeatDays: z.number().int().min(1).max(30).optional(),
+    reminderMaxCount: z.number().int().min(1).max(10).optional(),
+    reminderCustomNote: z.string().nullable().optional(),
     expiresAt: z.string().nullable(),
     sentAt: z.string().nullable(),
     completedAt: z.string().nullable(),
@@ -1277,6 +1284,8 @@ export const zSignEnvelopeDetail = z.strictObject({
       status: zSignSignerStatus,
       tokenLastRemindedAt: z.string().nullable(),
       preExpiryRemindedAt: z.string().nullable().optional(),
+      autoReminderCount: z.number().int().min(0).max(20).optional(),
+      lastAutoRemindedAt: z.string().nullable().optional(),
       preExpiryRemindStatus: z
         .enum(['queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'suppressed', 'failed', 'ambiguous'])
         .nullable()
@@ -1462,9 +1471,21 @@ export const zSignEnvelopeSendResult = z.strictObject({
   links: z.array(zSignIssuedLink),
 });
 
+export const SIGN_REMINDER_FIRST_DAYS_MIN = 1;
+export const SIGN_REMINDER_FIRST_DAYS_MAX = 30;
+export const SIGN_REMINDER_REPEAT_DAYS_MIN = 1;
+export const SIGN_REMINDER_REPEAT_DAYS_MAX = 30;
+export const SIGN_REMINDER_MAX_COUNT_MIN = 1;
+export const SIGN_REMINDER_MAX_COUNT_MAX = 10;
+export const SIGN_REMINDER_NOTE_MAX = 1000;
+export const SIGN_REMIND_SUBJECT_MAX = 200;
+export const SIGN_REMIND_MESSAGE_MAX = 1000;
+
 export const zSignEnvelopeRemindInput = z.strictObject({
   envelopeId: zId,
   signerId: zId.optional(),
+  subject: z.string().max(SIGN_REMIND_SUBJECT_MAX * 2).nullable().optional(),
+  message: z.string().max(SIGN_REMIND_MESSAGE_MAX * 2).nullable().optional(),
   idempotencyKey: zId.optional(),
 });
 export const zSignEnvelopeRemindResult = z.strictObject({
@@ -4300,3 +4321,72 @@ export const zSignInviteDraftResult = z.strictObject({
   language: z.enum(['vi', 'en']),
 });
 export type SignInviteDraftResult = z.infer<typeof zSignInviteDraftResult>;
+
+// Custom org auto-reminder cadence settings & per-envelope schedule (Slice 11a, #6519).
+export const zSignReminderSettings = z.strictObject({
+  autoRemindEnabled: z.boolean(),
+  firstReminderDays: z.number().int().min(SIGN_REMINDER_FIRST_DAYS_MIN).max(SIGN_REMINDER_FIRST_DAYS_MAX),
+  repeatEveryDays: z.number().int().min(SIGN_REMINDER_REPEAT_DAYS_MIN).max(SIGN_REMINDER_REPEAT_DAYS_MAX),
+  maxReminders: z.number().int().min(SIGN_REMINDER_MAX_COUNT_MIN).max(SIGN_REMINDER_MAX_COUNT_MAX),
+  defaultReminderNote: z.string().nullable(),
+  version: z.number().int(),
+  updatedAt: z.string().nullable(),
+});
+export type SignReminderSettings = z.infer<typeof zSignReminderSettings>;
+
+export const zSignReminderSettingsGetResult = z.strictObject({
+  configured: z.boolean(),
+  settings: zSignReminderSettings,
+});
+export type SignReminderSettingsGetResult = z.infer<typeof zSignReminderSettingsGetResult>;
+
+export const zSignReminderSettingsSaveInput = z.strictObject({
+  autoRemindEnabled: z.boolean(),
+  firstReminderDays: z.number().int().min(SIGN_REMINDER_FIRST_DAYS_MIN).max(SIGN_REMINDER_FIRST_DAYS_MAX),
+  repeatEveryDays: z.number().int().min(SIGN_REMINDER_REPEAT_DAYS_MIN).max(SIGN_REMINDER_REPEAT_DAYS_MAX),
+  maxReminders: z.number().int().min(SIGN_REMINDER_MAX_COUNT_MIN).max(SIGN_REMINDER_MAX_COUNT_MAX),
+  defaultReminderNote: z.string().max(SIGN_REMINDER_NOTE_MAX * 2).nullable().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignReminderSettingsSaveInput = z.infer<typeof zSignReminderSettingsSaveInput>;
+
+export const zSignReminderSettingsSaveResult = z.strictObject({
+  configured: z.literal(true),
+  settings: zSignReminderSettings,
+});
+export type SignReminderSettingsSaveResult = z.infer<typeof zSignReminderSettingsSaveResult>;
+
+export const zSignReminderSettingsResetInput = z.strictObject({
+  idempotencyKey: zId.optional(),
+});
+export type SignReminderSettingsResetInput = z.infer<typeof zSignReminderSettingsResetInput>;
+
+export const zSignReminderSettingsResetResult = z.strictObject({
+  reset: z.literal(true),
+  removed: z.boolean(),
+  settings: zSignReminderSettings,
+});
+export type SignReminderSettingsResetResult = z.infer<typeof zSignReminderSettingsResetResult>;
+
+export const zSignEnvelopeReminderScheduleSetInput = z.strictObject({
+  envelopeId: zId,
+  autoRemindCadenceEnabled: z.boolean(),
+  reminderFirstDays: z.number().int().min(SIGN_REMINDER_FIRST_DAYS_MIN).max(SIGN_REMINDER_FIRST_DAYS_MAX),
+  reminderRepeatDays: z.number().int().min(SIGN_REMINDER_REPEAT_DAYS_MIN).max(SIGN_REMINDER_REPEAT_DAYS_MAX),
+  reminderMaxCount: z.number().int().min(SIGN_REMINDER_MAX_COUNT_MIN).max(SIGN_REMINDER_MAX_COUNT_MAX),
+  reminderCustomNote: z.string().max(SIGN_REMINDER_NOTE_MAX * 2).nullable().optional(),
+  expectedVersion: z.number().int().positive().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeReminderScheduleSetInput = z.infer<typeof zSignEnvelopeReminderScheduleSetInput>;
+
+export const zSignEnvelopeReminderScheduleSetResult = z.strictObject({
+  envelopeId: zId,
+  autoRemindCadenceEnabled: z.boolean(),
+  reminderFirstDays: z.number().int(),
+  reminderRepeatDays: z.number().int(),
+  reminderMaxCount: z.number().int(),
+  reminderCustomNote: z.string().nullable(),
+  version: z.number().int(),
+});
+export type SignEnvelopeReminderScheduleSetResult = z.infer<typeof zSignEnvelopeReminderScheduleSetResult>;

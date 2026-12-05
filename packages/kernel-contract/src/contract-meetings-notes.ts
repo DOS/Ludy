@@ -158,6 +158,7 @@ import {
   zLiveStart,
   zLiveStarted,
   zLiveStatus,
+  zLiveStatusInput,
   zLiveStopped,
   zLiveTick,
   zLiveTicked,
@@ -178,6 +179,8 @@ import {
   zTranscript,
   zTranscriptCorrect,
   zTranscriptCorrected,
+  zTranscriptMergeLines,
+  zTranscriptMergedLines,
   zTranscriptReplaceWordCall,
   zTranscriptWordLookalikesAnswer,
   zTranscriptWordLookalikesInput,
@@ -218,6 +221,10 @@ import {
   zSeriesOpenItemsInput,
   zSeriesSet,
   zSeriesSetResult,
+  zSpeakerGuessAnswer,
+  zSpeakerGuessInput,
+  zSpeakerGuessStatus,
+  zSpeakerGuessStatusInput,
   zSpeakerName,
   zSpeakerNamed,
   zSpeakerSuggestions,
@@ -522,7 +529,7 @@ export const meetingsContract = {
   ownerList: oc.input(zMeetingOwnerListInput).output(zMeetingOwnerList),
   // Live notes of a meeting being recorded (L4a-2, #3110, ADR-0052): the recorder's own pane. `liveStatus` is the poll, `liveTick` copies a finished window
   // and starts the next one, and the pair of buttons starts and stops them. Only the recorder of a meeting that opted in at its consent step sees anything.
-  liveStatus: oc.input(zLiveRef).output(zLiveStatus),
+  liveStatus: oc.input(zLiveStatusInput).output(zLiveStatus),
   liveStart: oc.input(zLiveStart).output(zLiveStarted),
   liveTick: oc.input(zLiveTick).output(zLiveTicked),
   liveStop: oc.input(zLiveRef).output(zLiveStopped),
@@ -853,6 +860,7 @@ export const meetingsContract = {
     download: oc.input(zTranscriptExportInput).output(zTranscriptExport),
     draftStore: oc.input(zTranscriptDraftStore).output(zTranscriptDraftStored),
     correct: oc.input(zTranscriptCorrect).output(zTranscriptCorrected),
+    mergeLines: oc.input(zTranscriptMergeLines).output(zTranscriptMergedLines),
     wordMatches: oc.input(zTranscriptWordMatchesInput).output(zTranscriptWordMatches),
     replaceWord: oc.input(zTranscriptReplaceWordCall).output(zTranscriptWordReplaced),
     wordLookalikesStatus: oc.input(zTranscriptWordLookalikesStatusInput).output(zTranscriptWordLookalikesStatus),
@@ -894,6 +902,8 @@ export const meetingsContract = {
     // `nameSpeaker` is the recorder's click that gives the draft lines of one label that attendee's name. Nothing is renamed without the click.
     speakerSuggestions: oc.input(zSpeakerSuggestionsInput).output(zSpeakerSuggestions),
     nameSpeaker: oc.input(zSpeakerName).output(zSpeakerNamed),
+    speakerGuessStatus: oc.input(zSpeakerGuessStatusInput).output(zSpeakerGuessStatus),
+    speakerGuess: oc.input(zSpeakerGuessInput).output(zSpeakerGuessAnswer),
   },
   // The machine translation of the summary (meetings integrations E1, #3184): the member's own Vy translates what they read; the result is theirs alone, beside the original.
   // `status` is the button (enabled or why not, the target language, the expected cost), `translate` is the click, `get` the member's own translations.

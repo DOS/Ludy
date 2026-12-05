@@ -13,6 +13,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText } from './ui.tsx';
 import { memberLabel } from './meeting-results.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -136,7 +137,7 @@ export function MeetingLoad({ slug }: { slug: string }) {
               {data.series.map((s) => (
                 <li key={s.seriesId} className="space-y-1 rounded-md border p-2 text-sm" data-testid="load-series-row">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Link to="/o/$slug/meetings/$id" params={{ slug, id: s.latestMeetingId }} className="text-link underline">
+                    <Link to="/o/$slug/meetings/$id" params={{ slug, id: s.latestMeetingId }} className={`text-link underline ${PHONE_TARGET}`}>
                       {s.title}
                     </Link>
                     <Badge variant="outline">{t('trim.count', { count: s.meetings, average: duration(s.averageMinutes) })}</Badge>

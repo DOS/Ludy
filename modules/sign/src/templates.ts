@@ -49,6 +49,7 @@ import {
   upsertEnvelopeDocumentPageTexts,
 } from './page-text.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
+import { readOrgReminderDefaults } from './reminders.ts';
 import { enqueueSignWebhookEvent } from './webhooks.ts';
 import {
   ENVELOPE_DEPOSIT_FREEZE_WRITE,
@@ -3215,6 +3216,11 @@ export const templateInstantiate = defineCommand({
       'share_summary_with_signers',
       'shared_summary_json',
       'pending_merge_values_json',
+      'auto_remind_cadence_enabled',
+      'reminder_first_days',
+      'reminder_repeat_days',
+      'reminder_max_count',
+      'reminder_custom_note',
       'expires_at',
       'sent_at',
       'version',
@@ -3706,6 +3712,7 @@ export const templateInstantiate = defineCommand({
     const inheritedSummary = parseSharedSummary(tpl.shared_summary_json, tpl.page_count);
     const inheritedShareFlag = Boolean(tpl.share_summary_with_signers && inheritedSummary !== null);
     const firstDocSpec = docSpecs[0]!;
+    const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
 
     const env = await insertEnvelopeGuardingProjectAcceptance(sourceKind, () =>
       ctx.trx
@@ -3729,6 +3736,7 @@ export const templateInstantiate = defineCommand({
           share_summary_with_signers: inheritedShareFlag,
           shared_summary_json: inheritedSummary ? JSON.stringify(inheritedSummary) : null,
           pending_merge_values_json: anyNeedsDocxMerge ? JSON.stringify(input.mergeValues ?? {}) : null,
+          ...reminderDefaults,
           expires_at: expiresAt,
           created_by: userId,
           created_at: ctx.now,

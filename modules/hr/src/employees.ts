@@ -931,6 +931,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', ['display_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'dependent_request', ['status', 'full_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'leave_request', ['status', 'reason', 'decision_note', 'hospital_discharge_on', 'bhxh_certificate_no', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'leave_carryover_entry', ['status', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_correction_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_log', ['note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'comp_off_entry', ['note', 'updated_at']),
@@ -956,6 +957,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', ['change_summary', 'previous_title', 'new_title', 'void_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'acknowledged_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_certificate', ['title', 'issuer', 'certificate_no', 'note', 'revoke_reason', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_recognition_discipline', ['status', 'revoked_at', 'revoked_by', 'title', 'summary', 'hearing_reference', 'revoke_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_key_result', ['last_checkin_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'okr_objective', ['title', 'owner_employee_id', 'status', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_assignment', ['note', 'updated_at']),
@@ -1131,6 +1133,29 @@ export const employeeErase = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
       .where('status', 'in', ['pending', 'approved'])
+      .returning('id')
+      .execute();
+    const actorUserId = userOf(ctx.actor);
+    const revokedKudos = await ctx.trx
+      .updateTable('ludy_hr.employee_recognition_discipline')
+      .set({
+        status: 'revoked',
+        revoked_at: ctx.now,
+        revoked_by: actorUserId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('entry_kind', '=', 'kudos')
+      .where('status', '=', 'active')
+      .returning('id')
+      .execute();
+    const cancelledCarryovers = await ctx.trx
+      .updateTable('ludy_hr.leave_carryover_entry')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', '=', 'preview')
       .returning('id')
       .execute();
     await ctx.trx
@@ -1343,6 +1368,27 @@ export const employeeErase = defineCommand({
           eb('issuer', 'is not', null),
           eb('certificate_no', 'is not', null),
           eb('note', 'is not', null),
+          eb('revoke_reason', 'is not', null),
+        ]),
+      )
+      .returning('id')
+      .execute();
+    const erasedRecognitionDiscipline = await ctx.trx
+      .updateTable('ludy_hr.employee_recognition_discipline')
+      .set({
+        title: '[erased]',
+        summary: null,
+        hearing_reference: null,
+        revoke_reason: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('title', '!=', '[erased]'),
+          eb('summary', 'is not', null),
+          eb('hearing_reference', 'is not', null),
           eb('revoke_reason', 'is not', null),
         ]),
       )
@@ -1572,6 +1618,8 @@ export const employeeErase = defineCommand({
       erasedAddendums: erasedAddendums.length,
       erasedAssetHandovers: erasedAssets.length,
       erasedCertificates: erasedCertificates.length,
+      revokedKudos: revokedKudos.length,
+      erasedRecognitionDiscipline: erasedRecognitionDiscipline.length,
       erasedOkrKeyResults: erasedOkrKeyResults.length,
       erasedOkrObjectives: erasedOkrObjectives.length,
       erasedShiftAssignments: erasedShiftAssignments.length,
@@ -1581,6 +1629,7 @@ export const employeeErase = defineCommand({
       erasedBusinessTripExpenses: erasedTripExpenses.length,
       erasedRecurringAllowances: erasedRecurringAllowances.length,
       erasedKpiCommissions: erasedKpiCommissions.length,
+      cancelledCarryovers: cancelledCarryovers.length,
       erasedOffboardingTasks: erasedOffboardingTasks.length,
       erasedOneOnOneNotes: erasedOneOnOneNotes.length,
       erasedRecordMinutes: erasedRecordMinutes.length,
@@ -1613,6 +1662,7 @@ export const employeeErase = defineCommand({
         'contract addendum summaries, titles and void reasons',
         'asset handover serial numbers and notes',
         'employee certificate details and notes',
+        'employee recognition and discipline details and notes',
         'okr individual objective titles, ownership and check-in notes',
         'shift assignment notes and swap notes',
         'payslip email delivery metadata',

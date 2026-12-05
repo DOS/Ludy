@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
+  HR_DISCIPLINE_EXPUNGEMENT_NOTICE_DAYS,
+  HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS,
   sortTodayItems,
   vietnamToday,
   zHrTodayAsk,
   zTodayItems,
+  type HrOvertimeAnnualCapHours,
   type TodayItem,
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -11,12 +14,17 @@ import {
   analyzeContractRenewalHistory,
   diffCalendarDays,
   evaluateContractAlerts,
+  money,
   parseIsoCalendarDate,
+  toMoney,
   type ContractAlert,
 } from '@ludy/l10n-vn';
 import { sql } from 'kysely';
-import { legalEntityScopeSql, workPermitAlertsFor } from './employees.ts';
+import { legalEntityScopeSql, userOf, workPermitAlertsFor } from './employees.ts';
+import { evaluateAnnualOvertimeCap, loadEmployeeYtdOvertimeTotals } from './overtime.ts';
 import { isoDate } from './payroll-dates.ts';
+import { loadTakenDaysBeforeExpiryByEntry } from './leave-carryover.ts';
+import { resolveSelfEmployee } from './self-helpers.ts';
 import { addDaysLocalDate } from './shifts.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 
@@ -36,6 +44,7 @@ export const HR_01PLI_WINDOW_DAYS = 30;
 export const HR_CELEBRATION_NOTICE_DAYS = 7;
 export const HR_DEPENDENT_AGE18_NOTICE_DAYS = 30;
 export const HR_CERTIFICATE_NOTICE_DAYS = 60;
+export const HR_CARRYOVER_EXPIRY_NOTICE_DAYS = 30;
 
 const HR_DUE_TIME = 'T23:59:59+07:00';
 const ALL = ['owner', 'admin', 'member', 'viewer'] as const;
@@ -114,7 +123,11 @@ async function hasLaborIn01PliPeriod(
 }
 
 /** Builds deterministic HR Home Today alerts for org `owner` and `admin` roles. */
-export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string): Promise<TodayItem[]> {
+export async function hrTodayItemsForManager(
+  ctx: QueryContext,
+  todayVn: string,
+  annualCapHours: HrOvertimeAnnualCapHours = HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS,
+): Promise<TodayItem[]> {
   const items: TodayItem[] = [];
 
   // Select only non-PII status and foreign work-permit metadata; never names, IDs, or wages.
@@ -488,6 +501,110 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
     }
   }
 
+  if (parseIsoCalendarDate(todayVn) !== null) {
+    const expungeHorizonIso = addDaysLocalDate(todayVn, HR_DISCIPLINE_EXPUNGEMENT_NOTICE_DAYS);
+    const expungeAgg = await ctx.trx
+      .selectFrom('ludy_hr.employee_recognition_discipline as rd')
+      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+        join.onRef('e.org_id', '=', 'rd.org_id').onRef('e.id', '=', 'rd.employee_id'),
+      )
+      .select([
+        sql<number>`pg_catalog.count(*)::int`.as('total'),
+        sql<string | null>`pg_catalog.min(rd.expunged_after_on)::text`.as('earliest_due'),
+      ])
+      .where('rd.org_id', '=', ctx.orgId)
+      .where('rd.entry_kind', '=', 'discipline')
+      .where('rd.status', '=', 'active')
+      .where('rd.expunged_after_on', 'is not', null)
+      .where('rd.expunged_after_on', '<=', expungeHorizonIso)
+      .where('e.erased_at', 'is', null)
+      .where(legalEntityScopeSql('rd.legal_entity_id'))
+      .executeTakeFirst();
+
+    const expungeDueCount = Number(expungeAgg?.total ?? 0);
+    if (expungeDueCount > 0) {
+      const earliestExpunge = expungeAgg?.earliest_due ?? null;
+      items.push({
+        app: 'hr',
+        kind: 'deadline',
+        id: 'discipline-expungement-due',
+        title: hrTitle('disciplineExpungementDue', { count: expungeDueCount }),
+        count: expungeDueCount,
+        ...(earliestExpunge ? { dueAt: `${earliestExpunge}${HR_DUE_TIME}` } : {}),
+        severity: earliestExpunge && earliestExpunge <= todayVn ? 'warn' : 'info',
+        href: '/hr/employees',
+      });
+    }
+
+    const horizonIso = addDaysLocalDate(todayVn, HR_CARRYOVER_EXPIRY_NOTICE_DAYS);
+    const carryoverRows = await ctx.trx
+      .selectFrom('ludy_hr.leave_carryover_entry as lce')
+      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+        join.onRef('e.org_id', '=', 'lce.org_id').onRef('e.id', '=', 'lce.employee_id'),
+      )
+      .select([
+        'lce.id',
+        'lce.employee_id',
+        'lce.to_year',
+        'lce.carried_days',
+        'lce.expires_on',
+      ])
+      .where('lce.org_id', '=', ctx.orgId)
+      .where('lce.status', '=', 'committed')
+      .where('lce.carried_days', '>', '0')
+      .where('lce.expires_on', '<=', horizonIso)
+      .where('e.erased_at', 'is', null)
+      .where('e.status', '=', 'active')
+      .where(legalEntityScopeSql('lce.legal_entity_id'))
+      .orderBy('lce.expires_on', 'asc')
+      .limit(500)
+      .execute();
+
+    if (carryoverRows.length > 0) {
+      const takenMap = await loadTakenDaysBeforeExpiryByEntry(ctx.trx, ctx.orgId, carryoverRows);
+      let expiringCount = 0;
+      let expiringEarliest: string | null = null;
+      let expiredCount = 0;
+
+      for (const row of carryoverRows) {
+        const takenQ1 = takenMap.get(row.id) ?? '0';
+        const remaining = money(row.carried_days).minus(money(takenQ1));
+        if (!remaining.gt(0)) continue;
+        const expIso = isoDate(row.expires_on);
+        if (expIso < todayVn) {
+          expiredCount += 1;
+        } else {
+          expiringCount += 1;
+          expiringEarliest = minDate(expiringEarliest, expIso);
+        }
+      }
+
+      if (expiringCount > 0 && expiringEarliest !== null) {
+        items.push({
+          app: 'hr',
+          kind: 'deadline',
+          id: 'leave-carryover-expiring',
+          title: hrTitle('leaveCarryoverExpiring', { count: expiringCount }),
+          count: expiringCount,
+          dueAt: `${expiringEarliest}${HR_DUE_TIME}`,
+          severity: 'warn',
+          href: '/hr/attendance',
+        });
+      }
+      if (expiredCount > 0) {
+        items.push({
+          app: 'hr',
+          kind: 'flag',
+          id: 'leave-carryover-expired',
+          title: hrTitle('leaveCarryoverExpired', { count: expiredCount }),
+          count: expiredCount,
+          severity: 'warn',
+          href: '/hr/attendance',
+        });
+      }
+    }
+  }
+
   const pliWindow = labor01PliWindowFor(todayVn);
   if (pliWindow !== null && (await hasLaborIn01PliPeriod(ctx, activeEmployees.length > 0, pliWindow.windowStart))) {
     items.push({
@@ -694,6 +811,60 @@ export async function hrTodayItemsForManager(ctx: QueryContext, todayVn: string)
   }
 
   items.push(...(await hrTodayCelebrationItems(ctx, todayVn, '/hr/employees')));
+
+  const year = todayVn.slice(0, 4);
+  const otRows = await ctx.trx
+    .selectFrom('ludy_hr.overtime_request as o')
+    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+      j.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.employee_id'),
+    )
+    .select(['o.employee_id', 'o.hours'])
+    .where('o.org_id', '=', ctx.orgId)
+    .where('o.month', '>=', `${year}-01`)
+    .where('o.month', '<=', `${year}-12`)
+    .where('o.status', 'in', ['pending_l1', 'pending_final', 'approved'])
+    .where('e.erased_at', 'is', null)
+    .where('e.status', '=', 'active')
+    .where(legalEntityScopeSql('o.legal_entity_id'))
+    .execute();
+
+  const ytdByEmp = new Map<string, ReturnType<typeof money>>();
+  for (const r of otRows) {
+    const prev = ytdByEmp.get(r.employee_id) ?? money(0);
+    ytdByEmp.set(r.employee_id, prev.plus(r.hours));
+  }
+  let otNearCapCount = 0;
+  let otExceededCount = 0;
+  for (const total of ytdByEmp.values()) {
+    const evalCap = evaluateAnnualOvertimeCap(total, annualCapHours);
+    if (evalCap.exceedsAnnualCap) {
+      otExceededCount += 1;
+    } else if (evalCap.nearAnnualCap) {
+      otNearCapCount += 1;
+    }
+  }
+  if (otExceededCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'overtime-annual-cap-exceeded',
+      title: hrTitle('overtimeAnnualCapExceeded', { count: otExceededCount, cap: annualCapHours }),
+      count: otExceededCount,
+      severity: 'block',
+      href: '/hr/attendance',
+    });
+  }
+  if (otNearCapCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'overtime-annual-cap-near',
+      title: hrTitle('overtimeAnnualCapNear', { count: otNearCapCount, cap: annualCapHours }),
+      count: otNearCapCount,
+      severity: 'warn',
+      href: '/hr/attendance',
+    });
+  }
 
   return items;
 }
@@ -903,6 +1074,48 @@ async function hrTodaySelfCertificateItems(ctx: QueryContext, todayVn: string): 
   return out;
 }
 
+async function hrTodaySelfOvertimeCapItems(
+  ctx: QueryContext,
+  todayVn: string,
+  annualCapHours: HrOvertimeAnnualCapHours,
+): Promise<TodayItem[]> {
+  if (ctx.actor.type !== 'user') return [];
+  const callerUserId = userOf(ctx.actor);
+  const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+  if (!emp || emp.status !== 'active') return [];
+
+  const totals = await loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, emp.id, todayVn.slice(0, 4));
+  const evalCap = evaluateAnnualOvertimeCap(totals.activeHours, annualCapHours);
+  const hoursStr = toMoney(totals.activeHours);
+  if (evalCap.exceedsAnnualCap) {
+    return [
+      {
+        app: 'hr',
+        kind: 'flag',
+        id: 'self-overtime-annual-cap-exceeded',
+        title: hrTitle('selfOvertimeAnnualCapExceeded', { hours: hoursStr, cap: annualCapHours }),
+        count: 1,
+        severity: 'block',
+        href: '/hr/my',
+      },
+    ];
+  }
+  if (evalCap.nearAnnualCap) {
+    return [
+      {
+        app: 'hr',
+        kind: 'flag',
+        id: 'self-overtime-annual-cap-near',
+        title: hrTitle('selfOvertimeAnnualCapNear', { hours: hoursStr, cap: annualCapHours }),
+        count: 1,
+        severity: 'warn',
+        href: '/hr/my',
+      },
+    ];
+  }
+  return [];
+}
+
 export const hrToday = defineQuery({
   name: 'hr.today',
   input: zHrTodayAsk,
@@ -916,28 +1129,31 @@ export const hrToday = defineQuery({
     // failing closed if the tenant row is unreadable, inactive, or has disabled `'hr'`.
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
-      .select(['status', 'apps_off'])
+      .select(['status', 'apps_off', 'hr_overtime_annual_cap_hours'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
     if (!tenant || tenant.status !== 'active' || tenant.apps_off.includes('hr')) {
       return [];
     }
+    const annualCapHours: HrOvertimeAnnualCapHours =
+      tenant.hr_overtime_annual_cap_hours === 300 ? 300 : HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS;
 
     if (ctx.role === 'owner' || ctx.role === 'admin') {
       const now = input.now ? new Date(input.now) : new Date();
       const todayVn = vietnamToday(now);
-      return zTodayItems.parse(sortTodayItems(await hrTodayItemsForManager(ctx, todayVn)));
+      return zTodayItems.parse(sortTodayItems(await hrTodayItemsForManager(ctx, todayVn, annualCapHours)));
     }
 
     if (ctx.role === 'member') {
       const now = input.now ? new Date(input.now) : new Date();
       const todayVn = vietnamToday(now);
-      const [l1Items, celebrationItems, selfCertItems] = await Promise.all([
+      const [l1Items, celebrationItems, selfCertItems, selfOtItems] = await Promise.all([
         hrTodayItemsForL1Manager(ctx),
         hrTodayCelebrationItems(ctx, todayVn, '/hr/my'),
         hrTodaySelfCertificateItems(ctx, todayVn),
+        hrTodaySelfOvertimeCapItems(ctx, todayVn, annualCapHours),
       ]);
-      return zTodayItems.parse(sortTodayItems([...l1Items, ...celebrationItems, ...selfCertItems]));
+      return zTodayItems.parse(sortTodayItems([...l1Items, ...celebrationItems, ...selfCertItems, ...selfOtItems]));
     }
 
     return [];

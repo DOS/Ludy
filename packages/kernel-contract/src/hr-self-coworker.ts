@@ -63,6 +63,9 @@ export const zHrSelfLeaveDraftPayload = z.object({
   days: zHrLeaveRequestDays,
   reason: z.string().max(300),
   halfDaySession: z.enum(HR_SELF_REQUEST_HALF_DAY_SESSIONS).nullable(),
+  excludedHolidayCount: z.number().int().nonnegative().optional(),
+  compensatoryOverlap: z.boolean().optional(),
+  warnings: z.array(z.string().max(300)).optional(),
 });
 export type HrSelfLeaveDraftPayload = z.infer<typeof zHrSelfLeaveDraftPayload>;
 
@@ -74,6 +77,9 @@ export const zHrSelfOvertimeDraftPayload = z.object({
   isNight: z.boolean(),
   creditToCompOff: z.boolean().default(false),
   reason: z.string().max(300),
+  capStatus: z.enum(['ok', 'near_cap', 'exceeded']).optional(),
+  compensatoryOverlap: z.boolean().optional(),
+  warnings: z.array(z.string().max(300)).optional(),
 });
 export type HrSelfOvertimeDraftPayload = z.infer<typeof zHrSelfOvertimeDraftPayload>;
 

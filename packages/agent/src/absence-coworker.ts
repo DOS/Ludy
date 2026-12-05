@@ -44,12 +44,37 @@ export interface HrAbsenceCoverageEntryInput {
   endOn: string;
 }
 
+export interface HrAbsenceCarryoverEntryInput {
+  employeeId: string;
+  employeeName: string;
+  departmentId: string | null;
+  departmentName: string | null;
+  carriedDays: string;
+  remainingCarriedDays: string;
+  payoutDays: string;
+  expiresOn: string;
+  status: 'preview' | 'committed' | 'expired' | 'settled';
+}
+
+export interface HrAbsenceCarryoverSummaryInput {
+  toYear: number;
+  totalEntries: number;
+  committedEntries: number;
+  expiringSoonEntries: number;
+  totalCarriedDays: string;
+  totalRemainingCarriedDays: string;
+  totalPayoutDays: string;
+  totalPayoutAmount: string;
+  entries: readonly HrAbsenceCarryoverEntryInput[];
+}
+
 export interface AbsenceCoverageSummaryInput {
   startOn: string;
   endOn: string;
   language: 'vi' | 'en';
   departments: readonly HrAbsenceCoverageDepartmentInput[];
   absences: readonly HrAbsenceCoverageEntryInput[];
+  carryoverSummary?: HrAbsenceCarryoverSummaryInput;
 }
 
 export interface AbsenceCoverageSummaryResult {
@@ -109,17 +134,28 @@ function countOverlappingApproved(
   return overlaps;
 }
 
+function deterministicCarryoverLine(co: HrAbsenceCarryoverSummaryInput, lang: 'vi' | 'en'): string {
+  const formattedVnd = co.totalPayoutAmount.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return lang === 'vi'
+    ? `Chuyển phép năm ${co.toYear}: còn ${co.totalRemainingCarriedDays}/${co.totalCarriedDays} ngày tồn (${co.expiringSoonEntries} hồ sơ sắp hết hạn Q1); dự kiến thanh toán ${co.totalPayoutDays} ngày (${formattedVnd} VND).`
+    : `Carry-over ${co.toYear}: ${co.totalRemainingCarriedDays}/${co.totalCarriedDays} carried day(s) remaining (${co.expiringSoonEntries} expiring soon in Q1); payout liability ${co.totalPayoutDays} day(s) (${formattedVnd} VND).`;
+}
+
 function deterministicAbsenceFallback(input: AbsenceCoverageSummaryInput): {
   summary: string;
   highlights: string[];
 } {
+  const co = input.carryoverSummary && input.carryoverSummary.totalEntries > 0 ? input.carryoverSummary : undefined;
+  const coLine = co ? deterministicCarryoverLine(co, input.language) : null;
+
   if (input.absences.length === 0) {
+    const baseSummary =
+      input.language === 'vi'
+        ? `Từ ${input.startOn} đến ${input.endOn} chưa có lịch nghỉ phép hoặc công tác nào.`
+        : `No approved or pending leave or business trips between ${input.startOn} and ${input.endOn}.`;
     return {
-      summary:
-        input.language === 'vi'
-          ? `Từ ${input.startOn} đến ${input.endOn} chưa có lịch nghỉ phép hoặc công tác nào.`
-          : `No approved or pending leave or business trips between ${input.startOn} and ${input.endOn}.`,
-      highlights: [],
+      summary: normalizeSentence(coLine ? `${baseSummary} ${coLine}` : baseSummary, ABSENCE_COVERAGE_SUMMARY_MAX),
+      highlights: coLine ? [normalizeSentence(coLine, ABSENCE_COVERAGE_HIGHLIGHT_MAX)] : [],
     };
   }
 
@@ -146,7 +182,7 @@ function deterministicAbsenceFallback(input: AbsenceCoverageSummaryInput): {
       : `From ${input.startOn} to ${input.endOn}: ${approvedTotal} approved absence(s) and ${pendingTotal} pending request(s).${topDeptText}`;
 
   const highlights: string[] = [];
-  for (const d of rankedDepts.slice(0, ABSENCE_COVERAGE_HIGHLIGHTS_MAX)) {
+  for (const d of rankedDepts.slice(0, coLine ? ABSENCE_COVERAGE_HIGHLIGHTS_MAX - 1 : ABSENCE_COVERAGE_HIGHLIGHTS_MAX)) {
     const label = departmentLabel(d.departmentName, input.language);
     const overlaps = countOverlappingApproved(input.absences, d.departmentId);
     const line =
@@ -154,6 +190,9 @@ function deterministicAbsenceFallback(input: AbsenceCoverageSummaryInput): {
         ? `${label}: ${d.absentCount} đã duyệt, ${d.pendingCount} chờ duyệt / ${d.activeHeadcount} nhân sự${overlaps > 0 ? ` (${overlaps} đơn trùng lịch đồng nghiệp)` : ''}.`
         : `${label}: ${d.absentCount} approved, ${d.pendingCount} pending / ${d.activeHeadcount} active${overlaps > 0 ? ` (${overlaps} overlapping teammate absence)` : ''}.`;
     highlights.push(normalizeSentence(line, ABSENCE_COVERAGE_HIGHLIGHT_MAX));
+  }
+  if (coLine) {
+    highlights.push(normalizeSentence(coLine, ABSENCE_COVERAGE_HIGHLIGHT_MAX));
   }
 
   return {
@@ -205,6 +244,19 @@ function buildAbsenceAliases(input: AbsenceCoverageSummaryInput): {
     if (trimmedName.length >= 2) forbiddenSet.add(trimmedName);
     if (a.departmentName && a.departmentName.trim().length >= 3) {
       forbiddenSet.add(a.departmentName.trim());
+    }
+  }
+
+  for (const c of input.carryoverSummary?.entries ?? []) {
+    if (!uniqueEmps.has(c.employeeId)) uniqueEmps.set(c.employeeId, c.employeeName);
+    const deptKey = c.departmentId ?? '__unassigned__';
+    if (!uniqueDepts.has(deptKey)) uniqueDepts.set(deptKey, departmentLabel(c.departmentName, input.language));
+    forbiddenSet.add(c.employeeId);
+    if (c.departmentId) forbiddenSet.add(c.departmentId);
+    const trimmedName = c.employeeName.trim();
+    if (trimmedName.length >= 2) forbiddenSet.add(trimmedName);
+    if (c.departmentName && c.departmentName.trim().length >= 3) {
+      forbiddenSet.add(c.departmentName.trim());
     }
   }
 
@@ -312,7 +364,8 @@ export async function summarizeAbsenceCoverage(
   options: SummarizeAbsenceCoverageOptions = {},
 ): Promise<AbsenceCoverageSummaryResult> {
   const fallback = deterministicAbsenceFallback(input);
-  if (input.absences.length === 0) {
+  const hasCarryover = (input.carryoverSummary?.totalEntries ?? 0) > 0;
+  if (input.absences.length === 0 && !hasCarryover) {
     return { ...fallback, tainted: true, ai: { ok: false, reason: options.aiDisabledReason ?? 'off' } };
   }
   if (options.aiDisabledReason) {
@@ -349,11 +402,37 @@ export async function summarizeAbsenceCoverage(
       endOn: a.endOn,
     }));
 
+  const promptCarryover =
+    input.carryoverSummary && input.carryoverSummary.totalEntries > 0
+      ? {
+          toYear: input.carryoverSummary.toYear,
+          totalEntries: input.carryoverSummary.totalEntries,
+          committedEntries: input.carryoverSummary.committedEntries,
+          expiringSoonEntries: input.carryoverSummary.expiringSoonEntries,
+          totalCarriedDays: input.carryoverSummary.totalCarriedDays,
+          totalRemainingCarriedDays: input.carryoverSummary.totalRemainingCarriedDays,
+          totalPayoutDays: input.carryoverSummary.totalPayoutDays,
+          entries: input.carryoverSummary.entries
+            .filter((e) => empAliasById.has(e.employeeId))
+            .slice(0, ABSENCE_COVERAGE_ALIASES_MAX)
+            .map((e) => ({
+              alias: empAliasById.get(e.employeeId)!,
+              deptAlias: deptAliasById.get(e.departmentId ?? '__unassigned__') ?? 'D1',
+              carriedDays: e.carriedDays,
+              remainingCarriedDays: e.remainingCarriedDays,
+              payoutDays: e.payoutDays,
+              expiresOn: e.expiresOn,
+              status: e.status,
+            })),
+        }
+      : undefined;
+
   const prompt = JSON.stringify({
     startOn: input.startOn,
     endOn: input.endOn,
     departments: promptDepts,
     absences: promptAbsences,
+    ...(promptCarryover ? { carryoverSummary: promptCarryover } : {}),
   });
 
   if (promptLeaks(prompt, forbidden).length > 0) {

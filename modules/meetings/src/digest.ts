@@ -25,7 +25,7 @@ import {
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { vnDay } from './retention.ts';
-import { openItemsOf } from './series.ts';
+import { openItemsOfBatch } from './series.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { ROLES, userOf } from './transcript.ts';
 
@@ -72,10 +72,7 @@ export const digestFacts = defineQuery({
     const decisionsOf = new Map(
       results.map((r) => [r.meeting_id, (Array.isArray(r.decisions) ? (r.decisions as unknown[]) : []).filter((d): d is string => typeof d === 'string' && d.trim() !== '')] as const),
     );
-    // Only the meetings that have a published item are asked for their open items (one read each).
-    const withItems = new Set(
-      (await ctx.trx.selectFrom('ludy_meetings.action_item').select('meeting_id').distinct().where('org_id', '=', ctx.orgId).where('stage', '=', 'published').where('meeting_id', 'in', ids).execute()).map((r) => r.meeting_id),
-    );
+    const openByMeeting = await openItemsOfBatch(ctx.trx, ctx.orgId, ids);
     const out: DigestMeeting[] = [];
     let decisionsLeft = DIGEST_DECISIONS_MAX;
     let itemsLeft = DIGEST_ITEMS_MAX;
@@ -83,7 +80,7 @@ export const digestFacts = defineQuery({
     let cut = readable.length > DIGEST_MEETINGS_MAX;
     for (const meeting of meetings) {
       const allDecisions = decisionsOf.get(meeting.id) ?? [];
-      const allItems = withItems.has(meeting.id) ? await openItemsOf(ctx.trx, ctx.orgId, meeting.id) : [];
+      const allItems = openByMeeting.get(meeting.id) ?? [];
       if (allDecisions.length === 0 && allItems.length === 0) continue;
       const decisions = allDecisions.slice(0, decisionsLeft);
       const items = allItems.slice(0, itemsLeft);
