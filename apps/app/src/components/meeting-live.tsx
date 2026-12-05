@@ -120,7 +120,7 @@ function contiguousLiveSeq(lines: readonly LiveLine[], floor: number | null): nu
 
 export function MeetingLive({ meetingId, liveNotes, isRecorder }: { meetingId: string; liveNotes: boolean; isRecorder: boolean }) {
   if (!liveNotes || !isRecorder) return null;
-  return <LivePane meetingId={meetingId} />;
+  return <LivePane key={meetingId} meetingId={meetingId} />;
 }
 
 function LivePane({ meetingId }: { meetingId: string }) {
@@ -130,18 +130,27 @@ function LivePane({ meetingId }: { meetingId: string }) {
     lines: [],
     lastSeq: null,
   });
-  if (cursorRef.current.meetingId !== meetingId) {
+  const activeMeetingIdRef = useRef<string | null>(meetingId);
+  useEffect(() => {
+    activeMeetingIdRef.current = meetingId;
     cursorRef.current = { meetingId, lines: [], lastSeq: null };
-  }
+    return () => {
+      if (activeMeetingIdRef.current === meetingId) {
+        activeMeetingIdRef.current = null;
+      }
+    };
+  }, [meetingId]);
   const baseQuery = orpc.meetings.liveStatus.queryOptions({ input: { meetingId } });
   const status = useQuery({
     ...baseQuery,
-    queryFn: async () => {
-      const afterSeq = cursorRef.current.lastSeq;
-      const next = await orpc.meetings.liveStatus.call(afterSeq === null ? { meetingId } : { meetingId, afterSeq });
-      const lines = afterSeq === null ? next.lines : mergeLiveLines(cursorRef.current.lines, next.lines);
+    queryFn: async ({ signal }) => {
+      const sameMeeting = cursorRef.current.meetingId === meetingId;
+      const afterSeq = sameMeeting ? cursorRef.current.lastSeq : null;
+      const prevLines = sameMeeting ? cursorRef.current.lines : [];
+      const next = await orpc.meetings.liveStatus.call(afterSeq === null ? { meetingId } : { meetingId, afterSeq }, { signal });
+      const lines = afterSeq === null ? next.lines : mergeLiveLines(prevLines, next.lines);
       const lastSeq = next.nextAfterSeq !== undefined ? next.nextAfterSeq : contiguousLiveSeq(lines, afterSeq);
-      if (cursorRef.current.meetingId === meetingId) {
+      if (!signal.aborted && activeMeetingIdRef.current === meetingId) {
         cursorRef.current = { meetingId, lines, lastSeq };
       }
       return { ...next, lines };
@@ -151,15 +160,15 @@ function LivePane({ meetingId }: { meetingId: string }) {
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.meetings.liveStatus.key() });
   };
-  const gate = useRef(createTickGate()).current;
+  const gateRef = useRef<ReturnType<typeof createTickGate> | null>(null);
   const tick = useMutation({
-    mutationFn: () => gate.run(() => orpc.meetings.liveTick.call({ meetingId })),
+    mutationFn: () => (gateRef.current ??= createTickGate()).run(() => orpc.meetings.liveTick.call({ meetingId })),
     onSuccess: refresh,
   });
   // The running notes are a call of their own, one at a time like the tick: the draft they write shows in the meeting's results, so those are refetched too.
-  const notesGate = useRef(createTickGate()).current;
+  const notesGateRef = useRef<ReturnType<typeof createTickGate> | null>(null);
   const notes = useMutation({
-    mutationFn: () => notesGate.run(() => orpc.meetings.liveNotes.call({ meetingId })),
+    mutationFn: () => (notesGateRef.current ??= createTickGate()).run(() => orpc.meetings.liveNotes.call({ meetingId })),
     onSuccess: () => {
       refresh();
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key() });
@@ -179,9 +188,11 @@ function LivePane({ meetingId }: { meetingId: string }) {
   const data = status.data;
   const active = data ? liveActive(data) : false;
   const tickRef = useRef(tick.mutate);
-  tickRef.current = tick.mutate;
   const notesRef = useRef(notes.mutate);
-  notesRef.current = notes.mutate;
+  useEffect(() => {
+    tickRef.current = tick.mutate;
+    notesRef.current = notes.mutate;
+  }, [tick.mutate, notes.mutate]);
   useEffect(() => {
     if (!active) return;
     const id = setInterval(() => tickRef.current(), LIVE_POLL_MS);
