@@ -17,7 +17,7 @@
 --                                 the rule's monthly cap with NUMERIC arithmetic month by month over what the rule's launches still commit. The amount never exceeds the frozen one.
 -- ludy_ads.launch_guard, campaign_draft_guard, launch_activation_problem   replaced: the same functions as 20261123110000, 20261121120000 and 20261123110000, each with one added branch for
 --                                 a launch (or a draft, or an activation) of an automatic boost, judged by the two functions above. The human path is unchanged and is tried when the column is null.
--- The approval policy of ads.autoboost.enable (ads.cap.set's group) is in the ludy_kernel migration 20270430103100_ludy_kernel_approval_policy_ads_autoboost.sql.
+-- The approval policy of ads.autoboost.enable (ads.cap.set's group) is in the ludy_kernel migration 20270430132100_ludy_kernel_approval_policy_ads_autoboost.sql.
 SET LOCAL lock_timeout = '2s';
 
 CREATE TABLE IF NOT EXISTS ludy_ads.ad_autoboost_rule (
