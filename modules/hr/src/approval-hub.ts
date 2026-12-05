@@ -940,6 +940,14 @@ export const approvalsBatchDecide = defineCommand({
       seenKeys.add(key);
     }
 
+    if (!scope.isAdmin && scope.managedDeptIds.size === 0 && scope.delegatedDeptMap.size === 0) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Bạn không có quyền duyệt hoặc ủy quyền duyệt đang hiệu lực cho các yêu cầu này',
+      );
+    }
+
     const profileIds = parsed.items.filter((i) => i.kind === 'profile_change').map((i) => i.id);
     if (profileIds.length > 0) {
       if (!scope.isAdmin) {
