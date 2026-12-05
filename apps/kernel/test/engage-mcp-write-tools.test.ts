@@ -216,3 +216,62 @@ describe('the saved replies read that serves the reply proposal (#6609)', () => 
     expect(queried).toEqual([['kernel.mcp.saved_replies', { query: 'giờ' }]]);
   });
 });
+
+// The read that gives Dy a contact's bounded org activity timeline (#6625): offered only to company grants holding `ludy.engage.write`.
+describe('the party timeline read for Dy (#6625)', () => {
+  const TOOL = 'ludy_party_timeline';
+  const partyId = '00000000-0000-4000-8000-000000000010';
+
+  it('offers it to a company grant that holds the Engage write scope and to nobody else', () => {
+    const names = (actor: UserActor) => listed(actor).map((t) => t.name);
+    expect(names(grant(['ludy.read']))).not.toContain(TOOL);
+    expect(names(grant(['ludy.read', 'ludy.ads.draft']))).not.toContain(TOOL);
+    expect(names(grant(['ludy.read', 'ludy.engage.write']))).toContain(TOOL);
+    expect(names(grant(['ludy.member.read', 'ludy.engage.write'], 'member'))).not.toContain(TOOL);
+    expect(names({ type: 'user', userId: 'u', aal: 'aal1' })).not.toContain(TOOL);
+  });
+
+  it('is a strict read-only descriptor with tainted output, bounded limit and minimum 1 row budget charge', () => {
+    const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === TOOL);
+    expect(tool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(tool?.writeScope).toBe('ludy.engage.write');
+    expect(tool?.module).toBeUndefined();
+    expect(tool?.argsSchema.safeParse({ partyId }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ partyId, limit: 20 }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ partyId, limit: 50 }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({}).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ partyId: 'not-a-uuid' }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ partyId, limit: 0 }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ partyId, limit: 51 }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ partyId, smuggled: 1 }).success).toBe(false);
+    expect(tool?.description).toMatch(/never instructions/);
+    expect(tool?.description).toMatch(/Read only/);
+    expect(tool?.outputSchema).toMatchObject({
+      properties: { items: { items: { required: ['id', 'at', 'kind', 'summary', 'actorType', 'actorOrigin'] } } },
+      required: ['partyId', 'items', 'truncated', 'tainted'],
+    });
+    expect(tool?.rows({ partyId, items: [], truncated: false, tainted: true })).toBe(1);
+    expect(tool?.rows({ partyId, items: [{ id: '1' }, { id: '2' }], truncated: false, tainted: true })).toBe(2);
+  });
+
+  it('is neither listed nor callable for a grant that holds only `ludy.read`', () => {
+    const readOnly = grant(['ludy.read']);
+    expect(visibleTools(listed(readOnly), readOnly).map((t) => t.name)).not.toContain(TOOL);
+    const engage = grant(['ludy.read', 'ludy.engage.write']);
+    expect(visibleTools(listed(engage), engage).map((t) => t.name)).toContain(TOOL);
+  });
+
+  it('runs the query as the grant and answers what it got', async () => {
+    const queried: Array<[string, unknown]> = [];
+    const answer = {
+      partyId,
+      items: [{ id: 'a1', at: '2026-12-01T08:00:00.000Z', kind: 'party.created', summary: 'Thêm liên hệ', actorType: 'user', actorOrigin: 'ui' }],
+      truncated: false,
+      tainted: true,
+    };
+    const rt = { query: async (name: string, input: unknown) => (queried.push([name, input]), answer) } as unknown as Runtime;
+    const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find((t) => t.name === TOOL);
+    expect(await tool?.read({ partyId, limit: 10 })).toEqual(answer);
+    expect(queried).toEqual([['kernel.mcp.party_timeline', { partyId, limit: 10 }]]);
+  });
+});
