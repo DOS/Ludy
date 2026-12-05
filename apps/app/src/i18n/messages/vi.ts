@@ -4289,9 +4289,9 @@ export const vi = {
       issuedInline: 'Cấp: {date}',
       expiresInline: 'Hết hạn: {date}',
       noExpiryLabel: 'Không thời hạn',
-      daysLeftInline: 'Còn {days} ngày',
+      daysLeftInline: 'Còn {days, number} ngày',
       dueTodayInline: 'Hết hạn hôm nay',
-      overdueInline: 'Quá hạn {days} ngày',
+      overdueInline: 'Quá hạn {days, number} ngày',
       lySummaryBtn: '{finance} tóm tắt hồ sơ còn thiếu',
       lyChecklistHeading: 'Việc nhân sự cần bổ sung / xác minh',
       aiStates: {
@@ -5534,9 +5534,9 @@ export const vi = {
       issuedInline: 'Cấp: {date}',
       expiresInline: 'Hết hạn: {date}',
       noExpiryLabel: 'Không thời hạn',
-      daysLeftInline: 'Còn {days} ngày',
+      daysLeftInline: 'Còn {days, number} ngày',
       dueTodayInline: 'Hết hạn hôm nay',
-      overdueInline: 'Quá hạn {days} ngày',
+      overdueInline: 'Quá hạn {days, number} ngày',
       kinds: {
         cccd_id: 'CCCD / CMND',
         degree_certificate: 'Bằng cấp / Chứng chỉ',

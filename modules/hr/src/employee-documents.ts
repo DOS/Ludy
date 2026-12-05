@@ -517,15 +517,16 @@ export const employeeDocumentUpsert = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
-        .execute();
+        .executeTakeFirst();
 
+      const hasFile = nextFileId !== null;
       ctx.audit({
         action: 'update',
         employeeId: existing.employee_id,
         documentId: existing.id,
         documentKind: input.documentKind,
         status: nextStatus,
-        hasFile: nextFileId !== null,
+        hasFile,
         issuedOn: nextIssuedOn,
         expiresOn: nextExpiresOn,
         title: auditValue(DOC_COLS, 'title', nextTitle),
@@ -579,13 +580,14 @@ export const employeeDocumentUpsert = defineCommand({
       })
       .execute();
 
+    const hasFile = fileId !== null;
     ctx.audit({
       action: 'create',
       employeeId: input.employeeId,
       documentId: id,
       documentKind: input.documentKind,
       status,
-      hasFile: fileId !== null,
+      hasFile,
       issuedOn,
       expiresOn,
       title: auditValue(DOC_COLS, 'title', cleanTitle),
@@ -662,7 +664,7 @@ export const employeeDocumentVerify = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
-      .execute();
+      .executeTakeFirst();
 
     ctx.audit({
       documentId: existing.id,
@@ -721,7 +723,7 @@ export const employeeDocumentRevoke = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
-      .execute();
+      .executeTakeFirst();
 
     ctx.audit({
       documentId: existing.id,
@@ -1038,8 +1040,9 @@ export const selfEmployeeDocumentSubmit = defineCommand({
     const expiresOn = input.expiresOn ?? null;
     assertValidDocumentDates(issuedOn, expiresOn);
 
-    const fileId = input.fileId ?? null;
-    await assertFileExistsInOrg(ctx, fileId);
+    if (input.fileId !== undefined) {
+      await assertFileExistsInOrg(ctx, input.fileId);
+    }
 
     const cleanTitle = sanitizeNoEmDash(input.title);
     const cleanIssuer = input.issuer ? sanitizeNoEmDash(input.issuer) : null;
@@ -1065,12 +1068,14 @@ export const selfEmployeeDocumentSubmit = defineCommand({
         );
       }
 
+      const nextFileId = input.fileId === undefined ? existing.file_id : input.fileId;
+
       await ctx.trx
         .updateTable('ludy_hr.employee_document')
         .set({
           document_kind: input.documentKind,
           title: cleanTitle,
-          file_id: fileId,
+          file_id: nextFileId,
           issuer: cleanIssuer,
           issued_on: issuedOn,
           expires_on: expiresOn,
@@ -1079,15 +1084,16 @@ export const selfEmployeeDocumentSubmit = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
-        .execute();
+        .executeTakeFirst();
 
+      const hasFile = nextFileId !== null;
       ctx.audit({
         action: 'self_update',
         employeeId: selfEmp.id,
         documentId: existing.id,
         documentKind: input.documentKind,
         status: 'pending_review',
-        hasFile: fileId !== null,
+        hasFile,
         issuedOn,
         expiresOn,
         title: auditValue(DOC_COLS, 'title', cleanTitle),
@@ -1098,6 +1104,7 @@ export const selfEmployeeDocumentSubmit = defineCommand({
       return { documentId: existing.id, status: 'pending_review' };
     }
 
+    const fileId = input.fileId ?? null;
     const id = randomUUID();
     await ctx.trx
       .insertInto('ludy_hr.employee_document')
@@ -1123,13 +1130,14 @@ export const selfEmployeeDocumentSubmit = defineCommand({
       })
       .execute();
 
+    const hasFile = fileId !== null;
     ctx.audit({
       action: 'self_submit',
       employeeId: selfEmp.id,
       documentId: id,
       documentKind: input.documentKind,
       status: 'pending_review',
-      hasFile: fileId !== null,
+      hasFile,
       issuedOn,
       expiresOn,
       title: auditValue(DOC_COLS, 'title', cleanTitle),

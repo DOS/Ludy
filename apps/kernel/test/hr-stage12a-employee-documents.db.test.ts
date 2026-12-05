@@ -33,6 +33,7 @@ import {
   SUBJECT_WRAP_INFO,
   SubjectVault,
   contentGeneration,
+  fileKey,
   parseVaultKey,
   sha256Hex,
   type BlobStore,
@@ -259,12 +260,16 @@ suite('HR Stage 12A employee document vault & checklist on PostgreSQL 17 (#6670)
 
     // Upload a real file via kernel.file.ingest
     const pdfBytes = Buffer.from('%PDF-1.4\n%test\n', 'utf8');
+    const pdfSha256 = sha256Hex(pdfBytes);
+    const storageKey = fileKey(o.orgId, pdfSha256);
+    const generation = await store.put(storageKey, pdfBytes);
     const ingested = await o.exec<{ fileId: string }>(o.staffA, 'kernel.file.ingest', {
       filename: 'cccd-lan.pdf',
-      mimeType: 'application/pdf',
+      contentType: 'application/pdf',
       sizeBytes: pdfBytes.length,
-      sha256: sha256Hex(pdfBytes),
-      storageKey: `org/${o.orgId}/test/cccd-lan.pdf`,
+      sha256: pdfSha256,
+      storageKey,
+      generation,
       source: 'upload',
     });
 
@@ -319,10 +324,15 @@ suite('HR Stage 12A employee document vault & checklist on PostgreSQL 17 (#6670)
       documentId: selfCccd.documentId,
       documentKind: 'cccd_id',
       title: 'CCCD 12 số cập nhật',
-      fileId: ingested.fileId,
       issuer: 'Cục C06',
       issuedOn: sixMonthsAgo,
     });
+    const afterSelfEdit = await o.query<HrSelfEmployeeDocumentListResult>(
+      o.staffA,
+      'hr.self.employee_document.list',
+      {},
+    );
+    expect(afterSelfEdit.items.find((i) => i.id === selfCccd.documentId)?.fileId).toBe(ingested.fileId);
 
     // Checklist before verify: empA has valid health_check & degree_certificate, pending_review cccd_id, missing tax_commitment_08
     const checklistBefore = await o.query<HrEmployeeDocumentChecklistResult>(

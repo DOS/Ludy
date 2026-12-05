@@ -4288,9 +4288,9 @@ export const en = {
       issuedInline: 'Issued: {date}',
       expiresInline: 'Expires: {date}',
       noExpiryLabel: 'No expiry',
-      daysLeftInline: '{days} day(s) left',
+      daysLeftInline: '{days, number} day(s) left',
       dueTodayInline: 'Expires today',
-      overdueInline: '{days} day(s) overdue',
+      overdueInline: '{days, number} day(s) overdue',
       lySummaryBtn: '{finance} document gap summary',
       lyChecklistHeading: 'Onboarding document follow-up checklist',
       aiStates: {
@@ -5533,9 +5533,9 @@ export const en = {
       issuedInline: 'Issued: {date}',
       expiresInline: 'Expires: {date}',
       noExpiryLabel: 'No expiry',
-      daysLeftInline: '{days} day(s) left',
+      daysLeftInline: '{days, number} day(s) left',
       dueTodayInline: 'Expires today',
-      overdueInline: '{days} day(s) overdue',
+      overdueInline: '{days, number} day(s) overdue',
       kinds: {
         cccd_id: 'CCCD / National ID',
         degree_certificate: 'Degree / Certificate',

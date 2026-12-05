@@ -734,13 +734,13 @@ export function HrEmployeeDocumentsWorkspace({
                       label={t(`expiryStates.${item.expiryState}`)}
                       overdueText={
                         item.daysRemaining !== null && item.daysRemaining < 0
-                          ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) })
+                          ? t('overdueInline', { days: Math.abs(item.daysRemaining) })
                           : null
                       }
                       dueTodayText={t('dueTodayInline')}
                       daysLeftText={
                         item.daysRemaining !== null && item.daysRemaining > 0
-                          ? t('daysLeftInline', { days: String(item.daysRemaining) })
+                          ? t('daysLeftInline', { days: item.daysRemaining })
                           : null
                       }
                     />
@@ -983,13 +983,13 @@ export function HrEmployeeDocumentsPanel({
                   label={t(`expiryStates.${item.expiryState}`)}
                   overdueText={
                     item.daysRemaining !== null && item.daysRemaining < 0
-                      ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) })
+                      ? t('overdueInline', { days: Math.abs(item.daysRemaining) })
                       : null
                   }
                   dueTodayText={t('dueTodayInline')}
                   daysLeftText={
                     item.daysRemaining !== null && item.daysRemaining > 0
-                      ? t('daysLeftInline', { days: String(item.daysRemaining) })
+                      ? t('daysLeftInline', { days: item.daysRemaining })
                       : null
                   }
                 />
@@ -1391,13 +1391,13 @@ export function HrSelfEmployeeDocumentsCard() {
                       label={t(`expiryStates.${item.expiryState}`)}
                       overdueText={
                         item.daysRemaining !== null && item.daysRemaining < 0
-                          ? t('overdueInline', { days: String(Math.abs(item.daysRemaining)) })
+                          ? t('overdueInline', { days: Math.abs(item.daysRemaining) })
                           : null
                       }
                       dueTodayText={t('dueTodayInline')}
                       daysLeftText={
                         item.daysRemaining !== null && item.daysRemaining > 0
-                          ? t('daysLeftInline', { days: String(item.daysRemaining) })
+                          ? t('daysLeftInline', { days: item.daysRemaining })
                           : null
                       }
                     />
