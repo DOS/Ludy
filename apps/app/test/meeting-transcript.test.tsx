@@ -26,7 +26,15 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') {
+          return () => ({
+            queryKey: path,
+            queryFn: () => {
+              const cached = client.current.getQueryData(path);
+              return cached !== undefined ? Promise.resolve(cached) : Promise.reject(new Error('not fetched'));
+            },
+          });
+        }
         if (prop === 'call') {
           return async (input?: unknown) => {
             const key = path.join('.');
@@ -295,6 +303,7 @@ describe('MeetingTranscript row memoization and hoisted edit mutation (#6546)', 
       ],
     });
     client.current.setQueryData(['meetings', 'transcript', 'status'], { meetingId: 'm1', enabled: false, state: 'none', runId: null, errorCode: null });
+    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates'], { candidates: [], truncated: false });
     client.current.setQueryData(['meetings', 'highlight', 'list'], { highlights: [] });
     client.current.setQueryData(['meetings', 'translation', 'transcriptStatus'], { enabled: false, state: 'none', to: 'en', done: 0, total: 0, remaining: 0, errorCode: null });
     client.current.setQueryData(['meetings', 'translation', 'transcriptGet'], { meetingId: 'm1', to: 'en', parts: [] });
@@ -380,7 +389,7 @@ describe('SpeakerMergeBar and adjacent line merge UI (#6565 Slice 1)', () => {
 
     const htmlVi = render(draft, 'vi');
     expect(htmlVi).toContain('data-testid="speaker-merge-bar"');
-    expect(htmlVi).toContain(viMessages.meetings.transcript.speakers.title);
+    expect(htmlVi.replace(/&amp;/g, '&')).toContain(viMessages.meetings.transcript.speakers.title);
     expect(htmlVi).toContain('Chị Hương (Khách)');
     expect(htmlVi).toContain('Trần Thị Lan');
     expect(htmlVi.match(/data-testid="transcript-merge-up"/g)).toHaveLength(2);
@@ -388,7 +397,7 @@ describe('SpeakerMergeBar and adjacent line merge UI (#6565 Slice 1)', () => {
     expect(htmlVi).toContain('max-md:min-h-11');
 
     const htmlEn = render(draft, 'en');
-    expect(htmlEn).toContain(en.meetings.transcript.speakers.title);
+    expect(htmlEn.replace(/&amp;/g, '&')).toContain(en.meetings.transcript.speakers.title);
     expect(htmlEn).toContain(en.meetings.transcript.mergeUp);
 
     // Non-recorder / published transcripts must not render speaker rename or merge controls.
@@ -425,6 +434,7 @@ describe('SpeakerMergeBar and adjacent line merge UI (#6565 Slice 1)', () => {
       { id: 'l1', meetingId: 'm1', kind: 'party', targetId: 'p1', label: 'Chị Hương', createdBy: 'u1', createdAt: '2026-12-01T00:00:00Z' },
     ]);
     client.current.setQueryData(['meetings', 'transcript', 'status'], { meetingId: 'm1', enabled: false, state: 'none', runId: null, errorCode: null });
+    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates'], { candidates: [], truncated: false });
     client.current.setQueryData(['meetings', 'highlight', 'list'], { highlights: [] });
     client.current.setQueryData(['meetings', 'translation', 'transcriptStatus'], { enabled: false, state: 'none', to: 'en', done: 0, total: 0, remaining: 0, errorCode: null });
     client.current.setQueryData(['meetings', 'translation', 'transcriptGet'], { meetingId: 'm1', to: 'en', parts: [] });
@@ -477,9 +487,9 @@ describe('SpeakerMergeBar and adjacent line merge UI (#6565 Slice 1)', () => {
       setter?.call(guestInput, 'Khách mời Tuấn');
       guestInput?.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
     });
-    const form = guestInput?.parentNode?.parentNode;
+    const form = guestInput?.closest('form');
     await act(async () => {
-      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true, preventDefault: () => undefined });
+      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
     expect(client.nameSpeakerCalls).toHaveLength(3);
     expect(client.nameSpeakerCalls[2]).toEqual({ meetingId: 'm1', label: 'Người nói 2', name: 'Khách mời Tuấn' });
