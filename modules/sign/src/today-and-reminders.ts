@@ -355,8 +355,8 @@ export const signToday = defineQuery({
         'updated_at',
         sql<boolean>`(${isCountersignReadyExpr})`.as('is_countersign_ready'),
         sql<boolean>`(${isApprovalWaitingExpr})`.as('is_approval_waiting'),
-        sql<number | null>`CASE WHEN (${isStalledExpr}) THEN (SELECT MAX(s.auto_reminder_count) FROM ludy_sign.signer s WHERE ${stalledDueSignerSql}) ELSE NULL END`.as('stalled_reminder_count'),
-        sql<Date | null>`CASE WHEN (${isStalledExpr}) THEN (SELECT MIN(s.last_auto_reminded_at) FROM ludy_sign.signer s WHERE ${stalledDueSignerSql}) ELSE NULL END`.as('stalled_last_reminded_at'),
+        sql<number | null>`CASE WHEN (${isStalledExpr}) THEN (SELECT s.auto_reminder_count FROM ludy_sign.signer s WHERE ${stalledDueSignerSql} ORDER BY s.auto_reminder_count DESC, s.last_auto_reminded_at ASC, s.id ASC LIMIT 1) ELSE NULL END`.as('stalled_reminder_count'),
+        sql<Date | null>`CASE WHEN (${isStalledExpr}) THEN (SELECT s.last_auto_reminded_at FROM ludy_sign.signer s WHERE ${stalledDueSignerSql} ORDER BY s.auto_reminder_count DESC, s.last_auto_reminded_at ASC, s.id ASC LIMIT 1) ELSE NULL END`.as('stalled_last_reminded_at'),
       ])
       .orderBy(
         sql`CASE WHEN status = 'declined' THEN 0 WHEN (${isCountersignReadyExpr}) OR (${isApprovalWaitingExpr}) OR (${isApprovalChangesExpr}) THEN 1 WHEN (${isExpiringSoonExpr}) OR (${isApprovalReadyExpr}) THEN 2 ELSE 3 END ASC`,
@@ -905,7 +905,7 @@ export const envelopeCadenceRemindSweep = defineCommand({
                 )
               )
             )
-            AND pg_catalog.greatest(
+            AND GREATEST(
               COALESCE(e.sent_at, e.created_at),
               s.token_last_reminded_at,
               s.pre_expiry_reminded_at,

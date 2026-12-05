@@ -1835,21 +1835,24 @@ export const bulkSendProcessRecipient = defineCommand({
         ? (batch.template_snapshot_json as { reminderDefaults?: Partial<EnvelopeReminderCadenceDefaults> })
         : null;
     const snapDefaults = rawSnap?.reminderDefaults;
-    const reminderDefaults: EnvelopeReminderCadenceDefaults = snapDefaults?.auto_remind_cadence_enabled
-      ? {
-          auto_remind_cadence_enabled: true,
-          reminder_first_days: snapDefaults.reminder_first_days ?? 3,
-          reminder_repeat_days: snapDefaults.reminder_repeat_days ?? 3,
-          reminder_max_count: snapDefaults.reminder_max_count ?? 3,
-          reminder_custom_note: snapDefaults.reminder_custom_note ?? null,
-        }
-      : {
-          auto_remind_cadence_enabled: false,
-          reminder_first_days: 3,
-          reminder_repeat_days: 3,
-          reminder_max_count: 3,
-          reminder_custom_note: null,
-        };
+    const reminderDefaults: EnvelopeReminderCadenceDefaults =
+      snapDefaults === undefined
+        ? await readOrgReminderDefaults(ctx.trx, ctx.orgId)
+        : snapDefaults?.auto_remind_cadence_enabled
+          ? {
+              auto_remind_cadence_enabled: true,
+              reminder_first_days: snapDefaults.reminder_first_days ?? 3,
+              reminder_repeat_days: snapDefaults.reminder_repeat_days ?? 3,
+              reminder_max_count: snapDefaults.reminder_max_count ?? 3,
+              reminder_custom_note: snapDefaults.reminder_custom_note ?? null,
+            }
+          : {
+              auto_remind_cadence_enabled: false,
+              reminder_first_days: 3,
+              reminder_repeat_days: 3,
+              reminder_max_count: 3,
+              reminder_custom_note: null,
+            };
 
     const env = await insertEnvelopeGuardingProjectAcceptance('standalone', () =>
       ctx.trx

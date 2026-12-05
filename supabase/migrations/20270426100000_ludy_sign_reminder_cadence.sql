@@ -1078,7 +1078,7 @@ BEGIN
             )
           )
         )
-        AND pg_catalog.greatest(
+        AND GREATEST(
           COALESCE(e.sent_at, e.created_at),
           s.token_last_reminded_at,
           s.pre_expiry_reminded_at,

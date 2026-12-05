@@ -828,6 +828,50 @@ suite('eSign Slice 11a auto-reminder cadence, sweep, custom remind & Today stall
     );
     expect(todayOwnerAfterHr.map((i) => i.id)).toContain(`stalled:${hrEnv.envelopeId}`);
 
+    // Parallel stalled signers: count and days must come from the SAME highest-count / earliest-reminded signer.
+    const multiStalled = await createInspectedEnvelope({
+      actorUserId: ownerA,
+      orgId: orgA,
+      title: 'Correlated Stalled Signers',
+      routingMode: 'parallel',
+      signers: [
+        { roleLabel: 'Ben A', name: 'Parallel One', email: 'pone@example.com' },
+        { roleLabel: 'Ben B', name: 'Parallel Two', email: 'ptwo@example.com' },
+      ],
+    });
+    await runtime.execute(
+      'sign.envelope.reminder_schedule_set',
+      {
+        envelopeId: multiStalled.envelopeId,
+        autoRemindCadenceEnabled: true,
+        reminderFirstDays: 1,
+        reminderRepeatDays: 1,
+        reminderMaxCount: 2,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await adminReplica(
+      `UPDATE ludy_sign.signer SET auto_reminder_count = 3, last_auto_reminded_at = $2::timestamptz WHERE org_id = $1::uuid AND id = $3::uuid`,
+      [orgA, new Date(stalledNow.getTime() - 48 * HOUR_MS).toISOString(), multiStalled.signerIds[0]!],
+    );
+    await adminReplica(
+      `UPDATE ludy_sign.signer SET auto_reminder_count = 2, last_auto_reminded_at = $2::timestamptz WHERE org_id = $1::uuid AND id = $3::uuid`,
+      [orgA, new Date(stalledNow.getTime() - 72 * HOUR_MS).toISOString(), multiStalled.signerIds[1]!],
+    );
+    const todayCorrelated = await runtime.query<TodayItem[]>(
+      'sign.today',
+      { now: stalledNow.toISOString() },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(todayCorrelated).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: `stalled:${multiStalled.envelopeId}`,
+          title: { key: 'sign.envelopeStalledAfterReminders', params: { count: 3, days: 2 } },
+        }),
+      ]),
+    );
+
     // Verify hash chain integrity on envelope.
     const verify = await runtime.query<{ valid: boolean }>(
       'sign.envelope.verify',

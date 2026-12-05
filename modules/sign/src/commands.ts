@@ -2073,8 +2073,6 @@ export const envelopeRemind = defineCommand({
   writes: [tableWrite(signManifest.tables, 'ludy_sign', 'signer', ['token_last_reminded_at', 'updated_at']), SIGNING_EVENT_WRITE, MAIL_MESSAGE_WRITE],
   handler: async (ctx, input) => {
     const userId = userOf(ctx);
-    const customSubject = normalizeSignReminderText(input.subject, SIGN_REMIND_SUBJECT_MAX, 'Reminder subject');
-    const customMessage = normalizeSignReminderText(input.message, SIGN_REMIND_MESSAGE_MAX, 'Reminder message');
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
     if (row.status !== 'sent' && row.status !== 'in_progress') {
@@ -2083,6 +2081,8 @@ export const envelopeRemind = defineCommand({
     if (row.expires_at !== null && new Date(row.expires_at).getTime() <= ctx.now.getTime()) {
       throw new DomainError('SIGN_ENVELOPE_EXPIRED', 409, 'Envelope has expired');
     }
+    const customSubject = normalizeSignReminderText(input.subject, SIGN_REMIND_SUBJECT_MAX, 'Reminder subject');
+    const customMessage = normalizeSignReminderText(input.message, SIGN_REMIND_MESSAGE_MAX, 'Reminder message');
 
     let query = ctx.trx
       .selectFrom('ludy_sign.signer')
