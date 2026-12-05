@@ -2463,6 +2463,158 @@ export const zProjectIssueTriageSuggestResult = z.strictObject({
 });
 export type ProjectIssueTriageSuggestResult = z.infer<typeof zProjectIssueTriageSuggestResult>;
 
+// --- Wave 12 Slice 2 (#6487, ADR-0065 section D2): Delivery Pro Analytics & Vy Delivery Insights ---
+
+export const PROJECT_DELIVERY_ANALYTICS_WINDOW_DEFAULT = 12;
+export const PROJECT_DELIVERY_ANALYTICS_WINDOW_MAX = 24;
+export const PROJECT_DELIVERY_STALLED_PR_DAYS = 7;
+
+export const PROJECT_DELIVERY_INSIGHTS_STATES = [
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'refused',
+  'failed',
+  'empty',
+  'forbidden',
+] as const;
+export type ProjectDeliveryInsightsState = (typeof PROJECT_DELIVERY_INSIGHTS_STATES)[number];
+
+export const PROJECT_DELIVERY_INSIGHTS_RISK_LIMIT = 5;
+export const PROJECT_DELIVERY_INSIGHTS_BOTTLENECK_LIMIT = 5;
+export const PROJECT_DELIVERY_INSIGHTS_TASK_SAMPLE_LIMIT = 15;
+export const PROJECT_DELIVERY_INSIGHTS_PR_SAMPLE_LIMIT = 10;
+export const PROJECT_DELIVERY_INSIGHTS_LINE_MAX = 400;
+export const PROJECT_DELIVERY_INSIGHTS_SUMMARY_MAX = 1200;
+export const PROJECT_DELIVERY_INSIGHTS_NOTE_TITLE_MAX = 200;
+export const PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX = 8000;
+
+export const zProjectDeliveryAnalyticsInput = z.strictObject({
+  projectId: zId,
+  cycleId: zId.optional(),
+  windowCycles: z.number().int().min(1).max(PROJECT_DELIVERY_ANALYTICS_WINDOW_MAX).optional(),
+});
+export type ProjectDeliveryAnalyticsInput = z.infer<typeof zProjectDeliveryAnalyticsInput>;
+
+export const zProjectDeliveryScopeCreep = z.strictObject({
+  committedTasks: z.number().int().nonnegative(),
+  committedPoints: z.number().int().nonnegative(),
+  addedMidSprintTasks: z.number().int().nonnegative(),
+  addedMidSprintPoints: z.number().int().nonnegative(),
+  removedTasks: z.number().int().nonnegative(),
+  removedPoints: z.number().int().nonnegative(),
+  carriedOverTasks: z.number().int().nonnegative(),
+  carriedOverPoints: z.number().int().nonnegative(),
+});
+export type ProjectDeliveryScopeCreep = z.infer<typeof zProjectDeliveryScopeCreep>;
+
+export const zProjectDeliveryPredictabilityPoint = z.strictObject({
+  cycleId: zId,
+  number: z.number().int().positive(),
+  name: z.string(),
+  committedPoints: z.number().int().nonnegative(),
+  completedPoints: z.number().int().nonnegative(),
+  committedTasks: z.number().int().nonnegative(),
+  completedTasks: z.number().int().nonnegative(),
+  ratioPct: z.number().nonnegative(),
+});
+export type ProjectDeliveryPredictabilityPoint = z.infer<typeof zProjectDeliveryPredictabilityPoint>;
+
+export const zProjectDeliveryPredictability = z.strictObject({
+  cycles: z.array(zProjectDeliveryPredictabilityPoint),
+  averagePredictabilityPct: z.number().nonnegative(),
+});
+export type ProjectDeliveryPredictability = z.infer<typeof zProjectDeliveryPredictability>;
+
+export const zProjectDeliveryLeadTime = z.strictObject({
+  completedCount: z.number().int().nonnegative(),
+  medianHours: z.number().nonnegative().nullable(),
+  p75Hours: z.number().nonnegative().nullable(),
+});
+export type ProjectDeliveryLeadTime = z.infer<typeof zProjectDeliveryLeadTime>;
+
+export const zProjectDeliveryPriorityBucket = z.strictObject({
+  priority: zProjectTaskPriority,
+  totalCount: z.number().int().nonnegative(),
+  openCount: z.number().int().nonnegative(),
+  doneCount: z.number().int().nonnegative(),
+  totalPoints: z.number().int().nonnegative(),
+});
+export type ProjectDeliveryPriorityBucket = z.infer<typeof zProjectDeliveryPriorityBucket>;
+
+export const zProjectDeliveryIssueTypeBucket = z.strictObject({
+  issueType: zProjectTaskIssueType,
+  totalCount: z.number().int().nonnegative(),
+  openCount: z.number().int().nonnegative(),
+  doneCount: z.number().int().nonnegative(),
+  totalPoints: z.number().int().nonnegative(),
+});
+export type ProjectDeliveryIssueTypeBucket = z.infer<typeof zProjectDeliveryIssueTypeBucket>;
+
+export const zProjectDeliveryMilestoneBucket = z.strictObject({
+  milestoneId: zId.nullable(),
+  name: z.string(),
+  status: zProjectMilestoneStatus.nullable(),
+  targetOn: zLocalDate.nullable(),
+  totalCount: z.number().int().nonnegative(),
+  openCount: z.number().int().nonnegative(),
+  doneCount: z.number().int().nonnegative(),
+  totalPoints: z.number().int().nonnegative(),
+});
+export type ProjectDeliveryMilestoneBucket = z.infer<typeof zProjectDeliveryMilestoneBucket>;
+
+export const zProjectDeliveryDistribution = z.strictObject({
+  byPriority: z.array(zProjectDeliveryPriorityBucket),
+  byIssueType: z.array(zProjectDeliveryIssueTypeBucket),
+  byMilestone: z.array(zProjectDeliveryMilestoneBucket),
+  overdueCount: z.number().int().nonnegative(),
+  blockedCount: z.number().int().nonnegative(),
+  stalledPrCount: z.number().int().nonnegative(),
+});
+export type ProjectDeliveryDistribution = z.infer<typeof zProjectDeliveryDistribution>;
+
+export const zProjectDeliveryAnalytics = z.strictObject({
+  projectId: zId,
+  projectName: z.string(),
+  projectStatus: zProjectStatus,
+  cyclesEnabled: z.boolean(),
+  pointsEnabled: z.boolean(),
+  windowCycles: z.number().int().min(1).max(PROJECT_DELIVERY_ANALYTICS_WINDOW_MAX),
+  selectedCycle: zProjectCycle.nullable(),
+  burndown: z.array(zProjectCycleBurndownPoint),
+  velocity: z.array(zProjectCycleVelocityPoint),
+  averageVelocityTasks: z.number().nonnegative(),
+  averageVelocityPoints: z.number().nonnegative(),
+  scopeCreep: zProjectDeliveryScopeCreep,
+  predictability: zProjectDeliveryPredictability,
+  leadTime: zProjectDeliveryLeadTime,
+  distribution: zProjectDeliveryDistribution,
+  hiddenByEntityCount: z.number().int().nonnegative(),
+});
+export type ProjectDeliveryAnalytics = z.infer<typeof zProjectDeliveryAnalytics>;
+
+export const zProjectDeliveryInsightsInput = z.strictObject({
+  projectId: zId,
+  cycleId: zId.optional(),
+  windowCycles: z.number().int().min(1).max(PROJECT_DELIVERY_ANALYTICS_WINDOW_MAX).optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectDeliveryInsightsInput = z.infer<typeof zProjectDeliveryInsightsInput>;
+
+export const zProjectDeliveryInsightsResult = z.strictObject({
+  ai: z.enum(PROJECT_DELIVERY_INSIGHTS_STATES),
+  status: z.enum(PROJECT_DELIVERY_INSIGHTS_STATES),
+  summary: z.string().max(PROJECT_DELIVERY_INSIGHTS_SUMMARY_MAX).nullable(),
+  risks: z.array(z.string().max(PROJECT_DELIVERY_INSIGHTS_LINE_MAX)).max(PROJECT_DELIVERY_INSIGHTS_RISK_LIMIT),
+  bottlenecks: z.array(z.string().max(PROJECT_DELIVERY_INSIGHTS_LINE_MAX)).max(PROJECT_DELIVERY_INSIGHTS_BOTTLENECK_LIMIT),
+  retroSummary: z.string().max(PROJECT_DELIVERY_INSIGHTS_SUMMARY_MAX).nullable(),
+  suggestedNoteTitle: z.string().max(PROJECT_DELIVERY_INSIGHTS_NOTE_TITLE_MAX).nullable(),
+  suggestedNoteBody: z.string().max(PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX).nullable(),
+});
+export type ProjectDeliveryInsightsResult = z.infer<typeof zProjectDeliveryInsightsResult>;
+
 // --- Wave 12 Slice 1 (#6486, parent #6483, ADR-0065): Project-Scoped Saved Views & Atomic Bulk Actions ---
 
 export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
