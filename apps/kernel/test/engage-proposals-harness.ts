@@ -50,7 +50,8 @@ export interface Harness {
   stop: () => Promise<void>;
 }
 
-export async function startHarness(prefix: string): Promise<Harness> {
+// `extra` adds the commands and queries of a module the proposals of a test reach (the Email twin runs `email.campaign.schedule`); the other tests register what they always did.
+export async function startHarness(prefix: string, extra: Partial<Parameters<Runtime['register']>[0]> = {}): Promise<Harness> {
   if (!ADMIN) throw new Error('LUDY_TEST_ADMIN_URL / CROVE_TEST_ADMIN_URL is not set');
   const dbName = `ludy_test_${prefix}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const root = new pg.Client({ connectionString: ADMIN });
@@ -72,8 +73,8 @@ export async function startHarness(prefix: string): Promise<Harness> {
   w.password = 'test-worker-pw';
   const workerPool = createPool({ connectionString: w.toString(), max: 2 });
   const registered = {
-    commands: [...kernelCommands, ...socialCommands, ...crmCommands, ...adsCommands],
-    queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...crmQueries, ...adsQueries],
+    commands: [...kernelCommands, ...socialCommands, ...crmCommands, ...adsCommands, ...(extra.commands ?? [])],
+    queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...crmQueries, ...adsQueries, ...(extra.queries ?? [])],
   };
   const workerDb = createDb(workerPool);
   const worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registered);

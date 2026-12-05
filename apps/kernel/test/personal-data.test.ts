@@ -186,6 +186,7 @@ describe('personal-data registry: payroll people (#2530)', () => {
       'ludy_finance.supplier_bank_account.number_sealed',
       'ludy_hr.dependent_request.national_id_sealed',
       'ludy_hr.dependent_request.tax_code_sealed',
+      'ludy_hr.employee_profile_change_request.proposed_bank_account_sealed',
       'ludy_hr.onboarding_submission.bank_account_sealed',
       'ludy_hr.onboarding_submission.insurance_number_sealed',
       'ludy_hr.onboarding_submission.national_id_sealed',

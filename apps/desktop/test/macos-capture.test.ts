@@ -319,7 +319,7 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
       });
       expect(enPrompt.ok).toBe(false);
       expect(enPrompt.systemFallbackRequired).toBe(true);
-      expect(enPrompt.error).toContain('Per-app audio capture is not supported on macOS yet');
+      expect(enPrompt.error).toContain('Trên macOS, Ludy chưa tách riêng âm thanh từng ứng dụng');
       expect(newViews.at(-1)?.systemFallbackRequired).toBe(true);
 
       const viPrompt = await newMacController.startCapture({
@@ -452,6 +452,7 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
       const consentClosed: number[] = [];
       const trayStates: Array<Record<string, unknown>> = [];
       let createMeetingCalls = 0;
+      const cleanupCalls: Array<{ url: string; body: unknown }> = [];
 
       const controller = createCaptureController({
         capture: mod,
@@ -472,9 +473,14 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
           updatePill: () => undefined,
           hidePill: () => undefined,
         },
-        fetch: async () => {
-          createMeetingCalls += 1;
-          return new Response(JSON.stringify({ meetingId: 'm-cancelled' }), { status: 200 });
+        fetch: async (url, init) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) {
+            createMeetingCalls += 1;
+            return new Response(JSON.stringify({ json: { meetingId: 'm-cancelled' } }), { status: 200 });
+          }
+          cleanupCalls.push({ url: u, body: init?.body ? JSON.parse(String(init.body)) : null });
+          return new Response(JSON.stringify({ json: { open: true } }), { status: 200 });
         },
       });
 
@@ -505,7 +511,9 @@ describe('macOS Core Audio capture gating, silent-permission warning, and win32 
       await Promise.resolve();
 
       expect(h.startConfigs).toHaveLength(0);
-      expect(createMeetingCalls).toBe(0);
+      expect(createMeetingCalls).toBe(1);
+      expect(cleanupCalls.some((c) => c.url.endsWith('/api/rpc/meetings/captureHeartbeat') && JSON.stringify(c.body).includes('"end":true'))).toBe(true);
+      expect(cleanupCalls.some((c) => c.url.endsWith('/api/rpc/meetings/recordingStopped'))).toBe(true);
       expect(pillShown).toHaveLength(0);
       expect(h.counts().disarmed).toBe(h.counts().armed);
       expect(controller.phase()).toBe('idle');

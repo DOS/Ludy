@@ -193,8 +193,11 @@ describe('the deal of a booking on the Lịch hẹn screen (#3103)', () => {
     expect(html).toContain('Liên kết');
   });
 
-  it('shows nothing for a booking with no deal and no suggestion', () => {
-    expect(cell(booking('00000000-0000-4000-8000-000000000071', { deal: null }))).toBe('');
+  it('offers the manual deal picker when a booking has no deal and no suggestion (#6613)', () => {
+    const html = cell(booking('00000000-0000-4000-8000-000000000071', { deal: null }));
+    expect(count(html, 'data-testid="booking-deal-pick-open"')).toBe(1);
+    expect(html).toContain('Liên kết cơ hội');
+    expect(count(html, 'data-testid="booking-deal-suggestion"')).toBe(0);
   });
 });
 

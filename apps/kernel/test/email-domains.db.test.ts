@@ -500,4 +500,92 @@ suite('email sender domains on PostgreSQL (#540)', () => {
       configureEmail({ spfInclude: null, deploymentFrom: 'Ludy <noreply@ludy.test>' });
     }
   });
+
+  it('notifies org owners and admins once per domain per day when a verified domain turns failing (#6612)', async () => {
+    const owner = await newOwner('alert-owner');
+    const otherOrg = await newOwner('alert-other');
+    const adminUser = await (async () => {
+      const tag = `alert-admin-${randomUUID().slice(0, 8)}`;
+      const userId = await upsertIdentity(createDb(pool), { issuer: 'test', subject: tag, email: `${tag}@example.com`, name: null });
+      await admin('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [owner.orgId, userId, 'admin']);
+      // Required notification: still delivered even if the admin muted this kind.
+      await admin('INSERT INTO ludy_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, $3)', [owner.orgId, userId, 'email.domain_failing']);
+      return userId;
+    })();
+    const memberUser = await (async () => {
+      const tag = `alert-member-${randomUUID().slice(0, 8)}`;
+      const userId = await upsertIdentity(createDb(pool), { issuer: 'test', subject: tag, email: `${tag}@example.com`, name: null });
+      await admin('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [owner.orgId, userId, 'member']);
+      return userId;
+    })();
+    const viewerUser = await (async () => {
+      const tag = `alert-viewer-${randomUUID().slice(0, 8)}`;
+      const userId = await upsertIdentity(createDb(pool), { issuer: 'test', subject: tag, email: `${tag}@example.com`, name: null });
+      await admin('INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)', [owner.orgId, userId, 'viewer']);
+      return userId;
+    })();
+
+    const noticesFor = (orgId: string, subjectId: string) =>
+      admin<{ user_id: string; kind: string; dedupe_key: string; subject_type: string; subject_id: string; detail: Record<string, string> }>(
+        `SELECT user_id, kind, dedupe_key, subject_type, subject_id, detail
+         FROM ludy_kernel.notification
+         WHERE org_id = $1 AND kind = 'email.domain_failing' AND subject_id = $2
+         ORDER BY user_id`,
+        [orgId, subjectId],
+      );
+
+    // 1. A pending domain that fails DNS stays pending and stays silent.
+    const pendingDomain = await add(owner, 'alert-pending.vn');
+    expect((await record(owner, pendingDomain.id, BAD)).status).toBe('pending');
+    expect(await noticesFor(owner.orgId, pendingDomain.id)).toHaveLength(0);
+
+    // 2. A verified domain turning failing due to DNS mismatch notifies every owner and admin, skips member/viewer/other org, and leaks zero secrets.
+    const mismatchDomain = await add(owner, 'alert-mismatch.vn');
+    expect((await record(owner, mismatchDomain.id, GOOD)).status).toBe('verified');
+    expect((await record(owner, mismatchDomain.id, BAD)).status).toBe('failing');
+
+    const mismatchNotices = await noticesFor(owner.orgId, mismatchDomain.id);
+    expect(mismatchNotices.map((n) => n.user_id).sort()).toEqual([owner.userId, adminUser].sort());
+    expect(mismatchNotices.every((n) => n.user_id !== memberUser && n.user_id !== viewerUser && n.user_id !== otherOrg.userId)).toBe(true);
+    for (const notice of mismatchNotices) {
+      expect(notice.subject_type).toBe('email.sender_domain');
+      expect(notice.subject_id).toBe(mismatchDomain.id);
+      expect(notice.detail).toEqual({ domain: 'alert-mismatch.vn', reason: 'dns_mismatch' });
+    }
+    const verifyValue = mismatchDomain.records.find((r) => r.purpose === 'verify')?.value ?? '';
+    const serialized = JSON.stringify(mismatchNotices);
+    expect(serialized).not.toContain('PRIVATE KEY');
+    if (verifyValue) expect(serialized).not.toContain(verifyValue);
+    expect(await admin('SELECT 1 FROM ludy_kernel.notification WHERE org_id = $1 AND kind = $2', [otherOrg.orgId, 'email.domain_failing'])).toHaveLength(0);
+
+    // 3. Repeat checks while failing and re-failing on the same UTC day do not create duplicates.
+    expect((await record(owner, mismatchDomain.id, BAD)).status).toBe('failing');
+    expect(await noticesFor(owner.orgId, mismatchDomain.id)).toHaveLength(2);
+    expect((await record(owner, mismatchDomain.id, GOOD)).status).toBe('verified');
+    expect((await record(owner, mismatchDomain.id, BAD)).status).toBe('failing');
+    expect(await noticesFor(owner.orgId, mismatchDomain.id)).toHaveLength(2);
+
+    // 4. Prolonged DNS unavailability (>= 24h) moving a verified domain to failing notifies with reason 'dns_unavailable'.
+    const outageDomain = await add(owner, 'alert-outage.vn');
+    expect((await record(owner, outageDomain.id, GOOD)).status).toBe('verified');
+    const UNAVAIL = { txtOk: false, spfOk: false, dkimOk: false, dmarcPresent: false, unavailable: true };
+    expect((await record(owner, outageDomain.id, UNAVAIL)).status).toBe('verified');
+    expect(await noticesFor(owner.orgId, outageDomain.id)).toHaveLength(0);
+
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      await client.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+      await client.query(`UPDATE ludy_email.sender_domain SET unavailable_since = now() - interval '25 hours' WHERE id = $1`, [outageDomain.id]);
+      await client.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+    } finally {
+      await client.end();
+    }
+    expect((await record(owner, outageDomain.id, UNAVAIL)).status).toBe('failing');
+    const outageNotices = await noticesFor(owner.orgId, outageDomain.id);
+    expect(outageNotices.map((n) => n.user_id).sort()).toEqual([owner.userId, adminUser].sort());
+    for (const notice of outageNotices) {
+      expect(notice.detail).toEqual({ domain: 'alert-outage.vn', reason: 'dns_unavailable' });
+    }
+  });
 });

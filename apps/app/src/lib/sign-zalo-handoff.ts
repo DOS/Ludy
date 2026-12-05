@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure deterministic helpers for eSign Zalo OA Engage composer handoff (#4720).
+// Pure deterministic helpers for eSign Zalo OA Engage composer handoff (#4720, #6593).
 // Zero React imports, zero LLM calls, and strict exclusion of confidential hr_contract and meeting_minutes envelopes.
 import { CONVERSATION_PROVIDER_RULES, hasNamePlaceholder } from '@ludy/kernel-contract';
 
 export const SIGN_ZALO_PROVIDER = 'zalo_oa';
 export const SIGN_ZALO_DRAFT_MAX: number = CONVERSATION_PROVIDER_RULES.zalo_oa?.replyMax ?? 2000;
 export const SIGN_ZALO_THREADS_MAX = 15;
+
+export type SignZaloHandoffMode = 'invite' | 'remind' | 'completed';
 
 export function isConfidentialSignSourceKind(sourceKind: string): boolean {
   return sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes';
@@ -20,15 +22,20 @@ export function getEligibleSignZaloSigners<T extends { signerRole: string; statu
 export function canOfferSignZaloHandoff(input: {
   sourceKind: string;
   status: string;
+  sealStatus?: string | null | undefined;
   expiresAt?: string | null | undefined;
   signers: readonly { signerRole: string; status: string }[];
   canManageLinks?: boolean | undefined;
   socialInstalled?: boolean | undefined;
+  zaloRemindEnabled?: boolean | undefined;
   now?: number | undefined;
 }): boolean {
   if (input.socialInstalled === false) return false;
   if (input.canManageLinks === false) return false;
   if (isConfidentialSignSourceKind(input.sourceKind)) return false;
+  if (input.status === 'completed') {
+    return input.sealStatus === 'sealed' && input.zaloRemindEnabled !== false;
+  }
   if (input.status !== 'sent' && input.status !== 'in_progress') return false;
   if (input.expiresAt) {
     const expiresMs = Date.parse(input.expiresAt);
@@ -229,5 +236,144 @@ export function buildSignZaloPreviewDraft(input: SignZaloPreviewDraftInput): Sig
     length: Math.max(preview.length, budget.length),
     max: preview.max,
     fits: preview.fits && budget.fits,
+  };
+}
+
+export interface SignZaloRemindDraftInput extends SignZaloDraftInput {
+  autoReminderCount?: number | undefined;
+  reminderMaxCount?: number | undefined;
+  locale?: 'vi' | 'en' | undefined;
+}
+
+/** Builds a deterministic Zalo OA signing reminder draft (0 LLM calls; accepts optional Vy customNote after explicit Apply). */
+export function buildSignZaloRemindDraft(input: SignZaloRemindDraftInput): SignZaloDraftResult {
+  const max = input.max ?? SIGN_ZALO_DRAFT_MAX;
+  const locale = input.locale === 'en' ? 'en' : 'vi';
+  const cleanTitle = sanitizeOneLine(input.envelopeTitle) || (locale === 'en' ? 'Signing document' : 'Tài liệu ký kết');
+  const cleanSigner = sanitizeOneLine(input.signerName);
+  const cleanUrl = sanitizeSigningUrl(input.signingUrl);
+  const cleanNote = input.customNote ? sanitizeMultiline(input.customNote) : '';
+  const cleanExpiry = input.expiresAtText ? sanitizeOneLine(input.expiresAtText) : '';
+  const count = input.autoReminderCount ?? 0;
+  const maxCount = input.reminderMaxCount ?? 0;
+
+  if (!cleanUrl) {
+    return { text: '', length: 0, max, fits: false };
+  }
+
+  const blocks: string[] =
+    locale === 'en'
+      ? [
+          cleanSigner ? `Dear ${cleanSigner},` : 'Hello,',
+          `Gentle reminder to review and sign "${cleanTitle}" using the secure link below:\n${cleanUrl}`,
+        ]
+      : [
+          cleanSigner ? `Kính gửi ${cleanSigner},` : 'Kính chào Quý khách,',
+          `Xin nhắc nhẹ Anh/Chị vui lòng xem và hoàn tất ký tài liệu "${cleanTitle}" qua liên kết bảo mật dưới đây:\n${cleanUrl}`,
+        ];
+
+  if (cleanNote) {
+    blocks.push(cleanNote);
+  }
+
+  const notes: string[] = [];
+  if (count > 0 && maxCount > 0) {
+    notes.push(
+      locale === 'en'
+        ? `Reminder progress: ${count}/${maxCount}.`
+        : `Tiến độ nhắc tự động: ${count}/${maxCount}.`,
+    );
+  }
+  if (cleanExpiry) {
+    notes.push(locale === 'en' ? `Signing deadline: ${cleanExpiry}.` : `Hạn ký: ${cleanExpiry}.`);
+  }
+  if (input.requireEmailOtp) {
+    notes.push(
+      locale === 'en'
+        ? 'Enter the 6-digit OTP sent to your registered email when opening the document.'
+        : 'Khi mở tài liệu, vui lòng nhập mã OTP 6 chữ số được gửi tới email đã đăng ký.',
+    );
+  }
+  if (notes.length > 0) {
+    blocks.push(locale === 'en' ? `Note: ${notes.join(' ')}` : `Lưu ý: ${notes.join(' ')}`);
+  }
+
+  const text = blocks.join('\n\n').trim();
+  if (hasNamePlaceholder(text)) {
+    return { text: '', length: 0, max, fits: false };
+  }
+  return {
+    text,
+    length: text.length,
+    max,
+    fits: text.length > 0 && text.length <= max,
+  };
+}
+
+export interface SignZaloRemindPreviewDraftInput extends Omit<SignZaloRemindDraftInput, 'signingUrl'> {
+  mintedUrl?: string | null | undefined;
+  placeholderUrl: string;
+  worstCaseUrl: string;
+}
+
+export function buildSignZaloRemindPreviewDraft(input: SignZaloRemindPreviewDraftInput): SignZaloDraftResult {
+  const { mintedUrl, placeholderUrl, worstCaseUrl, ...base } = input;
+  const cleanMinted = mintedUrl?.trim() ?? '';
+  if (cleanMinted) {
+    return buildSignZaloRemindDraft({ ...base, signingUrl: cleanMinted });
+  }
+  const preview = buildSignZaloRemindDraft({ ...base, signingUrl: placeholderUrl });
+  const budget = buildSignZaloRemindDraft({ ...base, signingUrl: worstCaseUrl });
+  return {
+    text: preview.text,
+    length: Math.max(preview.length, budget.length),
+    max: preview.max,
+    fits: preview.fits && budget.fits,
+  };
+}
+
+export interface SignZaloCompletedDraftInput {
+  envelopeTitle: string;
+  signerName?: string | null | undefined;
+  sealedAtText?: string | null | undefined;
+  locale?: 'vi' | 'en' | undefined;
+  max?: number | undefined;
+}
+
+/**
+ * Builds a deterministic Zalo OA completion notice for a sealed envelope.
+ * Never includes any private PDF download link or raw storage token.
+ */
+export function buildSignZaloCompletedDraft(input: SignZaloCompletedDraftInput): SignZaloDraftResult {
+  const max = input.max ?? SIGN_ZALO_DRAFT_MAX;
+  const locale = input.locale === 'en' ? 'en' : 'vi';
+  const cleanTitle = sanitizeOneLine(input.envelopeTitle) || (locale === 'en' ? 'Signing document' : 'Tài liệu ký kết');
+  const cleanSigner = input.signerName ? sanitizeOneLine(input.signerName) : '';
+  const cleanSealedAt = input.sealedAtText ? sanitizeOneLine(input.sealedAtText) : '';
+
+  const blocks: string[] =
+    locale === 'en'
+      ? [
+          cleanSigner ? `Dear ${cleanSigner},` : 'Hello,',
+          `We are pleased to confirm that "${cleanTitle}" has been completed and sealed by all parties.`,
+          ...(cleanSealedAt ? [`Completed and sealed on: ${cleanSealedAt}.`] : []),
+          'Thank you for your cooperation. The sealed copy has been archived safely and sent via your registered email if applicable.',
+        ]
+      : [
+          cleanSigner ? `Kính gửi ${cleanSigner},` : 'Kính chào Quý khách,',
+          `Xin thông báo hồ sơ "${cleanTitle}" đã được các bên hoàn tất ký kết và niêm phong hợp lệ.`,
+          ...(cleanSealedAt ? [`Thời điểm hoàn tất và niêm phong: ${cleanSealedAt}.`] : []),
+          'Cảm ơn Anh/Chị đã phối hợp. Bản hoàn tất đã được lưu trữ an toàn và gửi qua email đã đăng ký (nếu có).',
+        ];
+
+  const text = blocks.join('\n\n').trim();
+  if (hasNamePlaceholder(text)) {
+    return { text: '', length: 0, max, fits: false };
+  }
+  return {
+    text,
+    length: text.length,
+    max,
+    fits: text.length > 0 && text.length <= max,
   };
 }

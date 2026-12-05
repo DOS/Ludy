@@ -676,10 +676,16 @@ export const bookingCreate = defineCommand({
     const type = await ctx.trx.selectFrom('ludy_crm.event_type').selectAll().where('org_id', '=', ctx.orgId).where('id', '=', input.eventTypeId).executeTakeFirst();
     if (!type) throw new DomainError('EVENT_TYPE_NOT_FOUND', 404, 'Không tìm thấy loại lịch hẹn này');
     if (!type.active) throw new DomainError('BOOKING_TIME_UNAVAILABLE', 409, 'Loại lịch hẹn này đã ngừng nhận đặt lịch');
-    if (ctx.role !== 'owner' && ctx.role !== 'admin' && type.host_user_id !== userId && !type.co_host_user_ids.includes(userId)) {
+    if (ctx.role !== 'owner' && ctx.role !== 'admin' && type.host_user_id !== userId) {
       throw new DomainError('BOOKING_HOST_FORBIDDEN', 403, 'Bạn chỉ tạo được lịch hẹn cho loại lịch hẹn do chính mình chủ trì');
     }
-    const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name', 'email', 'phone']).where('org_id', '=', ctx.orgId).where('id', '=', input.partyId).executeTakeFirst();
+    const party = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'name', 'email', 'phone'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.partyId)
+      .where('duplicate_of', 'is', null)
+      .executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
     const visitorName = party.name.replace(/\s+/g, ' ').trim().slice(0, 100);
     const email = party.email?.trim() ?? null;

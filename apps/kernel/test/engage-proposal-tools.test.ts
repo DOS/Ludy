@@ -29,6 +29,7 @@ const TOOLS: Record<string, string> = {
   ludy_booking_cancel: 'crm.booking.cancel_approved',
   ludy_post_submit: 'social.post.submit_approved',
   ludy_variant_schedule: 'social.variant.schedule_approved',
+  ludy_email_campaign_schedule: 'email.campaign.schedule_approved',
   ludy_ads_pause_all: 'ads.pause_all_approved',
   ludy_ads_launch_stop: 'ads.launch.stop_approved',
   ludy_ads_object_pause: 'ads.object.pause_approved',
@@ -42,9 +43,9 @@ const ADS_TOOLS = Object.entries(TOOLS).filter(([, c]) => c.startsWith('ads.')).
 const names = (actor: UserActor) => listed(actor).map((t) => t.name).filter((n) => n in TOOLS);
 
 describe('the Engage proposal tools (#3863)', () => {
-  it('has one tool for each of the 17 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
+  it('has one tool for each of the 18 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
     expect(Object.values(TOOLS).sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(Object.values(TOOLS)).toHaveLength(17);
+    expect(Object.values(TOOLS)).toHaveLength(18);
     for (const raised of ['ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend']) expect(Object.values(TOOLS).join(' ')).not.toContain(raised);
   });
 
@@ -59,7 +60,7 @@ describe('the Engage proposal tools (#3863)', () => {
 
   it('makes each a write descriptor under its twin\'s scope, with a strict argument schema, a module where the app can be switched off, and a description that says it only asks', () => {
     const all = listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((t) => t.name in TOOLS);
-    expect(all.length).toBe(17);
+    expect(all.length).toBe(18);
     for (const tool of all) {
       const twin = ENGAGE_PROPOSALS.find((p) => p.command === TOOLS[tool.name]);
       expect(tool.writeScope, tool.name).toBe(twin?.scope);
@@ -74,6 +75,7 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_booking_create')).toBe('crm');
     expect(module('ludy_booking_move')).toBe('crm');
     expect(module('ludy_quote_send')).toBe('crm');
+    expect(module('ludy_email_campaign_schedule')).toBe('email');
     for (const tool of ADS_TOOLS) expect(module(tool), tool).toBe('ads');
     expect(module('ludy_post_submit')).toBe('social');
     expect(module('ludy_ads_pause_all')).toBe('ads');
@@ -120,5 +122,34 @@ describe('the follow-up task tool and the seats it names (#4369)', () => {
       expect(tools.some((t) => t.name === 'ludy_conversation_follow_up')).toBe(false);
       expect(tools.some((t) => t.name === 'ludy_seats_list')).toBe(false);
     }
+  });
+});
+
+describe('the Email campaign send tool (#6441)', () => {
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_email_campaign_schedule');
+  const id = '00000000-0000-4000-8000-000000000002';
+
+  it('takes the campaign id and an optional time with an offset, nothing else, and says a person must already have approved the campaign', () => {
+    expect(tool()?.argsSchema.safeParse({ id }).success).toBe(true);
+    expect(tool()?.argsSchema.safeParse({ id, sendAt: '2030-01-01T09:00:00+07:00' }).success).toBe(true);
+    for (const bad of [{}, { id, sendAt: '2030-01-01 09:00' }, { id, sendAt: '2030-01-01T09:00:00' }, { id, idempotencyKey: id }, { id, status: 'approved' }, { id: 'not-an-id' }]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(tool()?.description).toMatch(/ALREADY approved/);
+    expect(tool()?.description).toMatch(/ludy_email_campaigns/);
+    expect(tool()?.description).toMatch(/3-mails-in-24-hours/);
+  });
+
+  it('hands the twin the arguments as its payload and answers the proposal that waits', async () => {
+    calls.length = 0;
+    expect(await tool()?.read({ id, sendAt: '2030-01-01T09:00:00+07:00' })).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'email.campaign.schedule_approved', input: { payload: { id, sendAt: '2030-01-01T09:00:00+07:00' } } }]);
+  });
+
+  it('is offered to a company grant with ludy.engage.write only, not to a read-only, a member-bound or an ads-only grant', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_email_campaign_schedule')).toBe(false);
+    }
+    expect(tool()).toBeDefined();
   });
 });

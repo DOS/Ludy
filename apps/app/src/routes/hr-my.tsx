@@ -32,10 +32,17 @@ import { normalizeLeaveDaysInput } from '../components/hr-leave-panel.tsx';
 import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } from '../components/hr-onboarding-ot-card.tsx';
 import { HrSelfAdvanceTripCards, type HrSelfAdvancePrefill } from '../components/hr-stage6b-cards.tsx';
 import {
+  HrSelfProfileLettersCard,
+  type HrSelfEmploymentLetterPrefill,
+  type HrSelfProfileChangePrefill,
+} from '../components/hr-stage11c-cards.tsx';
+import {
   HrSelfCoworkerCard,
   type HrSelfCorrectionPrefill,
+  type HrSelfEmploymentLetterDraftPrefill,
   type HrSelfLeavePrefill,
   type HrSelfOvertimePrefill,
+  type HrSelfProfileChangeDraftPrefill,
   type HrSelfSalaryAdvancePrefill,
 } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
@@ -286,6 +293,8 @@ export function HrSelfServicePage() {
   const [otPrefill, setOtPrefill] = useState<HrOvertimeCardPrefill | null>(null);
   const [correctionPrefill, setCorrectionPrefill] = useState<HrAttendanceCorrectionPrefill | null>(null);
   const [advancePrefill, setAdvancePrefill] = useState<HrSelfAdvancePrefill | null>(null);
+  const [profileChangePrefill, setProfileChangePrefill] = useState<HrSelfProfileChangePrefill | null>(null);
+  const [employmentLetterPrefill, setEmploymentLetterPrefill] = useState<HrSelfEmploymentLetterPrefill | null>(null);
   const [lastSubmit, setLastSubmit] = useState<HrSelfLeaveSubmitResult | null>(null);
   const [teamNotes, setTeamNotes] = useState<Record<string, string>>({});
   const [openLineId, setOpenLineId] = useState<string | null>(null);
@@ -468,6 +477,29 @@ export function HrSelfServicePage() {
     }
   };
 
+  const handleApplyProfileChangeDraft = (draft: HrSelfProfileChangeDraftPrefill) => {
+    setProfileChangePrefill({
+      key: Date.now(),
+      requestKind: draft.requestKind,
+      ...(draft.reason ? { reason: draft.reason } : {}),
+    });
+    if (typeof document !== 'undefined') {
+      document.querySelector('[data-testid="hr-my-profile-change-card"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
+  const handleApplyEmploymentLetterDraft = (draft: HrSelfEmploymentLetterDraftPrefill) => {
+    setEmploymentLetterPrefill({
+      key: Date.now(),
+      letterKind: draft.letterKind,
+      includeSalary: draft.includeSalary,
+      ...(draft.purpose ? { purpose: draft.purpose } : {}),
+    });
+    if (typeof document !== 'undefined') {
+      document.querySelector('[data-testid="hr-my-employment-letter-card"]')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
   const allRequests: readonly HrLeaveRequestView[] = requestsQ.data ?? [];
   const managedDeptIds = new Set((profile?.managedDepartments ?? []).map((d) => d.id));
   const myRequests = profile?.employeeId ? allRequests.filter((r) => r.employeeId === profile.employeeId) : [];
@@ -533,6 +565,8 @@ export function HrSelfServicePage() {
           onApplyOvertime={handleApplyOvertimeDraft}
           onApplyCorrection={handleApplyCorrectionDraft}
           onApplySalaryAdvance={handleApplySalaryAdvanceDraft}
+          onApplyProfileChange={handleApplyProfileChangeDraft}
+          onApplyEmploymentLetter={handleApplyEmploymentLetterDraft}
         />
       )}
 
@@ -1103,6 +1137,13 @@ export function HrSelfServicePage() {
       {profile && linked && <HrSelfPoliciesCard />}
 
       {profile && linked && <HrSelfOnboardingCard />}
+      {profile && linked && (
+        <HrSelfProfileLettersCard
+          linked={linked}
+          prefillProfileChange={profileChangePrefill}
+          prefillEmploymentLetter={employmentLetterPrefill}
+        />
+      )}
       {profile && (linked || managesTeam) && <HrAttendanceCorrectionCard linked={linked} managesTeam={managesTeam} prefill={correctionPrefill} />}
       {profile && linked && <HrSelfDependentsCard linked={linked} />}
       {profile && (linked || managesTeam) && <HrSelfOvertimeCard linked={linked} prefill={otPrefill} />}
