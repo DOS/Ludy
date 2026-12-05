@@ -13623,6 +13623,8 @@ export const en = {
     unregisteredHint: 'Until it is entered, nothing is depreciated or allocated for it, and its cost stays in the books. Enter each line with the months it will be used; {brand} does not create it for you.',
     unregisteredMore: '{count, plural, one {and # more line} other {and # more lines}}',
     registerLine: 'Add to the register',
+    adjustmentNote: 'This adjustment invoice changes the cost of an asset that is already in the register: it is not a new asset.',
+    coveredNote: '{count, plural, one {# purchase line is not listed: it replaces an invoice that is already in the register} other {# purchase lines are not listed: they replace invoices that are already in the register}}',
     fromLineIntro: 'From the purchase invoice dated {date}: the cost and the asset account are the line\'s. Enter the months of use, which the accountant decides under Circular 45/2013/TT-BTC.',
     columns: { name: 'Asset', accounts: 'Accounts', schedule: 'Period', cost: 'Cost', posted: 'Depreciated', remaining: 'Remaining' },
   },

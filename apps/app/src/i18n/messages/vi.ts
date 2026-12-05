@@ -13622,6 +13622,8 @@ export const vi = {
     unregisteredHint: 'Chưa thêm vào sổ thì chưa có khấu hao hay phân bổ nào cho dòng đó, và nguyên giá cứ nằm nguyên trong sổ. Hãy thêm từng dòng cùng số tháng sử dụng; {brand} không tự tạo giúp.',
     unregisteredMore: '{count, plural, other {và # dòng nữa}}',
     registerLine: 'Ghi sổ tài sản',
+    adjustmentNote: 'Hóa đơn điều chỉnh này điều chỉnh nguyên giá tài sản đã có trong sổ tài sản, không ghi thành tài sản mới.',
+    coveredNote: '{count, plural, other {# dòng hóa đơn mua không liệt kê vì thay thế hóa đơn đã có trong sổ tài sản}}',
     fromLineIntro: 'Từ hóa đơn mua ngày {date}: nguyên giá và tài khoản tài sản lấy theo dòng hóa đơn. Hãy nhập số tháng sử dụng, do kế toán quyết định theo Thông tư 45/2013/TT-BTC.',
     columns: { name: 'Tài sản', accounts: 'Tài khoản', schedule: 'Thời gian', cost: 'Nguyên giá', posted: 'Đã khấu hao', remaining: 'Còn lại' },
   },
