@@ -875,7 +875,7 @@ describe('queue filtering, localized Today notices, directional accounts and det
     expect(reversalReadyGuards.canApproveNow).toBe(true);
 
     // A campaign send (#6556): the phone says a sent mail cannot be taken back, and, when the AI named no time, that it goes out on approval.
-    const emailSend = (fields: Array<{ key: string; value: string }>) => ({ ...detail, kind: 'email.campaign_schedule', engage: { command: 'email.campaign.schedule_approved', fields, about: [] } });
+    const emailSend = (fields: Array<{ key: string; value: string }>): InboxDetail => ({ ...detail, kind: 'email.campaign_schedule', engage: { command: 'email.campaign.schedule_approved', fields: fields.map((f) => ({ ...f, long: false })), about: [] } });
     expect(isEngageProposalKind('email.campaign_schedule')).toBe(true);
     expect(engageWarningKeys(emailSend([{ key: 'id', value: 'c1' }]))).toEqual(['approvals.detail.engageEmailSends', 'approvals.detail.engageEmailNow']);
     expect(engageWarningKeys(emailSend([{ key: 'id', value: 'c1' }, { key: 'sendAt', value: '2027-01-01T02:00:00.000Z' }]))).toEqual(['approvals.detail.engageEmailSends']);
