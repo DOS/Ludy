@@ -771,7 +771,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
 
     const signFileId = randomUUID();
     const signSha = 'a'.repeat(64);
-    const signKey = `org/${orgId}/sign-brief-${signFileId}.pdf`;
+    const signKey = `org/${orgId}/${signSha}`;
     const signGen = `content:${signSha}`;
     await sqlAdmin(
       `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
@@ -1126,7 +1126,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     // Vy cites numbered sign_contract and sign_obligation lines and drops fabricated figures.
     const vyOut = await brief('lan', { meetingId: signMeeting }, {
       model: answering((f) => {
-        const contractFact = f.find((x) => x.kind === 'sign_contract');
+        const contractFact = f.find((x) => x.kind === 'sign_contract' && x.text.includes('1 of 2'));
         const oblFact = f.find((x) => x.kind === 'sign_obligation');
         return [
           { text: 'Hợp đồng dịch vụ đã có 1 trên 2 người ký.', cites: [contractFact?.n] },
