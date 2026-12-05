@@ -262,7 +262,7 @@ suite('HR Stage 12A employee document vault & checklist on PostgreSQL 17 (#6670)
     const pdfBytes = Buffer.from('%PDF-1.4\n%test\n', 'utf8');
     const pdfSha256 = sha256Hex(pdfBytes);
     const storageKey = fileKey(o.orgId, pdfSha256);
-    const generation = await store.put(storageKey, pdfBytes);
+    const generation = await store.put(storageKey, pdfBytes, 'application/pdf');
     const ingested = await o.exec<{ fileId: string }>(o.staffA, 'kernel.file.ingest', {
       filename: 'cccd-lan.pdf',
       contentType: 'application/pdf',
