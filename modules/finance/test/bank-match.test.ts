@@ -1,7 +1,7 @@
 // Who a bank statement line paid or was paid by (#326, stage 2a): the reasons in order (tax code, invoice number with
 // the amount, name without its legal form, open balance), a tie leaving the choice to the user, and the text helpers.
 import { describe, expect, it } from 'vitest';
-import { matchLine, nameKey, numbersIn, taxCodesIn, type MatchBalance, type MatchInvoice, type MatchParty } from '../src/index.ts';
+import { hasInvoiceSum, matchLine, nameKey, numbersIn, SUM_MAX, SUM_POOL, taxCodesIn, type MatchBalance, type MatchInvoice, type MatchParty } from '../src/index.ts';
 
 const P1 = '00000000-0000-7000-8000-000000000001';
 const P2 = '00000000-0000-7000-8000-000000000002';
@@ -16,6 +16,25 @@ const parties: MatchParty[] = [
 const line = (description: string, amount = '1500000') => ({ description, amount });
 
 describe('matchLine', () => {
+  it('names the party of a payment reminder whose transfer note the text holds, before any other reason (#6709)', () => {
+    // P2's tax code is written too, but the reminder's note is the strongest reason, and a party keeps the first reason it is found by.
+    const match = matchLine(line('LNABCD2345 MST 0309876546'), parties, [], [], [], [], undefined, [P1]);
+    expect(match.suggested).toEqual({ partyId: P1, reason: 'reminder' });
+    expect(match.candidates).toEqual([
+      { partyId: P1, reason: 'reminder' },
+      { partyId: P2, reason: 'tax_code' },
+    ]);
+    // The same party also named by its tax code is listed once, with the reminder reason.
+    expect(matchLine(line('LNABCD2345 0101234564'), parties, [], [], [], [], undefined, [P1]).candidates).toEqual([{ partyId: P1, reason: 'reminder' }]);
+    // Two reminders' notes on one line, for two parties, choose nobody and list both.
+    const both = matchLine(line('LNABCD2345 LNEFGH6789'), parties, [], [], [], [], undefined, [P1, P2]);
+    expect(both.suggested).toBeNull();
+    expect(both.candidates.map((c) => [c.partyId, c.reason])).toEqual([[P1, 'reminder'], [P2, 'reminder']]);
+    // A party the org does not have is not named, and without a reminder the text is read as before.
+    expect(matchLine(line('LNABCD2345'), parties, [], [], [], [], undefined, ['00000000-0000-7000-8000-0000000000ff']).suggested).toBeNull();
+    expect(matchLine(line('CK MST 0309876546'), parties, [], []).suggested).toEqual({ partyId: P2, reason: 'tax_code' });
+  });
+
   it('takes the tax code written in the description first', () => {
     const match = matchLine(line('CK MST 0309876546 THUONG MAI HOA BINH'), parties, [], []);
     expect(match.suggested).toEqual({ partyId: P2, reason: 'tax_code' });
@@ -111,6 +130,70 @@ describe('matchLine', () => {
     // Two parties on one account (a settlement account): it points at none of them, and a tax code line keeps its single candidate.
     expect(matchLine(line('CK'), parties, [], [], [], [P1, P3])).toEqual({ suggested: null, candidates: [] });
     expect(matchLine(line('CK MST 0309876546'), parties, [], [], [], [P1, P3]).candidates).toEqual([{ partyId: P2, reason: 'tax_code' }]);
+  });
+
+  describe('the two weakest reasons (#6649)', () => {
+    const inv = (partyId: string, number: string, total: string): MatchInvoice => ({ partyId, series: 'C26', number, total });
+    // Customer P1 has three open invoices of 2.2, 3.3 and 5.5 million, oldest first.
+    const open = (invoices: MatchInvoice[], complete = true) => ({ invoices, complete });
+    const P1_OPEN = [inv(P1, '1', '2200000'), inv(P1, '2', '3300000'), inv(P1, '3', '5500000')];
+
+    // Which invoices are open (the balance laid over the invoices newest first, whole invoices only) is decided by the database read; apps/kernel/test/finance-bank-match-amount.db.test.ts covers it.
+
+    it('finds two to four of the oldest invoices that add up to the amount, and nothing from one invoice', () => {
+      const amount = (n: string) => n;
+      expect(hasInvoiceSum(['2200000', '3300000', '5500000'], amount('5500000'))).toBe(true);
+      expect(hasInvoiceSum(['2200000', '3300000'], amount('5500000'))).toBe(true);
+      // One invoice of the amount is the other reason; a sum needs at least two.
+      expect(hasInvoiceSum(['5500000'], amount('5500000'))).toBe(false);
+      expect(hasInvoiceSum(['2200000', '3300000'], amount('4400000'))).toBe(false);
+      // Four may add up, five may not.
+      expect(hasInvoiceSum(['1', '2', '3', '4'], amount('10'))).toBe(true);
+      expect(SUM_MAX).toBe(4);
+      expect(hasInvoiceSum(['1', '1', '1', '1', '1'], amount('5'))).toBe(false);
+      // Only the first SUM_POOL are tried.
+      const long = [...Array.from({ length: SUM_POOL }, () => '7'), '3', '4'];
+      expect(hasInvoiceSum(long, amount('7'))).toBe(false);
+      expect(hasInvoiceSum(long, amount('14'))).toBe(true);
+      // Amounts with decimals add exactly.
+      expect(hasInvoiceSum(['0.1', '0.2'], amount('0.3'))).toBe(true);
+    });
+
+    it('suggests the party of the one open invoice of the amount, though no number is written', () => {
+      const match = matchLine(line('A chuyen tien', '5500000'), parties, [], [], [], [], open([inv(P1, '3', '5500000'), inv(P2, '9', '1000000')]));
+      expect(match.suggested).toEqual({ partyId: P1, reason: 'invoice_amount', invoice: { series: 'C26', number: '3' } });
+      // Two open invoices of the amount (of two parties, or of one) leave no such suggestion.
+      const two = matchLine(line('CK', '5500000'), parties, [], [], [], [], open([inv(P1, '3', '5500000'), inv(P2, '9', '5500000')]));
+      expect(two.suggested).toBeNull();
+      expect(two.candidates).toEqual([]);
+      expect(matchLine(line('CK', '5500000'), parties, [], [], [], [], open([inv(P1, '3', '5500000'), inv(P1, '4', '5500000')])).suggested).toBeNull();
+      // An invoice of another amount does not count.
+      expect(matchLine(line('CK', '5400000'), parties, [], [], [], [], open([inv(P1, '3', '5500000')])).suggested).toBeNull();
+    });
+
+    it('suggests the party whose oldest open invoices add up to the amount, and not one whose invoices cannot', () => {
+      const match = matchLine(line('A chuyen tien', '5500000'), parties, [], [], [], [], open([...P1_OPEN.slice(0, 2), inv(P2, '9', '1000000')]));
+      expect(match.suggested).toEqual({ partyId: P1, reason: 'invoices_sum' });
+      expect(match.candidates).toEqual([{ partyId: P1, reason: 'invoices_sum' }]);
+      expect(matchLine(line('CK', '6000000'), parties, [], [], [], [], open(P1_OPEN)).suggested).toBeNull();
+      // Two parties that both add up: both are listed, none is chosen.
+      const shared = matchLine(line('CK', '5500000'), parties, [], [], [], [], open([...P1_OPEN.slice(0, 2), inv(P2, '7', '2500000'), inv(P2, '8', '3000000')]));
+      expect(shared.suggested).toBeNull();
+      expect(shared.candidates.map((c) => [c.partyId, c.reason])).toEqual([[P1, 'invoices_sum'], [P2, 'invoices_sum']]);
+    });
+
+    it('ranks them below every other reason, and gives nothing when the read is incomplete or was not made', () => {
+      const pool = open([inv(P1, '3', '5500000')]);
+      // The balance, a name or the invoice the text names is stronger.
+      expect(matchLine(line('CK', '5500000'), parties, [], [{ partyId: P2, balance: '5500000' }], [], [], pool).suggested).toEqual({ partyId: P2, reason: 'balance' });
+      expect(matchLine(line('CK AN PHU', '5500000'), parties, [], [], [], [], pool).suggested).toEqual({ partyId: P2, reason: 'name' });
+      expect(matchLine(line('TT HD 3', '5500000'), parties, [inv(P1, '3', '5500000')], [], [], [], pool).suggested).toEqual({ partyId: P1, reason: 'invoice', invoice: { series: 'C26', number: '3' } });
+      // A party appears once, under its strongest reason.
+      expect(matchLine(line('CK', '5500000'), parties, [], [{ partyId: P1, balance: '5500000' }], [], [], pool).candidates).toEqual([{ partyId: P1, reason: 'balance' }]);
+      // A bound hit by the read means another party might hold an invoice too: nothing is suggested from it.
+      expect(matchLine(line('CK', '5500000'), parties, [], [], [], [], open([inv(P1, '3', '5500000')], false))).toEqual({ suggested: null, candidates: [] });
+      expect(matchLine(line('CK', '5500000'), parties, [], [], [], [], undefined)).toEqual({ suggested: null, candidates: [] });
+    });
   });
 
   it('lists each party once, under its strongest reason, and ignores parties it was not given', () => {

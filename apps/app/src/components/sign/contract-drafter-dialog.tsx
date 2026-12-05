@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vietnamese SME Starter Contract Drafter modal (Soan hop dong mau, #3822):
-// supports 5 built-in starter contracts (NDA 2 chieu, Hop dong dich vu, Bien ban nghiem thu, Bien ban thanh ly,
-// Hop dong cong tac vien), offline A4 PDF generation when AI is off, and optional metered Vy clause proposals
-// ('sign.contract_draft') shown under tainted 'De xuat' preview before creating an envelope or template.
-import { useMutation } from '@tanstack/react-query';
-import { useState } from 'react';
-import { useTranslations } from 'use-intl';
+// Vietnamese SME Starter Contract Drafter modal (Soan hop dong mau, #3822, #6668):
+// supports 6 built-in starter contracts (Service Agreement, Office & House Lease, Mutual NDA, Acceptance Minutes,
+// Liquidation Minutes, Freelancer Contract), offline A4 PDF generation when AI is off, Vy 1-sentence brief pre-fill
+// with deterministic org/CRM fallback, and optional metered Vy clause proposals shown under tainted 'De xuat' badges.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   SIGN_CONTRACT_CURRENCIES,
   SIGN_STARTER_TEMPLATE_KINDS,
   type SignContractCurrency,
   type SignContractDraftVariables,
+  type SignDrafterPrefillFromBriefResult,
   type SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -22,7 +23,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiMeter } from '../ai-meter.tsx';
 import { ErrorText } from '../ui.tsx';
-import { errorMessage } from '../../lib/api.ts';
+import { errorMessage, orpc } from '../../lib/api.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { signApi, uploadSignPdf } from '../../lib/sign-api.ts';
 import {
@@ -40,12 +41,20 @@ interface EditableClauseDraft {
   proposedByAi: boolean;
 }
 
+interface ContractDrafterCrmContactOption {
+  id: string;
+  name: string;
+  taxCode?: string | null | undefined;
+}
+
 export interface ContractDrafterDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  defaultPartyAName?: string;
-  onEnvelopeCreated?: (envelopeId: string) => void;
-  onTemplateCreated?: (templateId: string) => void;
+  initialKind?: SignStarterTemplateKind | undefined;
+  defaultPartyAName?: string | undefined;
+  crmContacts?: readonly ContractDrafterCrmContactOption[] | undefined;
+  onEnvelopeCreated?: ((envelopeId: string) => void) | undefined;
+  onTemplateCreated?: ((templateId: string) => void) | undefined;
 }
 
 function defaultTodayIso(): string {
@@ -74,14 +83,17 @@ function triggerPdfDownload(bytes: Uint8Array, filename: string): void {
 export function ContractDrafterDialog({
   open,
   onOpenChange,
+  initialKind,
   defaultPartyAName = '',
+  crmContacts: crmContactsProp,
   onEnvelopeCreated,
   onTemplateCreated,
 }: ContractDrafterDialogProps) {
   const t = useTranslations('sign.drafter');
   const common = useTranslations('common');
+  const locale = useLocale();
 
-  const [templateKind, setTemplateKind] = useState<SignStarterTemplateKind>('service_agreement');
+  const [templateKind, setTemplateKind] = useState<SignStarterTemplateKind>(initialKind ?? 'service_agreement');
   const [contractNumber, setContractNumber] = useState('');
   const [partyAName, setPartyAName] = useState(defaultPartyAName);
   const [partyATaxCode, setPartyATaxCode] = useState('');
@@ -99,10 +111,178 @@ export function ContractDrafterDialog({
   const [effectiveDate, setEffectiveDate] = useState(defaultTodayIso);
   const [expiryDate, setExpiryDate] = useState('');
 
+  const [vyBrief, setVyBrief] = useState('');
+  const [selectedCrmContactId, setSelectedCrmContactId] = useState('');
+  const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
+  const [aiSuggestedKeys, setAiSuggestedKeys] = useState<ReadonlySet<string>>(() => new Set());
+
   const [vyInstructions, setVyInstructions] = useState('');
   const [vyAiNotice, setVyAiNotice] = useState<string | null>(null);
   const [customClauses, setCustomClauses] = useState<EditableClauseDraft[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const wasOpenRef = useRef(false);
+  const lastDefaultPartyARef = useRef(defaultPartyAName);
+  useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (justOpened) {
+      if (initialKind) {
+        setTemplateKind(initialKind);
+      }
+      if (!partyAName.trim() || partyAName === lastDefaultPartyARef.current) {
+        setPartyAName(defaultPartyAName);
+      }
+      lastDefaultPartyARef.current = defaultPartyAName;
+      setPrefillNotice(null);
+      setAiSuggestedKeys(new Set());
+      setFormError(null);
+    }
+  }, [open, initialKind, defaultPartyAName, partyAName]);
+
+  const hasOrgAppsOrpc = Boolean(
+    (orpc as { org?: { apps?: { queryOptions?: (args?: unknown) => unknown } } }).org?.apps?.queryOptions,
+  );
+  const orgAppsQuery = useQuery(
+    hasOrgAppsOrpc && !crmContactsProp
+      ? {
+          ...orpc.org.apps.queryOptions(),
+          enabled: open,
+          staleTime: 60_000,
+        }
+      : {
+          queryKey: ['sign', 'drafter', 'org-apps', 'noop'],
+          queryFn: async () => ({ apps: [] as Array<{ id: string; effective: boolean }> }),
+          enabled: false,
+        },
+  );
+  const crmEnabled = Boolean(
+    crmContactsProp || orgAppsQuery.data?.apps?.find((a) => a.id === 'crm')?.effective === true,
+  );
+  const hasCrmContactsOrpc = Boolean(
+    (orpc as { crm?: { contacts?: { list?: { queryOptions?: (args: unknown) => unknown } } } }).crm?.contacts?.list
+      ?.queryOptions,
+  );
+  const crmContactsQuery = useQuery(
+    hasCrmContactsOrpc && !crmContactsProp
+      ? {
+          ...orpc.crm.contacts.list.queryOptions({ input: { limit: 50 } }),
+          enabled: open && crmEnabled,
+          staleTime: 60_000,
+        }
+      : {
+          queryKey: ['sign', 'drafter', 'crm-contacts', 'noop'],
+          queryFn: async () => ({ items: [] as ContractDrafterCrmContactOption[] }),
+          enabled: false,
+        },
+  );
+  const crmContacts: readonly ContractDrafterCrmContactOption[] =
+    crmContactsProp ?? (crmContactsQuery.data?.items ?? []);
+
+  const clearSuggestedKey = (key: string) => {
+    setAiSuggestedKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  };
+
+  const renderSuggestedBadge = (key: string) =>
+    aiSuggestedKeys.has(key) ? (
+      <Badge variant="secondary" data-testid={`drafter-suggested-badge-${key}`}>
+        {t('proposalBadge')}
+      </Badge>
+    ) : null;
+
+  const applyPrefillResult = (res: SignDrafterPrefillFromBriefResult) => {
+    const vars = res.variables;
+    if (vars.templateKind && SIGN_STARTER_TEMPLATE_KINDS.includes(vars.templateKind)) {
+      setTemplateKind(vars.templateKind);
+    }
+    if (vars.contractNumber) setContractNumber(vars.contractNumber);
+    if (vars.partyA) {
+      if (vars.partyA.name) setPartyAName(vars.partyA.name);
+      if (vars.partyA.taxCode) setPartyATaxCode(vars.partyA.taxCode);
+      if (vars.partyA.address) setPartyAAddress(vars.partyA.address);
+      if (vars.partyA.representative) setPartyARep(vars.partyA.representative);
+    }
+    if (vars.partyB) {
+      if (vars.partyB.name) setPartyBName(vars.partyB.name);
+      if (vars.partyB.taxCode) setPartyBTaxCode(vars.partyB.taxCode);
+      if (vars.partyB.address) setPartyBAddress(vars.partyB.address);
+      if (vars.partyB.representative) setPartyBRep(vars.partyB.representative);
+    }
+    if (vars.scopeSummary) setScopeSummary(vars.scopeSummary);
+    if (vars.contractValue) setContractValue(vars.contractValue);
+    if (vars.currency) setCurrency(vars.currency);
+    if (vars.effectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(vars.effectiveDate)) {
+      setEffectiveDate(vars.effectiveDate);
+    }
+    if (vars.expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(vars.expiryDate)) {
+      setExpiryDate(vars.expiryDate);
+    }
+    if (res.customClauses.length > 0) {
+      setCustomClauses((prev) => [
+        ...prev,
+        ...res.customClauses.map((clause, idx) => ({
+          localId: `vy-prefill-clause-${Date.now()}-${idx}`,
+          heading: clause.heading,
+          body: clause.body,
+          proposedByAi: res.status === 'ok',
+        })),
+      ]);
+    }
+    setAiSuggestedKeys(new Set(res.aiSuggestedKeys));
+    if (res.status === 'off' || res.status === 'budget') {
+      setPrefillNotice(res.summary || t('vyPrefillAiOffNotice'));
+    } else {
+      setPrefillNotice(res.summary || t('vyPrefillAppliedNotice'));
+    }
+  };
+
+  const prefillFromBriefMutation = useMutation({
+    mutationFn: async (mode: 'vy' | 'deterministic') => {
+      setFormError(null);
+      const language: 'vi' | 'en' = locale.toLowerCase().startsWith('en') ? 'en' : 'vi';
+      try {
+        return await signApi.prefillFromBrief({
+          kind: templateKind,
+          ...(mode === 'vy' && vyBrief.trim() ? { brief: vyBrief.trim() } : {}),
+          ...(selectedCrmContactId ? { crmContactId: selectedCrmContactId } : {}),
+          language,
+        });
+      } catch (err) {
+        if (mode === 'deterministic') {
+          const pickedContact = crmContacts.find((c) => c.id === selectedCrmContactId) ?? null;
+          return {
+            status: 'fallback' as const,
+            tainted: true as const,
+            variables: {
+              templateKind,
+              ...(defaultPartyAName ? { partyA: { name: defaultPartyAName } } : {}),
+              ...(pickedContact
+                ? {
+                    partyB: {
+                      name: pickedContact.name,
+                      ...(pickedContact.taxCode ? { taxCode: pickedContact.taxCode } : {}),
+                    },
+                  }
+                : {}),
+            },
+            customClauses: [],
+            aiSuggestedKeys: [],
+            summary: t('vyPrefillAiOffNotice'),
+          };
+        }
+        throw err;
+      }
+    },
+    onSuccess: (res) => {
+      applyPrefillResult(res);
+    },
+    onError: (err) => setFormError(errorMessage(err)),
+  });
 
   const buildValidatedVariables = (): SignContractDraftVariables | null => {
     setFormError(null);
@@ -273,6 +453,80 @@ export function ContractDrafterDialog({
         <div className="space-y-4 text-xs">
           {formError ? <ErrorText>{formError}</ErrorText> : null}
 
+          <div
+            className="space-y-2.5 rounded-md border border-dashed border-proposal bg-proposal/10 p-3"
+            data-testid="drafter-vy-brief-section"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-foreground">{t('vyBriefHeading')}</p>
+              <AiMeter module="sign" />
+            </div>
+            <p className="text-muted-foreground">{t('vyBriefHint')}</p>
+            <div className="space-y-1">
+              <Label htmlFor="drafter-vy-brief-input">{t('vyBriefLabel')}</Label>
+              <Textarea
+                id="drafter-vy-brief-input"
+                rows={2}
+                placeholder={t('vyBriefPlaceholder')}
+                value={vyBrief}
+                onChange={(e) => setVyBrief(e.target.value)}
+                data-testid="drafter-vy-brief-input"
+              />
+            </div>
+            {crmContacts.length > 0 ? (
+              <div className="space-y-1">
+                <Label htmlFor="drafter-crm-contact-select">{t('crmContactLabel')}</Label>
+                <NativeSelect
+                  id="drafter-crm-contact-select"
+                  value={selectedCrmContactId}
+                  className="min-h-11 w-full"
+                  onChange={(e) => setSelectedCrmContactId(e.target.value)}
+                  data-testid="drafter-crm-contact-select"
+                >
+                  <NativeSelectOption value="">{t('crmContactNone')}</NativeSelectOption>
+                  {crmContacts.map((contact) => (
+                    <NativeSelectOption key={contact.id} value={contact.id}>
+                      {contact.taxCode ? `${contact.name} (${contact.taxCode})` : contact.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <AiActionButton
+                aiModule="sign"
+                type="button"
+                size="sm"
+                className="min-h-11"
+                disabled={!vyBrief.trim() && !selectedCrmContactId}
+                loading={prefillFromBriefMutation.isPending}
+                onClick={() => prefillFromBriefMutation.mutate('vy')}
+                data-testid="drafter-vy-prefill-btn"
+              >
+                {prefillFromBriefMutation.isPending ? t('vyPrefillingButton') : t('vyPrefillButton')}
+              </AiActionButton>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11"
+                loading={prefillFromBriefMutation.isPending}
+                onClick={() => prefillFromBriefMutation.mutate('deterministic')}
+                data-testid="drafter-deterministic-prefill-btn"
+              >
+                {t('deterministicPrefillButton')}
+              </Button>
+            </div>
+            {prefillNotice ? (
+              <p
+                className="rounded bg-card px-2.5 py-1.5 text-muted-foreground"
+                data-testid="drafter-vy-prefill-notice"
+              >
+                {prefillNotice}
+              </p>
+            ) : null}
+          </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor="drafter-template-kind">{t('templateKindLabel')}</Label>
@@ -346,12 +600,18 @@ export function ContractDrafterDialog({
             <div className="space-y-2 rounded-md border bg-muted/20 p-3">
               <p className="font-semibold text-foreground">{t('partyBHeading')}</p>
               <div className="space-y-1">
-                <Label htmlFor="drafter-party-b-name">{t('partyNameLabel')}</Label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Label htmlFor="drafter-party-b-name">{t('partyNameLabel')}</Label>
+                  {renderSuggestedBadge('partyB.name')}
+                </div>
                 <Input
                   id="drafter-party-b-name"
                   value={partyBName}
                   className="min-h-11"
-                  onChange={(e) => setPartyBName(e.target.value)}
+                  onChange={(e) => {
+                    setPartyBName(e.target.value);
+                    clearSuggestedKey('partyB.name');
+                  }}
                   data-testid="drafter-party-b-name"
                 />
               </div>
@@ -386,26 +646,38 @@ export function ContractDrafterDialog({
           </div>
 
           <div className="space-y-1">
-            <Label htmlFor="drafter-scope-summary">{t('scopeLabel')}</Label>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Label htmlFor="drafter-scope-summary">{t('scopeLabel')}</Label>
+              {renderSuggestedBadge('scopeSummary')}
+            </div>
             <Textarea
               id="drafter-scope-summary"
               rows={3}
               value={scopeSummary}
-              onChange={(e) => setScopeSummary(e.target.value)}
+              onChange={(e) => {
+                setScopeSummary(e.target.value);
+                clearSuggestedKey('scopeSummary');
+              }}
               data-testid="drafter-scope-summary"
             />
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
             <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor="drafter-contract-value">{t('valueLabel')}</Label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Label htmlFor="drafter-contract-value">{t('valueLabel')}</Label>
+                {renderSuggestedBadge('contractValue')}
+              </div>
               <Input
                 id="drafter-contract-value"
                 inputMode="decimal"
                 placeholder="15000000"
                 value={contractValue}
                 className="min-h-11"
-                onChange={(e) => setContractValue(e.target.value)}
+                onChange={(e) => {
+                  setContractValue(e.target.value);
+                  clearSuggestedKey('contractValue');
+                }}
                 data-testid="drafter-contract-value"
               />
             </div>

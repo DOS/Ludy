@@ -34,6 +34,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { MILESTONE_STATUS_VARIANT } from '../lib/projects.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
+import { MilestoneGoalAlignment } from './project-goals-panel.tsx';
 import { ErrorText } from './ui.tsx';
 
 function milestonePct(done: number, total: number): number {
@@ -101,6 +102,7 @@ export function ProjectMilestonesDialog({
   projectId,
   activeMilestones,
   canManage,
+  goalsEnabled = false,
   selectedMilestoneId,
   onFilterMilestone,
 }: {
@@ -109,6 +111,7 @@ export function ProjectMilestonesDialog({
   projectId: string;
   activeMilestones: readonly ProjectMilestone[];
   canManage: boolean;
+  goalsEnabled?: boolean;
   selectedMilestoneId: string;
   onFilterMilestone: (milestoneId: string) => void;
 }) {
@@ -400,6 +403,12 @@ export function ProjectMilestonesDialog({
                               <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pctValue}%` }} />
                             </div>
                           </div>
+                          <MilestoneGoalAlignment
+                            projectId={projectId}
+                            milestone={ms}
+                            goalsEnabled={goalsEnabled}
+                            canManage={canManage}
+                          />
                         </div>
                       )}
                     </li>

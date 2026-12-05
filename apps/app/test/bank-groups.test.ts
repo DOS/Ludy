@@ -56,6 +56,12 @@ describe('reasonTag and matchedByTag', () => {
     expect(reasonTag({ reason: 'account' }).tag).toBe('account');
     expect(reasonTag({ reason: 'name' }).tag).toBe('name');
     expect(reasonTag({ reason: 'balance' }).tag).toBe('balance');
+    // The two weakest reasons (#6649): one open invoice of the amount (with its number), and several open invoices that add up to it.
+    expect(reasonTag({ reason: 'invoice_amount', invoice: { number: '3' } })).toEqual({ tag: 'invoiceAmount', number: '3' });
+    expect(reasonTag({ reason: 'invoices_sum' })).toEqual({ tag: 'invoicesSum', number: '' });
+    // The code of a payment reminder the org sent the party (#6709).
+    expect(reasonTag({ reason: 'reminder' })).toEqual({ tag: 'reminder', number: '' });
+    expect(matchedByTag({ kind: 'suggested', reason: 'reminder' })).toEqual({ tag: 'reason', reason: 'reminder', number: '' });
     expect(reasonTag({}).tag).toBe('none');
   });
 

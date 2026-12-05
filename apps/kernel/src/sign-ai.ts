@@ -28,6 +28,7 @@ import {
   type SignTemplatePrefillSalesOrderContext,
 } from '@ludy/agent';
 import {
+  SIGN_CONTRACT_DECIMAL_VALUE_PATTERN,
   SIGN_PLAYBOOK_MAX_TOTAL_CHARS,
   SIGN_BULK_CHECK_HEADERS_MAX,
   SIGN_BULK_CHECK_ROWS_MAX,
@@ -55,6 +56,8 @@ import {
   type SignDiffCompareInput,
   type SignDiffCompareResult,
   type SignDossierReadinessResult,
+  type SignDrafterPrefillFromBriefInput,
+  type SignDrafterPrefillFromBriefResult,
   type SignDrafterProposeInput,
   type SignDrafterProposeResult,
   type SignEnvelopeObligationRecordContract,
@@ -94,7 +97,10 @@ import {
 } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import {
+  STARTER_CONTRACT_TEMPLATES,
+  buildDeterministicStarterVariables,
   computeSignVersionDiff,
+  neutralizeContractInputText,
   type SignAiAnalysisRecord,
   type SignAiExtractedPage,
   type SignAiProposedField,
@@ -121,6 +127,7 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       SignAiReader,
       'summarizeVersionDiff'
       | 'proposeContractClauses'
+      | 'prefillStarterFromBrief'
       | 'extractObligations'
       | 'answerVaultQuestion'
       | 'checkPlaybook'
@@ -676,6 +683,378 @@ export async function proposeSignContractDraftClauses(
     }
     console.error('[sign-ai] contract draft proposal failed', error instanceof Error ? error.name : typeof error);
     return { ai: 'failed', summaryNote: null, proposedClauses: [] };
+  } finally {
+    ticket.release();
+  }
+}
+
+export interface PrefillSignStarterFromBriefParams {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'> & Partial<Pick<Runtime, 'installed' | 'appOn'>>;
+  orgId: string;
+  actor: UserActor;
+  input: SignDrafterPrefillFromBriefInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions;
+}
+
+interface OrgMemberSummaryForStarter {
+  userId: string;
+  displayName: string | null;
+  role: string;
+}
+
+interface OrgProfileForStarter {
+  name: string;
+  taxCode: string | null;
+  address: string | null;
+  members?: OrgMemberSummaryForStarter[];
+}
+
+function buildStarterPrefillSummary(
+  language: 'vi' | 'en',
+  kind: SignDrafterPrefillFromBriefInput['kind'],
+  status: SignDrafterPrefillFromBriefResult['status'],
+  hasCrmContact: boolean,
+  aiSuggestedCount: number,
+): string {
+  const meta = STARTER_CONTRACT_TEMPLATES[kind];
+  if (language === 'en') {
+    if (status === 'off') {
+      return `AI is off. Pre-filled ${meta.labelEn} from your organization profile${hasCrmContact ? ' and CRM contact' : ''}.`;
+    }
+    if (status === 'budget') {
+      return `AI monthly budget reached. Pre-filled ${meta.labelEn} from your organization profile${hasCrmContact ? ' and CRM contact' : ''}.`;
+    }
+    if (status === 'fallback') {
+      return `Could not extract fields from the brief. Pre-filled ${meta.labelEn} from your organization profile${hasCrmContact ? ' and CRM contact' : ''}.`;
+    }
+    if (aiSuggestedCount > 0) {
+      return `Vy suggested ${aiSuggestedCount} field(s) for ${meta.labelEn}. Review all fields before creating the template.`;
+    }
+    return `Pre-filled ${meta.labelEn} from your organization profile${hasCrmContact ? ' and CRM contact' : ''}.`;
+  }
+  if (status === 'off') {
+    return `AI đang tắt. Đã điền sẵn ${meta.labelVi} từ hồ sơ doanh nghiệp${hasCrmContact ? ' và danh bạ CRM' : ''}.`;
+  }
+  if (status === 'budget') {
+    return `Đã hết hạn mức AI tháng này. Đã điền sẵn ${meta.labelVi} từ hồ sơ doanh nghiệp${hasCrmContact ? ' và danh bạ CRM' : ''}.`;
+  }
+  if (status === 'fallback') {
+    return `Chưa tách được nội dung từ mô tả. Đã điền sẵn ${meta.labelVi} từ hồ sơ doanh nghiệp${hasCrmContact ? ' và danh bạ CRM' : ''}.`;
+  }
+  if (aiSuggestedCount > 0) {
+    return `Vy đã gợi ý ${aiSuggestedCount} trường cho ${meta.labelVi}. Vui lòng kiểm tra lại trước khi tạo mẫu.`;
+  }
+  return `Đã điền sẵn ${meta.labelVi} từ hồ sơ doanh nghiệp${hasCrmContact ? ' và danh bạ CRM' : ''}.`;
+}
+
+interface CrmContactForStarter {
+  name: string;
+  company?: { name: string } | null;
+  taxCode: string | null;
+  address: string | null;
+  email: string | null;
+}
+
+function todayVietnamIso(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+}
+
+export async function prefillSignStarterFromBrief(
+  params: PrefillSignStarterFromBriefParams,
+): Promise<SignDrafterPrefillFromBriefResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  const language: 'vi' | 'en' = input.language ?? 'vi';
+
+  // Enforce SIGN_WRITERS access and read AI kill-switch before touching org/CRM data.
+  const aiSource = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+  const org = await runtime.query<OrgProfileForStarter>('kernel.org.get', {}, { actor, orgId });
+  const callerMember = org.members?.find((m: OrgMemberSummaryForStarter) => m.userId === actor.userId);
+  const ownerMember = org.members?.find((m: OrgMemberSummaryForStarter) => m.role === 'owner');
+  const orgRepresentative = callerMember?.displayName ?? ownerMember?.displayName ?? null;
+
+  let crmContact: {
+    name: string;
+    companyName: string | null;
+    taxCode: string | null;
+    address: string | null;
+    email: string | null;
+  } | null = null;
+
+  if (input.crmContactId) {
+    const crmAvailable =
+      (runtime.installed ? runtime.installed('crm') : true) &&
+      (runtime.appOn ? await runtime.appOn(orgId, 'crm') : true);
+    if (crmAvailable) {
+      const contact = await runtime.query<CrmContactForStarter>(
+        'crm.contact.get',
+        { partyId: input.crmContactId },
+        { actor, orgId },
+      );
+      crmContact = {
+        name: contact.name,
+        companyName: contact.company?.name ?? null,
+        taxCode: contact.taxCode,
+        address: contact.address,
+        email: contact.email,
+      };
+    }
+  }
+
+  const todayIso = todayVietnamIso();
+  const deterministicVars = buildDeterministicStarterVariables({
+    kind: input.kind,
+    orgName: org.name,
+    orgTaxCode: org.taxCode,
+    orgAddress: org.address,
+    orgRepresentative,
+    crmContact,
+    todayIso,
+  });
+
+  const trimmedBrief = input.brief?.trim() ?? '';
+  if (!trimmedBrief) {
+    return {
+      status: 'ok',
+      tainted: true,
+      variables: deterministicVars,
+      customClauses: [],
+      aiSuggestedKeys: [],
+      summary: buildStarterPrefillSummary(language, input.kind, 'ok', Boolean(crmContact), 0),
+    };
+  }
+
+  if (!ai.reader?.prefillStarterFromBrief || aiSource.aiStopped) {
+    return {
+      status: 'off',
+      tainted: true,
+      variables: deterministicVars,
+      customClauses: [],
+      aiSuggestedKeys: [],
+      summary: buildStarterPrefillSummary(language, input.kind, 'off', Boolean(crmContact), 0),
+    };
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return {
+      status: 'fallback',
+      tainted: true,
+      variables: deterministicVars,
+      customClauses: [],
+      aiSuggestedKeys: [],
+      summary: buildStarterPrefillSummary(language, input.kind, 'fallback', Boolean(crmContact), 0),
+    };
+  }
+
+  try {
+    const isAiStopped = async (): Promise<boolean> => {
+      const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+      return latest.aiStopped;
+    };
+
+    const baseMeter =
+      params.meter === 'runtime'
+        ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+        : params.meter;
+    const guardedMeter = guardAiMeter(baseMeter, {
+      isStopped: isAiStopped,
+      stoppedError: () => new SignAiStoppedError(),
+    });
+
+    const prefill = ai.reader.prefillStarterFromBrief.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      prefill({
+        kind: input.kind,
+        brief: trimmedBrief,
+        language,
+        orgName: org.name,
+        orgTaxCode: org.taxCode,
+        orgAddress: org.address,
+        crmContact: crmContact
+          ? {
+              name: crmContact.name,
+              companyName: crmContact.companyName,
+              taxCode: crmContact.taxCode,
+              address: crmContact.address,
+            }
+          : null,
+        todayIso,
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return {
+        status: 'off',
+        tainted: true,
+        variables: deterministicVars,
+        customClauses: [],
+        aiSuggestedKeys: [],
+        summary: buildStarterPrefillSummary(language, input.kind, 'off', Boolean(crmContact), 0),
+      };
+    }
+
+    if (aiRes.kind === 'none') {
+      return {
+        status: 'fallback',
+        tainted: true,
+        variables: deterministicVars,
+        customClauses: [],
+        aiSuggestedKeys: [],
+        summary: buildStarterPrefillSummary(language, input.kind, 'fallback', Boolean(crmContact), 0),
+      };
+    }
+
+    const aiSuggestedKeys: string[] = [];
+    const mergedPartyB = { ...deterministicVars.partyB };
+    if (aiRes.partyB?.name) {
+      const cleanName = neutralizeContractInputText(aiRes.partyB.name);
+      if (cleanName) {
+        mergedPartyB.name = cleanName.slice(0, 200);
+        aiSuggestedKeys.push('partyB.name');
+      }
+    }
+    if (aiRes.partyB?.taxCode) {
+      const cleanTax = neutralizeContractInputText(aiRes.partyB.taxCode);
+      if (cleanTax) {
+        mergedPartyB.taxCode = cleanTax.slice(0, 32);
+        aiSuggestedKeys.push('partyB.taxCode');
+      }
+    }
+    if (aiRes.partyB?.address) {
+      const cleanAddr = neutralizeContractInputText(aiRes.partyB.address);
+      if (cleanAddr) {
+        mergedPartyB.address = cleanAddr.slice(0, 300);
+        aiSuggestedKeys.push('partyB.address');
+      }
+    }
+    if (aiRes.partyB?.representative) {
+      const cleanRep = neutralizeContractInputText(aiRes.partyB.representative);
+      if (cleanRep) {
+        mergedPartyB.representative = cleanRep.slice(0, 160);
+        aiSuggestedKeys.push('partyB.representative');
+      }
+    }
+
+    let contractValue = deterministicVars.contractValue ?? null;
+    if (aiRes.valueAmount) {
+      const cleanedVal = neutralizeContractInputText(aiRes.valueAmount);
+      if (SIGN_CONTRACT_DECIMAL_VALUE_PATTERN.test(cleanedVal)) {
+        const normalized = money(cleanedVal).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
+        if (SIGN_CONTRACT_DECIMAL_VALUE_PATTERN.test(normalized)) {
+          contractValue = normalized;
+          aiSuggestedKeys.push('contractValue');
+        }
+      }
+    }
+
+    let currency = deterministicVars.currency;
+    if (aiRes.currency && aiRes.currency !== currency) {
+      currency = aiRes.currency;
+      aiSuggestedKeys.push('currency');
+    }
+
+    let scopeSummary = deterministicVars.scopeSummary;
+    if (aiRes.scopeSummary) {
+      const cleanScope = neutralizeContractInputText(aiRes.scopeSummary);
+      if (cleanScope) {
+        scopeSummary = cleanScope.slice(0, 3000);
+        aiSuggestedKeys.push('scopeSummary');
+      }
+    }
+
+    let effectiveDate = deterministicVars.effectiveDate;
+    if (aiRes.effectiveDate && /^\d{4}-\d{2}-\d{2}$/.test(aiRes.effectiveDate)) {
+      effectiveDate = aiRes.effectiveDate;
+      aiSuggestedKeys.push('effectiveDate');
+    }
+
+    let expiryDate = deterministicVars.expiryDate ?? null;
+    if (aiRes.expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(aiRes.expiryDate)) {
+      expiryDate = aiRes.expiryDate;
+      aiSuggestedKeys.push('expiryDate');
+    }
+
+    const customClauses: Array<{ heading: string; body: string }> = [];
+    if (aiRes.paymentTerms) {
+      const cleanPayment = neutralizeContractInputText(aiRes.paymentTerms);
+      if (cleanPayment) {
+        customClauses.push({
+          heading: language === 'en' ? 'Payment Terms' : 'Điều khoản thanh toán (Payment Terms)',
+          body: cleanPayment.slice(0, 3000),
+        });
+        aiSuggestedKeys.push('paymentTerms');
+      }
+    }
+    for (const clause of aiRes.customClauses) {
+      const heading = neutralizeContractInputText(clause.heading).slice(0, 200);
+      const body = neutralizeContractInputText(clause.body).slice(0, 3000);
+      if (heading && body) {
+        customClauses.push({ heading, body });
+      }
+    }
+    if (aiRes.customClauses.length > 0) {
+      aiSuggestedKeys.push('customClauses');
+    }
+
+    const summary = aiRes.summary
+      ? neutralizeContractInputText(aiRes.summary).slice(0, 600)
+      : buildStarterPrefillSummary(language, input.kind, 'ok', Boolean(crmContact), aiSuggestedKeys.length);
+
+    return {
+      status: 'ok',
+      tainted: true,
+      variables: {
+        ...deterministicVars,
+        partyB: mergedPartyB,
+        scopeSummary,
+        contractValue,
+        currency,
+        effectiveDate,
+        expiryDate,
+        customClauses: customClauses.map((c) => ({ ...c, proposedByAi: true })),
+      },
+      customClauses,
+      aiSuggestedKeys,
+      summary,
+    };
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return {
+        status: 'off',
+        tainted: true,
+        variables: deterministicVars,
+        customClauses: [],
+        aiSuggestedKeys: [],
+        summary: buildStarterPrefillSummary(language, input.kind, 'off', Boolean(crmContact), 0),
+      };
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return {
+        status: 'budget',
+        tainted: true,
+        variables: deterministicVars,
+        customClauses: [],
+        aiSuggestedKeys: [],
+        summary: buildStarterPrefillSummary(language, input.kind, 'budget', Boolean(crmContact), 0),
+      };
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] starter brief prefill failed', error instanceof Error ? error.name : typeof error);
+    return {
+      status: 'fallback',
+      tainted: true,
+      variables: deterministicVars,
+      customClauses: [],
+      aiSuggestedKeys: [],
+      summary: buildStarterPrefillSummary(language, input.kind, 'fallback', Boolean(crmContact), 0),
+    };
   } finally {
     ticket.release();
   }

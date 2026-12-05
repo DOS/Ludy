@@ -157,3 +157,9 @@ export function extractCampaignOutboundLinks(
   }
   return links;
 }
+
+const IMAGE_NOT_SHOWN: Record<string, string> = { vi: '(hình không hiển thị trong thư thử)', en: '(image not shown in a test mail)' };
+// The blocks of a draft an AI app wrote with every image block turned into a line of text: its description, or a note that an image was there.
+export function withoutRemoteImages(blocks: readonly EmailBlock[], locale: string): EmailBlock[] {
+  return blocks.map((block): EmailBlock => (block.type === 'image' ? { type: 'text', text: block.alt.trim() || (IMAGE_NOT_SHOWN[locale] ?? IMAGE_NOT_SHOWN.en!) } : block));
+}

@@ -196,6 +196,14 @@ import {
   type SummarizeCertComplianceOptions,
 } from './hr-certificates.ts';
 import {
+  createHrEmployeeDocumentChecklistGenerator,
+  summarizeEmployeeDocumentChecklist,
+  type HrEmployeeDocChecklistGenerator,
+  type HrEmployeeDocumentChecklistInput,
+  type HrEmployeeDocumentChecklistOutcome,
+  type SummarizeEmployeeDocChecklistOptions,
+} from './hr-employee-documents.ts';
+import {
   createHrRecognitionDisciplineGenerator,
   summarizeRecognitionDiscipline,
   type HrRecognitionDisciplineGenerator,
@@ -328,6 +336,16 @@ import {
   type PortalStatusDraftFacts,
   type PortalStatusDraftModelOutput,
 } from './project-portal.ts';
+import {
+  checkMeetingPortalUpdateDraft,
+  hasPublishedMeetingPortalContent,
+  meetingPortalUpdateDraftInstructions,
+  meetingPortalUpdateDraftPrompt,
+  zMeetingPortalUpdateDraftOut,
+  type MeetingPortalUpdateDraftCheckResult,
+  type MeetingPortalUpdateDraftFacts,
+  type MeetingPortalUpdateDraftModelOutput,
+} from './meeting-portal-update.ts';
 import {
   checkRoadmapChangelogDraft,
   checkRoadmapDedupe,
@@ -478,6 +496,7 @@ export type ProjectCycleSummaryGenerator = (args: { system: string; prompt: stri
 export type RoadmapDedupeGenerator = (args: { system: string; prompt: string }) => Promise<{ output: RoadmapDedupeModelOutput | null; usage?: AiUsage }>;
 export type RoadmapChangelogDraftGenerator = (args: { system: string; prompt: string }) => Promise<{ output: RoadmapChangelogDraftModelOutput | null; usage?: AiUsage }>;
 export type PortalStatusDraftGenerator = (args: { system: string; prompt: string }) => Promise<{ output: PortalStatusDraftModelOutput | null; usage?: AiUsage }>;
+export type MeetingPortalUpdateDraftGenerator = (args: { system: string; prompt: string }) => Promise<{ output: MeetingPortalUpdateDraftModelOutput | null; usage?: AiUsage }>;
 export type RoadmapSignalMatchGenerator = (args: { system: string; prompt: string }) => Promise<{ output: RoadmapSignalMatchModelOutput | null; usage?: AiUsage }>;
 export type CrmFollowupGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zReminderOut> | null; usage?: AiUsage }>;
 export type ReminderGenerator = (args: { system: string; prompt: string }) => Promise<{ output: z.infer<typeof zReminderOut> | null; usage?: AiUsage }>;
@@ -705,6 +724,7 @@ export class InboxReader {
   private readonly generateRoadmapDedupe: RoadmapDedupeGenerator;
   private readonly generateRoadmapChangelogDraft: RoadmapChangelogDraftGenerator;
   private readonly generatePortalStatusDraft: PortalStatusDraftGenerator;
+  private readonly generateMeetingPortalUpdateDraft: MeetingPortalUpdateDraftGenerator;
   private readonly generateRoadmapSignalMatch: RoadmapSignalMatchGenerator;
   private readonly generateProjectTriageAssist: ProjectTriageAssistGenerator;
   private readonly generateProjectIssueTriageSuggest: ProjectIssueTriageGenerator;
@@ -734,6 +754,7 @@ export class InboxReader {
   private readonly generateHrSalaryAdvanceSummary: HrSalaryAdvanceSummaryGenerator;
   private readonly generateHrAssetClearanceSummary: HrAssetClearanceGenerator;
   private readonly generateHrCertComplianceSummary: HrCertComplianceGenerator;
+  private readonly generateHrEmployeeDocChecklistSummary: HrEmployeeDocChecklistGenerator;
   private readonly generateHrRecognitionDisciplineSummary: HrRecognitionDisciplineGenerator;
   private readonly generateSignAcceptanceDraft: SignAcceptanceDraftGenerator;
   private readonly payroll: PayrollCoworker;
@@ -743,7 +764,7 @@ export class InboxReader {
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; meetingReminder?: MeetingReminderGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; contactProfile?: ContactProfileGenerator | undefined; taskTitle?: ConversationTaskTitleGenerator | undefined; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; portalStatusDraft?: PortalStatusDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectIssueTriageSuggest?: ProjectIssueTriageGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; projectDeliveryInsights?: ProjectDeliveryInsightsGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; hrPayslipDeliverySummary?: HrPayslipDeliveryGenerator; hrSalaryAdvanceSummary?: HrSalaryAdvanceSummaryGenerator; hrAssetClearanceSummary?: HrAssetClearanceGenerator; hrCertificateComplianceSummary?: HrCertComplianceGenerator; hrRecognitionDisciplineSummary?: HrRecognitionDisciplineGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; followup?: FollowupGenerator; meetingReminder?: MeetingReminderGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; contactProfile?: ContactProfileGenerator | undefined; taskTitle?: ConversationTaskTitleGenerator | undefined; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; portalStatusDraft?: PortalStatusDraftGenerator; meetingPortalUpdateDraft?: MeetingPortalUpdateDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectIssueTriageSuggest?: ProjectIssueTriageGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; projectDeliveryInsights?: ProjectDeliveryInsightsGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; hrPayslipDeliverySummary?: HrPayslipDeliveryGenerator; hrSalaryAdvanceSummary?: HrSalaryAdvanceSummaryGenerator; hrAssetClearanceSummary?: HrAssetClearanceGenerator; hrCertificateComplianceSummary?: HrCertComplianceGenerator; hrEmployeeDocumentChecklistSummary?: HrEmployeeDocChecklistGenerator; hrRecognitionDisciplineSummary?: HrRecognitionDisciplineGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
@@ -772,6 +793,8 @@ export class InboxReader {
     this.generateHrAssetClearanceSummary = generators.hrAssetClearanceSummary ?? createHrAssetClearanceGenerator(config);
     this.generateHrCertComplianceSummary =
       generators.hrCertificateComplianceSummary ?? createHrCertComplianceGenerator(config);
+    this.generateHrEmployeeDocChecklistSummary =
+      generators.hrEmployeeDocumentChecklistSummary ?? createHrEmployeeDocumentChecklistGenerator(config);
     this.generateHrRecognitionDisciplineSummary =
       generators.hrRecognitionDisciplineSummary ?? createHrRecognitionDisciplineGenerator(config);
     this.generateSignAcceptanceDraft = generators.signAcceptanceDraft ?? createSignAcceptanceDraftGenerator(config);
@@ -1109,6 +1132,14 @@ export class InboxReader {
       (async ({ system, prompt }) => {
         const { output, usage } = await metered('projects.portal_status_draft', () =>
           generateText({ model: chatModel(config), output: Output.object({ schema: zPortalStatusDraftOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
+        );
+        return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
+      });
+    this.generateMeetingPortalUpdateDraft =
+      generators.meetingPortalUpdateDraft ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('meetings.portal_update_draft', () =>
+          generateText({ model: chatModel(config), output: Output.object({ schema: zMeetingPortalUpdateDraftOut }), system, prompt, abortSignal: AbortSignal.timeout(timeoutMs), ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }) }),
         );
         return { output: output ?? null, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 } };
       });
@@ -1462,6 +1493,15 @@ export class InboxReader {
       generate: this.generateHrCertComplianceSummary,
     });
   }
+  hrEmployeeDocumentChecklistSummary(
+    input: HrEmployeeDocumentChecklistInput,
+    options?: Omit<SummarizeEmployeeDocChecklistOptions, 'generate'>,
+  ): Promise<HrEmployeeDocumentChecklistOutcome> {
+    return summarizeEmployeeDocumentChecklist(input, {
+      ...options,
+      generate: this.generateHrEmployeeDocChecklistSummary,
+    });
+  }
   hrRecognitionDisciplineSummary(
     input: HrRecognitionDisciplineSummaryInput,
     options?: Omit<SummarizeRecognitionDisciplineOptions, 'generate'>,
@@ -1802,6 +1842,21 @@ export class InboxReader {
     });
     if (usage) onUsage?.(usage);
     return checkPortalStatusDraft(safeFacts, output);
+  }
+
+  /** Vy's client-safe portal status update rewrite from published meeting minutes (#6674): nonce-fenced data, human edits & saves as draft only. */
+  async meetingPortalUpdateDraft(
+    facts: MeetingPortalUpdateDraftFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<MeetingPortalUpdateDraftCheckResult> {
+    if (!hasPublishedMeetingPortalContent(facts)) return { kind: 'none', code: 'EMPTY' };
+    const { nonce, prompt } = meetingPortalUpdateDraftPrompt(facts);
+    const { output, usage } = await this.generateMeetingPortalUpdateDraft({
+      system: meetingPortalUpdateDraftInstructions(facts.language, nonce),
+      prompt,
+    });
+    if (usage) onUsage?.(usage);
+    return checkMeetingPortalUpdateDraft(facts, output);
   }
 
   /** Vy's omnichannel roadmap signal match suggestions (#4492): read-only suggestions, never creates items or links signals. */

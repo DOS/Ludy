@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { FixedAsset, UnregisteredAsset } from '@ludy/kernel-contract';
+import type { FixedAsset, FixedAssetDisposal, UnregisteredAsset } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -19,6 +19,7 @@ import { groupAmount } from '../lib/amount-input.ts';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
+  canEnterFromLine,
   defaultAccounts,
   findDuplicateAsset,
   FIXED_ASSET_FORM_FIELDS,
@@ -325,14 +326,43 @@ function DepreciationPanel({ slug, onClose }: { slug: string; onClose: () => voi
   );
 }
 
-// Stops a schedule early (disposed of, written off): the month given is the last that still counts.
-function EndPanel({ asset, onClose }: { asset: FixedAsset; onClose: () => void }) {
+// Stops a schedule early (disposed of, written off): the month given is the last that still counts. A fixed asset disposed of or written off also gets a disposal voucher proposal (#6711): Ly builds it from the
+// books and a person approves it in the inbox; nothing posts here. A prepaid cost only stops.
+function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: string; onClose: () => void }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
   const [month, setMonth] = useState(asset.lastPostedMonth ?? previousMonth(localToday()));
   const [reason, setReason] = useState('');
+  // Only a fixed asset has a disposal entry; disposal is the common case, so it is the default.
+  const [kind, setKind] = useState<FixedAssetDisposal | 'other'>(asset.kind === 'fixed_asset' ? 'disposed' : 'other');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const hintId = useId();
   const end = useMutation(orpc.fixedAssets.end.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries() }));
+  const proposalId = end.data?.proposalId ?? null;
+
+  if (proposalId) {
+    return (
+      <FormPanel
+        title={t('endTitle', { name: asset.name })}
+        onClose={onClose}
+        footer={
+          <Button type="button" onClick={onClose}>
+            {root('common.close')}
+          </Button>
+        }
+      >
+        <Alert role="status">
+          <AlertDescription>
+            {t('endCreated', { name: asset.name })}{' '}
+            <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
+              {t('viewProposal')}
+            </Link>
+          </AlertDescription>
+        </Alert>
+      </FormPanel>
+    );
+  }
+
   return (
     <FormPanel
       title={t('endTitle', { name: asset.name })}
@@ -341,7 +371,10 @@ function EndPanel({ asset, onClose }: { asset: FixedAsset; onClose: () => void }
       onSubmit={(event) => {
         event.preventDefault();
         if (reason.trim() === '') return;
-        end.mutate({ assetId: asset.id, month, reason: reason.trim(), idempotencyKey }, { onSuccess: onClose });
+        end.mutate(
+          { assetId: asset.id, month, reason: reason.trim(), ...(kind === 'other' ? {} : { disposal: kind }), idempotencyKey },
+          { onSuccess: (done) => (done.proposalId ? undefined : onClose()) },
+        );
       }}
       footer={
         <>
@@ -354,6 +387,23 @@ function EndPanel({ asset, onClose }: { asset: FixedAsset; onClose: () => void }
         </>
       }
     >
+      {asset.kind === 'fixed_asset' && (
+        <label className="block text-xs">
+          <span className="text-subtle-foreground">{t('endKind')}</span>
+          <NativeSelect className="mt-1 w-full" value={kind} aria-describedby={kind !== 'other' ? hintId : undefined} onChange={(e) => setKind(e.target.value as FixedAssetDisposal | 'other')} disabled={end.isPending}>
+            {(['disposed', 'written_off', 'other'] as const).map((k) => (
+              <NativeSelectOption key={k} value={k}>
+                {t(`endKinds.${k}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          {kind !== 'other' && (
+            <span id={hintId} className="mt-1 block text-muted-foreground">
+              {t('endKindHint')}
+            </span>
+          )}
+        </label>
+      )}
       <label className="block text-xs">
         <span className="text-subtle-foreground">{t('endMonth')}</span>
         <DateInput kind="month" className="mt-1 w-full" value={month} onChange={setMonth} />
@@ -368,14 +418,17 @@ function EndPanel({ asset, onClose }: { asset: FixedAsset; onClose: () => void }
 }
 
 // The purchase lines booked to an asset account (211, 213, 242) that the register does not know (#6641): without an entry nothing is depreciated and the cost stays in the books for good. Each line is entered
-// with one tap: the form is filled from the line and the person gives the months of use. Nothing is created for them. Shown only when there is a line to enter.
+// with one tap: the form is filled from the line and the person gives the months of use. Nothing is created for them. Shown only when there is a line to enter. A line of an adjustment invoice changes the cost of an asset that
+// is already there, so it is listed with a note and no entry button (#6654); the lines of a replacement that an earlier entry already covers are not listed, and a short note counts them.
 function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; onEnter: (line: UnregisteredAsset) => void }) {
   const t = useTranslations('fixedAssets');
   const f = useFormat();
   const entity = useChosenEntity();
   const unregistered = useQuery({ ...orpc.fixedAssets.unregistered.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const found = unregistered.data;
-  if (!found || found.total === 0) return null;
+  if (!found || (found.total === 0 && found.covered === 0)) return null;
+  const covered = found.covered > 0 ? <p className="text-xs text-muted-foreground" data-testid="covered-assets">{t('coveredNote', { count: found.covered })}</p> : null;
+  if (found.total === 0) return <div className="mb-4">{covered}</div>;
   return (
     <section aria-labelledby="unregistered-assets" className="mb-4 rounded-lg border border-warning/40 bg-warning/5 p-4" data-testid="unregistered-assets">
       <h2 id="unregistered-assets" className="text-sm font-medium text-foreground">
@@ -390,9 +443,14 @@ function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; onEnter: 
               <div className="text-xs text-muted-foreground">
                 {f.date(line.invoiceDate)} <span className="font-mono">{line.account}</span> <Badge variant="outline">{t(`kinds.${line.kind}`)}</Badge>
               </div>
+              {line.adjustment && (
+                <p className="mt-1 text-xs text-foreground" data-testid="adjustment-note">
+                  {t('adjustmentNote')}
+                </p>
+              )}
             </div>
             <span className="text-sm tabular-nums text-foreground">{f.money(line.amount)}</span>
-            {canEnter && (
+            {canEnter && canEnterFromLine(line) && (
               <Button type="button" variant="outline" className="min-h-11" onClick={() => onEnter(line)}>
                 {t('registerLine')}
               </Button>
@@ -401,6 +459,7 @@ function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; onEnter: 
         ))}
       </ul>
       {found.total > found.lines.length && <p className="mt-2 text-xs text-muted-foreground">{t('unregisteredMore', { count: found.total - found.lines.length })}</p>}
+      {covered && <div className="mt-2">{covered}</div>}
     </section>
   );
 }
@@ -459,7 +518,7 @@ export function FixedAssetsPage() {
       {exportXlsx.error && <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>}
       {adding && <AssetFormPanel key={adding.line ? `${adding.line.documentId}-${adding.line.lineNo}` : 'new'} line={adding.line} onClose={() => setAdding(null)} />}
       {depreciating && <DepreciationPanel slug={slug} onClose={() => setDepreciating(false)} />}
-      {ending && <EndPanel key={ending.id} asset={ending} onClose={() => setEnding(null)} />}
+      {ending && <EndPanel key={ending.id} asset={ending} slug={slug} onClose={() => setEnding(null)} />}
       <UnregisteredLines canEnter={canEnter} onEnter={(line) => setAdding({ line })} />
       {assets.isPending ? (
         <TableSkeleton columns={5} />

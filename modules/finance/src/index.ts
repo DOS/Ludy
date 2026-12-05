@@ -60,6 +60,7 @@ import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entr
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
 import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
 import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
+import { customerBriefSummaryQuery } from './customer-brief-summary.ts';
 import { einvoiceConnectionCommands, einvoiceConnectionQueries } from './einvoice-connections.ts';
 import { marketplaceColumnsCommands, marketplaceColumnsQueries } from './marketplace-columns.ts';
 import { marketplaceConnectionCommands, marketplaceConnectionQueries } from './marketplace-connections.ts';
@@ -70,7 +71,7 @@ import { misaAmisConnectionCommands, misaAmisConnectionQueries } from './misa-am
 import { misaAmisItemLookupCommands, misaAmisItemLookupQueries } from './misa-amis-item-lookup.ts';
 import { misaAmisMatchCommands, misaAmisMatchQueries } from './misa-amis-match.ts';
 import { misaAmisPushCommands, misaAmisPushQueries } from './misa-amis-push.ts';
-export { MISA_AMIS_CHANNEL_PROVIDER, MISA_ASP_CHANNEL_PROVIDER, misaChannelProvider } from './misa-amis-connections.ts';
+export { MISA_AMIS_CHANNEL_PROVIDER, MISA_ASP_CHANNEL_PROVIDER, isMisaChannelProvider, misaChannelProvider } from './misa-amis-connections.ts';
 import { einvoiceCommands, einvoiceQueries } from './einvoice-drafts.ts';
 import { marketplaceBalanceQueries } from './marketplace-balance.ts';
 import { marketplaceFactsQueries } from './marketplace-facts.ts';
@@ -396,6 +397,7 @@ export const financeQueries = [
   financeQuarterSummaryQuery,
   partyInvoiceSummaryQuery,
   supplierBriefSummaryQuery,
+  customerBriefSummaryQuery,
   openingBalancePreview,
   vouchersList,
   openForeignInvoices,
@@ -481,4 +483,6 @@ export {
   type PaymentReminderMail,
 } from './payment-reminder-mail.ts';
 export * from './domain/payment-reminder.ts';
+export * from './reminder-memo.ts';
+export { reminderQr } from './payment-reminders.ts';
 export { financeManifest } from './manifest.ts';

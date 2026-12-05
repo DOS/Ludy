@@ -28,12 +28,22 @@ export const zFixedAssetCreate = z.object({
 });
 export type FixedAssetCreate = z.infer<typeof zFixedAssetCreate>;
 
+// Why a fixed asset leaves the books (#6711): disposed of (thanh ly) or written off (xoa so) makes Ly propose the disposal voucher; any other end (a schedule stopped for another reason) proposes nothing.
+export const FIXED_ASSET_DISPOSALS = ['disposed', 'written_off'] as const;
+export const zFixedAssetDisposal = z.enum(FIXED_ASSET_DISPOSALS);
+export type FixedAssetDisposal = z.infer<typeof zFixedAssetDisposal>;
+
 export const zFixedAssetEnd = z.object({
   assetId: zId,
   // The last month that still counts.
   month: zMonth,
   reason: z.string().trim().min(1).max(500),
+  // Set when the asset is disposed of or written off: Ly then proposes the disposal journal voucher for a person to approve (fixed assets only).
+  disposal: zFixedAssetDisposal.optional(),
 });
+// What the end gives back: the asset, and the disposal voucher proposal when one was asked for.
+export const zFixedAssetEndResult = z.object({ assetId: zId, proposalId: zId.nullable() });
+export type FixedAssetEndResult = z.infer<typeof zFixedAssetEndResult>;
 
 export const zFixedAsset = z.object({
   id: zId,
@@ -70,7 +80,10 @@ export const zUnregisteredAsset = z.object({
   account: z.string(),
   amount: zMoney,
   kind: zFixedAssetKind,
+  // The line is of an adjustment invoice (#6654): it changes the cost of an asset that is already there (Circular 45/2013/TT-BTC), so the screen lists it with a note and offers no new entry. It still counts at year end.
+  adjustment: z.boolean(),
 });
 export type UnregisteredAsset = z.infer<typeof zUnregisteredAsset>;
-export const zUnregisteredAssets = z.object({ lines: z.array(zUnregisteredAsset).max(UNREGISTERED_ASSET_LINES_MAX), total: z.number().int().nonnegative() });
+// covered (#6654): how many lines of a replacement are left off the list because the document they replace is named by a register entry (the replacement's cost is already in the register through that entry).
+export const zUnregisteredAssets = z.object({ lines: z.array(zUnregisteredAsset).max(UNREGISTERED_ASSET_LINES_MAX), total: z.number().int().nonnegative(), covered: z.number().int().nonnegative() });
 export type UnregisteredAssets = z.infer<typeof zUnregisteredAssets>;

@@ -172,6 +172,23 @@ import {
   zProjectSavedViewSaveUpdateInput,
   zProjectSavedViewSetSharedInput,
   zProjectSavedViewSetSharedResult,
+  zProjectGoalCreateInput,
+  zProjectGoalDeleteInput,
+  zProjectGoalDeleteResult,
+  zProjectGoalLinkInput,
+  zProjectGoalLinkResult,
+  zProjectGoalListInput,
+  zProjectGoalListResult,
+  zProjectGoalMutateResult,
+  zProjectGoalUnlinkByIdInput,
+  zProjectGoalUnlinkByTupleInput,
+  zProjectGoalUnlinkResult,
+  zProjectGoalUpdateFields,
+  validProjectGoalUpdateInput,
+  PROJECT_GOAL_UPDATE_ISSUE,
+  zProjectGoalsToggleInput,
+  zProjectSettingsGetInput,
+  zProjectSettingsResult,
   zProjectTaskBulkUpdateFields,
   zProjectTaskBulkUpdateResult,
   zProjectIssueTemplatesListResult,
@@ -493,6 +510,8 @@ import {
   zSignDiffCompareResult,
   zSignDossierFilterInput,
   zSignDossierReadinessResult,
+  zSignDrafterPrefillFromBriefInput,
+  zSignDrafterPrefillFromBriefResult,
   zSignDrafterProposeInput,
   zSignDrafterProposeResult,
   zSignDrafterRenderPdfInput,
@@ -580,6 +599,7 @@ import {
   zSignSignerRemoveResult,
   zSignSignerReorderInput,
   zSignSignerReorderResult,
+  zSignStarterCatalogResult,
   zSignTemplateArchiveInput,
   zSignTemplateArchiveResult,
   zSignTemplateCreateInput,
@@ -590,6 +610,8 @@ import {
   zSignTemplateDirectLinkSetInput,
   zSignTemplateFieldsSetInput,
   zSignTemplateFieldsSetResult,
+  zSignTemplateInstallStarterInput,
+  zSignTemplateInstallStarterResult,
   zSignTemplateInstantiateInput,
   zSignTemplateInstantiateResult,
   zSignTemplateListInput,
@@ -985,6 +1007,31 @@ export const projectsContract = {
     setShared: oc.input(zProjectSavedViewSetSharedInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewSetSharedResult),
     delete: oc.input(zProjectSavedViewDeleteInput.extend({ idempotencyKey: zId })).output(zProjectSavedViewDeleteResult),
   },
+  settings: {
+    get: oc.input(zProjectSettingsGetInput).output(zProjectSettingsResult),
+    goalsToggle: oc.input(zProjectGoalsToggleInput.extend({ idempotencyKey: zId })).output(zProjectSettingsResult),
+  },
+  goal: {
+    list: oc.input(zProjectGoalListInput).output(zProjectGoalListResult),
+    create: oc.input(zProjectGoalCreateInput.extend({ idempotencyKey: zId })).output(zProjectGoalMutateResult),
+    update: oc
+      .input(
+        zProjectGoalUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectGoalUpdateInput, PROJECT_GOAL_UPDATE_ISSUE),
+      )
+      .output(zProjectGoalMutateResult),
+    delete: oc.input(zProjectGoalDeleteInput.extend({ idempotencyKey: zId })).output(zProjectGoalDeleteResult),
+    link: oc.input(zProjectGoalLinkInput.extend({ idempotencyKey: zId })).output(zProjectGoalLinkResult),
+    unlink: oc
+      .input(
+        z.union([
+          zProjectGoalUnlinkByIdInput.extend({ idempotencyKey: zId }),
+          zProjectGoalUnlinkByTupleInput.extend({ idempotencyKey: zId }),
+        ]),
+      )
+      .output(zProjectGoalUnlinkResult),
+  },
   milestones: {
     list: oc.input(zProjectMilestonesListInput).output(zProjectMilestonesListResult),
     create: oc
@@ -1240,8 +1287,11 @@ export const signContract = {
     renderPdf: oc.input(zSignDrafterRenderPdfInput).output(zSignDrafterRenderPdfResult),
     renderFollowupPdf: oc.input(zSignFollowupRenderPdfInput).output(zSignDrafterRenderPdfResult),
     proposeFollowup: oc.input(zSignFollowupDraftAiInput).output(zSignFollowupDraftAiResult),
+    prefillFromBrief: oc.input(zSignDrafterPrefillFromBriefInput).output(zSignDrafterPrefillFromBriefResult),
   },
   template: {
+    starterCatalog: oc.output(zSignStarterCatalogResult),
+    installStarter: oc.input(zSignTemplateInstallStarterInput).output(zSignTemplateInstallStarterResult),
     list: oc.input(zSignTemplateListInput).output(zSignTemplateListResult),
     get: oc.input(z.strictObject({ templateId: zId })).output(zSignTemplateDetail),
     create: oc.input(zSignTemplateCreateInput).output(zSignTemplateCreateResult),

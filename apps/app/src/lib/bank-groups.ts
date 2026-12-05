@@ -25,14 +25,16 @@ export function voucherRequestOf(item: BankMatchLine, legalEntityId: string | un
   };
 }
 
-// How a party was found, as a tag the screen turns into words (`bank.match.reason.<tag>`): the tax code in the transfer text
+// How a party was found, as a tag the screen turns into words (`bank.match.reason.<tag>`): the code of a payment reminder we sent it in the transfer text (#6709), the tax code in the transfer text
 // (with the invoice the amount settles when there is one), the invoice number, a rule learned from an earlier approval (#2402), the
-// name, or an open balance equal to the amount.
-export type ReasonTag = 'taxCodeInvoice' | 'taxCode' | 'invoice' | 'account' | 'learned' | 'name' | 'balance' | 'none';
+// name, an open balance equal to the amount, or (#6649) one open invoice of the amount whose number is not written, or several of a party's open invoices that add up to it.
+export type ReasonTag = 'reminder' | 'taxCodeInvoice' | 'taxCode' | 'invoice' | 'account' | 'learned' | 'name' | 'balance' | 'invoiceAmount' | 'invoicesSum' | 'none';
 
 export function reasonTag(by: { reason?: BankMatchReason | undefined; invoice?: { number: string } | undefined }): { tag: ReasonTag; number: string } {
   const number = by.invoice?.number ?? '';
   switch (by.reason) {
+    case 'reminder':
+      return { tag: 'reminder', number };
     case 'tax_code':
       return { tag: by.invoice ? 'taxCodeInvoice' : 'taxCode', number };
     case 'invoice':
@@ -45,6 +47,10 @@ export function reasonTag(by: { reason?: BankMatchReason | undefined; invoice?: 
       return { tag: 'name', number };
     case 'balance':
       return { tag: 'balance', number };
+    case 'invoice_amount':
+      return { tag: 'invoiceAmount', number };
+    case 'invoices_sum':
+      return { tag: 'invoicesSum', number };
     default:
       return { tag: 'none', number };
   }

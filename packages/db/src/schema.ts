@@ -1787,6 +1787,26 @@ export type HrEmployeeCertificateTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_DOCUMENT_KINDS = [
+  'cccd_id',
+  'degree_certificate',
+  'health_check',
+  'tax_commitment_08',
+  'prior_decision',
+  'other',
+] as const;
+export type HrDocumentKind = (typeof HR_DOCUMENT_KINDS)[number];
+export const HR_DOCUMENT_STATUSES = ['valid', 'pending_review', 'expired', 'revoked'] as const;
+export type HrDocumentStatus = (typeof HR_DOCUMENT_STATUSES)[number];
+export type HrEmployeeDocumentTable = Refine<
+  G.HrEmployeeDocumentTable,
+  {
+    document_kind: HrDocumentKind;
+    status: Generated<HrDocumentStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_PROFILE_CHANGE_KINDS = ['bank_account', 'contact', 'address', 'emergency_contact'] as const;
 export type HrProfileChangeKind = (typeof HR_PROFILE_CHANGE_KINDS)[number];
 export const HR_PROFILE_CHANGE_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
@@ -2275,11 +2295,25 @@ export const PROJECT_LABEL_COLOR_TOKENS = [
 ] as const;
 export type ProjectLabelColorToken = (typeof PROJECT_LABEL_COLOR_TOKENS)[number];
 
+export const PROJECT_GOAL_STATUSES = ['draft', 'active', 'at_risk', 'achieved', 'archived'] as const;
+export type ProjectGoalStatus = (typeof PROJECT_GOAL_STATUSES)[number];
+
+export const PROJECT_GOAL_PROGRESS_MODES = ['auto_tasks', 'auto_milestones', 'manual'] as const;
+export type ProjectGoalProgressMode = (typeof PROJECT_GOAL_PROGRESS_MODES)[number];
+
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
 
 export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'timeline', 'analytics'] as const;
 export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
+
+export type ProjectsProjectGoalTable = Refine<
+  G.ProjectsProjectGoalTable,
+  {
+    status: Generated<ProjectGoalStatus>;
+    progress_mode: Generated<ProjectGoalProgressMode>;
+  }
+>;
 
 export type ProjectsProjectLabelTable = Refine<
   G.ProjectsProjectLabelTable,
@@ -2706,6 +2740,7 @@ type Refined = Tables<{
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_document': HrEmployeeDocumentTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
@@ -2772,6 +2807,7 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;

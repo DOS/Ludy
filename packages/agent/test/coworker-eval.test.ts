@@ -434,6 +434,17 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    meetingPortalUpdateDraft: async () => ({
+      output: {
+        title: 'Cap nhat tien do Web Ban Hang 2026-09-23',
+        bodyMd: [
+          'Sau cuoc hop ngay 2026-09-23, nhom xin cap nhat 1 quyet dinh va 1 hang muc tiep theo:',
+          '- Chot bo cuc trang chu theo ban moi.',
+          '- Hoan thien man hinh thanh toan (du kien 2026-09-30).',
+        ].join('\n'),
+      },
+      usage: zeroUsage,
+    }),
     projectDeliveryInsights: async () => ({
       output: {
         summary: 'Du an Web Ban Hang trong chu ky 3 da hoan thanh 3 tren 5 viec (6/10 diem) voi do on dinh 80%.',
@@ -701,6 +712,17 @@ function createStubRuntime() {
         checklist: [
           'Ưu tiên gia hạn chứng chỉ An toàn lao động nhóm 3 của E1 đã hết hạn ngày 2026-12-01.',
           'Lên lịch huấn luyện bổ sung cho 2 chứng chỉ sắp hết hạn trong 30 ngày.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrEmployeeDocumentChecklistSummary: async () => ({
+      output: {
+        summary:
+          'Có 5/8 nhân sự đã hoàn tất hồ sơ bắt buộc, 3 nhân sự còn thiếu tài liệu, 2 tài liệu đang chờ duyệt và 1 tài liệu đã quá hạn.',
+        checklist: [
+          'Nhắc E1 bổ sung cam kết thuế 08/CK-TNCN và CCCD/CMND còn thiếu.',
+          'Xác minh 2 tài liệu nhân sự đang chờ duyệt.',
         ],
       },
       usage: zeroUsage,

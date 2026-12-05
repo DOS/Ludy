@@ -1,8 +1,9 @@
 // The register of fixed assets and prepaid costs, and their monthly depreciation and allocation (issue #919).
 // - finance.fixed_asset.create (R1, audited): an entry, by hand or from an approved purchase line.
-// - finance.fixed_asset.end (R1, audited): stops a schedule early (disposed of, written off); the month named still counts.
+// - finance.fixed_asset.end (R1, audited): stops a schedule early (disposed of, written off); the month named still counts. A fixed asset ended as disposed or written off also gets a disposal voucher proposal
+//   (#6711): Dr 214x what was posted, Dr 811 what is left, Cr 211x or 213x at cost, through kernel.proposal.request; a person approves it, nothing posts here.
 // - finance.fixed_assets.list: the register with what was posted and what is left.
-// - finance.fixed_assets.unregistered: the purchase lines in force booked to 211, 213 or 242 that no register entry names (#6641), so a person can enter them; a read, nothing is created.
+// - finance.fixed_assets.unregistered: the purchase lines in force booked to 211, 213 or 242 that no register entry names (#6641; the lines of a replacement that an earlier entry covers are not asked for, and the lines of an adjustment invoice are marked, #6654), so a person can enter them; a read, nothing is created.
 // - finance.depreciation.prepare: a user names a month through kernel.proposal.request; this reads the register and
 //   builds one general journal voucher dated the month's last day, Dr expense / Cr 214x (fixed assets) or 242
 //   (prepaid costs), grouped by account, with each asset's amount. It writes nothing; it refuses a locked month and a
@@ -16,6 +17,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   DEPRECIATION_COMMAND,
+  JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
   zDepreciationProposal,
   zDepreciationRequest,
@@ -25,6 +27,8 @@ import {
   UNREGISTERED_ASSET_LINES_MAX,
   type DepreciationProposal,
   type FixedAsset,
+  type FixedAssetDisposal,
+  type JournalVoucherRequest,
   type UnregisteredAssets,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -33,7 +37,7 @@ import { money } from '@ludy/l10n-vn';
 import { stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { booksOn, lockBooks, type BooksOn } from './books.ts';
-import { lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
+import { addMonths, lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
 import { journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
@@ -43,6 +47,9 @@ import { chartChangeRefused } from './purchase-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+
+// The loss on the disposal of a fixed asset (the book value left): 811, other expenses, in the charts of both regimes.
+const DISPOSAL_LOSS_ACCOUNT = '811';
 
 const monthOf = (date: string) => date.slice(0, 7);
 const firstDay = (month: string) => `${month}-01`;
@@ -66,6 +73,7 @@ interface AssetRow {
   end_reason: string | null;
   source_document_id: string | null;
   source_line_no: number | null;
+  legal_entity_id: string;
   // The books its accounts were checked under when it was registered.
   regime: string;
   chart_version: string;
@@ -89,6 +97,7 @@ function assetRows(ctx: QueryContext, legalEntityId?: string) {
       'end_reason',
       'source_document_id',
       'source_line_no',
+      'legal_entity_id',
       'regime',
       'chart_version',
     ])
@@ -177,6 +186,46 @@ export const createFixedAsset = defineCommand({
   },
 });
 
+// The disposal voucher of a fixed asset (#6711), as the request of finance.journal_voucher.record: Dr 214x what was posted, Dr 811 what is left in the books (no line when it is 0), Cr the asset's account at cost,
+// dated the last day of the month the asset still counts. Prepaid costs have no such entry. The depreciation of every month the schedule still counts must be posted first: the voucher expenses only what is
+// left, so a month posted after it would be expensed twice. Amounts come from the register and the posted lines, never from the client.
+async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended: string, disposal: FixedAssetDisposal, postedTotal: string, postedMonths: number): Promise<JournalVoucherRequest> {
+  if (asset.kind !== 'fixed_asset' || asset.accumulated_account === null) {
+    throw new DomainError('ASSET_NOT_DISPOSABLE', 422, 'Chỉ tài sản cố định mới có bút toán thanh lý; chi phí trả trước chỉ dừng phân bổ');
+  }
+  const due = Math.min(monthsBetween(asset.start_month, ended) + 1, asset.months);
+  if (postedMonths < due) {
+    throw new DomainError(
+      'ASSET_DEPRECIATION_OPEN',
+      409,
+      `Hãy ghi khấu hao đến hết tháng ${monthLabel(monthOf(addMonths(asset.start_month, due - 1)))} trước khi ghi thanh lý, hoặc chọn tháng dừng sớm hơn`,
+      { postedMonths, dueMonths: due },
+    );
+  }
+  // As the monthly depreciation does: an account the two circulars use for different things (211, ...) is not posted under the other chart than the one the asset was registered under; the accountant decides what it becomes.
+  const date = lastDay(monthOf(ended));
+  const books = await booksOn(ctx, asset.legal_entity_id, date);
+  const accounts = [asset.asset_account, asset.accumulated_account];
+  if (chartChangeRefused({ from: { regime: asset.regime, version: asset.chart_version }, to: books, accounts })) {
+    throw new DomainError(
+      'ASSET_BOOKS_CHANGED',
+      409,
+      `Chế độ kế toán của sổ đã đổi từ khi đăng ký tài sản; tài khoản ${accounts.join(', ')} được hiểu khác nhau giữa hai thông tư nên chưa lập được chứng từ thanh lý. Hãy nhờ kế toán xác nhận tài khoản của tài sản này theo chế độ mới`,
+      { assetId: asset.id },
+    );
+  }
+  // Never more than the cost: a reversed month's depreciation line stays in the register (follow-up #6715), and a total above the cost would leave the voucher unbalanced.
+  const accumulated = money(postedTotal).greaterThan(money(asset.cost)) ? canonical(money(asset.cost)) : canonical(money(postedTotal));
+  const remaining = remainingValue(asset.cost, [accumulated]);
+  const label = disposal === 'disposed' ? 'Thanh lý' : 'Xóa sổ';
+  const memo = `${label} ${asset.name}`.slice(0, 300);
+  const lines: JournalVoucherRequest['lines'] = [];
+  if (money(accumulated).greaterThan(0)) lines.push({ account: asset.accumulated_account, debit: accumulated, credit: '0', memo });
+  if (money(remaining).greaterThan(0)) lines.push({ account: DISPOSAL_LOSS_ACCOUNT, debit: remaining, credit: '0', memo });
+  lines.push({ account: asset.asset_account, debit: '0', credit: canonical(money(asset.cost)), memo });
+  return { date, description: memo, lines, legalEntityId: asset.legal_entity_id };
+}
+
 export const endFixedAsset = defineCommand({
   name: 'finance.fixed_asset.end',
   input: zFixedAssetEnd,
@@ -197,21 +246,27 @@ export const endFixedAsset = defineCommand({
     const posted = await ctx.trx
       .selectFrom('ludy_finance.depreciation_line')
       .select(sql<string | null>`pg_catalog.to_char(pg_catalog.max(month), 'YYYY-MM-DD')`.as('last'))
+      .select((eb) => [eb.fn.sum<string | null>('amount').as('total'), eb.fn.countAll<string>().as('months')])
       .where('org_id', '=', ctx.orgId)
       .where('asset_id', '=', asset.id)
       .executeTakeFirst();
     if (posted?.last && posted.last > ended) {
       throw new DomainError('ASSET_END_BEFORE_POSTED', 409, `Tài sản đã khấu hao đến tháng ${monthLabel(monthOf(posted.last))}; hãy chọn tháng dừng từ tháng đó`);
     }
+    // Disposed of or written off: the voucher is built from what the books hold now, before the asset is stopped, so a refusal leaves the asset as it was.
+    const disposal = input.disposal ? await disposalVoucherRequest(ctx, asset, ended, input.disposal, posted?.total ?? '0', Number(posted?.months ?? 0)) : null;
     await ctx.trx
       .updateTable('ludy_finance.fixed_asset')
       .set({ ended_month: ended, end_reason: input.reason, ended_by: ctx.actor.userId })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', asset.id)
       .execute();
-    ctx.audit({ asset_id: asset.id, ended_month: input.month });
+    // A person approves the voucher like any posting (R3, four-eyes, fresh MFA); nothing posts here. One per asset: an ended asset cannot be ended again.
+    const proposal = disposal ? await ctx.run<{ proposalId: string }>('kernel.proposal.request', { command: JOURNAL_VOUCHER_COMMAND, input: disposal }) : null;
+    const proposalId = proposal?.proposalId ?? null;
+    ctx.audit({ asset_id: asset.id, ended_month: input.month, ...(input.disposal ? { disposal: input.disposal, proposal_id: proposalId } : {}) });
     await ctx.activity('finance.fixed_asset', asset.id, 'fixed_asset.ended', `Dừng tài sản: ${asset.name}`);
-    return { assetId: asset.id };
+    return { assetId: asset.id, proposalId };
   },
 });
 
@@ -258,11 +313,36 @@ export const fixedAssetsQuery = defineQuery({
   },
 });
 
+// Whether the document `d` stands in for an earlier one that a register entry names (#6654): `d` replaces a voided document, either the same supplier invoice recorded again (replaces_document_id) or a replacement invoice
+// of the supplier (correction_kind 'replacement', corrects_document_id), and an entry of the register names that voided document or one before it in the chain (a replacement that was itself replaced). The replacement's
+// cost is then in the register through that entry, so its lines are not asked for again: entering them would make a second asset. An adjustment invoice is no replacement (its original stays in force) and is not here.
+// The chain stops at 10 links; the recursive term reads the org from the CTE's own columns and not from the outer query (a recursive term must not hold an outer reference). The entry keeps its source: nothing is re-pointed.
+const COVERED_BY_EARLIER_ENTRY = sql<boolean>`(
+  (d.replaces_document_id IS NOT NULL OR d.correction_kind = 'replacement')
+  AND EXISTS (
+    WITH RECURSIVE earlier(id, org_id, depth) AS (
+      SELECT p.id, p.org_id, 1
+      FROM ludy_finance.purchase_document p
+      WHERE p.org_id = d.org_id AND (p.id = d.replaces_document_id OR (d.correction_kind = 'replacement' AND p.id = d.corrects_document_id))
+      UNION ALL
+      SELECT p.id, e.org_id, e.depth + 1
+      FROM earlier e
+      JOIN ludy_finance.purchase_document cur ON cur.org_id = e.org_id AND cur.id = e.id
+      JOIN ludy_finance.purchase_document p ON p.org_id = e.org_id AND (p.id = cur.replaces_document_id OR (cur.correction_kind = 'replacement' AND p.id = cur.corrects_document_id))
+      WHERE e.depth < 10
+    )
+    SELECT 1
+    FROM earlier e
+    JOIN ludy_finance.purchase_document_void v ON v.org_id = e.org_id AND v.document_id = e.id
+    JOIN ludy_finance.fixed_asset f ON f.org_id = e.org_id AND f.source_document_id = e.id
+  )
+)`;
+
 // The purchase lines of one legal entity that belong in the register and are not in it (#6641): a line of a live purchase (not voided) booked to a fixed asset account (211, 213) or to 242, of a positive amount, that no
 // register entry names as its source (an entry that was stopped early still names it). `until` keeps the invoices dated on or before that day (the year-end check). Nothing is created: the person decides, and
-// finance.fixed_asset.create takes the line as `source`.
+// finance.fixed_asset.create takes the line as `source`. The lines of a replacement that an earlier entry already covers (COVERED_BY_EARLIER_ENTRY, #6654) are left out, or only they are (`coverage` 'covered'), to be counted.
 const ASSET_ACCOUNT_PREFIXES = ['211', '213', '242'] as const;
-function unregisteredLines(ctx: QueryContext, legalEntityId: string, until?: string) {
+function unregisteredLines(ctx: QueryContext, legalEntityId: string, until?: string, coverage: 'uncovered' | 'covered' = 'uncovered') {
   const lines = ctx.trx
     .selectFrom('ludy_finance.purchase_line as l')
     .innerJoin('ludy_finance.purchase_document as d', (join) => join.onRef('d.org_id', '=', 'l.org_id').onRef('d.id', '=', 'l.document_id'))
@@ -284,13 +364,22 @@ function unregisteredLines(ctx: QueryContext, legalEntityId: string, until?: str
             .whereRef('f.source_line_no', '=', 'l.line_no'),
         ),
       ),
-    );
+    )
+    .where(coverage === 'covered' ? COVERED_BY_EARLIER_ENTRY : sql<boolean>`NOT ${COVERED_BY_EARLIER_ENTRY}`);
   return until === undefined ? lines : lines.where('d.invoice_date', '<=', until);
 }
 
 // How many such lines the entity has (the year-end checklist counts them, by the invoices up to the year's last day).
 export async function countUnregisteredAssetLines(ctx: QueryContext, legalEntityId: string, until?: string): Promise<number> {
   const row = await unregisteredLines(ctx, legalEntityId, until)
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .executeTakeFirst();
+  return Number(row?.n ?? 0);
+}
+
+// How many lines of a replacement the list leaves out because an earlier entry covers them (#6654), for the note on the screen.
+async function countCoveredAssetLines(ctx: QueryContext, legalEntityId: string): Promise<number> {
+  const row = await unregisteredLines(ctx, legalEntityId, undefined, 'covered')
     .select((eb) => eb.fn.countAll<string>().as('n'))
     .executeTakeFirst();
   return Number(row?.n ?? 0);
@@ -304,9 +393,10 @@ export const unregisteredAssetsQuery = defineQuery({
     // The register of one legal entity (#1280).
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const total = await countUnregisteredAssetLines(ctx, legalEntityId);
-    if (total === 0) return { lines: [], total: 0 };
+    const covered = await countCoveredAssetLines(ctx, legalEntityId);
+    if (total === 0) return { lines: [], total: 0, covered };
     const rows = await unregisteredLines(ctx, legalEntityId)
-      .select(['l.document_id', 'l.line_no', 'l.description', 'l.amount', 'l.debit_account', 'd.invoice_date'])
+      .select(['l.document_id', 'l.line_no', 'l.description', 'l.amount', 'l.debit_account', 'd.invoice_date', 'd.correction_kind'])
       .orderBy('d.invoice_date')
       .orderBy('l.document_id')
       .orderBy('l.line_no')
@@ -314,6 +404,7 @@ export const unregisteredAssetsQuery = defineQuery({
       .execute();
     return {
       total,
+      covered,
       lines: rows.map((r) => ({
         documentId: r.document_id,
         lineNo: r.line_no,
@@ -322,6 +413,8 @@ export const unregisteredAssetsQuery = defineQuery({
         account: r.debit_account ?? '',
         amount: canonical(money(r.amount)),
         kind: r.debit_account?.startsWith('242') ? ('prepaid_cost' as const) : ('fixed_asset' as const),
+        // An adjustment invoice changes the cost of an asset that is already there: the screen says so and offers no new entry (#6654). It is still listed and counted at year end.
+        adjustment: r.correction_kind === 'adjustment',
       })),
     };
   },

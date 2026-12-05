@@ -153,19 +153,21 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // Stage 12 HR (#6670, #6671, #6672, #6673, Step 0): employee document vault, approval delegation, candidate email delivery log, and attendance import batches (org_id, le_scope, apply_tenant_rls).
+  'ludy_hr.approval_delegation',
+  'ludy_hr.attendance_import_batch',
+  'ludy_hr.candidate_email_delivery',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) adds project_goal and project_goal_link;
+  // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) adds project_custom_field and project_task_field_value;
   // Slice 3 (#6621) adds project_automation_rule, project_automation_run, and project_automation_proposal.
   'ludy_projects.project_automation_proposal',
   'ludy_projects.project_automation_rule',
   'ludy_projects.project_automation_run',
   'ludy_projects.project_custom_field',
-  'ludy_projects.project_goal',
-  'ludy_projects.project_goal_link',
   'ludy_projects.project_task_field_value',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
@@ -218,12 +220,15 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
+  ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
   ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
+  ['ludy_hr.attendance_import_batch', () => 'false'], // HR (#6673): closed to agent and sealed contexts; owner/admin import batches run only in a user context.
   ['ludy_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_qr_config', () => 'false'], // HR, as above.
   ['ludy_hr.business_trip_expense', () => 'false'], // HR, as above.
   ['ludy_hr.business_trip_request', () => 'false'], // HR, as above.
   ['ludy_hr.candidate', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
+  ['ludy_hr.candidate_email_delivery', () => 'false'], // HR (#6672): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin recruiting email delivery runs only in a user context.
   ['ludy_hr.candidate_stage_transition', () => 'false'], // HR, as above.
   ['ludy_hr.comp_off_entry', () => 'false'], // HR, as above.
   ['ludy_hr.contract_addendum', () => 'false'], // HR, as above.
@@ -231,6 +236,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.dependent_request', () => 'false'], // HR, as above.
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
   ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
+  ['ludy_hr.employee_document', () => 'false'], // HR (#6670): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin and linked self-employee reads run only in a user context.
   ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
   ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR (#6516): closed to agent and sealed contexts; peer kudos & own reads run only in a user context.
   ['ludy_hr.employment_letter_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
@@ -424,12 +430,15 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_email.campaign_approval', 'false'],
   // Payroll (ADR-0046 point 4, #2530) is read and written by an owner or admin of the org alone, in a user context: the system context sees and changes none of it. This entry proves only that; that no other person reaches it is the "is for owners and admins only" case for every ludy_hr table (#2715).
   // Departments and lightweight recruiting (#3403), Stage 5C attendance (#4447), Stage 6 HR (#4527, #4528, #4529), and Stage 7A shifts (#5216): user-context only; system and agent contexts read and write none.
+  ['ludy_hr.approval_delegation', 'false'],
   ['ludy_hr.attendance_correction_request', 'false'],
+  ['ludy_hr.attendance_import_batch', 'false'],
   ['ludy_hr.attendance_log', 'false'],
   ['ludy_hr.attendance_qr_config', 'false'],
   ['ludy_hr.business_trip_expense', 'false'],
   ['ludy_hr.business_trip_request', 'false'],
   ['ludy_hr.candidate', 'false'],
+  ['ludy_hr.candidate_email_delivery', 'false'],
   ['ludy_hr.candidate_stage_transition', 'false'],
   ['ludy_hr.comp_off_entry', 'false'],
   ['ludy_hr.contract_addendum', 'false'],
@@ -437,6 +446,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.dependent_request', 'false'],
   ['ludy_hr.employee_asset_handover', 'false'],
   ['ludy_hr.employee_certificate', 'false'],
+  ['ludy_hr.employee_document', 'false'],
   ['ludy_hr.employee_profile_change_request', 'false'],
   ['ludy_hr.employee_recognition_discipline', 'false'],
   ['ludy_hr.employment_letter_request', 'false'],
@@ -3186,6 +3196,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #6671 (Stage 12B, Step 0): out-of-office date-bounded operational approval delegation (owner/admin management and delegator/delegate linked-member read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.approval_delegation': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const day = hrShiftDate();
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          delegator_user_id: o.owner,
+          delegate_user_id: randomUUID(),
+          starts_on: day,
+          ends_on: day,
+          status: 'active',
+        },
+      };
+    },
+  },
   // #6009 (Stage 9A): self-service employee missed-punch or client-visit attendance correction request with L1/admin approval
   // (owner/admin, linked self employee, and L1 department manager in a user context; system and agent contexts read and write none).
   // Lands in PENDING_TABLES before its Stage 9A migration.
@@ -3209,6 +3237,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #6673 (Stage 12D, Step 0): attendance machine CSV/XLSX punch import batch (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.attendance_import_batch': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        vendor_format: 'generic',
+        source_filename: 'rls-matrix-punches.csv',
+        file_sha256: hex64(),
+        status: 'committed',
+      },
+    }),
   },
   // #4447 (Stage 5C): employee daily attendance log (owner/admin or owning non-viewer employee in user context; system and agent contexts read and write none).
   'ludy_hr.attendance_log': {
@@ -3307,6 +3349,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_hr.candidate': {
     update: { set: 'display_name = display_name' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), display_name: 'RLS matrix candidate' } }),
+  },
+  // #6672 (Stage 12C, Step 0): candidate recruiting email delivery log via Email E1-E4 (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.candidate_email_delivery': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const opening = randomUUID();
+      const candidate = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.job_opening', values: { org_id: o.id, id: opening, title: 'RLS matrix opening' } },
+          { table: 'ludy_hr.candidate', values: { org_id: o.id, id: candidate, opening_id: opening, display_name: 'RLS matrix candidate' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          candidate_id: candidate,
+          template_kind: 'interview_invite',
+          status: 'queued',
+        },
+      };
+    },
   },
   // #4487 (Stage 5D): append-only candidate stage-entry transition history for funnel BI attribution (owners and admins only, AUTHOR_ONLY, APPEND_ONLY).
   'ludy_hr.candidate_stage_transition': {
@@ -3417,6 +3480,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           employee_id: employee,
           title: 'RLS matrix safety certificate',
           issued_on: '2026-11-01',
+          status: 'valid',
+        },
+      };
+    },
+  },
+  // #6670 (Stage 12A, Step 0): employee document vault and onboarding mandatory file checklist (owner/admin ALL and linked self-employee SELECT/INSERT/UPDATE in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_document': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          document_kind: 'health_check',
+          title: 'RLS matrix doc',
           status: 'valid',
         },
       };

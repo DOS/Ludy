@@ -14,8 +14,8 @@ import {
   conversationReopen,
   conversationResolve,
 } from './conversations.ts';
-import { createPartyAs } from './parties.ts';
-import { zPartyCreate } from '@ludy/kernel-contract';
+import { createPartyAs, fillPartyContactFromConversation } from './parties.ts';
+import { zPartyCreate, zPartyFillContact } from '@ludy/kernel-contract';
 
 const ADMINS = ['owner', 'admin'] as const;
 const SCOPE = 'ludy.engage.write' as const;
@@ -42,4 +42,16 @@ export const mcpPartyCreate = defineCommand({
   handler: (ctx, input) => createPartyAs(ctx, input, 'external'),
 });
 
-export const mcpEngageWriteCommands = [mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpPartyCreate];
+// Filling a missing email or phone on an existing contact from an Inbox conversation (#6626): never overwrites existing values, refuses erased or merged contacts, and audits source conversation and field names only.
+export const mcpPartyFillContact = defineCommand({
+  name: 'kernel.mcp.party_fill_contact',
+  input: zPartyFillContact,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  mcp: { scope: SCOPE },
+  target: (input) => ({ type: 'kernel.party', id: input.partyId }),
+  handler: (ctx, input) => fillPartyContactFromConversation(ctx, input),
+});
+
+export const mcpEngageWriteCommands = [mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpPartyCreate, mcpPartyFillContact];

@@ -290,7 +290,7 @@ import {
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
 import { zCashVoucherPage, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
-import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zUnregisteredAssets } from './fixed-asset.ts';
+import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
 import {
@@ -388,7 +388,14 @@ export const financeContractParts = {
   vouchers: {
     list: oc
       .input(
-        z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), type: zVoucherType.optional(), before: zVoucherCursor.optional(), legalEntityId: zId.optional() }),
+        z.object({
+          from: zLocalDate.optional(),
+          to: zLocalDate.optional(),
+          type: zVoucherType.optional(),
+          partyId: zId.optional(),
+          before: zVoucherCursor.optional(),
+          legalEntityId: zId.optional(),
+        }),
       )
       .output(zCashVoucherPage),
     // Open foreign-currency invoices for a party & direction (#963), available for settlement with FX gain/loss.
@@ -1021,7 +1028,7 @@ export const financeContractParts = {
     // The purchase lines of the entity booked to 211, 213 or 242 that no register entry names (#6641): what to enter next, each with the line's cost and account. Every member reads it, as the register.
     unregistered: oc.input(zLegalEntityChoice.optional()).output(zUnregisteredAssets),
     create: oc.input(zFixedAssetCreate.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
-    end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
+    end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(zFixedAssetEndResult),
   },
   // Fiscal year archive packages (#922), owners only: list them, and ask for one (R3: fresh MFA) for a year whose
   // months are all locked. The package is GET /api/finance-archive/<year>/manifest and /api/finance-archive/<year>/<sha256>

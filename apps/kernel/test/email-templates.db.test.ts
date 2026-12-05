@@ -375,6 +375,44 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
     expect(previewRes.headers.get('x-frame-options')).toBeNull();
     expect(await previewRes.text()).toContain('Lời mời tham gia Org a');
 
+    // The same route for a campaign (#6481): a draft an AI app wrote loads no remote image (img-src data: only), a person's own draft may.
+    const topic = await api.execute<{ id: string }>('email.topic.create', { name: 'Bản tin', preferenceText: 'Cập nhật mỗi tháng', isDefault: true }, { actor: asUser(ownerA), orgId: ownerA.orgId });
+    const audience = await api.execute<{ id: string }>('email.audience.create', { kind: 'list', name: 'Tệp khách' }, { actor: asUser(ownerA), orgId: ownerA.orgId });
+    const previewCsp = async (aiDrafted: boolean) => {
+      const campaign = await api.execute<{ id: string }>(
+        'email.campaign.create',
+        {
+          name: aiDrafted ? 'Bản của trợ lý' : 'Bản của người',
+          topicId: topic.id,
+          audienceId: audience.id,
+          locale: 'vi',
+          fromLocalPart: 'news',
+          subject: 'Tin mới',
+          preheader: '',
+          blocks: [
+            { type: 'text', text: 'Xin chào' },
+            { type: 'image', url: 'https://tracker.example.net/open.gif', alt: 'Ảnh' },
+          ],
+          ...(aiDrafted ? { aiDrafted: true } : {}),
+        },
+        { actor: asUser(ownerA), orgId: ownerA.orgId },
+      );
+      const minted = await app.request('/api/email/preview/ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${tokenA}`, 'x-ludy-org': ownerA.orgSlug, 'content-type': 'application/json' },
+        body: JSON.stringify({ source: 'campaign', campaignId: campaign.id }),
+      });
+      expect(minted.status).toBe(200);
+      const url = new URL(((await minted.json()) as { previewUrl: string }).previewUrl);
+      const page = await app.request(url.pathname + url.search);
+      expect(page.status).toBe(200);
+      return page.headers.get('content-security-policy') ?? '';
+    };
+    const aiCsp = await previewCsp(true);
+    expect(aiCsp).toContain('img-src data:;');
+    expect(aiCsp).not.toMatch(/img-src[^;]*https:/);
+    expect(await previewCsp(false)).toContain('img-src https: data:;');
+
     // Invalid ticket returns 401 EMAIL_PREVIEW_TICKET_INVALID.
     const badPreview = await app.request('/api/email/preview?ticket=invalid');
     expect(badPreview.status).toBe(401);

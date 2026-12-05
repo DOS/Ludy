@@ -42,7 +42,8 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { learnedParties } from './bank-rules.ts';
-import { matchLine, numbersIn, type MatchCandidate } from './domain/bank-match.ts';
+import { remindedParties } from './reminder-memo.ts';
+import { matchLine, numbersIn, type MatchCandidate, type OpenInvoices } from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadOpenForeignInvoices } from './fx-settlement.ts';
@@ -62,14 +63,20 @@ export const BANK_LINE_PENDING_COMMANDS: readonly string[] = [
   MARKETPLACE_PAYOUT_COMMAND,
   SUPPLIER_PAYMENT_SETTLE_COMMAND,
 ];
-// The reasons strong enough to ask for vouchers in bulk: what the description itself names.
-const STRONG_REASONS: readonly BankMatchReason[] = ['tax_code', 'invoice'];
+// The reasons strong enough to ask for vouchers in bulk: what the description itself names (the code of a reminder we sent, #6709, a tax code, an invoice number).
+const STRONG_REASONS: readonly BankMatchReason[] = ['reminder', 'tax_code', 'invoice'];
 // The most lines finance.bank.suggestions reads at once (a busy month of one account).
 export const BANK_SUGGESTIONS_MAX = 500;
 
 // The candidates a suggestion reads: invoices of the line's amount and party balances equal to it, at most this many
 // each. A line rarely has more than a handful; past this, the suggestion lists none of the extra ones.
 const CANDIDATE_ROWS = 50;
+// The weakest reasons (#6649) look in the open invoices of the parties that owe at least the amount: at most this many parties, and this many of their open invoices, are read, and a read that hits either bound gives
+// no suggestion from them at all (a party past the cut might hold an invoice too, so "exactly one" could not be said). They are read only for the one line a person opens, with the open-balance reason.
+const OPEN_PARTIES = 100;
+const OPEN_INVOICE_ROWS = 500;
+// The reasons that need those reads: a claim of one is checked with them (cash-voucher.ts), a claim of any other without.
+export const OPEN_READ_REASONS: readonly BankMatchReason[] = ['balance', 'invoice_amount', 'invoices_sum'];
 // A voucher's lý do holds at most this many characters.
 const DESCRIPTION_MAX = 300;
 
@@ -237,6 +244,49 @@ async function lineVoucherFor(ctx: QueryContext, line: StoredBankLine, state: Ba
   return (await lineMatchFor(ctx, line, state, parties, withBalances)).made;
 }
 
+// The invoices still open of the parties that owe (131 for money in) or are owed (331 for money out) at least the amount on the line's date, in the line's entity (#6649): each party's balance laid over its invoices
+// newest first, the oldest taken as paid first, whole invoices only (an invoice the balance covers only in part is left out, and so is everything older). The database does the laying (a running total over the
+// party's invoices, kept while it stays within the balance), so only open invoices come back, oldest first within a party. Two bounded reads (OPEN_PARTIES parties, OPEN_INVOICE_ROWS open invoices); `complete` is
+// false when either bound was hit. It follows aging and the reminders in laying the balance newest first, but not in grouping duplicate parties or settling foreign-currency invoices: a hint, which a person confirms.
+async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: boolean, amount: string): Promise<OpenInvoices> {
+  const side = inflow ? sql<string>`pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit)` : sql<string>`pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit)`;
+  const holders = await ctx.trx
+    .selectFrom('ludy_finance.journal_line as l')
+    .innerJoin('ludy_finance.journal_entry as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.entry_id'))
+    .select(['l.party_id', side.as('balance')])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', line.legalEntityId)
+    .where('l.party_id', 'is not', null)
+    .where('l.account_code', 'like', inflow ? '131%' : '331%')
+    .where('e.entry_date', '<=', line.date)
+    .groupBy('l.party_id')
+    .having(side, '>=', amount)
+    .orderBy(side)
+    .limit(OPEN_PARTIES + 1)
+    .execute();
+  // More parties than the bound: other parties might hold open invoices too, so nothing is trusted and the second read is not made.
+  if (holders.length > OPEN_PARTIES) return { invoices: [], complete: false };
+  const kept = holders.flatMap((h) => (h.party_id ? [{ partyId: h.party_id, balance: h.balance }] : []));
+  if (kept.length === 0) return { invoices: [], complete: true };
+  let complete = true;
+  const { rows } = await sql<{ party_id: string; invoice_series: string; invoice_number: string; total: string }>`
+    SELECT t.party_id, t.invoice_series, t.invoice_number, t.total
+    FROM (
+      SELECT d.party_id, d.invoice_series, d.invoice_number, d.total,
+             pg_catalog.sum(d.total) OVER (PARTITION BY d.party_id ORDER BY d.invoice_date DESC, d.id DESC) AS running
+      FROM ludy_finance.purchase_document d
+      WHERE d.org_id = ${ctx.orgId} AND d.legal_entity_id = ${line.legalEntityId} AND d.direction = ${inflow ? 'sale' : 'purchase'}
+        AND d.party_id = ANY(${kept.map((k) => k.partyId)}::uuid[]) AND d.invoice_date <= ${line.date}::date AND d.total > 0
+        AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void x WHERE x.org_id = d.org_id AND x.document_id = d.id)
+    ) t
+    JOIN (VALUES ${sql.join(kept.map((k) => sql`(${k.partyId}::uuid, ${k.balance}::numeric)`))}) AS h(party_id, balance) ON h.party_id = t.party_id
+    WHERE t.running <= h.balance
+    ORDER BY t.party_id, t.running DESC
+    LIMIT ${OPEN_INVOICE_ROWS + 1}`.execute(ctx.trx);
+  if (rows.length > OPEN_INVOICE_ROWS) complete = false;
+  return { invoices: rows.slice(0, OPEN_INVOICE_ROWS).map((r) => ({ partyId: r.party_id, series: r.invoice_series, number: r.invoice_number, total: r.total })), complete };
+}
+
 // The same, with the invoices of the line's exact amount the matcher read (party, series, number), for the grouping of
 // open lines (finance.bank.match_groups): a clean line needs one of them for its party.
 export async function lineMatchFor(
@@ -284,7 +334,10 @@ export async function lineMatchFor(
         .limit(CANDIDATE_ROWS)
         .execute();
 
+  const open = withBalances ? await openInvoicesOf(ctx, line, inflow, amount.toFixed()) : undefined;
   const learnedHits = await learnedParties(ctx, line);
+  // The payment reminders whose transfer note the line writes (#6709): a customer pays, so only money in, and read only when the text holds a code of that shape.
+  const remindedHits = inflow ? await remindedParties(ctx, line) : [];
   const match = matchLine(
     { description: line.description, amount: line.amount },
     parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })),
@@ -292,6 +345,8 @@ export async function lineMatchFor(
     balances.flatMap((b) => (b.party_id ? [{ partyId: b.party_id, balance: b.balance }] : [])),
     learnedHits.text,
     learnedHits.account,
+    open,
+    remindedHits,
   );
   const byId = new Map(parties.map((p) => [p.id, p]));
   const view = (c: MatchCandidate): BankLineCandidate[] => {

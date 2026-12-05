@@ -48,9 +48,19 @@ interface PendingEntry {
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
-  // #6393 (own bank-account check across legal entities, step 1 of 2): pre-register sealed-context helper
-  // ludy_finance.account_number_is_own(text) so Invariant suite (from base) passes while PR #6632 lands.
-  ['ludy_finance.account_number_is_own(text)', 'sealed-context definer (requires ctx_org_id); only reachable inside Runtime-gated finance bank-rule and voucher commands/queries', { reason: '#6393 account_number_is_own step 1', expires: '2027-01-15' }],
+  // #6590 (Uy revises its own sent-back Email campaign draft, step 0 of 2): the narrow read of the reviewer's latest decision. It takes no parameter: the org, grant and grantor come from the sealed MCP context, it answers only
+  // for that grant's own AI drafts that are still drafts, and it returns nothing outside an agent context. Step 1 (the feature PR) moves it to EXEMPT.
+  ['ludy_kernel.mcp_email_latest_decisions()', 'sealed-context definer answering the latest review decision of the asking MCP grant\'s own AI Email campaign drafts (no parameter; org, grant and grantor from ctx_verified; empty outside an agent context)', { reason: '#6590 Uy revises its own sent-back Email draft, step 0', expires: '2027-01-15' }],
+  [
+    'ludy_hr.is_active_operational_l1_delegate(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    { reason: 'Stage 12B operational L1 delegate definer pre-registered for #6671 (#6698)', expires: '2026-12-31' },
+  ],
+  [
+    'ludy_hr.lock_active_department_l1_actor(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    { reason: 'Stage 12B operational L1 actor lock definer pre-registered for #6671 (#6698)', expires: '2026-12-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -189,6 +199,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_email.personal_data_erase_opt_in_tokens(uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_email.personal_data_erase_unsubscribe_revocations(uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_email.unsubscribe_token_revoke(text,uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id or system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_finance.account_number_is_own(text)', 'sealed-context definer (requires ctx_org_id); only reachable inside Runtime-gated finance bank-rule and voucher commands/queries'],
   ['ludy_finance.bank_account_rule_hash(integer,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

@@ -9,6 +9,8 @@ export function useMatchText() {
   const t = useTranslations('bank.match');
   const reason = (tag: ReasonTag, number: string): string => {
     switch (tag) {
+      case 'reminder':
+        return t('reason.reminder');
       case 'taxCodeInvoice':
         return t('reason.taxCodeInvoice', { number });
       case 'taxCode':
@@ -23,6 +25,10 @@ export function useMatchText() {
         return t('reason.name');
       case 'balance':
         return t('reason.balance');
+      case 'invoiceAmount':
+        return t('reason.invoiceAmount');
+      case 'invoicesSum':
+        return t('reason.invoicesSum');
       default:
         return t('reason.none');
     }
