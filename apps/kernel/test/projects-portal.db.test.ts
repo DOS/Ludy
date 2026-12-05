@@ -832,7 +832,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const prePlainTaskId = preTasks.rows.find((r) => r.title === PLAIN_TPL_TASK)!.id;
 
     // Run #6163 cleanup migration.
-    const cleanupSql = readFileSync(`${MIGRATIONS}/20270429190000_ludy_projects_template_meeting_title_cleanup.sql`, 'utf8');
+    const cleanupSql = readFileSync(`${MIGRATIONS}/20270501130000_ludy_projects_template_meeting_title_cleanup.sql`, 'utf8');
     await sqlAdmin(cleanupSql);
 
     // Pre-cleanup template-instantiated meeting task now requires clientTitle across list, add, public view, and Vy draft source.
