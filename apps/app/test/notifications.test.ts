@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import {
   CONNECTION_ATTENTION_REASONS,
   EINVOICE_CONNECTION_REASONS,
+  EMAIL_DOMAIN_FAILING_REASONS,
   GROUPABLE_KINDS,
   connectionAttentionReason,
   einvoiceConnectionReason,
+  emailDomainFailingReason,
   filterNotifications,
   formatRelativeNotificationTime,
   groupNotifications,
@@ -410,5 +412,39 @@ describe('the notice of a connection that needs a person (#6549)', () => {
 
   it('names the reasons a bank feed can end a pull in, no more and no fewer than the bank feed outcomes and the expiry', () => {
     expect([...CONNECTION_ATTENTION_REASONS].sort()).toEqual(['bad_page', 'clock', 'config', 'credentials', 'expired', 'rate_limited', 'too_many_lines', 'upstream']);
+  });
+});
+
+describe('sender domain failing notification (#6612)', () => {
+  const id = '00000000-0000-4000-8000-000000000099';
+
+  it('registers email.domain_failing as required, under engage, opening the email screen', () => {
+    expect(isKnownKind('email.domain_failing')).toBe(true);
+    expect(notificationKinds(['email', 'finance', 'notes', 'ads', 'projects', 'meetings', 'sign'])).not.toContain('email.domain_failing');
+    expect(notificationApp('email.domain_failing')).toBe('engage');
+    expect(notificationTarget({ kind: 'email.domain_failing', subjectId: id, detail: { domain: 'congty.vn', reason: 'dns_mismatch' } })).toEqual({ to: 'email' });
+  });
+
+  it('has localized titles, messages, and metadata labels for every closed reason and safe fallback', () => {
+    expect(vi.notifications.detail.titles.email_domain_failing).toBeTruthy();
+    expect(en.notifications.detail.titles.email_domain_failing).toBeTruthy();
+    for (const reason of [...EMAIL_DOMAIN_FAILING_REASONS, 'other'] as const) {
+      const textKey = `email_domain_failing_${reason}` as keyof typeof vi.notifications.text;
+      const fieldKey = `domainFailingReason_${reason}` as keyof typeof vi.notifications.detail.fields;
+      for (const value of [
+        vi.notifications.text[textKey],
+        en.notifications.text[textKey as keyof typeof en.notifications.text],
+        vi.notifications.detail.fields[fieldKey],
+        en.notifications.detail.fields[fieldKey as keyof typeof en.notifications.detail.fields],
+      ]) {
+        expect(value, reason).toBeTruthy();
+        expect(value).not.toMatch(/[\u2013\u2014]/);
+      }
+    }
+    expect(emailDomainFailingReason('dns_unavailable')).toBe('dns_unavailable');
+    expect(emailDomainFailingReason('held_elsewhere')).toBe('held_elsewhere');
+    expect(emailDomainFailingReason('dns_mismatch')).toBe('dns_mismatch');
+    expect(emailDomainFailingReason('raw_servfail_text')).toBe('other');
+    expect(emailDomainFailingReason(undefined)).toBe('other');
   });
 });
