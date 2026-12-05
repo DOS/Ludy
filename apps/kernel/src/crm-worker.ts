@@ -76,8 +76,8 @@ export const CRM_BOOKING_PREP_CRON = '*/15 * * * *';
 const PREP_ORGS_BATCH = 100;
 const PREP_MAX_BATCHES = 20;
 const PREP_ACTOR = { type: 'system' as const, component: 'crm.booking_prep' };
-// A booking this process asked the model about is not asked again for this long, whatever became of the store (two sweeps that overlap, or a store that keeps failing, never meter a second call). Per
-// process: a second worker could still ask once more, which the stored result (once per start time) keeps harmless.
+// A booking this process asked the model about is not asked again for this long, whatever became of the store (a store that keeps failing never meters a second call). Per process: the
+// session advisory lock (withBookingPrepLock) keeps two worker processes from sweeping at once, and the stored result (once per start time) keeps a late second ask harmless.
 const PREP_ASK_AGAIN_MS = 2 * 3_600_000;
 // `inflight`: the model call or the store of it is still running in this process, so another sweep leaves the booking to it.
 const askedAt = new Map<string, { at: number; inflight: boolean }>();
@@ -89,6 +89,19 @@ export interface BookingPrepDeps {
   reader: Pick<InboxReader, 'meetingBrief'> | null;
   // The AI budget meter (#2382) the call counts against, as the system.
   meter: AiMeter | null;
+}
+
+// A session advisory lock on one connection of the worker's pool, so two worker processes never sweep the booking prep at once (as the calendar sweep does): a sweep that finds it held does not run.
+export async function withBookingPrepLock<T>(workerDb: Db, run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+  return workerDb.connection().execute(async (db) => {
+    const { rows } = await sql<{ locked: boolean }>`SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('ludy.crm-booking-prep', 0)) AS locked`.execute(db);
+    if (!rows[0]?.locked) return { ran: false as const };
+    try {
+      return { ran: true as const, value: await run() };
+    } finally {
+      await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.crm-booking-prep', 0))`.execute(db);
+    }
+  });
 }
 
 // Dy's words for one booking, or null: no model, no open deal, the budget spent, a failed call or words the checks refused. Never throws.
@@ -172,7 +185,7 @@ export async function sweepBookingPrep(deps: BookingPrepDeps): Promise<{ orgs: n
   return { orgs, prepared };
 }
 
-// Dy's words are cleared once the booking has ended (#6556): the orgs with an ended booking that still holds words are listed by a worker-only definer, whatever the switch says now, and the system command
+// Dy's words are cleared once the booking has ended or been cancelled (#6556): the orgs with an ended booking that still holds words are listed by a worker-only definer, whatever the switch says now, and the system command
 // crm.booking_prep.clear_ended clears them per org. Returns the orgs it ran in and the bookings it cleared.
 export async function sweepBookingPrepEnded(deps: Pick<BookingPrepDeps, 'runtime' | 'workerDb'>): Promise<{ orgs: number; cleared: number }> {
   let after: string | null = null;

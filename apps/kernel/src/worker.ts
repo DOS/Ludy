@@ -69,7 +69,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, withBookingPrepLock } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
@@ -1788,11 +1788,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     // Dy's brief before a customer booking (#6512): every 15 minutes, the confirmed bookings with a known contact that start within 18 hours, in the orgs that turned it on. A missed tick needs
     // no catch-up: the next one finds what is due, and each booking is prepared once per start time.
     await boss.work(QUEUES.crmBookingPrep, { batchSize: 1 }, async () => {
-      const { orgs, prepared } = await sweepBookingPrep({ runtime: deps.runtime, workerDb: deps.workerDb, reader: deps.bookingBriefReader ?? null, meter: deps.bookingBriefReader ? aiMeter : null });
-      if (prepared > 0) console.log(`[crm-booking-prep] prepared ${prepared} bookings in ${orgs} orgs`);
-      // Then the words of the bookings that have ended are cleared (data minimization).
-      const ended = await sweepBookingPrepEnded({ runtime: deps.runtime, workerDb: deps.workerDb });
-      if (ended.cleared > 0) console.log(`[crm-booking-prep] cleared the words of ${ended.cleared} ended bookings in ${ended.orgs} orgs`);
+      // One sweep at a time across worker processes (a session advisory lock), so two never meter a model call for the same booking.
+      await withBookingPrepLock(deps.workerDb, async () => {
+        const { orgs, prepared } = await sweepBookingPrep({ runtime: deps.runtime, workerDb: deps.workerDb, reader: deps.bookingBriefReader ?? null, meter: deps.bookingBriefReader ? aiMeter : null });
+        if (prepared > 0) console.log(`[crm-booking-prep] prepared ${prepared} bookings in ${orgs} orgs`);
+        // Then the words of the bookings that have ended or been cancelled are cleared (data minimization).
+        const ended = await sweepBookingPrepEnded({ runtime: deps.runtime, workerDb: deps.workerDb });
+        if (ended.cleared > 0) console.log(`[crm-booking-prep] cleared the words of ${ended.cleared} ended or cancelled bookings in ${ended.orgs} orgs`);
+      });
     });
     await boss.schedule(QUEUES.crmBookingPrep, CRM_BOOKING_PREP_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {

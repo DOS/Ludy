@@ -17,7 +17,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { bookingRequest } from '../src/booking-page.ts';
 import { systemMeter } from '../src/ai-meter.ts';
-import { sweepBookingPrep, sweepBookingPrepEnded } from '../src/crm-worker.ts';
+import { sweepBookingPrep, sweepBookingPrepEnded, withBookingPrepLock } from '../src/crm-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -494,5 +494,16 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect(await sweepBookingPrepEnded({ runtime: worker, workerDb })).toEqual({ orgs: 0, cleared: 0 });
     const audits = await rows<{ detail: unknown }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking_prep.clear_ended'", [o.orgId]);
     expect(JSON.stringify(audits.map((a) => a.detail))).not.toContain('quan tâm');
+  });
+
+  it('runs one sweep at a time across worker processes: a second sweep finds the lock held and does not run, and the lock is released after', async () => {
+    let inner: Awaited<ReturnType<typeof withBookingPrepLock<string>>> | null = null;
+    const outer = await withBookingPrepLock(workerDb, async () => {
+      inner = await withBookingPrepLock(workerDb, async () => 'second');
+      return 'first';
+    });
+    expect(outer).toEqual({ ran: true, value: 'first' });
+    expect(inner).toEqual({ ran: false });
+    expect(await withBookingPrepLock(workerDb, async () => 'again')).toEqual({ ran: true, value: 'again' });
   });
 });
