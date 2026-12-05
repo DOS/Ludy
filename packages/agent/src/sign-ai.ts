@@ -6386,10 +6386,26 @@ export interface SignTemplatePrefillSalesOrderContext {
   lines: readonly { description: string; quantity: string | null; unit: string | null; amount: string }[];
 }
 
+export interface SignTemplatePrefillQuoteContext {
+  id: string;
+  number: string | null;
+  validUntil: string;
+  dealTitle: string;
+  buyerName: string;
+  buyerTaxCode: string | null;
+  buyerAddress: string | null;
+  buyerEmail: string | null;
+  subtotal: string;
+  vatAmount: string;
+  total: string;
+  lines: readonly { description: string; quantity: string | null; unit: string | null; amount: string }[];
+}
+
 export interface SignTemplatePrefillRequest {
   templateTitle: string;
   mergeVariables: readonly string[];
   crmContact?: SignTemplatePrefillContactContext | null;
+  crmQuote?: SignTemplatePrefillQuoteContext | null;
   crmSalesOrder?: SignTemplatePrefillSalesOrderContext | null;
   notes?: string;
   language?: 'vi' | 'en';
@@ -6435,21 +6451,22 @@ function formatDeterministicPrefillValue(raw: string | null | undefined): string
 }
 
 export function deterministicPrefillTemplateVariables(
-  request: Pick<SignTemplatePrefillRequest, 'mergeVariables' | 'crmContact' | 'crmSalesOrder'>,
+  request: Pick<SignTemplatePrefillRequest, 'mergeVariables' | 'crmContact' | 'crmQuote' | 'crmSalesOrder'>,
 ): Record<string, string> {
   const contact = request.crmContact ?? null;
+  const quote = request.crmQuote ?? null;
   const order = request.crmSalesOrder ?? null;
-  if (!contact && !order) return {};
+  if (!contact && !quote && !order) return {};
 
   const companyName = contact
     ? contact.kind === 'organization'
       ? contact.name
       : contact.companyName ?? contact.name
-    : order?.buyerName ?? null;
-  const personOrBuyerName = contact?.name ?? order?.buyerName ?? null;
-  const taxCode = contact?.taxCode ?? order?.buyerTaxCode ?? null;
-  const address = contact?.address ?? order?.buyerAddress ?? null;
-  const email = contact?.email ?? order?.buyerEmail ?? null;
+    : order?.buyerName ?? quote?.buyerName ?? null;
+  const personOrBuyerName = contact?.name ?? order?.buyerName ?? quote?.buyerName ?? null;
+  const taxCode = contact?.taxCode ?? order?.buyerTaxCode ?? quote?.buyerTaxCode ?? null;
+  const address = contact?.address ?? order?.buyerAddress ?? quote?.buyerAddress ?? null;
+  const email = contact?.email ?? order?.buyerEmail ?? quote?.buyerEmail ?? null;
   const phone = contact?.phone ?? null;
 
   const lookupField = (key: string): string | null => {
@@ -6491,12 +6508,18 @@ export function deterministicPrefillTemplateVariables(
       case 'sdt':
       case 'customer_phone':
         return phone;
+      case 'quote_number':
+      case 'so_bao_gia':
+        return quote?.number ?? null;
+      case 'valid_until':
+      case 'ngay_het_han_bao_gia':
+        return quote?.validUntil ?? null;
       case 'order_number':
       case 'so_don_hang':
       case 'po_number':
       case 'contract_number':
       case 'so_hop_dong':
-        return order?.number ?? null;
+        return order?.number ?? quote?.number ?? null;
       case 'order_date':
       case 'ngay_don_hang':
       case 'contract_date':
@@ -6505,22 +6528,25 @@ export function deterministicPrefillTemplateVariables(
       case 'subtotal':
       case 'tong_truoc_thue':
       case 'gia_truoc_thue':
-        return order?.subtotal ?? null;
+      case 'items_subtotal':
+        return order?.subtotal ?? quote?.subtotal ?? null;
       case 'vat_amount':
       case 'thue_gtgt':
       case 'tien_thue':
-        return order?.vatAmount ?? null;
+      case 'items_vat_amount':
+        return order?.vatAmount ?? quote?.vatAmount ?? null;
       case 'total':
       case 'total_amount':
       case 'contract_value':
       case 'tong_tien':
       case 'gia_tri_hop_dong':
-        return order?.total ?? null;
+      case 'items_grand_total':
+        return order?.total ?? quote?.total ?? null;
       case 'deal_title':
       case 'ten_du_an':
       case 'project_name':
       case 'scope':
-        return order?.dealTitle ?? null;
+        return order?.dealTitle ?? quote?.dealTitle ?? null;
       default:
         return null;
     }
@@ -6550,6 +6576,24 @@ function collectPrefillSourceChunks(request: SignTemplatePrefillRequest): string
       request.crmContact.email ?? '',
       request.crmContact.phone ?? '',
     );
+  }
+  if (request.crmQuote) {
+    const q = request.crmQuote;
+    chunks.push(
+      q.number ?? '',
+      q.validUntil,
+      q.dealTitle,
+      q.buyerName,
+      q.buyerTaxCode ?? '',
+      q.buyerAddress ?? '',
+      q.buyerEmail ?? '',
+      q.subtotal,
+      q.vatAmount,
+      q.total,
+    );
+    for (const line of q.lines.slice(0, 30)) {
+      chunks.push(line.description, line.quantity ?? '', line.unit ?? '', line.amount);
+    }
   }
   if (request.crmSalesOrder) {
     const o = request.crmSalesOrder;
@@ -6613,6 +6657,32 @@ export function signTemplatePrefillPrompt(request: SignTemplatePrefillRequest): 
         c.address ? `address=<<<${oneLine(c.address, 500)}>>>` : null,
         c.email ? `email=<<<${oneLine(c.email, 254)}>>>` : null,
         c.phone ? `phone=<<<${oneLine(c.phone, 60)}>>>` : null,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    );
+  }
+  if (request.crmQuote) {
+    const q = request.crmQuote;
+    const linesBlock = q.lines
+      .slice(0, 30)
+      .map(
+        (line, idx) =>
+          `  ${idx + 1}. description=<<<${oneLine(line.description, 200)}>>>, qty=${oneLine(line.quantity ?? '', 40)}, unit=<<<${oneLine(line.unit ?? '', 40)}>>>, amount=${oneLine(line.amount, 40)}`,
+      )
+      .join('\n');
+    parts.push(
+      [
+        'CRM Quote:',
+        q.number ? `number=<<<${oneLine(q.number, 80)}>>>` : null,
+        `validUntil=<<<${oneLine(q.validUntil, 32)}>>>`,
+        `dealTitle=<<<${oneLine(q.dealTitle, 300)}>>>`,
+        `buyerName=<<<${oneLine(q.buyerName, 300)}>>>`,
+        q.buyerTaxCode ? `buyerTaxCode=<<<${oneLine(q.buyerTaxCode, 60)}>>>` : null,
+        q.buyerAddress ? `buyerAddress=<<<${oneLine(q.buyerAddress, 500)}>>>` : null,
+        q.buyerEmail ? `buyerEmail=<<<${oneLine(q.buyerEmail, 254)}>>>` : null,
+        `subtotal=${oneLine(q.subtotal, 40)}, vatAmount=${oneLine(q.vatAmount, 40)}, total=${oneLine(q.total, 40)} VND`,
+        linesBlock ? `lines:\n${linesBlock}` : null,
       ]
         .filter(Boolean)
         .join('\n'),
