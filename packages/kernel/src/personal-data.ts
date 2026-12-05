@@ -3155,13 +3155,14 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
       add('ludy_crm.booking.prep_points', Number(b.prep_points));
     }
-    // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking or of its own record: the words go with a forgotten contact
-    // too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).
-    if (partyIdList.length > 0) {
+    // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking, of its own record or of one of its contact points: the words go with
+    // a forgotten contact too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).
+    const prepPartyIds = [...new Set([...partyIdList, ...contactPoints.map((c) => c.party_id)])];
+    if (prepPartyIds.length > 0) {
       const { rows: prepared } = await sql<{ prep_summary: boolean; prep_points: boolean }>`
         UPDATE ludy_crm.booking b SET prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN b.prep_state = 'ai' THEN 'plain' ELSE b.prep_state END
           FROM ludy_crm.booking o
-         WHERE o.org_id = b.org_id AND o.id = b.id AND b.org_id = ${ctx.orgId}::uuid AND b.party_id = ANY(${partyIdList}::uuid[])
+         WHERE o.org_id = b.org_id AND o.id = b.id AND b.org_id = ${ctx.orgId}::uuid AND b.party_id = ANY(${prepPartyIds}::uuid[])
            AND (o.prep_summary IS NOT NULL OR o.prep_points IS NOT NULL)
         RETURNING o.prep_summary IS NOT NULL AS prep_summary, o.prep_points IS NOT NULL AS prep_points`.execute(ctx.trx);
       for (const b of prepared) {

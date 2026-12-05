@@ -76,6 +76,10 @@ export const CRM_BOOKING_PREP_CRON = '*/15 * * * *';
 const PREP_ORGS_BATCH = 100;
 const PREP_MAX_BATCHES = 20;
 const PREP_ACTOR = { type: 'system' as const, component: 'crm.booking_prep' };
+// A booking this process asked the model about is not asked again for this long, whatever became of the store (two sweeps that overlap, or a store that keeps failing, never meter a second call). Per
+// process: a second worker could still ask once more, which the stored result (once per start time) keeps harmless.
+const PREP_ASK_AGAIN_MS = 2 * 3_600_000;
+const askedAt = new Map<string, number>();
 
 export interface BookingPrepDeps {
   runtime: Runtime;
@@ -114,6 +118,7 @@ export async function sweepBookingPrep(deps: BookingPrepDeps): Promise<{ orgs: n
   let after: string | null = null;
   let orgs = 0;
   let prepared = 0;
+  for (const [key, at] of askedAt) if (Date.now() - at >= PREP_ASK_AGAIN_MS) askedAt.delete(key);
   for (let batch = 0; batch < PREP_MAX_BATCHES; batch++) {
     const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.booking_prep_orgs(${after}::uuid, ${PREP_ORGS_BATCH}::int) ORDER BY org_id`.execute(deps.workerDb);
     for (const row of rows) {
@@ -127,8 +132,21 @@ export async function sweepBookingPrep(deps: BookingPrepDeps): Promise<{ orgs: n
             const source = await deps.runtime.query<BookingPrepSource | null>('crm.booking_prep.source', { bookingId: booking.bookingId, startsAt: booking.startsAt }, options);
             if (!source) continue;
             // A contact nobody knows yet has nothing to prepare: no model call, and the booking is marked so it is not looked at again.
-            const words = source.known ? await wordBookingPrep(deps, row.org_id, source) : null;
-            const stored = await deps.runtime.execute<{ stored: boolean }>('crm.booking_prep.store', { bookingId: booking.bookingId, startsAt: booking.startsAt, partyId: source.partyId, known: source.known, words }, options);
+            const askKey = `${booking.bookingId}:${booking.startsAt}`;
+            const ask = source.known && !askedAt.has(askKey);
+            if (ask) askedAt.set(askKey, Date.now());
+            const words = ask ? await wordBookingPrep(deps, row.org_id, source) : null;
+            const store = (w: typeof words) =>
+              deps.runtime.execute<{ stored: boolean }>('crm.booking_prep.store', { bookingId: booking.bookingId, startsAt: booking.startsAt, partyId: source.partyId, known: source.known, words: w }, options);
+            let stored: { stored: boolean };
+            try {
+              stored = await store(words);
+            } catch (error) {
+              if (words === null) throw error;
+              // Words the store would not take are not asked for again: the booking is stored with the facts alone.
+              console.warn(`[crm-booking-prep] store with words failed, storing the facts alone: ${error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error'}`);
+              stored = await store(null);
+            }
             if (stored.stored) prepared += 1;
           } catch (error) {
             console.warn(`[crm-booking-prep] booking ${booking.bookingId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
@@ -144,4 +162,28 @@ export async function sweepBookingPrep(deps: BookingPrepDeps): Promise<{ orgs: n
     after = last.org_id;
   }
   return { orgs, prepared };
+}
+
+// Dy's words are cleared once the booking has ended (#6556): the orgs with an ended booking that still holds words are listed by a worker-only definer, whatever the switch says now, and the system command
+// crm.booking_prep.clear_ended clears them per org. Returns the orgs it ran in and the bookings it cleared.
+export async function sweepBookingPrepEnded(deps: Pick<BookingPrepDeps, 'runtime' | 'workerDb'>): Promise<{ orgs: number; cleared: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let cleared = 0;
+  for (let batch = 0; batch < PREP_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.booking_prep_ended_orgs(${after}::uuid, ${PREP_ORGS_BATCH}::int) ORDER BY org_id`.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        cleared += (await deps.runtime.execute<{ cleared: number }>('crm.booking_prep.clear_ended', {}, { actor: PREP_ACTOR, orgId: row.org_id })).cleared;
+        orgs += 1;
+      } catch (error) {
+        console.warn(`[crm-booking-prep] clear org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < PREP_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, cleared };
 }

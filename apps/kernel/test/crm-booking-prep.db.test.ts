@@ -17,7 +17,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { bookingRequest } from '../src/booking-page.ts';
 import { systemMeter } from '../src/ai-meter.ts';
-import { sweepBookingPrep } from '../src/crm-worker.ts';
+import { sweepBookingPrep, sweepBookingPrepEnded } from '../src/crm-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -279,7 +279,8 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 1 });
     expect(asked).toHaveLength(0);
     expect(await o.stored(again.id)).toMatchObject({ prep_state: 'plain' });
-    expect(await o.prep(o.host, again.id)).toMatchObject({ state: 'plain', pastBookings: { count: 0 } });
+    // Stored as the facts alone, but this reader may read nothing in it (the first booking is still upcoming, so it is not an earlier one): nothing shows.
+    expect(await o.prep(o.host, again.id)).toMatchObject({ state: 'off', pastBookings: { count: 0 } });
   });
 
   it('skips a cancelled booking, one outside the 18 hours and one that has started; a moved booking is prepared again for its new time', async () => {
@@ -392,5 +393,98 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     );
     expect(await o.stored(booking.id)).toMatchObject({ prep_summary: null, prep_points: null });
     expect(await o.prep(o.owner, booking.id)).toMatchObject({ summary: null, points: [] });
+  });
+
+  it("clears Dy's words of a contact matched only by one of its contact points, and keeps the brief's state as the facts alone", async () => {
+    const o = await org();
+    await o.enable();
+    const booking = await o.book();
+    await o.deal(booking.partyId);
+    const { reader } = model();
+    await o.sweep(reader);
+    expect((await o.stored(booking.id)).prep_state).toBe('ai');
+    // The contact has another email on a contact point that neither the booking nor the contact's own record holds.
+    const alt = `alt-${randomUUID().slice(0, 8)}@prep.test`;
+    await rows("INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust) VALUES ($1, $2, $3, 'email', $4, 'external')", [o.orgId, randomUUID(), booking.partyId, alt]);
+    const asMfa = { type: 'user' as const, userId: o.owner, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    await app.execute('kernel.personal_data.erase', { value: alt }, { actor: asMfa, orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(await o.stored(booking.id)).toMatchObject({ prep_state: 'plain', prep_summary: null, prep_points: null });
+  });
+
+  it('never asks the model twice for one start time, whatever became of the store: a refused store falls back to the facts, a failing one is not re-asked', async () => {
+    const o = await org();
+    await o.enable();
+    const sweep = sweepBookingPrep;
+    const meter = systemMeter(worker, { price: PRICE });
+    // A store the database refuses once (words it would not take): the booking is stored with the facts alone, the model asked once.
+    const refused = await o.book(5);
+    await o.deal(refused.partyId);
+    let failures = 1;
+    const flaky = {
+      appOn: (...a: Parameters<Runtime['appOn']>) => worker.appOn(...a),
+      query: (...a: Parameters<Runtime['query']>) => worker.query(...a),
+      execute: (...a: Parameters<Runtime['execute']>) => {
+        if (a[0] === 'crm.booking_prep.store' && (a[1] as { words: unknown }).words !== null && failures-- > 0) return Promise.reject(new Error('refused'));
+        return worker.execute(...a);
+      },
+    } as unknown as Runtime;
+    const first = model();
+    expect(await sweep({ runtime: flaky, workerDb, reader: first.reader, meter })).toEqual({ orgs: 1, prepared: 1 });
+    expect(first.asked).toHaveLength(1);
+    expect(await o.stored(refused.id)).toMatchObject({ prep_state: 'plain', prep_summary: null });
+    // A database that is down for the store: nothing is stored, and the next pass does not ask the model again but stores the facts alone.
+    const down = await o.book(6);
+    await o.deal(down.partyId);
+    const broken = {
+      appOn: (...a: Parameters<Runtime['appOn']>) => worker.appOn(...a),
+      query: (...a: Parameters<Runtime['query']>) => worker.query(...a),
+      execute: (...a: Parameters<Runtime['execute']>) => (a[0] === 'crm.booking_prep.store' ? Promise.reject(new Error('down')) : worker.execute(...a)),
+    } as unknown as Runtime;
+    const second = model();
+    expect(await sweep({ runtime: broken, workerDb, reader: second.reader, meter })).toEqual({ orgs: 1, prepared: 0 });
+    expect(second.asked).toHaveLength(1);
+    expect((await o.stored(down.id)).prep_state).toBeNull();
+    expect(await sweep({ runtime: worker, workerDb, reader: second.reader, meter })).toEqual({ orgs: 1, prepared: 1 });
+    expect(second.asked).toHaveLength(1);
+    expect(await o.stored(down.id)).toMatchObject({ prep_state: 'plain', prep_summary: null });
+  });
+
+  it("tells a host nothing of what exists outside their scope: a contact known only by a private mail is `off` to the host and `plain` to the owner", async () => {
+    const o = await org();
+    await o.enable();
+    const booking = await o.book();
+    // No deal and no other booking: the only thing known of the contact is a private mail that only owners and admins may read.
+    await o.mail(booking.partyId, 'Tin riêng: bên chị chỉ có ngân sách nhỏ');
+    const { asked, reader } = model();
+    expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 1 });
+    expect(asked).toHaveLength(0);
+    expect((await o.stored(booking.id)).prep_state).toBe('plain');
+    expect(await o.prep(o.host, booking.id)).toMatchObject({ state: 'off', conversations: { count: 0, lastOn: null }, summary: null, points: [] });
+    expect(await o.prep(o.owner, booking.id)).toMatchObject({ state: 'plain', conversations: { count: 1 } });
+  });
+
+  it("clears Dy's words once the booking has ended, whatever the switch says, and keeps the facts alone", async () => {
+    const o = await org();
+    await o.enable();
+    const ended = await o.book(5);
+    const upcoming = await o.book(6);
+    for (const b of [ended, upcoming]) await o.deal(b.partyId);
+    const { reader } = model();
+    expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 2 });
+    expect((await o.stored(ended.id)).prep_summary).toBe(WORDS.summary);
+    // Nothing has ended yet: nothing is cleared, and a person cannot run the clear.
+    expect(await sweepBookingPrepEnded({ runtime: worker, workerDb })).toEqual({ orgs: 0, cleared: 0 });
+    await expect(o.exec(o.owner, 'crm.booking_prep.clear_ended', {})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(appPool.query('SELECT * FROM ludy_crm.booking_prep_ended_orgs(NULL, 10)')).rejects.toMatchObject({ code: '42501' });
+    // The switch is turned off and one booking has ended (its brief following its time, as a meeting that took place): its words go, the other booking keeps them.
+    await o.enable(false);
+    await rows("UPDATE ludy_crm.booking SET starts_at = now() - interval '2 hours', ends_at = now() - interval '90 minutes', prep_starts_at = now() - interval '2 hours' WHERE org_id = $1 AND id = $2", [o.orgId, ended.id]);
+    expect(await sweepBookingPrepEnded({ runtime: worker, workerDb })).toEqual({ orgs: 1, cleared: 1 });
+    expect(await o.stored(ended.id)).toMatchObject({ prep_state: 'plain', prep_summary: null, prep_points: null });
+    expect((await o.stored(upcoming.id)).prep_summary).toBe(WORDS.summary);
+    // Once, and the audit row holds a count only.
+    expect(await sweepBookingPrepEnded({ runtime: worker, workerDb })).toEqual({ orgs: 0, cleared: 0 });
+    const audits = await rows<{ detail: unknown }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking_prep.clear_ended'", [o.orgId]);
+    expect(JSON.stringify(audits.map((a) => a.detail))).not.toContain('quan tâm');
   });
 });

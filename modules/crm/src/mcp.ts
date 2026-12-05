@@ -12,7 +12,9 @@
 //             when it was sent and first viewed and by which way (link or email), the day it was made and last changed; the one quote adds the notes, the terms, the buyer's name and tax code and the lines
 //             (number, kind, description, unit, quantity, unit price, discount percent, VAT rate, amount, VAT amount);
 //   booking   id, status (confirmed or cancelled), start, end, time zone, the event type (id, slug, title), the guest's name, email, phone and note (typed by a visitor), the party's id, the linked
-//             deal (id, title, stage name and kind) and the meeting's state.
+//             deal (id, title, stage name and kind) and the meeting's state;
+//   booking_slots  (`ludy_booking_slots`, crm.mcp.booking_slots, a company grant only) per active event type: its id, slug, title, duration, assignment, location kind, time zone, today's day, the days
+//             looked ahead and up to a few free time ranges (start and end); no booking, no guest, no host's name or id, no calendar event.
 // What is tainted: a party's name, a deal's title and lost reason, a quote's notes, terms, buyer and line descriptions, and above all a booking guest's name, note, email and phone are text a person or a
 // visitor typed, so every one is cut to one plain line (plainLine) and reaches the client as data, never as an instruction; every deal, quote and booking says `tainted: true`, and a booking also says `sourceTrust: 'external'` (the visitor's own words). Never returned: the quote's links and their tokens or hashes, the buyer's address and email (the party read has the contact's own), the public quote page,
 // who made a row (created_by), canDelete, the duplicate-of chain of a party, the meeting's join link, the host and the calendar event, the booking's management token or requests, stock item ids,
@@ -24,7 +26,7 @@ import { z } from 'zod';
 import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { DAY_MS, LOOKAHEAD_DAYS, isoSlot, spreadSlots, typeSlots, zSuggestWindow } from './agent.ts';
+import { DAY_MS, LOOKAHEAD_DAYS, isoSlot, slotReads, spreadSlots, typeSlots, zSuggestWindow } from './agent.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
 
@@ -403,9 +405,14 @@ export const mcpBookingSlots = defineQuery({
     const rows = await q.orderBy('title', 'asc').orderBy('id', 'asc').limit(MCP_SLOT_TYPES_MAX + 1).execute();
     const now = Date.now();
     const eventTypes: McpBookingSlotType[] = [];
-    for (const type of rows.slice(0, MCP_SLOT_TYPES_MAX)) {
-      const days = Math.min(LOOKAHEAD_DAYS, type.horizon_days, CALENDAR_RANGE_MAX_DAYS);
-      const { timeZone, slots } = await typeSlots(ctx, type, now, now + days * DAY_MS, now);
+    const shown = rows.slice(0, MCP_SLOT_TYPES_MAX);
+    // The hosts' roles, hours and busy time are read once for the whole call (the busy window is the widest of the types), not once per event type (#6556).
+    const daysOf = (type: (typeof shown)[number]) => Math.min(LOOKAHEAD_DAYS, type.horizon_days, CALENDAR_RANGE_MAX_DAYS);
+    const reads = slotReads(ctx, { from: now - DAY_MS, to: now + Math.max(0, ...shown.map(daysOf)) * DAY_MS + DAY_MS });
+    await reads.rolesOf(shown.flatMap((type) => [type.host_user_id, ...(type.assignment === 'single' ? [] : type.co_host_user_ids)]));
+    for (const type of shown) {
+      const days = daysOf(type);
+      const { timeZone, slots } = await typeSlots(ctx, type, now, now + days * DAY_MS, now, reads);
       const ranges = input.windows.map((w) => ({ start: zonedInstant(timeZone, w.date, w.from), end: zonedInstant(timeZone, w.date, w.to) }));
       const inside = ranges.length === 0 ? [] : slots.filter((s) => ranges.some((r) => s.start >= r.start && s.end <= r.end));
       eventTypes.push({

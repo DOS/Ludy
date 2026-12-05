@@ -102,7 +102,7 @@ export const bookingPrepSetEnabled = defineCommand({
     await ctx.trx
       .insertInto('ludy_crm.deal_setting')
       .values({ org_id: ctx.orgId, booking_prep_on: input.enabled, set_by: userId, created_at: ctx.now, updated_at: ctx.now })
-      .onConflict((oc) => oc.column('org_id').doUpdateSet({ booking_prep_on: input.enabled, set_by: userId, updated_at: ctx.now }))
+      .onConflict((oc) => oc.column('org_id').doUpdateSet({ booking_prep_on: input.enabled, updated_at: ctx.now }))
       .execute();
     ctx.audit({ bookingPrep: input.enabled });
     return { enabled: input.enabled };
@@ -248,6 +248,25 @@ export const bookingPrepStore = defineCommand({
   },
 });
 
+// Dy's words are cleared once the booking has ended (data minimization, #6556): the booking keeps its state as the facts alone, and nothing else changes. System only, whatever the org's switch says now.
+export const bookingPrepClearEnded = defineCommand({
+  name: 'crm.booking_prep.clear_ended',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx): Promise<{ cleared: number }> => {
+    const result = await sql`
+      UPDATE ludy_crm.booking
+         SET prep_summary = NULL, prep_points = NULL, prep_state = CASE WHEN prep_state = 'ai' THEN 'plain' ELSE prep_state END
+       WHERE org_id = ${ctx.orgId}::uuid AND (prep_summary IS NOT NULL OR prep_points IS NOT NULL) AND ends_at <= ${ctx.now}`.execute(ctx.trx);
+    const cleared = Number(result.numAffectedRows ?? 0);
+    // A count only: no word goes to the audit log.
+    if (cleared > 0) ctx.audit({ cleared });
+    return { cleared };
+  },
+});
+
 // ---- the host's read --------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 export const bookingPrepGet = defineQuery({
@@ -284,9 +303,9 @@ export const bookingPrepGet = defineQuery({
     // A brief made for another start time (the booking was moved since) is not this booking's.
     const current = stored.prep_state !== null && stored.same_start;
     const upcoming = booking.status === 'confirmed' && Date.parse(booking.startsAt) > Date.now();
-    // A booking prepared as 'none' (a contact nobody knew yet) shows nothing.
-    if (current && stored.prep_state === 'none') return none('off', contact);
-    const state: BookingPrep['state'] = current ? (stored.prep_state as 'plain' | 'ai') : upcoming && (await enabledFor(ctx)) ? 'waiting' : 'off';
+    // What `known` found in the system context (an out-of-scope conversation, another host's booking) never shows: a brief with nothing in it that this reader may read is `off` below, so the state
+    // tells a host nothing about what exists outside their scope. A booking prepared as 'none' is read as 'plain' here.
+    const state: BookingPrep['state'] = current ? (stored.prep_state === 'ai' ? 'ai' : 'plain') : upcoming && (await enabledFor(ctx)) ? 'waiting' : 'off';
     if (state === 'off') return none('off', contact);
 
     const deals = await dealFacts(ctx, party.id);
@@ -299,6 +318,8 @@ export const bookingPrepGet = defineQuery({
       FROM ludy_kernel.conversation c
       JOIN ludy_kernel.conversation_message m ON m.org_id = c.org_id AND m.conversation_id = c.id AND m.platform_removed_at IS NULL AND m.hidden_at IS NULL
       WHERE c.org_id = ${ctx.orgId}::uuid AND c.party_id = ${party.id}::uuid`.execute(ctx.trx);
+    // Nothing in the brief that this reader may read (no deal, quote, earlier booking or conversation of theirs, and no words): nothing shows, whatever the system context found.
+    if (state === 'plain' && deals.count === 0 && !deals.quote && past.length === 0 && (talked.rows[0]?.n ?? 0) === 0) return none('off', contact);
     const points = Array.isArray(stored.prep_points) ? (stored.prep_points as unknown[]).filter((p): p is string => typeof p === 'string') : [];
     return {
       bookingId: booking.id,
@@ -315,5 +336,5 @@ export const bookingPrepGet = defineQuery({
   },
 });
 
-export const bookingPrepCommands = [bookingPrepSetEnabled, bookingPrepStore];
+export const bookingPrepCommands = [bookingPrepSetEnabled, bookingPrepStore, bookingPrepClearEnded];
 export const bookingPrepQueries = [bookingPrepSettings, bookingPrepDue, bookingPrepSource, bookingPrepGet];
