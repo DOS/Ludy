@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- HR Stage 11A (#6513, S11-1):
--- Restate ludy_kernel.org_purge verbatim from 20270425110000_ludy_kernel_org_purge_projects_saved_views.sql
--- deleting ludy_hr.org_holiday_override inside the ludy.org_purge GUC window.
+-- Restate ludy_kernel.org_purge verbatim from 20270429130000_ludy_kernel_org_purge_stage11d.sql
+-- deleting ludy_hr.org_holiday_override inside the ludy.org_purge GUC window ahead of
+-- ludy_hr.payroll_employee.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
@@ -42,7 +43,7 @@ DECLARE
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',
-    'ludy_sign.brand_settings', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
+    'ludy_sign.brand_settings', 'ludy_sign.reminder_settings', 'ludy_sign.member_signature', 'ludy_sign.org_stamp',
     'ludy_sign.kyc_check',
     'ludy_sign.envelope_obligation',
     'ludy_sign.ca_signing_request', 'ludy_sign.ca_connection',
@@ -170,6 +171,12 @@ BEGIN
   DELETE FROM ludy_hr.salary_advance_request r WHERE r.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.salary_advance_request', v_n);
+  DELETE FROM ludy_hr.leave_carryover_entry lce WHERE lce.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.leave_carryover_entry', v_n);
+  DELETE FROM ludy_hr.employee_recognition_discipline erd WHERE erd.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employee_recognition_discipline', v_n);
   DELETE FROM ludy_hr.payroll_adjustment_item a WHERE a.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_adjustment_item', v_n);
