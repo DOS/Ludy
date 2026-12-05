@@ -187,7 +187,8 @@ describe('offeredMonths reports the months whose 8% rate is outside the reduced-
   });
 
   it('flags nothing once a 10% row from 2027-01-01 is entered', async () => {
-    const { ctx } = fakeCtx([...lone8, { entity: 'e1', effective_from: '2027-01-01', method: 'deduction', vat_percent: '10.00' }]);
+    // The fake returns rows as stored, and the real read returns them newest date first, so the 2027 row goes first.
+    const { ctx } = fakeCtx([{ entity: 'e1', effective_from: '2027-01-01', method: 'deduction', vat_percent: '10.00' }, ...lone8]);
     expect((await offeredMonths(ctx, 'e1', months, false)).reducedOutside).toEqual([]);
   });
 
