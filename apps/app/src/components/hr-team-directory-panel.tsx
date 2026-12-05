@@ -146,6 +146,18 @@ export function HrAbsenceCoverageCard({
               ))}
             </ul>
           )}
+          {brief.carryoverSummary && brief.carryoverSummary.totalEntries > 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="hr-absence-coverage-carryover">
+              {t('carryoverLiability', {
+                year: String(brief.carryoverSummary.toYear),
+                remaining: brief.carryoverSummary.totalRemainingCarriedDays,
+                carried: brief.carryoverSummary.totalCarriedDays,
+                expiring: String(brief.carryoverSummary.expiringSoonEntries),
+                payoutDays: brief.carryoverSummary.totalPayoutDays,
+                payoutAmount: brief.carryoverSummary.totalPayoutAmount,
+              })}
+            </p>
+          )}
         </div>
       )}
     </div>

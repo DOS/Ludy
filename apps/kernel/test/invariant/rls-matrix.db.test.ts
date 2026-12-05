@@ -226,6 +226,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
   ['ludy_hr.job_opening', () => 'false'], // HR, as above.
   ['ludy_hr.kpi_commission_entry', () => 'false'], // HR, as above.
+  ['ludy_hr.leave_carryover_entry', () => 'false'], // HR, as above.
   ['ludy_hr.leave_request', () => 'false'], // HR, as above.
   ['ludy_hr.offboarding_task', () => 'false'], // HR, as above.
   ['ludy_hr.okr_key_result', () => 'false'], // HR, as above.
@@ -419,6 +420,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.job_offer', 'false'],
   ['ludy_hr.job_opening', 'false'],
   ['ludy_hr.kpi_commission_entry', 'false'],
+  ['ludy_hr.leave_carryover_entry', 'false'],
   ['ludy_hr.leave_request', 'false'],
   ['ludy_hr.offboarding_task', 'false'],
   ['ludy_hr.okr_key_result', 'false'],
@@ -3364,6 +3366,27 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
         row: { org_id: o.id, id: randomUUID(), employee_id: employee, period_month: payrollMonth(), kind: 'commission', amount: '1000000', status: 'draft' },
+      };
+    },
+  },
+  // #6514 (Stage 11B): annual leave year-end carry-over, Q1 expiry, and unused-leave payout ledger (owners and admins in a user context; system and agent contexts read and write none).
+  'ludy_hr.leave_carryover_entry': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          from_year: 2026,
+          to_year: 2027,
+          unused_days: '5',
+          carried_days: '5',
+          expires_on: '2027-03-31',
+          status: 'preview',
+        },
       };
     },
   },

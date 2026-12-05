@@ -13,6 +13,8 @@ import {
   zHrTeamCelebrationsAsk,
   zHrTeamDirectoryAsk,
   zHrTeamOrgChartAsk,
+  type HrAbsenceCarryoverEntry,
+  type HrAbsenceCarryoverSnapshot,
   type HrAbsenceCoverageAsk,
   type HrAbsenceCoverageAudit,
   type HrAbsenceCoverageDepartment,
@@ -30,9 +32,10 @@ import {
   type HrTeamOrgChartResult,
   type HrTenureBucket,
 } from '@ludy/kernel-contract';
-import { diffCalendarDays, parseIsoCalendarDate } from '@ludy/l10n-vn';
+import { computeCarryoverQ1Expiry, diffCalendarDays, money, parseIsoCalendarDate, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { memberLabel, userOf } from './employees.ts';
+import { loadTakenDaysBeforeExpiryByEntry } from './leave-carryover.ts';
 import { isoDate } from './payroll-dates.ts';
 
 const STAFF_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -717,6 +720,109 @@ export const teamAbsenceCoverageRead = defineQuery({
       pendingCount: b.pendingEmps.size,
     }));
 
+    let carryoverSummary: HrAbsenceCarryoverSnapshot | undefined;
+    if (isAdmin) {
+      const refYear = Number(startOn.slice(0, 4));
+      let coQ = ctx.trx
+        .selectFrom('ludy_hr.leave_carryover_entry as lce')
+        .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+          j.onRef('e.org_id', '=', 'lce.org_id').onRef('e.id', '=', 'lce.employee_id'),
+        )
+        .leftJoin('ludy_hr.department as d', (j) =>
+          j.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
+        )
+        .select([
+          'lce.id',
+          'lce.employee_id',
+          'e.display_name as employee_name',
+          'e.department_id',
+          'd.name as department_name',
+          'lce.to_year',
+          'lce.carried_days',
+          'lce.used_carried_days',
+          'lce.payout_days',
+          'lce.payout_amount',
+          'lce.expires_on',
+          'lce.status',
+        ])
+        .where('lce.org_id', '=', ctx.orgId)
+        .where('lce.status', 'in', ['preview', 'committed', 'expired', 'settled'])
+        .where('lce.to_year', 'in', [refYear, refYear + 1])
+        .where('e.erased_at', 'is', null)
+        .where(
+          sql<boolean>`('*' = ANY(COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[])) OR lce.legal_entity_id::text = ANY(COALESCE(ludy_kernel.ctx_le_scope(), ARRAY[]::text[])))`,
+        );
+
+      if (legalEntityId) coQ = coQ.where('lce.legal_entity_id', '=', legalEntityId);
+      if (parsed.departmentId) coQ = coQ.where('e.department_id', '=', parsed.departmentId);
+
+      const coRows = await coQ.orderBy('lce.to_year', 'desc').orderBy('lce.expires_on', 'asc').limit(200).execute();
+      if (coRows.length > 0) {
+        const targetYear = coRows[0]!.to_year;
+        const yearRows = coRows.filter((r) => r.to_year === targetYear);
+        const committedRows = yearRows.filter((r) => r.status === 'committed' && money(r.carried_days).gt(0));
+        const takenMap = await loadTakenDaysBeforeExpiryByEntry(ctx.trx, ctx.orgId, committedRows);
+        const horizon = addDaysLocalDate(todayVn, 30);
+
+        let committedEntries = 0;
+        let expiringSoonEntries = 0;
+        let totalCarried = money('0');
+        let totalRemaining = money('0');
+        let totalPayoutDays = money('0');
+        let totalPayoutAmount = money('0');
+        const coEntries: HrAbsenceCarryoverEntry[] = [];
+
+        for (const r of yearRows) {
+          const carried = money(r.carried_days);
+          let used = money(r.used_carried_days);
+          if (r.status === 'committed' && carried.gt(0)) {
+            const takenQ1 = takenMap.get(r.id) ?? '0';
+            used = money(
+              computeCarryoverQ1Expiry({ carriedDays: r.carried_days, takenAnnualDaysBeforeExpiry: takenQ1 })
+                .usedCarriedDays,
+            );
+          }
+          const rem = carried.minus(used);
+          const remPos = rem.gt(0) ? rem : money('0');
+          const expIso = isoDate(r.expires_on);
+          if (r.status === 'committed') {
+            committedEntries += 1;
+            if (remPos.gt(0) && expIso >= todayVn && expIso <= horizon) {
+              expiringSoonEntries += 1;
+            }
+          }
+          totalCarried = totalCarried.plus(carried);
+          totalRemaining = totalRemaining.plus(remPos);
+          totalPayoutDays = totalPayoutDays.plus(money(r.payout_days));
+          totalPayoutAmount = totalPayoutAmount.plus(money(r.payout_amount));
+
+          coEntries.push({
+            employeeId: r.employee_id,
+            employeeName: r.employee_name,
+            departmentId: r.department_id,
+            departmentName: r.department_name ?? null,
+            carriedDays: carried.isZero() ? '0' : carried.toDecimalPlaces(2).toFixed(),
+            remainingCarriedDays: remPos.isZero() ? '0' : remPos.toDecimalPlaces(2).toFixed(),
+            payoutDays: money(r.payout_days).isZero() ? '0' : money(r.payout_days).toDecimalPlaces(2).toFixed(),
+            expiresOn: expIso,
+            status: r.status as HrAbsenceCarryoverEntry['status'],
+          });
+        }
+
+        carryoverSummary = {
+          toYear: targetYear,
+          totalEntries: yearRows.length,
+          committedEntries,
+          expiringSoonEntries,
+          totalCarriedDays: totalCarried.isZero() ? '0' : totalCarried.toDecimalPlaces(2).toFixed(),
+          totalRemainingCarriedDays: totalRemaining.isZero() ? '0' : totalRemaining.toDecimalPlaces(2).toFixed(),
+          totalPayoutDays: totalPayoutDays.isZero() ? '0' : totalPayoutDays.toDecimalPlaces(2).toFixed(),
+          totalPayoutAmount: toMoney(totalPayoutAmount),
+          entries: coEntries,
+        };
+      }
+    }
+
     return {
       legalEntityId,
       startOn,
@@ -724,6 +830,7 @@ export const teamAbsenceCoverageRead = defineQuery({
       lang: parsed.lang ?? 'vi',
       departments,
       absences,
+      ...(carryoverSummary ? { carryoverSummary } : {}),
     };
   },
 });
