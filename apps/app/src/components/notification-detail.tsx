@@ -13,6 +13,8 @@ import { orpc, type client } from '../lib/api.ts';
 import { keepEntity } from '../lib/legal-entity-choice.ts';
 import {
   connectionAttentionReason,
+  einvoiceConnectionReason,
+  isEInvoiceConnectionNotice,
   formatRelativeNotificationTime,
   groupSubjectCount,
   notificationApp,
@@ -86,6 +88,19 @@ export function useNotificationLine(wantsTrackerWords = false) {
         return conflicts > 0 ? t('text.bank_attention_conflicts', { account: n.detail.bankAccount ?? '', lines, conflicts }) : t('text.bank_attention', { account: n.detail.bankAccount ?? '', lines });
       }
       case 'finance.connection_attention':
+        // An e-invoice provider connection has its own closed message per reason (#6557): never the bank feed's words.
+        if (isEInvoiceConnectionNotice(n.detail)) {
+          switch (einvoiceConnectionReason(n.detail.reason)) {
+            case 'credentials_refused':
+              return t('text.connection_attention_einvoice_credentials_refused');
+            case 'owner_left':
+              return t('text.connection_attention_einvoice_owner_left');
+            case 'expired':
+              return t('text.connection_attention_einvoice_expired');
+            default:
+              return t('text.connection_attention_einvoice_other');
+          }
+        }
         // One closed message per reason (#6549); a reason a later version adds reads as the general one.
         switch (connectionAttentionReason(n.detail.reason)) {
           case 'expired':

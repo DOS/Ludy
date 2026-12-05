@@ -9,12 +9,15 @@
 // - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
 //   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins,
 //   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens Settings > Connections, where it is connected again.
+//   Also an e-invoice provider connection that expired (#6557, slice 2): the provider refused its credential (`credentials_refused`) or the member who connected it left (`owner_left`); the same
+//   notice, with the e-invoice provider's id, opens the same page.
 //   A bank feed whose pulls stopped (`reason` is the closed kind the last pull ended in: credentials, clock, config, bad_page, too_many_lines, rate_limited, upstream), told from the event
 //   `finance.bank_feed.stopped` that `finance.bank_feed.record_outcome` emits when an account turns from fine to bad (domain/bank-feed-stop.ts: the first five at once, the last two once the
 //   pull before failed the same way 6 hours or more earlier, or there has been no good pull for 2 days). Same kind, same recipients, once per trouble and class: the key is the connection, its
 //   last good pull and whether the person is to act or to wait, so the daily repeats of a rate limit write nothing again, and a good pull in between makes the next trouble a new one.
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { isEInvoiceProvider } from '@ludy/einvoice';
 import { isBankFeedProviderId, nextVatDeadline, zBankFeedPullOutcome, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { Db } from '@ludy/db';
 import { notifyMembers, outboxEvent, ownersAndAdmins } from '@ludy/kernel';
@@ -25,6 +28,12 @@ export const BANK_ATTENTION = 'finance.bank_attention';
 export const PORTAL_ATTENTION = 'finance.portal_attention';
 export const PERIOD_CLOSING = 'finance.period_closing';
 export const CONNECTION_ATTENTION = 'finance.connection_attention';
+
+// The closed reason words of an e-invoice connection's expiry notice: the reason the event carries is the job's own text, so only these two are kept and any other one is the plain word `expired`.
+const EINVOICE_EXPIRY_REASONS = ['credentials_refused', 'owner_left'] as const;
+const einvoiceExpiryReason = (reason: string | undefined): string => ((EINVOICE_EXPIRY_REASONS as readonly string[]).includes(reason ?? '') ? (reason as string) : 'expired');
+// A channel provider id of an e-invoice adapter this build knows (`einvoice_misa`, `einvoice_sandbox`).
+const isEInvoiceChannelProvider = (provider: string): boolean => provider.startsWith('einvoice_') && isEInvoiceProvider(provider.slice('einvoice_'.length));
 
 // The events finance.notification.dispatch handles.
 export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded', 'finance.bank_feed.stopped'] as const;
@@ -139,9 +148,12 @@ export const notificationDispatch = defineCommand({
         return { sent };
       }
       case 'kernel.channel.expired': {
-        // A bank feed connection that expired (#6549). The kernel's handler of this event tells ad providers only; this one is reached from the worker's bank feed cleanup of the same event.
-        const e = z.object({ connection_id: zId, provider: z.string().max(32) }).safeParse(event.payload);
-        if (!e.success || !isBankFeedProviderId(e.data.provider)) return { sent: 0 };
+        // A bank feed connection (#6549) or an e-invoice provider connection (#6557) that expired. The kernel's handler of this event tells ad providers only; this one is reached from the worker, which
+        // hands it the event for a bank feed (its cleanup) and for an e-invoice provider (its own route).
+        const e = z.object({ connection_id: zId, provider: z.string().max(32), reason: z.string().max(200).optional() }).safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const einvoice = isEInvoiceChannelProvider(e.data.provider);
+        if (!einvoice && !isBankFeedProviderId(e.data.provider)) return { sent: 0 };
         // Still expired: a connection connected again since is not waiting for anyone.
         const connection = await ctx.trx
           .selectFrom('ludy_kernel.channel_connection')
@@ -155,8 +167,8 @@ export const notificationDispatch = defineCommand({
           users: await ownersAndAdmins(ctx),
           key: `connection_attention:expired:${e.data.connection_id}:${event.id}`,
           subject: { type: 'kernel.channel_connection', id: e.data.connection_id },
-          // The platform's id and a closed reason word only: the account's name and number are read where the notice opens (Settings > Connections).
-          detail: { provider: e.data.provider, reason: 'expired' },
+          // The platform's id and a closed reason word only: the account's name and number, the tax code and the provider's text are never here; the screen the notice opens (Settings > Connections) shows what it needs.
+          detail: { provider: e.data.provider, reason: einvoice ? einvoiceExpiryReason(e.data.reason) : 'expired' },
           eventId: event.id,
         });
         return { sent };
