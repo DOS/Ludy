@@ -143,6 +143,9 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #6511 (Ads W6 automated Boost, step 0): the rule of an ad account (one per account, frozen values, standing approval) and the post rows that make each post boost once. Land before their tables.
+  'ludy_ads.ad_autoboost_post',
+  'ludy_ads.ad_autoboost_rule',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -153,9 +156,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 11 HR (#6513, #6515, #6516, Step 0): org holiday/compensatory overrides, ESS profile/bank change requests, employment/income letter requests, and recognition/discipline records (org_id, le_scope, apply_tenant_rls).
+  // Stage 11 HR (#6513, #6515, Step 0): org holiday/compensatory overrides, ESS profile/bank change requests, and employment/income letter requests (org_id, le_scope, apply_tenant_rls).
   'ludy_hr.employee_profile_change_request',
-  'ludy_hr.employee_recognition_discipline',
   'ludy_hr.employment_letter_request',
   'ludy_hr.org_holiday_override',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
@@ -227,7 +229,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.employee_asset_handover', () => 'false'], // HR, as above.
   ['ludy_hr.employee_certificate', () => 'false'], // HR, as above.
   ['ludy_hr.employee_profile_change_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
-  ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR, as above (#6516, closed by member_vy_sealed_closed).
+  ['ludy_hr.employee_recognition_discipline', () => 'false'], // HR (#6516): closed to agent and sealed contexts; peer kudos & own reads run only in a user context.
   ['ludy_hr.employment_letter_request', () => 'false'], // HR, as above (#6515, closed by member_vy_sealed_closed).
   ['ludy_hr.interview_booking_link', () => 'false'], // HR, as above.
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
@@ -1283,6 +1285,63 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' },
+      };
+    },
+  },
+  // The post rows of the automated Boost (W6, #6511): one per published post a rule looked at, launched or waiting for a person. The entity is the account's (b_legal_entity, the composite
+  // foreign key). Written by the system context alone in the rule's run; only the launch id is set afterwards, so the update probes assign it to itself.
+  'ludy_ads.ad_autoboost_post': {
+    update: { set: 'launch_id = launch_id' },
+    noInsertControl: 'only the system inserts a post row, in the automated Boost run of an enabled rule; every other context of the org is refused by its guard (ads-autoboost.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const page = channelConnectionRow(o);
+      const account = randomUUID();
+      const rule = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.channel_connection', values: page },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          {
+            table: 'ludy_ads.ad_autoboost_rule',
+            values: { org_id: o.id, id: rule, ad_account_id: account, currency: 'VND', monthly_cap: '1000000', daily_budget: '100000', days: 3, objective: 'traffic', audience: 'vn_all', page_connection_id: page.id, threshold: '2', within_days: 7 },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), rule_id: rule, ad_account_id: account, post_id: randomUUID(), outcome: 'needs_approval', amount: '300000' },
+      };
+    },
+  },
+  // The automated Boost rule of an ad account (W6, #6511): one per account, with the frozen values its standing approval covers. The entity is the account's (b_legal_entity, the composite
+  // foreign key). Tenant roles update some columns only (a column grant; the guard holds who changes what), so the update probes assign the daily budget to itself. A rule is written
+  // only by the execution of its approved ads.autoboost.enable proposal (turning on) or by an owner or admin (turning off); the seed rows are inserted outside any org context.
+  'ludy_ads.ad_autoboost_rule': {
+    update: { set: 'daily_budget = daily_budget' },
+    noInsertControl: 'only the execution of an approved ads.autoboost.enable proposal inserts a rule, in a context of its org; every other context of the org is refused by its guard (ads-autoboost.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const page = channelConnectionRow(o);
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.channel_connection', values: page },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          ad_account_id: account,
+          currency: 'VND',
+          monthly_cap: '1000000',
+          daily_budget: '100000',
+          days: 3,
+          objective: 'traffic',
+          audience: 'vn_all',
+          page_connection_id: page.id,
+          threshold: '2',
+          within_days: 7,
+        },
       };
     },
   },
@@ -3326,7 +3385,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #6516 (Stage 11D, Step 0): employee recognition, kudos, and labor discipline record (owner/admin and linked self-employee in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6516 (Stage 11D, S11-4): employee recognition, peer kudos & Labor Code Arts. 122-126 discipline ledger (owner/admin management, peer kudos submit/read, and linked employee self-read in a user context; mcp_*, member_vy, and agent contexts read and write none).
   'ludy_hr.employee_recognition_discipline': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -3340,6 +3399,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           entry_kind: 'recognition',
           title: 'RLS matrix recognition',
           issued_on: '2026-11-01',
+          status: 'active',
         },
       };
     },

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { viewDays } from '../src/lib/social-calendar.ts';
-import { flightIsCoworkerDraft, flightIsPlan, flightsByDay, flightsRange, flightsWanted, FLIGHTS_RANGE_DAYS, type Flight } from '../src/lib/social-flights.ts';
+import { dayIsPast, flightIsCoworkerDraft, flightIsPlan, flightsByDay, flightsRange, flightsWanted, FLIGHTS_RANGE_DAYS, type Flight } from '../src/lib/social-flights.ts';
 
 const flight = (over: Partial<Flight> = {}): Flight => ({
   draftId: '11111111-1111-4111-8111-111111111111',
@@ -72,5 +72,19 @@ describe('flightsWanted', () => {
     expect(flightsWanted(['social'], true, 'month')).toBe(false);
     expect(flightsWanted(['ads'], true, 'month')).toBe(false);
     expect(flightsWanted(['social', 'ads'], false, 'month')).toBe(false);
+  });
+});
+
+describe('dayIsPast', () => {
+  const noon = new Date(2027, 2, 10, 12, 0).getTime();
+
+  it('is false for today and for later days, so a plan can start there', () => {
+    expect(dayIsPast('2027-03-10', noon)).toBe(false);
+    expect(dayIsPast('2027-03-11', noon)).toBe(false);
+  });
+
+  it('is true from the day after, since nothing is planned into the past', () => {
+    expect(dayIsPast('2027-03-09', noon)).toBe(true);
+    expect(dayIsPast('2027-03-10', new Date(2027, 2, 11, 0, 0).getTime())).toBe(true);
   });
 });
