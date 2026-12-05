@@ -591,6 +591,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
               overflowReported = true;
               log('capture piece queue overflowed; ending capture');
               options?.onUnexpectedEnd?.('unknown');
+              void stopFn();
             }
           } else {
             options?.onLiveChunk?.({ bytes, mimeType: chunk.mimeType, durationMs: chunk.durationMs });

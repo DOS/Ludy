@@ -152,63 +152,70 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
   }
 
   async function runSweep(): Promise<SweepResult> {
-    const result: SweepResult = { skipped: false, uploaded: 0, deleted: 0, pending: 0 };
+    const total: SweepResult = { skipped: false, uploaded: 0, deleted: 0, pending: 0 };
     if (running) {
       rerunRequested = true;
-      return { ...result, skipped: true };
+      return { ...total, skipped: true };
     }
-    if (deps.isBusy()) return { ...result, skipped: true };
-    running = true;
-    let completedCleanly = false;
-    try {
-      let entries = await deps.store.list();
-      let stopSending = false;
-      for (const entry of entries) {
-        // A recording is made or sent while the sweep waits on the network: stop the moment one starts.
-        if (deps.isBusy()) break;
-        // A meta that cannot be read or opened now (a lock, no permission, the key store) is not "no meta": the folder is kept and asked again at the next sweep.
-        if (entry.metaStatus === 'unavailable') continue;
-        const meta = entry.meta;
-        const startedAt = meta?.startedAtMs ?? entry.modifiedMs;
-        // A start time far ahead of the clock is a clock that is wrong now (before the network time arrived): the recording is skipped, never judged by it, and looked at again at the next sweep.
-        if (meta !== null && startedAt - now() > FUTURE_SLACK_MS) continue;
-        if (meta === null || now() - startedAt > RECORDING_MAX_AGE_MS) {
-          // No meeting to send it to (a recording of an older build has none, and its pieces are plain files), or too old to be worth keeping.
-          if (await drop(entry.recordingId)) result.deleted += 1;
-          continue;
+    if (deps.isBusy()) return { ...total, skipped: true };
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      if (running || deps.isBusy()) break;
+      running = true;
+      const passResult: SweepResult = { skipped: false, uploaded: 0, deleted: 0, pending: 0 };
+      let completedCleanly = false;
+      try {
+        let entries = await deps.store.list();
+        let stopSending = false;
+        for (const entry of entries) {
+          // A recording is made or sent while the sweep waits on the network: stop the moment one starts.
+          if (deps.isBusy()) break;
+          // A meta that cannot be read or opened now (a lock, no permission, the key store) is not "no meta": the folder is kept and asked again at the next sweep.
+          if (entry.metaStatus === 'unavailable') continue;
+          const meta = entry.meta;
+          const startedAt = meta?.startedAtMs ?? entry.modifiedMs;
+          // A start time far ahead of the clock is a clock that is wrong now (before the network time arrived): the recording is skipped, never judged by it, and looked at again at the next sweep.
+          if (meta !== null && startedAt - now() > FUTURE_SLACK_MS) continue;
+          if (meta === null || now() - startedAt > RECORDING_MAX_AGE_MS) {
+            // No meeting to send it to (a recording of an older build has none, and its pieces are plain files), or too old to be worth keeping.
+            if (await drop(entry.recordingId)) passResult.deleted += 1;
+            continue;
+          }
+          const current = deps.getSession();
+          if (stopSending || current === null || !sameAccount(meta, current)) continue;
+          const outcome = await tryUpload(current, entry, meta);
+          if (outcome === 'uploaded') {
+            if (await drop(entry.recordingId)) passResult.uploaded += 1;
+          } else if (outcome === 'gone' || outcome === 'unreadable') {
+            log(`kept recording removed: ${outcome}`);
+            if (await drop(entry.recordingId)) passResult.deleted += 1;
+          } else if (outcome === 'signed-out') {
+            stopSending = true;
+            deps.onUnauthorized?.();
+          }
         }
-        const current = deps.getSession();
-        if (stopSending || current === null || !sameAccount(meta, current)) continue;
-        const outcome = await tryUpload(current, entry, meta);
-        if (outcome === 'uploaded') {
-          if (await drop(entry.recordingId)) result.uploaded += 1;
-        } else if (outcome === 'gone' || outcome === 'unreadable') {
-          log(`kept recording removed: ${outcome}`);
-          if (await drop(entry.recordingId)) result.deleted += 1;
-        } else if (outcome === 'signed-out') {
-          stopSending = true;
-          deps.onUnauthorized?.();
-        }
+        entries = await deps.store.list();
+        passResult.pending = entries.length;
+        completedCleanly = true;
+      } catch (error) {
+        rerunRequested = false;
+        log(`recording sweep failed: ${error instanceof Error ? error.name : 'error'}`);
+        return total;
+      } finally {
+        running = false;
       }
-      entries = await deps.store.list();
-      result.pending = entries.length;
-      completedCleanly = true;
-    } catch (error) {
-      rerunRequested = false;
-      log(`recording sweep failed: ${error instanceof Error ? error.name : 'error'}`);
-      return result;
-    } finally {
-      running = false;
-    }
-    if (completedCleanly) {
-      deps.onPending(result.pending);
+
+      total.uploaded += passResult.uploaded;
+      total.deleted += passResult.deleted;
+      total.pending = passResult.pending;
+      if (completedCleanly) {
+        deps.onPending(passResult.pending);
+      }
       const shouldRerun = rerunRequested;
       rerunRequested = false;
-      if (shouldRerun && !running && !deps.isBusy()) {
-        await runSweep();
-      }
+      if (!shouldRerun) break;
     }
-    return result;
+    return total;
   }
 
   return {

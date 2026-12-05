@@ -12,6 +12,7 @@ import {
   sameAccount,
   UPLOAD_ATTEMPTS,
   UPLOAD_BACKOFF_MS,
+  type SweepResult,
   type SweepSession,
   type SweepUploadInput,
 } from '../src/capture/recording-sweep.ts';
@@ -432,11 +433,10 @@ describe('recording sweep', () => {
       expect(missingRes).toEqual({ skipped: false, uploaded: 0, deleted: 1, pending: 0 });
       expect(await folders(h.root)).toEqual([]);
 
-      // 2. Concurrent run() sets rerunRequested, running=false is cleared before onPending, and coalesces into one rerun.
+      // 2. Concurrent run() sets rerunRequested, coalesces into one rerun with aggregated results, and running=false is cleared before onPending.
       await keep(h.store, 'rec-coalesce', metaOf({ meetingId: 'mtg-c' }));
       let currentSession: SweepSession | null = null;
-      let releaseFirstUpload: () => void = () => undefined;
-      let onPendingSawRunning = false;
+      let releaseFirstList: () => void = () => undefined;
       const pendingEvents: number[] = [];
       let uploadCalls = 0;
 
@@ -451,26 +451,18 @@ describe('recording sweep', () => {
         isBusy: () => false,
         onPending: (count) => {
           pendingEvents.push(count);
-          // Invoke run() synchronously inside onPending only once (for the very first pending event where count === 1) to verify running is already false.
-          if (pendingEvents.length === 1) {
-            onPendingSawRunning = false;
-            void coalesceSweeper.run().then((r) => {
-              if (r.skipped) onPendingSawRunning = true;
-            });
-          }
         },
         now: () => NOW,
         sleep: async () => undefined,
       });
 
-      // Wrap store.list to pause the first sweep mid-run so a second and third run() arrive while running=true.
       const origList = h.store.list.bind(h.store);
       let listCall = 0;
       h.store.list = async () => {
         listCall += 1;
         if (listCall === 1) {
           await new Promise<void>((resolve) => {
-            releaseFirstUpload = resolve;
+            releaseFirstList = resolve;
           });
         }
         return origList();
@@ -478,17 +470,34 @@ describe('recording sweep', () => {
 
       const firstRun = coalesceSweeper.run();
       await vi.waitFor(() => expect(listCall).toBe(1));
-      // Sign in while the startup sweep is still running and call run() twice: coalesced into a single rerun!
+      // Sign in while the startup sweep is still running and call run() twice: coalesced into a single iterative rerun.
       currentSession = SESSION;
       expect((await coalesceSweeper.run()).skipped).toBe(true);
       expect((await coalesceSweeper.run()).skipped).toBe(true);
-      releaseFirstUpload();
-      await firstRun;
-      // Wait a tick for any synchronous onPending microtask check.
-      await Promise.resolve();
-      expect(onPendingSawRunning).toBe(false);
+      releaseFirstList();
+      const coalescedResult = await firstRun;
+      expect(coalescedResult).toEqual({ skipped: false, uploaded: 1, deleted: 0, pending: 0 });
       expect(uploadCalls).toBe(1);
+      expect(pendingEvents).toEqual([1, 0]);
       expect(await folders(h.root)).toEqual([]);
+
+      // Also verify running is cleared before onPending fires so a synchronous run() inside onPending is not skipped.
+      h.store.list = origList;
+      let onPendingRun: Promise<SweepResult> | null = null;
+      const reentrantSweeper = createRecordingSweeper({
+        store: h.store,
+        getSession: () => SESSION,
+        upload: async () => ({ fileId: 'f' }),
+        isBusy: () => false,
+        onPending: () => {
+          if (!onPendingRun) onPendingRun = reentrantSweeper.run();
+        },
+        now: () => NOW,
+        sleep: async () => undefined,
+      });
+      await reentrantSweeper.run();
+      expect(onPendingRun).not.toBeNull();
+      expect((await onPendingRun!).skipped).toBe(false);
 
       // 3. Re-reads getSession() on each entry and invokes onUnauthorized on 401.
       await keep(h.store, 'rec-1', metaOf({ meetingId: 'mtg-1' }));
