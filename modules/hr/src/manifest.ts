@@ -141,6 +141,32 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', issuer: 'pii', certificate_no: 'pii', note: 'pii', revoke_reason: 'pii' },
       ),
+      // Employee recognition, kudos and Labor Code Arts. 122-126 discipline records (#6516 Stage 11D S11-4): owners/admins manage, peers submit/read active kudos, linked employee reads own records.
+      employee_recognition_discipline: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'employee_id',
+          'entry_kind',
+          'discipline_form',
+          'spot_bonus_amount',
+          'payroll_adjustment_id',
+          'adjustment_month',
+          'issued_on',
+          'hearing_held_on',
+          'expunged_after_on',
+          'expunged_at',
+          'expunged_by',
+          'revoked_at',
+          'revoked_by',
+          'status',
+          'recorded_by',
+          'created_at',
+          'updated_at',
+        ],
+        { title: 'pii', summary: 'pii', hearing_reference: 'pii', revoke_reason: 'pii' },
+      ),
       // Standardized 3-to-5-criterion interview scorecards (#5383 Stage 7F): owners/admins only; notes cleared on candidate PDPL erase.
       interview_booking_link: columns(
         [
@@ -484,6 +510,7 @@ export const hrManifest = defineModule({
     { type: 'hr.dependent_request', table: 'dependent_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_certificate', table: 'employee_certificate', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employee_recognition_discipline', table: 'employee_recognition_discipline', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_booking_link', table: 'interview_booking_link', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },
