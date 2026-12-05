@@ -25616,6 +25616,7 @@ export const en = {
       mcp: {
         deal_create: 'Lets a connected AI app create a sales deal',
         deal_move: 'Lets a connected AI app move a deal to another stage',
+        deal_update: 'Lets a connected AI app edit the title, amount or close day of a deal it made',
         next_step_done: 'Lets a connected AI app mark the next step of a deal done',
         next_step_snooze: 'Lets a connected AI app snooze the next step of a deal',
         quote_revise: 'Lets a connected AI app make a draft revision of a sent quote',

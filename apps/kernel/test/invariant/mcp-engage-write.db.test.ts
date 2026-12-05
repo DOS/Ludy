@@ -5,8 +5,9 @@
 //   a grant without the scope, a revoked, expired, member-bound or demoted grant and another org's, and seals exactly the keys named below (no user, tainted, R1);
 // - only the entry, the write guard, the helper that says which rows, the timeline stamp and the next step's guard name a kind of the two;
 // - in the sealed engage context the guard lets in only the writes of the commands: the update of a thread's assignee, status, resolution and contact; a note by the grantor; a contact that is `external`; a deal by the
-//   grantor and its stage, order and close; a draft quote and its lines; a next step marked done by the grantor or snoozed; nothing else on those tables (not a thread's channel, kind, sender or text, a message,
-//   a deal's title or amount, a sent quote, a quote's number, a delete of anything but a draft quote's lines) and nothing on any other table, whatever the table, the statement or the row;
+//   grantor and its stage, order and close, and the title, amount and expected close day of an open deal this very grant made (#6624; test/invariant/mcp-deal-update.db.test.ts); a draft quote and its lines; a next step marked done by the grantor or snoozed;
+//   nothing else on those tables (not a thread's channel, kind, sender or text, a message,
+//   the title, amount or day of a deal this grant did not make or of a closed one, a sent quote, a quote's number, a delete of anything but a draft quote's lines) and nothing on any other table, whatever the table, the statement or the row;
 // - in the sealed ads context only a new AI draft of the grantor, for ads, and nothing else (no draft is edited, an AI one included);
 // - the other contexts are as they were: a person's own writes of the same rows still pass, and the read context of a company grant still writes its audit row and nothing else.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/. Set CROVE_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
@@ -214,19 +215,15 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         'ludy_kernel.mcp_write_row_ok(text,text,text,jsonb,jsonb,uuid)',
       ].sort());
       // The net above matches the kinds as quoted literals only; a function that asked the one question through the helper, with no literal of its own, would slip through it (#4155, item 3). The functions whose
-      // definition names the helper are exactly the helper itself and the two triggers of the origin marks (20270123300000), which stamp a row written under the engage kind. A new one is a visible, reviewed addition.
+      // definition names the helper are exactly the helper itself, the two triggers of the origin marks (20270123300000), which stamp a row written under the engage kind, and the deal grant trigger (#6624). A new one is a visible, reviewed addition.
       const callers = (
         await c.query(
           `SELECT p.oid::regprocedure::text AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prokind IN ('f', 'p') AND pg_get_functiondef(p.oid) ~ 'ctx_mcp_engage_write' ORDER BY 1`,
         )
       ).rows;
-      // The deal grant trigger of #6624 (`mcp_deal_grant`, migration 20270502310000, owner decision 2026-12-05) is the one reviewed addition: it stamps `ludy_crm.deal.ai_grant_id` from the sealed context at insert and checks the
-      // grant on an edit of a deal's title, amount or day. Step 0 of the landing: this list lets it in only when it exists, so it passes on dev before the trigger and with it after; the exact four come with the migration.
-      const deal = (await c.query(`SELECT to_regprocedure('ludy_kernel.mcp_deal_grant()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      expect(callers.map((r) => r.n)).toEqual(
-        ['ludy_kernel.ctx_mcp_engage_write()', ...(deal ? ['ludy_kernel.mcp_deal_grant()'] : []), 'ludy_kernel.mcp_origin_stamp_insert()', 'ludy_kernel.mcp_origin_stamp_update()'],
-      );
+      // The fourth is the deal grant trigger of #6624 (`mcp_deal_grant`, migration 20270504140000): it stamps `ludy_crm.deal.ai_grant_id` from the sealed context at insert and checks the grant on an edit of a deal's title, amount or day.
+      expect(callers.map((r) => r.n)).toEqual(['ludy_kernel.ctx_mcp_engage_write()', 'ludy_kernel.mcp_deal_grant()', 'ludy_kernel.mcp_origin_stamp_insert()', 'ludy_kernel.mcp_origin_stamp_update()']);
       // The helper reads the sealed context as the tenant login itself (#4155, item 2): not a definer, with a pinned search path.
       expect((await c.query(`SELECT prosecdef, proconfig FROM pg_proc WHERE oid = 'ludy_kernel.ctx_mcp_engage_write()'::regprocedure`)).rows[0]).toEqual({ prosecdef: false, proconfig: ['search_path=pg_catalog, pg_temp'] });
       // The engage kind is asked about in policies of exactly these tables, through the one function and never by reading the sealed key, and only by read or write checks the engage kind passes.
