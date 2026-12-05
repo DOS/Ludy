@@ -325,6 +325,7 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
       { label: 'campaign', value: 'Khuyến mãi cuối năm' },
       { label: 'campaignSubject', value: expect.stringContaining('Ưu đãi cuối năm cho bạn') },
       { label: 'campaignState', value: 'draft' },
+      { label: 'campaignRevision', value: '1' },
       { label: 'campaignAudience', value: 'Tệp khách quen' },
       { label: 'campaignTopic', value: 'Bản tin tháng' },
     ]);
