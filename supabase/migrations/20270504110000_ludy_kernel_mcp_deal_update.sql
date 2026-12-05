@@ -3,7 +3,7 @@
 -- now also run `crm.mcp.deal_update`, the twin of a person editing a deal, for a deal THIS grant opened: the title, the amount and the expected close day, and nothing else. No new scope, kind, context or entry function
 -- (enter_mcp_engage_write_context and `ludy_kernel.agent_write_guard` are unchanged, so a read-only transaction, a member-bound grant, a grant without the scope, a revoked or expired grant and a demoted grantor are
 -- refused as before). Three pieces, all in the database:
---   1. `mcp_write_row_ok` restated whole from 20270425160000 with one new UPDATE branch for `ludy_crm.deal`: the shape of the statement (the three columns, the version one up, the grantor as who changed it, an open
+--   1. `mcp_write_row_ok` restated whole from 20270503100000 (the party fill of #6571, which carries the other branches too) with one new UPDATE branch for `ludy_crm.deal`: the shape of the statement (the three columns, the version one up, the grantor as who changed it, an open
 --      deal whose origin is mcp), never the customer, the owner, the stage, the order, a close or a mark;
 --   2. `ludy_kernel.mcp_deal_grant`, a BEFORE INSERT OR UPDATE row trigger on the deal: it writes the sealed grant's id into `ai_grant_id` when the engage context inserts a deal (NULL for every other insert, whatever
 --      the statement names), never lets an update change it, and refuses an edit of the title, the amount or the day in the engage context unless the deal's `ai_grant_id` is that very grant, so another grant of the
@@ -34,9 +34,22 @@ BEGIN
       -- An internal note, by the grantor, never edited or deleted.
       WHEN p_table = 'ludy_kernel.conversation_note' THEN
         p_op = 'INSERT' AND p_new ->> 'author_user_id' = p_grantor::text
-      -- A contact the agent adds is an outside value: external, never one a person vouched for.
+      -- A contact the agent adds is an outside value (`external`, never one a person vouched for, never already erased); or a narrow null-fill of missing email/phone with a version bump, never overwriting existing values or touching merged/erased contacts.
       WHEN p_table = 'ludy_kernel.party' THEN
-        p_op = 'INSERT' AND p_new ->> 'source_trust' = 'external'
+        (p_op = 'INSERT' AND p_new ->> 'source_trust' = 'external' AND p_new ->> 'erased_at' IS NULL)
+        OR (p_op = 'UPDATE'
+            AND v_changed <@ ARRAY['email', 'phone', 'version', 'updated_at', 'search']::text[]
+            -- Postgres sets STORED generated `search` to NULL on NEW inside BEFORE UPDATE triggers (recomputed after BEFORE triggers, matching `search_text` on `ludy_social.post` in 20270429110000); direct `SET search = ...` is refused by Postgres and `name`/`tax_code` cannot change.
+            AND (p_new ->> 'search' IS NULL OR p_new -> 'search' IS NOT DISTINCT FROM p_old -> 'search')
+            AND (p_old ->> 'version') ~ '^[0-9]+$'
+            AND (p_new ->> 'version') ~ '^[0-9]+$'
+            AND (p_new ->> 'version')::int = (p_old ->> 'version')::int + 1
+            AND p_old ->> 'duplicate_of' IS NULL
+            AND p_old ->> 'erased_at' IS NULL
+            AND p_old ->> 'name' IS DISTINCT FROM 'Đã xóa theo yêu cầu'
+            AND (p_new ->> 'email' IS NOT DISTINCT FROM p_old ->> 'email' OR (p_old ->> 'email' IS NULL AND p_new ->> 'email' IS NOT NULL))
+            AND (p_new ->> 'phone' IS NOT DISTINCT FROM p_old ->> 'phone' OR (p_old ->> 'phone' IS NULL AND p_new ->> 'phone' IS NOT NULL))
+            AND (p_new ->> 'email' IS DISTINCT FROM p_old ->> 'email' OR p_new ->> 'phone' IS DISTINCT FROM p_old ->> 'phone'))
       -- The default stages of a first use, exactly as DEFAULT_PIPELINE_STAGES names them (name, kind, position): never a stage of the agent's own invention (the table keeps one row per position and one won and
       -- one lost stage, so they can be made once). A change of those defaults in the code is a change of this list.
       WHEN p_table = 'ludy_crm.pipeline_stage' THEN
@@ -91,7 +104,7 @@ BEGIN
   END IF;
   RETURN false;
 END $$;
-REVOKE ALL ON FUNCTION ludy_kernel.mcp_write_row_ok(text, text, text, jsonb, jsonb, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_kernel.mcp_write_row_ok(text, text, text, jsonb, jsonb, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 -- The grant of a deal (#6624). INSERT: the engage context writes the id of the sealed grant, from the sealed context and never from the statement; every other context writes NULL. UPDATE: the id never changes, and
 -- in the engage context an edit of the title, the amount or the day needs the deal's own grant. A stage move (no text, no amount) stays open to every deal, as before.
