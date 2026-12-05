@@ -56,7 +56,7 @@ export const mcpSavedReplies = defineQuery({
     // Every word of the query must be in the title, a keyword or the body (no case, no diacritics); no query keeps every reply.
     const wanted = input.query === undefined ? [] : replyWords(input.query);
     const matching = wanted.length === 0 ? rows : rows.filter((r) => {
-      const hay = ` ${replyWords(`${r.title} ${r.keywords.join(' ')} ${r.body}`).join(' ')} `;
+      const hay = replyWords(`${r.title} ${r.keywords.join(' ')} ${r.body}`).join(' ');
       return wanted.every((w) => hay.includes(w));
     });
     const replies = matching.slice(0, MCP_SAVED_REPLIES_MAX).map(
@@ -68,7 +68,7 @@ export const mcpSavedReplies = defineQuery({
         useCount: r.use_count,
       }),
     );
-    return { replies, truncated: matching.length > replies.length, tainted: true };
+    return { replies, truncated: matching.length > replies.length || rows.length === SCAN_MAX, tainted: true };
   },
 });
 

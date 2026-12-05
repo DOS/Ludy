@@ -746,9 +746,9 @@ suite('the results MCP reads: Social metrics and Ads spend, flags and today (#38
       return { actor: { ...base.actor, mcp: { ...(base.actor.mcp as NonNullable<UserActor['mcp']>), scopes } } satisfies UserActor, orgId: org };
     };
     const replies = async (who = 'owner', org = orgs.a, input: unknown = {}) => runtime.query<RepliesView>('kernel.mcp.saved_replies', input, await asEngage(who, 'company', org));
-    const reply = async (orgId: string, title: string, body: string, keywords: string[] = [], useCount = 0) => {
+    const reply = async (orgId: string, title: string, body: string, keywords: string[] = [], useCount = 0, author: string | null = orgId === orgs.b ? null : (users.owner as string)) => {
       const id = randomUUID();
-      await sqlAdmin(`INSERT INTO ludy_kernel.saved_reply (org_id, id, title, body, keywords, use_count, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [orgId, id, title, body, keywords, useCount, users.owner]);
+      await sqlAdmin(`INSERT INTO ludy_kernel.saved_reply (org_id, id, title, body, keywords, use_count, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [orgId, id, title, body, keywords, useCount, author]);
       return id;
     };
 

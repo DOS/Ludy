@@ -91,6 +91,17 @@ describe('the Engage proposal tools (#3863)', () => {
   });
 });
 
+describe('the reply tool and the saved replies it names (#6609)', () => {
+  it('tells the coworker where a savedReplyId comes from, and that read is offered to exactly the grants that are offered the reply', () => {
+    const reply = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_conversation_reply');
+    expect(reply?.description).toMatch(/savedReplyId/);
+    expect(reply?.description).toMatch(/ludy_saved_replies/);
+    expect(listed(grant(['ludy.read', 'ludy.engage.write'])).some((t) => t.name === 'ludy_saved_replies')).toBe(true);
+    expect(listed(grant(['ludy.read', 'ludy.engage.write'], 'member')).some((t) => t.name === 'ludy_saved_replies')).toBe(false);
+    for (const scopes of [['ludy.read'], ['ludy.read', 'ludy.ads.draft']]) expect(listed(grant(scopes)).some((t) => t.name === 'ludy_saved_replies')).toBe(false);
+  });
+});
+
 describe('the follow-up task tool and the seats it names (#4369)', () => {
   it('tells the coworker where a seat id comes from, and that tool is offered to exactly the grants that are offered the follow-up', () => {
     for (const scopes of [['ludy.read', 'ludy.engage.write'], ['ludy.read', 'ludy.engage.write', 'ludy.ads.draft']]) {
