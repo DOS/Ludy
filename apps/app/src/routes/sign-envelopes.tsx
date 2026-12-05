@@ -16,6 +16,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { AuditDossierDialog } from '../components/sign/audit-dossier-dialog.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
+import { SignStarterGallery } from '../components/sign/sign-starter-gallery.tsx';
 import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import {
@@ -60,6 +61,7 @@ import {
   type SignDocxToPdfWarning,
   type SignEnvelopeSummary,
   type SignObligationRenewalListItem,
+  type SignStarterTemplateKind,
 } from '../lib/sign-api.ts';
 import type { SignEnvelopeStatus, SignRoutingMode } from '../lib/sign-fields.ts';
 import type { SignFollowupRelationshipKind } from '../lib/sign-api.ts';
@@ -1299,6 +1301,7 @@ export function SignEnvelopesPage() {
   const [authVerifyEpoch, setAuthVerifyEpoch] = useState(0);
   const [diffOpen, setDiffOpen] = useState(false);
   const [drafterOpen, setDrafterOpen] = useState(false);
+  const [drafterInitialKind, setDrafterInitialKind] = useState<SignStarterTemplateKind | undefined>(undefined);
   const [dossierOpen, setDossierOpen] = useState(false);
   const [followupTarget, setFollowupTarget] = useState<{
     parentEnvelopeId: string;
@@ -1916,7 +1919,7 @@ export function SignEnvelopesPage() {
             <Link
               to="/o/$slug/sign/verify"
               params={{ slug }}
-              className={buttonVariants({ variant: 'outline' })}
+              className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
               data-testid="sign-verify-link"
             >
               {t('navVerify')}
@@ -1935,6 +1938,7 @@ export function SignEnvelopesPage() {
                 <Button
                   type="button"
                   variant="outline"
+                  className="min-h-11"
                   onClick={() => setDiffOpen(true)}
                   data-testid="sign-open-version-diff-btn"
                 >
@@ -1943,13 +1947,18 @@ export function SignEnvelopesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setDrafterOpen(true)}
+                  className="min-h-11"
+                  onClick={() => {
+                    setDrafterInitialKind(undefined);
+                    setDrafterOpen(true);
+                  }}
                   data-testid="sign-open-drafter-btn"
                 >
                   {t('drafter.openButton')}
                 </Button>
                 <Button
                   type="button"
+                  className="min-h-11"
                   onClick={() => setCreateOpen(true)}
                   data-testid="sign-new-envelope-btn"
                 >
@@ -2246,21 +2255,62 @@ export function SignEnvelopesPage() {
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
 
           {!envelopesQuery.isLoading && !envelopesQuery.isError && filtered.length === 0 ? (
-            <Empty
-              title={t('emptyTitle')}
-              hint={t('emptyHint')}
-              action={
-                canWriteSign ? (
-                  <Button type="button" onClick={() => setCreateOpen(true)}>
-                    {t('createButton')}
-                  </Button>
-                ) : undefined
-              }
-            />
+            <div className="space-y-4">
+              {canWriteSign ? (
+                <SignStarterGallery
+                  limit={4}
+                  createDraftEnvelope
+                  testId="sign-envelopes-starter-gallery"
+                  onInstalled={async (res) => {
+                    if (res.envelopeId && slug) {
+                      await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: res.envelopeId } });
+                    } else if (slug) {
+                      await navigate({ to: '/o/$slug/sign/templates', params: { slug } });
+                    }
+                  }}
+                  onCustomizeWithVy={(kind) => {
+                    setDrafterInitialKind(kind);
+                    setDrafterOpen(true);
+                  }}
+                />
+              ) : null}
+              <Empty
+                title={t('emptyTitle')}
+                hint={t('emptyHint')}
+                action={
+                  canWriteSign ? (
+                    <Button type="button" className="min-h-11" onClick={() => setCreateOpen(true)}>
+                      {t('createButton')}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </div>
           ) : null}
 
           {filtered.length > 0 ? (
-            <div data-testid="sign-envelope-list">
+            <div className="space-y-4" data-testid="sign-envelope-list">
+              {canWriteSign ? (
+                <SignStarterGallery
+                  limit={4}
+                  compact
+                  collapsible
+                  defaultExpanded={false}
+                  createDraftEnvelope
+                  testId="sign-envelopes-starter-gallery"
+                  onInstalled={async (res) => {
+                    if (res.envelopeId && slug) {
+                      await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: res.envelopeId } });
+                    } else if (slug) {
+                      await navigate({ to: '/o/$slug/sign/templates', params: { slug } });
+                    }
+                  }}
+                  onCustomizeWithVy={(kind) => {
+                    setDrafterInitialKind(kind);
+                    setDrafterOpen(true);
+                  }}
+                />
+              ) : null}
               <DataTable
                 stacked
                 head={[
@@ -2757,7 +2807,11 @@ export function SignEnvelopesPage() {
       {drafterOpen ? (
         <ContractDrafterDialog
           open={drafterOpen}
-          onOpenChange={setDrafterOpen}
+          onOpenChange={(next) => {
+            setDrafterOpen(next);
+            if (!next) setDrafterInitialKind(undefined);
+          }}
+          initialKind={drafterInitialKind}
           defaultPartyAName={defaultPartyAName}
           onEnvelopeCreated={async (envelopeId) => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
