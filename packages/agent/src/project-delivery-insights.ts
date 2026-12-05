@@ -261,6 +261,7 @@ function addNumericTokens(
 function buildAllowedDeliveryInput(facts: ProjectDeliveryInsightsFacts): {
   summaryInput: Pick<SummaryRequest, 'language' | 'period' | 'figures' | 'channels'>;
   trustedTexts: string[];
+  allowedFigureTexts: string[];
 } {
   const figures: SummaryFigure[] = [];
   const seenFigureValues = new Set<number>();
@@ -355,9 +356,7 @@ function buildAllowedDeliveryInput(facts: ProjectDeliveryInsightsFacts): {
     addNumericTokens(pr.ageDays, 'PR age days', figures, seenFigureValues, numericTokens);
   }
 
-  if (numericTokens.size > 0) {
-    trustedTexts.push(...numericTokens);
-  }
+  const allowedFigureTexts = [...trustedTexts, ...numericTokens];
 
   return {
     summaryInput: {
@@ -373,6 +372,7 @@ function buildAllowedDeliveryInput(facts: ProjectDeliveryInsightsFacts): {
       channels,
     },
     trustedTexts,
+    allowedFigureTexts,
   };
 }
 
@@ -446,7 +446,7 @@ export function checkProjectDeliveryInsights(
   }
 
   const combined = [summary, ...risks, ...bottlenecks, retroSummary, suggestedNoteTitle, rawNoteBody].join('\n');
-  const { summaryInput, trustedTexts } = buildAllowedDeliveryInput(facts);
+  const { summaryInput, trustedTexts, allowedFigureTexts } = buildAllowedDeliveryInput(facts);
 
   if (draftLinksOutside(combined, trustedTexts).length > 0 || hasAutonomousActionDirective(combined)) {
     return { kind: 'none', code: 'LINK' };
@@ -457,14 +457,14 @@ export function checkProjectDeliveryInsights(
     return { kind: 'none', code: 'LINK' };
   }
 
-  const badDraftFigures = draftFiguresOutside(combined, trustedTexts);
+  const badDraftFigures = draftFiguresOutside(combined, allowedFigureTexts);
   const badSummaryFigures = summaryNumbersOutside(combined, summaryInput);
   if (
     badDraftFigures.length > 0 ||
     badSummaryFigures.length > 0 ||
     hasNegativeNumberSign(untrustedRemainder) ||
     hasUngroundedMoneyOrScaleWords(untrustedRemainder) ||
-    hasUngroundedMoneyOrIdToken(combined, trustedTexts)
+    hasUngroundedMoneyOrIdToken(combined, allowedFigureTexts)
   ) {
     return {
       kind: 'none',

@@ -287,6 +287,9 @@ describe('projects.delivery_insights (#6487, ADR-0065 section D2)', () => {
       'Du an co 999 viec dang cho va chi phi 5000000 VND.',
       'Ty le hoan thanh uoc tinh 99% trong ky sau.',
       'Co hang trieu dong ton dong.',
+      'Chênh lệch là \u20131 việc.',
+      'Độ ổn định \u201380%.',
+      'Trung vị \u201314,5h.',
     ];
     for (const summary of unsafeNumbers) {
       const res = checkProjectDeliveryInsights(facts, { ...base, summary });

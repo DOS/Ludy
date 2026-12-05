@@ -43,6 +43,16 @@ import {
   projectTaskSetMetadata,
 } from './labels.ts';
 import {
+  projectSavedViewCommands,
+  projectSavedViewDelete,
+  projectSavedViewList,
+  projectSavedViewQueries,
+  projectSavedViewRename,
+  projectSavedViewSave,
+  projectSavedViewSetShared,
+} from './saved-views.ts';
+import { projectBulkCommands, projectTaskBulkUpdate } from './bulk.ts';
+import {
   projectMilestoneCommands,
   projectMilestoneCreate,
   projectMilestoneDelete,
@@ -414,6 +424,12 @@ export {
   projectLabelList,
   projectLabelUpdate,
   projectTaskSetMetadata,
+  projectSavedViewDelete,
+  projectSavedViewList,
+  projectSavedViewRename,
+  projectSavedViewSave,
+  projectSavedViewSetShared,
+  projectTaskBulkUpdate,
   projectMilestoneCreate,
   projectMilestoneDelete,
   projectMilestoneList,
@@ -475,6 +491,8 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTaskSetDates,
   ...projectCycleCommands,
   ...projectLabelCommands,
+  ...projectSavedViewCommands,
+  ...projectBulkCommands,
   ...projectMilestoneCommands,
   ...projectIssueTemplateCommands,
   ...projectSubIssueCommands,
@@ -512,6 +530,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeline,
   ...projectCycleQueries,
   ...projectLabelQueries,
+  ...projectSavedViewQueries,
   ...projectMilestoneQueries,
   ...projectIssueTemplateQueries,
   projectIssueTriageSuggestSource,

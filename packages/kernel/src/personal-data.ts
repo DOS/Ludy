@@ -46,6 +46,8 @@ import {
   PROJECT_PORTAL_UPDATE_BODY_MAX,
   PROJECT_PORTAL_UPDATE_TITLE_MAX,
   PORTAL_OTP_MAIL_SOURCE,
+  PROJECT_SAVED_VIEW_FILTERS_MAX_BYTES,
+  PROJECT_SAVED_VIEW_NAME_MAX,
   PROJECT_TASK_TITLE_MAX,
   PROJECT_TEMPLATE_TASK_DESCRIPTION_MAX,
   PROJECT_TIME_NOTE_MAX,
@@ -849,6 +851,16 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project milestone's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_saved_view.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project saved view's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_saved_view.filters': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "Filter text stored in a project saved view, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_issue_template.name': {
     kind: 'free_text',
@@ -1735,6 +1747,83 @@ const templateTasksRedact = (probe: Probe, column: RawBuilder<unknown>, mark: st
     '[]'::jsonb
   )`;
 
+const projectSavedViewFiltersMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_path_query(${column}, '$.** ? (@.type() == "string")') AS s(val)
+     WHERE ${freeTextMatch(probe, sql`(s.val #>> '{}')`)}
+  )`;
+
+const projectSavedViewFiltersRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH transformed AS (
+      SELECT COALESCE(
+        (
+          SELECT pg_catalog.jsonb_object_agg(
+            kv.key,
+            CASE
+              WHEN kv.key = 'bar'
+                AND pg_catalog.jsonb_typeof(kv.value) = 'object'
+                AND pg_catalog.jsonb_typeof(kv.value -> 'all') = 'array'
+              THEN pg_catalog.jsonb_set(
+                kv.value,
+                '{all}',
+                COALESCE(
+                  (
+                    SELECT pg_catalog.jsonb_agg(
+                      CASE
+                        WHEN pg_catalog.jsonb_typeof(c.cond) = 'object'
+                          AND pg_catalog.jsonb_typeof(c.cond -> 'value') = 'string'
+                          AND ${freeTextMatch(probe, sql`c.cond ->> 'value'`)}
+                        THEN pg_catalog.jsonb_set(c.cond, '{value}', pg_catalog.to_jsonb(${freeTextRedact(probe, sql`c.cond ->> 'value'`, mark)}))
+                        WHEN pg_catalog.jsonb_typeof(c.cond) = 'object'
+                          AND pg_catalog.jsonb_typeof(c.cond -> 'value') = 'array'
+                        THEN pg_catalog.jsonb_set(
+                          c.cond,
+                          '{value}',
+                          COALESCE(
+                            (
+                              SELECT pg_catalog.jsonb_agg(
+                                CASE
+                                  WHEN pg_catalog.jsonb_typeof(el.val) = 'string'
+                                    AND ${freeTextMatch(probe, sql`(el.val #>> '{}')`)}
+                                  THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(el.val #>> '{}')`, mark)})
+                                  ELSE el.val
+                                END
+                                ORDER BY el.ord
+                              )
+                              FROM pg_catalog.jsonb_array_elements(c.cond -> 'value') WITH ORDINALITY AS el(val, ord)
+                            ),
+                            '[]'::jsonb
+                          )
+                        )
+                        ELSE c.cond
+                      END
+                      ORDER BY c.ord
+                    )
+                    FROM pg_catalog.jsonb_array_elements(kv.value -> 'all') WITH ORDINALITY AS c(cond, ord)
+                  ),
+                  '[]'::jsonb
+                )
+              )
+              WHEN pg_catalog.jsonb_typeof(kv.value) = 'string'
+                AND ${freeTextMatch(probe, sql`(kv.value #>> '{}')`)}
+              THEN pg_catalog.to_jsonb(${freeTextRedact(probe, sql`(kv.value #>> '{}')`, mark)})
+              ELSE kv.value
+            END
+          )
+          FROM pg_catalog.jsonb_each(${column}) AS kv(key, value)
+        ),
+        '{}'::jsonb
+      ) AS next_val
+    )
+    SELECT CASE
+             WHEN pg_catalog.octet_length(next_val::text) <= ${PROJECT_SAVED_VIEW_FILTERS_MAX_BYTES}::int THEN next_val
+             ELSE '{}'::jsonb
+           END
+      FROM transformed
+  )`;
+
 const probeValue = (probe: Probe): string => (probe.kind === 'email' ? probe.email : probe.digits);
 
 // The columns a probe is compared with, and how. Phone numbers match with or without Vietnam's +84. Free text is
@@ -2051,10 +2140,21 @@ async function findPersonalData(
     if (!table) throw new Error(`ludy_meetings.personal_row_ids answered an unknown kind ${kind}`);
     meetingRows.set(table, [...(meetingRows.get(table) ?? []), id]);
   }
+  let hasProjectSavedViews: boolean | null = null;
   for (const [key, entry] of Object.entries(PERSONAL_DATA_COLUMNS) as Array<[string, PersonalDataColumn]>) {
     if (!searchable(entry.handling)) continue;
     if (entry.privateRows === 'always') continue;
     if (entry.machinery) continue;
+    if (key.startsWith('ludy_projects.project_saved_view.')) {
+      if (hasProjectSavedViews === null) {
+        const { rows: probeRows } = await sql<{ exists: boolean }>`
+          SELECT EXISTS (
+            SELECT 1 FROM ludy_projects.project_saved_view WHERE org_id = ${orgId}::uuid
+          ) AS exists`.execute(trx);
+        hasProjectSavedViews = Boolean(probeRows[0]?.exists);
+      }
+      if (!hasProjectSavedViews) continue;
+    }
     const [schema, table, column] = key.split('.') as [string, string, string];
     const ref = sql.ref(`t.${column}`);
     const expr = entry.list
@@ -2081,7 +2181,9 @@ async function findPersonalData(
         ? cpMatchExpr
         : key === 'ludy_projects.project.template_tasks'
           ? templateTasksMatch(probe, ref)
-          : key === 'ludy_hr.record_minutes.decisions'
+          : key === 'ludy_projects.project_saved_view.filters'
+            ? projectSavedViewFiltersMatch(probe, ref)
+            : key === 'ludy_hr.record_minutes.decisions'
             ? recordMinutesDecisionsMatch(probe, ref)
             : key === 'ludy_hr.record_minutes.action_items'
               ? recordMinutesActionItemsMatch(probe, ref)
@@ -2434,6 +2536,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_label.description',
   'ludy_projects.project_milestone.name',
   'ludy_projects.project_milestone.description',
+  'ludy_projects.project_saved_view.name',
+  'ludy_projects.project_saved_view.filters',
   'ludy_projects.project_issue_template.name',
   'ludy_projects.project_issue_template.title_prefix',
   'ludy_projects.project_issue_template.body_template',
@@ -4200,6 +4304,95 @@ export const personalDataErase = defineCommand({
          RETURNING d.name_matched AS name, d.description_matched AS description`.execute(ctx.trx);
       add('ludy_projects.project_milestone.name', projectMilestones.filter((m) => m.name).length);
       add('ludy_projects.project_milestone.description', projectMilestones.filter((m) => m.description).length);
+
+      const { rows: anyProjectSavedView } = await sql<{ id: string }>`
+        SELECT psv.id
+          FROM ludy_projects.project_saved_view psv
+         WHERE psv.org_id = ${ctx.orgId}::uuid
+         LIMIT 1`.execute(ctx.trx);
+      let projectSavedViews: Array<{ name: boolean; filters: boolean }> = [];
+      if (anyProjectSavedView.length > 0) {
+        const savedViewNameMatch = freeTextMatch(probe, sql.ref('psv.name'));
+        const savedViewFiltersMatch = projectSavedViewFiltersMatch(probe, sql.ref('psv.filters'));
+        const { rows: matchedSavedViewRows } = await sql<{ id: string }>`
+          SELECT psv.id
+            FROM ludy_projects.project_saved_view psv
+           WHERE psv.org_id = ${ctx.orgId}::uuid
+             AND (${savedViewNameMatch} OR coalesce(${savedViewFiltersMatch}, false))`.execute(ctx.trx);
+        if (matchedSavedViewRows.length > 0) {
+          const matchedIds = matchedSavedViewRows.map((r) => r.id);
+          const { rows } = await sql<{ name: boolean; filters: boolean }>`
+            WITH matched AS (
+              SELECT psv.org_id,
+                     psv.id,
+                     psv.project_id,
+                     psv.user_id,
+                     ${savedViewNameMatch} AS name_matched,
+                     coalesce(${savedViewFiltersMatch}, false) AS filters_matched,
+                     CASE
+                       WHEN ${savedViewNameMatch}
+                         THEN COALESCE(
+                           NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('psv.name'), REDACTED_MARK)}, ${PROJECT_SAVED_VIEW_NAME_MAX}::int)), ''),
+                           ${REDACTED_MARK}
+                         )
+                       ELSE psv.name
+                     END AS base_name,
+                     CASE
+                       WHEN coalesce(${savedViewFiltersMatch}, false)
+                         THEN ${projectSavedViewFiltersRedact(probe, sql.ref('psv.filters'), REDACTED_MARK)}
+                       ELSE psv.filters
+                     END AS next_filters
+                FROM ludy_projects.project_saved_view psv
+               WHERE psv.org_id = ${ctx.orgId}::uuid
+                 AND psv.id = ANY(${matchedIds}::uuid[])
+            ),
+            deduped AS (
+              SELECT m.org_id,
+                     m.id,
+                     m.name_matched,
+                     m.filters_matched,
+                     m.next_filters,
+                     CASE
+                       WHEN m.name_matched AND (
+                         EXISTS (
+                           SELECT 1
+                             FROM ludy_projects.project_saved_view ex
+                            WHERE ex.org_id = m.org_id
+                              AND ex.project_id = m.project_id
+                              AND ex.user_id = m.user_id
+                              AND ex.id <> m.id
+                              AND NOT EXISTS (
+                                SELECT 1
+                                  FROM matched m2
+                                 WHERE m2.org_id = ex.org_id
+                                   AND m2.id = ex.id
+                                   AND m2.name_matched
+                              )
+                              AND pg_catalog.lower(ex.name) = pg_catalog.lower(m.base_name)
+                         )
+                         OR pg_catalog.row_number() OVER (
+                           PARTITION BY m.org_id, m.project_id, m.user_id, pg_catalog.lower(m.base_name), m.name_matched
+                           ORDER BY m.id
+                         ) > 1
+                       )
+                         THEN pg_catalog.btrim(pg_catalog.left(m.base_name, ${PROJECT_SAVED_VIEW_NAME_MAX - 9}::int)) || ' ' || pg_catalog.right(m.id::text, 8)
+                       ELSE m.base_name
+                     END AS final_name
+                FROM matched m
+            )
+            UPDATE ludy_projects.project_saved_view psv
+               SET name = d.final_name,
+                   filters = d.next_filters,
+                   updated_at = ${ctx.now}
+              FROM deduped d
+             WHERE psv.org_id = d.org_id
+               AND psv.id = d.id
+             RETURNING d.name_matched AS name, d.filters_matched AS filters`.execute(ctx.trx);
+          projectSavedViews = rows;
+        }
+      }
+      add('ludy_projects.project_saved_view.name', projectSavedViews.filter((v) => v.name).length);
+      add('ludy_projects.project_saved_view.filters', projectSavedViews.filter((v) => v.filters).length);
 
       const templateNameMatch = freeTextMatch(probe, sql.ref('pit.name'));
       const templatePrefixMatch = freeTextMatch(probe, sql.ref('pit.title_prefix'));

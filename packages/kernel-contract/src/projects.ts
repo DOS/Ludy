@@ -56,6 +56,14 @@ export const PROJECT_TASK_SUB_ISSUES_MAX = 100;
 export const PROJECT_TASK_ATTACHMENTS_MAX = 20;
 export const PROJECT_TASK_ATTACHMENT_MAX_BYTES = 26_214_400;
 export const PROJECT_TASK_ATTACHMENT_FILENAME_MAX = 255;
+export const PROJECT_SAVED_VIEWS_MAX = 30;
+export const PROJECT_SAVED_VIEW_NAME_MAX = 60;
+export const PROJECT_SAVED_VIEW_FILTERS_MAX_BYTES = 4096;
+export const PROJECT_SAVED_VIEW_SORT_MAX_BYTES = 512;
+export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'timeline', 'analytics'] as const;
+export const PROJECT_SORT_FIELDS = ['created', 'due', 'updated', 'title', 'priority', 'story_points'] as const;
+export const PROJECT_BOARD_FILTER_LABELS_MAX = 20;
+export const PROJECT_BULK_UPDATE_MAX_TASKS = 50;
 
 export const PROJECT_TASK_PRIORITIES = ['none', 'low', 'medium', 'high', 'urgent'] as const;
 export type ProjectTaskPriority = (typeof PROJECT_TASK_PRIORITIES)[number];
@@ -648,6 +656,7 @@ export const zProjectBoardInput = z.strictObject({
   priority: z.array(zProjectTaskPriority).max(5).optional(),
   issueType: z.array(zProjectTaskIssueType).max(4).optional(),
   labelId: zId.optional(),
+  labelIds: z.array(zId).max(PROJECT_BOARD_FILTER_LABELS_MAX).optional(),
   milestoneId: zId.optional(),
   filters: zFilterAstShape.optional(),
   sort: zSavedViewSortShape.nullable().optional(),
@@ -2605,5 +2614,198 @@ export const zProjectDeliveryInsightsResult = z.strictObject({
   suggestedNoteBody: z.string().max(PROJECT_DELIVERY_INSIGHTS_NOTE_BODY_MAX).nullable(),
 });
 export type ProjectDeliveryInsightsResult = z.infer<typeof zProjectDeliveryInsightsResult>;
+
+// --- Wave 12 Slice 1 (#6486, parent #6483, ADR-0065): Project-Scoped Saved Views & Atomic Bulk Actions ---
+
+export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
+export const zProjectSavedViewMode = z.enum(PROJECT_SAVED_VIEW_MODES);
+
+export type ProjectSortField = (typeof PROJECT_SORT_FIELDS)[number];
+export const zProjectSortField = z.enum(PROJECT_SORT_FIELDS);
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+export const zProjectSavedViewName = z.string().trim().min(1).max(PROJECT_SAVED_VIEW_NAME_MAX);
+
+export const zProjectSavedViewSort = z
+  .strictObject({
+    field: zProjectSortField,
+    dir: z.enum(['asc', 'desc']),
+  })
+  .refine((v) => utf8ByteLength(JSON.stringify(v)) <= PROJECT_SAVED_VIEW_SORT_MAX_BYTES, {
+    message: 'Sort payload exceeds maximum byte length',
+  });
+export type ProjectSavedViewSort = z.infer<typeof zProjectSavedViewSort>;
+
+export const zProjectSavedViewFilters = z
+  .strictObject({
+    priority: zProjectTaskPriority.optional(),
+    priorities: z.array(zProjectTaskPriority).max(5).optional(),
+    issueType: zProjectTaskIssueType.optional(),
+    issueTypes: z.array(zProjectTaskIssueType).max(4).optional(),
+    labelIds: z.array(zId).max(PROJECT_BOARD_FILTER_LABELS_MAX).optional(),
+    milestoneId: zId.nullable().optional(),
+    cycleFilter: zProjectCycleFilter.optional(),
+    positionId: z.union([zId, z.literal('root')]).optional(),
+    includeCancelled: z.boolean().optional(),
+    bar: zFilterAstShape.optional(),
+  })
+  .refine((v) => utf8ByteLength(JSON.stringify(v)) <= PROJECT_SAVED_VIEW_FILTERS_MAX_BYTES, {
+    message: 'Filters payload exceeds maximum byte length',
+  });
+export type ProjectSavedViewFilters = z.infer<typeof zProjectSavedViewFilters>;
+
+export const zProjectSavedView = z.strictObject({
+  id: zId,
+  projectId: zId,
+  name: z.string(),
+  viewMode: zProjectSavedViewMode,
+  filters: zProjectSavedViewFilters,
+  sort: zProjectSavedViewSort.nullable(),
+  shared: z.boolean(),
+  ownerId: zId,
+  mine: z.boolean(),
+  canChange: z.boolean(),
+  updatedAt: z.string(),
+});
+export type ProjectSavedView = z.infer<typeof zProjectSavedView>;
+
+export const zProjectSavedViewListInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectSavedViewListInput = z.infer<typeof zProjectSavedViewListInput>;
+
+export const zProjectSavedViewListResult = z.strictObject({
+  views: z.array(zProjectSavedView),
+});
+export type ProjectSavedViewListResult = z.infer<typeof zProjectSavedViewListResult>;
+
+export const zProjectSavedViewSaveNewInput = z.strictObject({
+  projectId: zId,
+  name: zProjectSavedViewName,
+  viewMode: zProjectSavedViewMode.default('board'),
+  filters: zProjectSavedViewFilters.default({}),
+  sort: zProjectSavedViewSort.nullable().optional(),
+  shared: z.boolean().default(false),
+});
+export type ProjectSavedViewSaveNewInput = z.input<typeof zProjectSavedViewSaveNewInput>;
+
+export const zProjectSavedViewSaveUpdateInput = z.strictObject({
+  viewId: zId,
+  projectId: zId.optional(),
+  viewMode: zProjectSavedViewMode.optional(),
+  filters: zProjectSavedViewFilters,
+  sort: zProjectSavedViewSort.nullable().optional(),
+});
+export type ProjectSavedViewSaveUpdateInput = z.input<typeof zProjectSavedViewSaveUpdateInput>;
+
+export const zProjectSavedViewSaveInput = z.union([
+  zProjectSavedViewSaveNewInput,
+  zProjectSavedViewSaveUpdateInput,
+]);
+export type ProjectSavedViewSaveInput = z.input<typeof zProjectSavedViewSaveInput>;
+
+export const zProjectSavedViewSaveResult = z.strictObject({
+  viewId: zId,
+  view: zProjectSavedView,
+});
+export type ProjectSavedViewSaveResult = z.infer<typeof zProjectSavedViewSaveResult>;
+
+export const zProjectSavedViewRenameInput = z.strictObject({
+  viewId: zId,
+  name: zProjectSavedViewName,
+});
+export type ProjectSavedViewRenameInput = z.infer<typeof zProjectSavedViewRenameInput>;
+
+export const zProjectSavedViewRenameResult = z.strictObject({
+  viewId: zId,
+  name: z.string(),
+});
+export type ProjectSavedViewRenameResult = z.infer<typeof zProjectSavedViewRenameResult>;
+
+export const zProjectSavedViewSetSharedInput = z.strictObject({
+  viewId: zId,
+  shared: z.boolean(),
+});
+export type ProjectSavedViewSetSharedInput = z.infer<typeof zProjectSavedViewSetSharedInput>;
+
+export const zProjectSavedViewSetSharedResult = z.strictObject({
+  viewId: zId,
+  shared: z.boolean(),
+});
+export type ProjectSavedViewSetSharedResult = z.infer<typeof zProjectSavedViewSetSharedResult>;
+
+export const zProjectSavedViewDeleteInput = z.strictObject({
+  viewId: zId,
+});
+export type ProjectSavedViewDeleteInput = z.infer<typeof zProjectSavedViewDeleteInput>;
+
+export const zProjectSavedViewDeleteResult = z.strictObject({
+  viewId: zId,
+});
+export type ProjectSavedViewDeleteResult = z.infer<typeof zProjectSavedViewDeleteResult>;
+
+export const zProjectTaskBulkUpdateFields = z.strictObject({
+  projectId: zId,
+  taskIds: z.array(zId).min(1).max(PROJECT_BULK_UPDATE_MAX_TASKS),
+  columnId: zId.optional(),
+  priority: zProjectTaskPriority.optional(),
+  issueType: zProjectTaskIssueType.optional(),
+  milestoneId: zId.nullable().optional(),
+  cycleId: zId.nullable().optional(),
+  assigneePositionId: zId.nullable().optional(),
+  addLabelIds: z.array(zId).max(PROJECT_LABELS_MAX).optional(),
+  removeLabelIds: z.array(zId).max(PROJECT_LABELS_MAX).optional(),
+});
+
+export function uniqueBulkTaskIds(v: { taskIds: readonly string[] }): boolean {
+  return new Set(v.taskIds).size === v.taskIds.length;
+}
+
+export const PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE = {
+  message: 'taskIds must contain unique task IDs',
+  path: ['taskIds'],
+};
+
+export function validProjectTaskBulkUpdateInput(v: {
+  columnId?: string | undefined;
+  priority?: ProjectTaskPriority | undefined;
+  issueType?: ProjectTaskIssueType | undefined;
+  milestoneId?: string | null | undefined;
+  cycleId?: string | null | undefined;
+  assigneePositionId?: string | null | undefined;
+  addLabelIds?: readonly string[] | undefined;
+  removeLabelIds?: readonly string[] | undefined;
+}): boolean {
+  return (
+    v.columnId !== undefined ||
+    v.priority !== undefined ||
+    v.issueType !== undefined ||
+    v.milestoneId !== undefined ||
+    v.cycleId !== undefined ||
+    v.assigneePositionId !== undefined ||
+    (v.addLabelIds !== undefined && v.addLabelIds.length > 0) ||
+    (v.removeLabelIds !== undefined && v.removeLabelIds.length > 0)
+  );
+}
+
+export const PROJECT_TASK_BULK_UPDATE_ISSUE = {
+  message: 'Provide at least one field to update in bulk',
+  path: ['taskIds'],
+};
+
+export const zProjectTaskBulkUpdateInput = zProjectTaskBulkUpdateFields
+  .refine(uniqueBulkTaskIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE)
+  .refine(validProjectTaskBulkUpdateInput, PROJECT_TASK_BULK_UPDATE_ISSUE);
+export type ProjectTaskBulkUpdateInput = z.infer<typeof zProjectTaskBulkUpdateInput>;
+
+export const zProjectTaskBulkUpdateResult = z.strictObject({
+  projectId: zId,
+  updatedCount: z.number().int().positive(),
+  taskIds: z.array(zId),
+});
+export type ProjectTaskBulkUpdateResult = z.infer<typeof zProjectTaskBulkUpdateResult>;
 
 export * from './projects-portal.ts';

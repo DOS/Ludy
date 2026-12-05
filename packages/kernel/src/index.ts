@@ -121,3 +121,4 @@ export {
   type TaxLookupResult,
   type TaxLookupUpstreamErrorKind,
 } from './tax-lookup.ts';
+export { lockChartChanges } from './task-reroute.ts';

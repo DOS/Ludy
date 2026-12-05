@@ -157,8 +157,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #6483 / #6484 Step 0 / #6486 Slice 1 (Projects Software Delivery Pro, ADR-0065): project-scoped saved views with #2604 project_visibility.
-  'ludy_projects.project_saved_view',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',

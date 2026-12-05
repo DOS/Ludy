@@ -248,6 +248,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage10a.sql',
       // #6495 (CRM enrichment Phase 1b): org_purge restates the full table list to also clear job_title and website on kept accounting-documented parties.
       'ludy_kernel_party_job_title_website.sql',
+      // #6486 (Projects Delivery Pro Slice 1): org_purge restates the full table list with ludy_projects.project_saved_view added before project.
+      'ludy_kernel_org_purge_projects_saved_views.sql',
     ]);
   });
 });

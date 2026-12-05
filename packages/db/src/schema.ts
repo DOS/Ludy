@@ -2203,10 +2203,20 @@ export type ProjectLabelColorToken = (typeof PROJECT_LABEL_COLOR_TOKENS)[number]
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
 
+export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'timeline', 'analytics'] as const;
+export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
+
 export type ProjectsProjectLabelTable = Refine<
   G.ProjectsProjectLabelTable,
   {
     color_token: Generated<ProjectLabelColorToken>;
+  }
+>;
+
+export type ProjectsProjectSavedViewTable = Refine<
+  G.ProjectsProjectSavedViewTable,
+  {
+    view_mode: Generated<ProjectSavedViewMode>;
   }
 >;
 
@@ -2675,6 +2685,7 @@ type Refined = Tables<{
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
+  'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
