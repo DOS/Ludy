@@ -479,6 +479,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: "Keyed HMAC-SHA256 of the payer name or the counterparty account number a learned bank-line rule points at a party by (never the value itself). The erasure deletes the rules of a party it removes, and the rule of an account number it is given (8 to 20 digits); it appears in no export and no audit detail",
   },
+  'ludy_finance.bank_party_rule.account_mask': {
+    kind: 'other',
+    handling: 'erase',
+    reason: 'Masked counterparty account tail (at most 4 trailing digits, e.g. ****1234) on a learned account bank-line rule (#6432). Non-searchable under kind other; deleted whole when the rule is removed by party or account-number erasure',
+  },
   // The result of an extraction (#2484): the text and figures read from an uploaded file. Staged bank statement versions are the ones that hold a person's data (payer names and account numbers) before a person decides them.
   'ludy_kernel.extraction.result': {
     kind: 'other',
@@ -2835,11 +2840,12 @@ export const personalDataErase = defineCommand({
       // The learned bank-line rules of those parties (#2402): the keyed hash of a payer's name in a statement line points at the
       // person, and a party the books keep (a voucher names it) is never deleted, so the cascade never reaches them. They go,
       // documented or not; the vouchers they were learned from stay as the books keep them.
-      const { rows: rules } = await sql<{ id: string }>`
+      const { rows: rules } = await sql<{ id: string; had_mask: boolean }>`
         DELETE FROM ludy_finance.bank_party_rule
          WHERE org_id = ${ctx.orgId}::uuid AND party_id = ANY(${batchIds}::uuid[])
-         RETURNING id`.execute(ctx.trx);
+         RETURNING id, account_mask IS NOT NULL AS had_mask`.execute(ctx.trx);
       add('ludy_finance.bank_party_rule.key_hash', rules.length);
+      add('ludy_finance.bank_party_rule.account_mask', rules.filter((r) => r.had_mask).length);
       // The name matches of those parties (#4124): a proposal holds the name of a catalogue entry that was found because it is the party's name, and a confirmation says the entry is that party. They go whole, documented
       // party or not (the next check proposes again for a party the books still carry). A name is never a probe, so this is where the proposal's name is erased: with the party it belongs to. The checks are locked first and
       // the waiting ones moved on, as for a tax code above, so a job that read the party's name before this erasure cannot put the proposal back.
@@ -2860,12 +2866,13 @@ export const personalDataErase = defineCommand({
     // no party matched the probe. The rule holds only the keyed hash of "<version>:<digits>", built here by the same function the learner uses (kernel-contract), so no digits are read back, compared in
     // SQL or written to the audit trail. An owner's context always carries the whole-org le_scope (enter_context gives owner and admin '*'), so no rule of an entity is hidden from this delete.
     if (probe.kind === 'digits') {
-      const { rows: accountRules } = await sql<{ id: string }>`
+      const { rows: accountRules } = await sql<{ id: string; had_mask: boolean }>`
         DELETE FROM ludy_finance.bank_party_rule
          WHERE org_id = ${ctx.orgId}::uuid AND kind = 'account'
            AND key_hash = ludy_finance.bank_party_rule_hash('account', ${bankAccountRuleKey(probe.digits)})
-         RETURNING id`.execute(ctx.trx);
+         RETURNING id, account_mask IS NOT NULL AS had_mask`.execute(ctx.trx);
       add('ludy_finance.bank_party_rule.key_hash', accountRules.length);
+      add('ludy_finance.bank_party_rule.account_mask', accountRules.filter((r) => r.had_mask).length);
     }
 
     // Contact points and email consent ledger (ADR-0017, #542): erase matching contact points (matched by email probe or erased party),
