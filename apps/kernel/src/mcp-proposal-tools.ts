@@ -74,6 +74,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.booking.create_approved',
+    tool: 'ludy_booking_create',
+    title: 'Propose creating a booking for a known contact',
+    description:
+      'Proposes booking a meeting for an existing contact on an active event type (eventTypeId and startsAt: an ISO time with an offset, a free time from ludy_booking_slots; partyId from ludy_parties_list or ludy_party_create, a contact with a valid email on file; note and timeZone are optional). The booking is confirmed and the guest is mailed when a person approves; a time already taken, an archived event type, or a contact without an email refuses it then.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.move_approved',
     tool: 'ludy_booking_move',
     title: 'Propose moving a booking',
