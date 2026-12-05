@@ -280,4 +280,54 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
     expect(container.textContent).toContain('Cuộc họp khác');
     expect(container.textContent).not.toContain('Dòng đầu');
   });
+
+  it('keeps cursor before silent seq 1 ([0: "a", 1: "", 2: "b"] -> fill 1: "mid") so filled line is never dropped', async () => {
+    state.client.clear();
+    state.liveStatusCalls = [];
+    const l0 = { id: 's0', seq: 0, startSeconds: 0, endSeconds: 10, text: 'a' };
+    const l1 = { id: 's1', seq: 1, startSeconds: 10, endSeconds: 20, text: 'mid' };
+    const l2 = { id: 's2', seq: 2, startSeconds: 20, endSeconds: 30, text: 'b' };
+    let poll = 0;
+    state.liveStatusHandler = async () => {
+      poll += 1;
+      if (poll === 1) return status({ meetingId: 'm3', state: 'stopped', lines: [l0, l2], nextAfterSeq: 0 });
+      return status({ meetingId: 'm3', state: 'stopped', lines: [l1, l2], nextAfterSeq: 2 });
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <MeetingLive meetingId="m3" liveNotes={true} isRecorder={true} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(state.liveStatusCalls).toEqual([{ meetingId: 'm3' }]);
+
+    await act(async () => {
+      await state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(state.liveStatusCalls).toEqual([{ meetingId: 'm3' }, { meetingId: 'm3', afterSeq: 0 }]);
+    const texts = Array.from(container.querySelectorAll('[data-testid="live-line"] p')).map((p) => p.textContent);
+    expect(texts).toEqual(['a', 'mid', 'b']);
+
+    // Next poll uses updated watermark nextAfterSeq = 2.
+    await act(async () => {
+      await state.client.invalidateQueries({ queryKey: ['meetings', 'liveStatus'] });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(state.liveStatusCalls.at(-1)).toEqual({ meetingId: 'm3', afterSeq: 2 });
+  });
 });

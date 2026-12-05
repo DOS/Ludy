@@ -105,6 +105,19 @@ export function mergeLiveLines(existing: readonly LiveLine[], incoming: readonly
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
+// Fallback contiguous watermark when server nextAfterSeq is absent: stops before any seq gap so unfilled lines are never skipped.
+function contiguousLiveSeq(lines: readonly LiveLine[], floor: number | null): number | null {
+  let cursor = floor;
+  let expected = (floor ?? -1) + 1;
+  for (const line of lines) {
+    if (line.seq < expected) continue;
+    if (line.seq > expected) break;
+    cursor = line.seq;
+    expected += 1;
+  }
+  return cursor;
+}
+
 export function MeetingLive({ meetingId, liveNotes, isRecorder }: { meetingId: string; liveNotes: boolean; isRecorder: boolean }) {
   if (!liveNotes || !isRecorder) return null;
   return <LivePane meetingId={meetingId} />;
@@ -127,7 +140,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
       const afterSeq = cursorRef.current.lastSeq;
       const next = await orpc.meetings.liveStatus.call(afterSeq === null ? { meetingId } : { meetingId, afterSeq });
       const lines = afterSeq === null ? next.lines : mergeLiveLines(cursorRef.current.lines, next.lines);
-      const lastSeq = lines.length > 0 ? lines[lines.length - 1]!.seq : null;
+      const lastSeq = next.nextAfterSeq !== undefined ? next.nextAfterSeq : contiguousLiveSeq(lines, afterSeq);
       if (cursorRef.current.meetingId === meetingId) {
         cursorRef.current = { meetingId, lines, lastSeq };
       }

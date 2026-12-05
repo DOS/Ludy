@@ -23,6 +23,7 @@ import {
   zDealMove,
   zDealRef,
   zDealUpdate,
+  zId,
   PARTY_SEARCH_LIMIT,
   zPartyDealsQuery,
   zPartySearchQuery,

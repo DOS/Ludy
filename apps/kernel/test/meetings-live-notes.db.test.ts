@@ -720,36 +720,47 @@ suite("live notes as the recorder's own Vy (#3110, L4a-2)", () => {
       expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [meetingId])).toBe(1);
     });
 
-    it('meetings.live.status with afterSeq returns only lines with seq > afterSeq while preserving status and assemble (#6566)', async () => {
+    it('meetings.live.status with afterSeq returns only lines with seq > afterSeq and anchors nextAfterSeq before silent lines (#6566)', async () => {
       const meetingId = await seedMeeting('recorder', { pieces: 3 });
       const { runId } = await start('recorder', meetingId);
       await sql(
         `INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text) VALUES
-         ($1, $2, $3, 0, 0, 15, 'Dòng không'),
-         ($1, $4, $3, 1, 15, 30, 'Dòng một'),
-         ($1, $5, $3, 2, 30, 45, ''),
-         ($1, $6, $3, 3, 45, 60, 'Dòng ba')`,
-        [orgId, randomUUID(), meetingId, randomUUID(), randomUUID(), randomUUID()],
+         ($1, $2, $3, 0, 0, 15, 'a'),
+         ($1, $4, $3, 1, 15, 30, ''),
+         ($1, $5, $3, 2, 30, 45, 'b')`,
+        [orgId, randomUUID(), meetingId, randomUUID(), randomUUID()],
       );
 
       const full = await status('recorder', meetingId);
-      expect(full.lines.map((l) => l.seq)).toEqual([0, 1, 3]);
+      expect(full.lines.map((l) => [l.seq, l.text])).toEqual([
+        [0, 'a'],
+        [2, 'b'],
+      ]);
+      expect(full.nextAfterSeq).toBe(0);
       expect(full.state).toBe('running');
       expect(full.runId).toBe(runId);
 
-      const afterZero = await status('recorder', meetingId, 0);
-      expect(afterZero.lines.map((l) => l.seq)).toEqual([1, 3]);
-      expect(afterZero.state).toBe('running');
-      expect(afterZero.runId).toBe(runId);
-      expect(afterZero.assemble).toEqual(full.assemble);
+      // Polling with nextAfterSeq (0) while seq 1 is still silent keeps nextAfterSeq at 0.
+      const beforeFill = await status('recorder', meetingId, full.nextAfterSeq ?? undefined);
+      expect(beforeFill.lines.map((l) => l.seq)).toEqual([2]);
+      expect(beforeFill.nextAfterSeq).toBe(0);
+      expect(beforeFill.assemble).toEqual(full.assemble);
 
-      const afterOne = await status('recorder', meetingId, 1);
-      expect(afterOne.lines.map((l) => l.seq)).toEqual([3]);
+      // Once seq 1 receives text, polling with nextAfterSeq = 0 returns [1: 'mid', 2: 'b'] and advances nextAfterSeq to 2.
+      await sql(`UPDATE ludy_meetings.live_line SET text = 'mid' WHERE org_id = $1 AND meeting_id = $2 AND seq = 1`, [orgId, meetingId]);
+      const afterFill = await status('recorder', meetingId, beforeFill.nextAfterSeq ?? undefined);
+      expect(afterFill.lines.map((l) => [l.seq, l.text])).toEqual([
+        [1, 'mid'],
+        [2, 'b'],
+      ]);
+      expect(afterFill.nextAfterSeq).toBe(2);
 
-      const afterThree = await status('recorder', meetingId, 3);
-      expect(afterThree.lines).toEqual([]);
-      expect(afterThree.state).toBe('running');
-      expect(afterThree.runId).toBe(runId);
+      // Polling with afterSeq = 2 returns no lines and keeps nextAfterSeq at 2.
+      const afterTwo = await status('recorder', meetingId, 2);
+      expect(afterTwo.lines).toEqual([]);
+      expect(afterTwo.nextAfterSeq).toBe(2);
+      expect(afterTwo.state).toBe('running');
+      expect(afterTwo.runId).toBe(runId);
 
       await app.execute('meetings.live.stop', { meetingId }, { actor: asUser('recorder'), orgId });
     });

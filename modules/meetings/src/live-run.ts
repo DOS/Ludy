@@ -209,6 +209,7 @@ export const liveStatus = defineQuery({
       runId: null,
       errorCode: null,
       lines: [],
+      nextAfterSeq: null,
       notesUpdatedAt: null,
       assemble: { available: false, reason: 'no_pieces', pieces: 0, missing: [] },
     };
@@ -218,13 +219,21 @@ export const liveStatus = defineQuery({
       .selectFrom('ludy_meetings.live_line')
       .select(['id', 'seq', 'start_seconds', 'end_seconds', 'text'])
       .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      // A silent piece is a line with no text: it marks how far the preview has read and is not shown.
-      .where('text', '<>', '');
+      .where('meeting_id', '=', input.meetingId);
     if (input.afterSeq !== undefined) {
       linesQuery = linesQuery.where('seq', '>', input.afterSeq);
     }
-    const lines = await linesQuery.orderBy('seq').execute();
+    const allRows = await linesQuery.orderBy('seq').execute();
+    // Advance the cursor only across contiguous non-empty lines so a silent (empty) or missing seq that receives text later is never skipped.
+    let nextAfterSeq: number | null = input.afterSeq ?? null;
+    let expectedSeq = (input.afterSeq ?? -1) + 1;
+    for (const row of allRows) {
+      if (row.seq !== expectedSeq || row.text === '') break;
+      nextAfterSeq = row.seq;
+      expectedSeq += 1;
+    }
+    // A silent piece is a line with no text: it marks how far the preview has read and is not shown.
+    const lines = allRows.filter((l) => l.text !== '');
     const notes = await ctx.trx
       .selectFrom('ludy_meetings.meeting_result')
       .select(['updated_at'])
@@ -240,6 +249,7 @@ export const liveStatus = defineQuery({
       runId: latest?.runId ?? null,
       errorCode: latest?.errorCode ?? null,
       lines: lines.map((l) => ({ id: l.id, seq: l.seq, startSeconds: l.start_seconds, endSeconds: l.end_seconds, text: l.text })),
+      nextAfterSeq,
       notesUpdatedAt: notes ? new Date(notes.updated_at).toISOString() : null,
       assemble: assembleState(await assembleFacts(ctx, input.meetingId, new Date())),
     });
