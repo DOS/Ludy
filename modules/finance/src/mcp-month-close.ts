@@ -18,7 +18,7 @@ export const zMcpMonthCloseInput = z.strictObject({
 
 export interface McpMonthClose {
   month: string;
-  // The items that apply to this month, in the screen's fixed order: the tax-portal check only when a list was imported, the stock close only when there are stock moves and the month is over, the VAT mark only for the last month of the filing period.
+  // The items that apply to this month, in the screen's fixed order: the tax-portal check only when a list was imported, the stock close only when there are stock moves and the month is over, the VAT mark only for the last month of the filing period, the depreciation only when the entity has a fixed asset or prepaid cost by then and the month is over.
   items: Array<Pick<MonthCloseItem, 'key' | 'count' | 'period'>>;
 }
 

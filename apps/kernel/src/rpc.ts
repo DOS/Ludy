@@ -6236,6 +6236,9 @@ export function createRpcHandler(
       list: os.fixedAssets.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.fixed_assets.list', input ?? {}, { actor, orgId })),
       ),
+      unregistered: os.fixedAssets.unregistered.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.fixed_assets.unregistered', input ?? {}, { actor, orgId })),
+      ),
       create: os.fixedAssets.create.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;

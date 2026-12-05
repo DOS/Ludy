@@ -116,6 +116,7 @@ suite('unusual payment amounts (#2419)', () => {
   });
   const detailOf = async (id: string) => (await rpc('inbox/get', await tokenFor(owner), { id })).body;
   const flagsOf = async (id: string) => ((await detailOf(id)).voucher.checks ?? []) as Array<{ id: string; status: string; code: string; params: Record<string, string> }>;
+  const amountFlagsOf = async (id: string) => (await flagsOf(id)).filter((c) => c.id === 'anomaly_amount');
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -171,9 +172,10 @@ suite('unusual payment amounts (#2419)', () => {
       expect(await flagsOf(id)).toEqual([]);
       expect((await approve(id)).status).toBe(200);
     }
-    // The fifth is asked for with four earlier ones: a huge amount still raises nothing.
+    // The fifth is asked for with four earlier ones: a huge amount still raises no unusual-amount flag (only the
+    // supplier cash limit warning for >= 5 million VND cash payments, #6644).
     const fifth = await ask(pay(often, '90000000'));
-    expect(await flagsOf(fifth)).toEqual([]);
+    expect(await amountFlagsOf(fifth)).toEqual([]);
     expect((await approve(fifth)).status).toBe(200);
     // The sixth has five earlier payments; they are 1, 1, 1, 1 and 90 million, so its median is 1 million.
     const sixth = await ask(pay(often, '1100000'));
@@ -203,10 +205,10 @@ suite('unusual payment amounts (#2419)', () => {
 
   it('flags no receipt, no voucher without a party and no party with fewer payments, and a bank debit counts as a payment', async () => {
     expect(await flagsOf(await ask({ type: 'cash_receipt', date: '2026-09-20', cashAccount: '1111', partyId: often, description: 'Khách trả lại', lines: [{ account: '131', amount: '90000000' }] }))).toEqual([]);
-    expect(await flagsOf(await ask(pay(null, '90000000')))).toEqual([]);
+    expect(await amountFlagsOf(await ask(pay(null, '90000000')))).toEqual([]);
     const once = await ask(pay(rarely, '1000'));
     expect((await approve(once)).status).toBe(200);
-    expect(await flagsOf(await ask(pay(rarely, '90000000')))).toEqual([]);
+    expect(await amountFlagsOf(await ask(pay(rarely, '90000000')))).toEqual([]);
     // A bank debit to the party is asked for against the same payments.
     const debit = await ask({ type: 'bank_debit', date: '2026-09-21', cashAccount: '1121', partyId: often, description: 'Chuyển khoản', lines: [{ account: '331', amount: '5000000' }] });
     expect((await flagsOf(debit))[0]).toMatchObject({ code: 'anomaly_amount.unusual', params: { direction: 'high' } });
@@ -263,9 +265,9 @@ suite('unusual payment amounts (#2419)', () => {
     const branch = await rpc('legalEntities/create', await tokenFor(owner, { mfa: true }), { name: 'Chi nhánh Đà Nẵng', kind: 'branch', taxCode: null, parentId: null });
     expect(branch.status).toBe(200);
     // The owner reads every entity. Payments to the party were all made in the default entity (the history above): the
-    // same large amount is flagged there and not in the branch, whose books hold no payment to the party yet.
-    expect(await flagsOf(await ask(pay(often, '90000000')))).toHaveLength(1);
-    expect(await flagsOf(await ask(pay(often, '90000000', { legalEntityId: String(branch.body.id) })))).toEqual([]);
+    // same large amount is flagged for unusual amount there and not in the branch, whose books hold no payment to the party yet.
+    expect(await amountFlagsOf(await ask(pay(often, '90000000')))).toHaveLength(1);
+    expect(await amountFlagsOf(await ask(pay(often, '90000000', { legalEntityId: String(branch.body.id) })))).toEqual([]);
   });
 
   it('leaves a reversed payment out of the history', async () => {
@@ -282,5 +284,54 @@ suite('unusual payment amounts (#2419)', () => {
     expect((await approve(String(reversal.body.proposalId))).status).toBe(200);
     expect(await flagsOf(await ask(pay(often, '3100000')))).toHaveLength(1);
     expect(await flagsOf(await ask(pay(often, '2990000')))).toEqual([]);
+  });
+
+  it('warns on a cash payment to a supplier or on 331/15x/6xx at or above the dated threshold, refuses bulk approval, and approves alone (#6644)', async () => {
+    const supplierFlagsOf = async (id: string) => (await flagsOf(id)).filter((c) => c.code === 'anomaly_cash.supplier_limit');
+
+    // At 5,000,000 VND on 2026-09-20: 331, 156 and 6422 all trigger the non-blocking supplier cash warning.
+    const on331 = await ask({ type: 'cash_payment', date: '2026-09-20', cashAccount: '1111', partyId: rarely, description: 'Trả tiền NCC', lines: [{ account: '331', amount: '5000000' }] });
+    expect(await supplierFlagsOf(on331)).toEqual([expect.objectContaining({ id: 'anomaly_cash', status: 'warn', code: 'anomaly_cash.supplier_limit', params: { threshold: '5000000' } })]);
+    expect(await detailOf(on331)).toMatchObject({ anomalyChecks: 1, warnChecks: 1, failedChecks: 0 });
+
+    const on156 = await ask({ type: 'cash_payment', date: '2026-09-20', cashAccount: '1111', description: 'Mua hàng hóa', lines: [{ account: '156', amount: '5000000' }] });
+    expect(await supplierFlagsOf(on156)).toEqual([expect.objectContaining({ code: 'anomaly_cash.supplier_limit', params: { threshold: '5000000' } })]);
+
+    const on6422 = await ask({ type: 'cash_payment', date: '2026-09-20', cashAccount: '1111', description: 'Chi phí văn phòng', lines: [{ account: '6422', amount: '5000000' }] });
+    expect(await supplierFlagsOf(on6422)).toEqual([expect.objectContaining({ code: 'anomaly_cash.supplier_limit', params: { threshold: '5000000' } })]);
+
+    // Below threshold (4,999,999 VND) or bank_debit raises no supplier cash warning.
+    const below = await ask({ type: 'cash_payment', date: '2026-09-20', cashAccount: '1111', description: 'Chi phí nhỏ', lines: [{ account: '6422', amount: '4999999' }] });
+    expect(await supplierFlagsOf(below)).toEqual([]);
+    const bank = await ask({ type: 'bank_debit', date: '2026-09-20', cashAccount: '1121', partyId: rarely, description: 'Chuyển khoản NCC', lines: [{ account: '331', amount: '5000000' }] });
+    expect(await supplierFlagsOf(bank)).toEqual([]);
+
+    // Non-supplier account (141) with non-supplier party raises nothing; once that party is a known supplier
+    // (vendor_account_rule), even a 141 cash payment >= 5,000,000 VND triggers the warning.
+    const knownSupplier = randomUUID();
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Công ty Nhà Cung Cấp')`, [org.orgId, knownSupplier]);
+    });
+    const plainAdvance = await ask({ type: 'cash_payment', date: '2026-09-20', cashAccount: '1111', partyId: knownSupplier, description: 'Tạm ứng', lines: [{ account: '141', amount: '5000000' }] });
+    expect(await supplierFlagsOf(plainAdvance)).toEqual([]);
+
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_finance.vendor_account_rule (org_id, party_id, debit_account) VALUES ($1, $2, '6422')`, [org.orgId, knownSupplier]);
+    });
+    const supplierAdvance = await ask({ type: 'cash_payment', date: '2026-09-20', cashAccount: '1111', partyId: knownSupplier, description: 'Tạm ứng NCC', lines: [{ account: '141', amount: '5000000' }] });
+    expect(await supplierFlagsOf(supplierAdvance)).toEqual([expect.objectContaining({ code: 'anomaly_cash.supplier_limit', params: { threshold: '5000000' } })]);
+
+    // Pre-2025-07-01 threshold is 20,000,000 VND.
+    const preBelow = await ask({ type: 'cash_payment', date: '2025-06-30', cashAccount: '1111', description: 'Chi phí trước 7/2025', lines: [{ account: '6422', amount: '19999999' }] });
+    expect(await supplierFlagsOf(preBelow)).toEqual([]);
+    const preAt = await ask({ type: 'cash_payment', date: '2025-06-30', cashAccount: '1111', description: 'Chi phí trước 7/2025', lines: [{ account: '6422', amount: '20000000' }] });
+    expect(await supplierFlagsOf(preAt)).toEqual([expect.objectContaining({ code: 'anomaly_cash.supplier_limit', params: { threshold: '20000000' } })]);
+
+    // Flagged voucher is refused in bulk approval, and approves cleanly on its own (non-blocking).
+    const bulk = await rpc('inbox/approveMany', await tokenFor(adminUser, { mfa: true }), { items: [{ id: on331, revision: 1 }], idempotencyKey: randomUUID() });
+    expect(bulk.status).toBe(200);
+    expect(bulk.body.results).toEqual([expect.objectContaining({ id: on331, outcome: 'refused', code: 'BULK_NOT_ALLOWED' })]);
+    const single = await approve(on331);
+    expect(single).toMatchObject({ status: 200, body: { voucherId: expect.any(String) } });
   });
 });

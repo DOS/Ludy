@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { zId, zVatPeriod } from './schemas.ts';
 
 // The items, in the fixed order the screen shows them when there is no ordering from the coworker (what the later steps read comes first, the lock last).
-export const MONTH_CLOSE_ITEMS = ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'lock'] as const;
+export const MONTH_CLOSE_ITEMS = ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'] as const;
 export const zMonthCloseKey = z.enum(MONTH_CLOSE_ITEMS);
 export type MonthCloseKey = z.infer<typeof zMonthCloseKey>;
 
@@ -18,7 +18,7 @@ export const zCloseMonth = z.string().regex(/^(20\d\d|2100)-(0[1-9]|1[0-2])$/);
 export const zFinanceMonthCloseInput = z.object({ month: zCloseMonth, legalEntityId: zId.optional() });
 export type FinanceMonthCloseInput = z.infer<typeof zFinanceMonthCloseInput>;
 
-// One item: how many things are open (0 means done; the stock close, the VAT mark and the lock are 1 while open), and for the two items that read a VAT period the period
+// One item: how many things are open (0 means done; the stock close, the VAT mark, the depreciation of the month and the lock are 1 while open), and for the two items that read a VAT period the period
 // the link opens (the tax-portal reconciliation's and the VAT working's), else null.
 export const zMonthCloseItem = z.object({
   key: zMonthCloseKey,
@@ -30,7 +30,7 @@ export const zMonthCloseItem = z.object({
 export type MonthCloseItem = z.infer<typeof zMonthCloseItem>;
 
 // The items that apply to this entity and month: the portal reconciliation only when a list was imported for it, the stock close only when the entity has stock moves
-// up to the month and the month is over, the VAT mark only for the last month of the entity's filing period. At most one row per key.
+// up to the month and the month is over, the VAT mark only for the last month of the entity's filing period, the depreciation only when the entity has a fixed asset or prepaid cost that starts by the month and the month is over. At most one row per key.
 export const zMonthClose = z.object({
   month: zCloseMonth,
   legalEntityId: zId,

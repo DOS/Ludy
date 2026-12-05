@@ -100,6 +100,8 @@ export const INVOICE_CHECK_CODES = [
   'anomaly_price.jump',
   // The payment of a pay run in cash while a net pay is 5 million or more (#2532): a warning, approved one by one like the other anomaly flags.
   'anomaly_cash.payroll_limit',
+  // A cash payment voucher to a supplier or on 331/15x/6xx at or above the dated non-cash threshold (#6644).
+  'anomaly_cash.supplier_limit',
   // An ordinary payment voucher debiting a payroll payable while a pay-run payment of that liability is pending or recorded (#2793).
   'anomaly_payroll.active_payment',
 ] as const;
@@ -1450,6 +1452,7 @@ const zVatSide = z.object({
 export const INPUT_VAT_CHECK_OUTCOMES = ['paid_by_bank', 'not_deductible', 'cleared'] as const;
 export const zInputVatCheckOutcome = z.enum(INPUT_VAT_CHECK_OUTCOMES);
 export const PAYMENT_METHOD_KINDS = ['bank', 'cash', 'unknown'] as const;
+export const PAYMENT_CHECK_REASONS = ['single', 'same_day_total'] as const;
 export const zVatPaymentCheck = z.object({
   documentId: zId,
   paymentMethod: z.string().nullable(),
@@ -1457,6 +1460,7 @@ export const zVatPaymentCheck = z.object({
   threshold: zMoney,
   total: zMoney,
   vatAmount: zMoney,
+  reason: z.enum(PAYMENT_CHECK_REASONS),
   mark: z
     .object({
       outcome: z.enum(['paid_by_bank', 'not_deductible']),
