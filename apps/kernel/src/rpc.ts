@@ -8315,10 +8315,18 @@ export function createRpcHandler(
       },
       template: {
         starterCatalog: os.sign.template.starterCatalog.handler(({ context }) =>
-          inSign(context, async () => [...STARTER_TEMPLATE_CATALOG]),
+          inSign(context, async (orgId) => {
+            if (!(await runtime.appOn(orgId, 'sign'))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
+            return [...STARTER_TEMPLATE_CATALOG];
+          }),
         ),
         installStarter: os.sign.template.installStarter.handler(({ context, input }) =>
           inSign(context, async (orgId, actor) => {
+            if (!(await runtime.appOn(orgId, 'sign'))) {
+              throw new DomainError('MODULE_OFF', 404, 'Mô-đun Ký kết đang tắt cho tổ chức này');
+            }
             const org = await runtime.query<{
               name: string;
               role: string;
