@@ -11576,6 +11576,7 @@ export const vi = {
     oneRateNote: 'Mỗi công ty một thuế suất. Hàng có thuế suất khác nhau chưa được tách ở đây; hãy trao đổi với kế toán.',
     periodEnds: 'Thời gian giảm thuế GTGT 8% kết thúc ngày {endsOn}. Hãy thêm dòng từ {nextFrom} với thuế suất áp dụng sau đó, nếu không hàng giao sau ngày đó vẫn bị tách thuế ở mức 8%.',
     periodEnded: 'Thời gian giảm thuế GTGT 8% đã kết thúc ngày {endsOn}. Hàng giao từ {nextFrom} vẫn bị tách thuế ở mức 8% vì chưa có dòng sau đó. Hãy thêm dòng từ {nextFrom} với thuế suất áp dụng.',
+    periodOutside: 'Dòng 8% mới nhất bắt đầu từ {nextFrom}, nằm ngoài thời gian giảm thuế, nên hàng giao từ ngày đó vẫn bị tách thuế ở mức 8%. Hãy thêm dòng với thuế suất áp dụng.',
   },
   marketplaceConnections: {
     pushHook: {

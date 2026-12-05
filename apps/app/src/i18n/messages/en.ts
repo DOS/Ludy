@@ -11575,6 +11575,7 @@ export const en = {
     oneRateNote: 'One rate per company. Goods at different rates are not split here; talk to your accountant.',
     periodEnds: 'The 8% reduced-rate period ends on {endsOn}. Add a row from {nextFrom} with the rate that applies after it, or sales delivered later keep being split at 8%.',
     periodEnded: 'The 8% reduced-rate period ended on {endsOn}. Sales delivered from {nextFrom} are still split at 8% because no later row exists. Add a row from {nextFrom} with the rate that applies.',
+    periodOutside: 'The newest 8% row starts on {nextFrom}, outside the reduced-rate period, so sales delivered from then are split at 8%. Add a row with the rate that applies.',
   },
   marketplaceConnections: {
     pushHook: {

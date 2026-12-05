@@ -60,12 +60,15 @@ describe('the end of the reduced-rate period (#6639)', () => {
     expect(periodEndHint([row('2026-03-01', '8.00')], '2027-01-01')).toEqual({ endsOn: '2026-12-31', nextFrom: '2027-01-01', ended: true });
   });
 
-  it('says nothing once a later row exists, for another rate or the method none, or when the row starts outside every period', () => {
+  it('says nothing once a later row exists, or for another rate or the method none', () => {
     expect(periodEndHint([row('2026-03-01', '8'), row('2027-01-01', '10')], '2026-12-05')).toBeNull();
     expect(periodEndHint([row('2026-03-01', '10')], '2026-12-05')).toBeNull();
     expect(periodEndHint([row('2026-03-01', null)], '2026-12-05')).toBeNull();
-    expect(periodEndHint([row('2027-02-01', '8')], '2027-03-01')).toBeNull();
     expect(periodEndHint([], '2026-12-05')).toBeNull();
+  });
+
+  it('tells that the 8% already applies outside the period when the newest 8% row starts after every reduced-rate period', () => {
+    expect(periodEndHint([row('2027-02-01', '8')], '2027-03-01')).toEqual({ endsOn: null, nextFrom: '2027-02-01', ended: true });
   });
 
   it('reads the newest row after a correction of the same date (the latest entry of a date is the one in force)', () => {

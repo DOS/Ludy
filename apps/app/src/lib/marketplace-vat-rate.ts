@@ -35,14 +35,15 @@ export const rowInForce = (rows: readonly MarketplaceVatRateRow[], today: string
 };
 
 // The hint of #6639: the newest row of the schedule is 8% on the deduction method and no later row exists, so the rate stays 8% after the reduced-rate period ends. `endsOn` is the last day of the reduced-rate
-// period that covers the row's first day, read from the one table in @ludy/l10n-vn (no date is written here), and `nextFrom` the day a row for the rate after it would start. Null when the newest row is
-// another rate or method, or when its first day is not inside any reduced-rate period (then there is no end to show). The screen only tells; a row is added by a person (the rate is theirs to confirm).
-export type PeriodEndHint = { endsOn: string; nextFrom: string; ended: boolean };
+// period that covers the row's first day, read from the one table in @ludy/l10n-vn (no date is written here), and `nextFrom` the day a row for the rate after it would start. When the row's own first day is
+// inside no reduced-rate period, `endsOn` is null and `nextFrom` is that first day: the 8% already applies outside the period. Null when the newest row is another rate or method. The screen only tells; a
+// row is added by a person (the rate is theirs to confirm).
+export type PeriodEndHint = { endsOn: string | null; nextFrom: string; ended: boolean };
 export const periodEndHint = (entries: readonly MarketplaceVatRateRow[], today: string): PeriodEndHint | null => {
   const newest = currentSchedule(entries).at(-1);
   if (!newest || newest.method !== 'deduction' || newest.vatPercent === null || Number(newest.vatPercent) !== 8) return null;
   const endsOn = reducedRateRunEnd(newest.effectiveFrom);
-  if (endsOn === null) return null;
+  if (endsOn === null) return { endsOn: null, nextFrom: newest.effectiveFrom, ended: true };
   const nextFrom = new Date(Date.parse(`${endsOn}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
   return { endsOn, nextFrom, ended: today > endsOn };
 };

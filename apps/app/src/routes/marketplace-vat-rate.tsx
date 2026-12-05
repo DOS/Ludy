@@ -87,7 +87,7 @@ function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; e
       )}
       {endHint && (
         <p role="status" className="mt-3 rounded-md border border-border p-3 text-sm text-foreground" data-testid="marketplace-vat-period-end">
-          {t(endHint.ended ? 'periodEnded' : 'periodEnds', { endsOn: endHint.endsOn, nextFrom: endHint.nextFrom })}
+          {t(endHint.endsOn === null ? 'periodOutside' : endHint.ended ? 'periodEnded' : 'periodEnds', { endsOn: endHint.endsOn ?? '', nextFrom: endHint.nextFrom })}
         </p>
       )}
       {canManage && offered && (
