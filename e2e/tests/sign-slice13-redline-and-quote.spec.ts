@@ -345,6 +345,13 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
     } = (await createTplRes.json()) as { json: { templateId: string } };
 
     await expect(page.getByText('Đang kiểm tra tệp PDF nguồn...')).toHaveCount(0, { timeout: 60_000 });
+    await page.getByTestId('sign-tpl-add-role-btn').click();
+    const rolesRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/rpc/sign/template/roles_set') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('sign-tpl-save-roles-btn').click();
+    expect((await rolesRespPromise).status()).toBe(200);
+
     const activateBtn = page.getByTestId('sign-tpl-activate-btn');
     await expect(activateBtn).toBeEnabled({ timeout: 30_000 });
     const activatePromise = page.waitForResponse(
