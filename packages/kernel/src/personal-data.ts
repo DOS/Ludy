@@ -348,6 +348,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_finance.einvoice_draft.buyer_identity': { kind: 'national_id', handling: 'keep_legal', reason: "The CCCD, passport number or budget-relation unit code an individual buyer gave on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)" },
   'ludy_finance.einvoice_draft.buyer_nationality': { kind: 'other', handling: 'keep_legal', reason: "The nationality a foreign buyer gave with a passport on a sales e-invoice draft (Decree 254 Appendix point 4.b, #3709), which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41); it is classified with the identity it belongs to" },
   'ludy_finance.einvoice_draft.buyer_email': { kind: 'email', handling: 'keep_legal', reason: 'Where the buyer asked for the invoice on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
+  // The reason a person typed for an invoice issued after the next working day (Decree 254 Art. 9): free text on the draft, which becomes the record of an invoice kept by law. Found by an email or a number it mentions.
+  'ludy_finance.einvoice_draft.late_reason': { kind: 'free_text', handling: 'keep_legal', reason: 'The reason a person typed for issuing a sales e-invoice after the next working day (Decree 254 Art. 9), kept with the draft that becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41); free text, so it may mention a person' },
+  // The corrected text of a 04/SS notice (#6648): the buyer name or address as it should read on the issued invoice, or the amount in words. A notice is immutable for the tenant role (no update, no delete), so the erasure reports it as kept. A notice
+  // carries no tax code, email or phone of its own, so the finder also returns the notices of every e-invoice draft it matched (see findPersonalData).
+  'ludy_finance.einvoice_notice.correct_text': { kind: 'free_text', handling: 'keep_legal', reason: 'The corrected buyer name or address (or the amount in words) of a 04/SS notice about an issued e-invoice: part of the record of an invoice kept by law (Accounting Law 88/2015, Art. 41), immutable once written, so it is reported as kept and never erased' },
   // A sent quote (#2694): the buyer as the customer's contact was when the quote was sent. The quote is frozen once sent (a guard trigger), so the erase command cannot change it;
   // it goes with the org. The seller's own letterhead on the org's quote settings is the business's, not a person's.
   'ludy_crm.quote.buyer_name': { kind: 'name', handling: 'keep_record', reason: 'The buyer on a sent quote, a frozen document the customer holds; it cannot be changed after it was sent' },
@@ -486,6 +491,13 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'erase',
     reason: 'Masked counterparty account tail (at most 4 trailing digits, e.g. ****1234) on a learned account bank-line rule (#6432). Non-searchable under kind other; deleted whole when the rule is removed by party or account-number erasure',
+  },
+  // The learned account rule behind a statement line with no party (#5427): only an org-bound keyed HMAC of the line's distinctive words (often a payer's name), never the words. No probe reaches it (the finder searches by email, phone or digits, and
+  // kind 'other' matches nothing), and no party links it to a person, so an erasure does not touch it; the line it was learned from is kept by law, and an owner or admin removes a rule in Settings (finance.bank_account_rule.remove, audited).
+  'ludy_finance.bank_account_rule.key_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: "Org-bound keyed HMAC-SHA256 of the distinctive words of a bank statement line with no party, which may be a payer's name (never the words themselves), pointing at a chart account (#5427). It cannot be searched or matched back to a person, so an erasure does not delete it; the statement line it was learned from is evidence kept by law (Accounting Law 88/2015, Art. 41), and an owner or admin can remove a rule in Settings. It appears in no export and no audit detail, and goes with the org",
   },
   // The result of an extraction (#2484): the text and figures read from an uploaded file. Staged bank statement versions are the ones that hold a person's data (payer names and account numbers) before a person decides them.
   'ludy_kernel.extraction.result': {
@@ -2297,6 +2309,30 @@ async function findPersonalData(
     }
   }
   await runAttachmentSnapshot();
+  // The 04/SS notices of a matched e-invoice draft (#6648): a notice holds only the field and the corrected buyer text, never a tax code, email or phone, so a buyer found on a draft (by tax code, email, phone, CCCD or a mention in
+  // the late reason) is also the person of its notices. They are returned as the notice column's own rows (keep_legal, immutable), once each, on top of any a free-text mention already matched.
+  const noticeColumn = 'ludy_finance.einvoice_notice.correct_text';
+  const matchedDraftIds = [...new Set(matches.filter((m) => m.column.startsWith('ludy_finance.einvoice_draft.') && m.rowId !== null).map((m) => m.rowId!))];
+  if (matchedDraftIds.length > 0) {
+    const seenNotices = new Set(matches.filter((m) => m.column === noticeColumn && m.rowId !== null).map((m) => m.rowId!));
+    const draftNotices = await sql<{ id: string; row: Record<string, unknown> }>`
+      SELECT n.id, pg_catalog.to_jsonb(n) AS row
+        FROM ludy_finance.einvoice_notice n
+       WHERE n.org_id = ${orgId}::uuid AND n.draft_id = ANY(${matchedDraftIds}::uuid[])
+       ORDER BY n.created_at, n.id
+       LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+    if (draftNotices.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+    const noticeEntry = PERSONAL_DATA_COLUMNS[noticeColumn];
+    for (const r of draftNotices.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+      if (seenNotices.has(r.id)) continue;
+      if (seenNotices.size >= PERSONAL_DATA_ROW_LIMIT) {
+        truncated = true;
+        break;
+      }
+      seenNotices.add(r.id);
+      matches.push({ column: noticeColumn, handling: noticeEntry.handling, reason: noticeEntry.reason, rowId: r.id, row: r.row });
+    }
+  }
   // Project weekly status mails (#2609): summary and subject are free text typed by a manager or seeded by AI; search both for personal data.
   const weeklyMails = await sql<{ id: string; org_id: string; source: string; source_id: string | null; status: string; subject: string | null; created_at: Date }>`
     SELECT m.id, m.org_id, m.source, m.source_id, m.status, m.subject, m.created_at
