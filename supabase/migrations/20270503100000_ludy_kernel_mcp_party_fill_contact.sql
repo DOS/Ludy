@@ -7,6 +7,8 @@
 -- column, skipping the version bump, updating a merged duplicate (`duplicate_of IS NOT NULL`), or updating an erased party (`name = 'Đã xóa theo yêu cầu'`) is refused.
 SET LOCAL lock_timeout = '2s';
 
+ALTER TABLE ludy_kernel.party ADD COLUMN IF NOT EXISTS erased_at timestamptz;
+
 -- Whether one statement of a sealed Engage (and Email campaign and template draft, and contact null-fill) or ads write context is in the narrow shape of the command it is for.
 -- `p_kind` is the kind of the context (the guard has checked it), `p_table` is schema.table, `p_op` the statement, `p_old` and `p_new` the row as jsonb (null for the side that does not exist),
 -- `p_grantor` the person who connected the app. It names no kind of its own policy: the caller picks it.
@@ -30,15 +32,16 @@ BEGIN
       -- An internal note, by the grantor, never edited or deleted.
       WHEN p_table = 'ludy_kernel.conversation_note' THEN
         p_op = 'INSERT' AND p_new ->> 'author_user_id' = p_grantor::text
-      -- A contact the agent adds is an outside value (`external`, never one a person vouched for); or a narrow null-fill of missing email/phone with a version bump, never overwriting existing values or touching merged/erased contacts.
+      -- A contact the agent adds is an outside value (`external`, never one a person vouched for, never already erased); or a narrow null-fill of missing email/phone with a version bump, never overwriting existing values or touching merged/erased contacts.
       WHEN p_table = 'ludy_kernel.party' THEN
-        (p_op = 'INSERT' AND p_new ->> 'source_trust' = 'external')
+        (p_op = 'INSERT' AND p_new ->> 'source_trust' = 'external' AND p_new ->> 'erased_at' IS NULL)
         OR (p_op = 'UPDATE'
             AND v_changed <@ ARRAY['email', 'phone', 'version', 'updated_at']::text[]
             AND (p_old ->> 'version') ~ '^[0-9]+$'
             AND (p_new ->> 'version') ~ '^[0-9]+$'
             AND (p_new ->> 'version')::int = (p_old ->> 'version')::int + 1
             AND p_old ->> 'duplicate_of' IS NULL
+            AND p_old ->> 'erased_at' IS NULL
             AND p_old ->> 'name' IS DISTINCT FROM 'Đã xóa theo yêu cầu'
             AND (p_new ->> 'email' IS NOT DISTINCT FROM p_old ->> 'email' OR (p_old ->> 'email' IS NULL AND p_new ->> 'email' IS NOT NULL))
             AND (p_new ->> 'phone' IS NOT DISTINCT FROM p_old ->> 'phone' OR (p_old ->> 'phone' IS NULL AND p_new ->> 'phone' IS NOT NULL))
@@ -91,3 +94,8 @@ BEGIN
   RETURN false;
 END $$;
 REVOKE ALL ON FUNCTION ludy_kernel.mcp_write_row_ok(text, text, text, jsonb, jsonb, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+-- A contact whose email or phone a connected coworker fills in the engage context becomes tainted (ADR-0051 decision 8) while keeping its original actor_origin.
+DROP TRIGGER IF EXISTS mcp_origin_stamp_update ON ludy_kernel.party;
+CREATE TRIGGER mcp_origin_stamp_update BEFORE UPDATE ON ludy_kernel.party FOR EACH ROW EXECUTE FUNCTION ludy_kernel.mcp_origin_stamp_update();
+ALTER TABLE ludy_kernel.party ENABLE ALWAYS TRIGGER mcp_origin_stamp_update;

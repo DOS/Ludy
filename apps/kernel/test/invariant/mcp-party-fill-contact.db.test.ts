@@ -195,7 +195,9 @@ suite('filling missing contact details via MCP (#6626)', () => {
       );
       return rows[0]?.ok === true;
     };
-    const base = { name: 'Khách A', email: null, phone: null, duplicate_of: null, version: 1, updated_at: '2026-12-05T00:00:00Z' };
+    const base = { name: 'Khách A', email: null, phone: null, duplicate_of: null, erased_at: null, version: 1, updated_at: '2026-12-05T00:00:00Z' };
+    expect(await ok('mcp_engage_write', 'INSERT', null, { source_trust: 'external', erased_at: null })).toBe(true);
+    expect(await ok('mcp_engage_write', 'INSERT', null, { source_trust: 'external', erased_at: '2026-12-05T00:00:00Z' })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 2, updated_at: '2026-12-05T00:01:00Z' })).toBe(true);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, phone: '0901234567', version: 2 })).toBe(true);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', phone: '0901234567', version: 2 })).toBe(true);
@@ -208,7 +210,9 @@ suite('filling missing contact details via MCP (#6626)', () => {
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, name: 'Đổi tên', email: 'a@example.com', version: 2 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, tax_code: '0101234564', email: 'a@example.com', version: 2 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, source_trust: 'user', email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, erased_at: '2026-12-05T00:01:00Z', email: 'a@example.com', version: 2 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', { ...base, duplicate_of: randomUUID() }, { ...base, duplicate_of: randomUUID(), email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, erased_at: '2026-12-05T00:00:00Z' }, { ...base, erased_at: '2026-12-05T00:00:00Z', email: 'a@example.com', version: 2 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', { ...base, name: ERASED_PARTY_NAME }, { ...base, name: ERASED_PARTY_NAME, email: 'a@example.com', version: 2 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, version: 2 })).toBe(false);
     expect(await ok('mcp_ads_draft', 'UPDATE', base, { ...base, email: 'a@example.com', version: 2 })).toBe(false);
@@ -232,7 +236,7 @@ suite('filling missing contact details via MCP (#6626)', () => {
         ['updating merged duplicate', `UPDATE ludy_kernel.party SET email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, dupId]],
         ['updating erased contact', `UPDATE ludy_kernel.party SET email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, erasedId]],
       ] as const) {
-        const res = await attempt(sqlText, params as unknown[]);
+        const res = await attempt(sqlText, [...params]);
         expect(res, label).not.toBeNull();
         expect(res as string, label).toMatch(REFUSED);
       }
@@ -325,6 +329,8 @@ suite('filling missing contact details via MCP (#6626)', () => {
     expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: '   ' }, { actor, orgId: orgA }))).status).toBe(422);
     expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: 'abc' }, { actor, orgId: orgA }))).status).toBe(422);
     expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: '' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: '---' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: '() -' }, { actor, orgId: orgA }))).status).toBe(422);
 
     // Erased (forgotten) contact + documented party with erased contact_point.
     const forgotten = await createParty(orgA, { name: ERASED_PARTY_NAME });
@@ -366,5 +372,62 @@ suite('filling missing contact details via MCP (#6626)', () => {
       runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor: mcpActor(users.memberA, memberGrant, ['ludy.member.read', ENGAGE], 'member'), orgId: orgA }),
     );
     expect(errMember.status).toBe(403);
+  });
+
+  it('stamps erased_at on documented parties during personal_data.erase (even with zero contact_point rows) and blocks refill at both command and SQL layers', async () => {
+    const docParty = await createParty(orgA, { name: 'Công ty Có Hóa Đơn', phone: '0900000001' });
+    // Link a purchase document so the party is legally retained (name kept, zero contact_point rows).
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL session_replication_role = 'replica'`);
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
+         VALUES ($1, $2, 'C26TAA', '1', '2026-09-01', 100, 10, 110)`,
+        [orgA, docParty],
+      );
+      await c.query('COMMIT');
+    });
+    const mfaOwner: UserActor = { type: 'user', userId: users.ownerA, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    await runtime.execute('kernel.personal_data.erase', { value: '0900000001' }, { actor: mfaOwner, orgId: orgA, idempotencyKey: randomUUID() });
+
+    const afterErase = (await q<{ name: string; phone: string | null; erased_at: Date | null }>(
+      `SELECT name, phone, erased_at FROM ludy_kernel.party WHERE id = $1`,
+      [docParty],
+    )).rows[0];
+    expect(afterErase?.name).toBe('Công ty Có Hóa Đơn');
+    expect(afterErase?.phone).toBeNull();
+    expect(afterErase?.erased_at).not.toBeNull();
+
+    const g = await grant(orgA, users.ownerA);
+    const errCmd = await refusal(
+      runtime.execute('kernel.mcp.party_fill_contact', { partyId: docParty, conversationId: convUnlinkedA, email: 'refill@example.com' }, { actor: mcpActor(users.ownerA, g), orgId: orgA }),
+    );
+    expect([errCmd.status, errCmd.code]).toEqual([409, 'PARTY_ERASED']);
+
+    await inWrite(g, async (attempt) => {
+      const res = await attempt(`UPDATE ludy_kernel.party SET email = 'refill@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, docParty]);
+      expect(res).not.toBeNull();
+      expect(res as string).toMatch(REFUSED);
+    });
+  });
+
+  it('stamps tainted = true on a human party filled via MCP while preserving actor_origin = ui, and prevents non-MCP updates from clearing tainted', async () => {
+    const humanParty = await createParty(orgA, { name: 'Khách Của Người' });
+    const initial = (await q<{ actor_origin: string; tainted: boolean }>(`SELECT actor_origin, tainted FROM ludy_kernel.party WHERE id = $1`, [humanParty])).rows[0];
+    expect(initial).toEqual({ actor_origin: 'ui', tainted: false });
+
+    const g = await grant(orgA, users.ownerA);
+    await runtime.execute(
+      'kernel.mcp.party_fill_contact',
+      { partyId: humanParty, conversationId: convUnlinkedA, email: 'tainted-fill@example.com' },
+      { actor: mcpActor(users.ownerA, g), orgId: orgA },
+    );
+    const afterMcp = (await q<{ actor_origin: string; tainted: boolean }>(`SELECT actor_origin, tainted FROM ludy_kernel.party WHERE id = $1`, [humanParty])).rows[0];
+    expect(afterMcp).toEqual({ actor_origin: 'ui', tainted: true });
+
+    // A subsequent non-MCP update trying to clear tainted must keep tainted = true (mcp_origin_stamp_update).
+    await q(`UPDATE ludy_kernel.party SET tainted = false WHERE org_id = $1 AND id = $2`, [orgA, humanParty]);
+    const afterNonMcp = (await q<{ actor_origin: string; tainted: boolean }>(`SELECT actor_origin, tainted FROM ludy_kernel.party WHERE id = $1`, [humanParty])).rows[0];
+    expect(afterNonMcp).toEqual({ actor_origin: 'ui', tainted: true });
   });
 });

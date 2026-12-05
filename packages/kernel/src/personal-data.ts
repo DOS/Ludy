@@ -2843,6 +2843,7 @@ export const personalDataErase = defineCommand({
             // The company a person works at (#2438) is a fact about the person, not a line of the books: it goes with the contact details, for a party the books name
             // (which keeps its name and tax code) as for one they do not (which loses its name too).
             company_id: null,
+            erased_at: ctx.now,
             ...(forget ? { tax_code: null, name: ERASED_PARTY_NAME } : {}),
             version: eb('version', '+', 1),
             updated_at: ctx.now,
@@ -3101,7 +3102,7 @@ export const personalDataErase = defineCommand({
       if (extraCpPartyIds.length > 0) {
         const { rows: erasedCpParties } = await sql<{ id: string }>`
           UPDATE ludy_kernel.party p
-             SET name = ${ERASED_PARTY_NAME}, updated_at = ${ctx.now}
+             SET name = ${ERASED_PARTY_NAME}, erased_at = ${ctx.now}, updated_at = ${ctx.now}
            WHERE p.org_id = ${ctx.orgId}::uuid
              AND p.id = ANY(${extraCpPartyIds}::uuid[])
              AND p.kind = 'person'

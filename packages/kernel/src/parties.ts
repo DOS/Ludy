@@ -336,7 +336,7 @@ export async function fillPartyContactFromConversation(
   let phone: string | undefined;
   if (input.phone !== undefined) {
     const normalized = normalizePhone(input.phone);
-    if (!normalized) {
+    if (!normalized || !/(?:.*\d){3}/.test(normalized)) {
       throw new DomainError('INVALID_PHONE', 422, 'Số điện thoại không hợp lệ: chữ số, dấu cách, dấu +, -, . và ngoặc, tối đa 30 ký tự');
     }
     phone = normalized;
@@ -353,6 +353,7 @@ export async function fillPartyContactFromConversation(
     .select(['id', 'party_id'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', conversationId)
+    .forUpdate()
     .executeTakeFirst();
   if (!conversation) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
   if (conversation.party_id !== null && conversation.party_id.toLowerCase() !== partyId) {
@@ -361,7 +362,7 @@ export async function fillPartyContactFromConversation(
 
   const party = await ctx.trx
     .selectFrom('ludy_kernel.party')
-    .select(['id', 'name', 'email', 'phone', 'duplicate_of', 'version'])
+    .select(['id', 'name', 'email', 'phone', 'duplicate_of', 'erased_at', 'version'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', partyId)
     .forUpdate()
@@ -380,7 +381,7 @@ export async function fillPartyContactFromConversation(
     .where('erased_at', 'is not', null)
     .limit(1)
     .executeTakeFirst();
-  if (party.name === ERASED_PARTY_NAME || erasedContactPoint !== undefined) {
+  if (party.erased_at !== null || party.name === ERASED_PARTY_NAME || erasedContactPoint !== undefined) {
     throw new DomainError('PARTY_ERASED', 409, 'Liên hệ này đã bị xóa dữ liệu cá nhân theo yêu cầu nên không thể bổ sung thông tin');
   }
 
@@ -399,6 +400,8 @@ export async function fillPartyContactFromConversation(
     filledFields.push('phone');
   }
 
+  // contact_point is intentionally NOT synced for AI-filled unverified email values (matching createPartyAs trust === 'user' rule
+  // and mcp_write_row_ok prohibiting contact_point writes until a person verifies or edits the contact in the UI).
   const updated = await ctx.trx
     .updateTable('ludy_kernel.party')
     .set({ ...patch, version: party.version + 1, updated_at: ctx.now })
