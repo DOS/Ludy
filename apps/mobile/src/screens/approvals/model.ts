@@ -35,6 +35,7 @@ export const DEFAULT_COWORKERS: Required<CachedCoworkerDirectory> = {
   marketing: 'Uy',
 };
 
+// `email.campaign_schedule` (#6441) is not here on purpose: the phone's card does not yet show its two warnings (a mail that has gone out cannot be taken back; no time named means it goes out on approval), so the phone says "open on web" for it.
 const ENGAGE_PROPOSAL_KINDS = new Set([
   'kernel.conversation_reply',
   'kernel.conversation_reply_privately',
@@ -45,7 +46,6 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'crm.booking_cancel',
   'social.post_submit',
   'social.variant_schedule',
-  'email.campaign_schedule',
   'ads.launch_stop',
   'ads.pause_all',
   'ads.object_pause',
@@ -123,7 +123,7 @@ export interface LiveApprovalsSnapshot {
 export function inferCoworkerKeyFromKind(kind: string): AiCoworkerId {
   if (kind.startsWith('finance.') || kind.startsWith('hr.')) return 'finance';
   if (kind.startsWith('crm.') || kind.startsWith('kernel.conversation_')) return 'sales';
-  if (kind.startsWith('social.') || kind.startsWith('ads.')) return 'marketing';
+  if (kind.startsWith('social.') || kind.startsWith('ads.') || kind.startsWith('email.')) return 'marketing';
   return 'gm';
 }
 
