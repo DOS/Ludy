@@ -5695,6 +5695,17 @@ export interface ProjectsProjectCycleTaskHistoryTable {
   left_reason: string | null;
 }
 
+/** ludy_projects.project_goal_link */
+export interface ProjectsProjectGoalLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  goal_id: ColumnType<string, string, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  milestone_id: ColumnType<string | null, string | null, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_projects.project_goal */
 export interface ProjectsProjectGoalTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5712,17 +5723,6 @@ export interface ProjectsProjectGoalTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_projects.project_goal_link */
-export interface ProjectsProjectGoalLinkTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  goal_id: ColumnType<string, string, NotGranted>;
-  project_id: ColumnType<string, string, NotGranted>;
-  milestone_id: ColumnType<string | null, string | null, NotGranted>;
-  created_by: ColumnType<string | null, string | null, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_projects.project_issue_template */
