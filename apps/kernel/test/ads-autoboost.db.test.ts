@@ -167,7 +167,7 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     // The database's hash of the frozen values is the one the module computes: the screen and the approval agree.
     expect(stored?.rule_hash).toBe(autoboostRuleHash(rule(o)));
     const [view] = await stateOf(o, o.owner);
-    expect(view).toMatchObject({ enabled: true, goal: 'traffic', monthlyCap: '1000000', dailyBudget: '100000', days: 3, committedThisMonth: '0', roomThisMonth: '1000000', posts: [] });
+    expect(view).toMatchObject({ enabled: true, lapsed: false, goal: 'traffic', monthlyCap: '1000000', dailyBudget: '100000', days: 3, committedThisMonth: '0', roomThisMonth: '1000000', posts: [] });
     expect(JSON.stringify(view)).not.toContain('sha256');
     // Members and viewers do not read it; another org's owner does not see this org's rule.
     for (const who of [o.member, o.viewer]) await expect(stateOf(o, who)).rejects.toMatchObject({ status: 403 });
@@ -299,6 +299,8 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     // An approval lapses after 90 days: run past it and nothing is queued.
     await rows("UPDATE ludy_ads.ad_autoboost_rule SET expires_at = pg_catalog.now() - interval '1 minute' WHERE org_id = $1", [o.orgId]);
     expect(await runOne(o, ruleId, randomUUID())).toEqual({ outcome: 'skipped', reason: 'rule_off' });
+    // It says so where the switch is: not enabled, lapsed.
+    expect((await stateOf(o, o.owner))[0]).toMatchObject({ enabled: false, lapsed: true });
     // The same rule approved again renews it (the request is allowed once the approval has lapsed).
     const again = await request(o, o.owner);
     await approve(o, o.admin, again.proposalId);

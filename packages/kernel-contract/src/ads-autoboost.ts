@@ -70,7 +70,9 @@ export const zAdsAutoboostStateInput = z.strictObject({ adAccountId: zId.optiona
 export interface AdsAutoboostRuleView {
   id: string;
   adAccountId: string;
+  // On and its approval still holds. A rule that is switched on whose 90 days have run out is not enabled but `lapsed`: it launches nothing until it is approved again.
   enabled: boolean;
+  lapsed: boolean;
   goal: (typeof ADS_BOOST_GOALS)[number];
   audience: (typeof ADS_BOOST_AUDIENCES)[number];
   pageConnectionId: string;
