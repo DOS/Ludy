@@ -22554,7 +22554,6 @@ export const vi = {
       SPEAKER_NAME_UNCHANGED: 'Người nói này đang mang đúng tên này rồi.',
       SPEAKER_GUESS_BUSY: 'Vy đang bận lúc này. Hãy thử lại sau ít phút.',
       SPEAKER_GUESS_NO_TARGETS: 'Tất cả người nói trong bản nháp đã có tên riêng.',
-      SPEAKER_GUESS_TOO_LONG: 'Bản ghi quá dài nên Vy chưa thể đọc cùng lúc.',
       NOTES_EMPTY: 'Hãy gõ vài dòng ghi chú và lưu trước khi nhờ Vy viết lại.',
       NOTES_TOO_LONG: 'Ghi chú quá dài. Hãy rút gọn.',
       NOTES_STALE: 'Ghi chú của bạn đã thay đổi từ lúc bạn mở (ví dụ có bản tóm tắt vừa được thêm vào). Hãy tải ghi chú mới nhất rồi sửa lại.',

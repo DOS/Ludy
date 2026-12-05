@@ -7879,7 +7879,7 @@ export const en = {
         confirmMergeBody: 'Another speaker in this draft already uses "{name}". Merge all lines of "{label}" into "{name}"?',
         confirmMergeYes: 'Merge speakers',
         vy: {
-          ask: 'Vy đoán tên người nói',
+          ask: 'Ask Vy to guess speakers',
           asking: 'Vy is guessing...',
           estimateTokens: 'Estimated usage: about {tokens} tokens.',
           estimateCost: 'Estimated usage: about {tokens} tokens (around {cost}).',
@@ -22550,7 +22550,6 @@ export const en = {
       SPEAKER_NAME_UNCHANGED: 'This speaker already has this name.',
       SPEAKER_GUESS_BUSY: 'Vy is busy right now. Try again in a moment.',
       SPEAKER_GUESS_NO_TARGETS: 'All speakers in this draft already have custom names.',
-      SPEAKER_GUESS_TOO_LONG: 'This transcript is too long for Vy to inspect at once.',
       NOTES_EMPTY: 'Type and save a few notes before asking Vy to write them out.',
       NOTES_TOO_LONG: 'The notes are too long. Shorten them.',
       NOTES_STALE: 'Your notes changed since you opened them (for example, a brief was added to them). Load the latest notes, then make your edit again.',

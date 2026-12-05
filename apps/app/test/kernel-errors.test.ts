@@ -386,7 +386,6 @@ describe('kernel error codes', () => {
       'SERIES_SELF',
       'SPEAKER_GUESS_BUSY',
       'SPEAKER_GUESS_NO_TARGETS',
-      'SPEAKER_GUESS_TOO_LONG',
       'SPEAKER_LABEL_GONE',
       'SPEAKER_NAME_INVALID',
       'SPEAKER_NAME_TAKEN',

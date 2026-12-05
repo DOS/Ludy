@@ -68,7 +68,12 @@ async function gatherParticipantsAndCalendar(
       const res = await ctx.query<{ partyId?: string | null }>('crm.deal.get', { dealId });
       if (res.status === 'ok' && res.value.partyId) directPartyIds.add(res.value.partyId);
     } catch (error: unknown) {
-      if (!(error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === 'NOT_FOUND'))) {
+      if (
+        !(
+          error instanceof DomainError &&
+          (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF' || error.code === 'NOT_FOUND' || error.code === 'DEAL_NOT_FOUND')
+        )
+      ) {
         throw error;
       }
     }
