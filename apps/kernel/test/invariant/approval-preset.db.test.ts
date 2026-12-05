@@ -305,7 +305,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 20: the proposal-only twin that creates a team task linked to a thread was given its approval policy (#4148; two-step, finished by the follow-up that pins 20 only).
     // 21: the proposal-only twin that books a meeting for a known contact was given its approval policy (#6576 landed on dev as 21, so #6441/#6535 takes 22).
     // 22: the proposal-only twin that sends an approved Email campaign is given its approval policy (#6441/#6535; two-step: accepts 20, 21 and 22 until #6535 lands, then its follow-up pins 22 only).
-    expect([20, 21, 22]).toContain((approvedAudit as { policy_version?: unknown }).policy_version);
+    // 23: the ads.autoboost.enable command was given its approval policy (#6511; two-step: accepts 20 to 23 until #6537 lands, then its follow-up pins 23 only).
+    expect([20, 21, 22, 23]).toContain((approvedAudit as { policy_version?: unknown }).policy_version);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');
