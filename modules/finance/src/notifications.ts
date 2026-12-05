@@ -8,13 +8,18 @@
 //   locked yet. The owners and admins, once per period, from an hourly sweep (sweepPeriodClosing).
 // - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
 //   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins,
-//   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens the bank screen, where it is connected again.
+//   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens Settings > Connections, where it is connected again.
+//   A bank feed whose pulls stopped (`reason` is the closed kind the last pull ended in: credentials, clock, config, bad_page, too_many_lines, rate_limited, upstream), told from the event
+//   `finance.bank_feed.stopped` that `finance.bank_feed.record_outcome` emits when an account turns from fine to bad (domain/bank-feed-stop.ts: the first five at once, the last two once the
+//   pull before failed the same way 6 hours or more earlier, or there has been no good pull for 2 days). Same kind, same recipients, once per trouble and class: the key is the connection, its
+//   last good pull and whether the person is to act or to wait, so the daily repeats of a rate limit write nothing again, and a good pull in between makes the next trouble a new one.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { isBankFeedProviderId, nextVatDeadline, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
+import { isBankFeedProviderId, nextVatDeadline, zBankFeedPullOutcome, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { Db } from '@ludy/db';
 import { notifyMembers, outboxEvent, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
+import { bankFeedStopClass } from './domain/bank-feed-stop.ts';
 
 export const BANK_ATTENTION = 'finance.bank_attention';
 export const PORTAL_ATTENTION = 'finance.portal_attention';
@@ -22,7 +27,7 @@ export const PERIOD_CLOSING = 'finance.period_closing';
 export const CONNECTION_ATTENTION = 'finance.connection_attention';
 
 // The events finance.notification.dispatch handles.
-export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded'] as const;
+export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded', 'finance.bank_feed.stopped'] as const;
 
 // Builds the detail payload for a finance.portal_attention notice, or null when nothing needs a look.
 export function portalAttentionDetail(
@@ -105,6 +110,34 @@ export const notificationDispatch = defineCommand({
         });
         return { sent };
       }
+      case 'finance.bank_feed.stopped': {
+        // A bank feed whose pulls stopped (#6549): the event holds ids and the closed kind only.
+        const e = z.object({ connectionId: zId, provider: z.string().max(32), kind: zBankFeedPullOutcome.exclude(['ok']) }).safeParse(event.payload);
+        if (!e.success || !isBankFeedProviderId(e.data.provider)) return { sent: 0 };
+        // Still waiting for a person: an expired connection is told by its own notice (the expiry case below), and a feed that pulled well since (or whose accounts were unmapped) is not waiting for anyone.
+        const waiting = await ctx.trx
+          .selectFrom('ludy_finance.bank_feed_account as a')
+          .innerJoin('ludy_kernel.channel_connection as c', (join) => join.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.channel_connection_id'))
+          .select(sql<Date | string | null>`max(coalesce(a.last_synced_at, a.created_at))`.as('basis'))
+          .where('a.org_id', '=', ctx.orgId)
+          .where('a.channel_connection_id', '=', e.data.connectionId)
+          .where('c.status', '=', 'active')
+          .where('a.last_pull_outcome', 'is not', null)
+          .where('a.last_pull_outcome', '<>', 'ok')
+          .executeTakeFirst();
+        if (!waiting?.basis) return { sent: 0 };
+        const sent = await notifyMembers(ctx, {
+          kind: CONNECTION_ATTENTION,
+          users: await ownersAndAdmins(ctx),
+          // One notice per trouble and class (act or wait): the last good pull names the trouble, and it moves with the next good pull. A feed told to wait that then needs its connection fixed is told again.
+          key: `connection_attention:stopped:${bankFeedStopClass(e.data.kind)}:${e.data.connectionId}:${new Date(waiting.basis).getTime()}`,
+          subject: { type: 'kernel.channel_connection', id: e.data.connectionId },
+          // The platform's id and the closed kind only: the account's name and number are read where the notice opens (Settings > Connections).
+          detail: { provider: e.data.provider, reason: e.data.kind },
+          eventId: event.id,
+        });
+        return { sent };
+      }
       case 'kernel.channel.expired': {
         // A bank feed connection that expired (#6549). The kernel's handler of this event tells ad providers only; this one is reached from the worker's bank feed cleanup of the same event.
         const e = z.object({ connection_id: zId, provider: z.string().max(32) }).safeParse(event.payload);
@@ -122,7 +155,7 @@ export const notificationDispatch = defineCommand({
           users: await ownersAndAdmins(ctx),
           key: `connection_attention:expired:${e.data.connection_id}:${event.id}`,
           subject: { type: 'kernel.channel_connection', id: e.data.connection_id },
-          // The platform's id and a closed reason word only: the account's name and number are read where the notice opens (the bank screen).
+          // The platform's id and a closed reason word only: the account's name and number are read where the notice opens (Settings > Connections).
           detail: { provider: e.data.provider, reason: 'expired' },
           eventId: event.id,
         });

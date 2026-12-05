@@ -12,6 +12,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { orpc, type client } from '../lib/api.ts';
 import { keepEntity } from '../lib/legal-entity-choice.ts';
 import {
+  connectionAttentionReason,
   formatRelativeNotificationTime,
   groupSubjectCount,
   notificationApp,
@@ -85,7 +86,27 @@ export function useNotificationLine(wantsTrackerWords = false) {
         return conflicts > 0 ? t('text.bank_attention_conflicts', { account: n.detail.bankAccount ?? '', lines, conflicts }) : t('text.bank_attention', { account: n.detail.bankAccount ?? '', lines });
       }
       case 'finance.connection_attention':
-        return t('text.connection_attention');
+        // One closed message per reason (#6549); a reason a later version adds reads as the general one.
+        switch (connectionAttentionReason(n.detail.reason)) {
+          case 'expired':
+            return t('text.connection_attention_expired');
+          case 'credentials':
+            return t('text.connection_attention_credentials');
+          case 'clock':
+            return t('text.connection_attention_clock');
+          case 'config':
+            return t('text.connection_attention_config');
+          case 'bad_page':
+            return t('text.connection_attention_bad_page');
+          case 'too_many_lines':
+            return t('text.connection_attention_too_many_lines');
+          case 'rate_limited':
+            return t('text.connection_attention_rate_limited');
+          case 'upstream':
+            return t('text.connection_attention_upstream');
+          default:
+            return t('text.connection_attention_other');
+        }
       case 'finance.portal_attention': {
         const period = formatPeriod(n.detail.period, t);
         if (n.detail.failed === 'true') return t('text.portal_failed', { period });
@@ -273,6 +294,12 @@ export function NotificationTargetLink({
     case 'bank':
       return (
         <Link to="/o/$slug/bank" params={{ slug }} search={target.account ? { account: target.account } : {}} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'connections':
+      return (
+        <Link to="/o/$slug/settings/connections" params={{ slug }} hash="integrations" {...shared}>
           {children}
         </Link>
       );
