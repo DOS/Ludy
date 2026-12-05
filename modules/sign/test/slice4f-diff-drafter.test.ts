@@ -100,10 +100,11 @@ describe('renderStarterContractPdf and Vietnamese SME templates (#3822)', () => 
     expect(() => formatContractDecimalAmount('-100', 'VND')).toThrow();
   });
 
-  it('renders deterministic A4 PDFs across all 5 starter templates, embeds r1/r2 tags, neutralizes user/AI {{tags}}, and emits zero em/en dashes', () => {
+  it('renders deterministic A4 PDFs across all 6 starter templates, embeds r1/r2 tags, neutralizes user/AI {{tags}}, and emits zero em/en dashes', () => {
     expect(SIGN_STARTER_TEMPLATE_KINDS).toEqual([
-      'nda_mutual',
       'service_agreement',
+      'office_house_lease',
+      'nda_mutual',
       'acceptance_minutes',
       'liquidation_minutes',
       'freelancer_contract',

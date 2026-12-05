@@ -2301,8 +2301,9 @@ export const zSignDiffCompareResult = z.strictObject({
 export type SignDiffCompareResult = z.infer<typeof zSignDiffCompareResult>;
 
 export const SIGN_STARTER_TEMPLATE_KINDS = [
-  'nda_mutual',
   'service_agreement',
+  'office_house_lease',
+  'nda_mutual',
   'acceptance_minutes',
   'liquidation_minutes',
   'freelancer_contract',
@@ -2386,6 +2387,121 @@ export const zSignDrafterRenderPdfResult = z.strictObject({
   pageCount: z.number().int().min(1),
 });
 export type SignDrafterRenderPdfResult = z.infer<typeof zSignDrafterRenderPdfResult>;
+
+// eSign Slice 12a (#6667): Vietnamese SME starter template catalog, 1-click installStarter, and Vy brief prefill.
+export const SIGN_STARTER_TEMPLATE_CATEGORIES = [
+  'commercial',
+  'lease',
+  'confidentiality',
+  'handover',
+  'freelance',
+] as const;
+export type SignStarterTemplateCategory = (typeof SIGN_STARTER_TEMPLATE_CATEGORIES)[number];
+export const zSignStarterTemplateCategory = z.enum(SIGN_STARTER_TEMPLATE_CATEGORIES);
+
+export const zSignStarterCatalogItem = z.strictObject({
+  kind: zSignStarterTemplateKind,
+  category: zSignStarterTemplateCategory,
+  labelVi: z.string(),
+  labelEn: z.string(),
+  descriptionVi: z.string(),
+  descriptionEn: z.string(),
+  estimatedMinutes: z.number().int().min(1),
+  requiresValue: z.boolean(),
+  defaultRolesCount: z.number().int().min(1),
+  defaultFieldsCount: z.number().int().min(1),
+  featuredOrder: z.number().int().min(1),
+});
+export type SignStarterCatalogItem = z.infer<typeof zSignStarterCatalogItem>;
+
+export const zSignStarterCatalogResult = z.array(zSignStarterCatalogItem);
+export type SignStarterCatalogResult = z.infer<typeof zSignStarterCatalogResult>;
+
+export const zSignContractPartyPartialInput = z.strictObject({
+  name: z.string().trim().min(1).max(200).optional(),
+  taxCode: z.string().trim().max(32).nullable().optional(),
+  address: z.string().trim().max(300).nullable().optional(),
+  representative: z.string().trim().max(160).nullable().optional(),
+  roleTitle: z.string().trim().max(120).nullable().optional(),
+});
+export type SignContractPartyPartialInput = z.infer<typeof zSignContractPartyPartialInput>;
+
+export const zSignStarterInstallVariablesInput = z.strictObject({
+  contractNumber: z.string().trim().max(80).nullable().optional(),
+  partyA: zSignContractPartyPartialInput.optional(),
+  partyB: zSignContractPartyPartialInput.optional(),
+  scopeSummary: z.string().trim().min(1).max(3000).optional(),
+  contractValue: zSignContractDecimalValue.nullable().optional(),
+  currency: zSignContractCurrency.optional(),
+  effectiveDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'effectiveDate must be YYYY-MM-DD').optional(),
+  expiryDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'expiryDate must be YYYY-MM-DD').nullable().optional(),
+  customClauses: z.array(zSignContractClauseItem).max(15).optional(),
+});
+export type SignStarterInstallVariablesInput = z.infer<typeof zSignStarterInstallVariablesInput>;
+
+export const zSignTemplateInstallStarterInput = z.strictObject({
+  kind: zSignStarterTemplateKind,
+  title: z.string().trim().min(1).max(300).optional(),
+  variables: zSignStarterInstallVariablesInput.optional(),
+  customClauses: z.array(zSignContractClauseItem).max(15).optional(),
+  createDraftEnvelope: z.boolean().optional(),
+  recipientEmail: z.string().trim().toLowerCase().pipe(z.email().max(254)).nullable().optional(),
+  recipientName: z.string().trim().min(1).max(200).nullable().optional(),
+});
+export type SignTemplateInstallStarterInput = z.infer<typeof zSignTemplateInstallStarterInput>;
+
+export const zSignTemplateInstallStarterResult = z.strictObject({
+  templateId: zId,
+  sourceFileId: zId,
+  version: z.number().int(),
+  rolesCount: z.number().int(),
+  fieldsCount: z.number().int(),
+  pageCount: z.number().int().min(1),
+  envelopeId: zId.optional(),
+});
+export type SignTemplateInstallStarterResult = z.infer<typeof zSignTemplateInstallStarterResult>;
+
+export const SIGN_DRAFTER_PREFILL_STATUSES = ['ok', 'off', 'budget', 'fallback'] as const;
+export type SignDrafterPrefillStatus = (typeof SIGN_DRAFTER_PREFILL_STATUSES)[number];
+export const zSignDrafterPrefillStatus = z.enum(SIGN_DRAFTER_PREFILL_STATUSES);
+
+export const zSignDrafterPrefillFromBriefInput = z.strictObject({
+  kind: zSignStarterTemplateKind,
+  brief: z.string().trim().max(3000).optional(),
+  crmContactId: zId.optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SignDrafterPrefillFromBriefInput = z.infer<typeof zSignDrafterPrefillFromBriefInput>;
+
+export const zSignDrafterPrefillCustomClause = z.strictObject({
+  heading: z.string(),
+  body: z.string(),
+});
+export type SignDrafterPrefillCustomClause = z.infer<typeof zSignDrafterPrefillCustomClause>;
+
+export const zSignDrafterPrefillVariables = z.strictObject({
+  templateKind: zSignStarterTemplateKind.optional(),
+  contractNumber: z.string().nullable().optional(),
+  partyA: zSignContractPartyInput.optional(),
+  partyB: zSignContractPartyInput.optional(),
+  scopeSummary: z.string().optional(),
+  contractValue: zSignContractDecimalValue.nullable().optional(),
+  currency: zSignContractCurrency.optional(),
+  effectiveDate: z.string().optional(),
+  expiryDate: z.string().nullable().optional(),
+  customClauses: z.array(zSignContractClauseItem).optional(),
+});
+export type SignDrafterPrefillVariables = z.infer<typeof zSignDrafterPrefillVariables>;
+
+export const zSignDrafterPrefillFromBriefResult = z.strictObject({
+  status: zSignDrafterPrefillStatus,
+  tainted: z.literal(true),
+  variables: zSignDrafterPrefillVariables,
+  customClauses: z.array(zSignDrafterPrefillCustomClause),
+  aiSuggestedKeys: z.array(z.string()),
+  summary: z.string(),
+});
+export type SignDrafterPrefillFromBriefResult = z.infer<typeof zSignDrafterPrefillFromBriefResult>;
 
 // eSign Slice 7b-1 (#5662): follow-up contract PDFs (renewal, addendum, termination) and Vy addendum drafting.
 export const SIGN_FOLLOWUP_TEMPLATE_KINDS = [
