@@ -383,5 +383,166 @@ describe('@ludy/github', () => {
         updatedAt: '2027-02-01T09:00:00Z',
       },
     ]);
+
+    await expect(
+      client.createIssue({
+        auth: { kind: 'github_app', installationId: '777' },
+        repoFullName: 'acme/web',
+        title: 'Should reject bad url',
+      }),
+    ).rejects.toMatchObject({ name: 'GithubError', kind: 'network' });
+  });
+
+  it('parses pull_request_review and check_suite webhooks with strict ci_details_url and sanitization', () => {
+    const reviewApproved = parseGithubWebhookPayload(
+      'pull_request_review',
+      JSON.stringify({
+        action: 'submitted',
+        installation: { id: 777 },
+        repository: { id: 1001, full_name: 'acme/web' },
+        pull_request: { number: 12, html_url: 'https://github.com/acme/web/pull/12', head: { ref: 'feat/WEB-12' } },
+        review: { state: 'approved', submitted_at: '2027-02-01T10:00:00Z', user: { login: 'reviewer1' } },
+      }),
+    );
+    expect(reviewApproved).toMatchObject({
+      eventType: 'pull_request_review',
+      action: 'submitted',
+      number: 12,
+      reviewState: 'approved',
+      authorLogin: 'reviewer1',
+    });
+
+    const reviewDismissed = parseGithubWebhookPayload(
+      'pull_request_review',
+      JSON.stringify({
+        action: 'dismissed',
+        installation: { id: 777 },
+        repository: { id: 1001, full_name: 'acme/web' },
+        pull_request: { number: 12 },
+        review: { state: 'approved', submitted_at: '2027-02-01T11:00:00Z' },
+      }),
+    );
+    expect(reviewDismissed).toMatchObject({ eventType: 'pull_request_review', action: 'dismissed', reviewState: 'pending' });
+
+    const suiteTimedOut = parseGithubWebhookPayload(
+      'check_suite',
+      JSON.stringify({
+        action: 'completed',
+        installation: { id: 777 },
+        repository: { id: 1001, full_name: 'acme/web' },
+        check_suite: {
+          id: 500,
+          status: 'completed',
+          conclusion: 'timed_out',
+          head_branch: 'feat/WEB-12',
+          details_url: 'https://github.com/acme/web/actions/runs/999\u200B',
+          pull_requests: [{ number: 12 }],
+          updated_at: '2027-02-01T12:00:00Z',
+        },
+      }),
+    );
+    expect(suiteTimedOut).toMatchObject({
+      eventType: 'check_suite',
+      action: 'completed',
+      ciState: 'failure',
+      ciDetailsUrl: 'https://github.com/acme/web/actions/runs/999',
+      pullRequestNumbers: [12],
+    });
+
+    const unsafeDetails = parseGithubWebhookPayload(
+      'check_suite',
+      JSON.stringify({
+        action: 'requested',
+        installation: { id: 777 },
+        repository: { id: 1001, full_name: 'acme/web' },
+        check_suite: {
+          id: 501,
+          status: 'queued',
+          conclusion: null,
+          details_url: 'https://evil.example/phish',
+          html_url: 'javascript:alert(1)',
+          pull_requests: [{ number: 12 }],
+        },
+      }),
+    );
+    expect(unsafeDetails).toMatchObject({
+      eventType: 'check_suite',
+      action: 'requested',
+      ciState: 'pending',
+      ciDetailsUrl: null,
+    });
+  });
+
+  it('creates GitHub issues via fixed api.github.com POST and rejects invalid html_url responses', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const seenBodies: string[] = [];
+
+    const client = createGithubClient({
+      app: { appId: '4242', privateKeyPem: pem },
+      now: () => 1_700_000_000_000,
+      transport: async (req) => {
+        if (req.url.endsWith('/access_tokens')) {
+          return {
+            status: 201,
+            body: JSON.stringify({ token: 'ghs_create_issue_123456', expires_at: '2023-11-15T00:00:00Z' }),
+          };
+        }
+        if (req.method === 'POST' && req.url === 'https://api.github.com/repos/acme/web/issues') {
+          seenBodies.push(req.body ?? '');
+          const parsed = JSON.parse(req.body ?? '{}') as { title?: string };
+          if (parsed.title === 'Spoof url') {
+            return {
+              status: 201,
+              body: JSON.stringify({
+                number: 88,
+                title: 'Spoof url',
+                state: 'open',
+                html_url: 'https://evil.example/acme/web/issues/88',
+              }),
+            };
+          }
+          return {
+            status: 201,
+            body: JSON.stringify({
+              number: 89,
+              title: 'Create issue <b>safely</b>\u202E',
+              state: 'open',
+              html_url: 'https://github.com/acme/web/issues/89',
+              updated_at: '2027-02-01T13:00:00Z',
+              user: { login: 'octo-bot[bot]' },
+            }),
+          };
+        }
+        return { status: 404, body: '{}' };
+      },
+    });
+
+    const created = await client.createIssue({
+      auth: { kind: 'github_app', installationId: '777' },
+      repoFullName: 'acme/web',
+      title: 'Fix <i>issue</i>',
+      body: 'Body snippet\u200B',
+    });
+    expect(created).toEqual({
+      kind: 'issue',
+      repoFullName: 'acme/web',
+      number: 89,
+      externalUrl: 'https://github.com/acme/web/issues/89',
+      externalTitle: 'Create issue safely',
+      externalState: 'open',
+      branchName: null,
+      authorLogin: 'octo-bot[bot]',
+      updatedAt: '2027-02-01T13:00:00Z',
+    });
+    expect(seenBodies[0]).toBe('{"title":"Fix","body":"Body snippet"}');
+
+    await expect(
+      client.createIssue({
+        auth: { kind: 'github_app', installationId: '777' },
+        repoFullName: 'acme/web',
+        title: 'Spoof url',
+      }),
+    ).rejects.toMatchObject({ name: 'GithubError', kind: 'invalid_response' });
   });
 });

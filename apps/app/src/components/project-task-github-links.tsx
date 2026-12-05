@@ -1,13 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Task-level GitHub issue/PR chips, tainted warning badges, and manual link editor (#5158, ADR-0060).
-import { parseGithubItemUrl, type GithubExternalState } from '@ludy/kernel-contract';
+import {
+  buildProjectGitBranchName,
+  parseGithubItemUrl,
+  type GithubCiState,
+  type GithubExternalState,
+  type GithubReviewState,
+} from '@ludy/kernel-contract';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { ErrorText, FieldError, RowsSkeleton, fieldControl } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -37,28 +55,104 @@ export function githubStateBadgeVariant(
   }
 }
 
+export function githubReviewBadgeVariant(
+  state: GithubReviewState,
+): 'success' | 'destructive' | 'secondary' | 'outline' {
+  switch (state) {
+    case 'approved':
+      return 'success';
+    case 'changes_requested':
+      return 'destructive';
+    case 'commented':
+      return 'secondary';
+    case 'pending':
+      return 'outline';
+  }
+}
+
+export function githubCiBadgeVariant(
+  state: GithubCiState,
+): 'success' | 'destructive' | 'warning' | 'secondary' {
+  switch (state) {
+    case 'success':
+      return 'success';
+    case 'failure':
+      return 'destructive';
+    case 'pending':
+      return 'warning';
+    case 'neutral':
+      return 'secondary';
+  }
+}
+
+export function reviewStateMessageKey(
+  state: GithubReviewState,
+): 'reviewStateApproved' | 'reviewStateChangesRequested' | 'reviewStateCommented' | 'reviewStatePending' {
+  switch (state) {
+    case 'approved':
+      return 'reviewStateApproved';
+    case 'changes_requested':
+      return 'reviewStateChangesRequested';
+    case 'commented':
+      return 'reviewStateCommented';
+    case 'pending':
+      return 'reviewStatePending';
+  }
+}
+
+export function ciStateMessageKey(
+  state: GithubCiState,
+): 'ciStateSuccess' | 'ciStateFailure' | 'ciStatePending' | 'ciStateNeutral' {
+  switch (state) {
+    case 'success':
+      return 'ciStateSuccess';
+    case 'failure':
+      return 'ciStateFailure';
+    case 'pending':
+      return 'ciStatePending';
+    case 'neutral':
+      return 'ciStateNeutral';
+  }
+}
+
 export function ProjectTaskGithubLinks({
   projectId,
   taskId,
+  taskTitle = '',
+  issueType = 'task',
   githubEnabled = false,
   canWrite = false,
   onChanged,
 }: {
   projectId: string;
   taskId: string;
+  taskTitle?: string;
+  issueType?: string | null | undefined;
   githubEnabled?: boolean;
   canWrite?: boolean;
   onChanged?: (() => void) | undefined;
 }) {
   const t = useTranslations('projects.github');
+  const tc = useTranslations('common');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const urlInputId = useId();
+  const repoSelectId = useId();
   const [urlDraft, setUrlDraft] = useState('');
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [copiedBranch, setCopiedBranch] = useState(false);
+  const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [selectedRepo, setSelectedRepo] = useState('');
+  const [includeDescription, setIncludeDescription] = useState(true);
+  const [createNotice, setCreateNotice] = useState<string | null>(null);
 
   const linksQuery = useQuery({
     ...orpc.projects.github.taskLinks.queryOptions({ input: { projectId, taskId } }),
     enabled: githubEnabled,
+  });
+
+  const bindingQuery = useQuery({
+    ...orpc.projects.github.bindingGet.queryOptions({ input: { projectId } }),
+    enabled: githubEnabled && canWrite,
   });
 
   const aiPrSummary = useMutation({
@@ -102,11 +196,40 @@ export function ProjectTaskGithubLinks({
     }),
   );
 
+  const createIssue = useMutation(
+    orpc.projects.github.createIssue.mutationOptions({
+      onSuccess: (res) => {
+        setCreateDialogOpen(false);
+        setCreateNotice(res.alreadyLinked ? t('createIssueAlreadyLinked') : t('createIssueQueuedNotice', { repo: res.repoFullName }));
+        invalidate();
+      },
+    }),
+  );
+
   // Strict opt-in: when GitHub integration is disabled, render nothing and perform zero API queries.
   if (!githubEnabled) return null;
 
   const links = linksQuery.data?.links ?? [];
   const taskKey = linksQuery.data?.taskKey ?? null;
+  const boundRepos = bindingQuery.data?.binding?.repos ?? [];
+  const hasIssueLink = links.some((l) => l.kind === 'issue');
+  const branchSlug = taskKey
+    ? buildProjectGitBranchName({
+        issueType,
+        taskKey,
+        taskId,
+        title: taskTitle,
+      })
+    : null;
+  const effectiveRepo =
+    boundRepos.find((r) => r.repoFullName === selectedRepo)?.repoFullName ?? boundRepos[0]?.repoFullName ?? '';
+
+  const copyBranch = async () => {
+    if (!branchSlug || !navigator.clipboard?.writeText) return;
+    await navigator.clipboard.writeText(branchSlug);
+    setCopiedBranch(true);
+    setTimeout(() => setCopiedBranch(false), 2000);
+  };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -139,12 +262,57 @@ export function ProjectTaskGithubLinks({
           </h3>
           <p className="text-xs text-muted-foreground">{t('linksSectionHint')}</p>
         </div>
-        {taskKey && (
-          <Badge variant="outline" className="font-mono text-xs" data-testid="task-dialog-github-key">
-            {t('taskKeyLabel', { key: taskKey })}
-          </Badge>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {taskKey && (
+            <Badge variant="outline" className="font-mono text-xs" data-testid="task-dialog-github-key">
+              {t('taskKeyLabel', { key: taskKey })}
+            </Badge>
+          )}
+          {branchSlug && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void copyBranch()}
+              className="min-h-11 gap-1.5 px-3 font-mono text-xs"
+              aria-label={`${t('copyBranchBtn')}: ${branchSlug}`}
+              data-testid="github-copy-branch-btn"
+            >
+              <ProjectIcon name={copiedBranch ? 'check' : 'gitBranch'} className="size-3.5 shrink-0" />
+              <span className="truncate">{copiedBranch ? t('copyBranchCopied') : branchSlug}</span>
+            </Button>
+          )}
+          {canWrite && !hasIssueLink && boundRepos.length > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setCreateNotice(null);
+                setSelectedRepo(effectiveRepo);
+                setCreateDialogOpen(true);
+              }}
+              className="min-h-11 gap-1.5 px-3 text-xs"
+              data-testid="github-create-issue-open-btn"
+            >
+              <ProjectIcon name="plus" className="size-3.5 shrink-0" />
+              <span>{t('createIssueBtn')}</span>
+            </Button>
+          )}
+        </div>
       </div>
+
+      {copiedBranch && branchSlug && (
+        <p className="sr-only" role="status" aria-live="polite">
+          {t('copyBranchCopied')}
+        </p>
+      )}
+
+      {createNotice && (
+        <Alert className="border-border bg-background/80" data-testid="github-create-issue-notice">
+          <AlertDescription className="text-xs text-foreground">{createNotice}</AlertDescription>
+        </Alert>
+      )}
 
       {linksQuery.isPending ? (
         <RowsSkeleton rows={2} />
@@ -195,6 +363,42 @@ export function ProjectTaskGithubLinks({
                     >
                       {t('taintedBadge')}
                     </Badge>
+                    {link.kind === 'pull_request' && link.reviewState && (
+                      <Badge
+                        variant={githubReviewBadgeVariant(link.reviewState)}
+                        className="h-5 px-1.5 text-[11px]"
+                        data-testid="github-link-review-badge"
+                      >
+                        {t(reviewStateMessageKey(link.reviewState))}
+                      </Badge>
+                    )}
+                    {link.kind === 'pull_request' && link.ciState && (
+                      (() => {
+                        const safeDetailsHref = link.ciDetailsUrl ? safeGithubItemUrl(link.ciDetailsUrl) : null;
+                        const label = t(ciStateMessageKey(link.ciState));
+                        return safeDetailsHref ? (
+                          <a
+                            href={safeDetailsHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-11 items-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-6"
+                            data-testid="github-link-ci-badge"
+                          >
+                            <Badge variant={githubCiBadgeVariant(link.ciState)} className="h-5 px-1.5 text-[11px]">
+                              {label}
+                            </Badge>
+                          </a>
+                        ) : (
+                          <Badge
+                            variant={githubCiBadgeVariant(link.ciState)}
+                            className="h-5 px-1.5 text-[11px]"
+                            data-testid="github-link-ci-badge"
+                          >
+                            {label}
+                          </Badge>
+                        );
+                      })()
+                    )}
                   </div>
                   {safeHref ? (
                     <a
@@ -437,6 +641,78 @@ export function ProjectTaskGithubLinks({
           {removeLink.error && <ErrorText>{errorMessage(removeLink.error)}</ErrorText>}
         </form>
       )}
+
+      <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
+        <DialogContent data-testid="github-create-issue-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('createIssueDialogTitle')}</DialogTitle>
+            <DialogDescription>{t('createIssueDialogDesc')}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <Label htmlFor={repoSelectId} className="text-xs font-medium">
+                {t('createIssueRepoLabel')}
+              </Label>
+              <NativeSelect
+                id={repoSelectId}
+                value={effectiveRepo}
+                onChange={(e) => setSelectedRepo(e.target.value)}
+                disabled={boundRepos.length <= 1 || createIssue.isPending}
+                className="w-full text-xs [&_select]:min-h-11"
+                data-testid="github-create-issue-repo-select"
+              >
+                {boundRepos.map((repo) => (
+                  <NativeSelectOption key={repo.id} value={repo.repoFullName}>
+                    {repo.repoFullName}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            {taskTitle && (
+              <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+                <p className="text-[11px] font-medium text-muted-foreground">{t('createIssuePreviewLabel')}</p>
+                <p className="mt-0.5 break-words font-medium text-foreground">
+                  {taskKey ? `[${taskKey}] ` : ''}
+                  {taskTitle}
+                </p>
+              </div>
+            )}
+            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
+              <Checkbox
+                checked={includeDescription}
+                onCheckedChange={(checked) => setIncludeDescription(checked === true)}
+                data-testid="github-create-issue-include-desc"
+              />
+              <span>{t('createIssueIncludeDescLabel')}</span>
+            </label>
+            {createIssue.error && <ErrorText>{errorMessage(createIssue.error)}</ErrorText>}
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <DialogClose render={<Button type="button" variant="outline" className="min-h-11 sm:min-h-9" />}>
+              {tc('cancel')}
+            </DialogClose>
+            <Button
+              type="button"
+              disabled={!effectiveRepo || createIssue.isPending}
+              loading={createIssue.isPending}
+              onClick={() =>
+                createIssue.mutate({
+                  projectId,
+                  taskId,
+                  ...(effectiveRepo ? { repoFullName: effectiveRepo } : {}),
+                  includeDescription,
+                  confirmed: true,
+                  idempotencyKey: crypto.randomUUID(),
+                })
+              }
+              className="min-h-11 sm:min-h-9"
+              data-testid="github-create-issue-confirm-btn"
+            >
+              {t('createIssueConfirmBtn')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

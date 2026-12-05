@@ -4555,6 +4555,27 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              if (
+                projects &&
+                deps.channels?.github &&
+                deps.channels.broker &&
+                deps.channels.broker.id !== 'none' &&
+                row.type === 'projects.github.create_issue_requested' &&
+                typeof row.payload.projectId === 'string' &&
+                typeof row.payload.taskId === 'string' &&
+                typeof row.payload.repoId === 'string'
+              ) {
+                const createIssueJob: ProjectsGithubOutboundJob = {
+                  mode: 'create_issue',
+                  orgId: row.org_id,
+                  deliveryId: row.event_id,
+                  projectId: row.payload.projectId,
+                  taskId: row.payload.taskId,
+                  repoId: row.payload.repoId,
+                  includeDescription: row.payload.includeDescription !== false,
+                };
+                return boss.send(QUEUES.projectsGithubOutbound, createIssueJob, projectsGithubOutboundJobOptions(createIssueJob));
+              }
               if (Object.hasOwn(AGENT_PROPOSAL_COMMANDS, row.type)) {
                 return boss.send(QUEUES.agentProposal, { orgId: row.org_id, eventId: row.event_id, type: row.type }, {
                   singletonKey: jobKey(row.org_id, QUEUES.agentProposal, row.event_id),

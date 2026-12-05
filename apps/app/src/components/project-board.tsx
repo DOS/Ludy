@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Kanban board and responsive compact list view for a project (#2591, ADR-0048).
 import {
+  buildProjectGitBranchName,
   PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_STORY_POINTS_MAX,
   PROJECT_TASK_STORY_POINTS_MIN,
@@ -32,6 +33,13 @@ import {
   type ProjectIssueTriageApplySelection,
 } from './project-issue-triage-card.tsx';
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
+import {
+  ciStateMessageKey,
+  githubCiBadgeVariant,
+  githubReviewBadgeVariant,
+  reviewStateMessageKey,
+  safeGithubItemUrl,
+} from './project-task-github-links.tsx';
 import { TaskChecklistBadge, TaskChecklistEditor, hasBlankChecklistStep, normalizeChecklistSteps } from './task-checklist.tsx';
 import { Empty } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -783,6 +791,43 @@ function TaskMetaBadges({
           <span>{t('github.cardLinksBadge', { count: task.githubLinkCount ?? 0 })}</span>
         </Badge>
       )}
+      {githubEnabled && task.githubReviewState && (
+        <Badge
+          variant={githubReviewBadgeVariant(task.githubReviewState)}
+          className="h-5 px-1.5 text-[11px]"
+          data-testid="task-github-review-badge"
+        >
+          {t(`github.${reviewStateMessageKey(task.githubReviewState)}`)}
+        </Badge>
+      )}
+      {githubEnabled && task.githubCiState && (
+        (() => {
+          const safeDetails = task.githubCiDetailsUrl ? safeGithubItemUrl(task.githubCiDetailsUrl) : null;
+          const label = t(`github.${ciStateMessageKey(task.githubCiState)}`);
+          return safeDetails ? (
+            <a
+              href={safeDetails}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex min-h-11 items-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+              data-testid="task-github-ci-badge"
+            >
+              <Badge variant={githubCiBadgeVariant(task.githubCiState)} className="h-5 px-1.5 text-[11px]">
+                {label}
+              </Badge>
+            </a>
+          ) : (
+            <Badge
+              variant={githubCiBadgeVariant(task.githubCiState)}
+              className="h-5 px-1.5 text-[11px]"
+              data-testid="task-github-ci-badge"
+            >
+              {label}
+            </Badge>
+          );
+        })()
+      )}
     </div>
   );
 }
@@ -877,8 +922,18 @@ function TaskBoardCard({
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
+  const [copiedCardBranch, setCopiedCardBranch] = useState(false);
   const draggable = canEdit && !task.checkedOut;
   const resolvedColumnId = resolveBoardColumnId(customColumns, task);
+  const cardBranchName =
+    githubEnabled && task.taskKey
+      ? buildProjectGitBranchName({
+          issueType: task.issueType,
+          taskKey: task.taskKey,
+          taskId: task.id,
+          title: task.title,
+        })
+      : null;
   const dropRing =
     dropEdge === 'before'
       ? 'border-t-2 border-t-primary ring-1 ring-primary/25'
@@ -940,6 +995,25 @@ function TaskBoardCard({
             >
               {task.taskKey}
             </Badge>
+          )}
+          {cardBranchName && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!navigator.clipboard?.writeText) return;
+                void navigator.clipboard.writeText(cardBranchName).then(() => {
+                  setCopiedCardBranch(true);
+                  setTimeout(() => setCopiedCardBranch(false), 2000);
+                });
+              }}
+              aria-label={`${t('github.copyBranchBtn')}: ${cardBranchName}`}
+              title={copiedCardBranch ? t('github.copyBranchCopied') : cardBranchName}
+              data-testid="card-copy-branch-btn"
+              className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+            >
+              <ProjectIcon name={copiedCardBranch ? 'check' : 'gitBranch'} className="size-3.5" />
+            </button>
           )}
           <Link
             to="/o/$slug/tasks/$id"

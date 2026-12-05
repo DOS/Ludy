@@ -5319,6 +5319,7 @@ export interface ProjectsGithubProjectBindingTable {
   auto_link_branch: Generated<boolean>;
   inbound_in_progress_on_pr: Generated<boolean>;
   inbound_done_on_merge: Generated<boolean>;
+  inbound_reopen_on_issue_reopened: Generated<boolean>;
   outbound_close_issue_on_done: Generated<boolean>;
   inbound_col_in_progress: string | null;
   inbound_col_in_review: string | null;
@@ -5370,6 +5371,10 @@ export interface ProjectsGithubTaskLinkTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   last_outbound_state: string | null;
   last_outbound_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  review_state: string | null;
+  ci_state: string | null;
+  ci_details_url: string | null;
+  last_check_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.member_capacity */

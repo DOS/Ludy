@@ -7873,6 +7873,12 @@ export function createRpcHandler(
             );
           }),
         ),
+        createIssue: os.projects.github.createIssue.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('projects.github.create_issue', rest, { actor, orgId, idempotencyKey });
+          }),
+        ),
       },
       portal: {
         linkList: os.projects.portal.linkList.handler(projectsQuery('projects.portal.link.list')),

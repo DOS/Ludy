@@ -6,10 +6,13 @@ import {
   GITHUB_REPOS_PER_PROJECT_MAX,
   auditValue,
   formatProjectTaskKey,
+  isValidGithubDetailsUrl,
   tableWrite,
   zGithubApplyInboundEventInput,
   zGithubBindingGetInput,
   zGithubBindingSaveInput,
+  zGithubCreateIssueContextQueryInput,
+  zGithubCreateIssueInput,
   zGithubHookSetInput,
   zGithubHookStatusInput,
   zGithubInstallationSyncInput,
@@ -18,6 +21,7 @@ import {
   zGithubOutboundContextQueryInput,
   zGithubOutboundEnqueueInput,
   zGithubPrSummaryRpcInput,
+  zGithubRecordCreatedIssueInput,
   zGithubRecordOutboundInput,
   zGithubRepoBindInput,
   zGithubRepoUnbindInput,
@@ -29,6 +33,9 @@ import {
   type GithubApplyInboundEventResult,
   type GithubBindingGetResult,
   type GithubBindingSaveResult,
+  type GithubCiState,
+  type GithubCreateIssueContextResult,
+  type GithubCreateIssueResult,
   type GithubHookSetResult,
   type GithubHookStanding,
   type GithubHookStatusResult,
@@ -37,7 +44,9 @@ import {
   type GithubOutboundContextResult,
   type GithubProjectBindingView,
   type GithubProjectRepoView,
+  type GithubRecordCreatedIssueResult,
   type GithubRecordOutboundResult,
+  type GithubReviewState,
   type GithubSyncLogEntry,
   type GithubSyncLogQueryResult,
   type GithubTaskLinkView,
@@ -46,7 +55,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { projectsManifest } from './manifest.ts';
-import { assertNotArchived, loadProject, projectNotFound, taskNotFound, userOf, WRITERS } from './shared.ts';
+import { assertNotArchived, assertTaskNotCheckedOut, loadProject, projectNotFound, taskNotFound, userOf, WRITERS } from './shared.ts';
 
 const TABLES = projectsManifest.tables;
 const GITHUB_TASK_LINK = TABLES.ludy_projects.github_task_link;
@@ -109,6 +118,10 @@ function toLinkView(row: {
   hydrating: boolean;
   last_outbound_state: 'open' | 'closed' | null;
   last_outbound_at: Date | string | null;
+  review_state: GithubReviewState | null;
+  ci_state: GithubCiState | null;
+  ci_details_url: string | null;
+  last_check_at: Date | string | null;
   last_synced_at: Date | string;
   created_at: Date | string;
 }): GithubTaskLinkView {
@@ -130,6 +143,10 @@ function toLinkView(row: {
     tainted: true,
     lastOutboundState: row.last_outbound_state ?? null,
     lastOutboundAt: row.last_outbound_at ? new Date(row.last_outbound_at).toISOString() : null,
+    reviewState: row.review_state ?? null,
+    ciState: row.ci_state ?? null,
+    ciDetailsUrl: row.ci_details_url ?? null,
+    lastCheckAt: row.last_check_at ? new Date(row.last_check_at).toISOString() : null,
     lastSyncedAt: new Date(row.last_synced_at).toISOString(),
     createdAt: new Date(row.created_at).toISOString(),
   };
@@ -162,6 +179,7 @@ async function loadBindingView(
       'b.auto_link_branch',
       'b.inbound_in_progress_on_pr',
       'b.inbound_done_on_merge',
+      'b.inbound_reopen_on_issue_reopened',
       'b.outbound_close_issue_on_done',
       'b.inbound_col_in_progress',
       'b.inbound_col_in_review',
@@ -217,6 +235,7 @@ async function loadBindingView(
     autoLinkBranch: row.auto_link_branch,
     inboundInProgressOnPr: row.inbound_in_progress_on_pr,
     inboundDoneOnMerge: row.inbound_done_on_merge,
+    inboundReopenOnIssueReopened: row.inbound_reopen_on_issue_reopened,
     outboundCloseIssueOnDone: row.outbound_close_issue_on_done,
     inboundColInProgress: row.inbound_col_in_progress,
     inboundColInReview: row.inbound_col_in_review,
@@ -325,6 +344,7 @@ export const projectGithubBindingSave = defineCommand({
       'auto_link_branch',
       'inbound_in_progress_on_pr',
       'inbound_done_on_merge',
+      'inbound_reopen_on_issue_reopened',
       'outbound_close_issue_on_done',
       'inbound_col_in_progress',
       'inbound_col_in_review',
@@ -396,6 +416,7 @@ export const projectGithubBindingSave = defineCommand({
             auto_link_branch: input.autoLinkBranch ?? true,
             inbound_in_progress_on_pr: input.inboundInProgressOnPr ?? true,
             inbound_done_on_merge: input.inboundDoneOnMerge ?? true,
+            inbound_reopen_on_issue_reopened: input.inboundReopenOnIssueReopened ?? false,
             outbound_close_issue_on_done: input.outboundCloseIssueOnDone ?? false,
             inbound_col_in_progress: input.inboundColInProgress ?? null,
             inbound_col_in_review: input.inboundColInReview ?? null,
@@ -417,6 +438,8 @@ export const projectGithubBindingSave = defineCommand({
             auto_link_branch: input.autoLinkBranch ?? existing.auto_link_branch,
             inbound_in_progress_on_pr: input.inboundInProgressOnPr ?? existing.inbound_in_progress_on_pr,
             inbound_done_on_merge: input.inboundDoneOnMerge ?? existing.inbound_done_on_merge,
+            inbound_reopen_on_issue_reopened:
+              input.inboundReopenOnIssueReopened ?? existing.inbound_reopen_on_issue_reopened,
             outbound_close_issue_on_done: input.outboundCloseIssueOnDone ?? existing.outbound_close_issue_on_done,
             inbound_col_in_progress:
               input.inboundColInProgress !== undefined ? input.inboundColInProgress : existing.inbound_col_in_progress,
@@ -869,6 +892,10 @@ export const projectGithubTaskLinkAdd = defineCommand({
           tainted: true,
           last_outbound_state: null,
           last_outbound_at: null,
+          review_state: null,
+          ci_state: null,
+          ci_details_url: null,
+          last_check_at: null,
           last_synced_at: ctx.now,
           created_by: userId,
           created_at: ctx.now,
@@ -1076,6 +1103,117 @@ export const projectGithubApplyInboundEvent = defineCommand({
       ? new Date(input.remoteUpdatedAt)
       : null;
 
+    if (input.eventKind === 'pull_request_review') {
+      if (input.externalNumber === undefined || input.reviewState === undefined) {
+        return { linkedTaskIds: [], transitionedTaskIds: [], deferredTaskIds: [], status: 'skipped' };
+      }
+      const prLinks = await ctx.trx
+        .selectFrom('ludy_projects.github_task_link')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('kind', '=', 'pull_request')
+        .where('external_number', '=', input.externalNumber)
+        .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${input.repoFullName})`)
+        .execute();
+
+      const updatedTaskIds: string[] = [];
+      for (const link of prLinks) {
+        await ctx.trx
+          .updateTable('ludy_projects.github_task_link')
+          .set({
+            review_state: input.reviewState,
+            tainted: true,
+            last_synced_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', link.id)
+          .execute();
+        updatedTaskIds.push(link.task_id);
+      }
+
+      if (updatedTaskIds.length > 0 && !isManualRefresh) {
+        await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.repoFullName, ctx.now);
+      }
+      ctx.audit({
+        projectId: project.id,
+        eventKind: 'pull_request_review',
+        externalNumber: input.externalNumber,
+        reviewState: input.reviewState,
+        linkedCount: updatedTaskIds.length,
+      });
+      return {
+        linkedTaskIds: [...new Set(updatedTaskIds)],
+        transitionedTaskIds: [],
+        deferredTaskIds: [],
+        status: updatedTaskIds.length > 0 ? 'applied' : 'skipped',
+      };
+    }
+
+    if (input.eventKind === 'check_suite') {
+      if (input.ciState === undefined) {
+        return { linkedTaskIds: [], transitionedTaskIds: [], deferredTaskIds: [], status: 'skipped' };
+      }
+      const checkTs = input.checkAt && !Number.isNaN(Date.parse(input.checkAt)) ? new Date(input.checkAt) : null;
+      const validDetailsUrl =
+        input.ciDetailsUrl && isValidGithubDetailsUrl(input.ciDetailsUrl) ? input.ciDetailsUrl : null;
+      const prNumbers = input.pullRequestNumbers ?? [];
+      let prQuery = ctx.trx
+        .selectFrom('ludy_projects.github_task_link')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('kind', '=', 'pull_request')
+        .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${input.repoFullName})`);
+      if (prNumbers.length > 0) {
+        prQuery = prQuery.where('external_number', 'in', prNumbers);
+      } else if (input.headBranch) {
+        prQuery = prQuery.where('branch_name', '=', input.headBranch);
+      } else {
+        return { linkedTaskIds: [], transitionedTaskIds: [], deferredTaskIds: [], status: 'skipped' };
+      }
+
+      const prLinks = await prQuery.execute();
+      const updatedTaskIds: string[] = [];
+      for (const link of prLinks) {
+        const prevCheckTs = link.last_check_at ? new Date(link.last_check_at) : null;
+        if (checkTs && prevCheckTs && !Number.isNaN(prevCheckTs.getTime()) && checkTs.getTime() < prevCheckTs.getTime()) {
+          continue;
+        }
+        await ctx.trx
+          .updateTable('ludy_projects.github_task_link')
+          .set({
+            ci_state: input.ciState,
+            ci_details_url: validDetailsUrl,
+            tainted: true,
+            last_check_at: checkTs ?? prevCheckTs ?? ctx.now,
+            last_synced_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', link.id)
+          .execute();
+        updatedTaskIds.push(link.task_id);
+      }
+
+      if (updatedTaskIds.length > 0 && !isManualRefresh) {
+        await touchRepoLastEventAt(ctx.trx, ctx.orgId, project.id, input.githubRepoId, input.repoFullName, ctx.now);
+      }
+      ctx.audit({
+        projectId: project.id,
+        eventKind: 'check_suite',
+        ciState: input.ciState,
+        linkedCount: updatedTaskIds.length,
+      });
+      return {
+        linkedTaskIds: [...new Set(updatedTaskIds)],
+        transitionedTaskIds: [],
+        deferredTaskIds: [],
+        status: updatedTaskIds.length > 0 ? 'applied' : 'skipped',
+      };
+    }
+
     const taskClosingEligibility = new Map<string, boolean>();
     const linkedTaskIds: string[] = [];
 
@@ -1196,6 +1334,10 @@ export const projectGithubApplyInboundEvent = defineCommand({
             last_remote_event_at: remoteTs,
             last_outbound_state: null,
             last_outbound_at: null,
+            review_state: null,
+            ci_state: null,
+            ci_details_url: null,
+            last_check_at: null,
             last_synced_at: ctx.now,
             created_by: null,
             created_at: ctx.now,
@@ -1260,6 +1402,15 @@ export const projectGithubApplyInboundEvent = defineCommand({
           if (task.status !== 'done' && task.status !== 'cancelled') {
             desiredStatus = 'done';
             desiredColumnId = binding.inbound_col_done ?? resolveTaskColumnId(columns, null, 'done');
+          }
+        } else if (
+          input.eventKind === 'issue' &&
+          input.action === 'reopened' &&
+          binding.inbound_reopen_on_issue_reopened
+        ) {
+          if (task.status === 'done') {
+            desiredStatus = 'todo';
+            desiredColumnId = resolveTaskColumnId(columns, null, 'todo');
           }
         }
 
@@ -1877,6 +2028,280 @@ export const projectGithubAiIssueMatchSource = defineQuery({
   },
 });
 
+export const projectGithubCreateIssue = defineCommand({
+  name: 'projects.github.create_issue',
+  input: zGithubCreateIssueInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: WRITERS,
+  target: (input) => ({ type: 'kernel.task', id: input.taskId }),
+  handler: async (ctx, input): Promise<GithubCreateIssueResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const taskRow = await ctx.trx
+      .selectFrom('ludy_projects.project_task as pt')
+      .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+      .select(['pt.task_id', 't.title', 't.status', 't.checkout_run_id', 't.lock_expires_at'])
+      .where('pt.org_id', '=', ctx.orgId)
+      .where('pt.project_id', '=', project.id)
+      .where('pt.task_id', '=', input.taskId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!taskRow) throw taskNotFound();
+    assertTaskNotCheckedOut(taskRow, ctx.now);
+
+    const binding = await loadBindingView(ctx.trx, ctx.orgId, project.id, false);
+    if (!binding || binding.connectionStatus !== 'active') {
+      throw new DomainError('GITHUB_NOT_CONNECTED', 409, 'Dự án chưa kết nối GitHub đang hoạt động');
+    }
+    if (!binding.githubEnabled || binding.pausedAt !== null) {
+      throw new DomainError('GITHUB_DISABLED', 409, 'Đồng bộ GitHub đang tắt hoặc tạm dừng cho dự án này');
+    }
+    if (binding.repos.length === 0) {
+      throw new DomainError('GITHUB_REPO_NOT_BOUND', 404, 'Dự án chưa gắn kho lưu trữ GitHub nào');
+    }
+
+    let targetRepo = binding.repos[0]!;
+    if (input.repoFullName) {
+      const requested = input.repoFullName.toLowerCase();
+      const matched = binding.repos.find((r) => r.repoFullName.toLowerCase() === requested);
+      if (!matched) {
+        throw new DomainError('GITHUB_REPO_NOT_BOUND', 404, 'Kho lưu trữ này chưa được gắn vào dự án');
+      }
+      targetRepo = matched;
+    } else if (binding.repos.length > 1) {
+      throw new DomainError('GITHUB_REPO_REQUIRED', 400, 'Vui lòng chọn kho lưu trữ GitHub đích trước khi tạo issue');
+    }
+
+    const existingIssue = await ctx.trx
+      .selectFrom('ludy_projects.github_task_link')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('task_id', '=', taskRow.task_id)
+      .where('kind', '=', 'issue')
+      .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${targetRepo.repoFullName})`)
+      .executeTakeFirst();
+
+    if (existingIssue) {
+      return {
+        queued: false,
+        alreadyLinked: true,
+        existingLink: toLinkView(existingIssue),
+        repoFullName: targetRepo.repoFullName,
+        title: taskRow.title,
+      };
+    }
+
+    const includeDescription = input.includeDescription !== false;
+    ctx.audit({
+      projectId: project.id,
+      taskId: taskRow.task_id,
+      repoId: targetRepo.id,
+      includeDescription,
+    });
+    await ctx.emit('projects.github.create_issue_requested', {
+      projectId: project.id,
+      taskId: taskRow.task_id,
+      repoId: targetRepo.id,
+      includeDescription,
+    });
+
+    return {
+      queued: true,
+      alreadyLinked: false,
+      existingLink: null,
+      repoFullName: targetRepo.repoFullName,
+      title: taskRow.title,
+    };
+  },
+});
+
+export const projectGithubCreateIssueContext = defineQuery({
+  name: 'projects.github.create_issue_context',
+  input: zGithubCreateIssueContextQueryInput,
+  access: 'system',
+  handler: async (ctx, input): Promise<GithubCreateIssueContextResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới đọc được ngữ cảnh tạo GitHub issue');
+    }
+    const project = await ctx.trx
+      .selectFrom('ludy_projects.project')
+      .select(['id', 'status', 'is_template'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.projectId)
+      .executeTakeFirst();
+    if (!project) {
+      return {
+        projectArchived: true,
+        taskStatus: null,
+        taskTitle: null,
+        taskDescription: null,
+        taskKey: null,
+        binding: null,
+        repoFullName: null,
+        existingIssueLink: null,
+      };
+    }
+
+    const taskRow = await ctx.trx
+      .selectFrom('ludy_projects.project_task as pt')
+      .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+      .select(['t.status', 't.title', 't.description', 'pt.task_number'])
+      .where('pt.org_id', '=', ctx.orgId)
+      .where('pt.project_id', '=', project.id)
+      .where('pt.task_id', '=', input.taskId)
+      .executeTakeFirst();
+
+    const binding = await loadBindingView(ctx.trx, ctx.orgId, project.id, true);
+    const repo = binding?.repos.find((r) => r.id === input.repoId) ?? null;
+    const existingIssue = repo
+      ? await ctx.trx
+          .selectFrom('ludy_projects.github_task_link')
+          .selectAll()
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('task_id', '=', input.taskId)
+          .where('kind', '=', 'issue')
+          .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${repo.repoFullName})`)
+          .executeTakeFirst()
+      : undefined;
+
+    return {
+      projectArchived: project.status === 'archived' || project.is_template,
+      taskStatus: taskRow?.status ?? null,
+      taskTitle: taskRow?.title ?? null,
+      taskDescription: taskRow?.description ?? null,
+      taskKey: binding && taskRow ? formatProjectTaskKey(binding.taskKeyPrefix, taskRow.task_number) : null,
+      binding,
+      repoFullName: repo?.repoFullName ?? null,
+      existingIssueLink: existingIssue ? toLinkView(existingIssue) : null,
+    };
+  },
+});
+
+export const projectGithubRecordCreatedIssue = defineCommand({
+  name: 'projects.github.record_created_issue',
+  input: zGithubRecordCreatedIssueInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'github_task_link', [
+      'org_id',
+      'project_id',
+      'task_id',
+      'repo_full_name',
+      'kind',
+      'external_number',
+      'external_url',
+      'external_title',
+      'external_state',
+      'branch_name',
+      'author_login',
+      'link_source',
+      'closes_task',
+      'hydrating',
+      'tainted',
+      'last_remote_event_at',
+      'last_outbound_state',
+      'last_outbound_at',
+      'review_state',
+      'ci_state',
+      'ci_details_url',
+      'last_check_at',
+      'last_synced_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'kernel.task', id: input.taskId }),
+  handler: async (ctx, input): Promise<GithubRecordCreatedIssueResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới ghi nhận được GitHub issue đã tạo');
+    }
+    const project = await ctx.trx
+      .selectFrom('ludy_projects.project')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.projectId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!project) throw projectNotFound();
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.github_task_link')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('task_id', '=', input.taskId)
+      .where('kind', '=', 'issue')
+      .where('external_number', '=', input.externalNumber)
+      .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${input.repoFullName})`)
+      .executeTakeFirst();
+
+    if (existing) {
+      return { created: false, link: toLinkView(existing) };
+    }
+
+    const remoteTs =
+      input.remoteUpdatedAt && !Number.isNaN(Date.parse(input.remoteUpdatedAt))
+        ? new Date(input.remoteUpdatedAt)
+        : null;
+
+    const saved = await ctx.trx
+      .insertInto('ludy_projects.github_task_link')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        task_id: input.taskId,
+        repo_full_name: input.repoFullName,
+        kind: 'issue',
+        external_number: input.externalNumber,
+        external_url: input.externalUrl,
+        external_title: input.externalTitle,
+        external_state: 'open',
+        branch_name: null,
+        author_login: input.authorLogin ?? null,
+        link_source: 'manual',
+        closes_task: true,
+        hydrating: false,
+        tainted: true,
+        last_remote_event_at: remoteTs ?? ctx.now,
+        last_outbound_state: 'open',
+        last_outbound_at: ctx.now,
+        review_state: null,
+        ci_state: null,
+        ci_details_url: null,
+        last_check_at: null,
+        last_synced_at: ctx.now,
+        created_by: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      projectId: project.id,
+      taskId: input.taskId,
+      externalNumber: saved.external_number,
+      externalTitle: auditValue(GITHUB_TASK_LINK, 'external_title', saved.external_title),
+    });
+    await ctx.emit('projects.github.outbound_synced', {
+      projectId: project.id,
+      taskId: input.taskId,
+      linkId: saved.id,
+      externalState: 'open',
+    });
+
+    return { created: true, link: toLinkView(saved) };
+  },
+});
+
 export const projectGithubCommands = [
   projectGithubBindingSave,
   projectGithubRepoBind,
@@ -1889,6 +2314,8 @@ export const projectGithubCommands = [
   projectGithubOutboundEnqueue,
   projectGithubOutboundEnqueueSystem,
   projectGithubRecordOutbound,
+  projectGithubCreateIssue,
+  projectGithubRecordCreatedIssue,
 ];
 
 export const projectGithubQueries = [
@@ -1896,6 +2323,7 @@ export const projectGithubQueries = [
   projectGithubHookStatus,
   projectGithubLinkPrepare,
   projectGithubOutboundContext,
+  projectGithubCreateIssueContext,
   projectGithubTaskLinks,
   projectGithubSyncLog,
   projectGithubAiPrSummarySource,

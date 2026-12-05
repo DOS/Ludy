@@ -34,6 +34,58 @@ export const GITHUB_HOOK_STANDINGS = ['active', 'stopped', 'none'] as const;
 export type GithubHookStanding = (typeof GITHUB_HOOK_STANDINGS)[number];
 export const zGithubHookStanding = z.enum(GITHUB_HOOK_STANDINGS);
 
+export const GITHUB_REVIEW_STATES = ['pending', 'approved', 'changes_requested', 'commented'] as const;
+export type GithubReviewState = (typeof GITHUB_REVIEW_STATES)[number];
+export const zGithubReviewState = z.enum(GITHUB_REVIEW_STATES);
+
+export const GITHUB_CI_STATES = ['pending', 'success', 'failure', 'neutral'] as const;
+export type GithubCiState = (typeof GITHUB_CI_STATES)[number];
+export const zGithubCiState = z.enum(GITHUB_CI_STATES);
+
+export const GITHUB_CI_DETAILS_URL_MAX = 2048;
+export const GITHUB_CI_DETAILS_URL_PATTERN = /^https:\/\/github\.com\/[^\s]{1,2029}$/;
+
+export function isValidGithubDetailsUrl(rawUrl: string | null | undefined): rawUrl is string {
+  if (!rawUrl || rawUrl.length > GITHUB_CI_DETAILS_URL_MAX) return false;
+  return GITHUB_CI_DETAILS_URL_PATTERN.test(rawUrl);
+}
+
+const BRANCH_ISSUE_TYPE_PREFIX: Readonly<Record<string, 'feat' | 'fix' | 'chore'>> = {
+  bug: 'fix',
+  feature: 'feat',
+  improvement: 'feat',
+  task: 'chore',
+};
+
+export function buildProjectGitBranchName(input: {
+  readonly issueType?: string | null | undefined;
+  readonly taskKey?: string | null | undefined;
+  readonly taskId?: string | null | undefined;
+  readonly title: string;
+}): string {
+  const prefix = (input.issueType ? BRANCH_ISSUE_TYPE_PREFIX[input.issueType] : undefined) ?? 'chore';
+  const asciiTitle = input.title
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .replace(/-+$/g, '');
+  const slug = asciiTitle || 'task';
+  const cleanKey = input.taskKey?.trim().toUpperCase().replace(/[^A-Z0-9-]+/g, '') ?? '';
+  if (cleanKey) {
+    return `${prefix}/${cleanKey}-${slug}`;
+  }
+  const shortId = input.taskId?.trim().toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 8) ?? '';
+  if (shortId) {
+    return `${prefix}/${shortId}-${slug}`;
+  }
+  return `${prefix}/${slug}`;
+}
+
 export function formatProjectTaskKey(
   prefix: string | null | undefined,
   taskNumber: number | null | undefined,
@@ -105,6 +157,7 @@ export const zGithubProjectBindingView = z.object({
   autoLinkBranch: z.boolean(),
   inboundInProgressOnPr: z.boolean(),
   inboundDoneOnMerge: z.boolean(),
+  inboundReopenOnIssueReopened: z.boolean(),
   outboundCloseIssueOnDone: z.boolean(),
   inboundColInProgress: zId.nullable(),
   inboundColInReview: zId.nullable(),
@@ -141,6 +194,7 @@ export const zGithubBindingSaveInput = z.strictObject({
   autoLinkBranch: z.boolean().optional(),
   inboundInProgressOnPr: z.boolean().optional(),
   inboundDoneOnMerge: z.boolean().optional(),
+  inboundReopenOnIssueReopened: z.boolean().optional(),
   outboundCloseIssueOnDone: z.boolean().optional(),
   inboundColInProgress: zId.nullable().optional(),
   inboundColInReview: zId.nullable().optional(),
@@ -214,6 +268,10 @@ export const zGithubTaskLinkView = z.object({
   tainted: z.literal(true),
   lastOutboundState: z.enum(['open', 'closed']).nullable(),
   lastOutboundAt: z.string().nullable(),
+  reviewState: zGithubReviewState.nullable(),
+  ciState: zGithubCiState.nullable(),
+  ciDetailsUrl: z.string().nullable(),
+  lastCheckAt: z.string().nullable(),
   lastSyncedAt: z.string(),
   createdAt: z.string(),
 });
@@ -291,7 +349,7 @@ export const zGithubApplyInboundEventInput = z.strictObject({
   projectId: zId,
   githubRepoId: z.string().regex(/^[1-9][0-9]{0,19}$/).nullable().optional(),
   repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
-  eventKind: z.enum(['issue', 'pull_request', 'push']),
+  eventKind: z.enum(['issue', 'pull_request', 'pull_request_review', 'check_suite', 'push']),
   action: z.string().min(1).max(40),
   replaceLinkId: zId.optional(),
   externalNumber: z.number().int().positive().optional(),
@@ -303,6 +361,17 @@ export const zGithubApplyInboundEventInput = z.strictObject({
   merged: z.boolean().optional(),
   draft: z.boolean().optional(),
   remoteUpdatedAt: z.string().max(64).nullable().optional(),
+  reviewState: zGithubReviewState.optional(),
+  ciState: zGithubCiState.optional(),
+  ciDetailsUrl: z
+    .string()
+    .max(GITHUB_CI_DETAILS_URL_MAX)
+    .refine((v) => isValidGithubDetailsUrl(v), 'must be https://github.com/... URL')
+    .nullable()
+    .optional(),
+  checkAt: z.string().max(64).nullable().optional(),
+  pullRequestNumbers: z.array(z.number().int().positive()).max(30).optional(),
+  headBranch: z.string().trim().min(1).max(255).nullable().optional(),
   matches: z.array(zGithubMatchedTaskInput).max(50),
 });
 export type GithubApplyInboundEventInput = z.infer<typeof zGithubApplyInboundEventInput>;
@@ -509,3 +578,63 @@ export const zGithubIssueMatchRpcResult = z.object({
   cachedOnly: z.boolean(),
 });
 export type GithubIssueMatchRpcResult = z.infer<typeof zGithubIssueMatchRpcResult>;
+
+// Explicit human-confirmed outbound GitHub issue creation (ADR-0065 D3, #6488).
+export const zGithubCreateIssueInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN).optional(),
+  includeDescription: z.boolean().optional(),
+  confirmed: z.literal(true),
+});
+export type GithubCreateIssueInput = z.infer<typeof zGithubCreateIssueInput>;
+
+export const zGithubCreateIssueRpcInput = zGithubCreateIssueInput.extend({
+  idempotencyKey: zId,
+});
+export type GithubCreateIssueRpcInput = z.infer<typeof zGithubCreateIssueRpcInput>;
+
+export const zGithubCreateIssueResult = z.object({
+  queued: z.boolean(),
+  alreadyLinked: z.boolean(),
+  existingLink: zGithubTaskLinkView.nullable(),
+  repoFullName: z.string(),
+  title: z.string(),
+});
+export type GithubCreateIssueResult = z.infer<typeof zGithubCreateIssueResult>;
+
+export const zGithubCreateIssueContextQueryInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+  repoId: zId,
+});
+export type GithubCreateIssueContextQueryInput = z.infer<typeof zGithubCreateIssueContextQueryInput>;
+
+export interface GithubCreateIssueContextResult {
+  projectArchived: boolean;
+  taskStatus: string | null;
+  taskTitle: string | null;
+  taskDescription: string | null;
+  taskKey: string | null;
+  binding: GithubProjectBindingView | null;
+  repoFullName: string | null;
+  existingIssueLink: GithubTaskLinkView | null;
+}
+
+export const zGithubRecordCreatedIssueInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+  repoFullName: z.string().regex(GITHUB_REPO_FULL_NAME_PATTERN),
+  externalNumber: z.number().int().positive(),
+  externalUrl: z.string().regex(GITHUB_ITEM_URL_PATTERN).max(500),
+  externalTitle: z.string().trim().min(1).max(300),
+  authorLogin: z.string().trim().min(1).max(120).nullable().optional(),
+  remoteUpdatedAt: z.string().trim().min(10).max(64).nullable().optional(),
+});
+export type GithubRecordCreatedIssueInput = z.infer<typeof zGithubRecordCreatedIssueInput>;
+
+export const zGithubRecordCreatedIssueResult = z.object({
+  created: z.boolean(),
+  link: zGithubTaskLinkView,
+});
+export type GithubRecordCreatedIssueResult = z.infer<typeof zGithubRecordCreatedIssueResult>;
