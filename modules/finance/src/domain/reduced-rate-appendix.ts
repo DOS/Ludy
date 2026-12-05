@@ -9,13 +9,20 @@
 // asked of the accountant on #61), and [08] is the sum of the rows. Amounts are decimal strings through decimal.js, never JS numbers.
 import { Decimal, money, type Money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
-import type { VatInvoiceView } from '../vat.ts';
+import type { RateAmounts } from './vat-return.ts';
 
 // The rate by the rules and the rate after the reduction, in percent: (5) = (4) x 80% (10% minus 2 points).
 export const STANDARD_RATE_PERCENT = 10;
 export const REDUCED_RATE_PERCENT = 8;
-// The invoice fields the worksheet reads.
-type ReducedRateInvoice = Pick<VatInvoiceView, 'issueDate' | 'series' | 'number' | 'partyName' | 'rates' | 'warnings'>;
+// The invoice fields the worksheet reads (a VatInvoiceView has them; the domain does not import it, domain-pure).
+interface ReducedRateInvoice {
+  issueDate: string;
+  series: string;
+  number: string;
+  partyName: string;
+  rates: readonly RateAmounts[];
+  warnings: readonly string[];
+}
 
 export interface ReducedRateRow {
   no: number;
