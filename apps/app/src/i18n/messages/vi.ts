@@ -28837,8 +28837,9 @@ export const vi = {
       dialogDescription: 'Tạo tệp PDF A4 sạch có sẵn thẻ chữ ký cho Bên A và Bên B khi tắt AI, hoặc nhờ Vy gợi ý điều khoản bổ sung dưới dạng Đề xuất để bạn duyệt.',
       templateKindLabel: 'Loại hợp đồng mẫu',
       kinds: {
-        nda_mutual: 'NDA 2 chiều',
         service_agreement: 'Hợp đồng dịch vụ',
+        office_house_lease: 'Hợp đồng thuê văn phòng / nhà ở',
+        nda_mutual: 'NDA 2 chiều',
         acceptance_minutes: 'Biên bản nghiệm thu',
         liquidation_minutes: 'Biên bản thanh lý',
         freelancer_contract: 'Hợp đồng cộng tác viên',
