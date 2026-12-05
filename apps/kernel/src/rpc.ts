@@ -85,7 +85,7 @@ import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
-import type { MeetingResults, Notes, Transcript } from '@ludy/kernel-contract';
+import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
@@ -96,6 +96,11 @@ import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
 import { wordFollowup, type FollowupAi } from './followup-ai.ts';
 import { wordMeetingReminder, type MeetingReminderAi } from './meeting-reminder-ai.ts';
+import {
+  draftMeetingPortalUpdateWithVy,
+  enrichMeetingPortalUpdateSource,
+  meetingPortalUpdateAi,
+} from './meeting-portal-update-ai.ts';
 import { minutesLink, postMinutesFromClick, saveMinutesChannel, type MinutesChatDeps } from './meeting-chat.ts';
 import { saveMeetingSummaryAsNote } from './notes-meeting-summary.ts';
 import { explainPayrollDiff, explainPayslip, explainSelfPayslip, flagMonth, prepareMonth, type PayrollAi, type PayrollExplainAi, type PayrollReads, type SelfPayrollExplainReads } from './payroll-coworker-ai.ts';
@@ -1059,6 +1064,13 @@ export function createRpcHandler(
   const projectPortalCoworker = projectPortalAi(
     conversationReader?.portalStatusDraft ? { portalStatusDraft: conversationReader.portalStatusDraft.bind(conversationReader) } : null,
     suggestionBudget(),
+  );
+  const meetingPortalUpdateCoworker = meetingPortalUpdateAi(
+    conversationReader?.meetingPortalUpdateDraft
+      ? { meetingPortalUpdateDraft: conversationReader.meetingPortalUpdateDraft.bind(conversationReader) }
+      : null,
+    draftBucket(6, 30),
+    aiPrice,
   );
   const projectRoadmapCoworker = projectRoadmapAi(
     conversationReader
@@ -2868,6 +2880,38 @@ export function createRpcHandler(
           inMeetings(context, (orgId, actor) => {
             const { idempotencyKey, ...rest } = input;
             return runtime.execute('meetings.deal_update.confirm', rest, { actor, orgId, idempotencyKey });
+          }),
+        ),
+      },
+      portalUpdate: {
+        source: os.meetings.portalUpdate.source.handler(({ context, input }) =>
+          inMeetings(context, async (orgId, actor) => {
+            const source = await runtime.query<MeetingPortalUpdateSource>(
+              'meetings.portal_update.source',
+              { meetingId: input.meetingId },
+              { actor, orgId },
+            );
+            return enrichMeetingPortalUpdateSource(meetingPortalUpdateCoworker, source);
+          }),
+        ),
+        draftWithVy: os.meetings.portalUpdate.draftWithVy.handler(({ context, input }) =>
+          inMeetings(context, async (orgId, actor) => {
+            const source = await runtime.query<MeetingPortalUpdateSource>(
+              'meetings.portal_update.source',
+              { meetingId: input.meetingId },
+              { actor, orgId },
+            );
+            const enriched = enrichMeetingPortalUpdateSource(meetingPortalUpdateCoworker, source);
+            return draftMeetingPortalUpdateWithVy(
+              meetingPortalUpdateCoworker,
+              orgId,
+              actor.userId,
+              enriched,
+              {
+                ...(input.portalLinkId === undefined ? {} : { portalLinkId: input.portalLinkId }),
+                ...(input.language === undefined ? {} : { language: input.language }),
+              },
+            );
           }),
         ),
       },

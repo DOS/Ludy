@@ -20,7 +20,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { bankLineKey } from './domain/bank-rule-key.ts';
-import { mappedAccounts, maskAccountNumber } from './account-number.ts';
+import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -55,8 +55,8 @@ export async function learnedParties(
   const accountHits = rows.filter((r) => r.kind === 'account').map((r) => r.party_id);
   // The org's own number says nothing about the other side (a bank prints the holder's own account on fees and interest), so an `account` rule never speaks for it, however it was
   // learned: a rule made before the number was recorded in Settings stops matching (#2484). The `text` rule of the line's words still applies. Asked only when an `account` rule hit,
-  // so a line costs no extra query otherwise, and under the caller's own scope, as learnFromVoucher asks it.
-  const own = accountHits.length > 0 && account !== null && (await mappedAccounts(ctx, account)).length > 0;
+  // so a line costs no extra query otherwise, and org-wide through `accountNumberIsOwn` (#6393) so `le_scope` never hides another entity's own number.
+  const own = accountHits.length > 0 && account !== null && (await accountNumberIsOwn(ctx, account));
   return { text: rows.filter((r) => r.kind === 'text').map((r) => r.party_id), account: own ? [] : accountHits };
 }
 
@@ -79,10 +79,10 @@ export async function learnFromVoucher(
   };
   const key = bankLineKey(input.description);
   const text = key === null ? undefined : await write('text', key);
-  // The org's own account numbers (a bank feed mapping or a number recorded on a bank account) say nothing about the other side (a bank
+  // The org's own account numbers (a bank feed mapping or a number recorded on a bank account, across every legal entity of the org; #6393) say nothing about the other side (a bank
   // prints the holder's own account for fees and interest).
   const own = input.counterpartyAccount
-    ? (await mappedAccounts(ctx, input.counterpartyAccount)).length > 0
+    ? await accountNumberIsOwn(ctx, input.counterpartyAccount)
     : true;
   const account = input.counterpartyAccount && !own ? await write('account', input.counterpartyAccount) : undefined;
   return text || account ? { ...(text ? { text } : {}), ...(account ? { account } : {}) } : null;

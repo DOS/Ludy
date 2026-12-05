@@ -534,6 +534,7 @@ export const EMAIL_LINT_CODES = [
   'ALL_CAPS_SUBJECT',
   'LINK_SHORTENER',
   'MISSING_QC_LABEL',
+  'REMOTE_IMAGE',
 ] as const;
 export type EmailLintCode = (typeof EMAIL_LINT_CODES)[number];
 

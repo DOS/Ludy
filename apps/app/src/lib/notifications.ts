@@ -69,6 +69,11 @@ export function einvoiceConnectionReason(reason: string | undefined): EInvoiceCo
 // Whether a finance.connection_attention notice is about an e-invoice provider connection (its channel provider id is `einvoice_<adapter>`).
 export const isEInvoiceConnectionNotice = (detail: Record<string, string>): boolean => (detail.provider ?? '').startsWith('einvoice_');
 
+// The MISA accounting connections (#6694): their channel provider ids and the product name the notice shows. Only these two ids, no other `accounting_` one; the id picks the product, never a bank feed's or an e-invoice provider's words.
+export const MISA_CONNECTION_PRODUCTS = { accounting_misa_amis: 'MISA AMIS', accounting_misa_asp: 'MISA ASP' } as const;
+export const misaConnectionProduct = (detail: Record<string, string>): (typeof MISA_CONNECTION_PRODUCTS)[keyof typeof MISA_CONNECTION_PRODUCTS] | null =>
+  Object.hasOwn(MISA_CONNECTION_PRODUCTS, detail.provider ?? '') ? MISA_CONNECTION_PRODUCTS[detail.provider as keyof typeof MISA_CONNECTION_PRODUCTS] : null;
+
 // Closed reason codes carried by email.domain_failing (#6612); anything unknown falls back to 'other'.
 export const EMAIL_DOMAIN_FAILING_REASONS = ['dns_unavailable', 'held_elsewhere', 'dns_mismatch'] as const;
 export type EmailDomainFailingReason = (typeof EMAIL_DOMAIN_FAILING_REASONS)[number];
