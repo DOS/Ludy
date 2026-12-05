@@ -3,12 +3,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   CONNECTION_ATTENTION_REASONS,
+  EINVOICE_CONNECTION_REASONS,
   GROUPABLE_KINDS,
   connectionAttentionReason,
+  einvoiceConnectionReason,
   filterNotifications,
   formatRelativeNotificationTime,
   groupNotifications,
   groupSubjectCount,
+  isEInvoiceConnectionNotice,
   isKnownKind,
   kindKey,
   notificationApp,
@@ -93,6 +96,9 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'finance.period_closing', subjectId: null, detail: {} })).toEqual({ to: 'ledger' });
     // The notice of a bank feed connection that needs a person opens Settings > Connections, where it is connected again (#6549; slice 1a wrongly opened the bank screen).
     expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'bank_sepay', reason: 'expired' } })).toEqual({ to: 'connections' });
+    // An e-invoice provider connection that expired opens the same page (#6557), for each of its closed reasons.
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'einvoice_misa', reason: 'credentials_refused' } })).toEqual({ to: 'connections' });
+    expect(notificationTarget({ kind: 'finance.connection_attention', subjectId: id, detail: { provider: 'einvoice_misa', reason: 'owner_left' } })).toEqual({ to: 'connections' });
     expect(notificationTarget({ kind: 'notes.todo_due', subjectId: id, detail: {} })).toEqual({ to: 'myWork' });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: id, detail: {} })).toEqual({ to: 'project', id });
     expect(notificationTarget({ kind: 'projects.weekly_status', subjectId: null, detail: {} })).toEqual({ to: 'projects' });
@@ -348,7 +354,13 @@ describe('the notice of a connection that needs a person (#6549)', () => {
       expect(vi.notifications.text[key], reason).toBeTruthy();
       expect(en.notifications.text[key as keyof typeof en.notifications.text], reason).toBeTruthy();
       expect(connectionAttentionReason(reason)).toBe(reason);
+      // An accountant's copy (they cannot connect a feed again) has its own message too, and it names who can.
+      const accountantKey = `connection_attention_accountant_${reason}` as keyof typeof vi.notifications.text;
+      expect(vi.notifications.text[accountantKey], reason).toMatch(/chủ hoặc quản trị viên/);
+      expect(en.notifications.text[accountantKey as keyof typeof en.notifications.text], reason).toMatch(/owner or an admin/);
     }
+    expect(vi.notifications.text.connection_attention_accountant_other).toMatch(/chủ hoặc quản trị viên/);
+    expect(en.notifications.text.connection_attention_accountant_other).toMatch(/owner or an admin/);
     expect(vi.notifications.text.connection_attention_other).toBeTruthy();
     expect(en.notifications.text.connection_attention_other).toBeTruthy();
     // The button of the new target (#6549) has its label in both locales.
@@ -357,6 +369,43 @@ describe('the notice of a connection that needs a person (#6549)', () => {
     expect(connectionAttentionReason('something_new')).toBe('other');
     expect(connectionAttentionReason(undefined)).toBe('other');
     expect(connectionAttentionReason('')).toBe('other');
+  });
+
+  it('has its own message in both languages for every reason of an e-invoice provider connection, none of them worded as a bank feed (#6557)', () => {
+    for (const reason of EINVOICE_CONNECTION_REASONS) {
+      const key = `connection_attention_einvoice_${reason}` as keyof typeof vi.notifications.text;
+      for (const text of [vi.notifications.text[key], en.notifications.text[key as keyof typeof en.notifications.text]]) {
+        expect(text, reason).toBeTruthy();
+        // Never the bank feed's words, and no dash the owner's rules forbid.
+        expect(text).not.toMatch(/ngân hàng|bank feed|bank/i);
+        expect(text).not.toMatch(/[\u2013\u2014]/);
+      }
+      expect(einvoiceConnectionReason(reason)).toBe(reason);
+    }
+    expect(vi.notifications.text.connection_attention_einvoice_other).toBeTruthy();
+    expect(en.notifications.text.connection_attention_einvoice_other).toBeTruthy();
+    expect(vi.notifications.text.connection_attention_einvoice_other).not.toMatch(/ngân hàng/i);
+    expect(en.notifications.text.connection_attention_einvoice_other).not.toMatch(/bank/i);
+    // An accountant's copy of each (they cannot connect a provider again) is its own message too: it names who can, and it is never worded as a bank feed.
+    for (const reason of [...EINVOICE_CONNECTION_REASONS, 'other'] as const) {
+      const key = `connection_attention_accountant_einvoice_${reason}` as keyof typeof vi.notifications.text;
+      expect(vi.notifications.text[key], reason).toMatch(/chủ hoặc quản trị viên/);
+      expect(en.notifications.text[key as keyof typeof en.notifications.text], reason).toMatch(/owner or an admin/);
+      expect(vi.notifications.text[key]).not.toMatch(/ngân hàng/i);
+      expect(en.notifications.text[key as keyof typeof en.notifications.text]).not.toMatch(/bank/i);
+    }
+    expect(einvoiceConnectionReason('something_new')).toBe('other');
+    expect(einvoiceConnectionReason(undefined)).toBe('other');
+    // The provider id picks the branch: an e-invoice adapter, never a bank feed or a missing id.
+    expect(isEInvoiceConnectionNotice({ provider: 'einvoice_misa', reason: 'credentials_refused' })).toBe(true);
+    expect(isEInvoiceConnectionNotice({ provider: 'einvoice_sandbox', reason: 'expired' })).toBe(true);
+    expect(isEInvoiceConnectionNotice({ provider: 'bank_sepay', reason: 'expired' })).toBe(false);
+    expect(isEInvoiceConnectionNotice({ reason: 'expired' })).toBe(false);
+    // The kind's label is general: it covers every connection of the books.
+    expect(vi.notifications.kinds.finance_connection_attention).not.toMatch(/ngân hàng/i);
+    expect(vi.notifications.detail.titles.finance_connection_attention).not.toMatch(/ngân hàng/i);
+    expect(en.notifications.kinds.finance_connection_attention).not.toMatch(/bank/i);
+    expect(en.notifications.detail.titles.finance_connection_attention).not.toMatch(/bank/i);
   });
 
   it('names the reasons a bank feed can end a pull in, no more and no fewer than the bank feed outcomes and the expiry', () => {

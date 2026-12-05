@@ -37,6 +37,7 @@ import {
   type SealedCaConnectionSecret,
   type SignCaJobBeginResult,
   type SignCaJobRecordResult,
+  type SignCadenceSweepResult,
   type SignFieldForSeal,
   type SignInspectJobData,
   type SignKycInspectJobData,
@@ -784,6 +785,45 @@ export async function sweepSignPreExpiryReminders(deps: SignSweepDeps): Promise<
       totals.suppressedEmails += res.suppressedEmails;
     } catch (error) {
       log.error(`[sign-pre-expiry-remind] org ${row.org_id.slice(0, 8)} failed`, sweepErrorLabel(error));
+    }
+  }
+  return totals;
+}
+
+export type SignCadenceSweepTotals = SignPreExpirySweepTotals;
+
+// ADR-0053 'work': sends configured auto-reminder cadence emails when org_app_on(org_id, 'sign') is true.
+export async function sweepSignCadenceReminders(deps: SignSweepDeps): Promise<SignCadenceSweepTotals> {
+  const log = deps.log ?? console;
+  const { rows: orgs } = await sql<{ org_id: string }>`
+    SELECT org_id
+    FROM ludy_sign.cadence_remind_due_orgs(${SWEEP_ORG_BATCH}, ${deps.now ?? null}::timestamptz)
+    ORDER BY org_id ASC
+  `.execute(deps.workerDb);
+  const totals: SignCadenceSweepTotals = {
+    orgs: 0,
+    envelopes: 0,
+    remindedSigners: 0,
+    queuedEmails: 0,
+    suppressedEmails: 0,
+  };
+  for (const row of orgs) {
+    try {
+      if (!(await deps.runtime.appOn(row.org_id, 'sign', { fresh: true }))) {
+        continue;
+      }
+      const res = await deps.runtime.execute<SignCadenceSweepResult>(
+        'sign.envelope.cadence_remind_sweep',
+        deps.now ? { now: deps.now.toISOString() } : {},
+        { actor: SIGN_ACTOR, orgId: row.org_id },
+      );
+      totals.orgs += 1;
+      totals.envelopes += res.envelopesReminded;
+      totals.remindedSigners += res.remindedSigners;
+      totals.queuedEmails += res.queuedEmails;
+      totals.suppressedEmails += res.suppressedEmails;
+    } catch (error) {
+      log.error(`[sign-cadence-remind] org ${row.org_id.slice(0, 8)} failed`, sweepErrorLabel(error));
     }
   }
   return totals;

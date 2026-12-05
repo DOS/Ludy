@@ -2380,6 +2380,8 @@ export const SIGN_EVENT_TYPES = [
   'in_person_session_started',
   'signer_reminded',
   'signer_pre_expiry_reminded',
+  'signer_auto_reminded',
+  'reminder_schedule_updated',
   'signer_corrected',
   'signer_delegated',
   'signer_viewed',
@@ -2745,6 +2747,7 @@ type Refined = Tables<{
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
+  'ludy_sign.reminder_settings': G.SignReminderSettingsTable;
   'ludy_sign.signer': SignSignerTable;
   'ludy_sign.signing_event': SignSigningEventTable;
   'ludy_sign.template': SignTemplateTable;
