@@ -316,6 +316,7 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
       name: 'Dispatch Project',
     });
 
+    await exec(owner.userId, org.orgId, 'projects.column.init_defaults', { projectId });
     const board = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', { projectId });
     const boardColumns = board.columns ?? [];
     const inProgressCol = boardColumns.find((c) => c.taskStatus === 'in_progress') ?? boardColumns[1]!;
@@ -514,7 +515,7 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
     const { label: chainedLabel } = await exec<ProjectLabelMutateResult>(owner.userId, org.orgId, 'projects.label.create', {
       projectId,
       name: 'Auto-Priority-Chain',
-      colorToken: 'violet',
+      colorToken: 'label-purple',
     });
     const { rule: priorityChainRule } = await exec<{ rule: ProjectAutomationRuleView }>(
       owner.userId,
@@ -664,15 +665,15 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
 
     let wakeEventId = '';
     await withAdmin(async (c) => {
-      const obRows = await c.query<{ id: string; event_type: string; payload: unknown }>(
-        `SELECT id, event_type, payload FROM ludy_kernel.outbox
-         WHERE org_id = $1 AND event_type IN ('projects.automation.webhook_requested', 'projects.automation.wake_requested')`,
+      const obRows = await c.query<{ id: string; type: string; payload: unknown }>(
+        `SELECT id, type, payload FROM ludy_kernel.outbox_event
+         WHERE org_id = $1 AND type IN ('projects.automation.webhook_requested', 'projects.automation.wake_requested')`,
         [org.orgId],
       );
-      expect(obRows.rows.map((r) => r.event_type)).toEqual(
+      expect(obRows.rows.map((r) => r.type)).toEqual(
         expect.arrayContaining(['projects.automation.webhook_requested', 'projects.automation.wake_requested']),
       );
-      const wakeOb = obRows.rows.find((r) => r.event_type === 'projects.automation.wake_requested')!;
+      const wakeOb = obRows.rows.find((r) => r.type === 'projects.automation.wake_requested')!;
       wakeEventId = wakeOb.id;
       const wakeObStr = JSON.stringify(wakeOb.payload);
       expect(wakeObStr).not.toContain('Sensitive Task Title');
@@ -997,9 +998,12 @@ suite('Projects Pro Wave 13 Slice 3: Automations Engine, @Vy Proposals & ID-Only
       actions: [{ type: 'set_priority', priority: 'low' }],
     });
 
-    // Verify AI-off gate reads tenant ai_stopped_at cleanly.
+    // Verify AI-off gate reads module kill switch cleanly.
     await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.tenant SET ai_stopped_at = now() WHERE org_id = $1`, [org.orgId]);
+      await c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'projects', $2)`,
+        [org.orgId, owner.userId],
+      );
     });
     const draftSrc = await query<{ aiStopped: boolean }>(owner.userId, org.orgId, 'projects.automation.draft_source', { projectId });
     expect(draftSrc.aiStopped).toBe(true);
