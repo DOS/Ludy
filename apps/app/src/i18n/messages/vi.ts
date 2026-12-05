@@ -12561,6 +12561,7 @@ export const vi = {
         ALL_CAPS_SUBJECT: 'Tiêu đề viết hoa toàn bộ',
         LINK_SHORTENER: 'Phát hiện liên kết rút gọn',
         MISSING_QC_LABEL: 'Thiếu nhãn [QC] ở đầu tiêu đề',
+        REMOTE_IMAGE: 'Hình tải từ một trang bên ngoài',
       },
     },
   },

@@ -12560,6 +12560,7 @@ export const en = {
         ALL_CAPS_SUBJECT: 'All-caps subject line',
         LINK_SHORTENER: 'Link shortener detected',
         MISSING_QC_LABEL: 'Missing [QC] subject prefix',
+        REMOTE_IMAGE: 'Image loaded from an outside server',
       },
     },
   },
