@@ -668,25 +668,20 @@ suite('learned bank line rules (#2402)', () => {
         commands: [...kernelCommands, ...financeCommands],
         queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
       });
-      await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [org.orgId]));
-      try {
-        const exported: Array<Record<string, unknown>> = [];
-        await workerRuntime.stream(
-          'kernel.org.export.snapshot',
-          { table: 'finance.bank_party_rule' },
-          { actor: { type: 'system', component: 'org-export' }, orgId: org.orgId },
-          async (raw) => {
-            for (const line of (raw as { lines: string[] }).lines) exported.push(JSON.parse(line) as Record<string, unknown>);
-          },
-        );
-        const exportedRule = exported.find((r) => r.id === rule!.id);
-        expect(exportedRule).toBeDefined();
-        expect(exportedRule!.account_mask).toBe('********9911');
-        expect('key_hash' in exportedRule!).toBe(false);
-        expect(JSON.stringify(exported)).not.toContain(digits);
-      } finally {
-        await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1`, [org.orgId]));
-      }
+      const exported: Array<Record<string, unknown>> = [];
+      await workerRuntime.stream(
+        'kernel.org.export.snapshot',
+        { table: 'finance.bank_party_rule' },
+        { actor: { type: 'system', component: 'org-export' }, orgId: org.orgId },
+        async (raw) => {
+          for (const line of (raw as { lines: string[] }).lines) exported.push(JSON.parse(line) as Record<string, unknown>);
+        },
+      );
+      const exportedRule = exported.find((r) => r.id === rule!.id);
+      expect(exportedRule).toBeDefined();
+      expect(exportedRule!.account_mask).toBe('********9911');
+      expect('key_hash' in exportedRule!).toBe(false);
+      expect(JSON.stringify(exported)).not.toContain(digits);
     } finally {
       await workerPool.end();
     }
