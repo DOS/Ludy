@@ -252,6 +252,7 @@ export * from './meeting-hook-body.ts';
 export * from './meeting-zalo-draft.ts';
 export * from './meeting-platform.ts';
 export * from './projects.ts';
+export * from './projects-custom-fields.ts';
 export * from './ads.ts';
 export * from './ads-boost.ts';
 export * from './ads-campaign.ts';

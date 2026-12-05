@@ -26,6 +26,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
+import { validateProjectCustomFieldFilters } from './custom-fields.ts';
 import { READERS, assertNotArchived, loadProject, userOf } from './shared.ts';
 
 const TABLES = projectsManifest.tables;
@@ -162,6 +163,10 @@ async function validateSavedViewFilters(
     if (!cycle) {
       throw new DomainError('SAVED_VIEW_INVALID', 422, 'Bộ lọc chứa chu kỳ không thuộc dự án này');
     }
+  }
+
+  if (filters.customFields !== undefined && filters.customFields.length > 0) {
+    await validateProjectCustomFieldFilters(ctx.trx, ctx.orgId, projectId, filters.customFields);
   }
 }
 

@@ -567,6 +567,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'portal_update',
           'project',
           'project_column',
+          'project_custom_field',
           'project_cycle',
           'project_issue_template',
           'project_label',
@@ -574,6 +575,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_milestone',
           'project_saved_view',
           'project_task',
+          'project_task_field_value',
           'project_task_label',
           'project_triage_item',
           'roadmap_board',
@@ -883,6 +885,40 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         [orgId, privateProjectId, targetUid],
       );
       expect(insSavedView).toMatchObject({ ok: false, code: '42501' });
+      const insCustomField = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_custom_field (org_id, project_id, key, name, field_type, position) VALUES ($1, $2, 'hijack_cf', 'Hijack CF', 'text', 0)`,
+        [orgId, privateProjectId],
+      );
+      expect(insCustomField).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_custom_field SET name = 'Hijacked CF' WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.project_custom_field WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_task_field_value SET text_value = 'Hijacked' WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.project_task_field_value WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
       expect(
         await attemptSql(
           actor,

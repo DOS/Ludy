@@ -19,6 +19,7 @@ import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { ProjectDependencies, shouldConfirmBlockedStatusMove, splitTaskDependencies } from '../components/project-dependencies.tsx';
+import { ProjectTaskCustomFieldsSection } from '../components/project-custom-fields-dialog.tsx';
 import { ProjectSubIssuesSection } from '../components/project-sub-issues.tsx';
 import { ProjectTaskAttachmentsSection } from '../components/project-task-attachments.tsx';
 import { TaskChecklistBadge, TaskChecklistSection } from '../components/task-checklist.tsx';
@@ -550,6 +551,12 @@ export function TaskDetailPage() {
             projectId={resolvedProjectId}
             taskId={task.id}
             taskTitle={task.title}
+            canWrite={perms.tasks && !task.checkedOut}
+          />
+          <ProjectTaskCustomFieldsSection
+            slug={slug}
+            projectId={resolvedProjectId}
+            taskId={task.id}
             canWrite={perms.tasks && !task.checkedOut}
           />
         </>

@@ -4,6 +4,10 @@
 // strict per-task allowlists with optional clientTitle / clientSummary overrides,
 // optional email OTP verification, opt-in tainted client feedback, and published status updates.
 import { z } from 'zod';
+import {
+  PROJECT_CUSTOM_FIELDS_MAX,
+  zProjectPortalPublicCustomField,
+} from './projects-custom-fields.ts';
 import { zId, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -96,6 +100,7 @@ export const zProjectPortalPublicTask = z.strictObject({
   summary: z.string().max(PROJECT_PORTAL_TASK_SUMMARY_MAX).nullable(),
   status: zTaskStatus,
   due: z.string().nullable(),
+  customFields: z.array(zProjectPortalPublicCustomField).max(PROJECT_CUSTOM_FIELDS_MAX).optional(),
 });
 export type ProjectPortalPublicTask = z.infer<typeof zProjectPortalPublicTask>;
 

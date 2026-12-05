@@ -337,6 +337,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
   'ludy_projects.project': ProjectsProjectTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
+  'ludy_projects.project_custom_field': ProjectsProjectCustomFieldTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
@@ -346,6 +347,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
+  'ludy_projects.project_task_field_value': ProjectsProjectTaskFieldValueTable;
   'ludy_projects.project_task_label': ProjectsProjectTaskLabelTable;
   'ludy_projects.project_triage_item': ProjectsProjectTriageItemTable;
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
@@ -5601,6 +5603,24 @@ export interface ProjectsProjectColumnTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_custom_field */
+export interface ProjectsProjectCustomFieldTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  key: ColumnType<string, string, NotGranted>;
+  name: string;
+  field_type: ColumnType<string, string, NotGranted>;
+  options: ColumnType<unknown | null, string | null | undefined, string | null>;
+  show_on_card: Generated<boolean>;
+  show_in_portal: Generated<boolean>;
+  position: Generated<number>;
+  archived_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_cycle_snapshot */
 export interface ProjectsProjectCycleSnapshotTable {
   org_id: string;
@@ -5731,6 +5751,23 @@ export interface ProjectsProjectTable {
   cycle_duration_weeks: Generated<number>;
   points_enabled: Generated<boolean>;
   visibility: Generated<string>;
+}
+
+/** ludy_projects.project_task_field_value */
+export interface ProjectsProjectTaskFieldValueTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  task_id: ColumnType<string, string, NotGranted>;
+  field_id: ColumnType<string, string, NotGranted>;
+  text_value: ColumnType<string | null, string | null | undefined, string | null>;
+  numeric_value: ColumnType<string | null, string | null | undefined, string | null>;
+  currency_code: ColumnType<string | null, string | null | undefined, string | null>;
+  date_value: ColumnType<string | null, string | null | undefined, string | null>;
+  bool_value: ColumnType<boolean | null, boolean | null | undefined, boolean | null>;
+  option_keys: ColumnType<string[] | null, string[] | null | undefined, string[] | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_task_label */

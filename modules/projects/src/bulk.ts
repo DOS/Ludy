@@ -15,6 +15,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { loadCycle } from './cycles.ts';
+import { applyBulkCustomFieldUpdates } from './custom-fields.ts';
 import { validateProjectLabelIds } from './labels.ts';
 import { validateProjectMilestone } from './milestones.ts';
 import { WRITERS, assertNotArchived, assertTaskNotCheckedOut, loadProject, taskNotFound, userOf, type Trx } from './shared.ts';
@@ -234,6 +235,10 @@ export const projectTaskBulkUpdate = defineCommand({
 
     const projectTaskIds = lockedTasks.map((t) => t.project_task_id);
     await applyBulkLabelChanges(ctx, project.id, projectTaskIds, addLabelIds, removeLabelIds);
+    const customFieldUpdates = input.customFieldUpdates ?? [];
+    if (customFieldUpdates.length > 0) {
+      await applyBulkCustomFieldUpdates(ctx, project.id, sortedTaskIds, customFieldUpdates);
+    }
 
     for (const task of lockedTasks) {
       if (targetColumn !== null && task.status !== targetColumn.task_status) {
@@ -270,6 +275,7 @@ export const projectTaskBulkUpdate = defineCommand({
       ...(input.assigneePositionId !== undefined ? ['assigneePositionId'] : []),
       ...(addLabelIds.length > 0 ? ['addLabelIds'] : []),
       ...(removeLabelIds.length > 0 ? ['removeLabelIds'] : []),
+      ...(customFieldUpdates.length > 0 ? ['customFieldUpdates'] : []),
     ];
 
     ctx.audit({
