@@ -351,8 +351,8 @@ suite('HR Stage 11D recognition, kudos & labor discipline on PostgreSQL 17 (#651
     expect(discDismiss.expungedAfterOn).toBeNull();
 
     // 3. hr.today surfaces upcoming / due Art. 126 expungement alerts (0 LLM)
-    const todayManager = await o.query<{ items: TodayItem[] }>(o.admin, 'hr.today', {});
-    const expungeAlert = todayManager.items.find((it) => it.id === 'discipline-expungement-due');
+    const todayManager = await o.query<TodayItem[]>(o.admin, 'hr.today', {});
+    const expungeAlert = todayManager.find((it) => it.id === 'discipline-expungement-due');
     expect(expungeAlert).toBeDefined();
     expect(expungeAlert?.count).toBeGreaterThanOrEqual(1);
 
@@ -402,7 +402,7 @@ suite('HR Stage 11D recognition, kudos & labor discipline on PostgreSQL 17 (#651
     const clientA = await appPool.connect();
     try {
       await clientA.query('BEGIN');
-      await enterUser(clientA, { userId: o.staffA, orgId: o.orgId, aal: 'aal1' });
+      await enterUser(clientA, o.staffA, o.orgId);
       const rlsA = await clientA.query<{ id: string; entry_kind: string; employee_id: string }>(
         `SELECT id, entry_kind, employee_id FROM ludy_hr.employee_recognition_discipline`,
       );
@@ -411,7 +411,7 @@ suite('HR Stage 11D recognition, kudos & labor discipline on PostgreSQL 17 (#651
       await clientA.query('ROLLBACK');
 
       await clientA.query('BEGIN');
-      await enterUser(clientA, { userId: o.staffA, orgId: o2.orgId, aal: 'aal1' });
+      await enterUser(clientA, o.staffA, o2.orgId);
       const rlsCross = await clientA.query(`SELECT id FROM ludy_hr.employee_recognition_discipline WHERE org_id = $1`, [
         o.orgId,
       ]);
@@ -549,7 +549,33 @@ suite('HR Stage 11D recognition, kudos & labor discipline on PostgreSQL 17 (#651
     );
     expect(Number(purgeCountBefore[0]?.c)).toBeGreaterThan(0);
 
-    await purgeOrg(workerRt, o.orgId, o.owner);
+    const dayMs = 24 * 60 * 60 * 1000;
+    const pClient = await adminPool.connect();
+    try {
+      await pClient.query('BEGIN');
+      await pClient.query('SET LOCAL session_replication_role = replica');
+      await pClient.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o.orgId]);
+      await pClient.query('COMMIT');
+      await pClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}')`,
+        [
+          o.orgId,
+          new Date(Date.now() - 40 * dayMs),
+          o.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+    } finally {
+      pClient.release();
+    }
+
+    const purged = await purgeOrg(workerRt, 30, { ref: o.orgId, reason: 'Stage 11D purge check' });
+    expect(purged.kind).toBe('purged');
     const { rows: purgeCountAfter } = await adminPool.query<{ c: string }>(
       `SELECT count(*)::text AS c FROM ludy_hr.employee_recognition_discipline WHERE org_id = $1`,
       [o.orgId],

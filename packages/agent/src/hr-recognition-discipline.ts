@@ -113,7 +113,7 @@ const OTHER_ALIAS_RE = /(?<![\p{L}\p{N}])(?:P(?:0|[2-9]|\d{2,6})|C\d{1,6}|E\d{1,
 
 // Non-global regexes for .test() to forbid autonomous disciplinary or bonus recommendations.
 const FORBIDDEN_RECOMMEND_EN_RE =
-  /(?<![\p{L}\p{N}])(?:(?:should|must|recommend|suggest|advise|propose)\s{1,4}(?:to\s{1,4})?(?:dismiss|terminate|fire|demote|reprimand|penalize|punish|deduct|withhold|award|grant|pay)|(?:fine|garnish)\s{1,4}(?:wages|salary|pay))(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:(?:should|must|recommends?|recommended|recommending|suggests?|suggested|suggesting|advises?|advised|advising|proposes?|proposed|proposing)\s{1,4}(?:to\s{1,4})?(?:dismiss(?:ing)?|terminat(?:e|ing)|fir(?:e|ing)|demot(?:e|ing)|reprimand(?:ing)?|penali[sz](?:e|ing)|punish(?:ing)?|deduct(?:ing)?|withhold(?:ing)?|award(?:ing)?|grant(?:ing)?|pay(?:ing)?|fin(?:e|ing))|(?:fin(?:e|ing)|garnish(?:ing)?)\s{1,4}(?:wages|salary|pay))(?![\p{L}\p{N}])/iu;
 const FORBIDDEN_RECOMMEND_VI_RE =
   /(?<![\p{L}\p{N}])(?:(?:nên|đề\s{1,4}xuất|khuyến\s{1,4}nghị|tự\s{1,4}động)\s{1,4}(?:xử\s{1,4}lý|phạt|khiển\s{1,4}trách|kéo\s{1,4}dài|cách\s{1,4}chức|sa\s{1,4}thải|thưởng|chi\s{1,4}trả|trừ\s{1,4}lương|cắt\s{1,4}lương)|phạt\s{1,4}tiền|cắt\s{1,4}lương)(?![\p{L}\p{N}])/iu;
 
