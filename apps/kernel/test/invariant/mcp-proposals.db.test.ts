@@ -108,6 +108,8 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'ads.manage.cancel_approved': 'ludy.ads.draft',
       // Step 1 of 2 for #4148: the twin that creates a team task linked to a thread (it runs only from an approved proposal, as the approver, so the task, its event and the assignee agent's wake-up happen outside the sealed write context); the change that adds it is the next PR.
       'kernel.conversation.follow_up_approved': 'ludy.engage.write',
+      // #6576: the twin that books a meeting for a known contact on an event type, run as the approver once approved.
+      'crm.booking.create_approved': 'ludy.engage.write',
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
