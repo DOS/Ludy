@@ -326,10 +326,11 @@ suite('the Ads campaign drafts MCP read: projection, privacy, filters, bounds an
 
     // Plant a media file row and an ad_campaign_request row with prompt canaries.
     hiddenIds.mediaFileId = randomUUID();
+    const fileSha = 'b'.repeat(64);
     await sqlAdmin(
       `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by)
-       VALUES ($1, $2, $3, 'canary/file-6708.jpg', 'canary-file-6708.jpg', 'image/jpeg', 1024, 'upload', $4)`,
-      [orgA, hiddenIds.mediaFileId, 'b'.repeat(64), users.owner],
+       VALUES ($1, $2, $3, $4, 'canary-file-6708.jpg', 'image/jpeg', 1024, 'upload', $5)`,
+      [orgA, hiddenIds.mediaFileId, fileSha, `org/${orgA}/${fileSha}`, users.owner],
     );
     await sqlAdmin(
       `INSERT INTO ludy_ads.ad_campaign_request (org_id, ad_account_id, objective, brief, requested_by)
