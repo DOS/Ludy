@@ -545,8 +545,8 @@ suite('VAT working per month or quarter (#316)', () => {
     expect(before.indicators.find((i: { code: string }) => i.code === '24').amount).toBe('2880000');
     expect(before.paymentChecks).toMatchObject({ vatAtRisk: '1800000', notDeductibleVat: '0', unchecked: 2, suggested25: '2880000' });
     expect(before.paymentChecks.items).toEqual([
-      { documentId: cash.documentId, partyId: expect.any(String), paymentMethod: 'TM', methodKind: 'cash', threshold: '5000000', total: '9900000', vatAmount: '900000', mark: null, suggestedVoucher: null },
-      { documentId: either.documentId, partyId: expect.any(String), paymentMethod: 'TM/CK', methodKind: 'unknown', threshold: '5000000', total: '9900000', vatAmount: '900000', mark: null, suggestedVoucher: null },
+      { documentId: cash.documentId, partyId: expect.any(String), paymentMethod: 'TM', methodKind: 'cash', threshold: '5000000', total: '9900000', vatAmount: '900000', reason: 'single', mark: null, suggestedVoucher: null },
+      { documentId: either.documentId, partyId: expect.any(String), paymentMethod: 'TM/CK', methodKind: 'unknown', threshold: '5000000', total: '9900000', vatAmount: '900000', reason: 'single', mark: null, suggestedVoucher: null },
     ]);
     const warningsOf = (report: { input: { documents: Array<{ id: string; warnings: string[] }> } }, id: string) => report.input.documents.find((d) => d.id === id)?.warnings;
     expect(warningsOf(before, cash.documentId)).toContain('check_payment');
@@ -598,6 +598,51 @@ suite('VAT working per month or quarter (#316)', () => {
     const refusal = (sql: string, params: unknown[]) => admin((c) => c.query(sql, params).then(() => null, (error: { message: string }) => error.message));
     expect(await refusal(`UPDATE ludy_finance.input_vat_check SET outcome = 'paid_by_bank' WHERE org_id = $1`, [org.orgId])).not.toBeNull();
     expect(await refusal(`DELETE FROM ludy_finance.input_vat_check WHERE org_id = $1`, [org.orgId])).not.toBeNull();
+  });
+
+  // The fixture scaled 2x to 3,600,000 at 10% (VAT 360,000, total 3,960,000): below 5 million individually,
+  // but two from the same seller on the same day reach 7,920,000 >= 5,000,000 (#6646).
+  const mediumPurchase = (number: string, date: string, method: string) =>
+    new TextEncoder().encode(
+      FIXTURE.replace('<SHDon>1234</SHDon>', `<SHDon>${number}</SHDon>`)
+        .replace('<NLap>2026-09-15</NLap>', `<NLap>${date}</NLap>`)
+        .replace('<HTTToan>TM/CK</HTTToan>', `<HTTToan>${method}</HTTToan>`)
+        .replace('<DGia>1000000</DGia><ThTien>1000000</ThTien>', '<DGia>2000000</DGia><ThTien>2000000</ThTien>')
+        .replace('<DGia>500000</DGia><ThTien>1000000</ThTien>', '<DGia>1000000</DGia><ThTien>2000000</ThTien>')
+        .replace('<ThTien>200000</ThTien>', '<ThTien>400000</ThTien>')
+        .replace('<ThTien>1800000</ThTien><TThue>180000</TThue>', '<ThTien>3600000</ThTien><TThue>360000</TThue>')
+        .replace('<TgTCThue>1800000</TgTCThue>', '<TgTCThue>3600000</TgTCThue>')
+        .replace('<TgTThue>180000</TgTThue>', '<TgTThue>360000</TgTThue>')
+        .replace('<TgTTTBSo>1980000</TgTTTBSo>', '<TgTTTBSo>3960000</TgTTTBSo>'),
+    );
+
+  it('flags same-day multi-invoice purchases from one seller totaling >= threshold and allows marking them (#6646)', async () => {
+    const first = await record('3001', '2026-03-15', mediumPurchase('3001', '2026-03-15', 'TM'));
+    const second = await record('3002', '2026-03-15', mediumPurchase('3002', '2026-03-15', 'TM'));
+    // Same seller on a different day: below threshold on its own, not flagged.
+    const otherDay = await record('3003', '2026-03-16', mediumPurchase('3003', '2026-03-16', 'TM'));
+    const owned = await tokenFor(owner);
+    const period = async () => (await rpc('vat/period', await tokenFor(viewer), { period: '2026-03' })).body;
+
+    const before = await period();
+    expect(before.paymentChecks).toMatchObject({ vatAtRisk: '720000', notDeductibleVat: '0', unchecked: 2, suggested25: '1080000' });
+    expect(before.paymentChecks.items).toEqual([
+      { documentId: first.documentId, partyId: expect.any(String), paymentMethod: 'TM', methodKind: 'cash', threshold: '5000000', total: '3960000', vatAmount: '360000', reason: 'same_day_total', mark: null, suggestedVoucher: null },
+      { documentId: second.documentId, partyId: expect.any(String), paymentMethod: 'TM', methodKind: 'cash', threshold: '5000000', total: '3960000', vatAmount: '360000', reason: 'same_day_total', mark: null, suggestedVoucher: null },
+    ]);
+    const warningsOf = (report: { input: { documents: Array<{ id: string; warnings: string[] }> } }, id: string) => report.input.documents.find((d) => d.id === id)?.warnings;
+    expect(warningsOf(before, first.documentId)).toContain('check_payment');
+    expect(warningsOf(before, second.documentId)).toContain('check_payment');
+    expect(warningsOf(before, otherDay.documentId)).not.toContain('check_payment');
+
+    // Marking a same-day flagged invoice succeeds instead of returning NOT_FLAGGED, while the other-day invoice stays refused.
+    expect((await rpc('vat/markPayment', owned, { documentId: first.documentId, outcome: 'not_deductible', note: 'Cùng ngày, trả tiền mặt' })).status).toBe(200);
+    expect((await rpc('vat/markPayment', owned, { documentId: otherDay.documentId, outcome: 'not_deductible' })).body).toMatchObject({ code: 'NOT_FLAGGED' });
+
+    const after = await period();
+    expect(after.paymentChecks).toMatchObject({ vatAtRisk: '720000', notDeductibleVat: '360000', unchecked: 1, suggested25: '720000' });
+    expect(warningsOf(after, first.documentId)).not.toContain('check_payment');
+    expect(warningsOf(after, second.documentId)).toContain('check_payment');
   });
 
   // [22] carried forward from the previous filed return's [43] (#1400). Runs last: it uses May (purchases, VAT

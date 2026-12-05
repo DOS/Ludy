@@ -33,7 +33,7 @@ import { requireConfirmedMarketplaceMap, MARKETPLACE_POSTING_MAPS, type Marketpl
 import { householdTaxRate } from './marketplace-household-tax.ts';
 import { assertSettlementMonthsSameBooks, postingsOf, settlementMonthsFor } from './marketplace-settlement-months.ts';
 import { isEmptyEntry, settlementProposal, type SettlementProposal, type SettlementVatRate } from './marketplace-settlement-posting.ts';
-import { vatRatesOfMonth } from './marketplace-settlement-vat.ts';
+import { reducedRateOutsideDays, vatRatesOfMonth } from './marketplace-settlement-vat.ts';
 import { booksFromRows, entityBooksRows, lockBooks } from './books.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 
@@ -63,6 +63,8 @@ interface Built {
   periodTo: string;
   // One entry for each month of delivery, oldest first (marketplace-settlement-months.ts).
   months: SettlementProposal[];
+  // The months of `months` with an 8% rate on a day outside the reduced-rate period (#6639): a warning for the approver, never a refusal.
+  reducedRateOutsideMonths: string[];
   // The platform's party as linked now, or null before the platform's first posting.
   party: { id: string; name: string; taxCode: string | null } | null;
 }
@@ -121,6 +123,7 @@ async function buildSettlement(ctx: QueryContext, maps: Maps, settlementId: stri
   // nothing to post once the VAT is known (zero net, zero VAT, nothing withheld) is skipped, not refused: pieces at different rates can net to zero while 33311 does not, and that month is kept and posted.
   const vatMemo = new Map<string, SettlementVatRate | null>();
   const proposals: SettlementProposal[] = [];
+  const reducedRateOutsideMonths: string[] = [];
   for (const m of months) {
     const vatRates = await vatRatesOfMonth(ctx, settlement.legal_entity_id, m, vatMemo);
     try {
@@ -130,6 +133,7 @@ async function buildSettlement(ctx: QueryContext, maps: Maps, settlementId: stri
           maps,
         ),
       );
+      if (reducedRateOutsideDays(vatRates).length > 0) reducedRateOutsideMonths.push(m.month);
     } catch (e) {
       if (!isEmptyEntry(e)) throw e;
     }
@@ -163,6 +167,7 @@ async function buildSettlement(ctx: QueryContext, maps: Maps, settlementId: stri
     periodFrom,
     periodTo,
     months: proposals,
+    reducedRateOutsideMonths,
     party: link ? { id: link.id, name: link.name, taxCode: link.tax_code } : null,
   };
 }
@@ -205,6 +210,7 @@ function proposalPayload(built: Built, party: Party = built.party): MarketplaceS
     sellerDiscount: sums((m) => m.sellerDiscount),
     refund: sums((m) => m.refund),
     taxEstimate: taxEstimateOf(built.months),
+    ...(built.reducedRateOutsideMonths.length > 0 ? { reducedRateOutsideMonths: built.reducedRateOutsideMonths } : {}),
   });
 }
 

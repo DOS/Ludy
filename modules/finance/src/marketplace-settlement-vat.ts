@@ -4,6 +4,7 @@
 // marketplaceVatRateAt. No row for a day gives null, which holds the settlement back with words (MARKETPLACE_SETTLEMENT_WAITING_VAT_RATE) instead of posting a guessed rate; method `none` gives no VAT line. No rate is a constant here.
 import type { MarketplaceVatRateRow } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
+import { money, reducedRateApplies } from '@ludy/l10n-vn';
 import { booksFromRows, booksOn, entityBooksRows, type BooksRow } from './books.ts';
 import type { SettlementMonth } from './marketplace-settlement-months.ts';
 import { entryIsEmpty, vatDatesOf, type SettlementVatRate, type SettlementVatRates } from './marketplace-settlement-posting.ts';
@@ -49,6 +50,15 @@ export async function resolveVatRates(ctx: Ctx, entityId: string, days: Iterable
     out[day] = memo.get(key) ?? null;
   }
   return out;
+}
+
+// Whether any of the days has an 8% deduction rate in force while the reduced-rate period (the one table, REDUCED_RATE_PERIODS in @ludy/l10n-vn) does not cover the day (#6639). A warning input only: the rate row is a person's
+// confirmation and is never changed by code. A day with no row (null), the method `none` and any other percent are not 8% and never warn.
+export function reducedRateOutsideDays(rates: SettlementVatRates): string[] {
+  return Object.entries(rates)
+    .filter(([day, rate]) => rate !== null && rate.method === 'deduction' && money(rate.vatPercent).equals(8) && !reducedRateApplies(day))
+    .map(([day]) => day)
+    .sort();
 }
 
 // The rates one month's entry needs, from the days of its pieces.
@@ -114,9 +124,11 @@ export async function offeredMonths(
   months: readonly SettlementMonth[],
   separateReturn: boolean,
   memo: Map<string, SettlementVatRate | null> = new Map(),
-): Promise<{ months: SettlementMonth[]; gaps: string[] }> {
+): Promise<{ months: SettlementMonth[]; gaps: string[]; reducedOutside: string[] }> {
   const kept: SettlementMonth[] = [];
   const gaps: string[] = [];
+  // The kept months with an 8% rate on a day outside the reduced-rate period (#6639), a warning beside the offer.
+  const reducedOutside: string[] = [];
   for (const m of months) {
     const vatRates = await vatRatesOfMonth(ctx, entityId, m, memo);
     if (Object.values(vatRates).some((rate) => rate === null)) {
@@ -125,7 +137,10 @@ export async function offeredMonths(
       continue;
     }
     const withheld = m.lines.some((l) => /[1-9]/.test(l.taxWithheld ?? '0'));
-    if (!entryIsEmpty({ lines: m.lines, date: m.date, vatRates }, separateReturn, withheld)) kept.push(m);
+    if (!entryIsEmpty({ lines: m.lines, date: m.date, vatRates }, separateReturn, withheld)) {
+      kept.push(m);
+      if (reducedRateOutsideDays(vatRates).length > 0) reducedOutside.push(m.month);
+    }
   }
-  return { months: kept, gaps };
+  return { months: kept, gaps, reducedOutside };
 }

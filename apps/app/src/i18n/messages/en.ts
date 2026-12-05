@@ -1241,6 +1241,11 @@ export const en = {
           done: 'The VAT return of this period is marked as filed',
           link: 'Open VAT return',
         },
+        depreciation: {
+          open: 'The depreciation and prepaid cost allocation of this month are not posted',
+          done: 'The depreciation and prepaid cost allocation of this month are posted',
+          link: 'Open Fixed assets',
+        },
         lock: {
           open: 'The period lock does not cover this month',
           done: 'The period lock covers this month',
@@ -5798,6 +5803,7 @@ export const en = {
     monthWaiting: '{count} lines have no delivery day yet',
     waitingDelivery: 'Waiting for the delivery day',
     waitingVatRate: 'Waiting for the VAT rate of {months}.',
+    reducedRateOutside: 'The VAT of {months} is split at 8% on a day outside the reduced-rate period. Check the rate rows before you post.',
     setVatRate: 'Enter the VAT rate',
     askVatRate: 'Ask an owner or admin to enter it.',
     spansBooksSwitch: 'Delivery months span an accounting regime or chart-of-accounts version switch: split the settlement across the switch date before posting.',
@@ -11572,6 +11578,9 @@ export const en = {
       rate: 'Enter a rate from 0 to 100 with at most two decimals.',
     },
     oneRateNote: 'One rate per company. Goods at different rates are not split here; talk to your accountant.',
+    periodEnds: 'The 8% reduced-rate period ends on {endsOn}. Add a row from {nextFrom} with the rate that applies after it, or sales delivered later keep being split at 8%.',
+    periodEnded: 'The 8% reduced-rate period ended on {endsOn}. Sales delivered from {nextFrom} are still split at 8% because no later row exists. Add a row from {nextFrom} with the rate that applies.',
+    periodOutside: 'The newest 8% row starts on {nextFrom}, outside the reduced-rate period, so sales delivered from then are split at 8%. Add a row with the rate that applies.',
   },
   marketplaceConnections: {
     pushHook: {
@@ -13870,10 +13879,11 @@ export const en = {
     },
     payment: {
       title: '{count, plural, one {Non-cash payment check (# invoice)} other {Non-cash payment check (# invoices)}}',
-      hint: 'A purchase invoice of 5 million VND or more, VAT included (20 million for invoices before 1 July 2025), may have its VAT deducted only with proof of a non-cash payment. These are the invoices of the period that do not say they were paid by bank transfer. Mark each one; only the suggested [25] changes, never the books. Your accountant must confirm the threshold and its date.',
+      hint: 'A purchase invoice of 5 million VND or more, VAT included (20 million for invoices before 1 July 2025), including multiple invoices from one seller on the same day that add up to the threshold, may have its VAT deducted only with proof of a non-cash payment. These are the invoices of the period that do not say they were paid by bank transfer. Mark each one; only the suggested [25] changes, never the books. Your accountant must confirm the threshold and its date.',
       empty: 'No invoice of the period needs the check',
       unchecked: 'Not checked',
       outcome: { paid_by_bank: 'Paid by bank', not_deductible: 'Not deductible' },
+      reason: { same_day_total: 'Same day, same seller' },
       withVoucher: 'Bank voucher linked',
       suggestedVoucher: 'Suggested: {code} ({date})',
       methodMissing: 'Not on the invoice',
@@ -22215,7 +22225,10 @@ export const en = {
     duplicate: { found: 'This invoice is already in the Inbox or in the books' },
     // Anomaly flags against the vendor's own history (#2380): Ly's warnings, which never block and are approved one by one.
     anomaly_bank: { changed: "Warning: the receiving bank account differs from last time (before {previous}, now {current}). Confirm it with the vendor before paying." },
-    anomaly_cash: { payrollLimit: 'Warning: {count} people have a net pay of 5,000,000 dong or more but the payment is in cash; a payment of 5 million in one go must be non-cash for the pay to be deductible. Pay by transfer or ask the accountant.' },
+    anomaly_cash: {
+      payrollLimit: 'Warning: {count} people have a net pay of 5,000,000 dong or more but the payment is in cash; a payment of 5 million in one go must be non-cash for the pay to be deductible. Pay by transfer or ask the accountant.',
+      supplierLimit: 'Warning: a cash payment voucher for a supplier or expense of {threshold} or more risks losing input VAT deduction and deductible expense unless paid non-cash; pay by bank transfer or ask the accountant.',
+    },
     anomaly_payroll: { activePayment: 'Warning: this voucher debits payroll payable account {accounts} while this legal entity has a pending or recorded pay-run payment voucher; check that it does not pay the same payroll obligation twice.' },
     anomaly_amount: {
       high: 'Warning: the amount {total} is {ratio} times this vendor\'s usual ({usual}, the median of its last {count} invoices; flagged from 3 times).',
@@ -26354,6 +26367,7 @@ export const en = {
         conversation: 'Let an AI app read one inbox conversation with its messages',
         conversations: 'Let an AI app list the inbox conversations',
         seats: 'Let an AI app read the org chart\'s active seats, by id and title',
+        saved_replies: 'Let an AI app read the saved replies of the inbox',
         about: 'Show an AI app the organization name and its own connection',
         engage_reads_notify: 'Tell, once, a person who connected an AI app earlier that it now also reads the Inbox, bookings and ads',
         grant: {

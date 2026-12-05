@@ -49,6 +49,20 @@ export function reducedRateApplies(date: string): boolean {
   return REDUCED_RATE_PERIODS.some((p) => date >= p.from && date <= p.to);
 }
 
+const dayAfter = (date: string): string => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * The last day of the unbroken run of reduced-rate periods that covers `date` (periods that follow each other day by day count as one run), or null when the reduced rate does not apply on `date`. Read from
+ * REDUCED_RATE_PERIODS, so a period added or corrected there moves it; nothing else holds the end date.
+ */
+export function reducedRateRunEnd(date: string): string | null {
+  const first = REDUCED_RATE_PERIODS.find((p) => date >= p.from && date <= p.to);
+  if (!first) return null;
+  let end = first.to;
+  for (let next = REDUCED_RATE_PERIODS.find((p) => p.from === dayAfter(end)); next; next = REDUCED_RATE_PERIODS.find((p) => p.from === dayAfter(end))) end = next.to;
+  return end;
+}
+
 /**
  * The VAT rates a sales invoice line may carry on a date, as they are written on the invoice: 0, 5 and 10 percent, not subject to tax (KCT) and not declared (KKKNT), and 8% only
  * in a period when the reduced rate applied (REDUCED_RATE_PERIODS). "Another rate" (KHAC) is a person's choice, never a rate to propose.

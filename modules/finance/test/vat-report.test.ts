@@ -399,6 +399,7 @@ describe('loadVatReport mapping parity (#613)', () => {
         threshold: '5000000',
         total: '9900000',
         vatAmount: '900000',
+        reason: 'single',
         mark: null,
         suggestedVoucher: {
           id: voucherId,

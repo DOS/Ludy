@@ -190,6 +190,7 @@ describe('VAT payment proof prefill and picker (#6645)', () => {
     threshold: '5000000',
     total: '13750000',
     vatAmount: '1250000',
+    reason: 'single' as const,
     mark: null,
     suggestedVoucher: suggested,
   };

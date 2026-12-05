@@ -1243,6 +1243,11 @@ export const vi = {
           done: 'Tờ khai thuế GTGT của kỳ này đã được đánh dấu là đã nộp',
           link: 'Mở Tờ khai GTGT',
         },
+        depreciation: {
+          open: 'Chưa ghi khấu hao tài sản cố định và phân bổ chi phí trả trước của tháng này',
+          done: 'Đã ghi khấu hao tài sản cố định và phân bổ chi phí trả trước của tháng này',
+          link: 'Mở Tài sản cố định',
+        },
         lock: {
           open: 'Khóa sổ chưa bao phủ tháng này',
           done: 'Khóa sổ đã bao phủ tháng này',
@@ -5799,6 +5804,7 @@ export const vi = {
     monthWaiting: 'Còn {count} dòng chưa có ngày giao',
     waitingDelivery: 'Chờ ngày giao hàng',
     waitingVatRate: 'Chờ thuế suất GTGT của {months}.',
+    reducedRateOutside: 'Thuế GTGT của {months} đang tách ở mức 8% cho ngày giao nằm ngoài thời gian giảm thuế. Kiểm tra các dòng thuế suất trước khi hạch toán.',
     setVatRate: 'Nhập thuế suất GTGT',
     askVatRate: 'Hãy nhờ chủ sở hữu hoặc quản trị viên nhập.',
     spansBooksSwitch: 'Tháng giao hàng qua ngày chuyển chế độ kế toán hoặc phiên bản hệ thống tài khoản: hãy tách kỳ đối soát qua ngày chuyển trước khi hạch toán.',
@@ -11573,6 +11579,9 @@ export const vi = {
       rate: 'Hãy nhập thuế suất từ 0 đến 100, tối đa hai chữ số thập phân.',
     },
     oneRateNote: 'Mỗi công ty một thuế suất. Hàng có thuế suất khác nhau chưa được tách ở đây; hãy trao đổi với kế toán.',
+    periodEnds: 'Thời gian giảm thuế GTGT 8% kết thúc ngày {endsOn}. Hãy thêm dòng từ {nextFrom} với thuế suất áp dụng sau đó, nếu không hàng giao sau ngày đó vẫn bị tách thuế ở mức 8%.',
+    periodEnded: 'Thời gian giảm thuế GTGT 8% đã kết thúc ngày {endsOn}. Hàng giao từ {nextFrom} vẫn bị tách thuế ở mức 8% vì chưa có dòng sau đó. Hãy thêm dòng từ {nextFrom} với thuế suất áp dụng.',
+    periodOutside: 'Dòng 8% mới nhất bắt đầu từ {nextFrom}, nằm ngoài thời gian giảm thuế, nên hàng giao từ ngày đó vẫn bị tách thuế ở mức 8%. Hãy thêm dòng với thuế suất áp dụng.',
   },
   marketplaceConnections: {
     pushHook: {
@@ -13870,10 +13879,11 @@ export const vi = {
     },
     payment: {
       title: '{count, plural, other {Kiểm tra thanh toán không dùng tiền mặt (# hóa đơn)}}',
-      hint: 'Hóa đơn mua vào từ 5 triệu đồng trở lên (tính cả thuế GTGT; 20 triệu đồng với hóa đơn trước ngày 01/07/2025) chỉ được khấu trừ thuế GTGT khi có chứng từ thanh toán không dùng tiền mặt. Đây là các hóa đơn của kỳ không ghi rõ là đã chuyển khoản. Kế toán đánh dấu từng hóa đơn; chỉ số đề xuất của [25] thay đổi, sổ sách thì không. Ngưỡng và ngày áp dụng cần kế toán xác nhận.',
+      hint: 'Hóa đơn mua vào từ 5 triệu đồng trở lên (tính cả thuế GTGT; 20 triệu đồng với hóa đơn trước ngày 01/07/2025), kể cả trường hợp nhiều hóa đơn của cùng một người bán trong cùng một ngày có tổng từ mức này trở lên, chỉ được khấu trừ thuế GTGT khi có chứng từ thanh toán không dùng tiền mặt. Đây là các hóa đơn của kỳ không ghi rõ là đã chuyển khoản. Kế toán đánh dấu từng hóa đơn; chỉ số đề xuất của [25] thay đổi, sổ sách thì không. Ngưỡng và ngày áp dụng cần kế toán xác nhận.',
       empty: 'Không có hóa đơn nào của kỳ cần kiểm tra',
       unchecked: 'Chưa kiểm tra',
       outcome: { paid_by_bank: 'Đã thanh toán qua ngân hàng', not_deductible: 'Không được khấu trừ' },
+      reason: { same_day_total: 'Cùng ngày, cùng người bán' },
       withVoucher: 'Có giấy báo Nợ',
       suggestedVoucher: 'Gợi ý: {code} ({date})',
       methodMissing: 'Hóa đơn không ghi',
@@ -22219,7 +22229,10 @@ export const vi = {
     duplicate: { found: 'Hóa đơn này đã có trong Inbox hoặc đã ghi sổ' },
     // Anomaly flags against the vendor's own history (#2380): Ly's warnings, which never block and are approved one by one.
     anomaly_bank: { changed: 'Cảnh báo: tài khoản nhận tiền khác lần trước (lần trước {previous}, lần này {current}). Hãy xác nhận với nhà cung cấp trước khi thanh toán.' },
-    anomaly_cash: { payrollLimit: 'Cảnh báo: {count} người có lương thực lĩnh từ 5.000.000 đồng trở lên mà chi bằng tiền mặt; khoản chi từ 5 triệu đồng một lần cần thanh toán không dùng tiền mặt mới được tính chi phí được trừ. Hãy chuyển khoản hoặc hỏi kế toán.' },
+    anomaly_cash: {
+      payrollLimit: 'Cảnh báo: {count} người có lương thực lĩnh từ 5.000.000 đồng trở lên mà chi bằng tiền mặt; khoản chi từ 5 triệu đồng một lần cần thanh toán không dùng tiền mặt mới được tính chi phí được trừ. Hãy chuyển khoản hoặc hỏi kế toán.',
+      supplierLimit: 'Cảnh báo: phiếu chi tiền mặt cho nhà cung cấp hoặc chi phí từ {threshold} trở lên có rủi ro không được khấu trừ thuế GTGT đầu vào và không được tính chi phí được trừ nếu không thanh toán không dùng tiền mặt; hãy chuyển khoản ngân hàng hoặc hỏi kế toán.',
+    },
     anomaly_payroll: { activePayment: 'Cảnh báo: chứng từ chi thẳng vào tài khoản công nợ lương ({accounts}) trong khi pháp nhân đang có chứng từ chi lương theo bảng lương chờ duyệt hoặc đã ghi sổ; hãy kiểm tra để tránh chi trùng nghĩa vụ của bảng lương.' },
     anomaly_amount: {
       high: 'Cảnh báo: số tiền {total} cao gấp {ratio} lần mức thường của nhà cung cấp này ({usual}, trung vị của {count} hóa đơn gần nhất; cảnh báo từ 3 lần).',
@@ -26358,6 +26371,7 @@ export const vi = {
         conversation: 'Cho ứng dụng AI xem một cuộc trò chuyện trong Hộp thư cùng các tin nhắn',
         conversations: 'Cho ứng dụng AI xem danh sách cuộc trò chuyện trong Hộp thư',
         seats: 'Cho ứng dụng AI xem các vị trí đang hoạt động trong sơ đồ tổ chức, theo mã và tên',
+        saved_replies: 'Cho ứng dụng AI xem các câu trả lời mẫu của hộp thư',
         about: 'Cho ứng dụng AI xem tên tổ chức và quyền kết nối của nó',
         engage_reads_notify: 'Báo một lần cho người đã kết nối ứng dụng AI từ trước rằng ứng dụng đó nay còn đọc được Hộp thư, lịch hẹn và quảng cáo',
         grant: {

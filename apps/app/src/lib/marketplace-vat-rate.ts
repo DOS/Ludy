@@ -2,6 +2,7 @@
 // The VAT rate card of marketplace sales in Settings (#4303 S3a): what the screen works out from the rows the API returns. The server decides every rule (order, locked periods, all-or-none rows); these only
 // choose what to offer. A rate is data the person confirms, so the suggested schedule is applied only by one explicit click and never on its own.
 import type { MarketplaceVatRateRow } from '@ludy/kernel-contract';
+import { reducedRateRunEnd } from '@ludy/l10n-vn';
 
 // The schedule the law sets today, offered once for an entity with no row yet (Resolution 204/2025/QH15: 8% for goods and services in 2026, back to 10% from 2027). It is a suggestion shown to a person, not a
 // rule the posting reads: the posting reads only rows a person saved.
@@ -31,6 +32,20 @@ export const rowInForce = (rows: readonly MarketplaceVatRateRow[], today: string
   let found: MarketplaceVatRateRow | null = null;
   for (const row of rows) if (row.effectiveFrom <= today) found = row;
   return found;
+};
+
+// The hint of #6639: the newest row of the schedule is 8% on the deduction method and no later row exists, so the rate stays 8% after the reduced-rate period ends. `endsOn` is the last day of the reduced-rate
+// period that covers the row's first day, read from the one table in @ludy/l10n-vn (no date is written here), and `nextFrom` the day a row for the rate after it would start. When the row's own first day is
+// inside no reduced-rate period, `endsOn` is null and `nextFrom` is that first day: the 8% already applies outside the period. Null when the newest row is another rate or method. The screen only tells; a
+// row is added by a person (the rate is theirs to confirm).
+export type PeriodEndHint = { endsOn: string | null; nextFrom: string; ended: boolean };
+export const periodEndHint = (entries: readonly MarketplaceVatRateRow[], today: string): PeriodEndHint | null => {
+  const newest = currentSchedule(entries).at(-1);
+  if (!newest || newest.method !== 'deduction' || newest.vatPercent === null || Number(newest.vatPercent) !== 8) return null;
+  const endsOn = reducedRateRunEnd(newest.effectiveFrom);
+  if (endsOn === null) return { endsOn: null, nextFrom: newest.effectiveFrom, ended: true };
+  const nextFrom = new Date(Date.parse(`${endsOn}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  return { endsOn, nextFrom, ended: today > endsOn };
 };
 
 export type DraftRow = { effectiveFrom: string; method: 'deduction' | 'none'; vatPercent: string };

@@ -510,6 +510,36 @@ suite('the posting of a marketplace settlement on PostgreSQL (#2516)', () => {
     expect((await payloadOf(other, (await ask(other, again)).proposalId))?.lines.map((l) => [l.account, l.credit])).toEqual([['131', '0'], ['5111', '1000000'], ['33311', '80000']]);
   });
 
+  it('warns, without blocking, when a lone 8% row splits a month after the reduced-rate period, and stops warning once a 10% row from 2027-01-01 exists (#6639)', async () => {
+    const o = await org();
+    // The seller typed one 8% row by hand: it stays in force for ever. 2026-12-31 is the last reduced-rate day; 2027-01-03 is after it.
+    await setRate(o, [{ from: '2026-03-01', method: 'deduction', percent: '8' }], true);
+    const settlement = await seed(o, 'shopee', '2026-12-20', '2027-01-10', [
+      { sales: '1080000', discount: '0', delivered: '2026-12-31' },
+      { sales: '1080000', discount: '0', delivered: '2027-01-03' },
+    ]);
+    const list = await rt.query<{ settlements: Array<{ months: string[]; waitingVatMonths: string[]; reducedRateOutsideMonths?: string[]; proposalId: string | null }> }>('finance.marketplace.worklist', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(list.settlements[0]).toMatchObject({ months: ['2026-12', '2027-01'], waitingVatMonths: [], reducedRateOutsideMonths: ['2027-01'] });
+    const { proposalId } = await ask(o, settlement);
+    const stored = await payloadOf(o, proposalId);
+    expect(stored?.reducedRateOutsideMonths).toEqual(['2027-01']);
+    // The split itself is unchanged: both months at the row in force (8%). The row is a person's confirmation; nothing here rewrites it.
+    expect(stored?.lines.map((l) => [l.account, l.credit])).toEqual([['131', '0'], ['5111', '1000000'], ['33311', '80000'], ['131', '0'], ['5111', '1000000'], ['33311', '80000']]);
+    // The warning never blocks: the proposal is approved and posts.
+    expect((await approve(o, proposalId)).voucherId).toBeTruthy();
+
+    // A 10% row from 2027-01-01 covers the later month: no warning on the list or on a new proposal.
+    const fixed = await org();
+    await setRate(fixed, [{ from: '2026-03-01', method: 'deduction', percent: '8' }, { from: '2027-01-01', method: 'deduction', percent: '10' }], true);
+    const again = await seed(fixed, 'shopee', '2026-12-20', '2027-01-10', [
+      { sales: '1080000', discount: '0', delivered: '2026-12-31' },
+      { sales: '1100000', discount: '0', delivered: '2027-01-03' },
+    ]);
+    const ok = await rt.query<{ settlements: Array<Record<string, unknown>> }>('finance.marketplace.worklist', {}, { actor: asUser(fixed.owner), orgId: fixed.orgId });
+    expect(ok.settlements[0]).not.toHaveProperty('reducedRateOutsideMonths');
+    expect(await payloadOf(fixed, (await ask(fixed, again)).proposalId)).not.toHaveProperty('reducedRateOutsideMonths');
+  });
+
   it('refuses the approval of a proposal whose rate was corrected after it was made (MARKETPLACE_SETTLEMENT_MISMATCH), writes nothing, and asking again gives the new split', async () => {
     const o = await org();
     await setRate(o, [{ from: '2026-01-01', method: 'deduction', percent: '8' }], true);
