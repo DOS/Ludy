@@ -519,4 +519,135 @@ suite('the public booking page on PostgreSQL (#1318)', () => {
     await setApp(true);
     expect(await bookingView(app, o.slug, 'tu-van', dayRange(day))).not.toBeNull();
   });
+
+  it('lets staff create a confirmed booking on a contact behalf via crm.booking.create and enforces host, role, duplicate, email, slot and org rules (#6613)', async () => {
+    const o = await org();
+    const db = createDb(appPool);
+    const adminUser = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `admin-${randomUUID().slice(0, 8)}@book.test`, name: null });
+    const coHost = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `cohost-${randomUUID().slice(0, 8)}@book.test`, name: null });
+    const otherMember = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `other-${randomUUID().slice(0, 8)}@book.test`, name: null });
+    const viewer = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `viewer-${randomUUID().slice(0, 8)}@book.test`, name: null });
+    await admin((c) =>
+      c.query(
+        "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')",
+        [o.orgId, adminUser, coHost, otherMember, viewer],
+      ),
+    );
+    await app.execute('kernel.calendar.hours.save', { timeZone: VN, windows: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, start: 0, end: 1440 })) }, { actor: asUser(coHost), orgId: o.orgId });
+
+    // A team type led by o.host with coHost as co-host.
+    const teamType = await app.execute<EventType>(
+      'crm.event_type.create',
+      {
+        slug: 'nhom-tu-van',
+        title: 'Tư vấn nhóm',
+        description: null,
+        durationMin: 30,
+        bufferBeforeMin: 0,
+        bufferAfterMin: 0,
+        minNoticeMin: 0,
+        horizonDays: 60,
+        dailyLimit: null,
+        locationKind: 'phone',
+        locationValue: null,
+        hostUserId: o.host,
+        assignment: 'round_robin',
+        coHostUserIds: [coHost],
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+
+    const insertParty = (name: string, over: { email?: string | null; phone?: string | null; duplicateOf?: string | null } = {}) =>
+      admin((c) =>
+        c
+          .query<{ id: string }>(
+            "INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone, duplicate_of) VALUES ($1, $2, 'person', $3, $4, $5) RETURNING id",
+            [o.orgId, name, over.email ?? null, over.phone ?? null, over.duplicateOf ?? null],
+          )
+          .then((r) => r.rows[0]!.id),
+      );
+
+    const contactId = await insertParty('Trần Thị Liên Hệ', { email: 'lienhe@example.test', phone: '0912345678' });
+    const mergedId = await insertParty('Liên hệ trùng', { email: 'merged@example.test', duplicateOf: contactId });
+    const noEmailId = await insertParty('Liên hệ thiếu email', { phone: '0987654321' });
+    const day = bookableDay();
+
+    // 1. Owner and admin can book any active type; host member can book their own type.
+    const ownerSlot = at(day, 540);
+    const ownerCreated = await app.execute<{ bookingId: string; status: string; startsAt: string; endsAt: string }>(
+      'crm.booking.create',
+      { eventTypeId: o.type.id, partyId: contactId, startsAt: ownerSlot, note: 'Đặt hộ qua điện thoại', timeZone: VN },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(ownerCreated).toMatchObject({ status: 'confirmed', startsAt: ownerSlot, endsAt: at(day, 570) });
+
+    const adminSlot = at(day, 600);
+    const adminCreated = await app.execute<{ bookingId: string; status: string }>(
+      'crm.booking.create',
+      { eventTypeId: o.type.id, partyId: contactId, startsAt: adminSlot },
+      { actor: asUser(adminUser), orgId: o.orgId },
+    );
+    expect(adminCreated.status).toBe('confirmed');
+
+    const hostSlot = at(day, 660);
+    const hostCreated = await app.execute<{ bookingId: string; status: string }>(
+      'crm.booking.create',
+      { eventTypeId: o.type.id, partyId: contactId, startsAt: hostSlot },
+      { actor: asUser(o.host), orgId: o.orgId },
+    );
+    expect(hostCreated.status).toBe('confirmed');
+
+    // Confirmation mail queued to visitor and scheduled outbox event emitted.
+    const mails = await admin((c) =>
+      c.query<{ recipient: string; to_address: string }>(
+        "SELECT payload ->> 'recipient' AS recipient, to_address FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'crm.booking.confirmed' AND source_id = $2",
+        [o.orgId, ownerCreated.bookingId],
+      ),
+    );
+    expect(mails.rows).toEqual([{ recipient: 'visitor', to_address: 'lienhe@example.test' }]);
+    const sched = await admin((c) =>
+      c.query<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'crm.booking.scheduled' AND payload ->> 'booking_id' = $2", [o.orgId, ownerCreated.bookingId]),
+    );
+    expect(sched.rows[0]?.n).toBe(1);
+
+    // 2. Non-host member, co-host member, and viewer are refused 403.
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: o.type.id, partyId: contactId, startsAt: at(day, 720) }, { actor: asUser(otherMember), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_HOST_FORBIDDEN', status: 403 });
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: teamType.id, partyId: contactId, startsAt: at(day, 720) }, { actor: asUser(coHost), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_HOST_FORBIDDEN', status: 403 });
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: o.type.id, partyId: contactId, startsAt: at(day, 720) }, { actor: asUser(viewer), orgId: o.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // 3. Merged duplicate party refused 404; contact without email refused 422.
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: o.type.id, partyId: mergedId, startsAt: at(day, 720) }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: o.type.id, partyId: noEmailId, startsAt: at(day, 720) }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_EMAIL_REQUIRED', status: 422 });
+
+    // 4. Taken slot and inactive type refused 409.
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: o.type.id, partyId: contactId, startsAt: ownerSlot }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_TIME_TAKEN', status: 409 });
+    await app.execute('crm.event_type.set_active', { eventTypeId: o.type.id, active: false }, { actor: asUser(o.owner), orgId: o.orgId });
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: o.type.id, partyId: contactId, startsAt: at(day, 720) }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_TIME_UNAVAILABLE', status: 409 });
+
+    // 5. Cross-org party or event type refused 404.
+    const otherOrg = await org();
+    const otherPartyId = await admin((c) =>
+      c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Khách khác', 'person', 'x@example.test') RETURNING id", [otherOrg.orgId]).then((r) => r.rows[0]!.id),
+    );
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: teamType.id, partyId: otherPartyId, startsAt: at(day, 720) }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+    await expect(
+      app.execute('crm.booking.create', { eventTypeId: otherOrg.type.id, partyId: contactId, startsAt: at(day, 720) }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'EVENT_TYPE_NOT_FOUND', status: 404 });
+  });
 });

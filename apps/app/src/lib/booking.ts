@@ -90,7 +90,7 @@ export const bookingLinkOf = (origin: string, org: string, type: string, dealId?
   `${origin}/-/b/${encodeURIComponent(org)}/${encodeURIComponent(type)}${dealId ? `?deal=${encodeURIComponent(dealId)}` : ''}`;
 
 /** The app's own origin, where the public booking page lives; empty where there is no window (a server render in a test). */
-export const appOrigin = () => (typeof window === 'undefined' ? '' : window.location.origin);
+export const appOrigin = () => (typeof window === 'undefined' ? '' : (window.location?.origin ?? ''));
 
 /** The id of the card in Settings that holds the working hours and the event types: "Cài đặt lịch hẹn" links to it. */
 export const BOOKING_SETTINGS_ID = 'booking-settings';

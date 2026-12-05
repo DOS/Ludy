@@ -235,9 +235,13 @@ describe('CI desktop-build deduplication, CLI flag validation, and binary verifi
 
     expect(workflow).toContain('node apps/desktop/scripts/build-native.mjs --require-win32');
     expect(workflow).toContain('node apps/desktop/scripts/package.mjs --skip-native');
+    expect(workflow).toContain('node apps/desktop/scripts/package.mjs --version 0.1.0 --skip-native');
+    expect(workflow).toContain('node apps/desktop/scripts/package.mjs --version 0.1.1 --skip-native');
+    expect(workflow).not.toContain('Prepare the Squirrel tools');
     expect(workflow).toContain('$exe = "$out/pkg/ludy-desktop-win32-x64/resources/app.asar.unpacked/bin/ludy-wasapi-loopback.exe"');
     expect(workflow).toContain('Test-Path -PathType Leaf "$exe"');
     expect(workflow).toContain('(Get-Item "$exe").Length -gt 0');
+    expect(workflow).toContain("['--list-windows']");
     expect(pkgScript).toContain('parsePackageArgs');
     expect(pkgScript).toContain('verifyPrebuiltNative');
   });
