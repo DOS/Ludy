@@ -173,7 +173,7 @@ async function planFor(ctx: CommandContext, type: string, payload: unknown): Pro
     case 'kernel.channel.expired': {
       const e = z.object({ connection_id: zId, provider: z.string().max(32) }).safeParse(payload);
       // An ad platform's connection is told by the kernel's own notice, which opens the Ads screen (#2219), not Social's channels. A bank feed, an e-invoice provider and a marketplace seller account are
-      // not Social channels either: finance tells the first two itself (finance.connection_attention, #6549, #6557, opening Settings > Connections), so a second notice that opens Social's channels is misleading (#6563).
+      // not Social channels either: finance tells a bank feed itself (finance.connection_attention, #6549, opening Settings > Connections; an e-invoice provider's is the next slice, #6557), so a second notice that opens Social's channels is misleading (#6563).
       if (!e.success || isAdProviderId(e.data.provider) || isGithubProviderId(e.data.provider) || isFinanceProviderId(e.data.provider)) return null;
       return { kind: 'channel_expired', users: await deciders(ctx), postId: null, connectionId: e.data.connection_id, detail: { provider: e.data.provider } };
     }
