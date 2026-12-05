@@ -3,10 +3,10 @@
 // lock covers a month, which items apply, and the checklist built from the counts. The reads themselves are checked in apps/kernel/test/finance-month-close.db.test.ts.
 import { describe, expect, it } from 'vitest';
 import { MONTH_CLOSE_ITEMS } from '@ludy/kernel-contract';
-import { buildMonthClose, lockCovers, monthBounds, monthOver, openKeys, portalPeriods, vatMarkPeriod, type MonthCloseCounts } from '../src/domain/month-close.ts';
+import { buildMonthClose, depreciationOpen, lockCovers, monthBounds, monthOver, openKeys, portalPeriods, vatMarkPeriod, type MonthCloseCounts } from '../src/domain/month-close.ts';
 
 const ENTITY = 'le-1';
-const COUNTS: MonthCloseCounts = { proposals: 3, invoices: { count: 2, period: '2026-10' }, bank: 17, marketplace: 0, stock: true, vat: { period: '2026-10', open: true }, lock: true };
+const COUNTS: MonthCloseCounts = { proposals: 3, invoices: { count: 2, period: '2026-10' }, bank: 17, marketplace: 0, stock: true, vat: { period: '2026-10', open: true }, depreciation: true, lock: true };
 
 describe('monthBounds', () => {
   it('gives the first day, the first day of the next month and the last day, across year ends and leap years', () => {
@@ -79,12 +79,13 @@ describe('buildMonthClose', () => {
       { key: 'marketplace', count: 0, period: null },
       { key: 'stock', count: 1, period: null },
       { key: 'vat', count: 1, period: '2026-10' },
+      { key: 'depreciation', count: 1, period: null },
       { key: 'lock', count: 1, period: null },
     ]);
   });
 
   it('leaves out the items that do not apply, and counts the done yes or no items as 0', () => {
-    const view = buildMonthClose(ENTITY, b, { ...COUNTS, invoices: null, stock: null, vat: { period: '2026-Q4', open: false }, lock: false });
+    const view = buildMonthClose(ENTITY, b, { ...COUNTS, invoices: null, stock: null, vat: { period: '2026-Q4', open: false }, depreciation: null, lock: false });
     expect(view.items.map((i) => i.key)).toEqual(['proposals', 'bank', 'marketplace', 'vat', 'lock']);
     expect(view.items.find((i) => i.key === 'vat')).toEqual({ key: 'vat', count: 0, period: '2026-Q4' });
     expect(view.items.find((i) => i.key === 'lock')?.count).toBe(0);
@@ -98,7 +99,35 @@ describe('buildMonthClose', () => {
   });
 
   it('names the open items, in the fixed order, for the coworker', () => {
-    expect(openKeys(buildMonthClose(ENTITY, b, COUNTS))).toEqual(['proposals', 'invoices', 'bank', 'stock', 'vat', 'lock']);
-    expect(openKeys(buildMonthClose(ENTITY, b, { proposals: 0, invoices: null, bank: 0, marketplace: 0, stock: false, vat: { period: '2026-10', open: false }, lock: false }))).toEqual([]);
+    expect(openKeys(buildMonthClose(ENTITY, b, COUNTS))).toEqual(['proposals', 'invoices', 'bank', 'stock', 'vat', 'depreciation', 'lock']);
+    expect(openKeys(buildMonthClose(ENTITY, b, { proposals: 0, invoices: null, bank: 0, marketplace: 0, stock: false, vat: { period: '2026-10', open: false }, depreciation: false, lock: false }))).toEqual([]);
+  });
+});
+
+describe('the depreciation item (#6643)', () => {
+  const b = monthBounds('2026-10');
+  const asset = (id: string, over: Partial<{ cost: string; startMonth: string; months: number; endedMonth: string | null }> = {}) => ({ id, cost: '12000000', startMonth: '2026-01-01', months: 12, endedMonth: null, ...over });
+
+  it('is a yes or no item placed before the period lock, open as 1 and done as 0, and left out when it does not apply', () => {
+    expect(buildMonthClose(ENTITY, b, COUNTS).items.map((i) => i.key).slice(-2)).toEqual(['depreciation', 'lock']);
+    expect(buildMonthClose(ENTITY, b, { ...COUNTS, depreciation: false }).items.find((i) => i.key === 'depreciation')).toEqual({ key: 'depreciation', count: 0, period: null });
+    expect(buildMonthClose(ENTITY, b, { ...COUNTS, depreciation: null }).items.some((i) => i.key === 'depreciation')).toBe(false);
+  });
+
+  it('is open while an asset has an amount for the month and no depreciation line', () => {
+    expect(depreciationOpen([asset('a')], new Set(), '2026-10-01')).toBe(true);
+    expect(depreciationOpen([asset('a')], new Set(['a|2026-10-01']), '2026-10-01')).toBe(false);
+    // One asset posted, another not: still open. A line of another month does not count.
+    expect(depreciationOpen([asset('a'), asset('b')], new Set(['a|2026-10-01']), '2026-10-01')).toBe(true);
+    expect(depreciationOpen([asset('a')], new Set(['a|2026-09-01']), '2026-10-01')).toBe(true);
+  });
+
+  it('is not held open by an asset with no amount for the month: not started, past its schedule, or stopped before the month', () => {
+    expect(depreciationOpen([asset('a', { startMonth: '2026-11-01' })], new Set(), '2026-10-01')).toBe(false);
+    expect(depreciationOpen([asset('a', { startMonth: '2025-01-01', months: 12 })], new Set(), '2026-10-01')).toBe(false);
+    expect(depreciationOpen([asset('a', { endedMonth: '2026-08-01' })], new Set(), '2026-10-01')).toBe(false);
+    // The month it was stopped in still counts.
+    expect(depreciationOpen([asset('a', { endedMonth: '2026-10-01' })], new Set(), '2026-10-01')).toBe(true);
+    expect(depreciationOpen([], new Set(), '2026-10-01')).toBe(false);
   });
 });

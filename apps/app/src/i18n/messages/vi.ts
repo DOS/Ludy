@@ -1243,6 +1243,11 @@ export const vi = {
           done: 'Tờ khai thuế GTGT của kỳ này đã được đánh dấu là đã nộp',
           link: 'Mở Tờ khai GTGT',
         },
+        depreciation: {
+          open: 'Chưa ghi khấu hao tài sản cố định và phân bổ chi phí trả trước của tháng này',
+          done: 'Đã ghi khấu hao tài sản cố định và phân bổ chi phí trả trước của tháng này',
+          link: 'Mở Tài sản cố định',
+        },
         lock: {
           open: 'Khóa sổ chưa bao phủ tháng này',
           done: 'Khóa sổ đã bao phủ tháng này',

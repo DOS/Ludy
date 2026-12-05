@@ -1241,6 +1241,11 @@ export const en = {
           done: 'The VAT return of this period is marked as filed',
           link: 'Open VAT return',
         },
+        depreciation: {
+          open: 'The depreciation and prepaid cost allocation of this month are not posted',
+          done: 'The depreciation and prepaid cost allocation of this month are posted',
+          link: 'Open Fixed assets',
+        },
         lock: {
           open: 'The period lock does not cover this month',
           done: 'The period lock covers this month',

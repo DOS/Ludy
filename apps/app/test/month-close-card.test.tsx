@@ -81,6 +81,26 @@ describe('the month-close checklist card', () => {
     expect(html).toMatch(/<option[^>]*value="2026-10"[^>]*selected|selected[^>]*value="2026-10"/);
   });
 
+  it('shows the depreciation item of the month before the period lock, linked to the Fixed assets screen, in both languages (#6643)', async () => {
+    const withAssets: MonthClose = { ...CHECKLIST, items: [item('proposals', 0), item('depreciation', 1), item('lock', 1)] };
+    const en = await render(withAssets, NONE('off'), 'en');
+    // The open ones in the fixed order (depreciation comes before the lock), the done one last.
+    expect(rowKeys(en)).toEqual(['depreciation', 'lock', 'proposals']);
+    expect(en).toContain('The depreciation and prepaid cost allocation of this month are not posted');
+    expect(hrefs(en)).toEqual(['/o/demo/fixed-assets', '/o/demo/ledger']);
+    expect(en).toContain('Open Fixed assets');
+    // A yes or no item, like the stock close: no number in its status cell.
+    expect(en).not.toContain('data-testid="month-close-count-depreciation"');
+    expect(en).toContain('2 of 3 items are still open.');
+    const vi = await render(withAssets, NONE('off'), 'vi');
+    expect(vi).toContain('Chưa ghi khấu hao tài sản cố định và phân bổ chi phí trả trước của tháng này');
+    expect(vi).toContain('Mở Tài sản cố định');
+    // Done: the done text, and no link.
+    const done = await render({ ...CHECKLIST, items: [item('depreciation', 0)] }, NONE('off'), 'en');
+    expect(done).toContain('The depreciation and prepaid cost allocation of this month are posted');
+    expect(done).not.toContain('<a ');
+  });
+
   it('shows the same checklist in Vietnamese with full diacritics', async () => {
     const html = await render(CHECKLIST, NONE('off'), 'vi');
     expect(html).toContain('Chốt sổ tháng');

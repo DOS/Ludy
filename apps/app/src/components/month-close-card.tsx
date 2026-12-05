@@ -36,6 +36,8 @@ function ItemLink({ item, month, slug, children }: { item: MonthCloseItem; month
       return <Link to="/o/$slug/stock" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'vat':
       return <Link to="/o/$slug/vat" params={params} search={item.period ? { period: item.period } : {}} className={LINK_CLASS}>{children}</Link>;
+    case 'depreciation':
+      return <Link to="/o/$slug/fixed-assets" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'lock':
       return <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
   }
