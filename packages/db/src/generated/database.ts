@@ -792,7 +792,7 @@ export interface CrmDealTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
-  ai_grant_id: ColumnType<string | null, string | null | undefined, NotGranted>;
+  ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.event_type */

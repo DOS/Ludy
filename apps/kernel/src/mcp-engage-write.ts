@@ -177,10 +177,11 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
     }),
     tool({
       name: 'ludy_deal_update',
+      overwrites: true,
       module: 'crm',
       scope: ENGAGE,
       title: 'Edit a deal you made',
-      description: `Edits ONE deal that this very connection created with ludy_deal_create, while it is still open: the title, the amount as a decimal string in VND (up to two decimals) and the expected close day (a date, or null to clear it); a field you leave out keeps its value, and at least one must be named. Send the version you read: a deal someone changed since is refused (STALE_VERSION), read it again. It does not touch the customer, the owner or the stage (use ludy_deal_move for a stage), and it refuses a deal a person or another connection made (DEAL_NOT_EDITABLE) and a closed deal (DEAL_CLOSED). Editing closes the deal's open next step, as a person's edit does. The title is text from you, so the deal stays marked as an AI's and not trusted. ${LIMIT}${NEVER}`,
+      description: `Edits ONE deal that this very connection created with ludy_deal_create, while it is still open: the title, the amount as a decimal string in VND (up to two decimals) and the expected close day (a date, or null to clear it); a field you leave out keeps its value, and at least one must be named. Send the version you read: a deal someone changed since is refused (STALE_VERSION), read it again. It does not touch the customer, the owner or the stage (use ludy_deal_move for a stage), and it refuses a deal a person or another connection made (DEAL_NOT_EDITABLE) and a closed deal (DEAL_CLOSED). Editing closes the deal's open next step, as a person's edit does. The title is text from you, so the deal stays marked as an AI's and not trusted. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpDealUpdate,
       outputSchema: dealSchema,
       project: dealOut,
