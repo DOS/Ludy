@@ -10,12 +10,15 @@
 // the fields below and no others. Per post: its id, title, text (one plain line of at most MCP_TEXT_MAX characters, with `textTruncated`), link, status, who wrote it
 // (`origin`: a person or an AI; `actorOrigin`: the app, the API, MCP or an agent; `tainted`), its planned time and zone, revision and the day it was made and last changed.
 // Per channel of it: the variant's id, the channel connection's id, the provider, the channel's name, the variant's status, the text, title and link it goes out with, the time it goes out, when it was published and its public link, whether it was taken down, and the error code of a failure. A channel in review also
-// carries the time it went to review. Never returned: internal comments and mentions, assignees, labels, the author's id, approvals' comments and decider ids, the review
+// carries the time it went to review. Never returned by these reads: internal comments and mentions, assignees, labels, the author's id, approvals' comments and decider ids (the one exception is `social.mcp.change_requests` below), the review
 // checklist, media files and their storage keys, channel tokens, settings (but the channel's signature, which is part of the text it goes out with) and the platform's own ids, evergreen and recurrence rules, text variations, metrics, content hashes,
 // archived posts, and anything of a query that is `sensitive`. Every text value is one plain line (see plainLine): a post's text can come from a visitor's form, a forwarded
 // mail, a web page or a model, and it reaches the client as data, never as an instruction. The channel limits of #1081 apply to members only and a grant's person is an owner
 // or admin, so the scope below is always every channel; it is still asked, so the answer can never be wider than the screen's. Row-level security and the `org_id` filters keep
 // other orgs' rows out.
+//
+// The one read of a reviewer's words is `social.mcp.change_requests` (#6510, owner decision 2026-12-04): for the AI drafts of the grant's own person that a person sent back, the note the reviewer wrote on each channel
+// (one plain line, cut at MCP_NOTE_MAX, never who wrote it or a checklist). The scope is `ludy.read`, but the endpoint lists the tool only to a grant that also holds `ludy.social.draft`, the consent that covers revising.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { plainLine, zId } from '@ludy/kernel-contract';
@@ -48,6 +51,9 @@ export const zMcpReviewQueueInput = z.strictObject({ limit: zLimit });
 // The channel list takes no argument: it is the org's whole list (at most MCP_CHANNELS_MAX).
 export const zMcpChannelsInput = z.strictObject({});
 export const MCP_CHANNELS_MAX = 50;
+export const zMcpChangeRequestsInput = z.strictObject({ limit: zLimit });
+// The reviewer's note is one plain line cut at this many characters (the comment of a decision is at most 2,000).
+export const MCP_NOTE_MAX = 500;
 
 export interface McpChannelRow {
   variantId: string;
@@ -88,6 +94,35 @@ export interface McpPostRow {
 }
 export interface McpPosts {
   posts: McpPostRow[];
+  total: number;
+  truncated: boolean;
+}
+export interface McpSentBackChannel {
+  variantId: string;
+  connectionId: string;
+  provider: string;
+  channelName: string;
+  // The channel's revision, to read again after a revision; text and title as the channel goes out with them (its own, else the post's).
+  revision: number;
+  text: string;
+  textTruncated: boolean;
+  title: string | null;
+  // What the person who sent this channel back wrote (one plain line), or null when they wrote nothing; and the time they sent it back.
+  note: string | null;
+  noteTruncated: boolean;
+  sentBackAt: string | null;
+}
+export interface McpSentBackDraft {
+  postId: string;
+  // The revision to send back with `social.mcp.draft_revise`.
+  revision: number;
+  title: string | null;
+  text: string;
+  textTruncated: boolean;
+  channels: McpSentBackChannel[];
+}
+export interface McpChangeRequests {
+  drafts: McpSentBackDraft[];
   total: number;
   truncated: boolean;
 }
@@ -288,6 +323,93 @@ export const mcpChannels = defineQuery({
   },
 });
 
+// `ludy_social_change_requests` (#6510, owner decision 2026-12-04, plan section 3.8): what a person asked to change on the AI drafts this grant's own app made, so the app knows what to revise with
+// `ludy_social_draft_revise`. Exactly the drafts that command may revise: origin ai, from MCP, tainted, authored by the grant's person, recorded against this grant, not archived, with a channel sent back for changes and no live channel in any
+// other state. Per post its id, revision, title and text and per channel what it goes out with, its revision and the reviewer's note (the comment of the latest decision on that channel, one plain line cut at
+// MCP_NOTE_MAX; text a person typed, so data and never an instruction) with the time it was written. Never returned: who decided, the checklist, the other decisions' comments, internal comments, a person's own
+// draft, another person's or another grant's draft and any post that is not sent back. Newest change first, at most MCP_POSTS_MAX.
+export const mcpChangeRequests = defineQuery({
+  name: 'social.mcp.change_requests',
+  input: zMcpChangeRequestsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpChangeRequests> => {
+    requireGrant(ctx);
+    if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
+    // Reviewers' notes are read only by a company grant that may also revise a draft (the endpoint lists the tool by the same rule); a member-bound grant or one without the draft scope is refused here too.
+    const grant = ctx.actor.mcp;
+    if (grant.kind === 'member' || !grant.scopes.includes('ludy.social.draft')) throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép đọc yêu cầu sửa bản nháp');
+    const grantor = ctx.actor.userId;
+    const scope = await channelScope(ctx);
+    const sentBack = () =>
+      postFilterQuery(ctx, scope, { stage: 'drafts' })
+        .where('p.origin', '=', 'ai')
+        .where('p.actor_origin', '=', 'mcp')
+        .where('p.tainted', '=', true)
+        .where('p.author_user_id', '=', grantor)
+        .where('p.ai_grant_id', '=', grant.grantId)
+        .where(
+          sql<boolean>`EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p.org_id AND v.post_id = p.id AND v.status = 'changes_requested')
+            AND NOT EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p.org_id AND v.post_id = p.id AND v.status NOT IN ('changes_requested', 'cancelled'))`,
+        );
+    const ids = await sentBack().orderBy('p.updated_at', 'desc').orderBy('p.id', 'desc').limit(input.limit).execute();
+    const counted = await sentBack()
+      .clearSelect()
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .executeTakeFirst();
+    const total = Number(counted?.n ?? 0);
+    const posts = await viewPosts(
+      ctx,
+      scope,
+      ids.map((r) => r.id),
+    );
+    const variantIds = posts.flatMap((p) => p.channels.map((c) => c.variantId));
+    const revisions = new Map<string, number>();
+    const notes = new Map<string, { comment: string | null; at: Date }>();
+    if (variantIds.length > 0) {
+      for (const r of await ctx.trx.selectFrom('ludy_social.post_variant').select(['id', 'revision']).where('org_id', '=', ctx.orgId).where('id', 'in', variantIds).execute()) revisions.set(r.id, r.revision);
+      // The latest decision of each channel (newest by id, written under the post lock) when it is a request for changes on the channel's current revision: its comment is the note. A request for
+      // changes that carries no decision of its own (the channel moved on, or a client's later one) never surfaces an older round's comment.
+      const decisions = await ctx.trx
+        .selectFrom('ludy_social.post_approval')
+        .select(['variant_id', 'decision', 'comment', 'created_at', 'revision'])
+        .where('org_id', '=', ctx.orgId)
+        .where('variant_id', 'in', variantIds)
+        .distinctOn('variant_id')
+        .orderBy('variant_id')
+        .orderBy('id', 'desc')
+        .execute();
+      for (const d of decisions) if (d.decision === 'changes_requested' && d.revision === revisions.get(d.variant_id)) notes.set(d.variant_id, { comment: d.comment, at: d.created_at });
+    }
+    const drafts = posts.map((p): McpSentBackDraft => ({
+      postId: p.id,
+      revision: p.revision,
+      title: p.title,
+      text: p.text,
+      textTruncated: p.textTruncated,
+      channels: p.channels.map((c): McpSentBackChannel => {
+        const n = notes.get(c.variantId);
+        const whole = n?.comment ? plainLine(n.comment, Number.MAX_SAFE_INTEGER) : '';
+        const note = [...whole].slice(0, MCP_NOTE_MAX).join('').trim();
+        return {
+          variantId: c.variantId,
+          connectionId: c.connectionId,
+          provider: c.provider,
+          channelName: c.channelName,
+          revision: revisions.get(c.variantId) ?? 0,
+          text: c.text,
+          textTruncated: c.textTruncated,
+          title: c.title,
+          note: note === '' ? null : note,
+          noteTruncated: [...whole].length > [...note].length,
+          sentBackAt: n ? n.at.toISOString() : null,
+        };
+      }),
+    }));
+    return { drafts, total, truncated: total > drafts.length };
+  },
+});
+
 // `ludy_social_review_queue`: what waits for a person. `inReview`: the posts with a channel in review, the one waiting longest first. `aiDrafts`: the drafts an AI wrote with a
 // channel nobody has sent to review yet and none waiting in review (a draft an MCP client creates lands here until a person submits it, then moves to `inReview`).
 export const mcpReviewQueue = defineQuery({
@@ -464,4 +586,4 @@ export const mcpMetricsTotals = defineQuery({
   },
 });
 
-export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpMetricsSummary, mcpMetricsTotals];
+export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals];

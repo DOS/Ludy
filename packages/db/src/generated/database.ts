@@ -6952,6 +6952,7 @@ export interface SocialPostTable {
   due_soon_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   overdue_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   search_text: ColumnType<string | null, never, never>;
+  ai_grant_id: string | null;
 }
 
 /** ludy_social.post_variant */
