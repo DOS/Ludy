@@ -141,10 +141,10 @@ test('MeetingBotCard confirms in-call notice, updates chunk count, and runs Stop
 
   await test.step('confirming in-call notice unlocks chunk storage and updates status', async () => {
     await card.getByTestId('meeting-bot-confirm-notice').click();
-    expect(confirmNoticeCalls).toBe(1);
     await expect(card.getByTestId('meeting-bot-notice-pending')).toHaveCount(0);
     await expect(card.getByTestId('meeting-bot-notice-confirmed')).toBeVisible();
     await expect(card).toContainText('Số đoạn trực tiếp đang giữ: 2');
+    expect(confirmNoticeCalls).toBe(1);
   });
 
   await test.step('Stop & Delete ConfirmDialog keeps session on Cancel and discards chunks/lines on Confirm', async () => {
@@ -160,8 +160,8 @@ test('MeetingBotCard confirms in-call notice, updates chunk count, and runs Stop
     await card.getByTestId('meeting-bot-stop').click();
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: 'Dừng và xóa', exact: true }).click();
-    expect(stopCalls).toBe(1);
     await expect(card.getByTestId('meeting-bot-stopped-summary')).toContainText('Đã dừng bot. Đã xóa 2 đoạn âm thanh trực tiếp và 1 dòng xem trước.');
+    expect(stopCalls).toBe(1);
     await expect(card.getByTestId('meeting-bot-badge')).toHaveText('Đã dừng');
     await expect(card.getByTestId('meeting-bot-stop')).toHaveCount(0);
   });

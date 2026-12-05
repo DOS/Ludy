@@ -110,17 +110,21 @@ test('the Quyết định tab filters by series, linked deal, and date range, va
        SELECT org_id, 'organization', 'Khách Hàng Hợp Đồng Lớn' FROM o RETURNING org_id, id
      ),
      st AS (
-       SELECT s.org_id, s.id AS stage_id
-       FROM ludy_crm.pipeline_stage s
-       JOIN o USING (org_id)
-       WHERE s.kind = 'open'
-       ORDER BY s.position
+       INSERT INTO ludy_crm.pipeline_stage (org_id, name, kind, position)
+       SELECT o.org_id, 'Mới', 'open', 1 FROM o
+       WHERE NOT EXISTS (SELECT 1 FROM ludy_crm.pipeline_stage s WHERE s.org_id = o.org_id AND s.kind = 'open')
+       RETURNING org_id, id AS stage_id
+     ),
+     st_pick AS (
+       SELECT stage_id FROM st
+       UNION ALL
+       SELECT s.id FROM ludy_crm.pipeline_stage s JOIN o USING (org_id) WHERE s.kind = 'open'
        LIMIT 1
      ),
      d AS (
        INSERT INTO ludy_crm.deal (org_id, id, party_id, title, amount, stage_id, sort_key, created_by, updated_by)
-       SELECT o.org_id, :'dealId'::uuid, p.id, 'Gói Triển Khai Năm', 50000000, st.stage_id, 'a0', o.owner_id, o.owner_id
-       FROM o JOIN p USING (org_id) JOIN st USING (org_id)
+       SELECT o.org_id, :'dealId'::uuid, p.id, 'Gói Triển Khai Năm', 50000000, st_pick.stage_id, 'a0', o.owner_id, o.owner_id
+       FROM o JOIN p USING (org_id) CROSS JOIN st_pick
        RETURNING org_id, id
      )
      INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, deal_id, created_by)

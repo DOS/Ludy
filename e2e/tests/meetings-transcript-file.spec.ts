@@ -178,7 +178,8 @@ test('strict consent policy removes told_at_start and refuses oral consent on tr
   const sheet = page.getByTestId('meetings-settings-sheet');
   await expect(sheet).toBeVisible();
   await sheet.getByLabel('Cách thông báo được chấp nhận').selectOption('strict');
-  await sheet.getByRole('button', { name: 'Lưu', exact: true }).click();
+  const consentCard = sheet.locator('[data-slot="card"]').filter({ has: sheet.getByLabel('Cách thông báo được chấp nhận') });
+  await consentCard.getByRole('button', { name: 'Lưu', exact: true }).click();
   await expect(page.getByText('Đã lưu quy định xác nhận.')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
