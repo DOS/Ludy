@@ -477,39 +477,43 @@ suite('eSign Slice 12a SME starter templates and Vy brief prefill (#6667)', () =
     expect(suggestedKeys).toContain('scopeSummary');
 
     const usageRows = await admin(async (client) => {
-      const r = await client.query<{ feature: string }>(
-        `SELECT feature FROM ludy_kernel.ai_usage WHERE org_id = $1 AND feature = 'sign.contract_draft'`,
+      const r = await client.query<{ feature: string; module: string }>(
+        `SELECT feature, module FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'ai_cost' AND feature = 'sign.contract_draft'`,
         [orgA.orgId],
       );
       return r.rows;
     });
-    expect(usageRows.length).toBeGreaterThanOrEqual(1);
+    expect(usageRows).toEqual([{ feature: 'sign.contract_draft', module: 'sign' }]);
   });
 
   it('refuses starterCatalog, installStarter, and prefillFromBrief when the sign module is switched off for the org', async () => {
-    await admin(async (client) => {
-      await client.query(
-        `INSERT INTO ludy_kernel.org_app (org_id, app_id, enabled, updated_at)
-         VALUES ($1, 'sign', false, now())
-         ON CONFLICT (org_id, app_id) DO UPDATE SET enabled = false, updated_at = now()`,
-        [orgA.orgId],
-      );
+    const asMfa = (who: Account) => ({
+      type: 'user' as const,
+      userId: who.userId,
+      sessionId: who.session,
+      aal: 'aal2' as const,
+      mfaAt: Math.floor(Date.now() / 1000),
     });
+
+    await runtime.execute(
+      'kernel.org.set_app',
+      { module: 'sign', enabled: false },
+      { actor: asMfa(ownerA), orgId: orgA.orgId },
+    );
 
     try {
       const cat = await rpcOn(appAiOff, 'sign/template/starterCatalog', ownerA, undefined);
       const inst = await rpcOn(appAiOff, 'sign/template/installStarter', ownerA, { kind: 'nda_mutual' });
       const pref = await rpcOn(appAiOff, 'sign/drafter/prefillFromBrief', ownerA, { kind: 'nda_mutual' });
-      expect([403, 404]).toContain(cat.status);
-      expect([403, 404]).toContain(inst.status);
-      expect([403, 404]).toContain(pref.status);
+      expect(cat.status).toBe(404);
+      expect(inst.status).toBe(404);
+      expect(pref.status).toBe(404);
     } finally {
-      await admin(async (client) => {
-        await client.query(
-          `UPDATE ludy_kernel.org_app SET enabled = true, updated_at = now() WHERE org_id = $1 AND app_id = 'sign'`,
-          [orgA.orgId],
-        );
-      });
+      await runtime.execute(
+        'kernel.org.set_app',
+        { module: 'sign', enabled: true },
+        { actor: asMfa(ownerA), orgId: orgA.orgId },
+      );
     }
   });
 });
