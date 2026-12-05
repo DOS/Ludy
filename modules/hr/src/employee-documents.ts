@@ -1008,7 +1008,7 @@ export const selfEmployeeDocumentSubmit = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: STAFF_ROLES,
-  target: (input) => (input.documentId ? docTarget({ documentId: input.documentId }) : { type: 'hr.employee_document', id: 'new' }),
+  target: (input) => (input.documentId ? docTarget({ documentId: input.documentId }) : { type: 'hr.employee_document', id: '00000000-0000-0000-0000-000000000000' }),
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_document', [
       'id',
