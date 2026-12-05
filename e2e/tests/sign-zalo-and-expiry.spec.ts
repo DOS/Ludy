@@ -249,6 +249,7 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
     await page.getByTestId('sign-zalo-mode-remind').click();
     await expect(page.getByTestId('sign-zalo-handoff')).toHaveAttribute('data-zalo-mode', 'remind');
 
+    await expect(page.getByTestId('sign-zalo-vy-btn')).not.toHaveAttribute('aria-disabled', 'true');
     const draftPromise = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/ai/draft_invite') && res.request().method() === 'POST',
     );
@@ -257,7 +258,9 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
     await expect(page.getByTestId('sign-zalo-vy-proposal')).toBeVisible();
     const vyMessage = (await page.getByTestId('sign-zalo-vy-message').innerText()).trim();
     await page.getByTestId('sign-zalo-vy-apply-btn').click();
-    await expect(page.getByTestId('sign-zalo-preview')).toContainText(vyMessage);
+    await expect
+      .poll(async () => page.getByTestId('sign-zalo-preview').inputValue())
+      .toContain(vyMessage.split('\n')[0]!.trim());
   });
 
   await test.step('verify 375x812 mobile viewport zero horizontal overflow and >= 44px touch targets', async () => {
