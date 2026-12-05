@@ -3,15 +3,20 @@
 // each line; another reader sees only what was published, with no edit control; nobody else sees an empty box. Rendered on the
 // server from the query cache, with no network.
 import { QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TRANSCRIPT_SEGMENTS_MAX, type Transcript } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
-const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const client = vi.hoisted(() => ({
+  current: null as unknown as import('@tanstack/react-query').QueryClient,
+  correctCalls: [] as unknown[],
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -20,6 +25,15 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'call') {
+          return async (input?: unknown) => {
+            if (path.join('.') === 'meetings.transcript.correct') {
+              client.correctCalls.push(input);
+              return {};
+            }
+            return {};
+          };
+        }
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
@@ -27,7 +41,14 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { MeetingTranscript, clock } = await import('../src/components/meeting-transcript.tsx');
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { MeetingTranscript, TranscriptLine, clock } = await import('../src/components/meeting-transcript.tsx');
 
 const segment = (id: string, startSeconds: number, text: string, over: Partial<Transcript['segments'][number]> = {}) => ({
   id,
@@ -233,5 +254,75 @@ describe('the recorder\'s transcription card (#3033)', () => {
     expect(stopped).toContain(en.meetings.transcript.vy.codes.RUN_CANCELLED);
     expect(stopped).not.toContain(en.meetings.transcript.vy.stopHint);
     expect(withStatus({ state: 'failed', runId: 'r1', errorCode: 'RUN_CANCELLED' }, 'vi')).toContain(viMessages.meetings.transcript.vy.codes.RUN_CANCELLED);
+  });
+});
+
+describe('MeetingTranscript row memoization and hoisted edit mutation (#6546)', () => {
+  const domHarness = createScopedDomHarness(() => {
+    client.correctCalls.length = 0;
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  it('wraps row Line in React.memo', () => {
+    expect((TranscriptLine as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for('react.memo'));
+  });
+
+  it('saves a line correction through the hoisted mutation without per-row hooks', async () => {
+    client.current.clear();
+    client.correctCalls.length = 0;
+    client.current.setQueryData(['meetings', 'transcript', 'get'], {
+      meetingId: 'm1',
+      isRecorder: true,
+      stage: 'draft',
+      segments: [
+        segment('s1', 0, 'Xin chào Crôp'),
+        segment('s2', 12, 'Hẹn gặp lại'),
+      ],
+    });
+    client.current.setQueryData(['meetings', 'transcript', 'status'], { meetingId: 'm1', enabled: false, state: 'none', runId: null, errorCode: null });
+    client.current.setQueryData(['meetings', 'highlight', 'list'], { highlights: [] });
+    client.current.setQueryData(['meetings', 'translation', 'transcriptStatus'], { enabled: false, state: 'none', to: 'en', done: 0, total: 0, remaining: 0, errorCode: null });
+    client.current.setQueryData(['meetings', 'translation', 'transcriptGet'], { meetingId: 'm1', to: 'en', parts: [] });
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client.current}>
+          <IntlProvider locale="en" messages={catalog('en')}>
+            <MeetingTranscript meetingId="m1" />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const editBtn = container.querySelector(`button[aria-label="${en.meetings.transcript.editLine.replace('{time}', '0:00')}"]`);
+    expect(editBtn).not.toBeNull();
+    await act(async () => {
+      editBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    const textarea = container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`);
+    expect(textarea).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+    await act(async () => {
+      setter?.call(textarea, 'Xin chào Ludy');
+      textarea?.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+    });
+
+    const saveBtn = container.querySelectorAll('button').find((b) => b.textContent === en.meetings.transcript.save);
+    expect(saveBtn).toBeDefined();
+    await act(async () => {
+      saveBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    expect(client.correctCalls).toEqual([{ segmentId: 's1', text: 'Xin chào Ludy' }]);
   });
 });

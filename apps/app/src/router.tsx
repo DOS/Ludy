@@ -1,5 +1,5 @@
 import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
-import { Outlet, createRootRoute, createRoute, createRouter, notFound, redirect, type ErrorComponentProps } from '@tanstack/react-router';
+import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, type ErrorComponentProps } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { ScreenTitle } from './components/ui.tsx';
@@ -88,7 +88,6 @@ import { parseVouchersSearch } from './lib/vouchers.ts';
 import { SocialChannelsPage } from './routes/social-channels.tsx';
 import { OAuthCallbackPage } from './routes/social-oauth.tsx';
 import { CalendarOAuthCallbackPage } from './routes/calendar-oauth.tsx';
-import { MeetingPlatformOAuthCallbackPage } from './routes/meeting-platform-oauth.tsx';
 import { MarketplaceOAuthCallbackPage } from './routes/marketplace-oauth.tsx';
 import { SocialComposePage, SocialPostPage } from './routes/social-post.tsx';
 import { SocialSharePage } from './routes/social-share.tsx';
@@ -101,11 +100,6 @@ import { CompaniesPage, ContactsPage } from './routes/contacts.tsx';
 import { DealsPage } from './routes/deals.tsx';
 import { NotesPage } from './routes/notes.tsx';
 import { MyWorkPage } from './routes/my-work.tsx';
-import { MeetingsPage } from './routes/meetings.tsx';
-import { MeetingSamplePage } from './routes/meeting-sample.tsx';
-import { MeetingDetailPage } from './routes/meeting-detail.tsx';
-import { MeetingRecordPage } from './routes/meeting-record.tsx';
-import { MeetingMinutesPage } from './routes/meeting-minutes.tsx';
 import { VatPage } from './routes/vat.tsx';
 import { PortalListPage } from './routes/portal-list.tsx';
 import { VendorsPage } from './routes/vendors.tsx';
@@ -523,7 +517,7 @@ const meetingPlatformOAuthCallbackRoute = createRoute({
     requireInstalledOutside(matches);
     await requireAuth();
   },
-  component: MeetingPlatformOAuthCallbackPage,
+  component: lazyRouteComponent(() => import('./routes/meeting-platform-oauth.tsx'), 'MeetingPlatformOAuthCallbackPage'),
 });
 
 // Where a marketplace's consent page sends the seller back (Lazada, #4238); the authorization remembers its org the same way.
@@ -842,10 +836,10 @@ const notesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'notes', 
 // The member's own to-dos (#1673), with the notes module.
 const myWorkRoute = createRoute({ getParentRoute: () => orgRoute, path: 'my-work', component: MyWorkPage });
 // AI Meeting Notes (#2576), with the meetings module.
-const meetingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'meetings', component: MeetingsPage });
+const meetingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'meetings', component: lazyRouteComponent(() => import('./routes/meetings.tsx'), 'MeetingsPage') });
 // Record a meeting in the app (#2581).
 const meetingRecordRoute = createRoute({ getParentRoute: () => orgRoute, path: 'meetings/record',
-  component: MeetingRecordPage,
+  component: lazyRouteComponent(() => import('./routes/meeting-record.tsx'), 'MeetingRecordPage'),
   // A booking opens this screen prefilled and linked (L1, #2587): its title, its contact and its calendar event. All optional; the ids are checked by the server on save.
   // The member's own calendar list opens it with the title and the cached event (B1, #3165); the server checks the event is theirs.
   validateSearch: (search: Record<string, unknown>): { title?: string; partyId?: string; calendarEventId?: string; agendaId?: string } => ({
@@ -858,12 +852,12 @@ const meetingRecordRoute = createRoute({ getParentRoute: () => orgRoute, path: '
 const meetingSampleRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'meetings/sample',
-  component: MeetingSamplePage,
+  component: lazyRouteComponent(() => import('./routes/meeting-sample.tsx'), 'MeetingSamplePage'),
 });
 const meetingDetailRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'meetings/$id',
-  component: MeetingDetailPage,
+  component: lazyRouteComponent(() => import('./routes/meeting-detail.tsx'), 'MeetingDetailPage'),
   // A search hit opens the transcript at its line (L2, #2589): ?seg= the transcript line to scroll to and mark. Only the shape is checked here; the transcript shows the line only to a reader.
   validateSearch: (search: Record<string, unknown>): { seg?: string } => (typeof search.seg === 'string' && /^[0-9a-f-]{36}$/i.test(search.seg) ? { seg: search.seg.toLowerCase() } : {}),
 });
@@ -876,7 +870,7 @@ const meetingMinutesRoute = createRoute({
     await readOrgApps(params.slug); // these routes do not mount the shell, so nothing else would send a switched-off screen away
     requireInstalledScreen(params.slug, matches);
   },
-  component: MeetingMinutesPage,
+  component: lazyRouteComponent(() => import('./routes/meeting-minutes.tsx'), 'MeetingMinutesPage'),
 });
 // The ad accounts' spend and results, read only, with the ads module (ADR-0040, #2217): ?account= the account shown and
 // ?range= the period. A group of the Social app on the rail.

@@ -2,6 +2,7 @@
 // /o/$slug belongs to exactly one module's manifest and every declared screen is a route, every menu item is a screen
 // of its own module with its label in Vietnamese and English, and a screen of a module the deployment leaves out
 // redirects to the overview, whichever module it is.
+import { readFileSync } from 'node:fs';
 import { APP_IDS, MODULE_CATALOG, MODULE_IDS, MODULE_SCREENS, isKnownModule, type ModuleScreens } from '@ludy/kernel-contract';
 import { createMemoryHistory, createRouter, isNotFound } from '@tanstack/react-router';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -553,5 +554,34 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
     const nine = settingsProblems(Array.from({ length: SETTINGS_BUDGET + 1 }));
     expect(nine).toHaveLength(1);
     expect(nine[0]).toContain('SettingsSection');
+  });
+});
+
+describe('meetings route lazy loading (#6546)', () => {
+  it('lazy-loads all 6 meetings routes with lazyRouteComponent and avoids static route imports', () => {
+    const meetingRouteIds = [
+      '/o/$slug/meetings',
+      '/o/$slug/meetings/record',
+      '/o/$slug/meetings/sample',
+      '/o/$slug/meetings/$id',
+      '/o/$slug/print/meeting-minutes/$id',
+      '/meetings/oauth/$provider/callback',
+    ] as const;
+    for (const id of meetingRouteIds) {
+      const route = router.routesById[id];
+      expect(route, id).toBeDefined();
+      expect(typeof (route.options.component as { preload?: unknown } | undefined)?.preload, id).toBe('function');
+    }
+    const routerSrc = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
+    for (const file of [
+      './routes/meetings.tsx',
+      './routes/meeting-sample.tsx',
+      './routes/meeting-detail.tsx',
+      './routes/meeting-record.tsx',
+      './routes/meeting-minutes.tsx',
+      './routes/meeting-platform-oauth.tsx',
+    ]) {
+      expect(routerSrc).not.toMatch(new RegExp(`from '${file.replaceAll('.', '\\.')}'`));
+    }
   });
 });

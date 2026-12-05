@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MeetingListItem } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
-const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const client = vi.hoisted(() => ({
+  current: null as unknown as import('@tanstack/react-query').QueryClient,
+  fetchedRoutes: [] as string[],
+  resolveQueries: false,
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -20,7 +25,19 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') {
           return (opts?: { input?: unknown }) => ({
             queryKey: opts?.input && Object.keys(opts.input as object).length > 0 ? [...path, opts.input] : path,
-            queryFn: () => Promise.reject(new Error('not fetched')),
+            queryFn: async () => {
+              const route = path.join('.');
+              client.fetchedRoutes.push(route);
+              if (!client.resolveQueries) throw new Error('not fetched');
+              if (route === 'org.get') return { role: 'member', members: [] };
+              if (route === 'meetings.list') return [];
+              if (route === 'meetings.sample.status') return { dismissed: true };
+              if (route === 'meetings.today.facts') return { enabled: false, totalMinutes: 0, items: [] };
+              if (route === 'meetings.agenda.list') return { enabled: false, events: [] };
+              if (route === 'meetingPlatform.recordings') return [];
+              if (route === 'calendar.providers') return [];
+              return {};
+            },
           });
         }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
@@ -51,6 +68,13 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       createElement('a', { href: to.replace('$slug', params?.slug ?? '').replace('$id', params?.id ?? ''), ...rest }, children),
   };
 });
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const { MeetingsPage } = await import('../src/routes/meetings.tsx');
 
@@ -213,5 +237,60 @@ describe('MeetingsPage (#4477)', () => {
     const errHtml = renderPage('en');
     expect(errHtml).toContain('role="alert"');
     expect(errHtml).toContain('Cannot load meetings');
+  });
+});
+
+describe('MeetingsPage lazy today.facts gate (#6546)', () => {
+  const domHarness = createScopedDomHarness(() => {
+    client.resolveQueries = false;
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  it('does not fetch meetings.today.facts on default recorded tab until Today tab is clicked', async () => {
+    client.current.clear();
+    client.fetchedRoutes.length = 0;
+    client.resolveQueries = true;
+
+    const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { search: string } }).location = { search: '' };
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client.current}>
+          <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+            <MeetingsPage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    for (let i = 0; i < 10; i += 1) {
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 2));
+      });
+    }
+
+    expect(client.fetchedRoutes).toContain('meetings.list');
+    expect(client.fetchedRoutes).toContain('meetings.agenda.list');
+    expect(client.fetchedRoutes).not.toContain('meetings.today.facts');
+
+    const todayTab = container.querySelector('[data-testid="meetings-tab-today"]');
+    expect(todayTab).not.toBeNull();
+    await act(async () => {
+      todayTab?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    for (let i = 0; i < 15 && !client.fetchedRoutes.includes('meetings.today.facts'); i += 1) {
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 2));
+      });
+    }
+
+    expect(client.fetchedRoutes).toContain('meetings.today.facts');
   });
 });
