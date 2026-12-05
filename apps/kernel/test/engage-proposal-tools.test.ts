@@ -105,6 +105,11 @@ describe('the reply tool and the saved replies it names (#6609)', () => {
     // The placeholder is refused when the call is made, by the tool's own argument schema.
     expect(reply?.argsSchema.safeParse({ conversationId: '00000000-0000-4000-8000-000000000001', body: 'Chào {tên}', lastSeenSeq: 1 }).success).toBe(false);
     expect(reply?.argsSchema.safeParse({ conversationId: '00000000-0000-4000-8000-000000000001', body: 'Dạ có ạ', lastSeenSeq: 1 }).success).toBe(true);
+    // The private reply twin refuses the placeholder the same way.
+    const privately = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_conversation_reply_privately');
+    const messageId = '00000000-0000-4000-8000-000000000002';
+    expect(privately?.argsSchema.safeParse({ messageId, body: 'Chào {tên}' }).success).toBe(false);
+    expect(privately?.argsSchema.safeParse({ messageId, body: 'Dạ shop nhắn riêng ạ' }).success).toBe(true);
     expect(listed(grant(['ludy.read', 'ludy.engage.write'])).some((t) => t.name === 'ludy_saved_replies')).toBe(true);
     expect(listed(grant(['ludy.read', 'ludy.engage.write'], 'member')).some((t) => t.name === 'ludy_saved_replies')).toBe(false);
     for (const scopes of [['ludy.read'], ['ludy.read', 'ludy.ads.draft']]) expect(listed(grant(scopes)).some((t) => t.name === 'ludy_saved_replies')).toBe(false);

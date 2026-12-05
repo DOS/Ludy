@@ -73,7 +73,7 @@ suite('the Hộp thư proposal twins (#3863)', () => {
     // The placeholder is a pure check on the text: no proposal is made.
     const pending = async () => Number((await h.q<{ n: number }>("SELECT count(*)::int AS n FROM ludy_kernel.proposal WHERE org_id = $1 AND status = 'pending'", [h.orgId])).rows[0]?.n);
     const before = await pending();
-    await expect(propose('Chào {tên}, shop có ship tỉnh ạ')).rejects.toBeDefined();
+    await expect(propose('Chào {tên}, shop có ship tỉnh ạ')).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
     expect(await pending()).toBe(before);
     // The limits of the channel and the last read are the original command's, judged at the approval on what stands then.
     const tooLong = await propose('x'.repeat(2001));

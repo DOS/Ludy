@@ -34,7 +34,8 @@ export const conversationReplyApproved = defineCommand({
 
 export const conversationReplyPrivatelyApproved = defineCommand({
   name: 'kernel.conversation.reply_privately_approved',
-  input: zApprovedCall(conversationReplyPrivately.input),
+  // The same pure placeholder check as the public reply: the original refuses this text too (REPLY_PLACEHOLDER).
+  input: zApprovedCall(conversationReplyPrivately.input.refine((p) => !hasNamePlaceholder(p.body), { path: ['body'], message: 'Câu trả lời còn chỗ trống {tên} chưa điền, hãy viết lại với tên hoặc lời chào chung' })),
   risk: 'R2',
   sideEffect: 'external',
   access: 'proposal',
