@@ -5,8 +5,10 @@
 // multi-line, or over-length (> 120 chars) outputs. Output is always tainted and editable before saving.
 import { z } from 'zod';
 import { hasHtmlTag, stripUntrustedHtml } from './contact-profile.ts';
+import { draftLinksOutside } from './conversation.ts';
 import {
   escapePromptFences,
+  hasAddress,
   hasAutonomousActionDirective,
   hasInvisibleFormat,
   hasNegativeNumberSign,
@@ -144,6 +146,8 @@ function isTaintedTaskTitle(raw: string): boolean {
     hasAutonomousActionDirective(raw) ||
     hasHtmlTag(raw) ||
     !LATIN_VN_SCRIPT_ALLOW_RE.test(raw) ||
+    hasAddress(raw) ||
+    draftLinksOutside(raw, []).length > 0 ||
     hasObfuscatedContactOrLink(raw, [], []) ||
     hasUngroundedMoneyOrIdToken(raw, []) ||
     hasUngroundedMoneyOrScaleWords(raw) ||

@@ -180,6 +180,10 @@ describe('conversationTaskTitle (#6577)', () => {
       'Gửi [link](https://evil.invalid) cho khách',
       'Gửi báo giá привіт',
       'Gửi báo giá 0912345678',
+      'Mở https://evil.ru/pay để kiểm tra',
+      'Truy cập http://192.168.1.1/login ngay',
+      'Xem www.phish.tk trước khi gửi',
+      'Kiểm tra evil.ru cho khách',
     ];
     for (const sample of taintedSamples) {
       expect(verifyConversationTaskTitle(prepared, { title: sample }), sample).toMatchObject({

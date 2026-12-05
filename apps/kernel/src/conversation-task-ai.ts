@@ -105,7 +105,7 @@ export async function suggestConversationTaskTitleWithDy(
       aiState = 'ok';
       title = result.title;
     } else {
-      if (result.messagesCount === 0 && !source.subject && result.code === 'EMPTY') {
+      if (result.sourceChars === 0 && result.code === 'EMPTY') {
         ticket.refund?.();
       }
       aiState = result.code === 'NO_SUGGESTION' ? 'ok' : 'failed';
