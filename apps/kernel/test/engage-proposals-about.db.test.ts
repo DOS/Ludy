@@ -8,6 +8,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { upsertIdentity } from '@ludy/kernel';
 import { isVietnamHoliday, zonedDate, zonedInstant, type Deal, type EventType, type PipelineStage, type Quote } from '@ludy/kernel-contract';
+import { emailCommands, emailQueries } from '@ludy/mod-email';
 import type { PostView } from '@ludy/mod-social';
 import { bookingRequest } from '../src/booking-page.ts';
 import { ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
@@ -41,7 +42,7 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
   const day = bookableDay();
   const D = (n: number) => addDays(today, n);
   beforeAll(async () => {
-    h = await startHarness('engage_about');
+    h = await startHarness('engage_about', { commands: emailCommands, queries: emailQueries });
     slug = (await h.q<{ slug: string }>('SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1', [h.orgId])).rows[0]?.slug as string;
     today = (await h.q<{ d: string }>("SELECT (now() AT TIME ZONE 'UTC')::date::text AS d")).rows[0]?.d as string;
     await exec('kernel.calendar.hours.save', { timeZone: VN, windows: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, start: 0, end: 1440 })) });
@@ -281,6 +282,36 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     expect(asAdmin.engage?.about.find((a) => a.label === 'guest')?.value).toBe('Nguyễn Văn Khách');
   });
 
+  it('email campaign send: the campaign\'s name and subject, where it stands now, the audience and the topic it goes to, and no AI line for a campaign a person wrote', async () => {
+    const topic = await exec<{ id: string }>('email.topic.create', { name: 'Bản tin tháng', preferenceText: 'Cập nhật mỗi tháng', isDefault: true });
+    const audience = await exec<{ id: string }>('email.audience.create', { kind: 'list', name: 'Tệp khách quen' });
+    const campaign = await exec<{ id: string }>('email.campaign.create', {
+      name: 'Khuyến mãi cuối năm',
+      topicId: topic.id,
+      audienceId: audience.id,
+      locale: 'vi',
+      fromLocalPart: 'news',
+      subject: 'Ưu đãi cuối năm cho bạn',
+      preheader: '',
+      blocks: [{ type: 'text', text: 'Xin chào' }],
+    });
+    const card = await cardOf('email.campaign.schedule_approved', { id: campaign.id });
+    expect(card.about).toEqual([
+      { label: 'campaign', value: 'Khuyến mãi cuối năm' },
+      { label: 'campaignSubject', value: expect.stringContaining('Ưu đãi cuối năm cho bạn') },
+      { label: 'campaignState', value: 'draft' },
+      { label: 'campaignAudience', value: 'Tệp khách quen' },
+      { label: 'campaignTopic', value: 'Bản tin tháng' },
+    ]);
+    // The payload's own fields are shown beside it, in order: the id and the time the AI named.
+    const sendAt = new Date(Date.now() + 4 * 3_600_000).toISOString();
+    const timed = await cardOf('email.campaign.schedule_approved', { id: campaign.id, sendAt });
+    expect(timed.engage?.fields.map((f) => f.key)).toEqual(['id', 'sendAt']);
+    // The state is read now: once a person submits it, the card says so.
+    await exec('email.campaign.submit', { id: campaign.id });
+    expect((await cardOf('email.campaign.schedule_approved', { id: campaign.id })).about?.find((a) => a.label === 'campaignState')?.value).toBe('in_review');
+  });
+
   it('an id the database does not know gives no lines and no error, for every kind', async () => {
     const ghost = randomUUID();
     const cases: Array<[string, Record<string, unknown>]> = [
@@ -296,6 +327,7 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
       ['ads.schedule.shorten_approved', { launchId: ghost, endOn: D(5) }],
       ['ads.manage.cancel_approved', { changeId: ghost }],
       ['kernel.conversation.follow_up_approved', { conversationId: ghost, title: 'x', assigneePositionId: ghost }],
+      ['email.campaign.schedule_approved', { id: ghost }],
     ];
     for (const [command, payload] of cases) {
       const card = await cardOf(command, payload);

@@ -887,7 +887,7 @@ export type InboxOriginal = z.infer<typeof zInboxOriginal>;
 // What an AI coworker asks for in the Engage lines (E4 #3863), as the card shows it: the twin's command and the stored payload's fields, in order, each a name and a text. Every value is the AI's and is not
 // trusted: the card marks it so and renders it as plain text. The proposal's own `requestedByMcp` says which app asked.
 export const zEngageProposalField = z.object({ key: z.string(), value: z.string(), long: z.boolean() });
-// `about` says who and what the ask is about, read from the records themselves (the channel, the customer, the customer's message, the guest and time of a booking, the quote and its customer, the post and its channels, the launch and its budget), so an approver does not have to read ids.
+// `about` says who and what the ask is about, read from the records themselves (the channel, the customer, the customer's message, the guest and time of a booking, the quote and its customer, the post and its channels, the launch and its budget, the Email campaign with its audience), so an approver does not have to read ids.
 export const zEngageProposalAbout = z.object({
   label: z.enum([
     'channel',
@@ -914,6 +914,12 @@ export const zEngageProposalAbout = z.object({
     'changeTo',
     'assignee',
     'assigneeState',
+    'campaign',
+    'campaignSubject',
+    'campaignState',
+    'campaignAudience',
+    'campaignTopic',
+    'campaignAi',
   ]),
   value: z.string(),
 });

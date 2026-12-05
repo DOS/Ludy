@@ -45,6 +45,7 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'crm.booking_cancel',
   'social.post_submit',
   'social.variant_schedule',
+  'email.campaign_schedule',
   'ads.launch_stop',
   'ads.pause_all',
   'ads.object_pause',
