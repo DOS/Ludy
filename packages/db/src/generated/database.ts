@@ -154,6 +154,7 @@ export interface LudyHrSchema {
   'ludy_hr.dependent_request': HrDependentRequestTable;
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
+  'ludy_hr.employee_document': HrEmployeeDocumentTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
   'ludy_hr.employment_letter_request': HrEmploymentLetterRequestTable;
@@ -2774,6 +2775,28 @@ export interface HrEmployeeCertificateTable {
   revoked_by: string | null;
   revoke_reason: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.employee_document */
+export interface HrEmployeeDocumentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  uploaded_by: ColumnType<string | null, string | null, NotGranted>;
+  document_kind: string;
+  title: string;
+  file_id: string | null;
+  issuer: string | null;
+  issued_on: string | null;
+  expires_on: string | null;
+  status: Generated<string>;
+  notes: string | null;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
