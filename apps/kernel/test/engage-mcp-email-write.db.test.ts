@@ -158,6 +158,15 @@ suite('the Email campaign draft over MCP (#6441)', () => {
     expect(await one(`SELECT ai_drafted, revision, subject FROM ludy_email.campaign WHERE org_id = $1 AND id = $2`, [orgA, humanCampaign])).toMatchObject({ ai_drafted: false, revision: 1, subject: person.subject });
   });
 
+  it('previews an AI draft with its remote images blocked, and a person\'s own draft as before (#6451 review N7)', async () => {
+    const g = await uy();
+    const ai = await run<{ id: string }>(COMMAND, draft({ name: 'Bản của trợ lý để xem trước' }), g);
+    const preview = (campaignId: string) =>
+      runtime.query<{ html: string; blockRemoteImages?: boolean }>('email.template.preview_html', { target: { source: 'campaign', campaignId } }, { actor: browser('owner'), orgId: orgA });
+    expect((await preview(ai.id)).blockRemoteImages).toBe(true);
+    expect((await preview(humanCampaign)).blockRemoteImages).toBeUndefined();
+  });
+
   it('refuses what is not the draft of a campaign: a person\'s command, a member-bound grant, a member, another org\'s topic, a smuggled field', async () => {
     const g = await uy();
     // The grant has no twin of the person's commands: create and submit (decide, edit and schedule are the same kind of refusal).

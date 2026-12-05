@@ -175,6 +175,7 @@ import {
   EMAIL_PREVIEW_TICKET_KEY_LABEL,
   EMAIL_PREVIEW_TICKET_MAX_TTL_SECONDS,
   EMAIL_PREVIEW_TICKET_PURPOSE,
+  emailPreviewCsp,
   emailPreviewTicketKey,
   signEmailPreviewTicket,
   verifyEmailPreviewTicket,
@@ -4678,7 +4679,6 @@ export function createHttpApp(deps: HttpDeps) {
       ),
     ),
   ];
-  const emailPreviewCsp = `sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors ${previewFrameAncestors.join(' ')}`;
   app.get('/api/email/preview', async (c) => {
     if (!runtime.installed('email')) return c.notFound();
     const client = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
@@ -4708,10 +4708,10 @@ export function createHttpApp(deps: HttpDeps) {
       }
       setLogContext({ orgId: payload.orgId });
       const actor: UserActor = { type: 'user', userId: payload.userId, aal: payload.aal, sessionId: payload.sessionId, mfaAt: payload.mfaAt };
-      let rendered: { subject: string; html: string; text: string };
+      let rendered: { subject: string; html: string; text: string; blockRemoteImages?: boolean };
       try {
         await runtime.query(STREAM_CHECK_QUERY, {}, { actor, orgId: payload.orgId });
-        rendered = await runtime.query<{ subject: string; html: string; text: string }>(
+        rendered = await runtime.query<{ subject: string; html: string; text: string; blockRemoteImages?: boolean }>(
           'email.template.preview_html',
           { target: payload.target, brandName: config.BRAND_NAME, publicUrl: appUrl(config) },
           { actor, orgId: payload.orgId },
@@ -4724,7 +4724,7 @@ export function createHttpApp(deps: HttpDeps) {
         status: 200,
         headers: {
           'content-type': 'text/html; charset=utf-8',
-          'content-security-policy': emailPreviewCsp,
+          'content-security-policy': emailPreviewCsp(previewFrameAncestors, rendered.blockRemoteImages === true),
           'referrer-policy': 'no-referrer',
           'cache-control': 'private, no-store',
           'x-content-type-options': 'nosniff',
