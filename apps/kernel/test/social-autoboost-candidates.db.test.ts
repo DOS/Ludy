@@ -163,6 +163,24 @@ suite('social autoboost candidates on PostgreSQL (#6539)', () => {
     expect(await ask(few, {})).toEqual([]);
   });
 
+  it('does not offer a post the platform says is gone, nor one with a takedown asked or planned, and leaves out a post with no link when the goal needs one', async () => {
+    const o = await org();
+    await history(o, o.page, 10, 10);
+    const live = await published(o, o.page, 30, { reactions: 30 }, { url: 'https://example.com/live' });
+    const gone = await published(o, o.page, 31, { reactions: 30 }, { url: 'https://example.com/gone' });
+    const asked = await published(o, o.page, 32, { reactions: 30 }, { url: 'https://example.com/asked' });
+    const planned = await published(o, o.page, 33, { reactions: 30 }, { url: 'https://example.com/planned' });
+    const noLink = await published(o, o.page, 34, { reactions: 30 });
+    await admin(async (c) => {
+      // The platform's answer that the post is gone is an empty capture marked so, newer than the counts.
+      await c.query("INSERT INTO ludy_social.metric_snapshot (org_id, variant_id, capture_key, metrics, extra, captured_at) VALUES ($1, $2, $3, '{}'::jsonb, '{\"gone\": true}'::jsonb, now() + interval '1 minute')", [o.orgId, gone.variantId, `g-${randomUUID().slice(0, 8)}`]);
+      await c.query('UPDATE ludy_social.post_variant SET remove_requested_at = now() WHERE id = $1', [asked.variantId]);
+      await c.query(`UPDATE ludy_social.post_variant SET settings = coalesce(settings, '{}'::jsonb) || '{"removeAt": "2030-01-01T00:00:00Z"}'::jsonb WHERE id = $1`, [planned.variantId]);
+    });
+    expect((await ask(o, {})).map((x) => x.postId).sort()).toEqual([live.postId, noLink.postId].sort());
+    expect((await ask(o, { requireLink: true })).map((x) => x.postId)).toEqual([live.postId]);
+  });
+
   it('does not offer a post the caller names as dealt with, and offers at most the limit', async () => {
     const o = await org();
     await history(o, o.page, 10, 10);

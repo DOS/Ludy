@@ -11,6 +11,7 @@ const ORG = '11111111-1111-4111-8111-111111111111';
 const rule = (n: number, handled: string[] = []): AdsAutoboostDueRule => ({
   ruleId: `00000000-0000-4000-8000-00000000000${n}`,
   pageConnectionId: `22222222-2222-4222-8222-22222222222${n}`,
+  goal: 'traffic',
   threshold: '2.5',
   withinDays: 7,
   handledPostIds: handled,
@@ -45,7 +46,7 @@ describe('runAdsAutoboostForOrg (#6539)', () => {
   it("asks Social with the rule's own Page, threshold and window and the posts already dealt with, as the system", async () => {
     const f = fake({ rules: [rule(1, ['55555555-5555-4555-8555-555555555555'])] });
     await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG);
-    expect(f.query).toHaveBeenNthCalledWith(2, 'social.autoboost.candidates', { pageConnectionId: rule(1).pageConnectionId, threshold: '2.5', withinDays: 7, excludePostIds: ['55555555-5555-4555-8555-555555555555'], limit: AUTOBOOST_PER_RULE }, { actor: { type: 'system', component: 'ads' }, orgId: ORG });
+    expect(f.query).toHaveBeenNthCalledWith(2, 'social.autoboost.candidates', { pageConnectionId: rule(1).pageConnectionId, threshold: '2.5', withinDays: 7, excludePostIds: ['55555555-5555-4555-8555-555555555555'], requireLink: true, limit: AUTOBOOST_PER_RULE }, { actor: { type: 'system', component: 'ads' }, orgId: ORG });
   });
 
   it("offers each post with only its own words, never reworded, and counts what each run did", async () => {
@@ -96,6 +97,11 @@ describe('runAdsAutoboostForOrg (#6539)', () => {
     let calls = 0;
     const social = fake({ rules: [rule(1), rule(2)], candidates: () => (calls++ === 0 ? new DomainError('APP_OFF', 403, 'x') : [post(1)]), run: () => launched(1) });
     expect(await runAdsAutoboostForOrg({ runtime: social.runtime }, ORG)).toMatchObject({ rules: 2, offered: 1, launched: 1 });
+    // A failure that passes ends only the rule it hit: the next rule still runs, and the failure is raised at the end for the next sweep to ask again.
+    let asks = 0;
+    const flaky = fake({ rules: [rule(1), rule(2)], candidates: () => (asks++ === 0 ? new DomainError('INTERNAL', 500, 'x') : [post(1)]), run: () => launched(1) });
+    await expect(runAdsAutoboostForOrg({ runtime: flaky.runtime }, ORG)).rejects.toMatchObject({ code: 'INTERNAL' });
+    expect(flaky.execute).toHaveBeenCalledTimes(1);
     // A read that fails in a way that passes is left to the next sweep.
     const failing = fake({ rules: new DomainError('RETRY', 503, 'x') });
     await expect(runAdsAutoboostForOrg({ runtime: failing.runtime }, ORG)).rejects.toMatchObject({ code: 'RETRY' });

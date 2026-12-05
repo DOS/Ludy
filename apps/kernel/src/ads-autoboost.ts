@@ -49,21 +49,32 @@ export async function runAdsAutoboostForOrg(deps: { runtime: Runtime }, orgId: s
     if (error instanceof DomainError && !passing(error)) return tally;
     throw error;
   }
+  // A failure that passes ends only the rule it hit; the other rules still run, and the first such failure is raised at the end so the sweep logs it and the next sweep asks again.
+  let deferred: unknown = null;
   for (const rule of rules) {
     tally.rules++;
     let candidates: Candidate[];
     try {
       candidates = await deps.runtime.query<Candidate[]>(
         'social.autoboost.candidates',
-        { pageConnectionId: rule.pageConnectionId, threshold: rule.threshold, withinDays: rule.withinDays, excludePostIds: rule.handledPostIds, limit: AUTOBOOST_PER_RULE },
+        {
+          pageConnectionId: rule.pageConnectionId,
+          threshold: rule.threshold,
+          withinDays: rule.withinDays,
+          excludePostIds: rule.handledPostIds,
+          // A goal other than messages needs the post's own https link: a post without one is refused by the plan every sweep and would hold a slot the others could use.
+          requireLink: rule.goal !== 'messages',
+          limit: AUTOBOOST_PER_RULE,
+        },
         options,
       );
     } catch (error) {
       // Social is off for the org, or the Page is gone: nothing to offer this rule now.
       if (error instanceof DomainError && !passing(error)) continue;
-      throw error;
+      deferred ??= error;
+      continue;
     }
-    for (const post of candidates) {
+    ruleRun: for (const post of candidates) {
       tally.offered++;
       let done: AdsAutoboostRun;
       try {
@@ -79,7 +90,8 @@ export async function runAdsAutoboostForOrg(deps: { runtime: Runtime }, orgId: s
           console.warn(`[ads-autoboost] ${orgId}: rule ${rule.ruleId} refused post ${post.postId}: ${error.code}`);
           continue;
         }
-        throw error;
+        deferred ??= error;
+        break ruleRun;
       }
       if (done.outcome === 'launched') tally.launched++;
       else if (done.outcome === 'needs_approval') tally.waiting++;
@@ -89,5 +101,6 @@ export async function runAdsAutoboostForOrg(deps: { runtime: Runtime }, orgId: s
       }
     }
   }
+  if (deferred !== null) throw deferred;
   return tally;
 }

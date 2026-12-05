@@ -281,7 +281,7 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect(await due()).toEqual([]);
     const ruleId = await enable(o);
     const frozen = rule(o);
-    expect(await due()).toEqual([{ ruleId, pageConnectionId: frozen.pageConnectionId, threshold: frozen.threshold, withinDays: frozen.withinDays, handledPostIds: [] }]);
+    expect(await due()).toEqual([{ ruleId, pageConnectionId: frozen.pageConnectionId, goal: frozen.goal, threshold: frozen.threshold, withinDays: frozen.withinDays, handledPostIds: [] }]);
     // A post the rule dealt with is named, so the sweep does not offer it again.
     const post = randomUUID();
     expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });

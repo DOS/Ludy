@@ -20,6 +20,8 @@ export const zAutoboostCandidatesInput = z.strictObject({
   withinDays: z.number().int().min(1).max(30),
   // Posts the rule already dealt with: they are not offered again, so the newest posts that qualify never crowd out the ones not yet seen.
   excludePostIds: z.array(zId).max(500).default([]),
+  // The rule's goal needs the post's own https link: a post without one is not offered.
+  requireLink: z.boolean().default(false),
   limit: z.number().int().min(1).max(20).default(10),
 });
 
@@ -59,11 +61,15 @@ export const autoboostCandidates = defineQuery({
       archived: boolean;
       story: boolean;
       metrics: Record<string, number> | null;
+      gone: boolean;
+      leaving: boolean;
     }>`
       SELECT v.id AS variant_id, v.post_id, coalesce(v.body, p.body, '') AS body, v.external_url, v.published_at,
              (p.archived_at IS NOT NULL) AS archived,
              (coalesce(v.settings->>'postType', 'feed') = 'story') AS story,
-             s.metrics
+             s.metrics,
+             coalesce(g.gone, false) AS gone,
+             (v.remove_requested_at IS NOT NULL OR coalesce(v.settings, '{}'::jsonb) ? 'removeAt') AS leaving
       FROM ludy_social.post_variant v
       JOIN ludy_social.post p ON p.org_id = v.org_id AND p.id = v.post_id
       LEFT JOIN LATERAL (
@@ -71,6 +77,12 @@ export const autoboostCandidates = defineQuery({
         WHERE m.org_id = v.org_id AND m.variant_id = v.id AND m.metrics <> '{}'::jsonb
         ORDER BY m.captured_at DESC, m.id DESC LIMIT 1
       ) s ON true
+      -- The platform said the post is gone (its capture is an empty one marked so): the older counts are of a post that no longer exists.
+      LEFT JOIN LATERAL (
+        SELECT (m.extra->>'gone' = 'true') AS gone FROM ludy_social.metric_snapshot m
+        WHERE m.org_id = v.org_id AND m.variant_id = v.id
+        ORDER BY m.captured_at DESC, m.id DESC LIMIT 1
+      ) g ON true
       WHERE v.org_id = ${ctx.orgId} AND v.channel_connection_id = ${input.pageConnectionId}::uuid AND v.status = 'published' AND v.published_at IS NOT NULL
       ORDER BY v.published_at DESC, v.id DESC
       LIMIT ${PAGE_POSTS}::int`.execute(ctx.trx);
@@ -82,7 +94,7 @@ export const autoboostCandidates = defineQuery({
     const threshold = Number(input.threshold);
     const found: Array<AutoboostCandidate & { value: number }> = [];
     counted.forEach((row, index) => {
-      if (row.archived || excluded.has(row.post_id) || row.published_at.getTime() <= since) return;
+      if (row.archived || row.gone || row.leaving || excluded.has(row.post_id) || row.published_at.getTime() <= since) return;
       const earlier = counted.slice(index + 1, index + 1 + OUTPERFORM_HISTORY).map((r) => r.metrics as Record<string, number>);
       const ratio = outperformRatio(row.metrics as Record<string, number>, earlier);
       if (ratio === null || ratio < threshold) return;
@@ -90,6 +102,7 @@ export const autoboostCandidates = defineQuery({
       if (text === '') return;
       const first = text.split('\n', 1)[0] as string;
       const link = row.external_url !== null && row.external_url.startsWith('https://') && row.external_url.length <= 2000 ? row.external_url : null;
+      if (input.requireLink && link === null) return;
       found.push({
         postId: row.post_id,
         variantId: row.variant_id,

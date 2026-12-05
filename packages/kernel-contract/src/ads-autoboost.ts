@@ -74,6 +74,7 @@ export const zAdsAutoboostStateInput = z.strictObject({ adAccountId: zId.optiona
 export interface AdsAutoboostDueRule {
   ruleId: string;
   pageConnectionId: string;
+  goal: (typeof ADS_BOOST_GOALS)[number];
   threshold: string;
   withinDays: number;
   handledPostIds: string[];

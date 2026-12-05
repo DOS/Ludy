@@ -414,7 +414,7 @@ export const adsAutoboostDue = defineQuery({
     const rules = await ctx.trx
       .selectFrom('ludy_ads.ad_autoboost_rule as r')
       .innerJoin('ludy_ads.ad_account as a', (j) => j.onRef('a.org_id', '=', 'r.org_id').onRef('a.id', '=', 'r.ad_account_id'))
-      .select(['r.id', 'r.page_connection_id', 'r.within_days', sql<string>`r.threshold::text`.as('threshold')])
+      .select(['r.id', 'r.page_connection_id', 'r.goal', 'r.within_days', sql<string>`r.threshold::text`.as('threshold')])
       .where('r.org_id', '=', ctx.orgId)
       .where('r.enabled', '=', true)
       .where('a.write_enabled', '=', true)
@@ -425,7 +425,7 @@ export const adsAutoboostDue = defineQuery({
     if (rules.length === 0) return [];
     const handled = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_post').select('post_id').where('org_id', '=', ctx.orgId).orderBy('created_at', 'desc').orderBy('id').limit(500).execute();
     const handledPostIds = handled.map((h) => h.post_id);
-    return rules.map((r) => ({ ruleId: r.id, pageConnectionId: r.page_connection_id, threshold: r.threshold, withinDays: r.within_days, handledPostIds }));
+    return rules.map((r) => ({ ruleId: r.id, pageConnectionId: r.page_connection_id, goal: r.goal, threshold: r.threshold, withinDays: r.within_days, handledPostIds }));
   },
 });
 
