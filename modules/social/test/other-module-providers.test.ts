@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The one list of other modules' provider prefixes (#6567): the channel lists and the notification dispatch are built from it, so they cannot drift.
+// The one list of other modules' provider prefixes (#6567, now in @ludy/kernel-contract, #6687): the channel lists and the notification dispatch are built from it, so they cannot drift.
 import { describe, expect, it } from 'vitest';
-import { likePattern, NOT_TOLD_BY_SOCIAL_PREFIXES, OTHER_MODULE_PROVIDER_PREFIXES } from '../src/other-module-providers.ts';
+import { likePattern, OTHER_MODULE_PROVIDER_PREFIXES } from '@ludy/kernel-contract';
+import { NOT_TOLD_BY_SOCIAL_PREFIXES } from '../src/other-module-providers.ts';
 
 describe('other modules\' provider prefixes (#6567)', () => {
   it('writes each prefix as a LIKE pattern with a literal underscore, as the channel lists always did', () => {
