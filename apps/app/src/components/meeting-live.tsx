@@ -143,14 +143,14 @@ function LivePane({ meetingId }: { meetingId: string }) {
   const baseQuery = orpc.meetings.liveStatus.queryOptions({ input: { meetingId } });
   const status = useQuery({
     ...baseQuery,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const sameMeeting = cursorRef.current.meetingId === meetingId;
       const afterSeq = sameMeeting ? cursorRef.current.lastSeq : null;
       const prevLines = sameMeeting ? cursorRef.current.lines : [];
-      const next = await orpc.meetings.liveStatus.call(afterSeq === null ? { meetingId } : { meetingId, afterSeq });
+      const next = await orpc.meetings.liveStatus.call(afterSeq === null ? { meetingId } : { meetingId, afterSeq }, { signal });
       const lines = afterSeq === null ? next.lines : mergeLiveLines(prevLines, next.lines);
       const lastSeq = next.nextAfterSeq !== undefined ? next.nextAfterSeq : contiguousLiveSeq(lines, afterSeq);
-      if (activeMeetingIdRef.current === meetingId) {
+      if (!signal.aborted && activeMeetingIdRef.current === meetingId) {
         cursorRef.current = { meetingId, lines, lastSeq };
       }
       return { ...next, lines };
