@@ -58,7 +58,9 @@ export function hasInvoiceSum(totals: readonly string[], amount: Decimal): boole
     if (size >= 2 && sum.equals(amount)) return true;
     if (size === SUM_MAX) return false;
     for (let i = from; i < values.length; i++) {
-      const next = sum.plus(values[i] as Decimal);
+      const value = values[i];
+      if (value === undefined) continue;
+      const next = sum.plus(value);
       if (next.greaterThan(amount)) continue;
       if (walk(i + 1, size + 1, next)) return true;
     }

@@ -263,9 +263,11 @@ async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: b
     .orderBy(side)
     .limit(OPEN_PARTIES + 1)
     .execute();
-  const kept = holders.slice(0, OPEN_PARTIES).flatMap((h) => (h.party_id ? [{ partyId: h.party_id, balance: h.balance }] : []));
-  let complete = holders.length <= OPEN_PARTIES;
-  if (kept.length === 0) return { invoices: [], complete };
+  // More parties than the bound: other parties might hold open invoices too, so nothing is trusted and the second read is not made.
+  if (holders.length > OPEN_PARTIES) return { invoices: [], complete: false };
+  const kept = holders.flatMap((h) => (h.party_id ? [{ partyId: h.party_id, balance: h.balance }] : []));
+  if (kept.length === 0) return { invoices: [], complete: true };
+  let complete = true;
   const { rows } = await sql<{ party_id: string; invoice_series: string; invoice_number: string; total: string }>`
     SELECT t.party_id, t.invoice_series, t.invoice_number, t.total
     FROM (
