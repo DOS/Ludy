@@ -222,12 +222,15 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
     );
     expect(mismatch.rows).toEqual([]);
 
-    // Login roles without entering tenant context are denied direct EXECUTE.
+    // Login roles inherit ludy_tenant, so direct calls without entering a tenant context hit the NO_CONTEXT (42501) guard.
     for (const url of [appUrl, workerUrl]) {
       const client = createDbClient({ connectionString: url }, dbIds);
       await client.connect();
       try {
-        await expect(client.query(`SELECT ludy_finance.account_number_is_own('333344445566')`)).rejects.toThrow(/permission denied/i);
+        await expect(client.query(`SELECT ludy_finance.account_number_is_own('333344445566')`)).rejects.toMatchObject({
+          code: '42501',
+          message: expect.stringMatching(/NO_CONTEXT/),
+        });
       } finally {
         await client.end();
       }

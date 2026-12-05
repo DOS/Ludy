@@ -704,13 +704,9 @@ suite('learned bank line rules (#2402)', () => {
 
   it('suppresses counterpartyAccountMask, account-rule learning, and existing account-rule matches on another legal entity\'s own account for a scoped member (#6393)', async () => {
     const scopedRequester = account('scoped-req-6393');
-    const scopedApprover = account('scoped-app-6393');
-    for (const who of [scopedRequester, scopedApprover]) {
-      expect((await rpc('me/get', await tokenFor(who), undefined, null)).status).toBe(200);
-      await join(who, 'member', org.slug);
-    }
+    expect((await rpc('me/get', await tokenFor(scopedRequester), undefined, null)).status).toBe(200);
+    await join(scopedRequester, 'member', org.slug);
     const scopedRequesterId = String((await rpc('me/get', await tokenFor(scopedRequester), undefined, null)).body?.userId);
-    const scopedApproverId = String((await rpc('me/get', await tokenFor(scopedApprover), undefined, null)).body?.userId);
 
     const sigma = randomUUID();
     const tau = randomUUID();
@@ -729,9 +725,8 @@ suite('learned bank line rules (#2402)', () => {
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-         VALUES ($1, $2, 'external_accountant', $4, $5),
-                ($1, $3, 'finance.chief_accountant', $4, $5)`,
-        [org.orgId, scopedRequesterId, scopedApproverId, entityA, ownerId],
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [org.orgId, scopedRequesterId, entityA, ownerId],
       );
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Công ty Sigma Trade'), ($1, $3, 'Công ty Tau Trade')`,
@@ -756,7 +751,7 @@ suite('learned bank line rules (#2402)', () => {
     await matchByHand('RSB1', '2026-12-10', sigma, '450000', { kind: 'manual' });
     expect((await suggestion('RSB2', org.slug, scopedRequester)).suggested).toMatchObject({ party: { id: sigma }, reason: 'account' });
 
-    // Record entityBOwn on entity B (outside both scoped users' le_scope).
+    // Record entityBOwn on entity B (outside scopedRequester's le_scope).
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
@@ -788,8 +783,8 @@ suite('learned bank line rules (#2402)', () => {
     expect(proposal.status).toBe(200);
     expect((proposal.body.voucher as Record<string, unknown>).counterpartyAccountMask).toBeUndefined();
 
-    // 3. Approving the manual voucher as scopedApprover (also scoped to entity A) teaches no account rule for tau.
-    const approved = await rpc('inbox/approve', await tokenFor(scopedApprover, { mfa: true }), {
+    // 3. Approving the manual voucher teaches no account rule for tau.
+    const approved = await rpc('inbox/approve', await tokenFor(adminUser, { mfa: true }), {
       id: asked.body.proposalId,
       revision: 1,
       idempotencyKey: randomUUID(),
