@@ -2,7 +2,7 @@
 // The month-close checklist's pure helpers: the months the picker offers and the order the items are shown in.
 import { describe, expect, it } from 'vitest';
 import type { MonthCloseItem, MonthCloseKey } from '@ludy/kernel-contract';
-import { closeMonths, defaultCloseMonth, orderItems } from '../src/lib/month-close.ts';
+import { COUNTED_ITEMS, closeMonths, defaultCloseMonth, orderItems } from '../src/lib/month-close.ts';
 
 const item = (key: MonthCloseKey, count: number): MonthCloseItem => ({ key, count, period: null });
 
@@ -26,6 +26,11 @@ describe('orderItems', () => {
 
   it('puts the open items first in the fixed order, then the done ones, when there is no order', () => {
     expect(orderItems(items, []).map((i) => i.key)).toEqual(['proposals', 'marketplace', 'lock', 'bank']);
+  });
+
+  it('puts the depreciation of the month before the period lock in the fixed order, and counts it as a yes or no item (#6643)', () => {
+    expect(orderItems([item('lock', 1), item('depreciation', 1), item('vat', 1)], []).map((i) => i.key)).toEqual(['vat', 'depreciation', 'lock']);
+    expect(COUNTED_ITEMS).not.toContain('depreciation');
   });
 
   it('sorts the open items by the order when it is exactly the open keys, and keeps the done ones last', () => {

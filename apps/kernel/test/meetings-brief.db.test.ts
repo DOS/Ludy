@@ -12,10 +12,10 @@ import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { briefLines, type BriefFacts, type BriefStatus, type Deal, type PipelineStage } from '@ludy/kernel-contract';
+import { briefLines, zonedDate, type BriefFacts, type BriefStatus, type Deal, type PipelineStage } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { briefStatusOf, runMeetingBrief, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
@@ -205,6 +205,115 @@ suite("Vy's brief before a meeting (#3543)", () => {
     });
     return doc;
   }
+  async function saleInvoice(
+    partyId: string,
+    invoiceNumber: string,
+    invoiceDate: string,
+    total: string,
+    opts: { voided?: boolean; currency?: string; foreignTotal?: string | null } = {},
+  ): Promise<string> {
+    const doc = randomUUID();
+    const currency = opts.currency ?? 'VND';
+    const isFx = currency.toUpperCase() !== 'VND';
+    const foreignTotal = isFx ? (opts.foreignTotal ?? total) : null;
+    const exchangeRate = isFx ? '25000' : null;
+    const exchangeRateSource = isFx ? 'entered' : null;
+    const foreignSubtotal = isFx ? foreignTotal : null;
+    const foreignVatAmount = isFx ? '0' : null;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total)
+           VALUES ($1, $2, $3, 'C26T', $4, $5::date, $6, $7::numeric, 0, $7::numeric, 'sale', $8, $9::numeric, $10, $11::numeric, $12::numeric, $13::numeric)`,
+          [
+            orgId,
+            doc,
+            partyId,
+            invoiceNumber,
+            invoiceDate,
+            currency,
+            total,
+            entityId,
+            exchangeRate,
+            exchangeRateSource,
+            foreignSubtotal,
+            foreignVatAmount,
+            foreignTotal,
+          ],
+        );
+        const entry = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3::date, $4, 'finance.purchase_document', $5, $6)`,
+          [orgId, entry, invoiceDate, `Sale ${invoiceNumber}`, doc, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '131', $3::numeric, 0, $5, $4), ($1, $2, 2, '511', 0, $3::numeric, NULL, $4)`,
+          [orgId, entry, total, entityId, partyId],
+        );
+        if (opts.voided) {
+          const rev = randomUUID();
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+             VALUES ($1, $2, $3::date, $4, 'finance.reversal', $5, $6, $7)`,
+            [orgId, rev, invoiceDate, `Void ${invoiceNumber}`, rev, entry, entityId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+             VALUES ($1, $2, 1, '131', 0, $3::numeric, $5, $4), ($1, $2, 2, '511', $3::numeric, 0, NULL, $4)`,
+            [orgId, rev, total, entityId, partyId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason, voided_by, legal_entity_id)
+             VALUES ($1, $2, $3, 'test void', $4, $5)`,
+            [orgId, doc, rev, users.owner, entityId],
+          );
+        }
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    return doc;
+  }
+  async function customerReceipt(partyId: string, entryDate: string, amount: string, reversedOn?: string): Promise<void> {
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const entry = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3::date, 'Thu tiền khách hàng', 'finance.journal_voucher', $4, $5)`,
+          [orgId, entry, entryDate, randomUUID(), entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '112', $3::numeric, 0, NULL, $4), ($1, $2, 2, '131', 0, $3::numeric, $5, $4)`,
+          [orgId, entry, amount, entityId, partyId],
+        );
+        if (reversedOn) {
+          const rev = randomUUID();
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+             VALUES ($1, $2, $3::date, 'Đảo thu tiền', 'finance.journal_voucher', $4, $5, $6)`,
+            [orgId, rev, reversedOn, randomUUID(), entry, entityId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+             VALUES ($1, $2, 1, '112', 0, $3::numeric, NULL, $4), ($1, $2, 2, '131', $3::numeric, 0, $5, $4)`,
+            [orgId, rev, amount, entityId, partyId],
+          );
+        }
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+  }
   async function deal(partyId: string, title: string, amount: string, won = false): Promise<Deal> {
     const created = await exec<Deal>('rec', 'crm.deal.create', { partyId, title, amount, expectedClose: '2026-12-31' });
     if (!won) return created;
@@ -306,7 +415,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
   it('shows a member who did not read the previous meeting none of it: no decision, no item, no customer and no deal, so no brief', async () => {
     const s = await seeded(['lan']);
     const seen = await facts('nam', { meetingId: s.current });
-    expect(seen).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true });
+    expect(seen).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true });
     expect(JSON.stringify(seen)).not.toMatch(/Chốt giá|hợp đồng|báo giá|Á Châu|Gói/);
     // Nor does Vy get anything to write from: no run, no call.
     const runs = (await resultRows()).length;
@@ -350,13 +459,13 @@ suite("Vy's brief before a meeting (#3543)", () => {
 
   it('has no brief for a meeting in no series with no linked customer, or whose series has nothing open: no run and no call', async () => {
     const alone = await meeting('rec', 'Họp một mình', -10, ['lan'], null);
-    expect(await facts('lan', { meetingId: alone })).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true });
+    expect(await facts('lan', { meetingId: alone })).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true });
     const series = randomUUID();
     const first = await meeting('rec', 'Buổi trước trống', -3 * 24 * 60, ['lan'], series);
     const second = await meeting('rec', 'Buổi sau', -10, ['lan'], series);
     await item(first, 'Việc đã xong rồi', 'done');
     const out = await facts('lan', { meetingId: second });
-    expect(out).toMatchObject({ decisions: [], items: [], customer: null, deals: [], supplier: null, empty: true });
+    expect(out).toMatchObject({ decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true });
     expect(await brief('lan', { meetingId: second })).toMatchObject({ state: 'none' });
     expect(modelCalls).toBe(0);
   });
@@ -529,6 +638,119 @@ suite("Vy's brief before a meeting (#3543)", () => {
     expect(out.supplier?.omittedCurrencyCount).toBe(2);
     expect(out.supplier?.oldestPayableDate).toBe('2026-08-15');
     expect(out.supplier?.payableTotals).toEqual([
+      { currency: 'VND', amount: '12000000' },
+      { currency: 'AUD', amount: '390' },
+      { currency: 'EUR', amount: '210' },
+      { currency: 'JPY', amount: '27000' },
+      { currency: 'SGD', amount: '190' },
+    ]);
+    expect(briefLines(out)[0]?.text).toContain('+2 other currencies');
+  });
+
+  it('includes customer receivables, overdue totals, oldest overdue date, last paid date, last 3 sales invoices, dual-role independence, fail-closed guards, and Vy citations (#6669)', async () => {
+    const today = zonedDate('Asia/Ho_Chi_Minh', Date.now());
+    const dOldPaid = addDays(today, -90);
+    const dOverdue = addDays(today, -45);
+    const dRecentOpen = addDays(today, -10);
+    const dPaidReceipt = addDays(today, -5);
+    const dReversedReceipt = addDays(today, -1);
+
+    const dual = await party('Đối tác Hai Chiều');
+    const dualDup = await party('Đối tác Hai Chiều (trùng)', dual);
+
+    // Dual-role: supplier has 1 unpaid purchase bill AND customer has sales invoices (oldest paid by FIFO, one overdue, one open FX, one voided).
+    await purchaseBill(dual, 'PM-01', dRecentOpen, '6000000');
+    await saleInvoice(dual, 'BH-01', dOldPaid, '3000000');
+    await saleInvoice(dualDup, 'BH-02', dOverdue, '10000000');
+    await saleInvoice(dual, 'BH-FX', dRecentOpen, '25000000', { currency: 'USD', foreignTotal: '1000' });
+    await saleInvoice(dual, 'BH-VOID', today, '99000000', { voided: true });
+    await customerReceipt(dual, dPaidReceipt, '5000000');
+    await customerReceipt(dual, dReversedReceipt, '1000000', today);
+
+    // Total 131 balance: 3M + 10M + 25M - 5M = 33M. FIFO newest-first allocates:
+    // - BH-FX (25M, 1000 USD, open since -10d < 30d terms)
+    // - BH-02 (8M remaining of 10M, overdue since -45d + 30d = -15d)
+    // - BH-01 (0 remaining -> paid!)
+    const dualMeeting = await meeting('rec', 'Họp đối tác hai chiều', -15, ['lan', 'viewer', 'branch'], null);
+    await linkParty(dualMeeting, dual);
+    const dupMeeting = await meeting('rec', 'Họp đối tác trùng', -14, ['lan'], null);
+    await linkParty(dupMeeting, dualDup);
+
+    const out = await facts('lan', { meetingId: dualMeeting });
+    expect(out.empty).toBe(false);
+    expect(out.supplier).not.toBeNull();
+    expect(out.supplier?.payableCount).toBe(1);
+    expect(out.receivable).not.toBeNull();
+    expect(out.receivable?.openCount).toBe(2);
+    expect(out.receivable?.overdueCount).toBe(1);
+    expect(out.receivable?.openTotals).toEqual([
+      { currency: 'VND', amount: '8000000' },
+      { currency: 'USD', amount: '1000' },
+    ]);
+    expect(out.receivable?.overdueTotals).toEqual([{ currency: 'VND', amount: '8000000' }]);
+    expect(out.receivable?.omittedCurrencyCount).toBe(0);
+    expect(out.receivable?.oldestOverdueDate).toBe(addDays(dOverdue, 30));
+    expect(out.receivable?.lastPaidDate).toBe(dPaidReceipt);
+    expect(out.receivable?.recentInvoices.map((i) => [i.number, i.total, i.currency, i.status])).toEqual([
+      ['BH-FX', '1000', 'USD', 'open'],
+      ['BH-02', '10000000', 'VND', 'overdue'],
+      ['BH-01', '3000000', 'VND', 'paid'],
+    ]);
+
+    const dupOut = await facts('lan', { meetingId: dupMeeting });
+    expect(dupOut.receivable?.openCount).toBe(2);
+    expect(dupOut.receivable?.openTotals).toEqual(out.receivable?.openTotals);
+
+    // Supplier-only party gets receivable: null.
+    const supOnly = await party('NCC Chỉ Mua');
+    await purchaseBill(supOnly, 'PM-ONLY', dRecentOpen, '4000000');
+    const supMeeting = await meeting('rec', 'Họp NCC thuần', -12, ['lan'], null);
+    await linkParty(supMeeting, supOnly);
+    expect((await facts('lan', { meetingId: supMeeting })).receivable).toBeNull();
+
+    // Viewer role is refused on both meetings.brief.facts and finance.customer.brief_summary; entity-scoped member and Finance-off runtime fail closed (receivable: null, no error).
+    expect(await refuses(facts('viewer', { meetingId: dualMeeting }))).toBe('FORBIDDEN');
+    expect(await refuses(runtime.query('finance.customer.brief_summary', { partyId: dual }, { actor: asUser('viewer'), orgId }))).toBe('FORBIDDEN');
+    expect((await facts('branch', { meetingId: dualMeeting })).receivable).toBeNull();
+    expect((await facts('lan', { meetingId: dualMeeting }, noCrm)).receivable).toBeNull();
+
+    // Vy cites customer receivable figures and drops fabricated figures.
+    const lines = briefLines(out);
+    const recLine = lines.find((l) => l.kind === 'customer_receivable');
+    expect(recLine).toBeDefined();
+    const vyOut = await brief('lan', { meetingId: dualMeeting }, {
+      model: answering((f) => {
+        const recFact = f.find((x) => x.kind === 'customer_receivable');
+        return [
+          { text: `Khách còn 8.000.000 VND quá hạn từ ${addDays(dOverdue, 30)} và 1.000 USD chưa đến hạn.`, cites: [recFact?.n] },
+          { text: 'Bịa số 777.000.000 VND.', cites: [recFact?.n] },
+        ];
+      }),
+    });
+    expect(vyOut.state).toBe('written');
+    expect(vyOut.sentences).toHaveLength(1);
+    expect(vyOut.dropped).toBe(1);
+  });
+
+  it('caps customer receivable openTotals at 5 currencies (VND first) and reports omittedCurrencyCount (#6669)', async () => {
+    const today = zonedDate('Asia/Ho_Chi_Minh', Date.now());
+    const d1 = addDays(today, -5);
+    const cust = await party('Khách Đa Tiền Tệ');
+    await saleInvoice(cust, 'S-THB', d1, '1000000', { currency: 'THB', foreignTotal: '1400' });
+    await saleInvoice(cust, 'S-USD', d1, '2500000', { currency: 'USD', foreignTotal: '100' });
+    await saleInvoice(cust, 'S-SGD', d1, '3500000', { currency: 'SGD', foreignTotal: '190' });
+    await saleInvoice(cust, 'S-JPY', d1, '4500000', { currency: 'JPY', foreignTotal: '27000' });
+    await saleInvoice(cust, 'S-EUR', d1, '5500000', { currency: 'EUR', foreignTotal: '210' });
+    await saleInvoice(cust, 'S-AUD', d1, '6500000', { currency: 'AUD', foreignTotal: '390' });
+    await saleInvoice(cust, 'S-VND', d1, '12000000');
+
+    const m = await meeting('rec', 'Họp khách nhiều ngoại tệ', -10, ['lan'], null);
+    await linkParty(m, cust);
+    const out = await facts('lan', { meetingId: m });
+    expect(out.receivable).not.toBeNull();
+    expect(out.receivable?.openCount).toBe(7);
+    expect(out.receivable?.omittedCurrencyCount).toBe(2);
+    expect(out.receivable?.openTotals).toEqual([
       { currency: 'VND', amount: '12000000' },
       { currency: 'AUD', amount: '390' },
       { currency: 'EUR', amount: '210' },

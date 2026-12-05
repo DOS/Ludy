@@ -7,6 +7,7 @@ import {
   lintEmailCampaign,
   lintEmailTemplate,
   renderEmailTemplate,
+  withoutRemoteImages,
 } from '../src/domain/index.ts';
 
 describe('email block templates and renderer (#541)', () => {
@@ -255,6 +256,36 @@ describe('deterministic email content lint (E9)', () => {
       textBody: '   \n\t ',
     });
     expect(blankTextBodyIssues.some((i) => i.code === 'MISSING_TEXT_PART' && i.severity === 'error')).toBe(true);
+  });
+
+  it('warns once per image of a campaign that loads from an outside address, naming its server, and not for a transactional template or an image that is one merge field (#6481)', () => {
+    const body = { type: 'text' as const, text: 'Xin chào' };
+    const campaign = lintEmailCampaign({
+      subject: 'Tin mới',
+      preheader: '',
+      blocks: [body, { type: 'image', url: 'https://tracker.example.net/p.gif?u=1', alt: 'Banner' }, { type: 'image', url: 'https://cdn.example.com/a.png', alt: 'A' }],
+    });
+    const remote = campaign.filter((i) => i.code === 'REMOTE_IMAGE');
+    expect(remote.map((i) => [i.severity, i.path])).toEqual([['warning', 'blocks[1].url'], ['warning', 'blocks[2].url']]);
+    expect(remote[0]?.detail).toContain('tracker.example.net');
+    expect(remote[0]?.detail).not.toContain('u=1');
+    const merged = lintEmailCampaign({ subject: 'Tin mới', preheader: '', blocks: [body, { type: 'image', url: '{{preferences_url}}', alt: 'Logo' }] });
+    expect(merged.some((i) => i.code === 'REMOTE_IMAGE')).toBe(false);
+    const transactional = lintEmailTemplate({ kind: 'transactional', slot: 'kernel.member.invite', subject: 'Mời', preheader: '', blocks: [body, { type: 'image', url: 'https://cdn.example.com/a.png', alt: 'A' }] });
+    expect(transactional.some((i) => i.code === 'REMOTE_IMAGE')).toBe(false);
+  });
+
+  it('turns every image of a draft into its description for a test mail, and a note when it has none (#6481)', () => {
+    const blocks = [
+      { type: 'heading' as const, level: 1 as const, text: 'Tiêu đề' },
+      { type: 'image' as const, url: 'https://tracker.example.net/p.gif', alt: ' Banner mùa thu ' },
+      { type: 'image' as const, url: 'https://tracker.example.net/q.gif', alt: '' },
+    ];
+    expect(withoutRemoteImages(blocks, 'vi')).toEqual([blocks[0], { type: 'text', text: 'Banner mùa thu' }, { type: 'text', text: '(hình không hiển thị trong thư thử)' }]);
+    expect(withoutRemoteImages(blocks, 'en')[2]).toEqual({ type: 'text', text: '(image not shown in a test mail)' });
+    const html = renderEmailTemplate({ kind: 'campaign', locale: 'vi', subject: 'Thử', preheader: '', blocks: withoutRemoteImages(blocks, 'vi') }, {}).html;
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('tracker.example.net');
   });
 
   it('flags IMAGE_ONLY_BODY as warning when body has only images and dividers', () => {

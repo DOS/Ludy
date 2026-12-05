@@ -222,7 +222,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         )
       ).rows;
       // The deal grant trigger of #6624 (`mcp_deal_grant`, migration 20270502310000, owner decision 2026-12-05) is the one reviewed addition: it stamps `ludy_crm.deal.ai_grant_id` from the sealed context at insert and checks the
-      // grant on an edit of a deal's title, amount or day. Step 0 of the landing: this list lets it in only when it exists, so it passes on main before the trigger and with it after; the exact four come with the migration.
+      // grant on an edit of a deal's title, amount or day. Step 0 of the landing: this list lets it in only when it exists, so it passes on dev before the trigger and with it after; the exact four come with the migration.
       const deal = (await c.query(`SELECT to_regprocedure('ludy_kernel.mcp_deal_grant()') IS NOT NULL AS here`)).rows[0].here as boolean;
       expect(callers.map((r) => r.n)).toEqual(
         ['ludy_kernel.ctx_mcp_engage_write()', ...(deal ? ['ludy_kernel.mcp_deal_grant()'] : []), 'ludy_kernel.mcp_origin_stamp_insert()', 'ludy_kernel.mcp_origin_stamp_update()'],

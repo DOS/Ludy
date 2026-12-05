@@ -4,12 +4,24 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NOTES_BODY_MAX } from '@ludy/kernel-contract';
+import { NOTES_BODY_MAX, type BriefFacts } from '@ludy/kernel-contract';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const MEETING_ID = '00000000-0000-4000-8000-000000000647';
 const AGENDA_ID = '00000000-0000-4000-8000-000000000648';
+
+const PARTY_ID = '00000000-0000-4000-8000-000000000649';
+const EMPTY_BRIEF: BriefFacts = {
+  empty: true,
+  previous: null,
+  decisions: [],
+  items: [],
+  customer: null,
+  deals: [],
+  supplier: null,
+  receivable: null,
+};
 
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
@@ -17,6 +29,7 @@ const testState = vi.hoisted(() => ({
   meetingId: '00000000-0000-4000-8000-000000000647' as string | null,
   elapsedMs: 65_000,
   search: {} as { title?: string; partyId?: string; calendarEventId?: string; agendaId?: string },
+  briefFacts: null as BriefFacts | null,
   notesBody: '',
   notesUpdatedAt: null as string | null,
   saveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null }>,
@@ -116,7 +129,10 @@ vi.mock('../src/lib/api.ts', async () => {
                   return [];
                 }
                 if (route === 'meetings.brief.facts') {
-                  return { empty: true, previous: null, decisions: [], items: [], deals: [], supplier: null };
+                  return testState.briefFacts ?? EMPTY_BRIEF;
+                }
+                if (route === 'meetings.brief.status') {
+                  return { enabled: false, reason: 'off', estimate: null };
                 }
                 if (route === 'crm.contacts.meetingFacts') {
                   return { targetKind: 'agenda', targetId: AGENDA_ID, wordsAllowed: true, contacts: [] };
@@ -242,6 +258,7 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
     testState.meetingId = MEETING_ID;
     testState.elapsedMs = 65_000;
     testState.search = {};
+    testState.briefFacts = null;
     testState.notesBody = '';
     testState.notesUpdatedAt = null;
     testState.saveCalls = [];
@@ -361,6 +378,48 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
     const idleRoot = await mount(<MeetingRecordPage />, 'vi');
     expect(idleRoot.querySelector('[data-testid="record-scratchpad"]')).toBeNull();
     expect(idleRoot.querySelector('[data-testid="record-prep-context"]')).toBeNull();
+  });
+
+  it('mounts MeetingBrief with customer receivables in the non-agenda branch when recording for a linked customer', async () => {
+    testState.search = { partyId: PARTY_ID };
+    testState.briefFacts = {
+      previous: null,
+      decisions: [],
+      items: [],
+      customer: { partyId: PARTY_ID, name: 'Công ty Khách B' },
+      deals: [],
+      supplier: null,
+      receivable: {
+        partyId: PARTY_ID,
+        openCount: 1,
+        overdueCount: 1,
+        openTotals: [{ currency: 'VND', amount: '12500000' }],
+        overdueTotals: [{ currency: 'VND', amount: '12500000' }],
+        omittedCurrencyCount: 0,
+        oldestOverdueDate: '2026-10-15',
+        lastPaidDate: null,
+        recentInvoices: [
+          {
+            id: '00000000-0000-4000-8000-000000000650',
+            number: 'BH-01',
+            issuedOn: '2026-09-15',
+            dueOn: '2026-10-15',
+            total: '12500000',
+            currency: 'VND',
+            status: 'overdue',
+          },
+        ],
+      },
+      empty: false,
+    };
+    const root = await mount(<MeetingRecordPage />, 'vi');
+    const toggle = root.querySelector('[data-testid="record-prep-toggle"]');
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      clickNode(toggle!);
+    });
+    await waitUntil(() => root.querySelector('[data-testid="brief-receivable"]') !== null, 'receivable brief in non-agenda recording');
+    expect(root.querySelector('[data-testid="meeting-brief"]')?.textContent).toContain('BH-01');
   });
 
   it('clicks [mm:ss] and [hh:mm:ss] timestamps in MeetingNotes to call onSeek(seconds)', async () => {

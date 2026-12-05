@@ -186,6 +186,8 @@ export const AI_FEATURES = {
   'meetings.speaker_guess': 'meetings',
   // Vy checking a draft quote against the published minutes of the deal's meetings before sending (#6337): one foreground call, counts only stored, through the member's own meter.
   'meetings.quote_check': 'meetings',
+  // Vy rewriting published meeting minutes into a polite client-safe portal status update draft (#6674): zero tools, nonce-fenced data, human reviews and saves as draft only.
+  'meetings.portal_update_draft': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
   'projects.weekly_status': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.

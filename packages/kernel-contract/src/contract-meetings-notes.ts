@@ -387,6 +387,12 @@ import {
   zQuoteCheckStatus,
 } from './meeting-quote-check.ts';
 import {
+  zMeetingPortalUpdateDraftWithVyInput,
+  zMeetingPortalUpdateDraftWithVyResult,
+  zMeetingPortalUpdateSource,
+  zMeetingPortalUpdateSourceInput,
+} from './meeting-portal-update.ts';
+import {
   zFollowupDraft,
   zFollowupDraftAsk,
   zFollowupNoteAnswer,
@@ -943,5 +949,10 @@ export const meetingsContract = {
   quoteCheck: {
     status: oc.input(zQuoteCheckInput).output(zQuoteCheckStatus),
     check: oc.input(zQuoteCheckInput).output(zQuoteCheckAnswer),
+  },
+  // Client Portal status update draft from linked published project meetings with optional Vy rewrite (#6674, Round 4 #932).
+  portalUpdate: {
+    source: oc.input(zMeetingPortalUpdateSourceInput).output(zMeetingPortalUpdateSource),
+    draftWithVy: oc.input(zMeetingPortalUpdateDraftWithVyInput).output(zMeetingPortalUpdateDraftWithVyResult),
   },
 };

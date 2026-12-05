@@ -100,6 +100,8 @@ export const INVOICE_CHECK_CODES = [
   'anomaly_price.jump',
   // The payment of a pay run in cash while a net pay is 5 million or more (#2532): a warning, approved one by one like the other anomaly flags.
   'anomaly_cash.payroll_limit',
+  // A cash payment voucher to a supplier or on 331/15x/6xx at or above the dated non-cash threshold (#6644).
+  'anomaly_cash.supplier_limit',
   // An ordinary payment voucher debiting a payroll payable while a pay-run payment of that liability is pending or recorded (#2793).
   'anomaly_payroll.active_payment',
 ] as const;
@@ -753,7 +755,10 @@ export type VoucherProposalLine = z.infer<typeof zVoucherProposalLine>;
 // `learned` (#2402): the line's words point at a party a person matched by hand before.
 // `account` (#2402): the line's counterparty account number is one a person matched to the party by hand before; a hint like
 // `learned`, weaker than the invoice the text names.
-export const BANK_MATCH_REASONS = ['tax_code', 'invoice', 'account', 'learned', 'name', 'balance'] as const;
+// `invoice_amount` and `invoices_sum` (#6649), the weakest, after `balance`: the amount is the total of exactly one invoice the org still has open (no number needed in the text), or of two to four of one party's oldest open
+// invoices. They are only read for the one line a person opens (the voucher form), never in bulk. Values were only ever added to this list; a stored proposal names one of the earlier values or a later one, and a build that
+// does not know a later value refuses that proposal until it is deployed again (rollback only).
+export const BANK_MATCH_REASONS = ['tax_code', 'invoice', 'account', 'learned', 'name', 'balance', 'invoice_amount', 'invoices_sum'] as const;
 export type BankMatchReason = (typeof BANK_MATCH_REASONS)[number];
 
 // How a voucher from a bank line came to name its party (#2385): the matcher's suggestion that the person took (`suggested`:
@@ -891,7 +896,7 @@ export type InboxOriginal = z.infer<typeof zInboxOriginal>;
 // What an AI coworker asks for in the Engage lines (E4 #3863), as the card shows it: the twin's command and the stored payload's fields, in order, each a name and a text. Every value is the AI's and is not
 // trusted: the card marks it so and renders it as plain text. The proposal's own `requestedByMcp` says which app asked.
 export const zEngageProposalField = z.object({ key: z.string(), value: z.string(), long: z.boolean() });
-// `about` says who and what the ask is about, read from the records themselves (the channel, the customer, the customer's message, the guest and time of a booking, the quote and its customer, the post and its channels, the launch and its budget), so an approver does not have to read ids.
+// `about` says who and what the ask is about, read from the records themselves (the channel, the customer, the customer's message, the guest and time of a booking, the quote and its customer, the post and its channels, the launch and its budget, the Email campaign with its audience), so an approver does not have to read ids.
 export const zEngageProposalAbout = z.object({
   label: z.enum([
     'channel',
@@ -918,6 +923,13 @@ export const zEngageProposalAbout = z.object({
     'changeTo',
     'assignee',
     'assigneeState',
+    'campaign',
+    'campaignSubject',
+    'campaignState',
+    'campaignRevision',
+    'campaignAudience',
+    'campaignTopic',
+    'campaignAi',
   ]),
   value: z.string(),
 });
@@ -1443,13 +1455,24 @@ const zVatSide = z.object({
 export const INPUT_VAT_CHECK_OUTCOMES = ['paid_by_bank', 'not_deductible', 'cleared'] as const;
 export const zInputVatCheckOutcome = z.enum(INPUT_VAT_CHECK_OUTCOMES);
 export const PAYMENT_METHOD_KINDS = ['bank', 'cash', 'unknown'] as const;
+export const zVatSuggestedVoucher = z.object({
+  id: zId,
+  code: z.string(),
+  date: zLocalDate,
+  amount: zMoney,
+  description: z.string(),
+});
+export type VatSuggestedVoucher = z.infer<typeof zVatSuggestedVoucher>;
+export const PAYMENT_CHECK_REASONS = ['single', 'same_day_total'] as const;
 export const zVatPaymentCheck = z.object({
   documentId: zId,
+  partyId: zId.optional(),
   paymentMethod: z.string().nullable(),
   methodKind: z.enum(PAYMENT_METHOD_KINDS),
   threshold: zMoney,
   total: zMoney,
   vatAmount: zMoney,
+  reason: z.enum(PAYMENT_CHECK_REASONS),
   mark: z
     .object({
       outcome: z.enum(['paid_by_bank', 'not_deductible']),
@@ -1458,6 +1481,7 @@ export const zVatPaymentCheck = z.object({
       markedAt: z.string(),
     })
     .nullable(),
+  suggestedVoucher: zVatSuggestedVoucher.nullable().optional(),
 });
 export const zVatPaymentChecks = z.object({
   items: z.array(zVatPaymentCheck),

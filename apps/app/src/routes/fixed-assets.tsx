@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { FixedAsset } from '@ludy/kernel-contract';
+import type { FixedAsset, UnregisteredAsset } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -19,11 +19,13 @@ import { groupAmount } from '../lib/amount-input.ts';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
+  canEnterFromLine,
   defaultAccounts,
   findDuplicateAsset,
   FIXED_ASSET_FORM_FIELDS,
   fixedAssetFieldProblem,
   fixedAssetInput,
+  formFromUnregistered,
   monthLabel,
   previousMonth,
   recentMonths,
@@ -39,18 +41,26 @@ import { canEnterVoucher } from '../lib/vouchers.ts';
 // from the register as a general journal voucher that an owner or admin approves in the Inbox (R3, four-eyes, fresh
 // MFA).
 
-function AssetFormPanel({ onClose }: { onClose: () => void }) {
+function AssetFormPanel({ onClose, line }: { onClose: () => void; line: UnregisteredAsset | null }) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
+  const f = useFormat();
   const { locale } = useLocaleSetting();
-  const [form, setForm] = useState<FixedAssetForm>(() => ({
-    kind: 'fixed_asset',
-    name: '',
-    cost: '',
-    ...defaultAccounts('fixed_asset'),
-    startMonth: localToday().slice(0, 7),
-    months: '36',
-  }));
+  // From a purchase line the register does not know (#6641) the line fills the form; the person gives the months of use.
+  const [form, setForm] = useState<FixedAssetForm>(() =>
+    line
+      ? formFromUnregistered(line)
+      : {
+          kind: 'fixed_asset',
+          name: '',
+          cost: '',
+          ...defaultAccounts('fixed_asset'),
+          startMonth: localToday().slice(0, 7),
+          months: '36',
+        },
+  );
+  // The kernel checks the account and the cost against the line, so those are the line's and not changed here.
+  const fromLine = Boolean(form.source);
   // One key per form: a retry of the same entry returns the first result.
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const create = useMutation(orpc.fixedAssets.create.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries() }));
@@ -79,6 +89,7 @@ function AssetFormPanel({ onClose }: { onClose: () => void }) {
     <Input
       {...account}
       className="mt-1 font-mono"
+      readOnly={fromLine && key === 'assetAccount'}
       value={form[key]}
       onChange={(e) => edited('accounts', { [key]: e.target.value })}
       onBlur={(e) => fields.blur('accounts', e.target.value)}
@@ -106,7 +117,7 @@ function AssetFormPanel({ onClose }: { onClose: () => void }) {
   return (
     <FormPanel
       title={t('newTitle')}
-      description={t('newIntro')}
+      description={fromLine ? t('fromLineIntro', { date: line ? f.date(line.invoiceDate) : '' }) : t('newIntro')}
       busy={create.isPending}
       onClose={onClose}
       onSubmit={(event) => {
@@ -155,6 +166,7 @@ function AssetFormPanel({ onClose }: { onClose: () => void }) {
             value={form.cost}
             onChange={(cost) => edited('cost', { cost })}
             onBlur={(e) => fields.blur('cost', e.target.value)}
+            readOnly={fromLine}
             placeholder={groupAmount('36000000', locale)}
           />
         </label>
@@ -168,6 +180,7 @@ function AssetFormPanel({ onClose }: { onClose: () => void }) {
         <NativeSelect
           className="mt-1 w-full"
           value={form.kind}
+          disabled={fromLine}
           onChange={(e) => {
             const kind = e.target.value as FixedAssetKind;
             edited('accounts', { kind, ...defaultAccounts(kind) });
@@ -355,6 +368,53 @@ function EndPanel({ asset, onClose }: { asset: FixedAsset; onClose: () => void }
   );
 }
 
+// The purchase lines booked to an asset account (211, 213, 242) that the register does not know (#6641): without an entry nothing is depreciated and the cost stays in the books for good. Each line is entered
+// with one tap: the form is filled from the line and the person gives the months of use. Nothing is created for them. Shown only when there is a line to enter. A line of an adjustment invoice changes the cost of an asset that
+// is already there, so it is listed with a note and no entry button (#6654); the lines of a replacement that an earlier entry already covers are not listed, and a short note counts them.
+function UnregisteredLines({ canEnter, onEnter }: { canEnter: boolean; onEnter: (line: UnregisteredAsset) => void }) {
+  const t = useTranslations('fixedAssets');
+  const f = useFormat();
+  const entity = useChosenEntity();
+  const unregistered = useQuery({ ...orpc.fixedAssets.unregistered.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const found = unregistered.data;
+  if (!found || (found.total === 0 && found.covered === 0)) return null;
+  const covered = found.covered > 0 ? <p className="text-xs text-muted-foreground" data-testid="covered-assets">{t('coveredNote', { count: found.covered })}</p> : null;
+  if (found.total === 0) return <div className="mb-4">{covered}</div>;
+  return (
+    <section aria-labelledby="unregistered-assets" className="mb-4 rounded-lg border border-warning/40 bg-warning/5 p-4" data-testid="unregistered-assets">
+      <h2 id="unregistered-assets" className="text-sm font-medium text-foreground">
+        {t('unregisteredTitle', { count: found.total })}
+      </h2>
+      <p className="mt-1 text-xs text-muted-foreground">{t('unregisteredHint')}</p>
+      <ul className="mt-2 divide-y divide-border">
+        {found.lines.map((line) => (
+          <li key={`${line.documentId}-${line.lineNo}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2" data-testid="unregistered-asset">
+            <div className="min-w-0 flex-1 text-sm text-foreground">
+              <span className="break-words">{line.description}</span>
+              <div className="text-xs text-muted-foreground">
+                {f.date(line.invoiceDate)} <span className="font-mono">{line.account}</span> <Badge variant="outline">{t(`kinds.${line.kind}`)}</Badge>
+              </div>
+              {line.adjustment && (
+                <p className="mt-1 text-xs text-foreground" data-testid="adjustment-note">
+                  {t('adjustmentNote')}
+                </p>
+              )}
+            </div>
+            <span className="text-sm tabular-nums text-foreground">{f.money(line.amount)}</span>
+            {canEnter && canEnterFromLine(line) && (
+              <Button type="button" variant="outline" className="min-h-11" onClick={() => onEnter(line)}>
+                {t('registerLine')}
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {found.total > found.lines.length && <p className="mt-2 text-xs text-muted-foreground">{t('unregisteredMore', { count: found.total - found.lines.length })}</p>}
+      {covered && <div className="mt-2">{covered}</div>}
+    </section>
+  );
+}
+
 export function FixedAssetsPage() {
   const t = useTranslations('fixedAssets');
   const f = useFormat();
@@ -363,7 +423,8 @@ export function FixedAssetsPage() {
   const entity = useChosenEntity();
   const assets = useQuery({ ...orpc.fixedAssets.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const org = useQuery(orpc.org.get.queryOptions());
-  const [adding, setAdding] = useState(false);
+  // The entry form: open for an entry by hand (line null) or from a purchase line the register does not know (#6641).
+  const [adding, setAdding] = useState<{ line: UnregisteredAsset | null } | null>(null);
   const [depreciating, setDepreciating] = useState(false);
   // The asset being stopped, kept whole so the panel and the reason typed in it survive a refetch of the list.
   const [ending, setEnding] = useState<FixedAsset | null>(null);
@@ -390,7 +451,7 @@ export function FixedAssetsPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             {canEnter && (
-              <Button size="lg" variant="outline" onClick={() => setAdding(true)}>
+              <Button size="lg" variant="outline" onClick={() => setAdding({ line: null })}>
                 {t('new')}
               </Button>
             )}
@@ -406,9 +467,10 @@ export function FixedAssetsPage() {
         }
       />
       {exportXlsx.error && <ErrorText>{errorMessage(exportXlsx.error)}</ErrorText>}
-      {adding && <AssetFormPanel onClose={() => setAdding(false)} />}
+      {adding && <AssetFormPanel key={adding.line ? `${adding.line.documentId}-${adding.line.lineNo}` : 'new'} line={adding.line} onClose={() => setAdding(null)} />}
       {depreciating && <DepreciationPanel slug={slug} onClose={() => setDepreciating(false)} />}
       {ending && <EndPanel key={ending.id} asset={ending} onClose={() => setEnding(null)} />}
+      <UnregisteredLines canEnter={canEnter} onEnter={(line) => setAdding({ line })} />
       {assets.isPending ? (
         <TableSkeleton columns={5} />
       ) : assets.error ? (
@@ -420,7 +482,7 @@ export function FixedAssetsPage() {
           hint={t('emptyHint')}
           action={
             canEnter ? (
-              <Button variant="outline" onClick={() => setAdding(true)}>
+              <Button variant="outline" onClick={() => setAdding({ line: null })}>
                 {t('new')}
               </Button>
             ) : undefined

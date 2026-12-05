@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NON_CASH_THRESHOLDS, needsPaymentCheck, nonCashThreshold, paymentMethodKind } from '../src/domain/non-cash-payment.ts';
+import { NON_CASH_THRESHOLDS, findPaymentChecks, needsPaymentCheck, nonCashThreshold, paymentMethodKind } from '../src/domain/non-cash-payment.ts';
 
 describe('non-cash payment threshold (#917)', () => {
   it('is 20 million VND up to 2025-06-30 and 5 million from 2025-07-01', () => {
@@ -38,5 +38,96 @@ describe('payment method of an invoice (HTTToan)', () => {
   });
   it('leaves the rest unknown: empty, both, offsetting or anything else', () => {
     for (const m of [null, '', ' ', 'TM/CK', 'Tiền mặt hoặc chuyển khoản', 'TM,CK', 'Đối trừ công nợ', 'Khác']) expect(paymentMethodKind(m), String(m)).toBe('unknown');
+  });
+});
+
+describe('findPaymentChecks: same-day multi-invoice aggregation (#6646)', () => {
+  const SELLER_A = '010000000001';
+  const SELLER_B = '010000000002';
+
+  it('flags two 3M cash invoices from the same seller on the same day with same_day_total', () => {
+    const flagged = findPaymentChecks([
+      { id: 'inv-1', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: SELLER_A },
+      { id: 'inv-2', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: SELLER_A },
+    ]);
+    expect(flagged).toEqual(
+      new Map([
+        ['inv-1', 'same_day_total'],
+        ['inv-2', 'same_day_total'],
+      ]),
+    );
+  });
+
+  it('does not flag when invoices on the same day are from different sellers', () => {
+    const flagged = findPaymentChecks([
+      { id: 'inv-1', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: SELLER_A },
+      { id: 'inv-2', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: SELLER_B },
+    ]);
+    expect(flagged.size).toBe(0);
+  });
+
+  it('does not flag when invoices from the same seller are on different days', () => {
+    const flagged = findPaymentChecks([
+      { id: 'inv-1', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: SELLER_A },
+      { id: 'inv-2', issueDate: '2026-05-11', total: '3000000', paymentMethod: 'TM', sellerTaxCode: SELLER_A },
+    ]);
+    expect(flagged.size).toBe(0);
+  });
+
+  it('does not flag when all invoices in a same-day group are paid by bank', () => {
+    const flagged = findPaymentChecks([
+      { id: 'inv-1', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'CK', sellerTaxCode: SELLER_A },
+      { id: 'inv-2', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'Chuyển khoản', sellerTaxCode: SELLER_A },
+    ]);
+    expect(flagged.size).toBe(0);
+  });
+
+  it('flags only the non-bank invoice when mixed bank and cash invoices total >= threshold', () => {
+    const flagged = findPaymentChecks([
+      { id: 'inv-bank', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'CK', sellerTaxCode: SELLER_A },
+      { id: 'inv-cash', issueDate: '2026-05-10', total: '2000000', paymentMethod: 'TM', sellerTaxCode: SELLER_A },
+    ]);
+    expect(flagged).toEqual(new Map([['inv-cash', 'same_day_total']]));
+  });
+
+  it('applies the 20M threshold before 2025-07-01 and uses decimal precision', () => {
+    const below = findPaymentChecks([
+      { id: 'inv-1', issueDate: '2025-06-30', total: '10000000', paymentMethod: 'TM', sellerTaxCode: SELLER_A },
+      { id: 'inv-2', issueDate: '2025-06-30', total: '9999999.99', paymentMethod: 'TM', sellerTaxCode: SELLER_A },
+    ]);
+    expect(below.size).toBe(0);
+
+    const atThreshold = findPaymentChecks([
+      { id: 'inv-1', issueDate: '2025-06-30', total: '10000000', paymentMethod: 'TM', sellerTaxCode: SELLER_A },
+      { id: 'inv-2', issueDate: '2025-06-30', total: '10000000', paymentMethod: null, sellerTaxCode: SELLER_A },
+    ]);
+    expect(atThreshold).toEqual(
+      new Map([
+        ['inv-1', 'same_day_total'],
+        ['inv-2', 'same_day_total'],
+      ]),
+    );
+  });
+
+  it('skips missing or blank seller tax codes from grouping while still evaluating single-invoice checks', () => {
+    const flagged = findPaymentChecks([
+      { id: 'no-mst-1', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: null },
+      { id: 'no-mst-2', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: '   ' },
+      { id: 'no-mst-big', issueDate: '2026-05-10', total: '5000000', paymentMethod: 'TM', sellerTaxCode: null },
+    ]);
+    expect(flagged).toEqual(new Map([['no-mst-big', 'single']]));
+  });
+
+  it('preserves single reason when one invoice alone >= threshold and trims seller tax codes', () => {
+    const flagged = findPaymentChecks([
+      { id: 'inv-big', issueDate: '2026-05-10', total: '6000000', paymentMethod: 'TM', sellerTaxCode: ` ${SELLER_A} ` },
+      { id: 'inv-small', issueDate: '2026-05-10', total: '1000000', paymentMethod: 'TM/CK', sellerTaxCode: SELLER_A },
+    ]);
+    expect(flagged).toEqual(
+      new Map([
+        ['inv-big', 'single'],
+        ['inv-small', 'same_day_total'],
+      ]),
+    );
   });
 });

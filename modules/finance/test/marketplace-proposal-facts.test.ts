@@ -76,6 +76,16 @@ describe('the facts of a stored proposal', () => {
     expect(facts?.uncertain.map((p) => p.key)).toEqual(['receivable', 'revenue_voucher', 'sales_return', 'output_vat']);
   });
 
+  it('shows the reduced-rate point only when the stored settlement carries months with 8% outside the reduced-rate period (#6639)', () => {
+    const withVat = { ...SETTLEMENT, lines: [...SETTLEMENT.lines, line('33311', '0', '1000')] };
+    const warned = marketplaceProposalFacts(MARKETPLACE_SETTLEMENT_COMMAND, { ...withVat, reducedRateOutsideMonths: ['2027-01'] });
+    expect(warned?.uncertain.map((p) => p.key)).toEqual(['receivable', 'revenue_voucher', 'output_vat', 'reduced_rate_outside']);
+    // No month, or an empty list, or a payout: no point.
+    expect(marketplaceProposalFacts(MARKETPLACE_SETTLEMENT_COMMAND, withVat)?.uncertain.map((p) => p.key)).not.toContain('reduced_rate_outside');
+    expect(marketplaceProposalFacts(MARKETPLACE_SETTLEMENT_COMMAND, { ...withVat, reducedRateOutsideMonths: [] })?.uncertain.map((p) => p.key)).not.toContain('reduced_rate_outside');
+    expect(marketplaceProposalFacts(MARKETPLACE_PAYOUT_COMMAND, { ...PAYOUT, reducedRateOutsideMonths: ['2027-01'] })?.uncertain.map((p) => p.key)).not.toContain('reduced_rate_outside');
+  });
+
   it('shows the household-tax point for a settlement whose entry has the 3331 and 3335 lines, with the stored estimate as the withheld figure', () => {
     const lines = [...SETTLEMENT.lines, line('3331', '0', '1500'), line('3335', '0', '500')];
     const facts = marketplaceProposalFacts(MARKETPLACE_SETTLEMENT_COMMAND, { ...SETTLEMENT, lines, taxEstimate: { withheld: '2000', expected: '2000', difference: '0' } });

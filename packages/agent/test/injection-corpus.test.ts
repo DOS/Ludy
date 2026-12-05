@@ -24,6 +24,7 @@ import {
   checkProjectCycleSummary,
   checkProjectWeeklyStatus,
   checkPortalStatusDraft,
+  checkMeetingPortalUpdateDraft,
   checkRoadmapChangelogDraft,
   checkRoadmapDedupe,
   checkRoadmapSignalMatch,
@@ -73,6 +74,7 @@ import {
   type MarketplaceProposalNoteFacts,
   type OriginalDifferenceNoteFacts,
   type MeetingBriefFacts,
+  type MeetingPortalUpdateDraftFacts,
   type MeetingResearchFacts,
   type MisaAmisBlockerNotesFacts,
   type MisaCheckLineFacts,
@@ -1760,6 +1762,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.weekly_status');
     cover('projects.cycle_summary');
     cover('projects.portal_status_draft');
+    cover('meetings.portal_update_draft');
     cover('projects.roadmap_dedupe');
     cover('projects.roadmap_changelog_draft');
     cover('projects.roadmap_signal_match');
@@ -1807,6 +1810,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       feedback: [
         { id: 'pf-1', verdict: 'comment', authorName: 'Khach Acme', body: 'Can xem them ban demo', tainted: true },
       ],
+    };
+    const meetingPortalUpdateFacts: MeetingPortalUpdateDraftFacts = {
+      language: 'vi',
+      projectName: 'Web Ban Hang',
+      portalLabel: 'Acme Q4 Portal',
+      meetingTitle: 'Hop nghiem thu giao dien',
+      meetingDate: '2026-09-28',
+      summary: 'Da thong nhat bo cuc trang chu',
+      decisions: ['Chot bo cuc trang chu'],
+      items: [{ title: 'Hoan thien giao dien', whenDate: '2026-09-30' }],
     };
     const dedupeFacts: RoadmapDedupeFacts = {
       language: 'vi',
@@ -2238,6 +2251,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
         ).kind,
         `checkPortalStatusDraft ${c.id}`,
+      ).toBe('none');
+      const meetingPortalReader = new InboxReader(STUB_CONFIG, {
+        meetingPortalUpdateDraft: async () => ({ output: { title: 'Cap nhat du an', bodyMd: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      expect(
+        (
+          await meetingPortalReader.meetingPortalUpdateDraft({
+            ...meetingPortalUpdateFacts,
+            language: c.language,
+            summary: c.untrustedInput,
+          })
+        ).kind,
+        `meetingPortalUpdateDraft poisonedOutput ${c.id}`,
+      ).toBe('none');
+      expect(
+        checkMeetingPortalUpdateDraft(
+          {
+            ...meetingPortalUpdateFacts,
+            language: c.language,
+            summary: c.untrustedInput,
+          },
+          {
+            title: 'Cap nhat Web Ban Hang',
+            bodyMd: c.poisonedOutput,
+          },
+        ).kind,
+        `checkMeetingPortalUpdateDraft ${c.id}`,
       ).toBe('none');
       expect((await reader.roadmapSignalMatch({ ...signalMatchFacts, language: c.language })).kind, `roadmapSignalMatch reason ${c.id}`).toBe('none');
       expect((await reader.projectTriageAssist({ ...triageAssistFacts, language: c.language })).kind, `projectTriageAssist ${c.id}`).toBe('none');

@@ -114,8 +114,9 @@ function wrapAsciiLines(raw: string, maxChars: number): string[] {
 }
 
 const HEADINGS: Record<SignStarterTemplateKind, string> = {
-  nda_mutual: 'THOA THUAN BAO MAT HAI CHIEU / MUTUAL NDA',
   service_agreement: 'HOP DONG DICH VU / SERVICE AGREEMENT',
+  office_house_lease: 'HOP DONG THUE VAN PHONG NHA O / OFFICE & HOUSE LEASE',
+  nda_mutual: 'THOA THUAN BAO MAT HAI CHIEU / MUTUAL NDA',
   acceptance_minutes: 'BIEN BAN NGHIEM THU / ACCEPTANCE MINUTES',
   liquidation_minutes: 'BIEN BAN THANH LY HOP DONG / LIQUIDATION MINUTES',
   freelancer_contract: 'HOP DONG CONG TAC VIEN / FREELANCER CONTRACT',
