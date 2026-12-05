@@ -5,7 +5,7 @@
 // recorder's own click copies it here as the draft. Without AI (or with transcription off) there is no button and no
 // transcript, and the recording and its playback work as before.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { TRANSCRIPT_SEGMENTS_MAX, type TranscriptRedacted, type TranscriptSegment, type TranslationTarget } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -39,20 +39,60 @@ export function clock(seconds: number): string {
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
-// What a line's highlight button needs (#4819): whether a mark covers the line, whether the caller has a single-line mark on it, and the click (Shift extends to a range).
-interface LineMark {
-  covered: boolean;
-  pressed: boolean;
-  busy: boolean;
-  onClick: (shift: boolean) => void;
+// What a line's highlight props and hoisted callbacks look like (#4819, #6546).
+type TranscriptTranslator = ReturnType<typeof useTranslations<'meetings.transcript'>>;
+type HighlightsTranslator = ReturnType<typeof useTranslations<'meetings.highlights'>>;
+type TranslationPart = Parameters<typeof TranslatedLine>[0]['part'];
+
+export interface SaveLineInput {
+  segmentId: string;
+  beforeText: string;
+  text?: string | undefined;
+  speakerLabel?: string | undefined;
 }
 
-function Line({ segment, editable, focused, focusToken, translation, onSeek, mark, onShow, onFixed }: { segment: TranscriptSegment; editable: boolean; focused: boolean; focusToken?: number | undefined; mark?: LineMark | undefined; onShow?: (() => void) | undefined; onSeek?: ((second: number) => void) | undefined; translation?: { part: Parameters<typeof TranslatedLine>[0]['part']; to: string } | undefined ; onFixed?: ((before: string, after: string) => void) | undefined }) {
-  const t = useTranslations('meetings.transcript');
-  const th = useTranslations('meetings.highlights');
+export interface LineProps {
+  segment: TranscriptSegment;
+  editable: boolean;
+  focused: boolean;
+  focusToken?: number | undefined;
+  markable: boolean;
+  markCovered: boolean;
+  markPressed: boolean;
+  markBusy: boolean;
+  onMarkClick: (startSeconds: number, shift: boolean) => void;
+  onShow?: ((segmentId: string) => void) | undefined;
+  onSeek?: ((second: number) => void) | undefined;
+  onSave: (input: SaveLineInput) => Promise<void>;
+  translationPart?: TranslationPart | undefined;
+  translationTo?: string | undefined;
+  t: TranscriptTranslator;
+  th: HighlightsTranslator;
+}
+
+export const TranscriptLine = memo(function Line({
+  segment,
+  editable,
+  focused,
+  focusToken,
+  markable,
+  markCovered,
+  markPressed,
+  markBusy,
+  onMarkClick,
+  onShow,
+  onSeek,
+  onSave,
+  translationPart,
+  translationTo,
+  t,
+  th,
+}: LineProps) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(segment.text);
   const [speaker, setSpeaker] = useState(segment.speakerLabel);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<unknown>(null);
   const prevServerRef = useRef({ text: segment.text, speakerLabel: segment.speakerLabel });
   useEffect(() => {
     if (prevServerRef.current.text !== segment.text || prevServerRef.current.speakerLabel !== segment.speakerLabel) {
@@ -64,23 +104,6 @@ function Line({ segment, editable, focused, focusToken, translation, onSeek, mar
       setSpeaker(segment.speakerLabel);
     }
   }, [editing, segment.text, segment.speakerLabel]);
-  const save = useMutation({
-    mutationFn: () =>
-      orpc.meetings.transcript.correct.call({
-        segmentId: segment.id,
-        ...(text.trim() !== segment.text ? { text: text.trim() } : {}),
-        ...(speaker.trim() !== segment.speakerLabel ? { speakerLabel: speaker.trim() } : {}),
-      }),
-    onSuccess: () => {
-      setEditing(false);
-      // The word the recorder fixed, for the offer to fix it on the other lines too (#6190).
-      if (onFixed && text.trim() !== segment.text) onFixed(segment.text, text.trim());
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
-      // The tracked words are counted from the lines (#4818).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
-    },
-  });
   const unchanged = text.trim() === segment.text && speaker.trim() === segment.speakerLabel;
   // The line a search hit opened the page at: scrolled to the middle once and marked.
   const ref = useRef<HTMLLIElement | null>(null);
@@ -89,13 +112,32 @@ function Line({ segment, editable, focused, focusToken, translation, onSeek, mar
     if (focused) ref.current?.scrollIntoView?.({ block: 'center' });
   }, [focused, focusToken]);
 
+  const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await onSave({
+        segmentId: segment.id,
+        beforeText: segment.text,
+        ...(text.trim() !== segment.text ? { text: text.trim() } : {}),
+        ...(speaker.trim() !== segment.speakerLabel ? { speakerLabel: speaker.trim() } : {}),
+      });
+      setEditing(false);
+    } catch (err) {
+      setSaveError(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <li
       ref={ref}
-      className={focused ? 'space-y-1 rounded-md bg-warning/15 px-2 py-2 text-sm' : mark?.covered ? 'space-y-1 rounded-md bg-primary/10 px-2 py-2 text-sm' : onShow ? 'space-y-1 rounded-md bg-accent/50 px-2 py-2 text-sm' : 'space-y-1 py-2 text-sm'}
+      className={focused ? 'space-y-1 rounded-md bg-warning/15 px-2 py-2 text-sm' : markCovered ? 'space-y-1 rounded-md bg-primary/10 px-2 py-2 text-sm' : onShow ? 'space-y-1 rounded-md bg-accent/50 px-2 py-2 text-sm' : 'space-y-1 py-2 text-sm'}
       data-testid="transcript-line"
       {...(focused ? { 'aria-current': 'location' as const, 'data-focused': 'true' } : {})}
-      {...(mark?.covered ? { 'data-highlighted': 'true' } : {})}
+      {...(markCovered ? { 'data-highlighted': 'true' } : {})}
     >
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {onSeek ? (
@@ -114,32 +156,32 @@ function Line({ segment, editable, focused, focusToken, translation, onSeek, mar
         {segment.corrected && <Badge variant="outline">{t('corrected')}</Badge>}
         {onShow && (
           // In a filtered view (#4954): back to the full transcript at this line.
-          <Button size="xs" variant="ghost" className="ml-auto max-md:min-h-11" data-testid="transcript-show-in-context" onClick={onShow}>
+          <Button size="xs" variant="ghost" className="ml-auto max-md:min-h-11" data-testid="transcript-show-in-context" onClick={() => onShow(segment.id)}>
             {t('filters.showInContext')}
           </Button>
         )}
-        {mark && !editing && (
+        {markable && !editing && (
           <Button
             size="xs"
             variant="ghost"
             className={onShow ? undefined : 'ml-auto'}
             data-testid="transcript-highlight"
-            aria-pressed={mark.pressed}
-            aria-label={mark.pressed ? th('unmarkLine', { time: clock(segment.startSeconds) }) : th('markLine', { time: clock(segment.startSeconds) })}
+            aria-pressed={markPressed}
+            aria-label={markPressed ? th('unmarkLine', { time: clock(segment.startSeconds) }) : th('markLine', { time: clock(segment.startSeconds) })}
             title={th('markHint')}
-            disabled={mark.busy}
-            onClick={(e) => mark.onClick(e.shiftKey)}
+            disabled={markBusy}
+            onClick={(e) => onMarkClick(segment.startSeconds, e.shiftKey)}
           >
-            {mark.pressed ? th('marked') : th('mark')}
+            {markPressed ? th('marked') : th('mark')}
           </Button>
         )}
       </div>
       {editing ? (
         <div className="space-y-2">
           <Textarea aria-label={t('text')} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} rows={3} />
-          {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+          {saveError !== null && <ErrorText>{errorMessage(saveError)}</ErrorText>}
           <div className="flex gap-2">
-            <Button size="sm" loading={save.isPending} disabled={unchanged || text.trim() === '' || speaker.trim() === ''} onClick={() => save.mutate()}>
+            <Button size="sm" loading={saving} disabled={unchanged || text.trim() === '' || speaker.trim() === ''} onClick={() => void handleSave()}>
               {t('save')}
             </Button>
             <Button
@@ -149,7 +191,7 @@ function Line({ segment, editable, focused, focusToken, translation, onSeek, mar
                 setText(segment.text);
                 setSpeaker(segment.speakerLabel);
                 setEditing(false);
-                save.reset();
+                setSaveError(null);
               }}
             >
               {t('cancel')}
@@ -166,10 +208,10 @@ function Line({ segment, editable, focused, focusToken, translation, onSeek, mar
           )}
         </div>
       )}
-      {translation && !editing && <TranslatedLine part={translation.part} to={translation.to} />}
+      {translationPart && translationTo !== undefined && !editing && <TranslatedLine part={translationPart} to={translationTo} />}
     </li>
   );
-}
+});
 
 // A fixed code the kernel sent, in words; null for a code this screen does not know.
 function codeText(t: ReturnType<typeof useTranslations>, code: unknown): string | null {
@@ -331,6 +373,7 @@ export function MeetingTranscript({
 }) {
   const t = useTranslations('meetings.transcript');
   const tp = useTranslations('meetings.platform');
+  const th = useTranslations('meetings.highlights');
   const query = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const [localRedactOpen, setLocalRedactOpen] = useState(false);
   const [localLastRedacted, setLocalLastRedacted] = useState<TranscriptRedacted | null>(null);
@@ -358,6 +401,46 @@ export function MeetingTranscript({
   // The word the recorder just fixed on a line (#6190): offered on the other lines of the draft.
   const [fix, setFix] = useState<WordFix | null>(null);
   const counts = useMemo(() => filterCounts(query.data?.segments ?? []), [query.data?.segments]);
+  const saveLineMutation = useMutation({
+    mutationFn: (input: { segmentId: string; text?: string; speakerLabel?: string }) => orpc.meetings.transcript.correct.call(input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
+      // The tracked words are counted from the lines (#4818).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+    },
+  });
+  const saveMutateRef = useRef(saveLineMutation.mutateAsync);
+  saveMutateRef.current = saveLineMutation.mutateAsync;
+  const canFixWordRef = useRef(false);
+  canFixWordRef.current = Boolean(query.data?.isRecorder && query.data.stage === 'draft');
+  const handleSaveLine = useCallback(async ({ segmentId, beforeText, text: nextText, speakerLabel }: SaveLineInput) => {
+    await saveMutateRef.current({
+      segmentId,
+      ...(nextText !== undefined ? { text: nextText } : {}),
+      ...(speakerLabel !== undefined ? { speakerLabel } : {}),
+    });
+    // The word the recorder fixed, for the offer to fix it on the other lines too (#6190).
+    if (canFixWordRef.current && nextText !== undefined) {
+      setFix(changedWord(beforeText, nextText));
+    }
+  }, []);
+  const focusSecondTokenRef = useRef(focusSecond?.token);
+  focusSecondTokenRef.current = focusSecond?.token;
+  const handleShowInContext = useCallback((segmentId: string) => {
+    setLineFilter(null);
+    setShown((prev) => ({ id: segmentId, token: (prev?.token ?? 0) + 1, since: focusSecondTokenRef.current }));
+  }, []);
+  const marksClickRef = useRef(marks.click);
+  marksClickRef.current = marks.click;
+  const handleMarkClick = useCallback((startSeconds: number, shift: boolean) => {
+    marksClickRef.current(startSeconds, shift);
+  }, []);
+  const onSeekRef = useRef(onSeek);
+  onSeekRef.current = onSeek;
+  const handleSeek = useCallback((second: number) => {
+    onSeekRef.current?.(second);
+  }, []);
   if (query.isPending) return null;
   if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
   const transcript = query.data;
@@ -458,33 +541,34 @@ export function MeetingTranscript({
           </div>
         )}
         <ul className="divide-y">
-          {visible.map((segment) => (
-            <Line
-              key={segment.id}
-              segment={segment}
-              editable={transcript.isRecorder}
-              focused={segment.id === focusedId}
-              focusToken={shown?.id === segment.id ? shown.token : focusSecond?.token}
-              onShow={lineFilter ? () => {
-                setLineFilter(null);
-                setShown({ id: segment.id, token: (shown?.token ?? 0) + 1, since: focusSecond?.token });
-              } : undefined}
-              // Only a published line can be marked: the readers read published lines, and a mark on the recorder's draft would tell them where it is.
-              mark={
-                segment.stage === 'published'
-                  ? {
-                      covered: marks.highlights.some((h) => covers(h, segment.startSeconds)),
-                      pressed: ownSingleAt(marks.highlights, segment.startSeconds) !== undefined,
-                      busy: marks.busy,
-                      onClick: (shift) => marks.click(segment.startSeconds, shift),
-                    }
-                  : undefined
-              }
-              onSeek={onSeek}
-              onFixed={transcript.isRecorder && draft ? (before, after) => setFix(changedWord(before, after)) : undefined}
-              translation={translated.parts.has(segment.id) ? { part: translated.parts.get(segment.id) as Parameters<typeof TranslatedLine>[0]['part'], to: translated.to } : undefined}
-            />
-          ))}
+          {visible.map((segment) => {
+            // Only a published line can be marked: the readers read published lines, and a mark on the recorder's draft would tell them where it is.
+            const markable = segment.stage === 'published';
+            const markCovered = markable && marks.highlights.some((h) => covers(h, segment.startSeconds));
+            const markPressed = markable && ownSingleAt(marks.highlights, segment.startSeconds) !== undefined;
+            const translationPart = translated.parts.get(segment.id);
+            return (
+              <TranscriptLine
+                key={segment.id}
+                segment={segment}
+                editable={transcript.isRecorder}
+                focused={segment.id === focusedId}
+                focusToken={shown?.id === segment.id ? shown.token : focusSecond?.token}
+                markable={markable}
+                markCovered={markCovered}
+                markPressed={markPressed}
+                markBusy={marks.busy}
+                onMarkClick={handleMarkClick}
+                onShow={lineFilter !== null ? handleShowInContext : undefined}
+                onSeek={onSeek ? handleSeek : undefined}
+                onSave={handleSaveLine}
+                translationPart={translationPart}
+                translationTo={translationPart ? translated.to : undefined}
+                t={t}
+                th={th}
+              />
+            );
+          })}
         </ul>
       </CardContent>
     </Card>
