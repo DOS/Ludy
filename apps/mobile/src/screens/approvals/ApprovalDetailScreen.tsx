@@ -63,6 +63,7 @@ import {
   resolveHrActionGuards,
   resolveInboxActionGuards,
   resolveSocialActionGuards,
+  engageWarningKeys,
   shouldShowEngageHiddenBanner,
 } from './view-state.ts';
 
@@ -1141,6 +1142,12 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
             <Body tone="muted">{t('approvals.detail.engageHidden')}</Body>
           </Banner>
         ) : null}
+
+        {engageWarningKeys(inboxDetail).map((key) => (
+          <Banner key={key} tone="warn">
+            <Body tone="warning">{t(key)}</Body>
+          </Banner>
+        ))}
 
         {engagePayload ? (
           <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
