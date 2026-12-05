@@ -214,7 +214,8 @@ async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended:
       { assetId: asset.id },
     );
   }
-  const accumulated = canonical(money(postedTotal));
+  // Never more than the cost: a reversed month's depreciation line stays in the register (follow-up #6715), and a total above the cost would leave the voucher unbalanced.
+  const accumulated = money(postedTotal).greaterThan(money(asset.cost)) ? canonical(money(asset.cost)) : canonical(money(postedTotal));
   const remaining = remainingValue(asset.cost, [accumulated]);
   const label = disposal === 'disposed' ? 'Thanh lý' : 'Xóa sổ';
   const memo = `${label} ${asset.name}`.slice(0, 300);
@@ -262,9 +263,10 @@ export const endFixedAsset = defineCommand({
       .execute();
     // A person approves the voucher like any posting (R3, four-eyes, fresh MFA); nothing posts here. One per asset: an ended asset cannot be ended again.
     const proposal = disposal ? await ctx.run<{ proposalId: string }>('kernel.proposal.request', { command: JOURNAL_VOUCHER_COMMAND, input: disposal }) : null;
-    ctx.audit({ asset_id: asset.id, ended_month: input.month, ...(input.disposal ? { disposal: input.disposal, proposal_id: proposal?.proposalId ?? null } : {}) });
+    const proposalId = proposal?.proposalId ?? null;
+    ctx.audit({ asset_id: asset.id, ended_month: input.month, ...(input.disposal ? { disposal: input.disposal, proposal_id: proposalId } : {}) });
     await ctx.activity('finance.fixed_asset', asset.id, 'fixed_asset.ended', `Dừng tài sản: ${asset.name}`);
-    return { assetId: asset.id, proposalId: proposal?.proposalId ?? null };
+    return { assetId: asset.id, proposalId };
   },
 });
 
