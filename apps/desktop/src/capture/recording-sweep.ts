@@ -160,7 +160,7 @@ export function createRecordingSweeper(deps: SweepDeps): RecordingSweeper {
     if (deps.isBusy()) return { ...total, skipped: true };
 
     for (let pass = 0; pass < 2; pass += 1) {
-      if (running || deps.isBusy()) break;
+      if (pass > 0 && (running || deps.isBusy())) break;
       running = true;
       const passResult: SweepResult = { skipped: false, uploaded: 0, deleted: 0, pending: 0 };
       let completedCleanly = false;

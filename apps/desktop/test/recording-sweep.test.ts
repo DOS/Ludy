@@ -436,7 +436,7 @@ describe('recording sweep', () => {
       // 2. Concurrent run() sets rerunRequested, coalesces into one rerun with aggregated results, and running=false is cleared before onPending.
       await keep(h.store, 'rec-coalesce', metaOf({ meetingId: 'mtg-c' }));
       let currentSession: SweepSession | null = null;
-      let releaseFirstList: () => void = () => undefined;
+      let releaseEndOfPass0: () => void = () => undefined;
       const pendingEvents: number[] = [];
       let uploadCalls = 0;
 
@@ -460,21 +460,22 @@ describe('recording sweep', () => {
       let listCall = 0;
       h.store.list = async () => {
         listCall += 1;
-        if (listCall === 1) {
+        // Pause on the end-of-pass-0 list() call (after pass 0 saw currentSession === null and skipped upload).
+        if (listCall === 2) {
           await new Promise<void>((resolve) => {
-            releaseFirstList = resolve;
+            releaseEndOfPass0 = resolve;
           });
         }
         return origList();
       };
 
       const firstRun = coalesceSweeper.run();
-      await vi.waitFor(() => expect(listCall).toBe(1));
-      // Sign in while the startup sweep is still running and call run() twice: coalesced into a single iterative rerun.
+      await vi.waitFor(() => expect(listCall).toBe(2));
+      // Sign in while pass 0 is still running and call run() twice: coalesced into a single iterative rerun.
       currentSession = SESSION;
       expect((await coalesceSweeper.run()).skipped).toBe(true);
       expect((await coalesceSweeper.run()).skipped).toBe(true);
-      releaseFirstList();
+      releaseEndOfPass0();
       const coalescedResult = await firstRun;
       expect(coalescedResult).toEqual({ skipped: false, uploaded: 1, deleted: 0, pending: 0 });
       expect(uploadCalls).toBe(1);
