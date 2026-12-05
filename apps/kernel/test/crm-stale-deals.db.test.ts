@@ -493,6 +493,9 @@ suite('stale deals and their next steps on PostgreSQL (#2381)', () => {
       expect(await o.query<DealSetting>(o.member, 'crm.deal_setting.get', {})).toEqual({ staleDays: 7, isDefault: false });
       // From the next run on: the 8-day deal is stale too.
       expect(await o.raise()).toEqual({ raised: 1, closed: 0 });
+      // An explicit 14 is the default value: the set and the get say so alike.
+      expect(await o.exec<DealSetting>(o.admin, 'crm.deal_setting.set', { staleDays: 14 })).toEqual({ staleDays: 14, isDefault: true });
+      expect(await o.query<DealSetting>(o.member, 'crm.deal_setting.get', {})).toEqual({ staleDays: 14, isDefault: true });
       // Set again (an update of the one row), and 60 is the most.
       expect(await o.exec<DealSetting>(o.owner, 'crm.deal_setting.set', { staleDays: 60 })).toEqual({ staleDays: 60, isDefault: false });
       expect(await rows('SELECT 1 FROM ludy_crm.deal_setting WHERE org_id = $1', [o.orgId])).toHaveLength(1);
