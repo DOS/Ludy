@@ -1577,6 +1577,19 @@ export const HR_ATTENDANCE_GEOFENCE_STATUSES = ['not_configured', 'verified', 'o
 export type HrAttendanceGeofenceStatus = (typeof HR_ATTENDANCE_GEOFENCE_STATUSES)[number];
 export const HR_ATTENDANCE_EXCEPTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
 export type HrAttendanceExceptionStatus = (typeof HR_ATTENDANCE_EXCEPTION_STATUSES)[number];
+export const HR_APPROVAL_DELEGATION_SCOPES = ['hr_operational'] as const;
+export type HrApprovalDelegationScope = (typeof HR_APPROVAL_DELEGATION_SCOPES)[number];
+export const HR_APPROVAL_DELEGATION_STATUSES = ['active', 'revoked'] as const;
+export type HrApprovalDelegationStatus = (typeof HR_APPROVAL_DELEGATION_STATUSES)[number];
+export type HrApprovalDelegationTable = Refine<
+  G.HrApprovalDelegationTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    scope: Generated<HrApprovalDelegationScope>;
+    status: Generated<HrApprovalDelegationStatus>;
+  },
+  'legal_entity_id'
+>;
 export const HR_ATTENDANCE_CORRECTION_KINDS = ['missed_checkin', 'missed_checkout', 'client_visit', 'time_adjustment'] as const;
 export type HrAttendanceCorrectionKind = (typeof HR_ATTENDANCE_CORRECTION_KINDS)[number];
 export const HR_ATTENDANCE_CORRECTION_STATUSES = ['pending', 'pending_l1', 'pending_final', 'approved', 'rejected', 'cancelled'] as const;
@@ -2693,6 +2706,7 @@ type Refined = Tables<{
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
+  'ludy_hr.approval_delegation': HrApprovalDelegationTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;

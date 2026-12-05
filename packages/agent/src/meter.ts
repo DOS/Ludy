@@ -258,6 +258,8 @@ export const AI_FEATURES = {
   'hr.certificate_compliance_summary': 'hr',
   // Ly's pseudonymized recognition note & Labor Code Arts. 122-126 procedural checklist helper (#6516 Stage 11D S11-4): reads alias P1 and factual counts/dates only; never recommends discipline punishment or bonus amounts.
   'hr.recognition_discipline_summary': 'hr',
+  // Ly's pseudonymized HR approval hub triage assistant (#6671 Stage 12B S12-2): reads E1..En counts, request kinds, and deterministic risk flags only; zero PII and zero auto-approval.
+  'hr.approval_triage': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

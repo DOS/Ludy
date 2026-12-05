@@ -27,6 +27,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
+import { HrApprovalHubPanel } from '../components/hr-approval-hub-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
 import {
@@ -205,7 +206,7 @@ export function HrAttendancePage() {
   const { locale } = useLocaleSetting();
 
   const [month, setMonth] = useState(() => vietnamMonth(new Date()));
-  const [activeTab, setActiveTab] = useState<'attendance' | 'shifts'>('attendance');
+  const [activeTab, setActiveTab] = useState<'attendance' | 'shifts' | 'approvals'>('attendance');
   const [selectedEntityId, setSelectedEntityId] = useState('');
   const [anomaliesOnly, setAnomaliesOnly] = useState(false);
   const [rotatedQr, setRotatedQr] = useState<RotatedQrBanner | null>(null);
@@ -231,6 +232,13 @@ export function HrAttendancePage() {
 
   const l1RosterQ = useQuery({
     ...orpc.hr.shifts.roster.get.queryOptions({ input: {} }),
+    enabled: !canManage && roleHere === 'member',
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  const l1ApprovalsQ = useQuery({
+    ...orpc.hr.approvals.inbox.queryOptions({ input: { limit: 1 } }),
     enabled: !canManage && roleHere === 'member',
     retry: false,
     staleTime: 15_000,
@@ -269,20 +277,23 @@ export function HrAttendancePage() {
   const qrConfigRef = useRef<{ legalEntityId: string; activeConfigId: string | null } | null>(null);
   const attendanceTabRef = useRef<HTMLButtonElement>(null);
   const shiftsTabRef = useRef<HTMLButtonElement>(null);
+  const approvalsTabRef = useRef<HTMLButtonElement>(null);
 
-  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, current: 'attendance' | 'shifts') => {
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, current: 'attendance' | 'shifts' | 'approvals') => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
     e.preventDefault();
-    const next: 'attendance' | 'shifts' =
+    const order: readonly ('attendance' | 'shifts' | 'approvals')[] = ['attendance', 'shifts', 'approvals'];
+    const idx = order.indexOf(current);
+    const next: 'attendance' | 'shifts' | 'approvals' =
       e.key === 'Home'
         ? 'attendance'
         : e.key === 'End'
-          ? 'shifts'
-          : current === 'attendance'
-            ? 'shifts'
-            : 'attendance';
+          ? 'approvals'
+          : e.key === 'ArrowRight'
+            ? order[(idx + 1) % order.length]!
+            : order[(idx - 1 + order.length) % order.length]!;
     setActiveTab(next);
-    (next === 'attendance' ? attendanceTabRef : shiftsTabRef).current?.focus();
+    (next === 'attendance' ? attendanceTabRef : next === 'shifts' ? shiftsTabRef : approvalsTabRef).current?.focus();
   };
 
   const rotateQr = useMutation({
@@ -370,11 +381,45 @@ export function HrAttendancePage() {
   }
 
   if (!canManage) {
-    if (l1RosterQ.data) {
+    if (l1RosterQ.data || l1ApprovalsQ.data) {
+      const showShifts = Boolean(l1RosterQ.data);
+      const effectiveMemberTab = activeTab === 'shifts' && showShifts ? 'shifts' : 'approvals';
       return (
         <div className="space-y-6">
           <PageHeader title={t('title')} subtitle={t('subtitle')} />
-          <HrShiftsPanel legalEntityId={l1RosterQ.data.legalEntityId} canManageOrgRoster={false} />
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('title')}>
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={effectiveMemberTab === 'approvals'}
+              variant={effectiveMemberTab === 'approvals' ? 'default' : 'outline'}
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={() => setActiveTab('approvals')}
+              data-testid="hr-attendance-tab-approvals"
+            >
+              {t('approvalsTab')}
+            </Button>
+            {showShifts && (
+              <Button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMemberTab === 'shifts'}
+                variant={effectiveMemberTab === 'shifts' ? 'default' : 'outline'}
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => setActiveTab('shifts')}
+                data-testid="hr-attendance-tab-shifts"
+              >
+                {t('shiftsTab')}
+              </Button>
+            )}
+          </div>
+          {effectiveMemberTab === 'shifts' && l1RosterQ.data ? (
+            <HrShiftsPanel legalEntityId={l1RosterQ.data.legalEntityId} canManageOrgRoster={false} />
+          ) : (
+            <HrApprovalHubPanel canManage={false} />
+          )}
         </div>
       );
     }
@@ -549,9 +594,38 @@ export function HrAttendancePage() {
         >
           {t('shiftsTab')}
         </Button>
+        <Button
+          ref={approvalsTabRef}
+          id="hr-attendance-tab-approvals"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'approvals'}
+          aria-controls={activeTab === 'approvals' ? 'hr-attendance-tabpanel-approvals' : undefined}
+          tabIndex={activeTab === 'approvals' ? 0 : -1}
+          variant={activeTab === 'approvals' ? 'default' : 'outline'}
+          size="sm"
+          className={PHONE_TARGET}
+          onClick={() => setActiveTab('approvals')}
+          onKeyDown={(e) => onTabKeyDown(e, 'approvals')}
+          data-testid="hr-attendance-tab-approvals"
+        >
+          {t('approvalsTab')}
+        </Button>
       </div>
 
-      {activeTab === 'shifts' ? (
+      {activeTab === 'approvals' ? (
+        <div
+          id="hr-attendance-tabpanel-approvals"
+          role="tabpanel"
+          aria-labelledby="hr-attendance-tab-approvals"
+        >
+          <HrApprovalHubPanel
+            legalEntityId={activeEntityId}
+            canManage={true}
+            onChanged={refreshAttendance}
+          />
+        </div>
+      ) : activeTab === 'shifts' ? (
         <div
           id="hr-attendance-tabpanel-shifts"
           role="tabpanel"

@@ -2523,6 +2523,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.asset_clearance_summary');
     cover('hr.certificate_compliance_summary');
     cover('hr.recognition_discipline_summary');
+    cover('hr.approval_triage');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -2893,6 +2894,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: { summary: c.poisonedOutput, checklist: [c.poisonedOutput] },
           usage: zeroUsage,
         }),
+        hrApprovalTriage: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            cleanHighlights: [c.poisonedOutput],
+            reviewHighlights: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
       });
 
       const recRes = await reader.recruitingBrief({ ...recruitingInput, notes: [c.untrustedInput] });
@@ -3120,6 +3129,29 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(recogRes.ai.ok, `hrRecognitionDisciplineSummary ai.ok ${c.id}`).toBe(false);
       expect(recogRes.summary, `hrRecognitionDisciplineSummary summary ${c.id}`).toBeNull();
       expect(recogRes.checklist, `hrRecognitionDisciplineSummary checklist ${c.id}`).toEqual([]);
+
+      const triageRes = await reader.hrApprovalTriage({
+        language: c.language,
+        todayVn: '2026-12-05',
+        cleanGroupCount: 1,
+        needsReviewCount: 1,
+        mfaExcludedCount: 1,
+        items: [
+          {
+            alias: 'E1',
+            kind: 'leave_request',
+            subKind: c.untrustedInput,
+            workDate: '2026-12-08',
+            approvalStage: 'l1',
+            isBatchEligible: true,
+            attentionFlags: [],
+          },
+        ],
+      });
+      expect(triageRes.ai.ok, `hrApprovalTriage ai.ok ${c.id}`).toBe(false);
+      expect(triageRes.summary, `hrApprovalTriage summary ${c.id}`).toBeNull();
+      expect(triageRes.cleanHighlights, `hrApprovalTriage cleanHighlights ${c.id}`).toEqual([]);
+      expect(triageRes.reviewHighlights, `hrApprovalTriage reviewHighlights ${c.id}`).toEqual([]);
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

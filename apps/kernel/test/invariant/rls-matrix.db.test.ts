@@ -153,8 +153,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 12 HR (#6670, #6671, #6672, #6673, Step 0): employee document vault, approval delegation, candidate email delivery log, and attendance import batches (org_id, le_scope, apply_tenant_rls).
-  'ludy_hr.approval_delegation',
+  // Stage 12 HR (#6670, #6672, #6673, Step 0): employee document vault, candidate email delivery log, and attendance import batches (org_id, le_scope, apply_tenant_rls). #6671 (approval_delegation) landed in 20270503120000 and is covered by active RLS checks.
   'ludy_hr.attendance_import_batch',
   'ludy_hr.candidate_email_delivery',
   'ludy_hr.employee_document',
