@@ -160,6 +160,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #6519 (eSign Slice 11a, step 0): per-org custom auto-reminder cadence settings. Lands before its table.
+  'ludy_sign.reminder_settings',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -348,6 +350,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
+  ['ludy_sign.reminder_settings', () => 'false'], // Per-org eSign auto-reminder cadence settings (#6519 Slice 11a); user or system context only, agent reads none.
   ['ludy_sign.template_approver', () => 'false'], // Default internal pre-send approver on a template (#6346 Slice 9a); user or system context only, agent reads none.
   ['ludy_social.notification', () => 'false'], // Per member.
   ['ludy_social.notification_mail_off', () => 'false'], // Per member.
@@ -6342,6 +6345,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         match_keywords: '{phat}',
         active: 'true',
         created_by: o.owner,
+      },
+    }),
+  },
+  // eSign Slice 11a (#6519, step 0): per-org custom auto-reminder cadence settings (UNIQUE (org_id)); user or system context only, agent reads none.
+  'ludy_sign.reminder_settings': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        auto_remind_enabled: 'true',
+        first_reminder_days: 3,
+        repeat_every_days: 3,
+        max_reminders: 3,
+        updated_by: o.owner,
       },
     }),
   },
