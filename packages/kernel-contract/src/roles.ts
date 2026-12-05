@@ -23,6 +23,15 @@ export const BUILTIN_ROLE_KEYS = [
 export type BuiltinRoleKey = (typeof BUILTIN_ROLE_KEYS)[number];
 export const zBuiltinRoleKey = z.enum(BUILTIN_ROLE_KEYS);
 
+// The roles of a person who keeps the books (#6549, #2524): the members a notice about the books' connections reaches besides the owners and admins. `finance.viewer` is left out on
+// purpose: it only reads. An org-wide role (chief_accountant, accountant) covers every legal entity; the other two are assigned per entity.
+export const FINANCE_ACCOUNTANT_ROLE_KEYS = [
+  'finance.chief_accountant',
+  'finance.accountant',
+  'finance.entity_chief_accountant',
+  'external_accountant',
+] as const satisfies readonly BuiltinRoleKey[];
+
 export const ROLE_SCOPE_VALUES = ['org', 'legal_entity'] as const;
 export const zRoleScope = z.enum(ROLE_SCOPE_VALUES);
 

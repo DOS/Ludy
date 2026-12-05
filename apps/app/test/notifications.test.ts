@@ -354,7 +354,13 @@ describe('the notice of a connection that needs a person (#6549)', () => {
       expect(vi.notifications.text[key], reason).toBeTruthy();
       expect(en.notifications.text[key as keyof typeof en.notifications.text], reason).toBeTruthy();
       expect(connectionAttentionReason(reason)).toBe(reason);
+      // An accountant's copy (they cannot connect a feed again) has its own message too, and it names who can.
+      const accountantKey = `connection_attention_accountant_${reason}` as keyof typeof vi.notifications.text;
+      expect(vi.notifications.text[accountantKey], reason).toMatch(/chủ hoặc quản trị viên/);
+      expect(en.notifications.text[accountantKey as keyof typeof en.notifications.text], reason).toMatch(/owner or an admin/);
     }
+    expect(vi.notifications.text.connection_attention_accountant_other).toMatch(/chủ hoặc quản trị viên/);
+    expect(en.notifications.text.connection_attention_accountant_other).toMatch(/owner or an admin/);
     expect(vi.notifications.text.connection_attention_other).toBeTruthy();
     expect(en.notifications.text.connection_attention_other).toBeTruthy();
     // The button of the new target (#6549) has its label in both locales.
@@ -380,6 +386,14 @@ describe('the notice of a connection that needs a person (#6549)', () => {
     expect(en.notifications.text.connection_attention_einvoice_other).toBeTruthy();
     expect(vi.notifications.text.connection_attention_einvoice_other).not.toMatch(/ngân hàng/i);
     expect(en.notifications.text.connection_attention_einvoice_other).not.toMatch(/bank/i);
+    // An accountant's copy of each (they cannot connect a provider again) is its own message too: it names who can, and it is never worded as a bank feed.
+    for (const reason of [...EINVOICE_CONNECTION_REASONS, 'other'] as const) {
+      const key = `connection_attention_accountant_einvoice_${reason}` as keyof typeof vi.notifications.text;
+      expect(vi.notifications.text[key], reason).toMatch(/chủ hoặc quản trị viên/);
+      expect(en.notifications.text[key as keyof typeof en.notifications.text], reason).toMatch(/owner or an admin/);
+      expect(vi.notifications.text[key]).not.toMatch(/ngân hàng/i);
+      expect(en.notifications.text[key as keyof typeof en.notifications.text]).not.toMatch(/bank/i);
+    }
     expect(einvoiceConnectionReason('something_new')).toBe('other');
     expect(einvoiceConnectionReason(undefined)).toBe('other');
     // The provider id picks the branch: an e-invoice adapter, never a bank feed or a missing id.
