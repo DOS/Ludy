@@ -2,6 +2,7 @@
 import {
   HR_DISCIPLINE_EXPUNGEMENT_NOTICE_DAYS,
   HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS,
+  HR_TODAY_MANDATORY_DOCUMENT_KINDS,
   sortTodayItems,
   vietnamToday,
   zHrTodayAsk,
@@ -44,6 +45,7 @@ export const HR_01PLI_WINDOW_DAYS = 30;
 export const HR_CELEBRATION_NOTICE_DAYS = 7;
 export const HR_DEPENDENT_AGE18_NOTICE_DAYS = 30;
 export const HR_CERTIFICATE_NOTICE_DAYS = 60;
+export const HR_DOCUMENT_NOTICE_DAYS = 60;
 export const HR_CARRYOVER_EXPIRY_NOTICE_DAYS = 30;
 
 const HR_DUE_TIME = 'T23:59:59+07:00';
@@ -495,6 +497,100 @@ export async function hrTodayItemsForManager(
         id: 'certificates-expired',
         title: hrTitle('certificatesExpired', { count: certExpiredCount }),
         count: certExpiredCount,
+        severity: 'block',
+        href: '/hr/employees',
+      });
+    }
+
+    const docHorizonIso = addDaysLocalDate(todayVn, HR_DOCUMENT_NOTICE_DAYS);
+    const [anyOrgDoc, docRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.employee_document')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('erased_at', 'is', null)
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_hr.employee_document as doc')
+        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+          join.onRef('e.org_id', '=', 'doc.org_id').onRef('e.id', '=', 'doc.employee_id'),
+        )
+        .select(['doc.employee_id', 'doc.document_kind', 'doc.status', 'doc.expires_on'])
+        .where('doc.org_id', '=', ctx.orgId)
+        .where('doc.erased_at', 'is', null)
+        .where('doc.status', '!=', 'revoked')
+        .where('e.erased_at', 'is', null)
+        .where('e.status', '=', 'active')
+        .where(legalEntityScopeSql('doc.legal_entity_id'))
+        .limit(2000)
+        .execute(),
+    ]);
+
+    const validMandatoryByEmp = new Map<string, Set<string>>();
+    let docExpiringCount = 0;
+    let docExpiringEarliest: string | null = null;
+    let docExpiredCount = 0;
+
+    for (const doc of docRows) {
+      const expIso = doc.expires_on === null ? null : isoDate(doc.expires_on);
+      if (doc.status === 'expired' || (doc.status === 'valid' && expIso !== null && expIso < todayVn)) {
+        docExpiredCount += 1;
+        continue;
+      }
+      if (doc.status === 'valid') {
+        let kinds = validMandatoryByEmp.get(doc.employee_id);
+        if (!kinds) {
+          kinds = new Set<string>();
+          validMandatoryByEmp.set(doc.employee_id, kinds);
+        }
+        kinds.add(doc.document_kind);
+        if (expIso !== null && expIso >= todayVn && expIso <= docHorizonIso) {
+          docExpiringCount += 1;
+          docExpiringEarliest = minDate(docExpiringEarliest, expIso);
+        }
+      }
+    }
+
+    if (anyOrgDoc !== undefined) {
+      let missingMandatoryEmployees = 0;
+      for (const emp of activeEmployees) {
+        const held = validMandatoryByEmp.get(emp.id);
+        const missing = HR_TODAY_MANDATORY_DOCUMENT_KINDS.some((k) => !held?.has(k));
+        if (missing) missingMandatoryEmployees += 1;
+      }
+      if (missingMandatoryEmployees > 0) {
+        items.push({
+          app: 'hr',
+          kind: 'flag',
+          id: 'documents-missing-mandatory',
+          title: hrTitle('documentsMissingMandatory', { count: missingMandatoryEmployees }),
+          count: missingMandatoryEmployees,
+          severity: 'warn',
+          href: '/hr/employees',
+        });
+      }
+    }
+
+    if (docExpiringCount > 0 && docExpiringEarliest !== null) {
+      items.push({
+        app: 'hr',
+        kind: 'deadline',
+        id: 'documents-expiring',
+        title: hrTitle('documentsExpiring', { count: docExpiringCount }),
+        count: docExpiringCount,
+        dueAt: `${docExpiringEarliest}${HR_DUE_TIME}`,
+        severity: 'warn',
+        href: '/hr/employees',
+      });
+    }
+    if (docExpiredCount > 0) {
+      items.push({
+        app: 'hr',
+        kind: 'flag',
+        id: 'documents-expired',
+        title: hrTitle('documentsExpired', { count: docExpiredCount }),
+        count: docExpiredCount,
         severity: 'block',
         href: '/hr/employees',
       });
@@ -1074,6 +1170,96 @@ async function hrTodaySelfCertificateItems(ctx: QueryContext, todayVn: string): 
   return out;
 }
 
+async function hrTodaySelfDocumentItems(ctx: QueryContext, todayVn: string): Promise<TodayItem[]> {
+  const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  const todayCal = parseIsoCalendarDate(todayVn);
+  if (userId === null || todayCal === null) return [];
+
+  const selfEmp = await resolveSelfEmployee(ctx.trx, ctx.orgId, userId);
+  if (!selfEmp || selfEmp.status !== 'active') return [];
+
+  const horizonIso = addDaysLocalDate(todayVn, HR_DOCUMENT_NOTICE_DAYS);
+  const [anyOrgDoc, docRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.employee_document')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('erased_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.employee_document')
+      .select(['document_kind', 'status', 'expires_on'])
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', selfEmp.id)
+      .where('erased_at', 'is', null)
+      .where('status', '!=', 'revoked')
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .limit(500)
+      .execute(),
+  ]);
+
+  const validKinds = new Set<string>();
+  let expiringCount = 0;
+  let expiringEarliest: string | null = null;
+  let expiredCount = 0;
+
+  for (const doc of docRows) {
+    const expIso = doc.expires_on === null ? null : isoDate(doc.expires_on);
+    if (doc.status === 'expired' || (doc.status === 'valid' && expIso !== null && expIso < todayVn)) {
+      expiredCount += 1;
+      continue;
+    }
+    if (doc.status === 'valid') {
+      validKinds.add(doc.document_kind);
+      if (expIso !== null && expIso >= todayVn && expIso <= horizonIso) {
+        expiringCount += 1;
+        expiringEarliest = minDate(expiringEarliest, expIso);
+      }
+    }
+  }
+
+  const out: TodayItem[] = [];
+  if (anyOrgDoc !== undefined) {
+    const missingCount = HR_TODAY_MANDATORY_DOCUMENT_KINDS.filter((k) => !validKinds.has(k)).length;
+    if (missingCount > 0) {
+      out.push({
+        app: 'hr',
+        kind: 'flag',
+        id: 'self-documents-missing-mandatory',
+        title: hrTitle('selfDocumentsMissingMandatory', { count: missingCount }),
+        count: missingCount,
+        severity: 'warn',
+        href: '/hr/my',
+      });
+    }
+  }
+  if (expiringCount > 0 && expiringEarliest !== null) {
+    out.push({
+      app: 'hr',
+      kind: 'deadline',
+      id: 'self-documents-expiring',
+      title: hrTitle('selfDocumentsExpiring', { count: expiringCount }),
+      count: expiringCount,
+      dueAt: `${expiringEarliest}${HR_DUE_TIME}`,
+      severity: 'warn',
+      href: '/hr/my',
+    });
+  }
+  if (expiredCount > 0) {
+    out.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'self-documents-expired',
+      title: hrTitle('selfDocumentsExpired', { count: expiredCount }),
+      count: expiredCount,
+      severity: 'block',
+      href: '/hr/my',
+    });
+  }
+  return out;
+}
+
 async function hrTodaySelfOvertimeCapItems(
   ctx: QueryContext,
   todayVn: string,
@@ -1147,13 +1333,16 @@ export const hrToday = defineQuery({
     if (ctx.role === 'member') {
       const now = input.now ? new Date(input.now) : new Date();
       const todayVn = vietnamToday(now);
-      const [l1Items, celebrationItems, selfCertItems, selfOtItems] = await Promise.all([
+      const [l1Items, celebrationItems, selfCertItems, selfDocItems, selfOtItems] = await Promise.all([
         hrTodayItemsForL1Manager(ctx),
         hrTodayCelebrationItems(ctx, todayVn, '/hr/my'),
         hrTodaySelfCertificateItems(ctx, todayVn),
+        hrTodaySelfDocumentItems(ctx, todayVn),
         hrTodaySelfOvertimeCapItems(ctx, todayVn, annualCapHours),
       ]);
-      return zTodayItems.parse(sortTodayItems([...l1Items, ...celebrationItems, ...selfCertItems, ...selfOtItems]));
+      return zTodayItems.parse(
+        sortTodayItems([...l1Items, ...celebrationItems, ...selfCertItems, ...selfDocItems, ...selfOtItems]),
+      );
     }
 
     return [];
