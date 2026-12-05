@@ -59,18 +59,25 @@ const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
 const NOW = '2027-05-03T09:00:00.000Z';
+const BOOKING_PATH = '/-/interview#token0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ-';
 
 const sampleOpening: HrOpeningView = {
   id: '00000000-0000-7000-8000-000000000011',
   legalEntityId: '00000000-0000-7000-8000-000000000001',
-  title: 'Kỹ sư Phần mềm',
   departmentId: null,
+  title: 'Kỹ sư Phần mềm',
   departmentName: 'Kỹ thuật',
-  headcount: 2,
+  contractType: 'indefinite',
+  region: 'I',
+  payFunction: 'admin',
+  budgetMinWage: '20000000',
+  budgetMaxWage: '35000000',
+  requiredSkills: ['TypeScript'],
+  publicEnabled: true,
+  publicDescription: 'Build reliable HR flows.',
+  workLocation: 'TP.HCM',
   status: 'open',
-  publishedOnCareers: true,
-  description: 'Build reliable HR flows.',
-  hiredCount: 0,
+  closedAt: null,
   candidateCount: 1,
   createdAt: NOW,
   updatedAt: NOW,
@@ -133,7 +140,7 @@ describe('HR Stage 12C 1-click candidate recruiting email UI (#6672)', () => {
       <CandidateEmailPanel
         candidate={sampleCandidate}
         opening={sampleOpening}
-        latestBookingPath="/-/interview#0123456789abcdef0123456789abcdef"
+        latestBookingPath={BOOKING_PATH}
       />,
       'vi',
     );
@@ -146,7 +153,7 @@ describe('HR Stage 12C 1-click candidate recruiting email UI (#6672)', () => {
       <CandidateEmailPanel
         candidate={sampleCandidate}
         opening={sampleOpening}
-        latestBookingPath="/-/interview#0123456789abcdef0123456789abcdef"
+        latestBookingPath={BOOKING_PATH}
         initialOpen={true}
       />,
       'vi',
@@ -156,7 +163,7 @@ describe('HR Stage 12C 1-click candidate recruiting email UI (#6672)', () => {
     expect(openVi).toContain('hr-candidate-email-ly-draft');
     expect(openVi).toContain('hr-candidate-email-preview');
     expect(openVi).toContain('hr-candidate-email-send');
-    expect(openVi).toContain('/-/interview#0123456789abcdef0123456789abcdef');
+    expect(openVi).toContain(BOOKING_PATH);
     expect(openVi).toContain(viMessages.hrRecruiting.stage12c.email.sendButton);
 
     const openEn = wrap(
@@ -198,17 +205,18 @@ describe('HR Stage 12C 1-click candidate recruiting email UI (#6672)', () => {
     expect(
       renderLiveEmailBodyPreview({
         body: fallback.body,
-        bookingUrl: '/-/interview#0123456789abcdef0123456789abcdef',
+        bookingUrl: BOOKING_PATH,
         includeBookingLink: true,
         templateKind: 'interview_invite',
         bookingMissingHint: 'fallback',
       }),
-    ).toContain('/-/interview#0123456789abcdef0123456789abcdef');
+    ).toContain(BOOKING_PATH);
 
     for (const msg of [viMessages, en]) {
       expect(msg.commands.hr.recruiting.email.list).toBeTruthy();
       expect(msg.commands.hr.recruiting.email.send).toBeTruthy();
-      expect(msg.commands.hr.recruiting.email.draft).toBeTruthy();
+      expect(msg.commands.hr.recruiting.email.draft_read).toBeTruthy();
+      expect(msg.commands.hr.recruiting.email.draft_audit).toBeTruthy();
       expect(msg.audit.objects.hr.candidate_email_delivery).toBeTruthy();
       for (const kind of HR_CANDIDATE_EMAIL_TEMPLATE_KINDS) {
         expect(msg.hrRecruiting.stage12c.email.templates[kind]).toBeTruthy();

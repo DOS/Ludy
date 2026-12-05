@@ -188,8 +188,7 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
 
     const opening = await o1.exec<HrOpeningWritten>(o1.owner, 'hr.recruiting.opening.add', {
       title: 'Kỹ sư Backend Go',
-      headcount: 2,
-      publishedOnCareers: true,
+      publicEnabled: true,
     });
 
     const cand = await o1.exec<HrCandidateWritten>(o1.admin, 'hr.recruiting.candidate.add', {
@@ -257,7 +256,7 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
       }),
     ).rejects.toMatchObject({ code: 'HR_CANDIDATE_EMAIL_MISSING', status: 422 });
 
-    // Forged / non-existent booking token or non-interview template attachment must be refused.
+    // Forged / non-existent booking token (43-char syntax check passed, DB hash missing) or non-interview template attachment must be refused.
     await expect(
       o1.exec(o1.admin, 'hr.recruiting.email.send', {
         candidateId: cand.candidateId,
@@ -265,7 +264,7 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
         subject: 'Mời phỏng vấn',
         body: 'Mời chọn giờ {{booking_link}}',
         includeBookingLink: true,
-        bookingUrl: `/-/interview#${'f'.repeat(32)}`,
+        bookingUrl: `/-/interview#${'f'.repeat(43)}`,
         lang: 'vi',
       }),
     ).rejects.toMatchObject({ code: 'HR_CANDIDATE_EMAIL_BOOKING_LINK_INVALID', status: 422 });
@@ -639,10 +638,11 @@ suite('HR Stage 12C 1-click candidate recruiting email delivery (#6672)', () => 
     const eraseRes = await o1.exec<HrCandidateEraseResult>(
       o1.owner,
       'hr.recruiting.candidate.erase',
-      { candidateId: cand.candidateId, reason: 'PDPL Art.17 erasure request' },
+      { candidateId: cand.candidateId },
       asMfa(o1.owner),
     );
-    expect(eraseRes.cleared).toContain('candidateEmails');
+    expect(eraseRes.candidateId).toBe(cand.candidateId);
+    expect(eraseRes.erasedAt).toBeTruthy();
 
     const erasedRows = (
       await adminPool.query<{

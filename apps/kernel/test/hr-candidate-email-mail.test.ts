@@ -10,6 +10,8 @@ import {
 import { MAIL_TEMPLATES } from '../src/mail-templates.ts';
 
 describe('HR Stage 12C candidate recruiting email template (#6672)', () => {
+  const VALID_TOKEN = 'token0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ-';
+  const VALID_BOOKING_PATH = `/-/interview#${VALID_TOKEN}`;
   const basePayload = {
     orgSlug: 'cong-ty-thu-nghiem',
     orgName: 'Công ty TNHH Thử Nghiệm',
@@ -18,7 +20,7 @@ describe('HR Stage 12C candidate recruiting email template (#6672)', () => {
     templateKind: 'interview_invite' as const,
     subject: 'Thư mời phỏng vấn vị trí Kỹ sư Backend',
     body: 'Chào Nguyễn Minh Anh,\n\nMời bạn chọn khung giờ phỏng vấn tại:\n{{booking_link}}',
-    bookingPath: '/-/interview#0123456789abcdef0123456789abcdef',
+    bookingPath: VALID_BOOKING_PATH,
     lang: 'vi' as const,
   };
 
@@ -33,8 +35,8 @@ describe('HR Stage 12C candidate recruiting email template (#6672)', () => {
     });
 
     expect(rendered.subject).toBe('Thư mời phỏng vấn vị trí Kỹ sư Backend');
-    expect(rendered.text).toContain('https://app.ludy.vn/-/interview#0123456789abcdef0123456789abcdef');
-    expect(rendered.html).toContain('href="https://app.ludy.vn/-/interview#0123456789abcdef0123456789abcdef"');
+    expect(rendered.text).toContain(`https://app.ludy.vn${VALID_BOOKING_PATH}`);
+    expect(rendered.html).toContain(`href="https://app.ludy.vn${VALID_BOOKING_PATH}"`);
     expect(`${rendered.subject}\n${rendered.text}\n${rendered.html}`).not.toMatch(/[\u2013\u2014]/u);
 
     const escaped = renderCandidateRecruitingMail(
@@ -65,11 +67,10 @@ describe('HR Stage 12C candidate recruiting email template (#6672)', () => {
 
   it('validates verified interview booking URLs strictly without inventing tokens', () => {
     expect(
-      extractVerifiedBookingPath('https://app.ludy.vn/-/interview#0123456789abcdef0123456789abcdef'),
-    ).toBe('/-/interview#0123456789abcdef0123456789abcdef');
-    expect(extractVerifiedBookingPath('/-/interview#0123456789abcdef0123456789abcdef')).toBe(
-      '/-/interview#0123456789abcdef0123456789abcdef',
-    );
+      extractVerifiedBookingPath(`https://app.ludy.vn${VALID_BOOKING_PATH}`),
+    ).toBe(VALID_BOOKING_PATH);
+    expect(extractVerifiedBookingPath(VALID_BOOKING_PATH)).toBe(VALID_BOOKING_PATH);
+    expect(extractVerifiedBookingPath('/-/interview#0123456789abcdef0123456789abcdef')).toBeNull();
     expect(extractVerifiedBookingPath('/-/interview#not-hex-token')).toBeNull();
     expect(extractVerifiedBookingPath('javascript:alert(1)')).toBeNull();
     expect(resolveCandidateEmailPublicLink('https://app.ludy.vn/x', '/careers/acme')).toBe(
