@@ -335,7 +335,6 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
   const [voucherFor, setVoucherFor] = useState<Record<string, string>>({});
   const mark = useMutation({
     mutationFn: (v: { documentId: string; outcome: 'paid_by_bank' | 'not_deductible' | 'cleared'; voucherId?: string | null }) => client.vat.markPayment(v),
-    onMutate: () => markAll.reset(),
     onSettled: () => queryClient.invalidateQueries({ queryKey: orpc.vat.period.key() }),
   });
   const markAll = useMutation({
@@ -344,9 +343,12 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
         await client.vat.markPayment({ documentId: row.documentId, outcome: 'paid_by_bank', voucherId: row.voucherId });
       }
     },
-    onMutate: () => mark.reset(),
     onSettled: () => queryClient.invalidateQueries({ queryKey: orpc.vat.period.key() }),
   });
+  const runMark = (v: { documentId: string; outcome: 'paid_by_bank' | 'not_deductible' | 'cleared'; voucherId?: string | null }) => {
+    markAll.reset();
+    mark.mutate(v);
+  };
   const status = (item: PaymentCheck) => (item.mark ? t(`outcome.${item.mark.outcome}`) : t('unchecked'));
   // Nothing to check: no card (#3600).
   if (checks.items.length === 0) return null;
@@ -366,15 +368,16 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
             data-testid="vat-mark-all-with-voucher"
             disabled={mark.isPending || markAll.isPending}
             loading={markAll.isPending}
-            onClick={() =>
+            onClick={() => {
+              mark.reset();
               markAll.mutate(
                 readyToMark.map((item) => ({
                   documentId: item.documentId,
                   voucherId: selectedVoucherForCheck(item, voucherFor),
                 })),
-              )
-            }>
-            {t('markAllWithVoucher', { count: readyToMark.length })}
+              );
+            }}>
+            {t('markAllWithVoucher', { count: String(readyToMark.length) })}
           </Button>
         </div>
       )}
@@ -425,7 +428,7 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
                           variant="outline"
                           className="min-h-11 sm:min-h-8"
                           disabled={busy}
-                          onClick={() => mark.mutate({ documentId: item.documentId, outcome: 'paid_by_bank', voucherId: selectedVoucherId || null })}>
+                          onClick={() => runMark({ documentId: item.documentId, outcome: 'paid_by_bank', voucherId: selectedVoucherId || null })}>
                           {t('markBank')}
                         </Button>
                         <Button
@@ -434,7 +437,7 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
                           variant="outline"
                           className="min-h-11 sm:min-h-8"
                           disabled={busy}
-                          onClick={() => mark.mutate({ documentId: item.documentId, outcome: 'not_deductible' })}>
+                          onClick={() => runMark({ documentId: item.documentId, outcome: 'not_deductible' })}>
                           {t('markNotDeductible')}
                         </Button>
                         {item.mark && (
@@ -444,7 +447,7 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
                             variant="ghost"
                             className="min-h-11 sm:min-h-8"
                             disabled={busy}
-                            onClick={() => mark.mutate({ documentId: item.documentId, outcome: 'cleared' })}>
+                            onClick={() => runMark({ documentId: item.documentId, outcome: 'cleared' })}>
                             {t('clear')}
                           </Button>
                         )}
