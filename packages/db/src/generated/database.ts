@@ -1356,12 +1356,12 @@ export interface FinanceBankPartyRuleTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   kind: ColumnType<string, string, NotGranted>;
   key_hash: ColumnType<string, string, NotGranted>;
-  account_mask: ColumnType<string | null, string | null | undefined, NotGranted>;
   party_id: ColumnType<string, string, NotGranted>;
   confirmed_by: ColumnType<string | null, string | null, NotGranted>;
   confirmed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   source_voucher_id: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  account_mask: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.cash_forecast_item */
