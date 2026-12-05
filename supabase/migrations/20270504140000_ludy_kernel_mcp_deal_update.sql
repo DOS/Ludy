@@ -8,7 +8,7 @@
 --   2. `ludy_kernel.mcp_deal_grant`, a BEFORE INSERT OR UPDATE row trigger on the deal: it writes the sealed grant's id into `ai_grant_id` when the engage context inserts a deal (NULL for every other insert, whatever
 --      the statement names), never lets an update change it, and refuses an edit of the title, the amount or the day in the engage context unless the deal's `ai_grant_id` is that very grant, so another grant of the
 --      same person, a person's deal and a deal made before the column cannot be edited by an app. It sorts after `agent_write_guard` (which therefore judges the statement) and before the mark stamps, and is always on;
---   3. the column itself (20270504110000).
+--   3. the column itself (20270504130000).
 -- The guard is not restated here on purpose: another change restates it too, and a whole-function restatement of this size could silently drop that one.
 SET LOCAL lock_timeout = '2s';
 
