@@ -408,6 +408,11 @@ export function VoucherCard({
           <p className="text-xs text-subtle-foreground">{t('voucherParty')}</p>
           <p className="mt-1 text-sm text-foreground">{voucher.party ? voucher.party.name : t('notStated')}</p>
           {voucher.party?.taxCode && <p className="text-xs text-muted-foreground">{t('taxCode', { code: voucher.party.taxCode })}</p>}
+          {voucher.counterpartyAccountMask && (
+            <p className="mt-1 text-xs text-muted-foreground tabular-nums" data-testid="voucher-counterparty-account-mask">
+              {t('counterpartyAccountTeach', { mask: voucher.counterpartyAccountMask })}
+            </p>
+          )}
         </div>
         <div>
           <p className="text-xs text-subtle-foreground">{t('voucherTotal')}</p>
