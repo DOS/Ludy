@@ -100,6 +100,9 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
   const customerReceivable = of('customer_receivable');
   const customerInvoices = of('customer_invoice');
   const hasReceivable = facts.receivable !== null && (customerReceivable.length > 0 || customerInvoices.length > 0);
+  const signContracts = of('sign_contract');
+  const signObligations = of('sign_obligation');
+  const hasSign = facts.sign !== null && (signContracts.length > 0 || signObligations.length > 0);
   const formatMoney = (amount: string, currency: string): string => f.money(amount, currency);
   return (
     <div className="space-y-3 text-sm">
@@ -268,7 +271,93 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           </ol>
         </section>
       )}
-      {facts.customer && deals.length === 0 && !hasSupplier && !hasReceivable && (
+      {hasSign && facts.sign && (
+        <section className="space-y-1" data-testid="brief-sign">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('sign', { name: facts.customer.name }) : t('signNoName')}</h3>
+            <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-sign-list-link">
+              {t('openSign')}
+            </Link>
+          </div>
+          <ol className="space-y-1">
+            {signContracts.map((line, index) => {
+              const contract = facts.sign?.contracts[index];
+              if (!contract) return null;
+              return (
+                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                  <FactNumber n={line.n} />
+                  <Link
+                    to="/o/$slug/sign/envelopes/$id"
+                    params={{ slug, id: contract.id }}
+                    className={`font-medium text-link underline ${PHONE_TARGET}`}
+                    data-testid="brief-sign-contract-link"
+                  >
+                    {contract.title}
+                  </Link>
+                  <Badge variant={contract.status === 'completed' ? 'success' : 'outline'}>
+                    {t(`signStatus.${contract.status}`)}
+                  </Badge>
+                  <span className="text-xs text-muted-foreground">
+                    {t('signProgress', { signed: contract.signedCount, total: contract.signerCount })}
+                  </span>
+                  {contract.expiresAt !== null && contract.status !== 'completed' && (
+                    <span className="text-xs text-muted-foreground">
+                      {t('signExpires', { date: f.date(vnDateOf(contract.expiresAt)) })}
+                    </span>
+                  )}
+                  {contract.completedAt !== null && contract.status === 'completed' && (
+                    <span className="text-xs text-muted-foreground">
+                      {t('signCompleted', { date: f.date(vnDateOf(contract.completedAt)) })}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+            {signObligations.map((line, index) => {
+              const obl = facts.sign?.obligations[index];
+              if (!obl) return null;
+              return (
+                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                  <FactNumber n={line.n} />
+                  <Link
+                    to="/o/$slug/sign/envelopes/$id"
+                    params={{ slug, id: obl.envelopeId }}
+                    className={`font-medium text-link underline ${PHONE_TARGET}`}
+                    data-testid="brief-sign-obligation-link"
+                  >
+                    {obl.title}
+                  </Link>
+                  {obl.contractValue !== null && <span>{formatMoney(obl.contractValue, obl.currency)}</span>}
+                  {obl.expiryDate !== null && (
+                    <span className="text-xs text-muted-foreground">
+                      {t('signObligationExpiry', { date: f.date(obl.expiryDate) })}
+                    </span>
+                  )}
+                  {obl.renewalNoticeDate !== null && (
+                    <span className="text-xs text-muted-foreground">
+                      {t('signObligationNotice', { date: f.date(obl.renewalNoticeDate) })}
+                    </span>
+                  )}
+                  {obl.autoRenew && <Badge variant="outline">{t('signAutoRenew')}</Badge>}
+                  {obl.pendingCount > 0 && (
+                    <Badge variant={obl.overdueCount > 0 ? 'warning' : 'outline'} data-testid="brief-sign-obligation-pending">
+                      {t('signObligationPending', { count: obl.pendingCount })}
+                      {obl.overdueCount > 0 ? ` (${t('signObligationOverdue', { count: obl.overdueCount })})` : ''}
+                    </Badge>
+                  )}
+                  {obl.pendingItems.map((item) => (
+                    <span key={item.id} className="text-xs text-muted-foreground" data-testid="brief-sign-obligation-item">
+                      {item.title}
+                      {item.dueDate !== null ? ` (${t('signObligationDue', { date: f.date(item.dueDate) })})` : ''}
+                    </span>
+                  ))}
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
+      {facts.customer && deals.length === 0 && !hasSupplier && !hasReceivable && !hasSign && (
         <Link to="/o/$slug/contacts" params={{ slug }} className={`text-sm text-link underline ${PHONE_TARGET}`} title={t('openContacts')} data-testid="brief-customer-link">
           {facts.customer.name}
         </Link>

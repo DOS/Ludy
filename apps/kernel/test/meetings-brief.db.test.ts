@@ -17,6 +17,7 @@ import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKe
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
+import { signCommands, signQueries } from '@ludy/mod-sign';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { briefStatusOf, runMeetingBrief, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -340,8 +341,8 @@ suite("Vy's brief before a meeting (#3543)", () => {
     const db = createDb(appPool);
     const subjectVault = new SubjectVault(new CredentialVault([vaultRoot]).deriveKeys(SUBJECT_WRAP_INFO));
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS, subjectVault, keyedHashRoots: [hashRoot] }).register({
-      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...meetingsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries, ...meetingsQueries],
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...meetingsCommands, ...signCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries, ...meetingsQueries, ...signQueries],
     });
     // A deployment without the CRM or Finance module: their queries answer "not installed", and a party is shown with no deals or supplier bills.
     noCrm = new Runtime(db, { manifests: TEST_MANIFESTS, absentModules: ['crm', 'finance'] }).register({
@@ -415,7 +416,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
   it('shows a member who did not read the previous meeting none of it: no decision, no item, no customer and no deal, so no brief', async () => {
     const s = await seeded(['lan']);
     const seen = await facts('nam', { meetingId: s.current });
-    expect(seen).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true });
+    expect(seen).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, sign: null, empty: true });
     expect(JSON.stringify(seen)).not.toMatch(/Chốt giá|hợp đồng|báo giá|Á Châu|Gói/);
     // Nor does Vy get anything to write from: no run, no call.
     const runs = (await resultRows()).length;
@@ -459,13 +460,13 @@ suite("Vy's brief before a meeting (#3543)", () => {
 
   it('has no brief for a meeting in no series with no linked customer, or whose series has nothing open: no run and no call', async () => {
     const alone = await meeting('rec', 'Họp một mình', -10, ['lan'], null);
-    expect(await facts('lan', { meetingId: alone })).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true });
+    expect(await facts('lan', { meetingId: alone })).toEqual({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, sign: null, empty: true });
     const series = randomUUID();
     const first = await meeting('rec', 'Buổi trước trống', -3 * 24 * 60, ['lan'], series);
     const second = await meeting('rec', 'Buổi sau', -10, ['lan'], series);
     await item(first, 'Việc đã xong rồi', 'done');
     const out = await facts('lan', { meetingId: second });
-    expect(out).toMatchObject({ decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true });
+    expect(out).toMatchObject({ decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, sign: null, empty: true });
     expect(await brief('lan', { meetingId: second })).toMatchObject({ state: 'none' });
     expect(modelCalls).toBe(0);
   });
@@ -758,5 +759,384 @@ suite("Vy's brief before a meeting (#3543)", () => {
       { currency: 'SGD', amount: '190' },
     ]);
     expect(briefLines(out)[0]?.text).toContain('+2 other currencies');
+  });
+
+  it('includes matched eSign contracts and confirmed obligations, enforces hr_contract & meeting_minutes confidentiality, excludes proposal_json & superseded obligations, refuses viewer/sign-off, and leaks zero PII (#6675)', async () => {
+    const today = zonedDate('Asia/Ho_Chi_Minh', Date.now());
+    const dExpired = addDays(today, -2);
+    const dSoon = addDays(today, 10);
+    const dFutureExpiry = addDays(today, 45);
+    const dOverdueItem = addDays(today, -3);
+    const dUpcomingItem = addDays(today, 7);
+
+    const signFileId = randomUUID();
+    const signSha = 'a'.repeat(64);
+    const signKey = `org/${orgId}/sign-brief-${signFileId}.pdf`;
+    const signGen = `content:${signSha}`;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'contract.pdf', 'application/pdf', 1024, 'sign_source', $6)`,
+      [orgId, signFileId, signSha, signKey, signGen, users.owner],
+    );
+
+    const tplId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_sign.template (org_id, id, title, source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, page_count, status, created_by)
+       VALUES ($1, $2, 'Mẫu hợp đồng', $3, $4, $5, $6, 'passed', 1, 'active', $7)`,
+      [orgId, tplId, signFileId, signKey, signGen, signSha, users.owner],
+    );
+
+    const partyEmail = 'hopdong.sao@example.test';
+    const partyPhone = '0900000222';
+    const signerPhone = '0900000111';
+    const pKept = (
+      await sqlAdmin<{ id: string }>(
+        "INSERT INTO ludy_kernel.party (org_id, name, kind, email, phone, tax_code) VALUES ($1, 'Công ty Sao Sáng', 'organization', $2, $3, '0312345678') RETURNING id",
+        [orgId, partyEmail, partyPhone],
+      )
+    ).rows[0]!.id;
+    const pDup = (
+      await sqlAdmin<{ id: string }>(
+        "INSERT INTO ludy_kernel.party (org_id, name, kind, email, duplicate_of) VALUES ($1, 'Công ty Sao Sáng (trùng)', 'organization', 'dup.sao@example.test', $2) RETURNING id",
+        [orgId, pKept],
+      )
+    ).rows[0]!.id;
+    // Separate party with NULL/empty email must NEVER match signers that have NULL/empty emails.
+    const pNoEmail = (
+      await sqlAdmin<{ id: string }>(
+        "INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Công ty Không Email', 'organization', '') RETURNING id",
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    async function insertEnvelope(opts: {
+      title: string;
+      status: 'draft' | 'sent' | 'in_progress' | 'completed' | 'declined' | 'voided' | 'expired';
+      sourceKind?: 'standalone' | 'hr_contract' | 'meeting_minutes';
+      sourceId?: string | null;
+      createdBy?: string;
+      expiresAt?: string | null;
+      completedAt?: string | null;
+      signers?: Array<{ email: string | null; phone?: string | null; role?: 'signer' | 'cc'; status?: string }>;
+    }): Promise<string> {
+      const envId = randomUUID();
+      await sqlAdmin(
+        `INSERT INTO ludy_sign.envelope (
+           org_id, id, title, status, routing_mode, source_kind, source_id, source_file_id,
+           source_storage_key, source_generation, source_sha256, inspect_status, page_count,
+           expires_at, sent_at, completed_at, created_by
+         ) VALUES ($1, $2, $3, $4, 'parallel', $5, $6, $7, $8, $9, $10, 'passed', 1, $11::timestamptz, now(), $12::timestamptz, $13)`,
+        [
+          orgId,
+          envId,
+          opts.title,
+          opts.status,
+          opts.sourceKind ?? 'standalone',
+          opts.sourceId ?? null,
+          signFileId,
+          signKey,
+          signGen,
+          signSha,
+          opts.expiresAt ?? null,
+          opts.completedAt ?? null,
+          opts.createdBy ?? users.owner,
+        ],
+      );
+      for (const [idx, s] of (opts.signers ?? []).entries()) {
+        await sqlAdmin(
+          `INSERT INTO ludy_sign.signer (
+             org_id, envelope_id, routing_order, signer_role, role_label, name, email, phone, delivery_mode, status
+           ) VALUES ($1, $2, $3, $4, 'Bên B', $5, $6, $7, 'link', $8)`,
+          [
+            orgId,
+            envId,
+            idx + 1,
+            s.role ?? 'signer',
+            `Người ký ${idx + 1}`,
+            s.email,
+            s.phone ?? null,
+            s.status ?? 'pending',
+          ],
+        );
+      }
+      return envId;
+    }
+
+    // 1. Active in_progress matched by case-insensitive + whitespace-trimmed email (1 of 2 non-cc signed; 1 cc ignored).
+    const activeEnv = await insertEnvelope({
+      title: 'Hợp đồng dịch vụ 2026',
+      status: 'in_progress',
+      expiresAt: `${dSoon}T10:00:00.000Z`,
+      signers: [
+        { email: `  ${partyEmail.toUpperCase()}  `, phone: signerPhone, status: 'signed' },
+        { email: 'internal.signer@example.test', status: 'pending' },
+        { email: 'observer.cc@example.test', role: 'cc', status: 'pending' },
+      ],
+    });
+
+    // 2. Completed envelope matched via bulk_send_recipient.crm_party_id on the duplicate party (with confirmed obligation).
+    const bulkEnv = await insertEnvelope({
+      title: 'Hợp đồng khung (bulk)',
+      status: 'completed',
+      completedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+      signers: [{ email: null, status: 'signed' }],
+    });
+    const bulkId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_sign.bulk_send (org_id, id, template_id, title, target_role_key, delivery_mode, recipient_count, created_by)
+       VALUES ($1, $2, $3, 'Lô gửi mẫu', 'client', 'link', 1, $4)`,
+      [orgId, bulkId, tplId, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_sign.bulk_send_recipient (org_id, bulk_send_id, row_index, recipient_name, crm_party_id, envelope_id, status)
+       VALUES ($1, $2, 1, 'Sao Sáng', $3, $4, 'sent')`,
+      [orgId, bulkId, pDup, bulkEnv],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_sign.envelope_obligation (
+         org_id, envelope_id, status, expiry_date, renewal_notice_days, auto_renew,
+         contract_value, currency, obligations_json, proposal_json, confirmed_by, confirmed_at, created_by
+       ) VALUES ($1, $2, 'confirmed', $3::date, 15, true, 120000000.5000, 'VND', $4::jsonb, $5::jsonb, $6, now(), $6)`,
+      [
+        orgId,
+        bulkEnv,
+        dFutureExpiry,
+        JSON.stringify([
+          { id: 'ob-1', title: 'Nộp biên bản nghiệm thu', dueDate: dOverdueItem, status: 'pending', pageNumber: 1, quoteExcerpt: 'q1', proposedByAi: false },
+          { id: 'ob-2', title: 'Thanh toán đợt 2', dueDate: dUpcomingItem, status: 'pending', pageNumber: 1, quoteExcerpt: 'q2', proposedByAi: false },
+          { id: 'ob-done', title: 'Đã bàn giao', dueDate: dOverdueItem, status: 'completed', pageNumber: 1, quoteExcerpt: 'q3', proposedByAi: false },
+        ]),
+        JSON.stringify({ contractValue: '999999999', obligations: [{ id: 'tainted', title: 'TAINTED_PROPOSAL_NEVER_SHOW', dueDate: dUpcomingItem, status: 'pending', pageNumber: 1, quoteExcerpt: 'x', proposedByAi: true }] }),
+        users.owner,
+      ],
+    );
+
+    // 3. Unconfirmed AI proposal ONLY (status = 'proposed'): proposal_json must NEVER surface!
+    const proposedOnlyEnv = await insertEnvelope({
+      title: 'Hợp đồng chỉ có AI đề xuất',
+      status: 'completed',
+      completedAt: new Date(Date.now() - 10 * 86_400_000).toISOString(),
+      signers: [{ email: 'dup.sao@example.test', status: 'signed' }],
+    });
+    await sqlAdmin(
+      `INSERT INTO ludy_sign.envelope_obligation (
+         org_id, envelope_id, status, proposal_json, created_by
+       ) VALUES ($1, $2, 'proposed', $3::jsonb, $4)`,
+      [
+        orgId,
+        proposedOnlyEnv,
+        JSON.stringify({
+          contractValue: '888888888',
+          currency: 'USD',
+          obligations: [{ id: 'ai-1', title: 'UNCONFIRMED_TAINTED_OBLIGATION', dueDate: dUpcomingItem, status: 'pending', pageNumber: 1, quoteExcerpt: 'x', proposedByAi: true }],
+        }),
+        users.owner,
+      ],
+    );
+
+    // 4. Superseded confirmed obligation: must NEVER surface!
+    const supersededEnv = await insertEnvelope({
+      title: 'Hợp đồng cũ đã bị thay thế',
+      status: 'completed',
+      completedAt: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+      signers: [{ email: partyEmail, status: 'signed' }],
+    });
+    await sqlAdmin(
+      `INSERT INTO ludy_sign.envelope_obligation (
+         org_id, envelope_id, status, expiry_date, renewal_notice_days, auto_renew,
+         contract_value, currency, obligations_json, superseded_by_envelope_id, superseded_at, confirmed_by, confirmed_at, created_by
+       ) VALUES ($1, $2, 'confirmed', $3::date, 10, false, 50000000, 'VND', $4::jsonb, $5, now(), $6, now(), $6)`,
+      [
+        orgId,
+        supersededEnv,
+        dFutureExpiry,
+        JSON.stringify([{ id: 'sup-1', title: 'SUPERSEDED_OBLIGATION_HIDDEN', dueDate: dOverdueItem, status: 'pending', pageNumber: 1, quoteExcerpt: 'x', proposedByAi: false }]),
+        bulkEnv,
+        users.owner,
+      ],
+    );
+
+    // 5. Expired sent envelope: must be excluded from active contracts!
+    await insertEnvelope({
+      title: 'Hợp đồng đã quá hạn ký',
+      status: 'sent',
+      expiresAt: `${dExpired}T10:00:00.000Z`,
+      signers: [{ email: partyEmail, status: 'pending' }],
+    });
+
+    // 6. Confidential hr_contract created by owner: visible to owner, INVISIBLE to lan (member).
+    const hrEnv = await insertEnvelope({
+      title: 'HR_SECRET_SALARY_CONTRACT',
+      status: 'sent',
+      sourceKind: 'hr_contract',
+      createdBy: users.owner,
+      expiresAt: `${addDays(today, 2)}T10:00:00.000Z`,
+      signers: [{ email: partyEmail, status: 'pending' }],
+    });
+    await sqlAdmin(
+      `INSERT INTO ludy_sign.envelope_obligation (
+         org_id, envelope_id, status, expiry_date, contract_value, currency, obligations_json, confirmed_by, confirmed_at, created_by
+       ) VALUES ($1, $2, 'confirmed', $3::date, 30000000, 'VND', '[]'::jsonb, $4, now(), $4)`,
+      [orgId, hrEnv, dFutureExpiry, users.owner],
+    );
+
+    // 7. Confidential meeting_minutes envelope for an attendees-only meeting NOT shared with lan (only rec; even owner cannot read).
+    const secretMinutesMeeting = await meeting('rec', 'Cuộc họp kín', -20, ['rec'], null);
+    await publish(secretMinutesMeeting, ['Nội dung mật']);
+    const hiddenMinutesEnv = await insertEnvelope({
+      title: 'MINUTES_SECRET_UNSHARED',
+      status: 'sent',
+      sourceKind: 'meeting_minutes',
+      sourceId: secretMinutesMeeting,
+      createdBy: users.rec,
+      expiresAt: `${addDays(today, 3)}T10:00:00.000Z`,
+      signers: [{ email: partyEmail, status: 'pending' }],
+    });
+    const hiddenMinutesCompletedEnv = await insertEnvelope({
+      title: 'MINUTES_SECRET_COMPLETED_UNSHARED',
+      status: 'completed',
+      sourceKind: 'meeting_minutes',
+      sourceId: secretMinutesMeeting,
+      createdBy: users.rec,
+      completedAt: new Date(Date.now() - 86_400_000).toISOString(),
+      signers: [{ email: partyEmail, status: 'signed' }],
+    });
+    await sqlAdmin(
+      `INSERT INTO ludy_sign.envelope_obligation (
+         org_id, envelope_id, status, expiry_date, contract_value, currency, obligations_json, confirmed_by, confirmed_at, created_by
+       ) VALUES ($1, $2, 'confirmed', $3::date, 40000000, 'VND', '[]'::jsonb, $4, now(), $4)`,
+      [orgId, hiddenMinutesCompletedEnv, dFutureExpiry, users.rec],
+    );
+    // Shared meeting_minutes envelope where lan IS a reader -> visible to lan!
+    const sharedMinutesMeeting = await meeting('rec', 'Cuộc họp chia sẻ', -18, ['rec', 'lan'], null);
+    await publish(sharedMinutesMeeting, ['Biên bản đã chia sẻ']);
+    await insertEnvelope({
+      title: 'Biên bản họp đã chia sẻ',
+      status: 'sent',
+      sourceKind: 'meeting_minutes',
+      sourceId: sharedMinutesMeeting,
+      createdBy: users.rec,
+      expiresAt: `${dSoon}T10:00:00.000Z`,
+      signers: [{ email: partyEmail, status: 'pending' }],
+    });
+
+    // Empty-email envelope: must NEVER match pNoEmail.
+    await insertEnvelope({
+      title: 'Hợp đồng không email',
+      status: 'sent',
+      signers: [{ email: null, status: 'pending' }],
+    });
+
+    // Meeting for lan & viewer linked ONLY to pKept (or pDup), with NO previous meeting and NO deals.
+    const signMeeting = await meeting('rec', 'Họp rà soát hợp đồng', -5, ['lan', 'viewer', 'owner'], null);
+    await linkParty(signMeeting, pKept);
+
+    const lanOut = await facts('lan', { meetingId: signMeeting });
+    expect(lanOut.empty).toBe(false);
+    expect(lanOut.sign).not.toBeNull();
+    expect(lanOut.sign?.contracts).toHaveLength(3);
+    // Active contracts prioritized (activeEnv + visibleMinutesEnv) plus latest completed (proposedOnlyEnv).
+    const lanTitles = lanOut.sign?.contracts.map((c) => c.title) ?? [];
+    expect(lanTitles).toContain('Hợp đồng dịch vụ 2026');
+    expect(lanTitles).toContain('Biên bản họp đã chia sẻ');
+    expect(lanTitles).not.toContain('Hợp đồng đã quá hạn ký');
+    expect(lanTitles).not.toContain('HR_SECRET_SALARY_CONTRACT');
+    expect(lanTitles).not.toContain('MINUTES_SECRET_UNSHARED');
+    expect(lanTitles).not.toContain('MINUTES_SECRET_COMPLETED_UNSHARED');
+
+    const activeSummary = lanOut.sign?.contracts.find((c) => c.id === activeEnv);
+    expect(activeSummary).toMatchObject({
+      status: 'in_progress',
+      signedCount: 1,
+      signerCount: 2,
+    });
+
+    // Obligations: ONLY confirmed non-superseded visible obligation (bulkEnv), never proposal_json or supersededEnv!
+    expect(lanOut.sign?.obligations).toHaveLength(1);
+    expect(lanOut.sign?.obligations[0]).toMatchObject({
+      envelopeId: bulkEnv,
+      title: 'Hợp đồng khung (bulk)',
+      expiryDate: dFutureExpiry,
+      renewalNoticeDate: addDays(dFutureExpiry, -15),
+      autoRenew: true,
+      contractValue: '120000000.5',
+      currency: 'VND',
+      pendingCount: 2,
+      overdueCount: 1,
+    });
+    expect(lanOut.sign?.obligations[0]?.pendingItems.map((i) => [i.title, i.overdue])).toEqual([
+      ['Nộp biên bản nghiệm thu', true],
+      ['Thanh toán đợt 2', false],
+    ]);
+
+    const serialized = JSON.stringify(lanOut.sign);
+    const linesText = briefLines(lanOut).map((l) => l.text).join('\n');
+    for (const secret of [
+      'HR_SECRET_SALARY_CONTRACT',
+      'MINUTES_SECRET_UNSHARED',
+      'MINUTES_SECRET_COMPLETED_UNSHARED',
+      'TAINTED_PROPOSAL_NEVER_SHOW',
+      'UNCONFIRMED_TAINTED_OBLIGATION',
+      'SUPERSEDED_OBLIGATION_HIDDEN',
+      '999999999',
+      '888888888',
+      partyEmail,
+      'dup.sao@example.test',
+      'internal.signer@example.test',
+      'observer.cc@example.test',
+      partyPhone,
+      signerPhone,
+      '0312345678',
+    ]) {
+      expect(serialized).not.toContain(secret);
+      expect(linesText).not.toContain(secret);
+    }
+
+    // Owner CAN see HR_SECRET_SALARY_CONTRACT, and still NEVER sees hidden meeting_minutes (rec-only, owner not reader)
+    // wait: owner is not a reader on secretMinutesMeeting, and meeting_minutes checks reader scope even for owner!
+    const ownerOut = await facts('owner', { meetingId: signMeeting });
+    expect(ownerOut.sign?.contracts.map((c) => c.title)).toContain('HR_SECRET_SALARY_CONTRACT');
+    expect(ownerOut.sign?.contracts.map((c) => c.title)).not.toContain('MINUTES_SECRET_UNSHARED');
+    expect(ownerOut.sign?.contracts.map((c) => c.id)).not.toContain(hiddenMinutesEnv);
+
+    // Duplicate party meeting resolves the same eSign summary.
+    const dupSignMeeting = await meeting('rec', 'Họp trùng hợp đồng', -4, ['lan'], null);
+    await linkParty(dupSignMeeting, pDup);
+    const dupOut = await facts('lan', { meetingId: dupSignMeeting });
+    expect(dupOut.sign?.obligations.map((o) => o.envelopeId)).toEqual([bulkEnv]);
+
+    // Empty-email party gets sign: null.
+    const noEmailMeeting = await meeting('rec', 'Họp không email', -3, ['lan'], null);
+    await linkParty(noEmailMeeting, pNoEmail);
+    expect((await facts('lan', { meetingId: noEmailMeeting })).sign).toBeNull();
+
+    // Viewer role is refused on both meetings.brief.facts and sign.party.brief_summary.
+    expect(await refuses(facts('viewer', { meetingId: signMeeting }))).toBe('FORBIDDEN');
+    expect(await refuses(runtime.query('sign.party.brief_summary', { partyId: pKept }, { actor: asUser('viewer'), orgId }))).toBe('FORBIDDEN');
+
+    // Absent module runtime (noCrm) and sign disabled via kernel.org.set_app both fail closed to sign: null.
+    expect((await facts('lan', { meetingId: signMeeting }, noCrm)).sign).toBeNull();
+    await execMfa('owner', 'kernel.org.set_app', { module: 'sign', enabled: false });
+    try {
+      expect((await facts('lan', { meetingId: signMeeting })).sign).toBeNull();
+    } finally {
+      await execMfa('owner', 'kernel.org.set_app', { module: 'sign', enabled: true });
+    }
+
+    // Vy cites numbered sign_contract and sign_obligation lines and drops fabricated figures.
+    const vyOut = await brief('lan', { meetingId: signMeeting }, {
+      model: answering((f) => {
+        const contractFact = f.find((x) => x.kind === 'sign_contract');
+        const oblFact = f.find((x) => x.kind === 'sign_obligation');
+        return [
+          { text: 'Hợp đồng dịch vụ đã có 1 trên 2 người ký.', cites: [contractFact?.n] },
+          { text: `Hợp đồng khung trị giá 120.000.000,5 VND hết hạn ${dFutureExpiry}.`, cites: [oblFact?.n] },
+          { text: 'Bịa thêm 999.000.000 VND.', cites: [oblFact?.n] },
+        ];
+      }),
+    });
+    expect(vyOut.state).toBe('written');
+    expect(vyOut.sentences).toHaveLength(2);
+    expect(vyOut.dropped).toBe(1);
   });
 });

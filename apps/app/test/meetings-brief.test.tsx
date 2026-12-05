@@ -55,11 +55,12 @@ const facts = (over: Partial<BriefFacts> = {}): BriefFacts => ({
   deals: [{ id: D1, title: 'Gói kế toán năm', stage: 'Báo giá', amount: '15000000', expectedClose: '2026-12-31' }],
   supplier: null,
   receivable: null,
+  sign: null,
   empty: false,
   ...over,
 });
 const status = (over: Partial<BriefStatus> = {}): BriefStatus => ({ enabled: true, reason: null, estimate: null, ...over });
-const EMPTY = facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, empty: true });
+const EMPTY = facts({ previous: null, decisions: [], items: [], customer: null, deals: [], supplier: null, receivable: null, sign: null, empty: true });
 
 function render(data: BriefFacts | undefined, opts: { status?: BriefStatus; meter?: { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop' }; locale?: 'en' | 'vi'; node?: ReactNode } = {}) {
   client.current.clear();
@@ -372,5 +373,78 @@ describe('the answer of Vy', () => {
     expect(settledHtml).toContain('data-testid="brief-receivable-settled"');
     expect(settledHtml).toContain(viMessages.meetings.brief.receivableNoOpen);
     expect(settledHtml).toContain('date:2026-11-15');
+  });
+
+  it('renders eSign contracts and confirmed obligations with envelope links in Vietnamese and English, and hides fallback customer link when only sign exists', () => {
+    expect(render(facts(), { status: status() })).not.toContain('data-testid="brief-sign"');
+
+    const signOnlyData = facts({
+      previous: null,
+      decisions: [],
+      items: [],
+      deals: [],
+      customer: { partyId: P1, name: 'Công ty Ký Kết' },
+      sign: {
+        partyId: P1,
+        contracts: [
+          {
+            id: D1,
+            title: 'Hợp đồng dịch vụ 2026',
+            status: 'in_progress',
+            signedCount: 1,
+            signerCount: 2,
+            expiresAt: '2026-12-20T09:00:00.000Z',
+            completedAt: null,
+          },
+          {
+            id: M1,
+            title: 'Phụ lục bảo trì',
+            status: 'completed',
+            signedCount: 2,
+            signerCount: 2,
+            expiresAt: null,
+            completedAt: '2026-11-15T10:00:00.000Z',
+          },
+        ],
+        obligations: [
+          {
+            envelopeId: ME,
+            title: 'Hợp đồng thuê văn phòng',
+            expiryDate: '2027-01-31',
+            renewalNoticeDate: '2027-01-01',
+            autoRenew: true,
+            contractValue: '120000000',
+            currency: 'VND',
+            pendingCount: 2,
+            overdueCount: 1,
+            pendingItems: [
+              { id: 'o1', title: 'Nộp bảo lãnh', dueDate: '2026-11-25', overdue: true },
+            ],
+          },
+        ],
+      },
+    });
+
+    const viHtml = render(signOnlyData, { status: status(), locale: 'vi' });
+    expect(viHtml).toContain('data-testid="brief-sign"');
+    expect(viHtml).not.toContain('data-testid="brief-customer-link"');
+    expect(viHtml).toContain('href="/o/acme/sign/envelopes"');
+    expect(viHtml).toContain(`href="/o/acme/sign/envelopes/${D1}"`);
+    expect(viHtml).toContain(`href="/o/acme/sign/envelopes/${ME}"`);
+    expect(viHtml).toContain('Hợp đồng ký kết và nghĩa vụ của Công ty Ký Kết');
+    expect(viHtml).toContain('Hợp đồng dịch vụ 2026');
+    expect(viHtml).toContain('Đã ký 1/2');
+    expect(viHtml).toContain('vnd:120000000');
+    expect(viHtml).toContain('date:2027-01-31');
+    expect(viHtml).toContain('date:2027-01-01');
+    expect(viHtml).toContain(viMessages.meetings.brief.signAutoRenew);
+    expect(viHtml).toContain('Nộp bảo lãnh');
+
+    const enHtml = render(signOnlyData, { status: status(), locale: 'en' });
+    expect(enHtml).toContain('eSign contracts and obligations of Công ty Ký Kết');
+    expect(enHtml).toContain(en.meetings.brief.openSign);
+    expect(enHtml).toContain('1/2 signed');
+    expect(enHtml).toContain(en.meetings.brief.signAutoRenew);
+    expect(enHtml).toContain('2 pending obligations (1 overdue)');
   });
 });
