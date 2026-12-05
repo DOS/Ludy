@@ -34,6 +34,8 @@ import {
   zProjectAutomationWakeQueueInput,
   zProjectAutomationWebhookQueueInput,
   zProjectTemplateTaskItem,
+  zProjectTaskIssueType,
+  zProjectTaskPriority,
   type ProjectAutomationAction,
   type ProjectAutomationCondition,
   type ProjectAutomationDispatchResult,
@@ -1519,8 +1521,8 @@ const zApproveDueDatePayload = z.strictObject({
 const zApproveBulkEditPayload = z.object({
   taskIds: z.array(z.string().uuid()).min(1).max(50),
   columnId: z.string().uuid().optional(),
-  priority: z.enum(['urgent', 'high', 'medium', 'low', 'none']).optional(),
-  issueType: z.enum(['task', 'bug', 'feature']).optional(),
+  priority: zProjectTaskPriority.optional(),
+  issueType: zProjectTaskIssueType.optional(),
   milestoneId: z.string().uuid().nullable().optional(),
   cycleId: z.string().uuid().nullable().optional(),
   assigneePositionId: z.string().uuid().nullable().optional(),
@@ -1536,8 +1538,8 @@ const zApproveSubtasksPayload = z.strictObject({
 const zApproveTriagePayload = z.strictObject({
   triageItemId: z.string().uuid().optional(),
   taskId: z.string().uuid().optional(),
-  priority: z.enum(['urgent', 'high', 'medium', 'low', 'none']).nullable().optional(),
-  issueType: z.enum(['task', 'bug', 'feature']).nullable().optional(),
+  priority: zProjectTaskPriority.nullable().optional(),
+  issueType: zProjectTaskIssueType.nullable().optional(),
   labelIds: z.array(z.string().uuid()).max(PROJECT_TASK_LABELS_MAX).optional(),
 });
 

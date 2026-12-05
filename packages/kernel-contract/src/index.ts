@@ -196,6 +196,7 @@ export * from './hr-minutes-copy.ts';
 export * from './hr-certificates.ts';
 export * from './hr-employee-documents.ts';
 export * from './hr-recognition-discipline.ts';
+export * from './hr-stage12b.ts';
 export * from './notes.ts';
 export * from './notes-import.ts';
 export * from './extension.ts';

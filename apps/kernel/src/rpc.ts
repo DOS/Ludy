@@ -162,6 +162,11 @@ import {
   type HrRecognitionDisciplinePorts,
 } from './hr-recognition-discipline-ai.ts';
 import {
+  hrApprovalTriageAi,
+  triageHrApprovalsWithLy,
+  type HrApprovalTriagePorts,
+} from './hr-approval-triage-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -213,6 +218,7 @@ import type {
   HrPulseThemeAiSource,
   HrRaiseImpactSource,
   HrRecognitionDisciplineAiSource,
+  HrApprovalTriageAiSource,
   HrRecruitingBriefSnapshot,
   HrSalaryAdvanceAiSource,
   HrScorecardSummarySnapshot,
@@ -1027,6 +1033,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const approvalTriageAi = hrApprovalTriageAi(
+    conversationReader?.hrApprovalTriage
+      ? {
+          hrApprovalTriage: conversationReader.hrApprovalTriage.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const candidateEmailAi = hrCandidateEmailAi(
     conversationReader?.hrCandidateEmailDraft
       ? {
@@ -1494,6 +1508,11 @@ export function createRpcHandler(
   const hrRecognitionDisciplinePorts = (orgId: string, actor: UserActor): HrRecognitionDisciplinePorts => ({
     readSource: (input) => runtime.query<HrRecognitionDisciplineAiSource>('hr.recognition_discipline.ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.recognition_discipline.summary_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrApprovalTriagePorts = (orgId: string, actor: UserActor): HrApprovalTriagePorts => ({
+    readSource: (input) => runtime.query<HrApprovalTriageAiSource>('hr.approvals.triage_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.approvals.triage_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2807,6 +2826,28 @@ export function createRpcHandler(
         decide: os.hr.employmentLetters.decide.handler(hrCommand('hr.employment_letter.decide')),
         attachEnvelope: os.hr.employmentLetters.attachEnvelope.handler(hrCommand('hr.employment_letter.attach_envelope')),
         pdf: os.hr.employmentLetters.pdf.handler(hrQuery('hr.employment_letter.pdf')),
+      },
+      approvals: {
+        inbox: os.hr.approvals.inbox.handler(hrQuery('hr.approvals.inbox')),
+        batchDecide: os.hr.approvals.batchDecide.handler(hrCommand('hr.approvals.batch_decide')),
+        triage: os.hr.approvals.triage.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            triageHrApprovalsWithLy(
+              approvalTriageAi,
+              hrApprovalTriagePorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+            ),
+          ),
+        ),
+        delegation: {
+          list: os.hr.approvals.delegation.list.handler(hrQuery('hr.approvals.delegation.list')),
+          create: os.hr.approvals.delegation.create.handler(hrCommand('hr.approvals.delegation.create')),
+          revoke: os.hr.approvals.delegation.revoke.handler(hrCommand('hr.approvals.delegation.revoke')),
+        },
       },
     },
     notes: {

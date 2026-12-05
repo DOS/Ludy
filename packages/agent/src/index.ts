@@ -89,6 +89,7 @@ export * from './hr-asset-clearance.ts';
 export * from './hr-certificates.ts';
 export * from './hr-employee-documents.ts';
 export * from './hr-recognition-discipline.ts';
+export * from './hr-approval-triage.ts';
 export * from './meter.ts';
 export * from './proofread.ts';
 export * from './scheduling.ts';

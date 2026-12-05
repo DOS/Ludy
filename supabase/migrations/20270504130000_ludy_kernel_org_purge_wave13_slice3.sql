@@ -177,6 +177,9 @@ BEGIN
   DELETE FROM ludy_hr.employment_letter_request elr WHERE elr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.employment_letter_request', v_n);
+  DELETE FROM ludy_hr.approval_delegation ad WHERE ad.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.approval_delegation', v_n);
   DELETE FROM ludy_hr.salary_advance_installment sai WHERE sai.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.salary_advance_installment', v_n);
