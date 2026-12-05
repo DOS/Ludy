@@ -2,7 +2,9 @@
 // and how a VAT period reads.
 import { describe, expect, it } from 'vitest';
 import {
+  CONNECTION_ATTENTION_REASONS,
   GROUPABLE_KINDS,
+  connectionAttentionReason,
   filterNotifications,
   formatRelativeNotificationTime,
   groupNotifications,
@@ -336,5 +338,25 @@ describe('keyboard row navigation, focus restoration, and relative time', () => 
     expect(enText).toBeTruthy();
     expect(viText).not.toMatch(/[\u2013\u2014]/);
     expect(enText).not.toMatch(/[\u2013\u2014]/);
+  });
+});
+
+describe('the notice of a connection that needs a person (#6549)', () => {
+  it('has its own message in both languages for every reason, and a general one for a reason it does not know', () => {
+    for (const reason of CONNECTION_ATTENTION_REASONS) {
+      const key = `connection_attention_${reason}` as keyof typeof vi.notifications.text;
+      expect(vi.notifications.text[key], reason).toBeTruthy();
+      expect(en.notifications.text[key as keyof typeof en.notifications.text], reason).toBeTruthy();
+      expect(connectionAttentionReason(reason)).toBe(reason);
+    }
+    expect(vi.notifications.text.connection_attention_other).toBeTruthy();
+    expect(en.notifications.text.connection_attention_other).toBeTruthy();
+    expect(connectionAttentionReason('something_new')).toBe('other');
+    expect(connectionAttentionReason(undefined)).toBe('other');
+    expect(connectionAttentionReason('')).toBe('other');
+  });
+
+  it('names the reasons a bank feed can end a pull in, no more and no fewer than the bank feed outcomes and the expiry', () => {
+    expect([...CONNECTION_ATTENTION_REASONS].sort()).toEqual(['bad_page', 'clock', 'config', 'credentials', 'expired', 'rate_limited', 'too_many_lines', 'upstream']);
   });
 });

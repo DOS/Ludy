@@ -50,6 +50,14 @@ type ShownNotificationKind = KnownNotificationKind | (typeof REQUIRED_NOTIFICATI
 export const isKnownKind = (kind: string): kind is ShownNotificationKind =>
   (REQUIRED_NOTIFICATION_KINDS as readonly string[]).includes(kind) || Object.values(NOTIFICATION_KINDS).some((kinds) => (kinds as readonly string[]).includes(kind));
 
+// The reasons a finance.connection_attention notice carries (#6549): an expired connection and the closed kinds a bank feed's last pull ended in. The text of each is its own message
+// (text.connection_attention_<reason>); anything else (a reason a later version adds) reads as the general one.
+export const CONNECTION_ATTENTION_REASONS = ['expired', 'credentials', 'clock', 'config', 'bad_page', 'too_many_lines', 'rate_limited', 'upstream'] as const;
+export type ConnectionAttentionReason = (typeof CONNECTION_ATTENTION_REASONS)[number];
+export function connectionAttentionReason(reason: string | undefined): ConnectionAttentionReason | 'other' {
+  return (CONNECTION_ATTENTION_REASONS as readonly string[]).includes(reason ?? '') ? (reason as ConnectionAttentionReason) : 'other';
+}
+
 export type NotificationTarget =
   | { to: 'proposal'; id: string }
   | { to: 'inbox' }

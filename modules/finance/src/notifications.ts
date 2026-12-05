@@ -9,9 +9,12 @@
 // - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
 //   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins,
 //   once per expiry, with the provider id and a closed reason word only: no name, no account number, no token, no provider text. The notice opens the bank screen, where it is connected again.
+//   A bank feed whose pulls stopped (`reason` is the closed kind the last pull ended in: credentials, clock, config, bad_page, too_many_lines, rate_limited, upstream), told from the event
+//   `finance.bank_feed.stopped` that `finance.bank_feed.record_outcome` emits when an account turns from fine to bad (domain/bank-feed-stop.ts: the first five at once, the last two after 6 hours
+//   without a good pull). Same kind, same recipients, once per turn.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { isBankFeedProviderId, nextVatDeadline, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
+import { isBankFeedProviderId, nextVatDeadline, zBankFeedPullOutcome, zId, zLocalDate, type PortalReconciliation, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { Db } from '@ludy/db';
 import { notifyMembers, outboxEvent, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, type Runtime } from '@ludy/kernel-runtime';
@@ -22,7 +25,7 @@ export const PERIOD_CLOSING = 'finance.period_closing';
 export const CONNECTION_ATTENTION = 'finance.connection_attention';
 
 // The events finance.notification.dispatch handles.
-export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded'] as const;
+export const FINANCE_NOTIFYING_EVENTS = ['finance.bank.imported', 'finance.portal_list.recorded', 'finance.bank_feed.stopped'] as const;
 
 // Builds the detail payload for a finance.portal_attention notice, or null when nothing needs a look.
 export function portalAttentionDetail(
@@ -101,6 +104,34 @@ export const notificationDispatch = defineCommand({
           // The list's own legal entity (#1280, #5290): without it the notice fell back to the org's default entity, so a member limited to the default entity was told about another entity's list, and one limited to the list's entity never was.
           legalEntityId: list.legal_entity_id,
           detail,
+          eventId: event.id,
+        });
+        return { sent };
+      }
+      case 'finance.bank_feed.stopped': {
+        // A bank feed whose pulls stopped (#6549): the event holds ids and the closed kind only.
+        const e = z.object({ connectionId: zId, provider: z.string().max(32), kind: zBankFeedPullOutcome.exclude(['ok']) }).safeParse(event.payload);
+        if (!e.success || !isBankFeedProviderId(e.data.provider)) return { sent: 0 };
+        // Still waiting for a person: an expired connection is told by its own notice (the expiry case below), and a feed that pulled well since (or whose accounts were unmapped) is not waiting for anyone.
+        const waiting = await ctx.trx
+          .selectFrom('ludy_finance.bank_feed_account as a')
+          .innerJoin('ludy_kernel.channel_connection as c', (join) => join.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.channel_connection_id'))
+          .select('a.id')
+          .where('a.org_id', '=', ctx.orgId)
+          .where('a.channel_connection_id', '=', e.data.connectionId)
+          .where('c.status', '=', 'active')
+          .where('a.last_pull_outcome', 'is not', null)
+          .where('a.last_pull_outcome', '<>', 'ok')
+          .limit(1)
+          .executeTakeFirst();
+        if (!waiting) return { sent: 0 };
+        const sent = await notifyMembers(ctx, {
+          kind: CONNECTION_ATTENTION,
+          users: await ownersAndAdmins(ctx),
+          key: `connection_attention:stopped:${e.data.connectionId}:${event.id}`,
+          subject: { type: 'kernel.channel_connection', id: e.data.connectionId },
+          // The platform's id and the closed kind only: the account's name and number are read where the notice opens (the bank screen).
+          detail: { provider: e.data.provider, reason: e.data.kind },
           eventId: event.id,
         });
         return { sent };

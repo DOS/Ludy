@@ -1352,6 +1352,106 @@ suite('bank statement import (#326)', () => {
     }
   });
 
+  // #6549 (slice 1b of the "a connection needs you" notice): the turn of an account from fine to bad is decided inside finance.bank_feed.record_outcome from how the last pull ended, when, and the last
+  // good pull (nothing new is stored), emits one event, and finance's dispatch tells the owners and admins once.
+  it('tells the owners and admins once when a bank feed turns bad: a refused credential at once, an upstream failure after 6 hours without a good pull', async () => {
+    const connectionId = String((await feed('connectSandbox', owner, { displayName: 'Ngân hàng báo lỗi' })).body.connectionId);
+    let feedAccountId: string | undefined;
+    try {
+      await sync(connectionId);
+      const mapped = await feed('map', owner, { connectionId, externalAccountId: 'SBX-001', bankAccount: '1121', idempotencyKey: randomUUID() });
+      expect(mapped.status).toBe(200);
+      feedAccountId = String(mapped.body.feedAccountId);
+      const system = { actor: SYSTEM, orgId };
+      // How the last pull ended, when (minutes ago) and when the last good pull was (minutes ago): the three facts the turn is decided from.
+      const setState = (outcome: string | null, outcomeMinutesAgo: number | null, syncedMinutesAgo: number) =>
+        admin((c) =>
+          c.query(
+            `UPDATE ludy_finance.bank_feed_account
+                SET last_pull_outcome = $3,
+                    last_pull_outcome_at = CASE WHEN $4::int IS NULL THEN NULL ELSE pg_catalog.now() - pg_catalog.make_interval(mins => $4::int) END,
+                    last_synced_at = pg_catalog.now() - pg_catalog.make_interval(mins => $5::int)
+              WHERE org_id = $1 AND id = $2`,
+            [orgId, feedAccountId, outcome, outcomeMinutesAgo, syncedMinutesAgo],
+          ),
+        );
+      const record = (kind: string) => worker.execute('finance.bank_feed.record_outcome', { connectionId, feedAccountId, kind }, system);
+      const stopped = () =>
+        admin(
+          async (c) =>
+            (
+              await c.query<{ id: string; payload: Record<string, string> }>(
+                `SELECT id, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.bank_feed.stopped' AND payload->>'connectionId' = $2 ORDER BY created_at, id`,
+                [orgId, connectionId],
+              )
+            ).rows,
+        );
+      const dispatch = async (eventId: string) => (await worker.execute<{ sent: number }>('finance.notification.dispatch', { eventId }, system)).sent;
+      const notices = () =>
+        admin(
+          async (c) =>
+            (
+              await c.query<{ user_id: string; detail: Record<string, string> }>(
+                `SELECT user_id, detail FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'finance.connection_attention' AND subject_id = $2 ORDER BY created_at, user_id`,
+                [orgId, connectionId],
+              )
+            ).rows,
+        );
+      const ownersAndAdmins = (await admin(async (c) => (await c.query<{ user_id: string }>(`SELECT user_id FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role IN ('owner', 'admin')`, [orgId])).rows)).map((r) => r.user_id).sort();
+      expect(ownersAndAdmins.length).toBeGreaterThan(0);
+
+      // An upstream failure 30 minutes after the last good pull is a blip: nothing is emitted.
+      await setState(null, null, 30);
+      await record('upstream');
+      expect(await stopped()).toEqual([]);
+
+      // The same failure once it has lasted 6 hours since the last good pull (the one before it was at 5 hours): emitted once, and a repeat of it is not a turn.
+      await setState('upstream', 120, 420);
+      await record('upstream');
+      expect(await stopped()).toHaveLength(1);
+      expect((await stopped())[0]?.payload).toEqual({ connectionId, provider: 'bank_sandbox', kind: 'upstream' });
+      await record('upstream');
+      await record('rate_limited');
+      expect(await stopped()).toHaveLength(1);
+
+      // A refused credential after a good pull is told at once; again the same way, or another bad kind after it, is not a new turn.
+      await setState('ok', 10, 10);
+      await record('credentials');
+      expect(await stopped()).toHaveLength(2);
+      await record('credentials');
+      await record('clock');
+      expect(await stopped()).toHaveLength(2);
+
+      // A failure that heals turning into one that does not is told at once.
+      await setState('upstream', 30, 60);
+      await record('credentials');
+      const events = await stopped();
+      expect(events.map((e) => e.payload.kind)).toEqual(['upstream', 'credentials', 'credentials']);
+
+      // The notices: the owners and admins only, once per event however often it is handled, with the provider and the kind only.
+      const [upstream, credentials, healed] = events as [(typeof events)[number], (typeof events)[number], (typeof events)[number]];
+      expect(await dispatch(credentials.id)).toBe(ownersAndAdmins.length);
+      expect(await dispatch(credentials.id)).toBe(0);
+      expect(await dispatch(upstream.id)).toBe(ownersAndAdmins.length);
+      const told = await notices();
+      expect([...new Set(told.map((n) => n.user_id))].sort()).toEqual(ownersAndAdmins);
+      expect(told.map((n) => n.detail).sort((a, b) => String(a.reason).localeCompare(String(b.reason)))).toEqual([
+        ...ownersAndAdmins.map(() => ({ provider: 'bank_sandbox', reason: 'credentials' })),
+        ...ownersAndAdmins.map(() => ({ provider: 'bank_sandbox', reason: 'upstream' })),
+      ]);
+
+      // An expired connection tells by its own notice, so this one writes nothing; nor does a feed that pulled well since the event.
+      await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2`, [orgId, connectionId]));
+      expect(await dispatch(healed.id)).toBe(0);
+      await admin((c) => c.query(`UPDATE ludy_kernel.channel_connection SET status = 'active' WHERE org_id = $1 AND id = $2`, [orgId, connectionId]));
+      await setState('ok', 1, 1);
+      expect(await dispatch(healed.id)).toBe(0);
+      expect(await notices()).toHaveLength(told.length);
+    } finally {
+      await cleanupFeedAccountsAndConnection(connectionId, [feedAccountId]);
+    }
+  });
+
   it('stops syncing once the member who connected the feed may no longer use it', async () => {
     const connectionId = String((await feed('connectSandbox', owner, { displayName: 'Ngân hàng của chủ cũ' })).body.connectionId);
     try {
