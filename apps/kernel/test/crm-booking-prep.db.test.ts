@@ -313,6 +313,28 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect(await o.prep(o.host, moved.id)).toMatchObject({ state: 'ai' });
   });
 
+  it("counts only the contact's earlier confirmed bookings, never a later one", async () => {
+    const o = await org();
+    await o.enable();
+    const a = await o.book(6);
+    await o.deal(a.partyId);
+    const { reader } = model();
+    expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 1 });
+    // The same contact has one booking that started before this one and one that started after it, both already over.
+    const earlier = await o.book(6, a.email);
+    const later = await o.book(6, a.email);
+    await earlier.shift(-8);
+    await later.shift(-1);
+    // This booking is over too, its brief following its time (the meeting just took place): it began between the two.
+    await rows("UPDATE ludy_crm.booking SET starts_at = now() - interval '3 hours', ends_at = now() - interval '150 minutes', prep_starts_at = now() - interval '3 hours' WHERE org_id = $1 AND id = $2", [o.orgId, a.id]);
+    const startOfEarlier = (await rows<{ starts_at: Date }>('SELECT starts_at FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, earlier.id]))[0]!.starts_at;
+    const got = await o.prep(o.host, a.id);
+    expect(got).toMatchObject({ state: 'ai', pastBookings: { count: 1, lastOn: zonedDate(VN, new Date(startOfEarlier).getTime()) } });
+    // The later booking sees the other two before it.
+    await rows("UPDATE ludy_crm.booking SET prep_state = 'plain', prep_at = now(), prep_starts_at = starts_at WHERE org_id = $1 AND id = $2", [o.orgId, later.id]);
+    expect(await o.prep(o.host, later.id)).toMatchObject({ pastBookings: { count: 2 } });
+  });
+
   it("reads the facts under the reader's own rules: a member counts only the conversations they may read, and another member, a viewer and another org get nothing", async () => {
     const o = await org();
     const other = await org();

@@ -290,9 +290,9 @@ export const bookingPrepGet = defineQuery({
     if (state === 'off') return none('off', contact);
 
     const deals = await dealFacts(ctx, party.id);
-    // The past bookings the reader may read (their own scope), confirmed ones before this booking.
+    // The past bookings the reader may read (their own scope): the confirmed ones that started before this booking, newest first.
     const manages = ctx.role === 'owner' || ctx.role === 'admin';
-    const past = (await partyBookings(ctx, userId, manages ? 'org' : 'mine', party.id, PAST_BOOKINGS_MAX)).filter((b) => b.status === 'confirmed' && b.id !== booking.id);
+    const past = (await partyBookings(ctx, userId, manages ? 'org' : 'mine', party.id, PAST_BOOKINGS_MAX)).filter((b) => b.status === 'confirmed' && b.id !== booking.id && Date.parse(b.startsAt) < Date.parse(booking.startsAt));
     // The conversations through the reader's own row-level security: one that holds no message they may read is not counted.
     const talked = await sql<{ n: number; last_on: string | null }>`
       SELECT count(DISTINCT c.id)::int AS n, (max(m.sent_at) AT TIME ZONE ${ZONE})::date::text AS last_on
