@@ -746,11 +746,17 @@ export function SocialCalendar({
   const dayCells = useRef(new Map<string, HTMLDivElement>());
   // A phone's dots button of a month day (#3655), where the focus goes back when the "+N" is hidden.
   const dotButtons = useRef(new Map<string, HTMLButtonElement>());
+  // The day's ads button (#6575): where the focus goes back when the dialog was opened from it.
+  const adsButtons = useRef(new Map<string, HTMLButtonElement>());
+  // The day whose dialog the ads button opened last, so the focus goes back to that button and not to a "+N" of the same day.
+  const adsOpener = useRef<string | null>(null);
   const keep = <E extends HTMLElement>(map: Map<string, E>, id: string) => (el: E | null) => void (el ? map.set(id, el) : map.delete(id));
   const focusBackTo = (id: string) => () => {
     // A hidden button (the "+N" on a phone, the dots from sm up) cannot take the focus: the visible one does.
     const shownButton = (el: HTMLButtonElement | undefined) => (el?.isConnected && el.offsetParent !== null ? el : null);
-    return shownButton(moreButtons.current.get(id)) ?? shownButton(dotButtons.current.get(id)) ?? dayCells.current.get(id) ?? null;
+    const fromAds = adsOpener.current === id;
+    adsOpener.current = null;
+    return shownButton(fromAds ? adsButtons.current.get(id) : undefined) ?? shownButton(moreButtons.current.get(id)) ?? shownButton(dotButtons.current.get(id)) ?? shownButton(adsButtons.current.get(id)) ?? dayCells.current.get(id) ?? null;
   };
   const [over, setOver] = useState<string | null>(null);
   const [dragged, setDragged] = useState<Dragged | null>(null);
@@ -1150,7 +1156,11 @@ export function SocialCalendar({
                         <button
                           type="button"
                           aria-haspopup="dialog"
-                          onClick={() => setDayOpen(id)}
+                          ref={keep(adsButtons.current, id)}
+                          onClick={() => {
+                            adsOpener.current = id;
+                            setDayOpen(id);
+                          }}
                           aria-label={t('calendar.adsOn', { day: f.date(id) })}
                           data-testid="calendar-day-ads"
                           className="inline-flex self-start items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:opacity-100 max-sm:w-full"

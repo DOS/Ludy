@@ -59,6 +59,8 @@ describe('parseCampaignsSearch', () => {
     expect(parseCampaignsSearch({ start: '2027-03-10' })).toEqual({ start: '2027-03-10' });
     expect(parseCampaignsSearch({ start: '2027-03-10', ask: true })).toEqual({ start: '2027-03-10', ask: true });
     expect(parseCampaignsSearch({ start: '2027-03-10', ask: 'true' })).toEqual({ start: '2027-03-10', ask: true });
+    expect(parseCampaignsSearch({ start: '2027-03-10', ask: 1 })).toEqual({ start: '2027-03-10', ask: true });
+    expect(parseCampaignsSearch({ start: '2027-03-10', ask: '1' })).toEqual({ start: '2027-03-10', ask: true });
     expect(parseCampaignsSearch({ start: '2027-03-10', ask: '0' })).toEqual({ start: '2027-03-10' });
     expect(parseCampaignsSearch({ ask: true })).toEqual({});
   });

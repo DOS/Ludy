@@ -106,7 +106,7 @@ describe('FlightDaySection', () => {
 
   it('offers a new plan from the day and, with AI on, a draft from the coworker; both only open the Campaigns screen with that day', () => {
     const html = section([]);
-    expect(html).toContain('/o/$slug/ads/campaigns?draft=&start=2027-03-11&ask=');
+    expect(html).toContain('/o/$slug/ads/campaigns?draft=&start=2027-03-11&ask="');
     expect(html).toContain('/o/$slug/ads/campaigns?draft=&start=2027-03-11&ask=true');
     expect(text(html)).toContain('Lên kế hoạch quảng cáo từ ngày này');
     expect(text(html)).toMatch(/Nhờ .+ soạn bản nháp cho ngày này/);
