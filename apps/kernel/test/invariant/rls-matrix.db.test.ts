@@ -160,6 +160,16 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) adds project_goal and project_goal_link;
+  // Slice 2 (#6620) adds project_custom_field and project_task_field_value;
+  // Slice 3 (#6621) adds project_automation_rule, project_automation_run, and project_automation_proposal.
+  'ludy_projects.project_automation_proposal',
+  'ludy_projects.project_automation_rule',
+  'ludy_projects.project_automation_run',
+  'ludy_projects.project_custom_field',
+  'ludy_projects.project_goal',
+  'ludy_projects.project_goal_link',
+  'ludy_projects.project_task_field_value',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -340,10 +350,17 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.portal_link', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_update', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_automation_proposal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_automation_rule', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_automation_run', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_custom_field', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_task_field_value', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.task_attachment', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_sign.brand_settings', () => 'false'], // Per-org custom branding settings for signing pages and invite emails (#6410 Slice 10a); user or system context only, agent reads none.
@@ -632,16 +649,23 @@ const NO_UPDATE = new Set<string>([
 // Tables whose SELECT policy restricts reads strictly to user and system contexts (ctx_actor_type() IN ('user', 'system')),
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
+  'ludy_projects.project_automation_rule',
+  'ludy_projects.project_custom_field',
+  'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_label',
   'ludy_projects.project_milestone',
   'ludy_projects.project_saved_view',
+  'ludy_projects.project_task_field_value',
   'ludy_projects.project_task_label',
   'ludy_projects.task_attachment',
 ]);
-// Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose plan (docs/plan/projects-software-core.md section 2.4) limits management
+// Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose plan (docs/plan/projects-software-core.md section 2.4, docs/plan/projects-pro-goals-fields-automations.md) limits management
 // to the project owner / org owner / org admin; invariant write controls use a project owned by the test member while reads stay tested on a plain project_member.
 const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
+  'ludy_projects.project_automation_rule',
+  'ludy_projects.project_custom_field',
+  'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_milestone',
 ]);
@@ -651,10 +675,14 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 ]);
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
+  ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_custom_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.task_attachment', ['SELECT', 'INSERT', 'DELETE']],
 ]);
@@ -1104,6 +1132,39 @@ const projectsLabelRow = (o: { id: string }, projectId: string) => ({
   name: `RLS label ${tag()}`,
   color_token: 'neutral',
   description: 'RLS matrix label',
+});
+const projectsGoalRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  title: `RLS matrix goal ${tag()}`,
+  description: 'RLS matrix goal description',
+  quarter: '2026-Q4',
+  status: 'active',
+  progress_mode: 'auto_tasks',
+  manual_progress_pct: '0',
+  owner_user_id: o.owner,
+});
+const projectsCustomFieldRow = (o: { id: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  key: `cf_${tag()}`,
+  name: `RLS field ${tag()}`,
+  field_type: 'text',
+  show_on_card: 'false',
+  show_in_portal: 'false',
+  position: 0,
+});
+const projectsAutomationRuleRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  name: `RLS rule ${tag()}`,
+  trigger_event: 'task.created',
+  conditions: '[]',
+  actions: '[]',
+  enabled: 'true',
+  created_by: o.owner,
 });
 const projectsTaskSetup = (o: { id: string; owner: string }) => {
   const project = projectsProjectRow(o);
@@ -5719,6 +5780,60 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_projects.project': {
     make: (o) => ({ row: projectsProjectRow(o) }),
   },
+  // Projects Pro Wave 13 Slice 3 (#6617 / #6618 Step 0 / #6621, ADR-0066 D3): human-approval queue for sensitive/external AI automation actions under #2604 project_visibility; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_automation_proposal': {
+    update: { set: 'status = status', blindSet: "status = 'pending'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          action_type: 'bulk_edit',
+          payload: '{}',
+          status: 'pending',
+          tainted: 'true',
+        },
+      };
+    },
+  },
+  // Projects Pro Wave 13 Slice 3 (#6617 / #6618 Step 0 / #6621, ADR-0066 D3): per-project deterministic/2-tier automation rule under #2604 project_visibility; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_automation_rule': {
+    update: { set: 'enabled = enabled', blindSet: 'enabled = true' },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsAutomationRuleRow(o, project.id),
+      };
+    },
+  },
+  // Projects Pro Wave 13 Slice 3 (#6617 / #6618 Step 0 / #6621, ADR-0066 D3): idempotent automation execution audit log under #2604 project_visibility; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_automation_run': {
+    update: { set: 'status = status', blindSet: "status = 'applied'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const rule = projectsAutomationRuleRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_automation_rule', values: rule },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          rule_id: rule.id,
+          trigger_event_id: randomUUID(),
+          trigger_event: 'task.created',
+          depth: 0,
+          status: 'applied',
+        },
+      };
+    },
+  },
   // Projects v2 (#2605, step 0 via #4360): per-project custom board columns mapped to canonical task statuses; lands in PENDING_TABLES before its migration.
   'ludy_projects.project_column': {
     make: (o) => {
@@ -5734,6 +5849,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           color: 'neutral',
           sort_key: 'a0',
         },
+      };
+    },
+  },
+  // Projects Pro Wave 13 Slice 2 (#6617 / #6618 Step 0 / #6620, ADR-0066 D2): per-project custom field schema definition under #2604 project_visibility; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_custom_field': {
+    update: { set: 'position = position', blindSet: 'position = 1' },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsCustomFieldRow(o, project.id),
       };
     },
   },
@@ -5777,6 +5903,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           project_id: project.id,
           cycle_id: cycle.id,
           task_id: task.id,
+        },
+      };
+    },
+  },
+  // Projects Pro Wave 13 Slice 1 (#6617 / #6618 Step 0 / #6619, ADR-0066 D1): org-level strategic goals bridged to HR OKRs by contract queries; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_goal': {
+    update: { set: 'status = status', blindSet: "status = 'active'" },
+    make: (o) => ({ row: projectsGoalRow(o) }),
+  },
+  // Projects Pro Wave 13 Slice 1 (#6617 / #6618 Step 0 / #6619, ADR-0066 D1): links a goal to a project (and optional milestone) under #2604 project_visibility; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_goal_link': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const goal = projectsGoalRow(o);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_goal', values: goal },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          goal_id: goal.id,
+          project_id: project.id,
         },
       };
     },
@@ -5875,6 +6025,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_kernel.task', values: task },
         ],
         row: { org_id: o.id, id: randomUUID(), project_id: project.id, task_id: task.id },
+      };
+    },
+  },
+  // Projects Pro Wave 13 Slice 2 (#6617 / #6618 Step 0 / #6620, ADR-0066 D2): typed per-task custom field value under #2604 project_visibility; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_task_field_value': {
+    update: { set: 'text_value = text_value', blindSet: "text_value = 'RLS matrix value'" },
+    make: (o) => {
+      const { project, task, setup } = projectsTaskSetup(o);
+      const field = projectsCustomFieldRow(o, project.id);
+      return {
+        setup: [...setup, { table: 'ludy_projects.project_custom_field', values: field }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          task_id: task.id,
+          field_id: field.id,
+          text_value: 'RLS matrix value',
+        },
       };
     },
   },
@@ -9117,8 +9286,15 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           const orgSetup = orgBuilt.setup ?? [];
           const extraLabelFor = (projectId: string) =>
             table === 'ludy_projects.project_task_label' ? projectsLabelRow(orgs.A, projectId) : undefined;
+          const extraFieldFor = (projectId: string) =>
+            table === 'ludy_projects.project_task_field_value' ? projectsCustomFieldRow(orgs.A, projectId) : undefined;
+          const extraGoalFor = () => (table === 'ludy_projects.project_goal_link' ? projectsGoalRow(orgs.A) : undefined);
           const extraPrivLabel = extraLabelFor(priv.projectId);
           const extraOtherPrivLabel = extraLabelFor(otherPriv.projectId);
+          const extraPrivField = extraFieldFor(priv.projectId);
+          const extraOtherPrivField = extraFieldFor(otherPriv.projectId);
+          const extraWriteGoal = extraGoalFor();
+          const extraOtherGoal = extraGoalFor();
           const privMemberRow: Row = {
             table: 'ludy_projects.project_member',
             values: { org_id: orgs.A.id, id: randomUUID(), project_id: priv.projectId, user_id: invitedProjectMemberUser },
@@ -9145,24 +9321,35 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             privMemberRow,
             ...priv.setup.slice(1),
             ...(extraPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraPrivLabel }] : []),
+            ...(extraPrivField ? [{ table: 'ludy_projects.project_custom_field', values: extraPrivField }] : []),
             { table, values: priv.row },
             ...ownedPrivMemberRows,
+            ...(extraWriteGoal ? [{ table: 'ludy_projects.project_goal', values: extraWriteGoal }] : []),
             ...otherPriv.setup,
             ...(extraOtherPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraOtherPrivLabel }] : []),
+            ...(extraOtherPrivField ? [{ table: 'ludy_projects.project_custom_field', values: extraOtherPrivField }] : []),
+            ...(extraOtherGoal ? [{ table: 'ludy_projects.project_goal', values: extraOtherGoal }] : []),
             { table, values: otherPriv.row },
             ...probeSetup,
           ];
-          const nextPrivRow = (target: typeof priv, actorUserId: string, extraLabelId?: string): Values => {
+          const nextPrivRow = (
+            target: typeof priv,
+            actorUserId: string,
+            extra?: { labelId?: string | undefined; fieldId?: string | undefined; goalId?: string | undefined },
+          ): Values => {
             const nextId = randomUUID();
             return {
               ...target.row,
               id: nextId,
               ...('name' in target.row ? { name: `RLS priv ${tag()}` } : {}),
+              ...('key' in target.row ? { key: `cf_${tag()}` } : {}),
               ...('user_id' in target.row ? { user_id: actorUserId } : {}),
               ...('created_by' in target.row ? { created_by: actorUserId } : {}),
               ...('uploaded_by' in target.row ? { uploaded_by: actorUserId } : {}),
               ...('storage_key' in target.row ? { storage_key: `projects/${orgs.A.id}/${nextId}` } : {}),
-              ...(extraLabelId ? { label_id: extraLabelId } : {}),
+              ...(extra?.labelId ? { label_id: extra.labelId } : {}),
+              ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
+              ...(extra?.goalId ? { goal_id: extra.goalId } : {}),
             };
           };
           const systemActor = actors.find((a) => a.system);
@@ -9206,14 +9393,25 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               expect(held, `ludy_app must hold ${op} on ${table}`).toBe(true);
             }
 
-            const writeLabelId = ownedPriv ? undefined : extraPrivLabel?.id;
-            const deniedPlainInsert = insertSql({ table, values: nextPrivRow(writePriv, plainMemberUser, writeLabelId) });
+            const writeExtra = {
+              labelId: ownedPriv ? undefined : extraPrivLabel?.id,
+              fieldId: ownedPriv ? undefined : extraPrivField?.id,
+              goalId: extraWriteGoal?.id,
+            };
+            const deniedPlainInsert = insertSql({ table, values: nextPrivRow(writePriv, plainMemberUser, writeExtra) });
             expectDenied(
               await probe(plainMember, (c) => c.query(deniedPlainInsert.text, deniedPlainInsert.values)),
               RLS_DENIED,
               `uninvited plain member inserting into private project on ${table}`,
             );
-            const deniedOtherInsert = insertSql({ table, values: nextPrivRow(otherPriv, invitedProjectMemberUser, extraOtherPrivLabel?.id) });
+            const deniedOtherInsert = insertSql({
+              table,
+              values: nextPrivRow(otherPriv, invitedProjectMemberUser, {
+                labelId: extraOtherPrivLabel?.id,
+                fieldId: extraOtherPrivField?.id,
+                goalId: extraOtherGoal?.id,
+              }),
+            });
             expectDenied(
               await probe(invitedProjectMember, (c) => c.query(deniedOtherInsert.text, deniedOtherInsert.values)),
               RLS_DENIED,
@@ -9222,7 +9420,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             if (USER_OWNED_WRITE_TABLES.has(table)) {
               const spoofedInsert = insertSql({
                 table,
-                values: { ...nextPrivRow(priv, invitedProjectMemberUser, writeLabelId), user_id: orgs.A.owner },
+                values: { ...nextPrivRow(priv, invitedProjectMemberUser, writeExtra), user_id: orgs.A.owner },
               });
               expectDenied(
                 await probe(invitedProjectMember, (c) => c.query(spoofedInsert.text, spoofedInsert.values)),
@@ -9230,7 +9428,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 `invited plain member spoofing another user_id when inserting into ${table}`,
               );
             }
-            const allowedPrivInsert = insertSql({ table, values: nextPrivRow(writePriv, invitedProjectMemberUser, writeLabelId) });
+            const allowedPrivInsert = insertSql({ table, values: nextPrivRow(writePriv, invitedProjectMemberUser, writeExtra) });
             expect(
               await probe(invitedProjectMember, (c) => c.query(allowedPrivInsert.text, allowedPrivInsert.values)),
               `authorized project writer inserting into private project on ${table}`,
