@@ -138,7 +138,7 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
     const connASepay = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number)
-       VALUES ($1, $2, '1121', '3333444455')`,
+       VALUES ($1, $2, '1121', '333344445566')`,
       [orgA, entityB],
     );
     await sqlAdmin(
@@ -227,7 +227,7 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
       const client = createDbClient({ connectionString: url }, dbIds);
       await client.connect();
       try {
-        await expect(client.query(`SELECT ludy_finance.account_number_is_own('3333444455')`)).rejects.toThrow(/permission denied/i);
+        await expect(client.query(`SELECT ludy_finance.account_number_is_own('333344445566')`)).rejects.toThrow(/permission denied/i);
       } finally {
         await client.end();
       }
@@ -235,7 +235,7 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
   });
 
   it('raises NO_CONTEXT (42501) when called without an active org context', async () => {
-    await expect(sqlAdmin(`SELECT ludy_finance.account_number_is_own('3333444455')`)).rejects.toMatchObject({
+    await expect(sqlAdmin(`SELECT ludy_finance.account_number_is_own('333344445566')`)).rejects.toMatchObject({
       code: '42501',
       message: expect.stringMatching(/NO_CONTEXT/),
     });
@@ -245,7 +245,7 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
     try {
       await client.query('BEGIN');
       await client.query(`SET LOCAL ROLE ${dbIds ? dbIds.role('tenant') : 'ludy_tenant'}`);
-      await expect(client.query(`SELECT ludy_finance.account_number_is_own('3333444455')`)).rejects.toMatchObject({
+      await expect(client.query(`SELECT ludy_finance.account_number_is_own('333344445566')`)).rejects.toMatchObject({
         code: '42501',
         message: expect.stringMatching(/NO_CONTEXT/),
       });
@@ -266,7 +266,7 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
       expect(await isOwnAs(ownerA, orgA, orgBNumber), `org A sees ${orgBNumber}`).toBe(false);
       expect(await isOwnAs(ownerB, orgB, orgBNumber), `org B sees ${orgBNumber}`).toBe(true);
     }
-    for (const orgANumber of ['3333444455', '3333555566', '3333666677', '3333777788']) {
+    for (const orgANumber of ['333344445566', '3333555566', '3333666677', '3333777788']) {
       expect(await isOwnAs(ownerB, orgB, orgANumber), `org B sees ${orgANumber}`).toBe(false);
     }
   });
@@ -281,7 +281,7 @@ suite('ludy_finance.account_number_is_own definer invariant (#6393)', () => {
     expect(visibleToScoped).toEqual({ recorded: 0, fed: 0 });
 
     // Entity B's own numbers still return true through the definer.
-    expect(await isOwnAs(scopedMemberA, orgA, '3333444455')).toBe(true);
+    expect(await isOwnAs(scopedMemberA, orgA, '333344445566')).toBe(true);
     expect(await isOwnAs(scopedMemberA, orgA, '3333555566')).toBe(true);
     expect(await isOwnAs(scopedMemberA, orgA, '3333666677')).toBe(true);
     expect(await isOwnAs(scopedMemberA, orgA, '3333777788')).toBe(true);
