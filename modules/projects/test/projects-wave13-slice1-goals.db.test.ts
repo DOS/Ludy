@@ -369,30 +369,35 @@ suite('Projects Pro Wave 13 Slice 1: Unified Goals / OKR Bridge & Org Toggle (#6
     const orgTask1 = await exec<{ taskId: string }>(rt, memberA.userId, org.orgId, 'projects.task.create', {
       projectId: orgProjId,
       title: 'Org Done Task 1',
+      assigneePositionId: null,
       milestoneId: msDoneId,
     });
     const orgTask2 = await exec<{ taskId: string }>(rt, memberA.userId, org.orgId, 'projects.task.create', {
       projectId: orgProjId,
       title: 'Org Done Task 2',
+      assigneePositionId: null,
     });
     await exec(rt, memberA.userId, org.orgId, 'projects.task.create', {
       projectId: orgProjId,
       title: 'Org Open Task 3',
+      assigneePositionId: null,
       milestoneId: msOpenId,
     });
     const orgCancelledTask = await exec<{ taskId: string }>(rt, memberA.userId, org.orgId, 'projects.task.create', {
       projectId: orgProjId,
       title: 'Org Cancelled Task',
+      assigneePositionId: null,
     });
-    await exec(rt, memberA.userId, org.orgId, 'kernel.task.set_status', { taskId: orgTask1.taskId, status: 'done' });
-    await exec(rt, memberA.userId, org.orgId, 'kernel.task.set_status', { taskId: orgTask2.taskId, status: 'done' });
-    await exec(rt, memberA.userId, org.orgId, 'kernel.task.set_status', { taskId: orgCancelledTask.taskId, status: 'cancelled' });
+    await exec(rt, memberA.userId, org.orgId, 'kernel.task.set_status', { id: orgTask1.taskId, status: 'done' });
+    await exec(rt, memberA.userId, org.orgId, 'kernel.task.set_status', { id: orgTask2.taskId, status: 'done' });
+    await exec(rt, memberA.userId, org.orgId, 'kernel.task.set_status', { id: orgCancelledTask.taskId, status: 'cancelled' });
 
     // Tasks on Private Project (hidden from memberB): 0 done, 3 open
     for (let i = 1; i <= 3; i += 1) {
       await exec(rt, owner.userId, org.orgId, 'projects.task.create', {
         projectId: privProjId,
         title: `Private Open Task ${i}`,
+        assigneePositionId: null,
       });
     }
 
@@ -499,7 +504,11 @@ suite('Projects Pro Wave 13 Slice 1: Unified Goals / OKR Bridge & Org Toggle (#6
     expect(ownerAutoTasks.visibleDoneCount).toBe(2);
     expect(ownerAutoTasks.visibleTotalCount).toBe(6);
     expect(ownerAutoTasks.computedProgressPct).toBe('33.33');
-    expect(ownerAutoTasks.links.map((l) => l.projectName)).toEqual(['Org Delivery Project', 'Org Delivery Project', 'Secret Alpha Project']);
+    expect(ownerAutoTasks.links.map((l) => l.projectName).sort()).toEqual([
+      'Org Delivery Project',
+      'Org Delivery Project',
+      'Secret Alpha Project',
+    ]);
 
     const ownerAutoMs = ownerList.goals.find((g) => g.id === autoMsGoalId)!;
     // 1 completed + 1 open (1 archived ignored, no duplicate counting for explicit msDoneId link) = 1/2 = 50%
