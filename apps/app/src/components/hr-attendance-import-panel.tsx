@@ -270,8 +270,8 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
         >
           <p className="font-medium">
             {t('commitSuccess', {
-              imported: String(commitResult.importedLogs),
-              skipped: String(commitResult.skippedDuplicates),
+              imported: commitResult.importedLogs,
+              skipped: commitResult.skippedDuplicates,
             })}
           </p>
         </div>
@@ -282,16 +282,16 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="outline">{t(`vendors.${preview.detectedVendorFormat}`)}</Badge>
-              <Badge variant="secondary">{t('summaryTotal', { count: String(preview.totalRows) })}</Badge>
-              <Badge variant="brand">{t('summaryReady', { count: String(preview.readyCount) })}</Badge>
+              <Badge variant="secondary">{t('summaryTotal', { count: preview.totalRows })}</Badge>
+              <Badge variant="brand">{t('summaryReady', { count: preview.readyCount })}</Badge>
               {preview.skippedDuplicates > 0 && (
-                <Badge variant="outline">{t('summarySkipped', { count: String(preview.skippedDuplicates) })}</Badge>
+                <Badge variant="outline">{t('summarySkipped', { count: preview.skippedDuplicates })}</Badge>
               )}
               {preview.anomalyCount > 0 && (
-                <Badge variant="warning">{t('summaryAnomalies', { count: String(preview.anomalyCount) })}</Badge>
+                <Badge variant="warning">{t('summaryAnomalies', { count: preview.anomalyCount })}</Badge>
               )}
               {preview.errorCount > 0 && (
-                <Badge variant="destructive">{t('summaryErrors', { count: String(preview.errorCount) })}</Badge>
+                <Badge variant="destructive">{t('summaryErrors', { count: preview.errorCount })}</Badge>
               )}
             </div>
             <div className="flex flex-wrap gap-2">
@@ -317,7 +317,7 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
                 onClick={() => commitMut.mutate()}
                 data-testid="hr-attendance-import-commit-btn"
               >
-                {t('commitBtn', { count: String(preview.commitRows.length) })}
+                {t('commitBtn', { count: preview.commitRows.length })}
               </Button>
             </div>
           </div>
@@ -410,7 +410,7 @@ export function HrAttendanceImportPanel({ legalEntityId, onCommitted, onClose }:
       )}
 
       <div className="space-y-2" data-testid="hr-attendance-import-history">
-        <h3 className="text-sm font-semibold">{t('historyTitle', { count: String(batches.length) })}</h3>
+        <h3 className="text-sm font-semibold">{t('historyTitle', { count: batches.length })}</h3>
         {batches.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('historyEmpty')}</p>
         ) : (

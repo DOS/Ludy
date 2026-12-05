@@ -763,6 +763,7 @@ export const HR_ATTENDANCE_IMPORT_BATCH_STATUSES = ['preview', 'committed', 'rej
 export type HrAttendanceImportBatchStatus = (typeof HR_ATTENDANCE_IMPORT_BATCH_STATUSES)[number];
 
 export const HR_ATTENDANCE_IMPORT_ISSUE_KINDS = [
+  'missing_checkin',
   'missing_checkout',
   'unmatched_code',
   'exceeds_24h',

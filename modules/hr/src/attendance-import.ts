@@ -550,6 +550,7 @@ interface NormalizedCandidateRow {
   invalidDate: boolean;
   invalidTimeRange: boolean;
   exceeds24h: boolean;
+  missingCheckin: boolean;
 }
 
 function normalizeTableToCandidates(
@@ -615,6 +616,7 @@ function normalizeTableToCandidates(
           invalidDate: true,
           invalidTimeRange: false,
           exceeds24h: false,
+          missingCheckin: false,
         });
         continue;
       }
@@ -647,15 +649,20 @@ function normalizeTableToCandidates(
       b.all.sort((a, z) => a.getTime() - z.getTime());
       b.ins.sort((a, z) => a.getTime() - z.getTime());
       b.outs.sort((a, z) => a.getTime() - z.getTime());
-      const checkedInAt = b.ins[0] ?? b.all[0] ?? null;
-      const candidateOut =
-        b.outs.length > 0
+      const hasOnlyOut = b.ins.length === 0 && b.outs.length > 0;
+      const checkedInAt = hasOnlyOut ? null : (b.ins[0] ?? b.all[0] ?? null);
+      const candidateOut = hasOnlyOut
+        ? b.outs[b.outs.length - 1]!
+        : b.outs.length > 0
           ? b.outs[b.outs.length - 1]!
           : b.all.length > 1
             ? b.all[b.all.length - 1]!
             : null;
-      const checkedOutAt =
-        candidateOut && checkedInAt && candidateOut.getTime() > checkedInAt.getTime() ? candidateOut : null;
+      const checkedOutAt = hasOnlyOut
+        ? candidateOut
+        : candidateOut && checkedInAt && candidateOut.getTime() > checkedInAt.getTime()
+          ? candidateOut
+          : null;
       combined.push({
         rowNumber: b.rowNumber,
         rawCode: b.rawCode,
@@ -669,6 +676,7 @@ function normalizeTableToCandidates(
         invalidTimeRange: false,
         exceeds24h:
           Boolean(checkedInAt && checkedOutAt && checkedOutAt.getTime() - checkedInAt.getTime() > MAX_SPAN_MS),
+        missingCheckin: hasOnlyOut,
       });
     }
     combined.sort((a, b) => a.rowNumber - b.rowNumber);
@@ -697,6 +705,7 @@ function normalizeTableToCandidates(
         invalidDate: true,
         invalidTimeRange: false,
         exceeds24h: false,
+        missingCheckin: false,
       });
       continue;
     }
@@ -761,6 +770,7 @@ function normalizeTableToCandidates(
       invalidDate: false,
       invalidTimeRange,
       exceeds24h,
+      missingCheckin: false,
     });
   }
 
@@ -988,6 +998,9 @@ export const attendanceImportPreview = defineQuery({
       if (c.invalidDate || !c.workDate) {
         issues.push('invalid_date');
       }
+      if (c.missingCheckin) {
+        issues.push('missing_checkin');
+      }
       if (c.invalidTimeRange) {
         issues.push('invalid_time_range');
       }
@@ -1107,6 +1120,8 @@ export const attendanceImportPreview = defineQuery({
         message = 'Khoảng thời gian vào-ra vượt quá 24 giờ';
       } else if (issues.includes('invalid_date')) {
         message = 'Ngày chấm công không hợp lệ';
+      } else if (issues.includes('missing_checkin')) {
+        message = 'Chỉ có lượt check-out, thiếu giờ check-in';
       } else if (issues.includes('invalid_time_range')) {
         message = 'Giờ vào/ra không hợp lệ';
       } else if (issues.includes('duplicate_in_file')) {
@@ -1205,8 +1220,7 @@ export const attendanceImportCommit = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   permission: 'hr.payroll.run',
-  target: (input: HrAttendanceImportCommitInput) =>
-    input.legalEntityId ? { type: 'hr.attendance_import_batch', id: input.legalEntityId } : null,
+  target: () => null,
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_import_batch', [
       'org_id',
@@ -1273,8 +1287,16 @@ export const attendanceImportCommit = defineCommand({
       );
     }
 
-    // 2. Enforce locked payroll period guard across all months in commit rows
-    const targetMonths = [...new Set(parsed.rows.map((r) => r.workDate.slice(0, 7)))];
+    // 2. Enforce locked payroll period guard across all check-in and check-out months in commit rows
+    const targetMonths = [
+      ...new Set(
+        parsed.rows.flatMap((r) =>
+          r.checkedOutAt
+            ? [r.workDate.slice(0, 7), vietnamDate(new Date(r.checkedOutAt)).slice(0, 7)]
+            : [r.workDate.slice(0, 7)],
+        ),
+      ),
+    ];
     const lockedRun = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
       .select(['month'])
@@ -1339,8 +1361,10 @@ export const attendanceImportCommit = defineCommand({
     );
 
     const seenInCommit = new Set<string>();
+    const committedMonths = new Set<string>();
     let importedLogs = 0;
-    let skippedDuplicates = parsed.skippedDuplicates;
+    let skippedDuplicates = 0;
+    let serverMissingCheckoutCount = 0;
 
     for (const row of parsed.rows) {
       const checkedInAt = new Date(row.checkedInAt);
@@ -1351,6 +1375,16 @@ export const attendanceImportCommit = defineCommand({
           422,
           `Dòng ${row.rowNumber}: ngày làm việc không khớp giờ check-in theo múi giờ Việt Nam`,
         );
+      }
+      if (checkedOutAt) {
+        const outVnDate = vietnamDate(checkedOutAt);
+        if (outVnDate !== row.workDate && outVnDate !== nextCalendarDay(row.workDate)) {
+          throw new DomainError(
+            'HR_ATTENDANCE_DATE_MISMATCH',
+            422,
+            `Dòng ${row.rowNumber}: ngày giờ check-out không hợp lệ so với ngày làm việc`,
+          );
+        }
       }
       if (checkedOutAt && checkedOutAt.getTime() < checkedInAt.getTime()) {
         throw new DomainError(
@@ -1408,13 +1442,29 @@ export const attendanceImportCommit = defineCommand({
         .executeTakeFirst();
       if (inserted) {
         importedLogs += 1;
+        committedMonths.add(row.workDate.slice(0, 7));
+        if (computedStatus === 'missing_checkout') {
+          serverMissingCheckoutCount += 1;
+        }
       } else {
         skippedDuplicates += 1;
       }
     }
 
+    if (importedLogs === 0) {
+      throw new DomainError(
+        'HR_ATTENDANCE_IMPORT_ALL_DUPLICATES',
+        409,
+        'Tất cả các dòng trong đợt nhập đều đã tồn tại trên bảng công, không có bản ghi mới nào được ghi',
+      );
+    }
+
     const safeFilename = neutralizeSpreadsheetCell(parsed.sourceFilename).slice(0, 255);
-    const periodMonth = parsed.periodMonth ?? targetMonths[0] ?? null;
+    const sortedCommittedMonths = [...committedMonths].sort();
+    const periodMonth = sortedCommittedMonths.length === 1 ? sortedCommittedMonths[0]! : null;
+    const totalRows = parsed.rows.length;
+    const anomalyCount = serverMissingCheckoutCount;
+    const errorCount = 0;
     const batch = await (async () => {
       try {
         const [insertedBatch] = await ctx.trx
@@ -1426,12 +1476,12 @@ export const attendanceImportCommit = defineCommand({
             source_filename: safeFilename,
             file_sha256: parsed.fileSha256,
             period_month: periodMonth,
-            total_rows: parsed.totalRows,
+            total_rows: totalRows,
             matched_employees: uniqueEmpIds.length,
             imported_logs: importedLogs,
             skipped_duplicates: skippedDuplicates,
-            anomaly_count: parsed.anomalyCount,
-            error_count: parsed.errorCount,
+            anomaly_count: anomalyCount,
+            error_count: errorCount,
             status: 'committed',
             imported_by: uid,
             committed_at: ctx.now,
@@ -1452,19 +1502,21 @@ export const attendanceImportCommit = defineCommand({
       }
     })();
 
+    const auditBatchId = batch.id;
+    const auditSourceFilename = auditValue(ATTENDANCE_IMPORT_BATCH, 'source_filename', safeFilename);
     ctx.audit({
-      batchId: batch.id,
+      batchId: auditBatchId,
       legalEntityId,
       vendorFormat: parsed.vendorFormat,
-      sourceFilename: auditValue(ATTENDANCE_IMPORT_BATCH, 'source_filename', safeFilename),
+      sourceFilename: auditSourceFilename,
       fileSha256: parsed.fileSha256,
       periodMonth,
-      totalRows: parsed.totalRows,
+      totalRows,
       matchedEmployees: uniqueEmpIds.length,
       importedLogs,
       skippedDuplicates,
-      anomalyCount: parsed.anomalyCount,
-      errorCount: parsed.errorCount,
+      anomalyCount,
+      errorCount,
     });
 
     return {

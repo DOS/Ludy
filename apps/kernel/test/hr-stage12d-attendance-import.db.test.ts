@@ -212,13 +212,12 @@ suite('HR Stage 12D attendance machine Excel/CSV punch import & reconcile (#6673
     const addEmp = async (
       orgCtx: Awaited<ReturnType<typeof setupOrg>>,
       displayName: string,
-      email: string,
+      userId: string,
       wage: string,
     ) => {
       const { employeeId } = await orgCtx.exec<HrWritten>(orgCtx.owner, 'hr.payroll.employee.add', {
         displayName,
         legalEntityId: orgCtx.defaultLeId,
-        memberEmail: email,
         employment: {
           effectiveFrom: '2026-01-01',
           contractType: 'indefinite',
@@ -227,11 +226,12 @@ suite('HR Stage 12D attendance machine Excel/CSV punch import & reconcile (#6673
           baseWage: wage,
         },
       });
+      await orgCtx.exec(orgCtx.owner, 'hr.payroll.employee.link_member', { employeeId, userId }, asMfa(orgCtx.owner));
       return employeeId;
     };
 
-    const empA = await addEmp(o, 'Nguyễn Văn An', o.staffAEmail, '18000000');
-    const empB = await addEmp(o, 'Trần Thị Bình', o.staffBEmail, '15000000');
+    const empA = await addEmp(o, 'Nguyễn Văn An', o.staffA, '18000000');
+    const empB = await addEmp(o, 'Trần Thị Bình', o.staffB, '15000000');
 
     // 1. Law 91/2025 biometric-free gate: reject face_vector / fingerprint_template / biometric_hash
     for (const bioHeader of ['face_vector', 'fingerprint_template', 'biometric_hash']) {
@@ -382,13 +382,14 @@ suite('HR Stage 12D attendance machine Excel/CSV punch import & reconcile (#6673
       }),
     ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_IMPORT_DUPLICATE_BATCH', status: 409 });
 
-    // 6. ZKTeco punch-event CSV (multiple tap rows grouped per employee/date) + existing-log duplicate skipping
+    // 6. ZKTeco punch-event CSV (multiple tap rows grouped per employee/date), out-only missing_checkin blocking, and existing-log duplicate skipping
     const zkCsv = [
       'AC-No.,Name,Time,State',
       `${o.staffAEmail},Nguyễn Văn An,2026-11-10 08:05:00,C/In`, // duplicate of already imported 2026-11-10
       `${o.staffAEmail},Nguyễn Văn An,2026-11-10 17:35:00,C/Out`,
       `${o.staffAEmail},Nguyễn Văn An,2026-11-12 08:00:00,C/In`,
       `${o.staffAEmail},Nguyễn Văn An,2026-11-12 17:15:00,C/Out`,
+      `${o.staffAEmail},Nguyễn Văn An,2026-11-13 17:30:00,C/Out`, // out-only punch -> missing_checkin (error, never ready)
     ].join('\n');
     const zkPreview = await o.query<HrAttendanceImportPreviewResult>(o.admin, 'hr.attendance.import.preview', {
       fileType: 'csv',
@@ -397,9 +398,13 @@ suite('HR Stage 12D attendance machine Excel/CSV punch import & reconcile (#6673
       csvText: zkCsv,
     });
     expect(zkPreview.detectedVendorFormat).toBe('zkteco');
-    expect(zkPreview.totalRows).toBe(2); // grouped by (emp, workDate)
+    expect(zkPreview.totalRows).toBe(3); // grouped by (emp, workDate)
     expect(zkPreview.skippedDuplicates).toBe(1); // 2026-11-10 skipped
     expect(zkPreview.readyCount).toBe(1); // 2026-11-12 ready
+    expect(zkPreview.errorCount).toBe(1); // 2026-11-13 missing_checkin
+    expect(zkPreview.previewRows[2]?.issues).toContain('missing_checkin');
+    expect(zkPreview.previewRows[2]?.disposition).toBe('error');
+    expect(zkPreview.previewRows[2]?.checkedInAt).toBeNull();
 
     const zkCommit = await o.exec<HrAttendanceImportCommitResult>(o.admin, 'hr.attendance.import.commit', {
       legalEntityId: zkPreview.legalEntityId,
@@ -414,7 +419,9 @@ suite('HR Stage 12D attendance machine Excel/CSV punch import & reconcile (#6673
       rows: zkPreview.commitRows,
     });
     expect(zkCommit.importedLogs).toBe(1);
-    expect(zkCommit.skippedDuplicates).toBe(1);
+    expect(zkCommit.skippedDuplicates).toBe(0);
+    expect(zkCommit.batch.totalRows).toBe(1);
+    expect(zkCommit.batch.errorCount).toBe(0);
 
     // 7. MISA XLSX (parsed sheet rows + client SHA-256)
     const misaSha = createHash('sha256').update('misa-xlsx-bytes-v1').digest('hex');
@@ -531,16 +538,16 @@ suite('HR Stage 12D attendance machine Excel/CSV punch import & reconcile (#6673
     ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_DATE_MISMATCH', status: 422 });
 
     const directSha = createHash('sha256').update('direct-forged-note-1').digest('hex');
-    await o.exec<HrAttendanceImportCommitResult>(o.admin, 'hr.attendance.import.commit', {
+    const directCommitted = await o.exec<HrAttendanceImportCommitResult>(o.admin, 'hr.attendance.import.commit', {
       legalEntityId: o.defaultLeId,
       vendorFormat: 'generic',
       sourceFilename: 'direct-hardening.csv',
       fileSha256: directSha,
-      periodMonth: '2026-11',
-      totalRows: 1,
-      skippedDuplicates: 0,
-      anomalyCount: 0,
-      errorCount: 0,
+      periodMonth: '2099-01',
+      totalRows: 99,
+      skippedDuplicates: 5,
+      anomalyCount: 7,
+      errorCount: 3,
       rows: [
         {
           rowNumber: 2,
@@ -554,6 +561,11 @@ suite('HR Stage 12D attendance machine Excel/CSV punch import & reconcile (#6673
         },
       ],
     });
+    expect(directCommitted.batch.periodMonth).toBe('2026-11');
+    expect(directCommitted.batch.totalRows).toBe(1);
+    expect(directCommitted.batch.skippedDuplicates).toBe(0);
+    expect(directCommitted.batch.anomalyCount).toBe(0);
+    expect(directCommitted.batch.errorCount).toBe(0);
     const hardenedLog = (
       await adminPool.query<{ worked_minutes: number | null; status: string; note: string | null }>(
         `SELECT worked_minutes, status, note
@@ -568,9 +580,94 @@ suite('HR Stage 12D attendance machine Excel/CSV punch import & reconcile (#6673
       note: '\'=CMD("calc")',
     });
 
+    // 8d. Overnight checkedOutAt crossing into locked payroll month (2026-10) is blocked (409), and >next-day checkedOutAt is rejected (422)
+    await expect(
+      o.exec(o.admin, 'hr.attendance.import.commit', {
+        legalEntityId: o.defaultLeId,
+        vendorFormat: 'generic',
+        sourceFilename: 'overnight-locked-out.csv',
+        fileSha256: createHash('sha256').update('overnight-locked-out').digest('hex'),
+        periodMonth: '2026-09',
+        totalRows: 1,
+        skippedDuplicates: 0,
+        anomalyCount: 0,
+        errorCount: 0,
+        rows: [
+          {
+            rowNumber: 2,
+            employeeId: empA,
+            workDate: '2026-09-30',
+            checkedInAt: '2026-09-30T15:00:00.000Z', // 22:00 VN 2026-09-30
+            checkedOutAt: '2026-10-01T00:00:00.000Z', // 07:00 VN 2026-10-01 (locked month)
+            workedMinutes: 540,
+            status: 'present',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_PAYROLL_PERIOD_LOCKED', status: 409 });
+
+    const overnightCommitted = await o.exec<HrAttendanceImportCommitResult>(o.admin, 'hr.attendance.import.commit', {
+      legalEntityId: o.defaultLeId,
+      vendorFormat: 'generic',
+      sourceFilename: 'overnight-valid.csv',
+      fileSha256: createHash('sha256').update('overnight-valid-1').digest('hex'),
+      periodMonth: '2026-11',
+      totalRows: 1,
+      skippedDuplicates: 0,
+      anomalyCount: 0,
+      errorCount: 0,
+      rows: [
+        {
+          rowNumber: 2,
+          employeeId: empA,
+          workDate: '2026-11-19',
+          checkedInAt: '2026-11-19T15:00:00.000Z', // 22:00 VN 2026-11-19
+          checkedOutAt: '2026-11-20T00:00:00.000Z', // 07:00 VN 2026-11-20 (540m <= 24h)
+          workedMinutes: 540,
+          status: 'present',
+        },
+      ],
+    });
+    expect(overnightCommitted.importedLogs).toBe(1);
+
+    // 8e. Committing rows that are ALL already in attendance_log throws 409 HR_ATTENDANCE_IMPORT_ALL_DUPLICATES without burning fileSha256
+    const allDupSha = createHash('sha256').update('all-dup-sha-1').digest('hex');
+    await expect(
+      o.exec(o.admin, 'hr.attendance.import.commit', {
+        legalEntityId: o.defaultLeId,
+        vendorFormat: 'generic',
+        sourceFilename: 'all-duplicates.csv',
+        fileSha256: allDupSha,
+        periodMonth: '2026-11',
+        totalRows: 1,
+        skippedDuplicates: 0,
+        anomalyCount: 0,
+        errorCount: 0,
+        rows: [
+          {
+            rowNumber: 2,
+            employeeId: empA,
+            workDate: '2026-11-10',
+            checkedInAt: '2026-11-10T01:00:00.000Z',
+            checkedOutAt: '2026-11-10T10:30:00.000Z',
+            workedMinutes: 570,
+            status: 'present',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_IMPORT_ALL_DUPLICATES', status: 409 });
+
+    const burnedBatchCount = (
+      await adminPool.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_hr.attendance_import_batch WHERE org_id = $1 AND file_sha256 = $2`,
+        [o.orgId, allDupSha],
+      )
+    ).rows[0]?.c;
+    expect(burnedBatchCount).toBe('0');
+
     // 9. Batch history & cross-org isolation
     const batches = await o.query<HrAttendanceImportBatchesResult>(o.admin, 'hr.attendance.import.batches', {});
-    expect(batches.batches).toHaveLength(4);
+    expect(batches.batches).toHaveLength(5);
     const o2Batches = await o2.query<HrAttendanceImportBatchesResult>(o2.owner, 'hr.attendance.import.batches', {});
     expect(o2Batches.batches).toEqual([]);
 
