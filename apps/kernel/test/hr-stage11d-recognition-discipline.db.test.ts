@@ -411,7 +411,7 @@ suite('HR Stage 11D recognition, kudos & labor discipline on PostgreSQL 17 (#651
       await clientA.query('ROLLBACK');
 
       await clientA.query('BEGIN');
-      await enterUser(clientA, o.staffA, o2.orgId);
+      await enterUser(clientA, o2.owner, o2.orgId);
       const rlsCross = await clientA.query(`SELECT id FROM ludy_hr.employee_recognition_discipline WHERE org_id = $1`, [
         o.orgId,
       ]);
