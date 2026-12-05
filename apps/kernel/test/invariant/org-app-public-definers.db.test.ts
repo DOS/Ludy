@@ -48,6 +48,9 @@ interface PendingEntry {
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  // #6590 (Uy revises its own sent-back Email campaign draft, step 0 of 2): the narrow read of the reviewer's latest decision. It takes no parameter: the org, grant and grantor come from the sealed MCP context, it answers only
+  // for that grant's own AI drafts that are still drafts, and it returns nothing outside an agent context. Step 1 (the feature PR) moves it to EXEMPT.
+  ['ludy_kernel.mcp_email_latest_decisions()', 'sealed-context definer answering the latest review decision of the asking MCP grant\'s own AI Email campaign drafts (no parameter; org, grant and grantor from ctx_verified; empty outside an agent context)', { reason: '#6590 Uy revises its own sent-back Email draft, step 0', expires: '2027-01-15' }],
   [
     'ludy_hr.is_active_operational_l1_delegate(uuid,uuid)',
     'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',

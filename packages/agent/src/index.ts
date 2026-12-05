@@ -84,6 +84,7 @@ export * from './hr-payslip-delivery.ts';
 export * from './hr-salary-advance.ts';
 export * from './hr-asset-clearance.ts';
 export * from './hr-certificates.ts';
+export * from './hr-employee-documents.ts';
 export * from './hr-recognition-discipline.ts';
 export * from './meter.ts';
 export * from './proofread.ts';
