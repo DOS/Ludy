@@ -144,16 +144,21 @@ export function renderInline(text: string, keyPrefix = 'i', resolveWikiLink?: Wi
   return out;
 }
 
+export type CalloutVariant = 'note' | 'tip' | 'important' | 'warning';
+
 export type Block =
   | { kind: 'heading'; level: 1 | 2 | 3; text: string }
   | { kind: 'paragraph'; lines: string[] }
   | { kind: 'code'; code: string; lang: string }
+  | { kind: 'callout'; variant: CalloutVariant; lines: string[] }
   | { kind: 'list'; ordered: boolean; items: Array<{ text: string; checked: boolean | null; lineIndex: number }> };
 
 const HEADING = /^(#{1,3})\s+(.*)$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
 const TASK = /^\[( |x|X)\]\s+(.*)$/;
+const CALLOUT_START = /^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING)\]\s*(.*)$/i;
+const BLOCKQUOTE_LINE = /^\s*>\s?(.*)$/;
 
 // Deterministic O(n) toggle of a single task-list line in Markdown source, ignoring fenced code blocks.
 export function toggleMarkdownTaskLine(body: string, lineIndex: number, nextChecked: boolean): string | null {
@@ -222,6 +227,22 @@ export function parseBlocks(text: string): Block[] {
     }
 
     const last = blocks.at(-1);
+    const calloutStart = CALLOUT_START.exec(line);
+    if (calloutStart?.[1]) {
+      const variant = calloutStart[1].toLowerCase() as CalloutVariant;
+      const firstLine = (calloutStart[2] ?? '').trim();
+      const calloutLines: string[] = firstLine !== '' ? [firstLine] : [];
+      while (lineIndex + 1 < lines.length) {
+        const nextLine = lines[lineIndex + 1]!;
+        if (CALLOUT_START.test(nextLine)) break;
+        const quote = BLOCKQUOTE_LINE.exec(nextLine);
+        if (!quote) break;
+        calloutLines.push(quote[1] ?? '');
+        lineIndex++;
+      }
+      blocks.push({ kind: 'callout', variant, lines: calloutLines });
+      continue;
+    }
     const heading = HEADING.exec(line);
     const bullet = BULLET.exec(line);
     const numbered = bullet ? null : NUMBERED.exec(line);
@@ -250,6 +271,20 @@ export function parseBlocks(text: string): Block[] {
 
 const HEADING_CLASS = { 1: 'text-lg font-semibold', 2: 'text-base font-semibold', 3: 'text-sm font-semibold' } as const;
 
+const CALLOUT_CLASS: Record<CalloutVariant, string> = {
+  note: 'rounded-md border border-border border-l-4 border-l-primary bg-muted/40 px-3 py-2 text-foreground',
+  tip: 'rounded-md border border-border border-l-4 border-l-success bg-success/10 px-3 py-2 text-foreground',
+  important: 'rounded-md border border-border border-l-4 border-l-proposal bg-proposal/10 px-3 py-2 text-foreground',
+  warning: 'rounded-md border border-border border-l-4 border-l-warning bg-warning/10 px-3 py-2 text-foreground',
+};
+
+const DEFAULT_CALLOUT_LABELS: Record<CalloutVariant, string> = {
+  note: 'NOTE',
+  tip: 'TIP',
+  important: 'IMPORTANT',
+  warning: 'WARNING',
+};
+
 interface MarkdownProps {
   text: string;
   onMakeTodo?: ((title: string) => void) | undefined;
@@ -259,6 +294,9 @@ interface MarkdownProps {
   onToggleTask?: ((lineIndex: number, nextChecked: boolean) => void) | undefined;
   toggleTaskDisabled?: boolean | undefined;
   resolveWikiLink?: WikiLinkResolver | undefined;
+  calloutLabels?: Partial<Record<CalloutVariant, string>> | undefined;
+  isTaskSynced?: ((rawLine: string) => boolean) | undefined;
+  syncedTaskLabel?: string | undefined;
 }
 
 function MakeTodoButton({
@@ -365,10 +403,32 @@ export function Markdown({
   onToggleTask,
   toggleTaskDisabled,
   resolveWikiLink,
+  calloutLabels,
+  isTaskSynced,
+  syncedTaskLabel,
 }: MarkdownProps) {
   return (
     <div className="space-y-3 text-sm leading-relaxed break-words text-foreground">
       {parseBlocks(text).map((block, i) => {
+        if (block.kind === 'callout') {
+          const title = calloutLabels?.[block.variant] ?? DEFAULT_CALLOUT_LABELS[block.variant];
+          return (
+            <aside
+              key={i}
+              role="note"
+              data-testid="note-callout"
+              data-callout-variant={block.variant}
+              className={CALLOUT_CLASS[block.variant]}
+            >
+              <p className="text-xs font-semibold tracking-wide text-foreground uppercase">{title}</p>
+              {block.lines.length > 0 && (
+                <p className="mt-1 whitespace-pre-line text-sm text-foreground">
+                  {renderInline(block.lines.join('\n'), `c${i}`, resolveWikiLink)}
+                </p>
+              )}
+            </aside>
+          );
+        }
         if (block.kind === 'code') {
           return (
             <pre key={i} data-testid="note-code-block" className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs text-foreground">
@@ -414,12 +474,25 @@ export function Markdown({
                   </span>
                 </label>
               );
+            const synced = item.checked !== null && Boolean(isTaskSynced?.(item.text));
             return (
               <li key={j} className={item.checked === null ? undefined : 'list-none'}>
-                {onMakeTodo ? (
+                {onMakeTodo || synced ? (
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">{content}</div>
-                    <MakeTodoButton raw={item.text} onMakeTodo={onMakeTodo} label={makeTodoLabel} ariaLabel={makeTodoAriaLabel} disabled={makeTodoDisabled} />
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {synced && syncedTaskLabel && (
+                        <span
+                          data-testid="note-task-synced-badge"
+                          className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+                        >
+                          {syncedTaskLabel}
+                        </span>
+                      )}
+                      {onMakeTodo && (
+                        <MakeTodoButton raw={item.text} onMakeTodo={onMakeTodo} label={makeTodoLabel} ariaLabel={makeTodoAriaLabel} disabled={makeTodoDisabled} />
+                      )}
+                    </div>
                   </div>
                 ) : (
                   content
