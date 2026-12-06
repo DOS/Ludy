@@ -7,7 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { HOUSEHOLD_EXPENSE_GROUPS, HOUSEHOLD_TRADES, vietnamToday, type HouseholdDeductionAllocation, type HouseholdProfileSet, type HouseholdS2a, type HouseholdS2b, type HouseholdVatCut, type HouseholdYearToDate } from '@ludy/kernel-contract';
+import { HOUSEHOLD_EXPENSE_GROUPS, HOUSEHOLD_TRADES, vietnamToday, type HouseholdDeductionAllocation, type HouseholdProfileSet, type HouseholdS2a, type HouseholdVatCut, type HouseholdYearToDate } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -175,11 +175,13 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
     },
   });
   // S2b has no PIT: its lines carry none, so the PIT columns are read only on S2a.
-  type BookData = (HouseholdS2a | HouseholdS2b) & {
-    lines: Array<{ trade: string; revenue: string; vatPercent: string; vat: string; pitPercent?: string; pit?: string }>;
-    totals: { revenue: string; vat: string; pit?: string; tax?: string } | null;
+  type BookLine = { trade: string; revenue: string; vatPercent: string; vat: string; pitPercent?: string; pit?: string };
+  type BookTotals = { revenue: string; vat: string; pit?: string; tax?: string };
+  type BookData = Omit<HouseholdS2a, 'lines' | 'totals'> & {
+    lines: BookLine[];
+    totals: BookTotals | null;
   };
-  const liveData = book.data as BookData | undefined;
+  const liveData = book.data as unknown as BookData | undefined;
   // Remember the last good book for this period so editing a custom deduction allocation that transiently triggers a 422 keeps the editor and Reset button mounted.
   const [lastBook, setLastBook] = useState<{ period: string; data: BookData } | null>(null);
   useEffect(() => {
