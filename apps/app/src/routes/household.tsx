@@ -7,7 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { HOUSEHOLD_EXPENSE_GROUPS, HOUSEHOLD_TRADES, vietnamToday, type HouseholdProfileSet, type HouseholdS2a, type HouseholdS2b, type HouseholdVatCut, type HouseholdYearToDate } from '@ludy/kernel-contract';
+import { HOUSEHOLD_EXPENSE_GROUPS, HOUSEHOLD_TRADES, vietnamToday, type HouseholdDeductionAllocation, type HouseholdProfileSet, type HouseholdS2a, type HouseholdVatCut, type HouseholdYearToDate } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -144,18 +144,29 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
   const [quarter, setQuarter] = useState(String(Math.floor((Number(today.slice(5, 7)) - 1) / 3) + 1));
   const period = periodOf(kind, month, quarter, year);
   const valid = /^20\d{2}(-(0[1-9]|1[0-2]|Q[1-4]))?$/.test(period);
-  // The trade that takes the yearly deduction, asked of a household with several trades and never defaulted (#3710 slice 3).
-  const [deductionTrade, setDeductionTrade] = useState('');
+  // Per-trade threshold deduction allocation (#6783, Decree 68 Art. 4.3): null uses the automatic optimal default (highest PIT rate first).
+  const [deductionDraft, setDeductionDraft] = useState<Record<string, string> | null>(null);
+  const badDeduction =
+    deductionDraft !== null &&
+    Object.values(deductionDraft).some((v) => v.trim() !== '' && !MONEY_INPUT.test(v.trim()));
+  const deductionAllocation: HouseholdDeductionAllocation[] | undefined =
+    deductionDraft !== null && !badDeduction
+      ? Object.entries(deductionDraft)
+          .filter(([trade]) => (HOUSEHOLD_TRADES as readonly string[]).includes(trade))
+          .map(([trade, value]) => ({ trade: trade as (typeof HOUSEHOLD_TRADES)[number], amount: value.trim() === '' ? '0' : value.trim() }))
+      : undefined;
   const s2aQuery = useQuery({
-    ...orpc.household.s2a.queryOptions({ input: { legalEntityId: entityId, period, ...(deductionTrade !== '' ? { deductionTrade: deductionTrade as (typeof HOUSEHOLD_TRADES)[number] } : {}) } }),
-    enabled: valid && withPit,
+    ...orpc.household.s2a.queryOptions({
+      input: { legalEntityId: entityId, period, ...(deductionAllocation !== undefined ? { deductionAllocation } : {}) },
+    }),
+    enabled: valid && withPit && !badDeduction,
     retry: false,
   });
   const s2bQuery = useQuery({ ...orpc.household.s2b.queryOptions({ input: { legalEntityId: entityId, period } }), enabled: valid && !withPit, retry: false });
   const book = withPit ? s2aQuery : s2bQuery;
   const download = useMutation({
     mutationFn: async () => {
-      const response = await apiFetch(`/api/export/household-${p}.xlsx?legalEntityId=${encodeURIComponent(entityId)}&period=${encodeURIComponent(period)}${withPit && deductionTrade !== '' ? `&deductionTrade=${encodeURIComponent(deductionTrade)}` : ''}`);
+      const response = await apiFetch(`/api/export/household-${p}.xlsx?legalEntityId=${encodeURIComponent(entityId)}&period=${encodeURIComponent(period)}`);
       const url = URL.createObjectURL(await response.blob());
       const a = document.createElement('a');
       a.href = url;
@@ -165,7 +176,20 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
     },
   });
   // S2b has no PIT: its lines carry none, so the PIT columns are read only on S2a.
-  const data = book.data as ((HouseholdS2a | HouseholdS2b) & { lines: Array<{ trade: string; revenue: string; vatPercent: string; vat: string; pitPercent?: string; pit?: string }>; totals: { revenue: string; vat: string; pit?: string; tax?: string } | null }) | undefined;
+  type BookLine = { trade: string; revenue: string; vatPercent: string; vat: string; pitPercent?: string; pit?: string };
+  type BookTotals = { revenue: string; vat: string; pit?: string; tax?: string };
+  type BookData = Omit<HouseholdS2a, 'lines' | 'totals'> & {
+    lines: BookLine[];
+    totals: BookTotals | null;
+  };
+  const liveData = book.data as unknown as BookData | undefined;
+  // Remember the last good book for this period so editing a custom deduction allocation that transiently triggers a 422 keeps the editor and Reset button mounted.
+  const [lastBook, setLastBook] = useState<{ period: string; data: BookData } | null>(null);
+  useEffect(() => {
+    if (liveData !== undefined) setLastBook({ period, data: liveData });
+  }, [liveData, period]);
+  const data = liveData ?? (deductionDraft !== null && lastBook?.period === period ? lastBook.data : undefined);
+  const s2aCustomAllocation = withPit && (deductionDraft !== null || data?.yearToDate.deductionMode === 'custom');
   const tradeName = (trade: string) => (trade === 'unassigned' ? t('unassignedName') : t(`tradeNames.${trade as (typeof HOUSEHOLD_TRADES)[number]}`));
   const provisional = data?.commentary ? (
     <span className="block text-xs text-muted-foreground" data-testid={`household-${p}-provisional`}>
@@ -180,7 +204,14 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <div className="space-y-1">
           <Label htmlFor={`${p}-kind`}>{t('periodKind')}</Label>
-          <NativeSelect id={`${p}-kind`} value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
+          <NativeSelect
+            id={`${p}-kind`}
+            value={kind}
+            onChange={(e) => {
+              setKind(e.target.value as Kind);
+              setDeductionDraft(null);
+            }}
+          >
             <NativeSelectOption value="month">{t('kinds.month')}</NativeSelectOption>
             <NativeSelectOption value="quarter">{t('kinds.quarter')}</NativeSelectOption>
             <NativeSelectOption value="year">{t('kinds.year')}</NativeSelectOption>
@@ -189,29 +220,60 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
         {kind === 'month' && (
           <div className="space-y-1">
             <Label htmlFor={`${p}-month`}>{t('kinds.month')}</Label>
-            <DateInput id={`${p}-month`} kind="month" className="w-44" value={month} onChange={setMonth} />
+            <DateInput
+              id={`${p}-month`}
+              kind="month"
+              className="w-44"
+              value={month}
+              onChange={(v) => {
+                setMonth(v);
+                setDeductionDraft(null);
+              }}
+            />
           </div>
         )}
         {kind !== 'month' && (
           <div className="space-y-1">
             <Label htmlFor={`${p}-year`}>{t('kinds.year')}</Label>
-            <Input id={`${p}-year`} className="w-24" inputMode="numeric" maxLength={4} value={year} onChange={(e) => setYear(e.target.value)} />
+            <Input
+              id={`${p}-year`}
+              className="w-24"
+              inputMode="numeric"
+              maxLength={4}
+              value={year}
+              onChange={(e) => {
+                setYear(e.target.value);
+                setDeductionDraft(null);
+              }}
+            />
           </div>
         )}
         {kind === 'quarter' && (
           <div className="space-y-1">
             <Label htmlFor={`${p}-quarter`}>{t('kinds.quarter')}</Label>
-            <NativeSelect id={`${p}-quarter`} value={quarter} onChange={(e) => setQuarter(e.target.value)}>
+            <NativeSelect
+              id={`${p}-quarter`}
+              value={quarter}
+              onChange={(e) => {
+                setQuarter(e.target.value);
+                setDeductionDraft(null);
+              }}
+            >
               {['1', '2', '3', '4'].map((q) => (
                 <NativeSelectOption key={q} value={q}>{`Q${q}`}</NativeSelectOption>
               ))}
             </NativeSelect>
           </div>
         )}
-        <Button variant="outline" loading={download.isPending} disabled={!data} onClick={() => download.mutate()} data-testid={`household-${p}-download`}>
+        <Button variant="outline" loading={download.isPending} disabled={!liveData || badDeduction || s2aCustomAllocation} onClick={() => download.mutate()} data-testid={`household-${p}-download`}>
           {t('download')}
         </Button>
       </div>
+      {s2aCustomAllocation && (
+        <p className="mb-3 text-xs text-muted-foreground" data-testid="household-s2a-custom-export-note">
+          {t('s2aCustomExportNote')}
+        </p>
+      )}
       {book.isLoading && valid && <CardSkeleton />}
       {book.error && <ErrorText>{errorMessage(book.error)}</ErrorText>}
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
@@ -303,7 +365,24 @@ function S2aBook({ entityId, variant = 'S2a' }: { entityId: string; variant?: 'S
             </dl>
           )}
           <VatCutNotes cut={data.vatCut} prefix={`household-${p}`} mark={provisional} />
-          <YearToDateNotes ytd={data.yearToDate} prefix={`household-${p}-ytd`} mark={provisional} withPit={withPit} trades={data.lines.map((l) => l.trade)} picked={deductionTrade} onPick={setDeductionTrade} />
+          <YearToDateNotes
+            ytd={data.yearToDate}
+            prefix={`household-${p}-ytd`}
+            mark={provisional}
+            withPit={withPit}
+            trades={data.lines.map((l) => l.trade)}
+            draft={deductionDraft}
+            badDraft={badDeduction}
+            onChangeDraft={(trade, value) => {
+              const base: Record<string, string> = {};
+              for (const tr of data.lines.map((l) => l.trade)) {
+                base[tr] = deductionDraft?.[tr] ?? data.yearToDate.deductionAllocation.find((a) => a.trade === tr)?.amount ?? '0';
+              }
+              base[trade] = value;
+              setDeductionDraft(base);
+            }}
+            onResetDraft={() => setDeductionDraft(null)}
+          />
         </>
       )}
     </Card>
@@ -1011,13 +1090,14 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
   const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>((Math.floor((Number(today.slice(5, 7)) - 1) / 3) + 1) as 1 | 2 | 3 | 4);
   const [split, setSplit] = useState<Record<string, string>>({});
   const [splitBefore, setSplitBefore] = useState<Record<string, string>>({});
-  const [deductionTrade, setDeductionTrade] = useState('');
+  const [deductionDraft, setDeductionDraft] = useState<Record<string, string> | null>(null);
   // The drafts belong to the period they were typed for: another year or quarter starts from empty (a split of Q3 sent for Q2 would assign revenue to the wrong trade).
   const changePeriod = (nextYear: string, nextQuarter: 1 | 2 | 3 | 4) => {
     setYear(nextYear);
     setQuarter(nextQuarter);
     setSplit({});
     setSplitBefore({});
+    setDeductionDraft(null);
   };
   // The ledger's revenue before the quarter, remembered for the period so the fields to split it stay mounted while the sheet recalculates or refuses a split.
   const [seenBefore, setSeenBefore] = useState<{ key: string; amount: string } | null>(null);
@@ -1029,6 +1109,13 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
   const askBefore = trades.length > 1 && quarter > 1;
   const partsBefore = askBefore ? trades.filter((x) => MONEY_INPUT.test((splitBefore[x] ?? '').trim())).map((x) => ({ trade: x, revenue: (splitBefore[x] ?? '').trim() })) : [];
   const badBefore = askBefore && trades.some((x) => (splitBefore[x] ?? '').trim() !== '' && !MONEY_INPUT.test((splitBefore[x] ?? '').trim()));
+  const badDeduction =
+    deductionDraft !== null &&
+    trades.some((x) => (deductionDraft[x] ?? '').trim() !== '' && !MONEY_INPUT.test((deductionDraft[x] ?? '').trim()));
+  const deductionAllocation: HouseholdDeductionAllocation[] | undefined =
+    deductionDraft !== null && !badDeduction
+      ? trades.map((x) => ({ trade: x as (typeof HOUSEHOLD_TRADES)[number], amount: (deductionDraft[x] ?? '').trim() === '' ? '0' : (deductionDraft[x] ?? '').trim() }))
+      : undefined;
   type TradeRevenue = Array<{ trade: (typeof HOUSEHOLD_TRADES)[number]; revenue: string }>;
   // What the screen asks for, and what the file is built from: the same input, so the file is the worksheet as the screen shows it. The split by trade and the yearly rule's inputs go to the server in the body of a POST, never in a URL (#5324).
   const worksheetInput = {
@@ -1037,13 +1124,13 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
     quarter,
     ...(parts.length > 0 ? { split: parts as TradeRevenue } : {}),
     ...(partsBefore.length > 0 ? { splitBefore: partsBefore as TradeRevenue } : {}),
-    ...(deductionTrade !== '' ? { deductionTrade: deductionTrade as (typeof HOUSEHOLD_TRADES)[number] } : {}),
+    ...(deductionAllocation !== undefined ? { deductionAllocation } : {}),
   };
   const sheet = useQuery({
     ...orpc.household.cnkd.queryOptions({
       input: worksheetInput,
     }),
-    enabled: valid,
+    enabled: valid && !badDeduction,
     retry: false,
   });
   const download = useMutation({
@@ -1058,7 +1145,13 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
       URL.revokeObjectURL(url);
     },
   });
-  const data = sheet.data;
+  const liveData = sheet.data;
+  // Remember the last good worksheet for this period so editing a custom deduction allocation that transiently triggers a 422 keeps the editor and Reset button mounted.
+  const [lastSheet, setLastSheet] = useState<{ key: string; data: NonNullable<typeof liveData> } | null>(null);
+  useEffect(() => {
+    if (liveData !== undefined) setLastSheet({ key: periodKey, data: liveData });
+  }, [liveData, periodKey]);
+  const data = liveData ?? (deductionDraft !== null && lastSheet?.key === periodKey ? lastSheet.data : undefined);
   const dataBefore = data?.yearToDate.revenueBefore;
   useEffect(() => {
     if (dataBefore !== undefined) setSeenBefore({ key: periodKey, amount: dataBefore });
@@ -1089,7 +1182,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             ))}
           </NativeSelect>
         </div>
-        <Button variant="outline" loading={download.isPending} disabled={!data || data.totals === null} onClick={() => download.mutate()} data-testid="household-cnkd-download">
+        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction} onClick={() => download.mutate()} data-testid="household-cnkd-download">
           {t('download')}
         </Button>
       </div>
@@ -1214,7 +1307,25 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             </dl>
           )}
           <VatCutNotes cut={data.vatCut} prefix="household-cnkd" mark={provisional} />
-          <YearToDateNotes ytd={data.yearToDate} prefix="household-cnkd-ytd" mark={provisional} withPit separatePitCut trades={trades} picked={deductionTrade} onPick={setDeductionTrade} />
+          <YearToDateNotes
+            ytd={data.yearToDate}
+            prefix="household-cnkd-ytd"
+            mark={provisional}
+            withPit
+            separatePitCut
+            trades={trades}
+            draft={deductionDraft}
+            badDraft={badDeduction}
+            onChangeDraft={(trade, value) => {
+              const base: Record<string, string> = {};
+              for (const tr of trades) {
+                base[tr] = deductionDraft?.[tr] ?? data.yearToDate.deductionAllocation.find((a) => a.trade === tr)?.amount ?? '0';
+              }
+              base[trade] = value;
+              setDeductionDraft(base);
+            }}
+            onResetDraft={() => setDeductionDraft(null)}
+          />
           <p className="mt-3 text-xs text-muted-foreground">{t('cnkdWithheldHint')}</p>
           {data.withheld.settlements.length > 0 && (
             <ul className="mt-1 list-disc pl-5 text-sm">
@@ -1262,8 +1373,8 @@ function VatCutNotes({ cut, prefix, mark }: { cut: HouseholdVatCut; prefix: stri
   );
 }
 
-// The yearly rule under the totals of a book (#3710 slice 3): tax is on the year-to-date revenue, nothing is owed up to the threshold, VAT is on all revenue above it and PIT only on the part above it. With several
-// trades the household picks the trade that takes the deduction; until it does the PIT is held back (`payable` is null) and nothing is guessed. The income method (S2b) has no PIT and asks no deduction.
+// The yearly rule under the totals of a book (#3710 slice 3, #6783, Decree 68 Art. 4.3): tax is on the year-to-date revenue, nothing is owed up to the threshold, VAT is on all revenue above it and PIT only on the
+// part above it. The threshold deduction is shared across trades with the optimal default (highest PIT rate first) pre-selected, editable per trade, and accompanied by a deterministic note from Ly (works with AI off).
 function YearToDateNotes({
   ytd,
   prefix,
@@ -1271,8 +1382,10 @@ function YearToDateNotes({
   withPit,
   separatePitCut = false,
   trades,
-  picked,
-  onPick,
+  draft,
+  badDraft,
+  onChangeDraft,
+  onResetDraft,
 }: {
   ytd: HouseholdYearToDate;
   prefix: string;
@@ -1280,13 +1393,18 @@ function YearToDateNotes({
   withPit: boolean;
   separatePitCut?: boolean;
   trades: readonly string[];
-  picked: string;
-  onPick: (trade: string) => void;
+  draft: Record<string, string> | null;
+  badDraft: boolean;
+  onChangeDraft: (trade: string, value: string) => void;
+  onResetDraft: () => void;
 }) {
   const t = useTranslations('household');
   const f = useFormat();
   const pay = ytd.payable;
   const amount = ytd.threshold ? f.money(ytd.threshold.amount) : '';
+  const allocMap = new Map<string, string>(ytd.deductionAllocation.map((a) => [a.trade, a.amount]));
+  const isCustom = draft !== null || ytd.deductionMode === 'custom';
+  const showAllocation = withPit && ytd.crossed && (pay !== null || draft !== null) && trades.length > 0;
   return (
     <section className="mt-3" data-testid={prefix}>
       <h3 className="mb-1 text-sm font-semibold text-foreground">{t('ytdTitle', { year: String(ytd.year) })}</h3>
@@ -1307,19 +1425,60 @@ function YearToDateNotes({
       <p className="mt-1 text-sm text-muted-foreground" data-testid={`${prefix}-state`}>
         {ytd.crossed ? t(withPit ? 'ytdCrossed' : 'ytdCrossedVat') : t('ytdBelow')}
       </p>
-      {withPit && (ytd.deductionNeeded || picked !== '') && (
-        <div className="mt-2 space-y-1" data-testid={`${prefix}-deduction`}>
-          <Label htmlFor={`${prefix}-deduction-trade`}>{t('ytdDeductionQuestion', { amount })}</Label>
-          <NativeSelect id={`${prefix}-deduction-trade`} value={picked} onChange={(e) => onPick(e.target.value)}>
-            <NativeSelectOption value="">{t('ytdDeductionNone')}</NativeSelectOption>
-            {trades.map((x) => (
-              <NativeSelectOption key={x} value={x}>
-                {t(`tradeNames.${x as (typeof HOUSEHOLD_TRADES)[number]}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <p className="text-xs text-muted-foreground">{t('ytdDeductionHint', { amount })}</p>
-        </div>
+      {showAllocation && (
+        <fieldset className="mt-3 rounded-md border p-3" data-testid={`${prefix}-deduction`}>
+          <legend className="px-1 text-xs font-medium text-foreground">
+            {t('ytdDeductionAllocationTitle', { amount })}{' '}
+            <Badge variant="secondary" className="ml-1" data-testid={`${prefix}-deduction-mode`}>
+              {t(isCustom ? 'ytdDeductionCustomBadge' : 'ytdDeductionDefaultBadge')}
+            </Badge>
+          </legend>
+          <p className="mb-2 text-xs text-muted-foreground">{t('ytdDeductionAllocationHint', { amount })}</p>
+          {badDraft && (
+            <p className="mb-2 text-xs text-destructive" role="alert" data-testid={`${prefix}-deduction-invalid`}>
+              {t('ytdDeductionInvalid', { amount })}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-3">
+            {trades.map((x) => {
+              const current = draft !== null ? (draft[x] ?? '') : (allocMap.get(x) ?? '0');
+              return (
+                <div key={x} className="space-y-1">
+                  <Label htmlFor={`${prefix}-deduction-${x}`}>{t(`tradeNames.${x as (typeof HOUSEHOLD_TRADES)[number]}`)}</Label>
+                  <Input
+                    id={`${prefix}-deduction-${x}`}
+                    className="min-h-11 w-44 tabular-nums"
+                    inputMode="decimal"
+                    aria-invalid={badDraft || undefined}
+                    value={current}
+                    onChange={(e) => onChangeDraft(x, e.target.value)}
+                    data-testid={`${prefix}-deduction-input-${x}`}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          {ytd.deductionAllocation.length > 0 && (
+            <ul className="mt-2 list-disc pl-5 text-xs text-muted-foreground" data-testid={`${prefix}-deduction-summary`}>
+              {ytd.deductionAllocation.map((a) => (
+                <li key={a.trade} data-testid={`${prefix}-deduction-item-${a.trade}`}>
+                  {t(`tradeNames.${a.trade}`)}: <span className="tabular-nums font-medium text-foreground">{f.money(a.amount)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {isCustom && (
+            <Button type="button" variant="outline" className="mt-2 min-h-11" onClick={onResetDraft} data-testid={`${prefix}-deduction-reset`}>
+              {t('ytdDeductionReset')}
+            </Button>
+          )}
+          <section className="mt-3 rounded-md bg-muted/50 p-2.5" role="note" aria-labelledby={`${prefix}-ly-title`} data-testid={`${prefix}-ly-note`}>
+            <h4 id={`${prefix}-ly-title`} className="text-xs font-medium text-muted-foreground">
+              {t('ytdDeductionLyTitle')}
+            </h4>
+            <p className="mt-0.5 text-xs text-foreground">{t(isCustom ? 'ytdDeductionLyCustom' : 'ytdDeductionLyDefault', { amount })}</p>
+          </section>
+        </fieldset>
       )}
       {withPit && ytd.deductionShort && (
         <Alert className="mt-2" data-testid={`${prefix}-short`}>
