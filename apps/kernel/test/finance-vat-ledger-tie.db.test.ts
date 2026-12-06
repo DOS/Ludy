@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { VatReport } from '@ludy/kernel-contract';
+import type { VatLedgerTie } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -99,7 +99,7 @@ suite('the VAT working against the ledger (#6766)', () => {
         })
       ).proposalId,
     );
-  const tie = async (period: string) => (await rt.query<VatReport>('finance.vat.period', { period }, { actor: asUser(o.owner), orgId: o.orgId })).ledgerTie;
+  const tie = async (period: string) => (await rt.query<{ ledgerTie?: VatLedgerTie }>('finance.vat.period', { period }, { actor: asUser(o.owner), orgId: o.orgId })).ledgerTie;
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
