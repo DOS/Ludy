@@ -8,7 +8,8 @@ import { buildVietQrPayload, crc16Ccitt, qrPng } from '../src/index.ts';
 
 // jsQR is a CommonJS package whose published typings do not fit a default import under NodeNext, so it is loaded with require and given the one signature used here.
 type JsQr = (data: Uint8ClampedArray, width: number, height: number, options?: { inversionAttempts?: 'dontInvert' | 'onlyInvert' | 'attemptBoth' }) => { data: string } | null;
-const jsQR = createRequire(import.meta.url)('jsqr') as JsQr;
+const require = createRequire(import.meta.url);
+const jsQR = require('jsqr') as JsQr;
 
 // 970436 is the example BIN of these tests (the bank list holds the checked BINs themselves).
 const EXAMPLE_BIN = '970436';
