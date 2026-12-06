@@ -121,10 +121,12 @@ describe('away auto-reply deterministic gates (#6830)', () => {
     expect(evaluateAwayReplyGate(gateInput({ now, replyWindowUntil: new Date(now.getTime() + 60_000) }))).toMatchObject({ send: true });
   });
 
-  it('gate 3: sends at most once per conversation per Vietnam day', () => {
+  it('gate 3: sends at most once per conversation per Vietnam day (handles string and pg Date values)', () => {
     const now = new Date('2026-12-07T12:00:00.000Z'); // 2026-12-07 19:00 ICT
     expect(evaluateAwayReplyGate(gateInput({ now, awayReplyLastDay: '2026-12-07' }))).toEqual({ send: false, reason: 'already_sent_today' });
+    expect(evaluateAwayReplyGate(gateInput({ now, awayReplyLastDay: new Date(2026, 11, 7) }))).toEqual({ send: false, reason: 'already_sent_today' });
     expect(evaluateAwayReplyGate(gateInput({ now, awayReplyLastDay: '2026-12-06' }))).toMatchObject({ send: true, vnDay: '2026-12-07' });
+    expect(evaluateAwayReplyGate(gateInput({ now, awayReplyLastDay: new Date(2026, 11, 6) }))).toMatchObject({ send: true, vnDay: '2026-12-07' });
   });
 
   it('gate 4: allows Messenger (facebook_page) and Zalo OA (zalo_oa) only; explicitly excludes WhatsApp', () => {

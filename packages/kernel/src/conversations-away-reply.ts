@@ -81,6 +81,15 @@ export function formatAwayReplySetting(row: AwayReplySettingRow | undefined): Co
   };
 }
 
+// Normalizes a PostgreSQL date column (which pg may return as a local-midnight Date or YYYY-MM-DD string) to YYYY-MM-DD.
+export function normalizeCalendarDay(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) {
+    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+  }
+  return value.slice(0, 10);
+}
+
 // Returns the Vietnam (Asia/Ho_Chi_Minh) calendar date as YYYY-MM-DD.
 export function vietnamCalendarDay(now: Date): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -161,7 +170,7 @@ export interface AwayReplyGateInput {
   replyWindowClosed: boolean;
   replyWindowUntil: Date | null;
   lastInboundAt: Date | null;
-  awayReplyLastDay: string | null;
+  awayReplyLastDay: Date | string | null;
   now: Date;
 }
 
@@ -203,7 +212,8 @@ export function evaluateAwayReplyGate(input: AwayReplyGateInput): AwayReplyGateD
     return { send: false, reason: 'within_working_hours' };
   }
   const vnDay = vietnamCalendarDay(input.now);
-  if (input.awayReplyLastDay !== null && input.awayReplyLastDay.slice(0, 10) === vnDay) {
+  const lastDay = normalizeCalendarDay(input.awayReplyLastDay);
+  if (lastDay !== null && lastDay === vnDay) {
     return { send: false, reason: 'already_sent_today' };
   }
   return { send: true, vnDay, text };

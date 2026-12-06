@@ -207,6 +207,22 @@ export const zConversationEmailIngest = z.strictObject({
   events: z.array(zConversationEvent.refine((event) => event.kind === 'email', 'email events only')).min(1).max(CONVERSATION_EVENTS_MAX),
 });
 export type ConversationEmailIngestInput = z.infer<typeof zConversationEmailIngest>;
+export const zConversationAwayReplyEnqueue = z.strictObject({
+  conversationId: zId,
+  connectionId: zId,
+  provider: z.string().min(1).max(64),
+  conversationKind: z.string().min(1).max(32),
+  direction: z.enum(['in', 'out']),
+  fromBot: z.boolean(),
+  isHistorySync: z.boolean(),
+  messageSentAt: z.iso.datetime({ offset: true }),
+  removed: z.boolean(),
+  edited: z.boolean(),
+  hiddenOnly: z.boolean(),
+  predatesResolution: z.boolean(),
+});
+export type ConversationAwayReplyEnqueue = z.infer<typeof zConversationAwayReplyEnqueue>;
+
 export const zConversationIngested = z.strictObject({
   stored: z.number().int().min(0),
   duplicates: z.number().int().min(0),
@@ -215,6 +231,8 @@ export const zConversationIngested = z.strictObject({
   deferred: z.number().int().min(0).optional(),
   // Email images whose bytes the worker still has to write (#2758): the reserved rows of the mail's message, new or left by a worker that died.
   images: z.array(z.strictObject({ attachmentId: zId, storageKey: z.string().min(1).max(200) })).optional(),
+  // Live inbound direct messages that may qualify for an away auto-reply via the R2/external system command kernel.conversation.away_reply_enqueue (#6830).
+  awayReplyCandidates: z.array(zConversationAwayReplyEnqueue).optional(),
 });
 export type ConversationIngested = z.infer<typeof zConversationIngested>;
 

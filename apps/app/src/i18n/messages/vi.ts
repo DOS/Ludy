@@ -27594,6 +27594,7 @@ export const vi = {
         away_reply: 'Xem cài đặt tin nhắn tự động ngoài giờ làm việc',
         away_reply_set: 'Cập nhật cài đặt tin nhắn tự động ngoài giờ làm việc',
         away_reply_approve: 'Duyệt nội dung tin nhắn tự động ngoài giờ làm việc',
+        away_reply_enqueue: 'Xếp hàng gửi tin nhắn tự động ngoài giờ làm việc',
         youtube_comments: 'Xem kênh YouTube nào đang đọc bình luận và hạn mức trong ngày',
         youtube_comments_set: 'Bật hoặc tắt việc đọc và trả lời bình luận của một kênh YouTube',
         draft_discard: 'Bỏ một bản nháp của {sales}',

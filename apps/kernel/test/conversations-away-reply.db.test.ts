@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ReplyWork } from '@ludy/kernel';
-import type { ConversationAwayReply, ConversationDetail, ConversationUnansweredSignal, EngageWakeConversations } from '@ludy/kernel-contract';
+import type { ConversationAwayReply, ConversationDetail, ConversationIngested, ConversationUnansweredSignal, EngageWakeConversations } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -102,6 +102,14 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     return rt.execute<ConversationAwayReply>('kernel.conversation.away_reply_approve', { text }, { actor: asUser(actorId), orgId });
   }
 
+  async function ingestAndAwayReply(orgId: string, input: Record<string, unknown>): Promise<ConversationIngested> {
+    const res = await worker.execute<ConversationIngested>('kernel.conversation.ingest', input, { actor: SYSTEM, orgId });
+    for (const candidate of res.awayReplyCandidates ?? []) {
+      await worker.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId });
+    }
+    return res;
+  }
+
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -157,14 +165,10 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     );
     expect(saved.approved).toBe(false);
 
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.fb,
-        events: [{ kind: 'direct', threadId: 'cust-unapproved', messageId: 'm-u1', direction: 'in', contact: { id: 'cust-unapproved' }, text: 'Chào shop', at: new Date().toISOString() }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.fb,
+      events: [{ kind: 'direct', threadId: 'cust-unapproved', messageId: 'm-u1', direction: 'in', contact: { id: 'cust-unapproved' }, text: 'Chào shop', at: new Date().toISOString() }],
+    });
     const beforeApprove = await rows<{ direction: string; is_auto_reply: boolean }>(
       'SELECT direction, is_auto_reply FROM ludy_kernel.conversation_message WHERE org_id = $1 ORDER BY seq',
       [o.orgId],
@@ -195,14 +199,10 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     expect(edited.approvedAt).toBeNull();
     expect(edited.approvedBy).toBeNull();
 
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.fb,
-        events: [{ kind: 'direct', threadId: 'cust-edited', messageId: 'm-e1', direction: 'in', contact: { id: 'cust-edited' }, text: 'Còn hàng không?', at: new Date().toISOString() }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.fb,
+      events: [{ kind: 'direct', threadId: 'cust-edited', messageId: 'm-e1', direction: 'in', contact: { id: 'cust-edited' }, text: 'Còn hàng không?', at: new Date().toISOString() }],
+    });
     const afterEdit = await rows<{ is_auto_reply: boolean }>(
       `SELECT m.is_auto_reply FROM ludy_kernel.conversation_message m
        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
@@ -218,14 +218,10 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     const nowIso = new Date().toISOString();
 
     // 1. Messenger inbound -> queues exactly one away auto-reply, emits REPLY_QUEUED, keeps status = 'new'.
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.fb,
-        events: [{ kind: 'direct', threadId: 'fb-c1', messageId: 'fb-m1', direction: 'in', contact: { id: 'fb-c1' }, text: 'Tư vấn giúp mình', at: nowIso }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.fb,
+      events: [{ kind: 'direct', threadId: 'fb-c1', messageId: 'fb-m1', direction: 'in', contact: { id: 'fb-c1' }, text: 'Tư vấn giúp mình', at: nowIso }],
+    });
     const fbMsgs1 = await rows<{ seq: number; direction: string; author_kind: string; body: string; send_state: string | null; is_auto_reply: boolean }>(
       `SELECT m.seq, m.direction, m.author_kind, m.body, m.send_state, m.is_auto_reply
        FROM ludy_kernel.conversation_message m
@@ -238,21 +234,17 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
       { seq: 2, direction: 'out', author_kind: 'system', body: AWAY_TEXT, send_state: 'queued', is_auto_reply: true },
     ]);
     const [fbConv] = await rows<{ status: string; away_reply_last_day: string | null }>(
-      "SELECT status, away_reply_last_day FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'fb-c1'",
+      "SELECT status, away_reply_last_day::text AS away_reply_last_day FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'fb-c1'",
       [o.orgId],
     );
     expect(fbConv?.status).toBe('new');
     expect(fbConv?.away_reply_last_day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
     // 2. Second inbound message on the same conversation on the same VN day -> NO second away reply.
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.fb,
-        events: [{ kind: 'direct', threadId: 'fb-c1', messageId: 'fb-m2', direction: 'in', contact: { id: 'fb-c1' }, text: 'Alo?', at: nowIso }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.fb,
+      events: [{ kind: 'direct', threadId: 'fb-c1', messageId: 'fb-m2', direction: 'in', contact: { id: 'fb-c1' }, text: 'Alo?', at: nowIso }],
+    });
     const fbAutoCount = await rows<{ n: string }>(
       `SELECT count(*)::text AS n FROM ludy_kernel.conversation_message m
        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
@@ -262,14 +254,10 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     expect(fbAutoCount[0]?.n).toBe('1');
 
     // 3. Zalo OA inbound -> queues away auto-reply.
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.zalo,
-        events: [{ kind: 'direct', threadId: 'zalo-c1', messageId: 'zalo-m1', direction: 'in', contact: { id: 'zalo-c1' }, text: 'Báo giá nhé', at: nowIso }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.zalo,
+      events: [{ kind: 'direct', threadId: 'zalo-c1', messageId: 'zalo-m1', direction: 'in', contact: { id: 'zalo-c1' }, text: 'Báo giá nhé', at: nowIso }],
+    });
     const zaloAutoCount = await rows<{ n: string }>(
       `SELECT count(*)::text AS n FROM ludy_kernel.conversation_message m
        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
@@ -279,14 +267,10 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     expect(zaloAutoCount[0]?.n).toBe('1');
 
     // 4. WhatsApp inbound -> explicitly excluded, ZERO away auto-reply.
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.wa,
-        events: [{ kind: 'direct', threadId: 'wa-c1', messageId: 'wa-m1', direction: 'in', contact: { id: '84901234567' }, text: 'Hello WA', at: nowIso }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.wa,
+      events: [{ kind: 'direct', threadId: 'wa-c1', messageId: 'wa-m1', direction: 'in', contact: { id: '84901234567' }, text: 'Hello WA', at: nowIso }],
+    });
     const waAutoCount = await rows<{ n: string }>(
       `SELECT count(*)::text AS n FROM ludy_kernel.conversation_message m
        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
@@ -297,23 +281,15 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
 
     // 5. Expired Messenger 24h standard window (25h-old inbound, inside 7d HUMAN_AGENT window) AND history backfill (observedAt set) -> ZERO away replies.
     const past24hIso = new Date(Date.now() - 25 * 3_600_000).toISOString();
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.fb,
-        events: [{ kind: 'direct', threadId: 'fb-old', messageId: 'fb-old-1', direction: 'in', contact: { id: 'fb-old' }, text: 'Tin cũ 25h', at: past24hIso }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.fb,
-        observedAt: nowIso,
-        events: [{ kind: 'direct', threadId: 'fb-backfill', messageId: 'fb-bf-1', direction: 'in', contact: { id: 'fb-backfill' }, text: 'Đồng bộ lịch sử', at: nowIso }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.fb,
+      events: [{ kind: 'direct', threadId: 'fb-old', messageId: 'fb-old-1', direction: 'in', contact: { id: 'fb-old' }, text: 'Tin cũ 25h', at: past24hIso }],
+    });
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.fb,
+      observedAt: nowIso,
+      events: [{ kind: 'direct', threadId: 'fb-backfill', messageId: 'fb-bf-1', direction: 'in', contact: { id: 'fb-backfill' }, text: 'Đồng bộ lịch sử', at: nowIso }],
+    });
     const oldAndBackfillAutoCount = await rows<{ n: string }>(
       `SELECT count(*)::text AS n FROM ludy_kernel.conversation_message m
        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
@@ -340,17 +316,13 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     expect(failedAuto).toEqual({ send_state: 'failed', send_error_code: 'AWAY_REPLY_WINDOW_CLOSED' });
 
     // 6. No loops: bot message (fromBot=true) and outbound echo (direction='out') -> NO away reply.
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.fb,
-        events: [
-          { kind: 'direct', threadId: 'fb-bot', messageId: 'fb-bot-1', direction: 'in', fromBot: true, contact: { id: 'fb-bot' }, text: 'Bot hello', at: nowIso },
-          { kind: 'direct', threadId: 'fb-echo', messageId: 'fb-echo-1', direction: 'out', contact: { id: 'fb-echo' }, text: AWAY_TEXT, at: nowIso },
-        ],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.fb,
+      events: [
+        { kind: 'direct', threadId: 'fb-bot', messageId: 'fb-bot-1', direction: 'in', fromBot: true, contact: { id: 'fb-bot' }, text: 'Bot hello', at: nowIso },
+        { kind: 'direct', threadId: 'fb-echo', messageId: 'fb-echo-1', direction: 'out', contact: { id: 'fb-echo' }, text: AWAY_TEXT, at: nowIso },
+      ],
+    });
     const loopAutoCount = await rows<{ n: string }>(
       `SELECT count(*)::text AS n FROM ludy_kernel.conversation_message m
        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
@@ -361,14 +333,10 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
 
     // 7. Inside working hours (all 7 days 00:00-24:00) -> NO away reply.
     await enableApprovedAwayReply(o.orgId, o.owner, { workDays: [1, 2, 3, 4, 5, 6, 7], startMinute: 0, endMinute: 1440 });
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.fb,
-        events: [{ kind: 'direct', threadId: 'fb-working', messageId: 'fb-w1', direction: 'in', contact: { id: 'fb-working' }, text: 'Trong giờ', at: nowIso }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.fb,
+      events: [{ kind: 'direct', threadId: 'fb-working', messageId: 'fb-w1', direction: 'in', contact: { id: 'fb-working' }, text: 'Trong giờ', at: nowIso }],
+    });
     const workingAutoCount = await rows<{ n: string }>(
       `SELECT count(*)::text AS n FROM ludy_kernel.conversation_message m
        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
@@ -385,14 +353,10 @@ suite('inbox away auto-reply outside working hours on PostgreSQL (#6830)', () =>
     await rt.execute('kernel.conversation.auto_draft_set', { autoDraft: false }, { actor: asUser(o.owner), orgId: o.orgId });
 
     const nowIso = new Date().toISOString();
-    await worker.execute(
-      'kernel.conversation.ingest',
-      {
-        connectionId: o.fb,
-        events: [{ kind: 'direct', threadId: 'fb-ai-off', messageId: 'fb-aioff-1', direction: 'in', contact: { id: 'fb-ai-off' }, text: 'Nhắn khi tắt AI', at: nowIso }],
-      },
-      { actor: SYSTEM, orgId: o.orgId },
-    );
+    await ingestAndAwayReply(o.orgId, {
+      connectionId: o.fb,
+      events: [{ kind: 'direct', threadId: 'fb-ai-off', messageId: 'fb-aioff-1', direction: 'in', contact: { id: 'fb-ai-off' }, text: 'Nhắn khi tắt AI', at: nowIso }],
+    });
     const aiOffMsgs = await rows<{ is_auto_reply: boolean }>(
       `SELECT m.is_auto_reply FROM ludy_kernel.conversation_message m
        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id

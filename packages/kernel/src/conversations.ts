@@ -32,8 +32,10 @@ import {
   zConversationAssign,
   zConversationAutoDraftSet,
   zConversationAwayReplyApprove,
+  zConversationAwayReplyEnqueue,
   zConversationAwayReplySet,
   type ConversationAwayReply,
+  type ConversationAwayReplyEnqueue,
   zConversationAttachmentGet,
   zConversationAttachmentRecord,
   zConversationAttachmentRequest,
@@ -204,7 +206,7 @@ interface ConversationRow {
   reply_window_until: Date | null;
   resolved_at: Date | null;
   referral_ad_id: string | null;
-  away_reply_last_day: string | null;
+  away_reply_last_day: Date | string | null;
 }
 const CONVERSATION_COLUMNS = [
   'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'sender_unverified', 'status',
@@ -630,6 +632,7 @@ async function ingestEvents(
   const observedInBatch = new Set<string>();
   const out: ConversationIngested = { stored: 0, duplicates: 0, ignored: 0 };
   const reserved: MailImageSlot[] = [];
+  const awayCandidates: ConversationAwayReplyEnqueue[] = [];
   const connection = await connectionOf(ctx, connectionId, true);
   const rules = connection && connection.status === 'active' ? conversationRules(connection.provider) : null;
   if (!connection || !rules) {
@@ -1171,7 +1174,7 @@ async function ingestEvents(
       continue;
     }
     if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
-    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -1198,7 +1201,7 @@ async function ingestEvents(
       for (const entry of entries) {
         if (updatedIds.has(entry.id)) continue;
         out.duplicates--;
-        const result = await ingestEvent(ctx, connectionId, connection.provider, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
+        const result = await ingestEvent(ctx, connectionId, connection.provider, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
         if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
         else out[result]++;
       }
@@ -1208,7 +1211,11 @@ async function ingestEvents(
   const merged = mergesOfIngest.get(ctx);
   const mergedConversations = merged?.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, message_count: m.messageCount, note_count: m.noteCount }));
   ctx.audit({ connection_id: connectionId, ...out, ...(mergedConversations ? { merged_conversations: mergedConversations } : {}) });
-  return reserved.length > 0 ? { ...out, images: reserved } : out;
+  return {
+    ...out,
+    ...(reserved.length > 0 ? { images: reserved } : {}),
+    ...(awayCandidates.length > 0 ? { awayReplyCandidates: awayCandidates } : {}),
+  };
 }
 
 // The org's email connection (#2439): one, made when the first customer mail arrives, so an org that never gets mail has none. It has no
@@ -1969,6 +1976,7 @@ async function ingestEvent(
   windowHours: number | null,
   original: ConversationEvent,
   reserved: MailImageSlot[],
+  awayCandidates: ConversationAwayReplyEnqueue[],
   tombstoneKeyByContact: ReadonlyMap<string, string>,
   priorExistingMsgIds: ReadonlySet<string>,
   observedTs: TimestampValue | null = null,
@@ -2503,63 +2511,21 @@ async function ingestEvent(
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', conversation.id)
     .execute();
-  let finalSeq = seq;
   if (inbound && event.kind === 'direct' && status === 'new') {
-    const awaySetting = await awayReplySettingOf(ctx);
-    const decision = evaluateAwayReplyGate({
-      setting: awaySetting,
+    awayCandidates.push({
+      conversationId: conversation.id,
+      connectionId,
       provider,
       conversationKind: event.kind,
       direction: event.direction,
       fromBot: event.fromBot === true,
       isHistorySync: observedTs !== null,
-      messageSentAt: sentAt,
+      messageSentAt: sentAt.toISOString(),
       removed: event.removed === true,
       edited: event.edited === true,
       hiddenOnly: event.hiddenOnly === true,
       predatesResolution,
-      replyWindowClosed: isReplyWindowClosed(provider, event.kind, conversation.external_thread_id, replyWindowUntil, lastInbound, ctx.now.getTime()),
-      replyWindowUntil,
-      lastInboundAt: lastInbound,
-      awayReplyLastDay: conversation.away_reply_last_day,
-      now: ctx.now,
     });
-    if (decision.send) {
-      finalSeq = seq + 1;
-      const autoReply = await ctx.trx
-        .insertInto('ludy_kernel.conversation_message')
-        .values({
-          org_id: ctx.orgId,
-          conversation_id: conversation.id,
-          channel_connection_id: connectionId,
-          kind: event.kind,
-          seq: finalSeq,
-          direction: 'out',
-          sent_at: ctx.now,
-          received_at: ctx.now,
-          author_kind: 'system',
-          body: decision.text,
-          send_state: 'queued',
-          send_attempt: 1,
-          tainted: false,
-          is_auto_reply: true,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      // Keep status as 'new' so a human and Dy still see the customer's message as unanswered.
-      await ctx.trx
-        .updateTable('ludy_kernel.conversation')
-        .set({
-          last_seq: finalSeq,
-          last_message_at: ctx.now,
-          away_reply_last_day: decision.vnDay,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', conversation.id)
-        .execute();
-      await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: autoReply.id, connectionId });
-    }
   }
   await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
   // A thread that is New now and was not before (a first message, or a customer writing again after it was answered or resolved) is told to the
@@ -2567,7 +2533,7 @@ async function ingestEvent(
   // Not for a message the platform dated more than a day ago: an old thread brought in by a history read or a reconcile is not news, and a burst of
   // them would be a notice for each reader.
   if (inbound && status === 'new' && (conversation.status !== 'new' || conversation.last_seq === 0) && (event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS)) {
-    await routeNewConversation(ctx, conversation.id, conversation.assignee_user_id, finalSeq);
+    await routeNewConversation(ctx, conversation.id, conversation.assignee_user_id, seq);
   }
   return 'stored';
 }
@@ -6996,8 +6962,8 @@ export const conversationAwayReplySet = defineCommand({
       .executeTakeFirst();
     const textChanged = (existing?.away_reply_text ?? null) !== input.text;
     const keepApproval = !textChanged && input.text !== null && existing?.away_reply_approved_at !== null && existing?.away_reply_approved_by !== null;
-    const approvedAt = keepApproval ? existing.away_reply_approved_at : null;
-    const approvedBy = keepApproval ? existing.away_reply_approved_by : null;
+    const approvedAt = keepApproval && existing ? existing.away_reply_approved_at : null;
+    const approvedBy = keepApproval && existing ? existing.away_reply_approved_by : null;
     const saved = await ctx.trx
       .insertInto('ludy_kernel.conversation_setting')
       .values({
@@ -7079,6 +7045,91 @@ export const conversationAwayReplyApprove = defineCommand({
     const view = formatAwayReplySetting(saved as AwayReplySettingRow);
     ctx.audit({ approved: true, text_length: input.text.length });
     return view;
+  },
+});
+
+// System command that evaluates the deterministic away auto-reply gates and queues the fixed, owner/admin-approved
+// message via REPLY_QUEUED (#6830). Separate R2/external command so kernel.conversation.ingest stays R1/internal.
+export const conversationAwayReplyEnqueue = defineCommand({
+  name: 'kernel.conversation.away_reply_enqueue',
+  input: zConversationAwayReplyEnqueue,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ queued: boolean; messageId: string | null }> => {
+    requireSystem(ctx);
+    const conversation = (await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(CONVERSATION_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .forUpdate()
+      .executeTakeFirst()) as ConversationRow | undefined;
+    if (!conversation || conversation.status !== 'new') return { queued: false, messageId: null };
+    const awaySetting = await awayReplySettingOf(ctx);
+    const decision = evaluateAwayReplyGate({
+      setting: awaySetting,
+      provider: input.provider,
+      conversationKind: input.conversationKind,
+      direction: input.direction,
+      fromBot: input.fromBot,
+      isHistorySync: input.isHistorySync,
+      messageSentAt: new Date(input.messageSentAt),
+      removed: input.removed,
+      edited: input.edited,
+      hiddenOnly: input.hiddenOnly,
+      predatesResolution: input.predatesResolution,
+      replyWindowClosed: isReplyWindowClosed(
+        input.provider,
+        conversation.kind,
+        conversation.external_thread_id,
+        conversation.reply_window_until,
+        conversation.last_inbound_at,
+        ctx.now.getTime(),
+      ),
+      replyWindowUntil: conversation.reply_window_until,
+      lastInboundAt: conversation.last_inbound_at,
+      awayReplyLastDay: conversation.away_reply_last_day,
+      now: ctx.now,
+    });
+    if (!decision.send) return { queued: false, messageId: null };
+    const nextSeq = conversation.last_seq + 1;
+    const autoReply = await ctx.trx
+      .insertInto('ludy_kernel.conversation_message')
+      .values({
+        org_id: ctx.orgId,
+        conversation_id: conversation.id,
+        channel_connection_id: input.connectionId,
+        kind: conversation.kind,
+        seq: nextSeq,
+        direction: 'out',
+        sent_at: ctx.now,
+        received_at: ctx.now,
+        author_kind: 'system',
+        body: decision.text,
+        send_state: 'queued',
+        send_attempt: 1,
+        tainted: false,
+        is_auto_reply: true,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    // Keep status as 'new' so a human and Dy still see the customer's message as unanswered.
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation')
+      .set({
+        last_seq: nextSeq,
+        last_message_at: ctx.now,
+        away_reply_last_day: decision.vnDay,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conversation.id)
+      .execute();
+    await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: autoReply.id, connectionId: input.connectionId });
+    ctx.audit({ conversation_id: conversation.id, message_id: autoReply.id, vn_day: decision.vnDay });
+    return { queued: true, messageId: autoReply.id };
   },
 });
 
@@ -7438,6 +7489,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationAutoDraftSet,
     conversationAwayReplySet,
     conversationAwayReplyApprove,
+    conversationAwayReplyEnqueue,
     conversationYoutubeCommentsSet,
     conversationDraftRequest,
     conversationDraftEnqueue,

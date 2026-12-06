@@ -27590,6 +27590,7 @@ export const en = {
         away_reply: 'View away auto-reply settings outside working hours',
         away_reply_set: 'Update away auto-reply settings outside working hours',
         away_reply_approve: 'Approve the fixed away auto-reply text',
+        away_reply_enqueue: 'Queue a fixed away auto-reply outside working hours',
         youtube_comments: 'See which YouTube channels read comments and the day’s quota',
         youtube_comments_set: 'Turn reading and answering comments on or off for a YouTube channel',
         draft_discard: "Set aside one of {sales}'s drafts",
