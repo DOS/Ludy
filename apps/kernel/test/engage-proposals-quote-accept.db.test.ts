@@ -5,6 +5,7 @@
 // LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createOrg, upsertIdentity } from '@ludy/kernel';
 import type { ConversationEvent, ConversationIngested, Deal, PipelineStage, Quote, QuoteSent } from '@ludy/kernel-contract';
 import { ENGAGE_SCOPE, ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
 
@@ -91,6 +92,26 @@ suite('the quote acceptance twin (#6820)', () => {
       expect((await h.proposal(made.proposalId)).status, label).toBe('pending');
       expect(await h.executions('crm.quote.accept', made.proposalId), label).toBe(0);
     }
+    expect(await orders(quote.id)).toBe(0);
+  });
+
+  it("never accepts a citation from another org: a message id of another org's thread is not found, even when that org's customer has the same id as ours", async () => {
+    const quote = await sentQuote();
+    const foreignUser = await upsertIdentity(h.db, { issuer: 'test', subject: randomUUID(), email: `foreign-${randomUUID().slice(0, 8)}@example.test`, name: null });
+    const foreignOrg = (await createOrg(h.runtime, h.person(foreignUser), 'Other org')).orgId;
+    const foreignConnection = randomUUID();
+    await h.q("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh ngoài', $4)", [foreignOrg, foreignConnection, `acct-${randomUUID().slice(0, 8)}`, foreignUser]);
+    const foreignParty = (await h.q<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, 'Khách B', 'person', 'b@example.test') RETURNING id", [foreignOrg])).rows[0]?.id as string;
+    const threadId = `thread-${randomUUID().slice(0, 8)}`;
+    const event: ConversationEvent = { kind: 'comment_thread', threadId, postId: 'post-1', messageId: `m-${threadId}`, direction: 'in', contact: { id: 'u-foreign', name: 'Khách B' }, text: 'Đồng ý', at: soon().toISOString() };
+    await h.worker.execute<ConversationIngested>('kernel.conversation.ingest', { connectionId: foreignConnection, events: [event] }, { actor: { type: 'system', component: 'conversations' }, orgId: foreignOrg });
+    const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [foreignOrg, threadId])).rows[0]?.id as string;
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [foreignOrg, conversation, foreignParty]);
+    const foreignMessage = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [foreignOrg, conversation])).rows[0]?.id as string;
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: foreignMessage });
+    await expect(h.approve(made.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_FOUND' });
+    expect((await h.proposal(made.proposalId)).status).toBe('pending');
     expect(await orders(quote.id)).toBe(0);
   });
 
