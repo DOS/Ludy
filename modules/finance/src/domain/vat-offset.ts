@@ -3,7 +3,8 @@
 // for the smaller of the two balances, so what is left on one account is what the return says is still to pay or still to carry.
 // The balances are each account's own through the period's last day, as the trial balance reads them (every entry and reversal). Only a balance on its normal side counts: 133 on the debit side (1331 goods and services,
 // 1332 fixed assets, 133 itself), 3331 on the credit side (3331 and 33311, the output VAT; never 33312, the VAT on imported goods, which is paid on its own). The credit lines are spread over the input accounts in
-// the order 1331, 1332, 133 and the debit lines over the output accounts in the order 3331, 33311, each up to its own balance, so no account is taken below zero.
+// the order 1331, 1332, 133 and the debit lines over the output accounts in the order 3331, 33311, each up to its own balance, so no account is taken below zero. (decimal.js says a zero is positive, so every test
+// of "above zero" here is greaterThan(0), never isPositive().)
 import { money, toMoney, type Money } from '@ludy/l10n-vn';
 
 export const VAT_OFFSET_INPUT_ACCOUNTS = ['1331', '1332', '133'] as const;
@@ -48,7 +49,7 @@ function available(balances: readonly VatOffsetBalance[], accounts: readonly str
     const debit = rows.reduce((sum, b) => sum.plus(money(b.debit)), money('0'));
     const credit = rows.reduce((sum, b) => sum.plus(money(b.credit)), money('0'));
     const net = side === 'debit' ? debit.minus(credit) : credit.minus(debit);
-    return { account, amount: net.isPositive() ? net : money('0') };
+    return { account, amount: net.greaterThan(0) ? net : money('0') };
   });
 }
 
@@ -57,9 +58,9 @@ function take(accounts: ReadonlyArray<{ account: string; amount: ReturnType<type
   let left = amount;
   const taken: Array<{ account: string; amount: Money }> = [];
   for (const a of accounts) {
-    if (!left.isPositive()) break;
+    if (!left.greaterThan(0)) break;
     const part = a.amount.lessThan(left) ? a.amount : left;
-    if (part.isPositive()) taken.push({ account: a.account, amount: toMoney(part) });
+    if (part.greaterThan(0)) taken.push({ account: a.account, amount: toMoney(part) });
     left = left.minus(part);
   }
   return taken;
@@ -72,7 +73,7 @@ export function vatOffsetLines(balances: readonly VatOffsetBalance[]): VatOffset
   const inputTotal = input.reduce((sum, a) => sum.plus(a.amount), money('0'));
   const outputTotal = output.reduce((sum, a) => sum.plus(a.amount), money('0'));
   const amount = inputTotal.lessThan(outputTotal) ? inputTotal : outputTotal;
-  if (!amount.isPositive()) return [];
+  if (!amount.greaterThan(0)) return [];
   return [
     ...take(output, amount).map((t) => ({ account: t.account, debit: t.amount, credit: '0' })),
     ...take(input, amount).map((t) => ({ account: t.account, debit: '0', credit: t.amount })),
