@@ -25593,6 +25593,9 @@ export const en = {
         prepare_set: 'Ask to set or raise an ad spend cap',
         set: 'Set or raise an ad spend cap (an approved request)',
       },
+      attribution: {
+        report: 'Read the Meta ad attribution report (cost per conversation and per won deal)',
+      },
       budget: {
         lower: 'Lower the daily budget of a live launch',
         lower_approved: "Lower the daily budget of a live launch (asked for by an AI coworker, approved by a person)",
@@ -25679,6 +25682,7 @@ export const en = {
       },
       mcp: {
         campaign_draft_save: 'Lets a connected AI app save a new ad campaign draft for a person to review',
+        attribution: 'Let an AI app read Meta ad attribution (cost per conversation and per won deal by campaign)',
         drafts: 'Let an AI app read campaign drafts and their validation issues',
         flags: 'Let an AI app read the ad spend flags',
         launches: 'Let an AI app read which ad launches are running, with their budget and last day',
