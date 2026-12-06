@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The entry the year-end revaluation worksheet turns into (#6934, slice 2 of #6896): the lines of a general journal voucher pre-filled from the worksheet, dated the reporting date. Pure: nothing is posted here. The
 // person opens the existing journal voucher form with these lines, and it goes out as a proposal like any other (finance.journal_voucher.record, approved in the Inbox).
-// Rules (docs/plan/fx-revaluation.md; TT133/2016 Điều 52 khoản 1.4.2 and khoản 3, TT99/2025 Phụ lục II TK 413 mục 1.5.2 and 4.2):
+// The description opens with the key (fxRevalKey in the contract) so the server can refuse a second entry for the entity and date. Rules (docs/plan/fx-revaluation.md; TT133/2016 Điều 52 khoản 1.4.2 and khoản 3, TT99/2025 Phụ lục II TK 413 mục 1.5.2 and 4.2):
 //  - Each counted row has a difference d in whole dong, positive for a gain and negative for a loss, for an asset (revalued less book) and a liability (book less revalued) alike. Its line sits on the row's own account:
 //    Dr for a gain, Cr for a loss (an asset gain raises the asset, a liability gain lowers the liability).
 //  - TT99: straight to 515 (Cr, all the gains) and 635 (Dr, all the losses).
 //  - TT133: through 413, gross (Cr 413 for the gains, Dr 413 for the losses), then the net closed out of 413: Dr 413 and Cr 515 for a net gain, Dr 635 and Cr 413 for a net loss. 413 ends at nil.
 // Lines are grouped per account and party (the net of the group) so the entry fits the voucher's line limit; an entry that still does not fit is refused, never cut. Rates are typed, never fixed or fetched.
-import { JOURNAL_VOUCHER_MAX_LINES, needsParty, type FxRevaluation } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, needsParty, parseFxRevalKey, type FxRevaluation } from '@ludy/kernel-contract';
 
 export const FX_REVAL_SOURCE_TYPE = 'finance.journal_voucher';
 export const FX_DESCRIPTION_MAX = 300;
 
 // The accounts the counter lines use. 413 has no sub-account under TT133 (khoản 3).
 export const FX_ACCOUNTS = { revaluation: '413', gain: '515', loss: '635' } as const;
-
-// What opens the description of an entry made from the worksheet: the double-post guard finds an entry by it. It is a prefix the user could delete on the form, so the guard advises and never enforces.
-export const fxRevalMarker = (asOf: string): string => `[FX-REVAL ${asOf}]`;
 
 export interface FxVoucherLine {
   account: string;
@@ -52,7 +49,7 @@ const side = (amount: bigint): { debit: string; credit: string } => (amount > 0n
 
 // The description: the marker and the words first, then the regime and the rates used; the details are cut with an ellipsis when it would pass the limit, the marker and the regime never.
 function describe(view: FxRevaluation, body: string): string {
-  const head = `${fxRevalMarker(view.asOf)} ${body.trim()}`;
+  const head = `${fxRevalKey(view.asOf)} ${body.trim()}`;
   const regime = view.regime === 'tt99' ? 'TT99' : 'TT133';
   const rates = view.currencies.filter((c) => c.rate !== null).map((c) => `${c.currency} ${c.rate}`);
   const details = [...rates, ...(view.bankName ? [view.bankName] : [])].join('; ');
@@ -118,11 +115,11 @@ export function fxRevaluationVoucher(view: FxRevaluation, options: { body: strin
   return { ok: true, voucher: { date: view.asOf, description: describe(view, options.body), lines } };
 }
 
-// The double-post guard: a posted entry made from the worksheet for the date. It looks at entries of the date and the entity the caller read (finance.journal.list), keeps the journal vouchers that are not reversals and
-// were not reversed, and matches the marker at the start of the description. A reversed entry no longer counts, so the entry can be made again. A proposal still waiting in the Inbox is not a posted entry and is not seen.
+// The card's state, not the guard: the posted entry made from the worksheet for the date, to show a link instead of the button. The guard is the server's (refuseSecondFxRevaluation: a second entry, or a second proposal,
+// for the entity and date is refused at the request and at the approval). This looks at the entries the caller read (finance.journal.list for the entity and date), keeps the journal vouchers that are not reversals
+// and were not reversed, and matches the key (fxRevalKey) anywhere in the description, as the server does. A reversed entry no longer counts, so the entry can be made again.
 export interface FxEntryLike {
   id: string;
-  entryDate: string;
   description: string;
   sourceType: string;
   reverses: unknown;
@@ -130,6 +127,5 @@ export interface FxEntryLike {
 }
 
 export function postedFxRevaluation<T extends FxEntryLike>(entries: readonly T[], asOf: string): T | null {
-  const marker = fxRevalMarker(asOf);
-  return entries.find((e) => e.sourceType === FX_REVAL_SOURCE_TYPE && e.entryDate === asOf && !e.reverses && !e.reversedBy && e.description.startsWith(marker)) ?? null;
+  return entries.find((e) => e.sourceType === FX_REVAL_SOURCE_TYPE && !e.reverses && !e.reversedBy && parseFxRevalKey(e.description) === asOf) ?? null;
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The entry the year-end revaluation worksheet turns into (#6934): the lines per regime, the grouping, the refusals and the double-post guard.
 import { describe, expect, it } from 'vitest';
-import { JOURNAL_VOUCHER_MAX_LINES, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
-import { FX_DESCRIPTION_MAX, fxRevalMarker, fxRevaluationVoucher, postedFxRevaluation } from '../src/lib/fx-revaluation-voucher.ts';
+import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, parseFxRevalKey, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
+import { FX_DESCRIPTION_MAX, fxRevaluationVoucher, postedFxRevaluation } from '../src/lib/fx-revaluation-voucher.ts';
 
 const P1 = '0190a000-0000-7000-8000-0000000000b1';
 const P2 = '0190a000-0000-7000-8000-0000000000b2';
@@ -233,36 +233,53 @@ describe('the description', () => {
   it('opens with the marker, then the words, the regime, the rates and the bank', () => {
     const r = build(view([row({ account: '1122', difference: '5' })], { currencies: [{ currency: 'EUR', rate: '27300' }, { currency: 'USD', rate: '25000' }], bankName: 'Vietcombank' }));
     if (!r.ok) throw new Error('blocked');
-    expect(r.voucher.description).toBe('[FX-REVAL 2026-12-31] Đánh giá lại số dư ngoại tệ cuối năm (TT133; EUR 27300; USD 25000; Vietcombank)');
+    expect(r.voucher.description).toBe('[fx-reval:2026-12-31] Đánh giá lại số dư ngoại tệ cuối năm (TT133; EUR 27300; USD 25000; Vietcombank)');
   });
 
   it('names TT99 for TT99 books and leaves out a currency with no rate', () => {
     const r = build(view([row({ account: '1122', difference: '5' })], { regime: 'tt99', destination: 'tt99_direct', currencies: [{ currency: 'EUR', rate: null }, { currency: 'USD', rate: '25000' }] }));
     if (!r.ok) throw new Error('blocked');
-    expect(r.voucher.description).toBe('[FX-REVAL 2026-12-31] Đánh giá lại số dư ngoại tệ cuối năm (TT99; USD 25000)');
+    expect(r.voucher.description).toBe('[fx-reval:2026-12-31] Đánh giá lại số dư ngoại tệ cuối năm (TT99; USD 25000)');
   });
 
   it('keeps the marker and the regime and cuts the details with an ellipsis past the limit', () => {
     const r = build(view([row({ account: '1122', difference: '5' })], { bankName: 'N'.repeat(400) }));
     if (!r.ok) throw new Error('blocked');
     expect(r.voucher.description.length).toBeLessThanOrEqual(FX_DESCRIPTION_MAX);
-    expect(r.voucher.description.startsWith(fxRevalMarker('2026-12-31'))).toBe(true);
+    expect(r.voucher.description.startsWith(fxRevalKey('2026-12-31'))).toBe(true);
     expect(r.voucher.description).toContain('(TT133; USD 25000; ');
     expect(r.voucher.description.endsWith('…)')).toBe(true);
   });
 });
 
-describe('the double-post guard', () => {
-  const entry = (over: Record<string, unknown> = {}) => ({ id: 'e1', entryDate: '2026-12-31', description: `${fxRevalMarker('2026-12-31')} Đánh giá lại`, sourceType: 'finance.journal_voucher', reverses: null, reversedBy: null, ...over });
+describe('the key of the entry', () => {
+  it('is a tag with the reporting date, read back from any description that holds it', () => {
+    expect(fxRevalKey('2026-12-31')).toBe('[fx-reval:2026-12-31]');
+    expect(parseFxRevalKey('Đánh giá lại [fx-reval:2026-12-31] cuối năm')).toBe('2026-12-31');
+    expect(parseFxRevalKey(`${fxRevalKey('2027-06-30')} x`)).toBe('2027-06-30');
+  });
+
+  it('is none for a description without it, with a date that is not one, or with another shape', () => {
+    expect(parseFxRevalKey('Đánh giá lại số dư ngoại tệ')).toBeNull();
+    expect(parseFxRevalKey('[fx-reval:2026-13-31]')).toBeNull();
+    expect(parseFxRevalKey('[fx-reval:2026-02-30]')).toBeNull();
+    expect(parseFxRevalKey('[fx-reval:2026]')).toBeNull();
+    expect(parseFxRevalKey('[FX-REVAL 2026-12-31]')).toBeNull();
+  });
+});
+
+describe('the card state (the guard itself is the server\'s)', () => {
+  const entry = (over: Record<string, unknown> = {}) => ({ id: 'e1', description: `${fxRevalKey('2026-12-31')} Đánh giá lại`, sourceType: 'finance.journal_voucher', reverses: null, reversedBy: null, ...over });
 
   it('finds a posted entry made from the worksheet for the date', () => {
     expect(postedFxRevaluation([entry()], '2026-12-31')?.id).toBe('e1');
+    // The key anywhere in the description counts, as it does for the server.
+    expect(postedFxRevaluation([entry({ description: `Đánh giá lại ${fxRevalKey('2026-12-31')}` })], '2026-12-31')?.id).toBe('e1');
   });
 
-  it('ignores another date, another marker, another source, a reversal and a reversed entry', () => {
-    expect(postedFxRevaluation([entry({ entryDate: '2026-12-30' })], '2026-12-31')).toBeNull();
-    expect(postedFxRevaluation([entry({ description: '[FX-REVAL 2025-12-31] x', entryDate: '2026-12-31' })], '2026-12-31')).toBeNull();
-    expect(postedFxRevaluation([entry({ description: 'Đánh giá lại [FX-REVAL 2026-12-31]' })], '2026-12-31')).toBeNull();
+  it('ignores another date, another source, a reversal and a reversed entry', () => {
+    expect(postedFxRevaluation([entry({ description: `${fxRevalKey('2025-12-31')} x` })], '2026-12-31')).toBeNull();
+    expect(postedFxRevaluation([entry({ description: 'Đánh giá lại không có khóa' })], '2026-12-31')).toBeNull();
     expect(postedFxRevaluation([entry({ sourceType: 'finance.cash_voucher' })], '2026-12-31')).toBeNull();
     expect(postedFxRevaluation([entry({ reverses: { id: 'x' } })], '2026-12-31')).toBeNull();
     expect(postedFxRevaluation([entry({ reversedBy: { id: 'y' } })], '2026-12-31')).toBeNull();

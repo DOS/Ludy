@@ -32,6 +32,7 @@ import { lockBooks } from './books.ts';
 import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetKeyReserved, vatOffsetVoucherRequest } from './vat-offset.ts';
+import { refuseSecondFxRevaluation } from './fx-revaluation-entry.ts';
 import { VAT_OFFSET_KEY_PREFIX } from './domain/vat-offset.ts';
 import {
   JOURNAL_VOUCHER_LABEL,
@@ -124,6 +125,8 @@ export const prepareJournalVoucher = defineCommand({
     await refuseSecondCarryResult(ctx, legalEntityId, input.description);
     // The period-end VAT offset (#6766): one standing at a time, one waiting per entity and period.
     await refuseSecondVatOffset(ctx, legalEntityId, input.description);
+    // The year-end revaluation of foreign-currency balances (#6934): one standing at a time, one waiting per entity and reporting date.
+    await refuseSecondFxRevaluation(ctx, legalEntityId, input.description);
     // A month already locked (in that entity) is refused now, while the user is still on the form; the posting guard
     // refuses it again when the proposal is approved, with a lock made since.
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
@@ -271,6 +274,8 @@ export const recordJournalVoucher = defineCommand({
     await checkCarryResultVoucher(ctx, payload);
     // The same for the period-end VAT offset (#6766): one standing per entity and period, and exactly the offset the 133 and 3331 balances call for now.
     if (payload.legalEntityId) await refuseSecondVatOffset(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
+    // The same for the year-end revaluation entry (#6934): asked again at the approval, so one posted or proposed since the request refuses this one.
+    if (payload.legalEntityId) await refuseSecondFxRevaluation(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     await checkVatOffsetVoucher(ctx, payload);
     if (journalVoucherTotal(lines) !== payload.total) {
       throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của phiếu', { problems: ['TOTAL_MISMATCH'] });
