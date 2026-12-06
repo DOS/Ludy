@@ -153,6 +153,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/b/:slug/inquiry':
+    'link-in-bio inquiry form submission (#6828): public by design, rate limited per IP and per slug, honeypot, size caps, and required consent; resolves org strictly from the published bio page via SECURITY DEFINER with org_app_on and entitlement gate returning opaque 404',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
