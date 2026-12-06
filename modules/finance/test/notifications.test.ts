@@ -63,11 +63,11 @@ describe('portalAttentionDetail', () => {
 
 // The reminder of a tax obligation coming due (#6768): a week ahead and on the day, every obligation of the calendar but the VAT return, which keeps its own notice.
 describe('taxDeadlineReminders', () => {
-  const due = (obligation: 'vat_return' | 'cit_finalization' | 'financial_statements', daysLeft: number) => ({ obligation, period: '2026', dueDate: '2027-03-31', daysLeft });
+  const due = (obligation: 'vat_return' | 'cit_finalization' | 'financial_statements', daysLeft: number) => ({ obligation, period: '2026', dueDate: '2027-03-31', daysLeft, confirmed: false });
 
   it('reminds a week ahead and on the day, and on no other day', () => {
     expect(TAX_DEADLINE_REMIND_DAYS).toEqual([7, 0]);
-    for (const daysLeft of [7, 0]) expect(taxDeadlineReminders([due('cit_finalization', daysLeft)])).toEqual([{ obligation: 'cit_finalization', period: '2026', dueDate: '2027-03-31', daysLeft }]);
+    for (const daysLeft of [7, 0]) expect(taxDeadlineReminders([due('cit_finalization', daysLeft)])).toEqual([{ obligation: 'cit_finalization', period: '2026', dueDate: '2027-03-31', daysLeft, confirmed: false }]);
     // Further off, in between, and overdue: nothing (overdue ones show on the overview until they are marked done).
     for (const daysLeft of [30, 8, 6, 3, 1, -1, -20]) expect(taxDeadlineReminders([due('cit_finalization', daysLeft)]), String(daysLeft)).toEqual([]);
   });
@@ -84,7 +84,7 @@ describe('taxDeadlineReminders', () => {
     const reminded = new Set<string>();
     for (const d of dues) {
       for (const daysLeft of TAX_DEADLINE_REMIND_DAYS) {
-        const reminders = taxDeadlineReminders([{ obligation: d.obligation, period: d.period, dueDate: d.dueDate, daysLeft }]);
+        const reminders = taxDeadlineReminders([{ obligation: d.obligation, period: d.period, dueDate: d.dueDate, daysLeft, confirmed: d.confirmed }]);
         if (d.obligation === 'vat_return') expect(reminders).toEqual([]);
         else if (reminders.length === 1) reminded.add(d.obligation);
       }

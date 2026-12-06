@@ -7,7 +7,7 @@
 // - finance.period_closing: the VAT return of a period is due within PERIOD_CLOSING_DAYS days and the period is not
 //   locked yet. The owners and admins, once per period, from an hourly sweep (sweepPeriodClosing).
 // - finance.tax_deadline: a tax obligation of the calendar other than the VAT return (its own notice is finance.period_closing) is due within TAX_DEADLINE_REMIND_DAYS days and no entity that owes it has marked it
-//   done (#6768). The owners and admins, once per obligation, period and reminder day, from the same hourly sweep, which runs the check once a day (sweepTaxDeadlines). A new obligation of the calendar needs only
+//   done (#6768). The owners and admins, once per obligation, period and reminder day, from the same hourly sweep, which runs the check once a day and tries the orgs that failed again on its later sweeps (sweepTaxDeadlines). A new obligation of the calendar needs only
 //   its rule row (packages/kernel-contract/src/tax-calendar.ts): the reminder reads the calendar's own list.
 // - finance.connection_attention: a connection of the books needs a person (#6549, #2524). Today: a bank feed connection that expired (`reason` 'expired'), told from the event
 //   `kernel.channel.expired` that the worker hands to finance's dispatch from its bank feed cleanup (the kernel's own handler of that event tells only ad providers). The owners and admins and the accountants of the entities it feeds (connection-attention.ts: an accountant's copy says to tell the owner or an admin, who alone can connect it again),
@@ -247,8 +247,10 @@ export const periodClosingRemind = defineCommand({
 
 const ACTOR = { type: 'system' as const, component: 'finance.period_closing' };
 const TAX_ACTOR = { type: 'system' as const, component: 'finance.tax_deadline' };
-// The Vietnam day the tax-deadline pass last ran to the end without a failure: the reminder days are whole days, so one pass a day is enough and the hourly sweep does not repeat it.
+// The Vietnam day the tax-deadline pass last ran through all the orgs, and the orgs of that pass that failed: the reminder days are whole days, so one pass a day is enough and the hourly sweep does not repeat it;
+// the next sweeps of the day try only the failed orgs again (each run of the command writes an audit row, so a failing org does not make every org run every hour).
 let taxDeadlinesSweptOn: string | null = null;
+let taxDeadlinesRetry: string[] = [];
 
 // Pages through the active orgs (ludy_finance.period_close_due, worker only) and reminds those whose period is
 // closing. Returns how many notifications it wrote.
@@ -276,11 +278,25 @@ export async function sweepPeriodClosing(deps: { runtime: Runtime; workerDb: Db;
     if (rows.length < PERIOD_CLOSING_PAGE) break;
     after = rows.at(-1)?.org_id ?? null;
   }
-  // The tax obligations other than the VAT return (#6768): once a day, after the VAT pass, whichever sweep of the day comes first.
-  if (taxDeadlinesSweptOn !== deps.today) {
-    const tax = await sweepTaxDeadlines(deps);
-    sent += tax.sent;
-    if (!tax.failed) taxDeadlinesSweptOn = deps.today;
+  // The tax obligations other than the VAT return (#6768): once a day, after the VAT pass, whichever sweep of the day comes first; later sweeps of the day try the orgs that failed again. A failure of this pass
+  // is logged and never costs the VAT pass its count.
+  try {
+    if (taxDeadlinesSweptOn !== deps.today) {
+      const tax = await sweepTaxDeadlines(deps);
+      sent += tax.sent;
+      taxDeadlinesSweptOn = deps.today;
+      taxDeadlinesRetry = tax.failedOrgs;
+    } else if (taxDeadlinesRetry.length > 0) {
+      const again: string[] = [];
+      for (const orgId of taxDeadlinesRetry) {
+        const done = await remindTaxDeadlinesOf(deps, orgId);
+        sent += done.sent;
+        if (done.failed) again.push(orgId);
+      }
+      taxDeadlinesRetry = again;
+    }
+  } catch (error) {
+    console.warn('[tax-deadline] sweep', error instanceof Error ? error.message : error);
   }
   return sent;
 }
@@ -290,10 +306,12 @@ export const TAX_DEADLINE_REMIND_DAYS = [7, 0] as const;
 
 // The reminders a calendar's open dues call for on `daysLeft`, with no VAT return: the VAT return keeps its own notice (period_closing, which also asks for the lock). A due that is overdue, or further off than the
 // first reminder day, or on a day between two reminder days, calls for none. Pure, so the rule is tested without a database.
-export function taxDeadlineReminders(dues: readonly Pick<TaxDueView, 'obligation' | 'period' | 'dueDate' | 'daysLeft'>[]): Array<{ obligation: string; period: string; dueDate: string; daysLeft: number }> {
+export function taxDeadlineReminders(
+  dues: readonly Pick<TaxDueView, 'obligation' | 'period' | 'dueDate' | 'daysLeft' | 'confirmed'>[],
+): Array<{ obligation: string; period: string; dueDate: string; daysLeft: number; confirmed: boolean }> {
   return dues
     .filter((d) => d.obligation !== 'vat_return' && (TAX_DEADLINE_REMIND_DAYS as readonly number[]).includes(d.daysLeft))
-    .map((d) => ({ obligation: d.obligation, period: d.period, dueDate: d.dueDate, daysLeft: d.daysLeft }));
+    .map((d) => ({ obligation: d.obligation, period: d.period, dueDate: d.dueDate, daysLeft: d.daysLeft, confirmed: d.confirmed }));
 }
 
 export const taxDeadlineRemind = defineCommand({
@@ -317,32 +335,41 @@ export const taxDeadlineRemind = defineCommand({
         kind: TAX_DEADLINE,
         users,
         key: `tax_deadline:${r.obligation}:${r.period}:${r.daysLeft}`,
-        detail: { obligation: r.obligation, period: r.period, dueDate: r.dueDate, daysLeft: String(r.daysLeft) },
+        // Whether the calendar's rule is confirmed by the accountant rides along, so the notice can say when it is not (every rule is not yet).
+        detail: { obligation: r.obligation, period: r.period, dueDate: r.dueDate, daysLeft: String(r.daysLeft), confirmed: String(r.confirmed) },
       });
     }
     return { sent };
   },
 });
 
-// Reminds, org by org, those with a tax obligation coming due that is not marked done. Returns how many notifications it wrote and whether an org failed (the caller then tries again on the next sweep; the
-// reminders are deduplicated, so a second pass writes nothing twice).
-export async function sweepTaxDeadlines(deps: { runtime: Runtime; workerDb: Db; today: string }): Promise<{ sent: number; failed: boolean }> {
+// One org's reminder: how many notifications it wrote, and whether it failed (logged, never thrown, so one org cannot stop the others).
+async function remindTaxDeadlinesOf(deps: { runtime: Runtime; today: string }, orgId: string): Promise<{ sent: number; failed: boolean }> {
+  try {
+    // An app that is off for the org (ADR-0053) has nothing to do here.
+    if (!(await deps.runtime.appOn(orgId, 'finance'))) return { sent: 0, failed: false };
+    const done = await deps.runtime.execute<{ sent: number }>('finance.tax_deadline.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId });
+    return { sent: done.sent, failed: false };
+  } catch (error) {
+    console.warn(`[tax-deadline] org ${orgId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
+    return { sent: 0, failed: true };
+  }
+}
+
+// Reminds, org by org, those with a tax obligation coming due that is not marked done. Returns how many notifications it wrote and the orgs that failed (the caller tries those again on the next sweeps of
+// the day; the reminders are deduplicated, so a second pass writes nothing twice).
+export async function sweepTaxDeadlines(deps: { runtime: Runtime; workerDb: Db; today: string }): Promise<{ sent: number; failedOrgs: string[] }> {
   let after: string | null = null;
   let sent = 0;
-  let failed = false;
+  const failedOrgs: string[] = [];
   for (;;) {
     const { rows }: { rows: Array<{ org_id: string }> } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_finance.period_close_due(${after}::uuid, ${PERIOD_CLOSING_PAGE}::int)`.execute(deps.workerDb);
     for (const row of rows) {
-      try {
-        if (!(await deps.runtime.appOn(row.org_id, 'finance'))) continue;
-        const done = await deps.runtime.execute<{ sent: number }>('finance.tax_deadline.remind', { today: deps.today }, { actor: TAX_ACTOR, orgId: row.org_id });
-        sent += done.sent;
-      } catch (error) {
-        failed = true;
-        console.warn(`[tax-deadline] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.message : error);
-      }
+      const done = await remindTaxDeadlinesOf(deps, row.org_id);
+      sent += done.sent;
+      if (done.failed) failedOrgs.push(row.org_id);
     }
-    if (rows.length < PERIOD_CLOSING_PAGE) return { sent, failed };
+    if (rows.length < PERIOD_CLOSING_PAGE) return { sent, failedOrgs };
     after = rows.at(-1)?.org_id ?? null;
   }
 }

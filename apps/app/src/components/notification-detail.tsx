@@ -138,7 +138,8 @@ export function useNotificationLine(wantsTrackerWords = false) {
         if (!obligation || !n.detail.dueDate) return t('detail.titles.finance_tax_deadline');
         const parts = taxPeriodParts(n.detail.period ?? '');
         const period = parts?.kind === 'year' ? tc('periodYear', { year: String(parts.year) }) : formatPeriod(n.detail.period, t);
-        return t('text.tax_deadline', {
+        // Every rule of the calendar is unconfirmed until the partner's accountant checks it (#61): the notice says so, as the overview does, until a rule is confirmed.
+        return t(n.detail.confirmed === 'true' ? 'text.tax_deadline' : 'text.tax_deadline_unconfirmed', {
           obligation: tc(`obligations.${obligation as TaxObligation}`),
           period,
           due: f.date(n.detail.dueDate),

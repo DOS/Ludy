@@ -469,7 +469,8 @@ suite('in-app notifications of the kernel and finance (#671)', () => {
     expect(await remind('2027-03-24')).toEqual({ sent: 0 });
     for (const day of ['2027-03-25', '2027-03-28', '2027-03-30']) expect(await remind(day), day).toEqual({ sent: 0 });
     expect((await taxItems()).map((i) => i.detail.obligation).sort()).toEqual(['cit_finalization', 'financial_statements']);
-    expect((await taxItems())[0]?.detail).toMatchObject({ period: '2026', dueDate: '2027-03-31', daysLeft: '7' });
+    // Every rule of the calendar is unconfirmed until the accountant checks it, and the notice carries that.
+    expect((await taxItems())[0]?.detail).toMatchObject({ period: '2026', dueDate: '2027-03-31', daysLeft: '7', confirmed: 'false' });
     // The statements are marked done: on the day only the finalization is called again.
     await runtime.execute('kernel.tax_obligation.done', { obligation: 'financial_statements', period: '2026' }, { actor: asUser(people.owner), orgId: org.orgId });
     expect(await remind('2027-03-31')).toEqual({ sent: 2 });
@@ -486,14 +487,15 @@ suite('in-app notifications of the kernel and finance (#671)', () => {
 
   it('runs the tax-deadline pass once a day from the hourly sweep, for every org (#6768)', async () => {
     await runtime.execute('kernel.tax_profile.save', { obligations: ['cit_finalization'], pitFilingPeriod: null, fiscalYearEndMonth: 12 }, { actor: asUser(people.outsider), orgId: other.orgId });
-    // 24 March 2027: a week before the CIT finalization of 2026. This org is told by the sweep, the first one of the day.
+    // 24 March 2027: a week before the CIT finalization of 2026. This org is told by the sweep, the first one of the day (the other org was told by the test above).
     expect(await sweepPeriodClosing({ runtime: workerRuntime, workerDb, today: '2027-03-24' })).toBe(1);
     expect((await list(people.outsider, other.orgId)).items.filter((i) => i.kind === 'finance.tax_deadline')).toEqual([expect.objectContaining({ detail: expect.objectContaining({ obligation: 'cit_finalization', daysLeft: '7' }) })]);
-    // The next sweep of the same day does not run the pass again; the day after, it runs and finds nothing new (6 days left).
+    // The pass runs once a day: an obligation added after it is not read by the next sweep of the same day (it would write two notices for the 7 days), and the day after nothing is 7 or 0 days away.
+    await runtime.execute('kernel.tax_profile.save', { obligations: ['cit_finalization', 'financial_statements', 'pit_finalization'], pitFilingPeriod: null, fiscalYearEndMonth: 12 }, { actor: asUser(people.owner), orgId: org.orgId });
     expect(await sweepPeriodClosing({ runtime: workerRuntime, workerDb, today: '2027-03-24' })).toBe(0);
     expect(await sweepPeriodClosing({ runtime: workerRuntime, workerDb, today: '2027-03-25' })).toBe(0);
-    // The day itself: told again, once, for the org that still owes it.
-    expect(await sweepPeriodClosing({ runtime: workerRuntime, workerDb, today: '2027-03-31' })).toBe(1);
+    // The day itself: the new obligation of this org (owner and admin) and the other org's finalization (its owner): 3.
+    expect(await sweepPeriodClosing({ runtime: workerRuntime, workerDb, today: '2027-03-31' })).toBe(3);
   });
 
   it("answers one row per org from the sweep's definer, with the earliest lock across its legal entities (#1532)", async () => {

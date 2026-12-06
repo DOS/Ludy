@@ -507,7 +507,14 @@ describe('the tax deadline notice', () => {
     for (const messages of [vi, en]) {
       expect(messages.notifications.detail.titles.finance_tax_deadline).toBeTruthy();
       expect(messages.notifications.kinds.finance_tax_deadline).toBeTruthy();
-      for (const part of ['{obligation}', '{period}', '{due}', '{left}']) expect(messages.notifications.text.tax_deadline, part).toContain(part);
+      for (const part of ['{obligation}', '{period}', '{due}', '{left}']) {
+        expect(messages.notifications.text.tax_deadline, part).toContain(part);
+        expect(messages.notifications.text.tax_deadline_unconfirmed, part).toContain(part);
+      }
+      // The line says the calendar is not confirmed while its rules are not (the overview says so too); the confirmed line does not.
+      expect(messages.notifications.text.tax_deadline_unconfirmed).not.toBe(messages.notifications.text.tax_deadline);
+      // The main button of the notice's page: its target is the overview.
+      expect(messages.notifications.detail.actions.overview).toBeTruthy();
     }
     // The words the line borrows exist for every obligation of the calendar and for the days left.
     for (const messages of [vi, en]) {
