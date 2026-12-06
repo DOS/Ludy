@@ -4,9 +4,10 @@
 // the two revenue thresholds are rows of household_threshold (dated, sourced, with a status) and the 50 billion VND monthly threshold is Decree 68/2026/ND-CP Art. 10.1, named here once with its article.
 //
 // The rhythm (Decree 68 Art. 8.1, 8.3 and 10.1, as amended by Decree 141/2026 for the threshold):
-// - at or below the no-tax threshold for the whole year: no periodic return, a yearly notice (01/TKN-CNKD) by 31 January of the next year; a household that starts in the first half of the year also notifies by 31 July;
+// - at or below the no-tax threshold for the whole year: no periodic return, a yearly notice (01/TKN-CNKD) by 31 January of the next year; a household that starts in the first half of the year also notifies by 31 July (Art. 8.1.a, 9.1-9.2);
 // - from the quarter the year's revenue passes the threshold: the 01/CNKD each quarter, by the last day of the first month after it;
-// - above the monthly threshold (50 billion VND a year): the 01/CNKD each month, by the 20th of the next month;
+// - above the monthly threshold (50 billion VND a year): the 01/CNKD each month, by the 20th of the next month, from the quarter the year's running revenue passes it (the earlier quarters stay quarterly; whether Art. 10.1
+//   counts this year's or the previous year's revenue is a question for the accountant, #61, and until then the rows say they depend on the year's revenue);
 // - the income method (or revenue above the income-method threshold): the annual PIT finalization 02/CNKD-TNCN-QTT by 31 March of the next year.
 // A due date on a day off moves to the next working day (Decree 252/2026/ND-CP Art. 3(7)). Revenue is the ledger's net movement of account 511; money is decimal strings through decimal.js, never JS numbers.
 import { onOrAfterWorkingDay, type HouseholdDueKind, type HouseholdDueNote } from '@ludy/kernel-contract';
@@ -97,18 +98,19 @@ export function householdCalendar(input: CalendarInput): Calendar {
     dues.push({ kind, form: FORM[kind], period, periodStart, periodEnd, dueDate: onOrAfterWorkingDay(due), note });
 
   if (input.noTax !== null) {
-    if (monthly) {
-      for (let m = 1; m <= 12; m += 1) {
-        if (!over(running[m - 1]!, input.noTax)) continue;
-        const [dy, dm] = shift(year, m, 1);
-        add('periodic_month', `${year}-${pad(m)}`, date(year, m, 1), date(year, m, 31), date(dy, dm, 20), yearly);
-      }
-    } else if (crossed) {
-      for (let q = 1; q <= 4; q += 1) {
-        // From the quarter the year's revenue passes the threshold (Decree 68 Art. 8.1.a): the revenue to the quarter's end decides.
-        if (!over(running[q * 3 - 1]!, input.noTax)) continue;
+    if (crossed) {
+      // From the quarter the year's revenue passes the threshold (Decree 68 Art. 8.1.a) every later quarter is filed, even if a return later in the year lowers the running total again.
+      const firstQuarter = [1, 2, 3, 4].find((q) => over(running[q * 3 - 1]!, input.noTax));
+      // Above the monthly threshold the household files by the month, from the quarter the running total passes it: quarters that ended before stay quarterly, so a period already past is never replaced.
+      const crossMonth = monthly ? running.findIndex((r) => over(r, HOUSEHOLD_MONTHLY_ABOVE)) + 1 : 13;
+      const monthlyQuarter = monthly ? Math.ceil(crossMonth / 3) : 5;
+      for (let q = firstQuarter ?? 5; q < monthlyQuarter && q <= 4; q += 1) {
         const [dy, dm] = shift(year, q * 3, 1);
         add('periodic_quarter', `${year}-Q${q}`, date(year, q * 3 - 2, 1), date(year, q * 3, 31), date(dy, dm, 31), null);
+      }
+      for (let m = (monthlyQuarter - 1) * 3 + 1; monthly && m <= 12; m += 1) {
+        const [dy, dm] = shift(year, m, 1);
+        add('periodic_month', `${year}-${pad(m)}`, date(year, m, 1), date(year, m, 31), date(dy, dm, 20), yearly);
       }
     } else {
       // Up to the threshold all year: the notices. A household that starts in the first half of the year notifies for that half by 31 July.

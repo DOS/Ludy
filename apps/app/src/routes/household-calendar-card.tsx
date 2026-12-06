@@ -23,7 +23,8 @@ export function HouseholdCalendar({ entityId }: { entityId: string }) {
   const years = [thisYear - 1, thisYear, thisYear + 1].filter((y) => y >= 2026);
   const calendar = useQuery({ ...orpc.household.taxCalendar.queryOptions({ input: { legalEntityId: entityId, year } }), retry: false });
   const data = calendar.data;
-  const when = (due: HouseholdTaxDue) => (due.daysLeft < 0 ? t('calendar.overdue', { days: String(-due.daysLeft) }) : due.daysLeft === 0 ? t('calendar.today') : t('calendar.inDays', { days: String(due.daysLeft) }));
+  // A date that has passed shows no wording: Ludy does not track which declarations were filed yet, so it never calls one overdue.
+  const when = (due: HouseholdTaxDue) => (due.daysLeft < 0 ? null : due.daysLeft === 0 ? t('calendar.today') : t('calendar.inDays', { days: String(due.daysLeft) }));
   return (
     <Card className="mb-6 block p-4" data-testid="household-calendar">
       <h2 className="text-sm font-semibold text-foreground">{t('calendar.title')}</h2>
@@ -55,21 +56,25 @@ export function HouseholdCalendar({ entityId }: { entityId: string }) {
             <DataTable head={[t('calendar.colForm'), t('calendar.colPeriod'), t('calendar.colDue'), t('calendar.colLaw')]} stacked>
               {data.dues.map((d) => (
                 <TableRow key={`${d.kind}-${d.period}`} data-testid="household-calendar-row">
-                  <TableCell>
+                  <TableCell data-label={t('calendar.colForm')}>
                     <span className="block font-medium">{d.form ?? t('calendar.formNone')}</span>
                     <span className="block text-xs text-muted-foreground">{t(`calendar.kind.${d.kind}`)}</span>
                   </TableCell>
-                  <TableCell className="tabular-nums">{d.period}</TableCell>
-                  <TableCell className="tabular-nums">
+                  <TableCell className="tabular-nums" data-label={t('calendar.colPeriod')}>
+                    {d.period}
+                  </TableCell>
+                  <TableCell className="tabular-nums" data-label={t('calendar.colDue')}>
                     <span className="block">{f.date(d.dueDate)}</span>
-                    <span className="block text-xs text-muted-foreground">{when(d)}</span>
+                    {when(d) && <span className="block text-xs text-muted-foreground">{when(d)}</span>}
                     {d.note && (
                       <Badge variant="outline" className="mt-1 whitespace-normal">
                         {t(`calendar.note.${d.note}`)}
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{d.legalBasis}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground" data-label={t('calendar.colLaw')}>
+                    {d.legalBasis}
+                  </TableCell>
                 </TableRow>
               ))}
             </DataTable>

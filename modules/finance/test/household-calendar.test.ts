@@ -56,14 +56,22 @@ describe('householdCalendar', () => {
     expect(c.dues[0]!.periodEnd).toBe('2026-06-30');
   });
 
-  it('files each month above the monthly threshold, by the 20th of the next month', () => {
-    const c = householdCalendar(base({ monthRevenue: months(Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, '5000000000']))) }));
+  it('files each month from the quarter the running revenue passes the monthly threshold, keeping the earlier quarters', () => {
+    // 10 billion a month: 50 billion at the end of May (not over), 60 billion at the end of June (over), so months from April; Q1 stays quarterly.
+    const c = householdCalendar(base({ monthRevenue: months(Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, '10000000000']))) }));
     expect(c.mode).toBe('monthly');
-    expect(c.dues.filter((d) => d.kind === 'periodic_month')).toHaveLength(12);
+    expect(c.dues.filter((d) => d.kind === 'periodic_quarter').map((d) => d.period)).toEqual(['2026-Q1']);
+    expect(c.dues.filter((d) => d.kind === 'periodic_month').map((d) => d.period)).toEqual(['04', '05', '06', '07', '08', '09', '10', '11', '12'].map((m) => `2026-${m}`));
     expect(c.dues.find((d) => d.period === '2026-06')!.dueDate).toBe('2026-07-20');
     expect(c.dues.find((d) => d.period === '2026-06')!.periodEnd).toBe('2026-06-30');
     expect(c.dues.filter((d) => d.kind === 'periodic_month').every((d) => d.note === 'year_revenue')).toBe(true);
     expect(HOUSEHOLD_MONTHLY_ABOVE).toBe('50000000000');
+  });
+
+  it('keeps filing every quarter after the one that passed the threshold, even if a return lowers the running total again', () => {
+    // 1.1 billion at the end of Q2, 900 million at the end of Q3 after a 200 million return, back over in Q4.
+    const c = householdCalendar(base({ monthRevenue: months({ 1: '300000000', 4: '800000000', 8: '-200000000', 11: '400000000' }) }));
+    expect(c.dues.filter((d) => d.kind === 'periodic_quarter').map((d) => d.period)).toEqual(['2026-Q2', '2026-Q3', '2026-Q4']);
   });
 
   it('adds the annual PIT finalization, due 31 March, for the income method', () => {
