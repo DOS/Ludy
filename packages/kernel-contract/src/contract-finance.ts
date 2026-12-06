@@ -13,6 +13,7 @@ import {
   zLocalDate,
   zVatPeriod,
   zVatLedgerTie,
+  zVatOffsetCheck,
   zVatReport,
   zSalesNumberGaps,
   zInputVatCheckOutcome,
@@ -295,7 +296,7 @@ import {
   zQuarterSummaryExplanation,
 } from './finance-quarter-summary.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
-import { zCashVoucherPage, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
+import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
@@ -409,6 +410,8 @@ export const financeContractParts = {
         }),
       )
       .output(zCashVoucherPage),
+    // One posted voucher by its id, for its print view (#6814): null when there is none or the caller may not read its legal entity. The entry's lines are read with journal.get.
+    get: oc.input(z.object({ id: zId })).output(zCashVoucherPrintView.nullable()),
     // Open foreign-currency invoices for a party & direction (#963), available for settlement with FX gain/loss.
     openForeignInvoices: oc
       .input(z.object({ partyId: zId, direction: z.enum(['purchase', 'sale']), search: z.string().trim().max(50).optional(), legalEntityId: zId.optional() }))
@@ -880,6 +883,8 @@ export const financeContractParts = {
     period: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatReport),
     // The working against the ledger's 133 and 3331 (#6766).
     ledgerTie: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatLedgerTie),
+    // What the period-end offset leaves on 133 beside the filed return's [43] (#6838).
+    offsetCheck: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatOffsetCheck),
     // explain (#3540; finance roles, read-only): the coworker's sentence naming each late sales invoice and its original period, from the working's own lists. AI off, spent or refused: `ai` says so
     // and the screen shows the template sentence built from the same lists. Nothing is declared or posted.
     explain: oc.input(zVatLateExplainAsk).output(zVatLateExplanation),

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The automatic Boost sweep's worker side (ads W6 slice 2, #6539): per org it reads the rules that may run, asks Social for the posts of each rule's own Page that qualify, and offers each to
+// ads.autoboost.run_one with the post's own words and `aiWorded: false`; it stops a rule's run at a refusal no other post could change, counts what each run did, and leaves a failure that
+// passes to the next sweep. The runtime is a fake here: what the commands decide is the DB suite's (ads-autoboost.db.test.ts, social-autoboost-candidates.db.test.ts).
+import { describe, expect, it, vi } from 'vitest';
+import { DomainError, type Runtime } from '@ludy/kernel-runtime';
+import type { AdsAutoboostDueRule, AdsAutoboostRun } from '@ludy/kernel-contract';
+import { AUTOBOOST_PER_RULE, runAdsAutoboostForOrg } from '../src/ads-autoboost.ts';
+
+const ORG = '11111111-1111-4111-8111-111111111111';
+const rule = (n: number, handled: string[] = []): AdsAutoboostDueRule => ({
+  ruleId: `00000000-0000-4000-8000-00000000000${n}`,
+  pageConnectionId: `22222222-2222-4222-8222-22222222222${n}`,
+  goal: 'traffic',
+  threshold: '2.5',
+  withinDays: 7,
+  handledPostIds: handled,
+});
+const post = (n: number) => ({ postId: `33333333-3333-4333-8333-33333333333${n}`, variantId: `44444444-4444-4444-8444-44444444444${n}`, headline: `Tiêu đề ${n}`, primaryText: `Nội dung ${n}`, linkUrl: n % 2 ? 'https://example.com/a' : null });
+
+function fake(opts: { rules?: AdsAutoboostDueRule[] | Error; candidates?: (input: Record<string, unknown>) => unknown[] | Error; run?: (input: Record<string, unknown>) => AdsAutoboostRun | Error }) {
+  const query = vi.fn(async (name: string, input: Record<string, unknown>) => {
+    const answer = name === 'ads.autoboost.due' ? (opts.rules ?? []) : (opts.candidates?.(input) ?? []);
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  const execute = vi.fn(async (_name: string, input: Record<string, unknown>) => {
+    const answer = opts.run?.(input) ?? ({ outcome: 'skipped', reason: 'post_boosted' } as AdsAutoboostRun);
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  return { runtime: { query, execute } as unknown as Runtime, query, execute };
+}
+
+const launched = (n: number): AdsAutoboostRun => ({ outcome: 'launched', draftId: `d${n}`, launchId: `l${n}`, amount: '300000', currency: 'VND' });
+const waiting = (n: number): AdsAutoboostRun => ({ outcome: 'needs_approval', draftId: `d${n}`, amount: '300000', currency: 'VND' });
+
+describe('runAdsAutoboostForOrg (#6539)', () => {
+  it('does nothing when no rule may run', async () => {
+    const f = fake({ rules: [] });
+    expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toEqual({ rules: 0, offered: 0, launched: 0, waiting: 0, skipped: 0, failed: 0 });
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks Social with the rule's own Page, threshold and window and the posts already dealt with, as the system", async () => {
+    const f = fake({ rules: [rule(1, ['55555555-5555-4555-8555-555555555555'])] });
+    await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG);
+    expect(f.query).toHaveBeenNthCalledWith(2, 'social.autoboost.candidates', { pageConnectionId: rule(1).pageConnectionId, threshold: '2.5', withinDays: 7, excludePostIds: ['55555555-5555-4555-8555-555555555555'], requireLink: true, limit: AUTOBOOST_PER_RULE }, { actor: { type: 'system', component: 'ads' }, orgId: ORG });
+  });
+
+  it("offers each post with only its own words, never reworded, and counts what each run did", async () => {
+    const runs = [launched(1), waiting(2), { outcome: 'skipped', reason: 'post_boosted' } as AdsAutoboostRun];
+    const f = fake({ rules: [rule(1)], candidates: () => [post(1), post(2), post(3)], run: (input) => runs[[post(1), post(2), post(3)].findIndex((p) => p.postId === input.postId)] as AdsAutoboostRun });
+    expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toEqual({ rules: 1, offered: 3, launched: 1, waiting: 1, skipped: 1, failed: 0 });
+    expect(f.execute).toHaveBeenNthCalledWith(
+      1,
+      'ads.autoboost.run_one',
+      { ruleId: rule(1).ruleId, postId: post(1).postId, creative: { headline: 'Tiêu đề 1', primaryText: 'Nội dung 1' }, linkUrl: 'https://example.com/a', aiWorded: false },
+      { actor: { type: 'system', component: 'ads' }, orgId: ORG },
+    );
+    expect(f.execute).toHaveBeenNthCalledWith(2, 'ads.autoboost.run_one', expect.objectContaining({ postId: post(2).postId, linkUrl: null, aiWorded: false }), expect.anything());
+  });
+
+  it('stops a rule at a refusal no other post could change, and goes on to the next rule', async () => {
+    for (const reason of ['rule_off', 'switches_off', 'account_not_ready', 'account_cap'] as const) {
+      const f = fake({ rules: [rule(1), rule(2)], candidates: () => [post(1), post(2)], run: () => ({ outcome: 'skipped', reason }) });
+      expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toMatchObject({ rules: 2, offered: 2, skipped: 2 });
+      // One call per rule, not per post.
+      expect(f.execute).toHaveBeenCalledTimes(2);
+    }
+    // A refusal about the post itself goes on to the next post.
+    const f = fake({ rules: [rule(1)], candidates: () => [post(1), post(2)], run: () => ({ outcome: 'skipped', reason: 'plan_refused' }) });
+    expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toMatchObject({ offered: 2, skipped: 2 });
+    expect(f.execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts a post the command refused and goes on, but leaves a failure that passes to the next sweep', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const refused = fake({ rules: [rule(1)], candidates: () => [post(1), post(2)], run: (input) => (input.postId === post(1).postId ? new DomainError('ADS_DRAFT_INVALID', 422, 'x') : launched(2)) });
+      expect(await runAdsAutoboostForOrg({ runtime: refused.runtime }, ORG)).toMatchObject({ offered: 2, failed: 1, launched: 1 });
+      for (const code of ['RETRY', 'OVERLOADED', 'INTERNAL']) {
+        const passing = fake({ rules: [rule(1)], candidates: () => [post(1)], run: () => new DomainError(code, 503, 'x') });
+        await expect(runAdsAutoboostForOrg({ runtime: passing.runtime }, ORG)).rejects.toMatchObject({ code });
+      }
+      // The log names the rule, the post and the code, never the words.
+      expect(warn.mock.calls.flat().join(' ')).not.toContain('Nội dung');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('reads nothing for an org whose Ads or Social is off, and does not let one rule block the next', async () => {
+    const off = fake({ rules: new DomainError('APP_OFF', 403, 'x') });
+    expect(await runAdsAutoboostForOrg({ runtime: off.runtime }, ORG)).toMatchObject({ rules: 0, offered: 0 });
+    let calls = 0;
+    const social = fake({ rules: [rule(1), rule(2)], candidates: () => (calls++ === 0 ? new DomainError('APP_OFF', 403, 'x') : [post(1)]), run: () => launched(1) });
+    expect(await runAdsAutoboostForOrg({ runtime: social.runtime }, ORG)).toMatchObject({ rules: 2, offered: 1, launched: 1 });
+    // A failure that passes ends only the rule it hit: the next rule still runs, and the failure is raised at the end for the next sweep to ask again.
+    let asks = 0;
+    const flaky = fake({ rules: [rule(1), rule(2)], candidates: () => (asks++ === 0 ? new DomainError('INTERNAL', 500, 'x') : [post(1)]), run: () => launched(1) });
+    await expect(runAdsAutoboostForOrg({ runtime: flaky.runtime }, ORG)).rejects.toMatchObject({ code: 'INTERNAL' });
+    expect(flaky.execute).toHaveBeenCalledTimes(1);
+    // A read that fails in a way that passes is left to the next sweep.
+    const failing = fake({ rules: new DomainError('RETRY', 503, 'x') });
+    await expect(runAdsAutoboostForOrg({ runtime: failing.runtime }, ORG)).rejects.toMatchObject({ code: 'RETRY' });
+  });
+});
