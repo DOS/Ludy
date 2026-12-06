@@ -1152,8 +1152,8 @@ function CnkdReturn({ entityId, trades, income = false }: { entityId: string; tr
     if (liveData !== undefined) setLastSheet({ key: periodKey, data: liveData });
   }, [liveData, periodKey]);
   const data = liveData ?? (deductionDraft !== null && lastSheet?.key === periodKey ? lastSheet.data : undefined);
-  // The sheet decides, not today's profile: a quarter before a change of method is the other method's sheet. Until it arrives, the profile's method.
-  const held = data ? data.pitHeld === true : income;
+  // The sheet decides, not today's profile: a quarter before a change of method is the other method's sheet. Only while it loads is the profile's method used (first paint); when it failed, no method is assumed and the error says why.
+  const held = data ? data.pitHeld === true : sheet.isLoading && income;
   const dataBefore = data?.yearToDate.revenueBefore;
   useEffect(() => {
     if (dataBefore !== undefined) setSeenBefore({ key: periodKey, amount: dataBefore });
