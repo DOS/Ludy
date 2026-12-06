@@ -155,6 +155,20 @@ suite('unusual payment amounts (#2419)', () => {
     await admin(async (c) => {
       await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Công ty Cung Cấp Đều', '0312345675'), ($1, $3, 'Công ty Thỉnh Thoảng', NULL)`, [org.orgId, often, rarely]);
     });
+    // These tests pay in cash, so the cash book holds money: 10 000 000 000 on hand from the start of the year (an opening entry written by the database owner). Without it every cash payment would also carry the
+    // cash-balance warning of #6769, which is its own test (finance-cash-negative.db.test.ts).
+    await admin(async (c) => {
+      const entity = (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [org.orgId])).rows[0]?.id as string;
+      const entry = randomUUID();
+      await c.query('BEGIN');
+      await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, '2026-01-01', 'Tiền mặt đầu kỳ', 'finance.journal_voucher', $3, $4)`, [org.orgId, entry, randomUUID(), entity]);
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '1111', 10000000000, 0, NULL, $3), ($1, $2, 2, '4111', 0, 10000000000, NULL, $3)`,
+        [org.orgId, entry, entity],
+      );
+      await c.query('COMMIT');
+    });
   }, 300_000);
 
   afterAll(async () => {

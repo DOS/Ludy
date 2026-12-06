@@ -1475,6 +1475,7 @@ export interface FinanceCashVoucherTable {
   payroll_payment_kind: ColumnType<string | null, string | null, NotGranted>;
   supplier_payment_id: ColumnType<string | null, string | null, NotGranted>;
   fx_settlements: ColumnType<unknown, string | null | undefined, NotGranted>;
+  counter_bank_line_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.categorization_rule */
@@ -1767,6 +1768,8 @@ export interface FinanceFixedAssetTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   regime: ColumnType<string, string | undefined, NotGranted>;
   chart_version: ColumnType<string, string | undefined, NotGranted>;
+  brought_forward_amount: ColumnType<string, string | undefined, NotGranted>;
+  brought_forward_months: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_finance.household_expense_group_map */
@@ -2368,6 +2371,7 @@ export interface FinanceStockMoveTable {
   crm_order_id: ColumnType<string | null, string | null, NotGranted>;
   crm_order_line_no: ColumnType<number | null, number | null, NotGranted>;
   return_of_move_id: ColumnType<string | null, string | null, NotGranted>;
+  is_opening: ColumnType<boolean, boolean | undefined, NotGranted>;
 }
 
 /** ludy_finance.stock_period_item */
@@ -5582,6 +5586,8 @@ export interface NotesTodoTable {
   tags: Generated<string[]>;
   list_id: string | null;
   section_id: string | null;
+  source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
+  source_action_item_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_projects.github_project_binding */

@@ -10,6 +10,7 @@
 import { money, toMoney, type Money } from '@ludy/l10n-vn';
 import { CLOSING_ACCOUNT } from './tt133-reports.ts';
 
+export const PRIOR_RETAINED_EARNINGS_ACCOUNT = '4211';
 export const RETAINED_EARNINGS_ACCOUNT = '4212';
 
 export interface AccountBalance {
@@ -75,3 +76,55 @@ export function closingResult(lines: readonly ClosingLine[]): Money {
 }
 
 export const closingDescription = (year: number) => `Kết chuyển xác định kết quả kinh doanh năm ${year}`;
+
+// Carry-forward of last year's retained earnings from 4212 to 4211 at the start of the new fiscal year (#6765).
+// Circular 200/2014/TT-BTC Art. 74, Circular 133/2016/TT-BTC (account 421), and Circular 99/2025/TT-BTC Appendix II:
+// - Profit (credit balance > 0 on 4212): Dr 4212 / Cr 4211 for that exact decimal amount.
+// - Loss (debit balance > 0 on 4212): Dr 4211 / Cr 4212 for that exact decimal amount.
+// - Zero balance: empty array (nothing to carry).
+const CARRY_RESULT_KEY = /\[carry-4212:(\d{4})\]/;
+
+export const carryResultKey = (year: number): string => `[carry-4212:${year}]`;
+
+export function parseCarryResultKey(description: string): number | null {
+  const m = CARRY_RESULT_KEY.exec(description);
+  return m ? Number(m[1]) : null;
+}
+
+export const carryResultDescription = (year: number): string => `Kết chuyển lợi nhuận chưa phân phối năm ${year} sang 4211 ${carryResultKey(year)}`;
+
+export function carryResultLines(balance: { debit: string; credit: string }): ClosingLine[] {
+  const netCredit = money(balance.credit).minus(money(balance.debit));
+  if (netCredit.isZero()) return [];
+  if (netCredit.isPositive()) {
+    const amount = toMoney(netCredit);
+    return [
+      { account: RETAINED_EARNINGS_ACCOUNT, debit: amount, credit: '0' },
+      { account: PRIOR_RETAINED_EARNINGS_ACCOUNT, debit: '0', credit: amount },
+    ];
+  }
+  const amount = toMoney(netCredit.negated());
+  return [
+    { account: PRIOR_RETAINED_EARNINGS_ACCOUNT, debit: amount, credit: '0' },
+    { account: RETAINED_EARNINGS_ACCOUNT, debit: '0', credit: amount },
+  ];
+}
+
+export interface CarryResultExpected {
+  year: number;
+  date: string;
+  lines: readonly ClosingLine[];
+  total: Money;
+}
+
+export function isCarryResultVoucher(
+  voucher: { date: string; description: string; total: string; lines: ReadonlyArray<{ account: string; debit: string; credit: string; party: unknown }> },
+  expected: CarryResultExpected,
+): boolean {
+  if (voucher.date !== expected.date || voucher.description !== carryResultDescription(expected.year) || voucher.total !== expected.total) return false;
+  if (voucher.lines.length !== expected.lines.length) return false;
+  return expected.lines.every((l, i) => {
+    const v = voucher.lines[i];
+    return v?.account === l.account && v.debit === l.debit && v.credit === l.credit && v.party === null;
+  });
+}

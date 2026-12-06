@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addMonths, firstOfMonth, lastMonth, monthAmount, monthsBetween, remainingValue } from '../src/domain/depreciation.ts';
+import { addMonths, broughtMonths, firstOfMonth, firstScheduledMonth, lastMonth, monthAmount, monthsBetween, remainingValue } from '../src/domain/depreciation.ts';
 
 const asset = (cost: string, months: number, endedMonth: string | null = null) => ({ cost, startMonth: '2026-10-01', months, endedMonth });
 
@@ -40,3 +40,56 @@ describe('straight-line depreciation and allocation (#919)', () => {
     expect(remainingValue('1000', [])).toBe('1000');
   });
 });
+
+describe('an asset carried in with the opening balances (#6763)', () => {
+  // Bought 2024-01 for 120,000,000 over 60 months; the opening entry (as at 2025-12-31) carries 214 with 24 months of use, 48,000,000.
+  const carried = (extra: Partial<{ broughtForwardAmount: string; broughtForwardMonths: number; endedMonth: string | null }> = {}) => ({
+    cost: '120000000',
+    startMonth: '2024-01-01',
+    months: 60,
+    endedMonth: null as string | null,
+    broughtForwardAmount: '48000000',
+    broughtForwardMonths: 24,
+    ...extra,
+  });
+  const schedule = (a: ReturnType<typeof carried>) => Array.from({ length: 60 }, (_, k) => monthAmount(a, addMonths('2024-01-01', k)));
+
+  it('skips the months already used and spreads what is left over the months left', () => {
+    const a = carried();
+    expect(monthAmount(a, '2024-01-01')).toBe('0');
+    expect(monthAmount(a, '2025-12-01')).toBe('0');
+    expect(monthAmount(a, '2026-01-01')).toBe('2000000');
+    expect(monthAmount(a, '2028-12-01')).toBe('2000000');
+    expect(monthAmount(a, '2029-01-01')).toBe('0');
+    expect(firstScheduledMonth(a)).toBe('2026-01-01');
+    expect(broughtMonths(a)).toBe(24);
+  });
+
+  it('adds up to the cost exactly: the brought-forward amount plus every month still to post', () => {
+    // An amount that does not divide evenly: the last month takes the remainder.
+    const a = carried({ broughtForwardAmount: '50000001' });
+    const parts = schedule(a).filter((v) => v !== '0');
+    expect(parts).toHaveLength(36);
+    expect(parts[0]).toBe('1944444');
+    expect(parts[35]).toBe('1944459');
+    const total = parts.reduce((acc, v) => acc + Number(v), 0);
+    expect(total + 50000001).toBe(120000000);
+  });
+
+  it('posts nothing for a fully depreciated asset, and nothing after an early end', () => {
+    const full = carried({ broughtForwardAmount: '120000000', broughtForwardMonths: 60 });
+    expect(schedule(full).every((v) => v === '0')).toBe(true);
+    const ended = carried({ endedMonth: '2026-06-01' });
+    expect(monthAmount(ended, '2026-06-01')).toBe('2000000');
+    expect(monthAmount(ended, '2026-07-01')).toBe('0');
+  });
+
+  it('is the old schedule when nothing is brought forward (the fields absent, or 0)', () => {
+    const plain = { cost: '10000000', startMonth: '2026-10-01', months: 3, endedMonth: null };
+    expect([0, 1, 2].map((k) => monthAmount(plain, addMonths('2026-10-01', k)))).toEqual(['3333333', '3333333', '3333334']);
+    const zero = { ...plain, broughtForwardAmount: '0', broughtForwardMonths: 0 };
+    expect([0, 1, 2].map((k) => monthAmount(zero, addMonths('2026-10-01', k)))).toEqual(['3333333', '3333333', '3333334']);
+    expect(firstScheduledMonth(plain)).toBe('2026-10-01');
+  });
+});
+

@@ -22,6 +22,7 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')), retryOnMount: false });
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.reject(new Error('not mutated')) });
         return node([...path, prop]);
       },
     });
@@ -119,6 +120,23 @@ describe('the year-end checklist card', () => {
     expect(both).toContain('1 purchase line on an asset account (211, 213, 242) is not in the register. 3 asset months are not depreciated or allocated yet');
     const vi = await render(withItem({ count: 0, unregistered: 2 }), NONE('off'), 'vi');
     expect(vi).toContain('2 dòng hóa đơn mua ở tài khoản tài sản (211, 213, 242) chưa có trong sổ tài sản');
+  });
+
+  it('says in one sentence that a closing no longer covers the books and sends the person to the Journal to reverse and close again (#6761)', async () => {
+    const stale = (over: Partial<YearEndItem>): YearEnd => ({ ...CHECKLIST, items: CHECKLIST.items.map((i) => (i.key === 'closing_entry' ? item('closing_entry', 'open', over) : i)) });
+    const en = await render(stale({ stale: true }), NONE('off'), 'en');
+    expect(en).toContain(`${COWORKERS.finance} sees an entry posted into this year after the closing, so the closing no longer matches the books and the profit in 4212 is off. Reverse the closing entry dated on the last day of the year (not today), then close the year again.`);
+    expect(en).toMatch(/data-testid="year-end-item-closing_entry" data-state="open"/);
+    expect(en).toContain('Open Journal to reverse and close again');
+    expect(en).not.toContain('The year-closing entry is not made');
+    expect(hrefs(en)).toContain('/o/demo/journal');
+    const vi = await render(stale({ stale: true }), NONE('off'), 'vi');
+    expect(vi).toContain(`${COWORKERS.finance} thấy có bút toán ghi vào năm này sau khi đã kết chuyển`);
+    expect(vi).toContain('Hãy đảo bút toán kết chuyển với ngày cuối năm (không phải ngày hôm nay), rồi kết chuyển lại.');
+    // Without the flag the item reads as before and goes to the Ledger.
+    const plain = await render(CHECKLIST, NONE('off'), 'en');
+    expect(plain).toContain('The year-closing entry is not made');
+    expect(plain).not.toContain('Open Journal to reverse and close again');
   });
 
   it('shows the same checklist in Vietnamese with full diacritics', async () => {
@@ -275,5 +293,28 @@ describe('the year-end checklist card', () => {
     await router.load();
     const html = renderToString(<RouterProvider router={router} />);
     expect(html).toMatch(/<option[^>]*value="2025"[^>]*selected|selected[^>]*value="2025"/);
+  });
+
+  it('surfaces Ly proposal prompt when result_carried is open and ready, and hides it when waiting or done (#6765)', async () => {
+    const readyList: YearEnd = {
+      ...CHECKLIST,
+      items: [item('closing_entry', 'done'), item('result_carried', 'open')],
+    };
+    const en = await render(readyList, NONE('off'), 'en', 'result_carried');
+    expect(en).toContain('data-testid="year-end-carry-propose"');
+    expect(en).toContain(`${COWORKERS.finance}, your AI coworker, proposes carrying the 2026 balance of 4212 to 4211`);
+    expect(en).toContain('Propose carry to 4211');
+    expect(en).toMatch(/<button[^>]*class="[^"]*min-h-11[^"]*"[^>]*>.*Propose carry to 4211/);
+
+    const vi = await render(readyList, NONE('off'), 'vi', 'result_carried');
+    expect(vi).toContain(`Đồng nghiệp AI ${COWORKERS.finance} đề xuất chuyển số dư 4212 năm 2026 sang 4211`);
+    expect(vi).toContain('Tạo đề xuất chuyển sang 4211');
+    expect(vi).not.toContain('trợ lý');
+
+    const waiting = await render({ ...CHECKLIST, items: [item('closing_entry', 'open'), item('result_carried', 'open', { waiting: true })] }, NONE('off'), 'en', 'closing_entry');
+    expect(waiting).not.toContain('data-testid="year-end-carry-propose"');
+
+    const done = await render({ ...CHECKLIST, items: [item('closing_entry', 'done'), item('result_carried', 'done')] }, NONE('off'), 'en', '');
+    expect(done).not.toContain('data-testid="year-end-carry-propose"');
   });
 });

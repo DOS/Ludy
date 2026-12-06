@@ -116,6 +116,7 @@ describe('buildYearEnd: a company before the year ends', () => {
     expect(stateOf(checklist.items, 'depreciation')).toEqual({ key: 'depreciation', state: 'open', waiting: true, count: 0, due: null });
     expect(stateOf(checklist.items, 'stock_count')?.state).toBe('na');
     expect(stateOf(checklist.items, 'closing_entry')).toMatchObject({ state: 'open', waiting: true, count: 1 });
+    expect(stateOf(checklist.items, 'result_carried')).toMatchObject({ state: 'open', waiting: true, count: 1 });
     expect(stateOf(checklist.items, 'months_locked')).toMatchObject({ state: 'open', waiting: true });
     for (const key of ['statements', 'cit', 'pit'] as const) expect(stateOf(checklist.items, key), key).toEqual({ key, state: 'open', waiting: true, count: 1, due: '2027-03-31' });
     expect(stateOf(checklist.items, 'household_return')?.state).toBe('na');
@@ -138,13 +139,35 @@ describe('buildYearEnd: the open items that can be done now', () => {
     expect(readyKeys(checklist)).toEqual(['balances', 'depreciation', 'einvoice_series']);
   });
 
-  it('opens the returns for filing once the period has ended', () => {
+  it('opens the returns and result_carried once the period has ended and is closed', () => {
     const checklist = buildYearEnd(ENTITY, 2026, '2027-01-10', base({ closed: true, lockedThrough: '2026-12-31' }));
     expect(checklist.over).toBe(true);
     expect(stateOf(checklist.items, 'closing_entry')?.state).toBe('done');
+    expect(stateOf(checklist.items, 'result_carried')).toEqual({ key: 'result_carried', state: 'open', waiting: false, count: 1, due: null });
     expect(stateOf(checklist.items, 'months_locked')?.state).toBe('done');
     for (const key of ['statements', 'cit', 'pit'] as const) expect(stateOf(checklist.items, key), key).toMatchObject({ state: 'open', waiting: false, due: '2027-03-31' });
-    expect(readyKeys(checklist)).toEqual(['statements', 'cit', 'pit']);
+    expect(readyKeys(checklist)).toEqual(['result_carried', 'statements', 'cit', 'pit']);
+  });
+
+  it('tracks result_carried as waiting before closing, na when 4212 is zero, and done once carried (#6765)', () => {
+    const unclosed = buildYearEnd(ENTITY, 2026, '2027-01-10', base({ closed: false }));
+    expect(stateOf(unclosed.items, 'result_carried')).toEqual({ key: 'result_carried', state: 'open', waiting: true, count: 1, due: null });
+    const zeroBalance = buildYearEnd(ENTITY, 2026, '2027-01-10', base({ closed: true, hasResultToCarry: false }));
+    expect(stateOf(zeroBalance.items, 'result_carried')?.state).toBe('na');
+    const carried = buildYearEnd(ENTITY, 2026, '2027-01-10', base({ closed: true, resultCarried: true }));
+    expect(stateOf(carried.items, 'result_carried')).toEqual({ key: 'result_carried', state: 'done', waiting: false, count: 0, due: null });
+  });
+
+  it('opens the closing entry with a reason when a closing is in force but an entry was posted into the year after it (#6761)', () => {
+    const stale = buildYearEnd(ENTITY, 2026, '2027-02-10', base({ closed: true, closingStale: true, lockedThrough: null }));
+    // Open and ready now (the closing is reversed and made again), one thing to do, and it says why.
+    expect(stateOf(stale.items, 'closing_entry')).toEqual({ key: 'closing_entry', state: 'open', waiting: false, count: 1, stale: true, due: null });
+    expect(readyKeys(stale)).toContain('closing_entry');
+    // A current closing stays done and carries no flag; the flag is read only when a closing is in force, so a year with none is plainly open without it.
+    expect(stateOf(buildYearEnd(ENTITY, 2026, '2027-02-10', base({ closed: true, closingStale: false })).items, 'closing_entry')).toEqual({ key: 'closing_entry', state: 'done', waiting: false, count: 0, due: null });
+    expect(stateOf(buildYearEnd(ENTITY, 2026, '2027-02-10', base({ closed: false, closingStale: true })).items, 'closing_entry')).toEqual({ key: 'closing_entry', state: 'open', waiting: false, count: 1, due: null });
+    // A household has no closing to go stale.
+    expect(stateOf(buildYearEnd(ENTITY, 2026, '2027-02-10', base({ household: true, closed: false, closingStale: true })).items, 'closing_entry')?.state).toBe('na');
   });
 
   it('is done when every item is done, with the marks of the returns', () => {
@@ -157,6 +180,7 @@ describe('buildYearEnd: the open items that can be done now', () => {
         stockKept: true,
         stockCounted: true,
         closed: true,
+        resultCarried: true,
         lockedThrough: '2026-12-31',
         tax: { obligations: ALL_RETURNS, fiscalYearEndMonth: 12, marked: new Set(ALL_RETURNS) },
         einvoice: { connected: true, nextYearSeries: true },
@@ -206,7 +230,7 @@ describe('buildYearEnd: a household', () => {
 
   it('has no closing entry and no company return, whatever its tax calendar holds', () => {
     const checklist = buildYearEnd(ENTITY, 2026, '2027-01-10', household());
-    for (const key of ['closing_entry', 'statements', 'cit', 'pit', 'household_return'] as const) expect(stateOf(checklist.items, key)?.state, key).toBe('na');
+    for (const key of ['closing_entry', 'result_carried', 'statements', 'cit', 'pit', 'household_return'] as const) expect(stateOf(checklist.items, key)?.state, key).toBe('na');
     expect(stateOf(checklist.items, 'months_locked')?.state).toBe('open');
   });
 

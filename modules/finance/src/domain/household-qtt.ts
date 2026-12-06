@@ -15,7 +15,7 @@ import { taxOn } from './household-tax.ts';
 
 type Group = (typeof HOUSEHOLD_EXPENSE_GROUPS)[number];
 
-// [18]: a household whose tax payable for the year is 50,000 VND or less is exempt (Circular 89/2026 Art. 65(1)(a)(5)).
+// [18]: a household whose tax payable on a return or finalization is 50,000 VND or less is exempt (Decree 252/2026 Art. 32.2.b; Circular 89/2026 line [18]).
 export const QTT_EXEMPT_UP_TO = '50000';
 
 export const QTT_HOLDS = ['below_threshold', 'loss', 'unmapped_costs', 'platform_split', 'rate_missing', 'closing_entries'] as const;

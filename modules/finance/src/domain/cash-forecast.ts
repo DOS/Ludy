@@ -22,6 +22,7 @@ import {
   CASH_FORECAST_NOT_INCLUDED,
   CASH_FORECAST_TOP_ITEMS,
   PAYABLE_TERMS_DAYS,
+  taxDues,
   type CashForecast,
   type CashForecastCheckpoint,
   type CashForecastEnteredCategory,
@@ -29,11 +30,14 @@ import {
   type CashForecastEnteredRecurrence,
   type CashForecastItem,
   type CashForecastNotIncluded,
+  type CashForecastTaxEstimate,
   type CashForecastTaxMarker,
+  type VatFilingPeriod,
 } from '@ludy/kernel-contract';
 import { occurrencesOf } from './cash-forecast-items.ts';
 import { canonical } from './money.ts';
 import { addDays, allocateReceivable, daysBetween, type OpenInvoice, type SaleInvoice } from './payment-reminder.ts';
+import { vatPeriod } from './vat-return.ts';
 
 export interface ApprovedPayment {
   // The purchase invoice it pays (one payment per invoice) and what it pays, a decimal string above zero.
@@ -119,6 +123,42 @@ export function notIncludedAfter(entered: readonly Pick<EnteredForecastItem, 'ca
   return CASH_FORECAST_NOT_INCLUDED.filter((key) => !covered.has(key));
 }
 
+// The last ended calendar month or quarter strictly before `today` (YYYY-MM-DD), for VAT payable estimation (#6773).
+export function lastEndedVatPeriod(today: string, kind: VatFilingPeriod): string {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  if (kind === 'month') {
+    if (month === 1) return `${year - 1}-12`;
+    return `${year}-${String(month - 1).padStart(2, '0')}`;
+  }
+  const quarter = Math.ceil(month / 3);
+  if (quarter === 1) return `${year - 1}-Q4`;
+  return `${year}-Q${quarter - 1}`;
+}
+
+// The last ended calendar quarter strictly before `today` (YYYY-MM-DD), for provisional CIT estimation (#6773).
+export function lastEndedQuarter(today: string): string {
+  return lastEndedVatPeriod(today, 'quarter');
+}
+
+// The statutory due date of a VAT return period from the tax calendar (weekends and Vietnam public holidays shifted to the next working day), or null if no rule covers the period.
+export function vatDueDate(periodKey: string, kind: VatFilingPeriod): string | null {
+  const year = Number(periodKey.slice(0, 4));
+  if (year < 2000 || year > 2100) return null;
+  const p = vatPeriod(periodKey);
+  const dues = taxDues({ obligations: [], vatFilingPeriod: kind, pitFilingPeriod: null, fiscalYearEndMonth: 12 }, p.to, addDays(p.to, 60));
+  return dues.find((d) => d.obligation === 'vat_return' && d.period === periodKey)?.dueDate ?? null;
+}
+
+// The statutory due date of a calendar-year provisional CIT quarter from the tax calendar (weekends and holidays shifted to the next working day), or null if no rule covers it.
+export function citProvisionalDueDate(quarterKey: string): string | null {
+  const year = Number(quarterKey.slice(0, 4));
+  if (year < 2000 || year > 2100) return null;
+  const p = vatPeriod(quarterKey);
+  const dues = taxDues({ obligations: ['cit_provisional'], vatFilingPeriod: null, pitFilingPeriod: null, fiscalYearEndMonth: 12 }, p.to, addDays(p.to, 60));
+  return dues.find((d) => d.obligation === 'cit_provisional' && d.period === quarterKey)?.dueDate ?? null;
+}
+
 export interface CashForecastInput {
   legalEntityId: string;
   // Day 0, YYYY-MM-DD.
@@ -134,6 +174,10 @@ export interface CashForecastInput {
   unlinkedPayables: string;
   approvedPayments: readonly ApprovedPayment[];
   taxMarkers: readonly CashForecastTaxMarker[];
+  // Up to two derived read-only tax estimate rows from the books (VAT payable and provisional CIT) on their statutory due dates (#6773).
+  taxEstimates?: readonly CashForecastTaxEstimate[] | undefined;
+  // Whether derived tax estimates are included in the forecast projection (true by default).
+  includeTaxEstimates?: boolean | undefined;
   // The items the owner entered for this entity (at most CASH_FORECAST_ITEMS_MAX), empty when there are none.
   entered: readonly EnteredForecastItem[];
   truncated: boolean;
@@ -181,6 +225,21 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     if (amount.lessThanOrEqualTo(0)) continue;
     for (const date of occurrencesOf(e, today)) items.push({ kind: e.direction === 'in' ? 'entered_in' : 'entered_out', date, amount: canonical(amount) });
   }
+  const includeTaxEstimates = input.includeTaxEstimates ?? true;
+  const taxEstimates: CashForecastTaxEstimate[] = [];
+  if (includeTaxEstimates && input.taxEstimates) {
+    const ordered = [...input.taxEstimates].sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.kind.localeCompare(b.kind));
+    for (const est of ordered) {
+      const amount = new Decimal(est.amount);
+      if (amount.lessThanOrEqualTo(0)) continue;
+      const at = indexOf(today, est.dueDate);
+      if (at < 0 || at > CASH_FORECAST_DAYS) continue;
+      const normalized = canonical(amount);
+      taxEstimates.push({ ...est, amount: normalized, source: 'derived_tax' });
+      items.push({ kind: 'derived_tax', date: est.dueDate, amount: normalized, estimated: true });
+      if (taxEstimates.length >= 2) break;
+    }
+  }
 
   const opening = new Decimal(input.openingCash);
   const inOf: DecimalValue[] = Array.from({ length: CASH_FORECAST_DAYS + 1 }, () => ZERO);
@@ -227,6 +286,8 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     estimatedPayables,
     notIncluded: notIncludedAfter(input.entered),
     taxMarkers: [...input.taxMarkers].sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.obligation.localeCompare(b.obligation)),
+    taxEstimates,
+    includeTaxEstimates,
     truncated: input.truncated,
   };
 }

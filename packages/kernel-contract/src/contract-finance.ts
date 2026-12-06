@@ -12,6 +12,7 @@ import {
   zJournalEntry,
   zLocalDate,
   zVatPeriod,
+  zVatLedgerTie,
   zVatReport,
   zSalesNumberGaps,
   zInputVatCheckOutcome,
@@ -154,6 +155,10 @@ import {
   zStockMove,
   zStockMoveReturn,
   zStockMoveReverse,
+  zStockOpeningCheck,
+  zStockOpeningCheckInput,
+  zStockOpeningRecordInput,
+  zStockOpeningRecordResult,
   zStockPeriod,
   zStockPeriodsInput,
   zStockReorderAsk,
@@ -370,6 +375,8 @@ import {
   zBankSignDepositExplainAsk,
   zBankSignDepositExplanation,
   zBankSignDepositMatch,
+  zBankInternalTransferMatches,
+  zBankInternalTransferMatchesInput,
   zBankSignDepositMatches,
   zBankSignDepositMatchesInput,
   zBankStatementImport,
@@ -837,6 +844,12 @@ export const financeContractParts = {
       cancel: oc.input(zStockCountIdInput).output(z.object({ id: zId })),
       confirmEmpty: oc.input(zStockCountIdInput).output(z.object({ id: zId })),
     },
+    // Opening stock on hand when the books begin (#6762): check compares opening stock value per stock account against the active opening balance entry (non-blocking);
+    // record (owners and admins; R2, audited, idempotent) writes manual opening stock moves with zero journal entries, allowed once per entity before any other stock move for those items.
+    opening: {
+      check: oc.input(zStockOpeningCheckInput.optional()).output(zStockOpeningCheck),
+      record: oc.input(zStockOpeningRecordInput.extend({ idempotencyKey: zId })).output(zStockOpeningRecordResult),
+    },
   },
   accountRules: {
     list: oc.input(zLegalEntityChoice.optional()).output(z.array(zCategorizationRule)),
@@ -860,6 +873,8 @@ export const financeContractParts = {
   // when the voucher is not a báo Nợ of the org.
   vat: {
     period: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatReport),
+    // The working against the ledger's 133 and 3331 (#6766).
+    ledgerTie: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional() })).output(zVatLedgerTie),
     // explain (#3540; finance roles, read-only): the coworker's sentence naming each late sales invoice and its original period, from the working's own lists. AI off, spent or refused: `ai` says so
     // and the screen shows the template sentence built from the same lists. Nothing is declared or posted.
     explain: oc.input(zVatLateExplainAsk).output(zVatLateExplanation),
@@ -1081,6 +1096,8 @@ export const financeContractParts = {
     signDepositMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSignDepositMatch),
     // Batched lookup of post-sign VietQR deposit matches across up to 50 open money-in bank lines (#4837).
     signDepositMatches: oc.input(zBankSignDepositMatchesInput).output(zBankSignDepositMatches),
+    // Batched lookup of internal bank-to-bank transfer pairs and cash deposit/withdrawal hints across up to 50 open bank lines (#6764).
+    internalTransferMatches: oc.input(zBankInternalTransferMatchesInput).output(zBankInternalTransferMatches),
     // The coworker's one line on why a line may be one of those payments (#2532): code decided, the model only words it; no text when AI is off, busy, over budget or refused.
     payrollExplain: oc.input(zBankPayrollExplainAsk).output(zBankPayrollExplanation),
     // The coworker's one sentence on why a money-in bank line matches a signed envelope deposit (#4723), from non-PII facts only.

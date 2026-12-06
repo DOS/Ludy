@@ -241,6 +241,46 @@ export const zBankLineCandidate = z.object({
 });
 export type BankLineCandidate = z.infer<typeof zBankLineCandidate>;
 
+// Internal transfer between two of the org's own bank accounts (112x <-> 112y, two paired statement lines) or cash
+// deposit/withdrawal between cash box 111 and a bank account 112 (single statement line, #6764).
+export const BANK_INTERNAL_TRANSFER_BATCH_MAX = 50;
+export const zBankInternalTransferCandidate = z.strictObject({
+  kind: z.literal('bank_to_bank'),
+  counterBankLineId: zId,
+  counterBankAccount: zAccountCode,
+  counterBankAccountName: z.string(),
+  counterDate: zLocalDate,
+  counterDescription: z.string(),
+  amount: zMoney,
+  daysApart: z.number().int().min(0).max(2),
+});
+export type BankInternalTransferCandidate = z.infer<typeof zBankInternalTransferCandidate>;
+
+export const zBankCashTransferCandidate = z.strictObject({
+  kind: z.enum(['cash_deposit', 'cash_withdrawal']),
+  counterAccount: zAccountCode,
+  counterAccountName: z.string(),
+  amount: zMoney,
+});
+export type BankCashTransferCandidate = z.infer<typeof zBankCashTransferCandidate>;
+
+export const zBankInternalTransferMatch = z.strictObject({
+  bankLineId: zId,
+  pairs: z.array(zBankInternalTransferCandidate),
+  cashTransfer: zBankCashTransferCandidate.nullable(),
+});
+export type BankInternalTransferMatch = z.infer<typeof zBankInternalTransferMatch>;
+
+export const zBankInternalTransferMatchesInput = z.strictObject({
+  bankLineIds: z.array(zId).max(BANK_INTERNAL_TRANSFER_BATCH_MAX),
+});
+export type BankInternalTransferMatchesInput = z.infer<typeof zBankInternalTransferMatchesInput>;
+
+export const zBankInternalTransferMatches = z.strictObject({
+  matches: z.array(zBankInternalTransferMatch),
+});
+export type BankInternalTransferMatches = z.infer<typeof zBankInternalTransferMatches>;
+
 // The báo Có or báo Nợ a statement line makes (finance.bank.line_voucher), for the voucher form: the line, the voucher's
 // fixed fields (type, date, bank account and amount follow the line) and the party suggested, if one stands out.
 // voucher is null when the line cannot make one: an amount with fractions of a dong.
@@ -262,6 +302,8 @@ export const zBankLineVoucher = z.object({
   candidates: z.array(zBankLineCandidate),
   // Open foreign-currency invoices matching the candidate parties or invoice number in the description (#963).
   foreignInvoices: z.array(zOpenForeignInvoice).optional(),
+  // Internal bank-to-bank transfer pairs or cash deposit/withdrawal hint (#6764).
+  internalTransfer: zBankInternalTransferMatch.optional(),
 });
 export type BankLineVoucher = z.infer<typeof zBankLineVoucher>;
 

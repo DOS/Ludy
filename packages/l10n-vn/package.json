@@ -13,5 +13,8 @@
   },
   "dependencies": {
     "decimal.js": "catalog:"
+  },
+  "devDependencies": {
+    "jsqr": "catalog:"
   }
 }

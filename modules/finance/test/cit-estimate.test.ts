@@ -1,38 +1,62 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The quarterly CIT estimate (#6710) as pure functions: the dated rate table and the band edges of the prior year's revenue (3 and 50 billion, edges included in the lower band), the standard rate where the revenue is
-// not known, the profit before tax read from balances (the CIT expense 821 and 911 left out), the prior year's sales revenue, when the prior year counts as known, the rounding of the estimate, the quarter's share as the
+// The quarterly CIT estimate (#6710, #6774) as pure functions: the dated rate table and the band edges of the prior year's revenue (1 billion from 2026, 3 and 50 billion, edges included in the lower band), the standard rate where the revenue is
+// not known, the profit before tax read from balances (the CIT expense 821 and 911 left out), the prior year's revenue base (511 less 521 plus 515 and 711), when the prior year counts as known, the rounding of the estimate, the quarter's share as the
 // change of the year-to-date estimate, and what is booked on 3334. The query that reads the books is tested on PostgreSQL in apps/kernel/test/finance-cit-estimate.db.test.ts.
 import { describe, expect, it } from 'vitest';
 import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR } from '@ludy/kernel-contract';
-import { CIT_RATE_TABLE, bookedOn3334, citFigures, citOn, citRateFor, citRateRow, priorYearKnown, profitBeforeTax, salesRevenue } from '../src/domain/cit-estimate.ts';
+import { CIT_RATE_TABLE, bookedOn3334, citFigures, citOn, citRateFor, citRateRow, priorYearKnown, profitBeforeTax, revenueBase } from '../src/domain/cit-estimate.ts';
 
 const row = (accountCode: string, debit: string, credit: string) => ({ accountCode, debit, credit });
 
 describe('the dated rate table', () => {
+  const EXEMPT = 'Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 (thêm bởi Nghị định 141/2026/NĐ-CP Điều 2)';
   it('starts with the 2025 tax period and cites the law article on every rate', () => {
     expect(CIT_RATE_FIRST_YEAR).toBe(2025);
-    expect(CIT_RATE_TABLE.map((r) => r.fromYear)).toEqual([2025]);
-    const [first] = CIT_RATE_TABLE;
+    expect(CIT_RATE_TABLE.map((r) => r.fromYear)).toEqual([2025, 2026]);
+    const [first, second] = CIT_RATE_TABLE;
     expect(first?.standard).toEqual({ percent: '20', source: 'Luật 67/2025/QH15 Điều 10 khoản 1' });
     expect(first?.bands).toEqual([
-      { revenueUpTo: '3000000000', percent: '15', source: 'Luật 67/2025/QH15 Điều 10 khoản 2' },
-      { revenueUpTo: '50000000000', percent: '17', source: 'Luật 67/2025/QH15 Điều 10 khoản 3' },
+      { revenueUpTo: '3000000000', percent: '15', basis: 'reduced_15', source: 'Luật 67/2025/QH15 Điều 10 khoản 2' },
+      { revenueUpTo: '50000000000', percent: '17', basis: 'reduced_17', source: 'Luật 67/2025/QH15 Điều 10 khoản 3' },
     ]);
     // Ascending, so the first band that holds the revenue is the right one.
     expect(first?.bands.map((b) => Number(b.revenueUpTo))).toEqual([3e9, 50e9]);
+    // The 2026 row adds the exempt band (up to 1 billion) and keeps the other rates and their sources.
+    expect(second?.standard).toEqual(first?.standard);
+    expect(second?.bands).toEqual([{ revenueUpTo: '1000000000', percent: '0', basis: 'exempt', source: EXEMPT }, ...(first?.bands ?? [])]);
+    expect(second?.bands.map((b) => Number(b.revenueUpTo))).toEqual([1e9, 3e9, 50e9]);
   });
 
-  it('has no row before 2025, and the 2025 row for every later year', () => {
+  it('carries a legal citation on every rate of every row', () => {
+    for (const r of CIT_RATE_TABLE) {
+      expect(r.standard.source).toMatch(/(Luật|Nghị định) \d+\/\d{4}\/.+ Điều \d+ khoản \d+/);
+      for (const b of r.bands) expect(b.source).toMatch(/(Luật|Nghị định) \d+\/\d{4}\/.+ Điều \d+ khoản \d+/);
+    }
+  });
+
+  it('has no row before 2025, the 2025 row for 2025 and the 2026 row from 2026', () => {
     expect(citRateRow(2024)).toBeNull();
     expect(citRateFor(2024, '1')).toBeNull();
     expect(citRateRow(2025)?.fromYear).toBe(2025);
-    expect(citRateRow(2030)?.fromYear).toBe(2025);
+    expect(citRateRow(2026)?.fromYear).toBe(2026);
+    expect(citRateRow(2030)?.fromYear).toBe(2026);
   });
 });
 
 describe('citRateFor: the band of the prior year\'s revenue', () => {
-  it('uses 15% up to and including 3 billion dong', () => {
-    expect(citRateFor(2026, '0')).toMatchObject({ percent: '15', basis: 'reduced_15', source: 'Luật 67/2025/QH15 Điều 10 khoản 2' });
+  it('uses 15% up to and including 3 billion dong in the 2025 period (no exempt band yet)', () => {
+    expect(citRateFor(2025, '0')).toMatchObject({ percent: '15', basis: 'reduced_15', source: 'Luật 67/2025/QH15 Điều 10 khoản 2' });
+    expect(citRateFor(2025, '1000000000')).toMatchObject({ percent: '15', basis: 'reduced_15' });
+    expect(citRateFor(2025, '3000000000')).toMatchObject({ percent: '15', basis: 'reduced_15' });
+  });
+
+  it('is exempt (0%) up to and including 1 billion dong from the 2026 period, then 15% up to 3 billion', () => {
+    const exempt = { percent: '0', basis: 'exempt', source: 'Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 (thêm bởi Nghị định 141/2026/NĐ-CP Điều 2)' };
+    expect(citRateFor(2026, '0')).toEqual(exempt);
+    expect(citRateFor(2026, '999999999.99')).toEqual(exempt);
+    expect(citRateFor(2026, '1000000000')).toEqual(exempt);
+    expect(citRateFor(2027, '1000000000')).toEqual(exempt);
+    expect(citRateFor(2026, '1000000000.01')).toMatchObject({ percent: '15', basis: 'reduced_15', source: 'Luật 67/2025/QH15 Điều 10 khoản 2' });
     expect(citRateFor(2026, '2999999999.99')).toMatchObject({ percent: '15', basis: 'reduced_15' });
     expect(citRateFor(2026, '3000000000')).toMatchObject({ percent: '15', basis: 'reduced_15' });
   });
@@ -53,7 +77,7 @@ describe('citRateFor: the band of the prior year\'s revenue', () => {
   });
 });
 
-describe('profitBeforeTax and salesRevenue', () => {
+describe('profitBeforeTax and revenueBase', () => {
   it('is revenue and income against costs and expenses, without 821 and 911', () => {
     const rows = [
       row('5111', '0', '1000'),
@@ -82,9 +106,18 @@ describe('profitBeforeTax and salesRevenue', () => {
     expect(profitBeforeTax([row('5111', '0', '0.1000'), row('6422', '0.0300', '0')])).toBe('0.07');
   });
 
-  it('reads the sales revenue from account 511 only, before the deductions of 521', () => {
-    const rows = [row('5111', '0', '1000'), row('5113', '0', '500'), row('5118', '100', '0'), row('521', '200', '0'), row('515', '0', '70'), row('711', '0', '30')];
-    expect(salesRevenue(rows)).toBe('1400');
+  it('reads the revenue base as 511 less the deductions of 521, plus 515 and 711, and keeps the parts', () => {
+    const rows = [row('5111', '0', '1000'), row('5113', '0', '500'), row('5118', '100', '0'), row('521', '200', '0'), row('5211', '0', '0'), row('515', '0', '70'), row('711', '0', '30'), row('632', '300', '0')];
+    expect(revenueBase(rows)).toEqual({ sales: '1400', deductions: '200', financial: '70', other: '30', total: '1300' });
+    expect(revenueBase([])).toEqual({ sales: '0', deductions: '0', financial: '0', other: '0', total: '0' });
+  });
+
+  it('puts a base with 521, 515 and 711 on the right side of the 1 billion edge', () => {
+    // 1.2 billion of sales less 300 million of deductions, plus 80 million and 20 million of other income: exactly 1 billion, which is exempt; one dong more is not.
+    const rows = (extra: string) => [row('5111', '0', '1200000000'), row('521', '300000000', '0'), row('515', '0', '80000000'), row('711', '0', extra)];
+    expect(revenueBase(rows('20000000')).total).toBe('1000000000');
+    expect(citRateFor(2026, revenueBase(rows('20000000')).total)).toMatchObject({ basis: 'exempt' });
+    expect(citRateFor(2026, revenueBase(rows('20000001')).total)).toMatchObject({ basis: 'reduced_15' });
   });
 });
 
@@ -150,7 +183,7 @@ describe('bookedOn3334', () => {
 });
 
 describe('what the estimate does not count', () => {
-  it('names the four things it never reads', () => {
-    expect(CIT_NOT_COUNTED).toEqual(['non_deductible', 'incentives', 'loss_carry_forward', 'related_party']);
+  it('names the five things it never reads (the income of Điều 23 khoản 9 included)', () => {
+    expect(CIT_NOT_COUNTED).toEqual(['non_deductible', 'incentives', 'loss_carry_forward', 'related_party', 'excluded_income']);
   });
 });

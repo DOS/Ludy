@@ -211,14 +211,14 @@ export const bankMatched = defineQuery({
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const { rows } = await sql<MatchedRow>`
-      SELECT v.bank_line_id::text AS line_id, v.id::text AS voucher_id, v.voucher_type, v.number,
+      SELECT l.id::text AS line_id, v.id::text AS voucher_id, v.voucher_type, v.number,
              pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date, v.amount::text AS amount,
              v.proposal_id::text AS proposal_id, j.id::text AS entry_id,
              v.party_id::text AS party_id, pa.name AS party_name,
              pr.decided_by::text AS decided_by, pr.decided_at, pr.payload -> 'matchedBy' AS matched_by,
              r.id::text AS reversal_id, pg_catalog.to_char(r.entry_date, 'YYYY-MM-DD') AS reversal_date
       FROM ludy_finance.cash_voucher v
-      JOIN ludy_finance.bank_line l ON l.org_id = v.org_id AND l.id = v.bank_line_id
+      JOIN ludy_finance.bank_line l ON l.org_id = v.org_id AND (l.id = v.bank_line_id OR l.id = v.counter_bank_line_id)
       JOIN ludy_finance.journal_entry j ON j.org_id = v.org_id AND j.source_id = v.id AND j.source_type = ${VOUCHER_SOURCE} AND j.reverses_entry_id IS NULL AND ${latestRevision('j')}
       LEFT JOIN ludy_finance.journal_entry r ON r.org_id = j.org_id AND r.reverses_entry_id = j.id
       LEFT JOIN ludy_kernel.party pa ON pa.org_id = v.org_id AND pa.id = v.party_id

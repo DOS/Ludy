@@ -20,6 +20,9 @@ export const zFixedAssetCreate = z.object({
   expenseAccount: zAccountCode,
   startMonth: zMonth,
   months: z.number().int().min(1).max(600),
+  // An asset carried in with the opening balances (#6763): its true cost and start month stay, and this says what the opening entry carries for it, the accumulated depreciation (214) and the months of use that
+  // covers from the start month. The schedule then continues from the month after them. Fixed assets only, and only once the opening balances are posted: the months must run exactly to the books' start.
+  broughtForward: z.object({ amount: zJournalAmount, months: z.number().int().min(1).max(600) }).nullable().optional(),
   // The approved purchase line it comes from, when it does.
   source: z.object({ documentId: zId, lineNo: z.number().int().positive() }).nullable().optional(),
   // The register of one legal entity (#1280), as in zLegalEntityChoice; an entry from a purchase line is in the
@@ -55,11 +58,13 @@ export const zFixedAsset = z.object({
   expenseAccount: z.string(),
   startMonth: zMonth,
   months: z.number().int(),
+  // What the opening entry carries for the asset (#6763), or null for one bought after the books began; absent from a server that does not know it.
+  broughtForward: z.object({ amount: zMoney, months: z.number().int() }).nullable().optional(),
   // The planned last month of the schedule.
   lastMonth: zMonth,
   ended: z.object({ month: zMonth, reason: z.string() }).nullable(),
   source: z.object({ documentId: zId, lineNo: z.number().int() }).nullable(),
-  // What was posted so far, the months posted, and what is left in the books.
+  // What was posted so far (in Ludy, not the brought-forward amount), the months posted, and what is left in the books (the cost less the brought-forward amount and what was posted).
   posted: zMoney,
   postedMonths: z.number().int(),
   remaining: zMoney,

@@ -1,7 +1,22 @@
 // Who a bank statement line paid or was paid by (#326, stage 2a): the reasons in order (tax code, invoice number with
 // the amount, name without its legal form, open balance), a tie leaving the choice to the user, and the text helpers.
 import { describe, expect, it } from 'vitest';
-import { hasInvoiceSum, matchLine, nameKey, numbersIn, SUM_MAX, SUM_POOL, taxCodesIn, type MatchBalance, type MatchInvoice, type MatchParty } from '../src/index.ts';
+import {
+  INTERNAL_TRANSFER_MAX_DAYS,
+  SUM_MAX,
+  SUM_POOL,
+  detectCashBankTransfer,
+  detectInternalTransferPairs,
+  hasInvoiceSum,
+  matchLine,
+  nameKey,
+  numbersIn,
+  taxCodesIn,
+  type InternalTransferLine,
+  type MatchBalance,
+  type MatchInvoice,
+  type MatchParty,
+} from '../src/index.ts';
 
 const P1 = '00000000-0000-7000-8000-000000000001';
 const P2 = '00000000-0000-7000-8000-000000000002';
@@ -200,5 +215,74 @@ describe('matchLine', () => {
     const invoices: MatchInvoice[] = [{ partyId: '00000000-0000-7000-8000-000000000009', series: 'X', number: '7', total: '1500000' }];
     const match = matchLine(line('MST 0101234564 HOA BINH HD 7'), parties, invoices, [{ partyId: P1, balance: '1500000' }]);
     expect(match.candidates).toEqual([{ partyId: P1, reason: 'tax_code' }]);
+  });
+});
+
+describe('internal bank transfers and cash deposit/withdrawal (#6764)', () => {
+  const ENT_A = '00000000-0000-7000-8000-0000000000a1';
+  const ENT_B = '00000000-0000-7000-8000-0000000000b2';
+  const L1 = '00000000-0000-7000-8000-000000000101';
+  const L2 = '00000000-0000-7000-8000-000000000102';
+  const L3 = '00000000-0000-7000-8000-000000000103';
+  const L4 = '00000000-0000-7000-8000-000000000104';
+
+  const tx = (
+    id: string,
+    bankAccount: string,
+    date: string,
+    amount: string,
+    legalEntityId = ENT_A,
+    description = 'Chuyen khoan noi bo',
+  ): InternalTransferLine => ({
+    id,
+    bankAccount,
+    legalEntityId,
+    date,
+    description,
+    amount,
+  });
+
+  it('detects exact-amount opposite-sign pairs across different bank accounts of the same entity within 2 days', () => {
+    expect(INTERNAL_TRANSFER_MAX_DAYS).toBe(2);
+    const outVcb = tx(L1, '1121.VCB', '2026-10-05', '-50000000');
+    const inTcbSameDay = tx(L2, '1121.TCB', '2026-10-05', '50000000.00');
+    const inAcbTwoDays = tx(L3, '1121.ACB', '2026-10-07', '50000000');
+    const inBidvThreeDays = tx(L4, '1121.BIDV', '2026-10-08', '50000000');
+
+    const pairs = detectInternalTransferPairs(outVcb, [outVcb, inBidvThreeDays, inAcbTwoDays, inTcbSameDay]);
+    expect(pairs.map((p) => [p.counterLineId, p.counterBankAccount, p.daysApart, p.amount])).toEqual([
+      [L2, '1121.TCB', 0, '50000000'],
+      [L3, '1121.ACB', 2, '50000000'],
+    ]);
+  });
+
+  it('excludes same bank account, same sign, different amount, zero amount, and different legal entity', () => {
+    const outVcb = tx(L1, '1121.VCB', '2026-10-05', '-50000000', ENT_A);
+    const sameAccount = tx(L2, '1121.VCB', '2026-10-05', '50000000', ENT_A);
+    const sameSign = tx(L3, '1121.TCB', '2026-10-05', '-50000000', ENT_A);
+    const diffAmount = tx(L4, '1121.TCB', '2026-10-05', '50000001', ENT_A);
+    const otherEntity = tx('00000000-0000-7000-8000-000000000105', '1121.TCB', '2026-10-05', '50000000', ENT_B);
+
+    expect(detectInternalTransferPairs(outVcb, [sameAccount, sameSign, diffAmount, otherEntity])).toEqual([]);
+    expect(detectInternalTransferPairs(tx(L1, '1121.VCB', '2026-10-05', '0'), [tx(L2, '1121.TCB', '2026-10-05', '0')])).toEqual([]);
+  });
+
+  it('detects cash deposit (111 -> 112) and cash withdrawal (112 -> 111) on single lines', () => {
+    expect(detectCashBankTransfer({ description: 'Nộp tiền mặt vào tài khoản công ty', amount: '15000000' })).toEqual({
+      kind: 'cash_deposit',
+      counterAccountRoot: '111',
+    });
+    expect(detectCashBankTransfer({ description: 'Rút tiền mặt về quỹ tiền mặt', amount: '-8000000' })).toEqual({
+      kind: 'cash_withdrawal',
+      counterAccountRoot: '111',
+    });
+    expect(detectCashBankTransfer({ description: 'RUT ATM 5000000', amount: '-5000000' })).toEqual({
+      kind: 'cash_withdrawal',
+      counterAccountRoot: '111',
+    });
+    // Wrong direction or unrelated description returns null.
+    expect(detectCashBankTransfer({ description: 'Nộp tiền mặt', amount: '-15000000' })).toBeNull();
+    expect(detectCashBankTransfer({ description: 'Rút tiền mặt', amount: '8000000' })).toBeNull();
+    expect(detectCashBankTransfer({ description: 'Thanh toán tiền điện tháng 10', amount: '-1200000' })).toBeNull();
   });
 });

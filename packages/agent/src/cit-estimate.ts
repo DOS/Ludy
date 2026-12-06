@@ -13,7 +13,7 @@ export const CIT_ESTIMATE_NOTE_MAX = 500;
 export const CIT_ESTIMATE_SENTENCES_MAX = 2;
 
 // The rate bases of the worksheet (the same list as kernel-contract finance-cit-estimate.ts; the facts builder in apps/kernel only passes what the contract holds).
-export type CitEstimateBasis = 'reduced_15' | 'reduced_17' | 'standard_over_ceiling' | 'standard_unknown_revenue';
+export type CitEstimateBasis = 'exempt' | 'reduced_15' | 'reduced_17' | 'standard_over_ceiling' | 'standard_unknown_revenue';
 
 export interface CitEstimateFacts {
   language: 'vi' | 'en';
@@ -44,9 +44,10 @@ const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\
 const canonicalPercent = (value: string): string => value.trim().replace(',', '.').replace(/\.0+$/, '');
 
 const BASIS_FACT: Record<CitEstimateBasis, string> = {
-  reduced_15: 'the small-enterprise rate, because the sales revenue of the prior year is within the lowest revenue band',
-  reduced_17: 'the small-enterprise rate, because the sales revenue of the prior year is within the middle revenue band',
-  standard_over_ceiling: 'the standard rate, because the sales revenue of the prior year is above the top revenue band',
+  exempt: 'no tax at all (an exemption for small revenue), because the revenue of the prior year is within the exempt revenue band',
+  reduced_15: 'the small-enterprise rate, because the revenue of the prior year is within the lowest revenue band',
+  reduced_17: 'the small-enterprise rate, because the revenue of the prior year is within the middle revenue band',
+  standard_over_ceiling: 'the standard rate, because the revenue of the prior year is above the top revenue band',
   standard_unknown_revenue: 'the standard rate, because Ludy does not know the sales revenue of the prior year (its books do not cover the whole prior year)',
 };
 
@@ -59,11 +60,11 @@ export function citEstimateFactsText(facts: CitEstimateFacts): string {
     `Profit before tax, year to date: ${money(facts.profitYtd)} (a loss when below zero)`,
     `Profit before tax, this period alone: ${money(facts.profitQuarter)}`,
     `Rate used: ${facts.percent}%, ${BASIS_FACT[facts.basis]}`,
-    `Sales revenue of the prior year: ${facts.priorYearRevenue === null ? 'not known' : money(facts.priorYearRevenue)}`,
-    `Estimated CIT on the profit of the year to date: ${money(facts.estimateYtd)} (none when there is no profit)`,
+    `Revenue of the prior year that decides the rate (sales less deductions, plus financial and other income): ${facts.priorYearRevenue === null ? 'not known' : money(facts.priorYearRevenue)}`,
+    `Estimated CIT on the profit of the year to date: ${money(facts.estimateYtd)} (${facts.basis === 'exempt' ? 'no tax at all, whatever the profit, because of the exemption' : 'none when there is no profit'})`,
     `Part of that estimate this period adds: ${money(facts.estimateQuarter)} (below zero when this period lowers the estimate)`,
     `Booked on account 3334 this year: debit ${money(facts.bookedDebit)}, credit ${money(facts.bookedCredit)}; balance ${money(facts.bookedBalance)} (a credit balance is owed)`,
-    'This is only an estimate: it does not count non-deductible expenses, incentives, loss carry-forward or the related-company condition on the small-enterprise rates. Ludy files nothing.',
+    'This is only an estimate: it does not count non-deductible expenses, incentives, loss carry-forward, the related-company condition on the exempt and small-enterprise rates, or the income those rates do not cover. Ludy files nothing.',
   ].join('\n');
 }
 
@@ -103,6 +104,8 @@ const QUARTER_NAMED = /(?<![\p{L}])(?:quý\s+(?:một|hai|ba|tư|bốn)|(?:first
 const REDUCTION_WORDS = /(?<![\p{L}])(?:thuế\s+suất\s+(?:ưu\s+đãi|giảm|thấp)|ưu\s+đãi|được\s+giảm|doanh\s+nghiệp\s+nhỏ\s+và\s+vừa|small[-\s]enterprise|reduced\s+rate|lower\s+rate|incentive)(?![\p{L}])/iu;
 // A done-claim the shared guard misses: "Ludy has filed", "we have paid".
 const DONE_HAS = /(?<![\p{L}])(?:ludy|we|i|the\s+system|hệ\s+thống)\s+(?:has|have|had)\s+(?:already\s+)?(?:filed|submitted|paid|approved|sent|verified|confirmed)(?![\p{L}])/iu;
+// An exemption said when the worksheet did not find one (it applies only to the exempt basis).
+const EXEMPT_WORDS = /(?<![\p{L}])(?:miễn\s+thuế|được\s+miễn|không\s+phải\s+nộp\s+thuế|exempt(?:ion|ed)?|tax[-\s]free)(?![\p{L}])/iu;
 const ESTIMATE_WORDS = /(?<![\p{L}])(?:ước\s+tính|dự\s+tính|estimate[ds]?|estimated|estimation)(?![\p{L}])/iu;
 
 function maskAllowedRefs(text: string, facts: CitEstimateFacts): string {
@@ -169,5 +172,6 @@ export function checkCitEstimateNote(facts: CitEstimateFacts, output: { note?: s
   // It must say it is an estimate, and must not call the rate a reduction when the standard rate was used.
   if (!ESTIMATE_WORDS.test(read)) return { kind: 'none', code: 'GROUNDING' };
   if ((facts.basis === 'standard_over_ceiling' || facts.basis === 'standard_unknown_revenue') && REDUCTION_WORDS.test(read)) return { kind: 'none', code: 'CLAIM' };
+  if (facts.basis !== 'exempt' && EXEMPT_WORDS.test(read)) return { kind: 'none', code: 'CLAIM' };
   return { kind: 'note', text };
 }

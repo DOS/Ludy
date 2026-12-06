@@ -108,7 +108,7 @@ function rtmsServerUrls(payload: Record<string, unknown>, inner: Record<string, 
   return list.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter((item) => item !== '' && item.length <= RTMS_SERVER_URL_MAX_CHARS).slice(0, RTMS_SERVER_URLS_KEPT);
 }
 
-// Reads a body that already passed the signature (or is an unsigned challenge). Only the few fields it needs; everything else, the download address and token included, is never looked at.
+// Reads a body that already passed the signature check (#4011). Only the few fields it needs; everything else, the download address and token included, is never looked at.
 export function parseZoomNotice(body: Uint8Array): ZoomNotice {
   if (body.byteLength === 0 || body.byteLength > ZOOM_MAX_NOTICE_BYTES) throw new ZoomNoticeError();
   let parsed: unknown;
