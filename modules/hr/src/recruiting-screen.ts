@@ -18,6 +18,9 @@ import { isHrAiStopped } from './recruiting-offers.ts';
 const MAX_JD_CRITERIA = 12;
 const MIN_YEARS_RE = /\b(\d{1,2})(?:\s?\+\s?|\s)(?:năm|years?)\s(?:kinh nghiệm|experience|kn\b)/iu;
 const REQ_HEADING_RE = /(?:yêu cầu|kỹ năng|requirements?|qualifications?|skills?)\s?:/iu;
+const NON_REQ_HEADING_RE =
+  /(?:quyền lợi|phúc lợi|mô tả|chế độ|lương|thưởng|địa điểm|thời gian|liên hệ|benefits?|perks?|responsibilities|description|compensation|salary|location)\s?:/iu;
+const SECTION_HEADING_END_RE = /^[^:]{2,50}:$/u;
 
 function normalizeToken(value: string): string {
   return value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -27,34 +30,53 @@ function collapseSpaces(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
+function tokenizeWords(norm: string): string[] {
+  return norm.split(/[\s,;/()]+/).filter((w) => w.length >= 2);
+}
+
+function isBulletLine(line: string): boolean {
+  const firstChar = line[0];
+  return firstChar === '-' || firstChar === '*' || firstChar === '+' || firstChar === '•';
+}
+
 function extractDescriptionCriteria(description: string | null): string[] {
   if (!description) return [];
   const extracted: string[] = [];
-  const lines = description.split(/\r?\n/);
+  const lines = description.split(/\r?\n/).map(collapseSpaces);
+  const hasHeadings = lines.some(
+    (line) =>
+      line.length > 0 &&
+      !isBulletLine(line) &&
+      (REQ_HEADING_RE.test(line) || NON_REQ_HEADING_RE.test(line) || SECTION_HEADING_END_RE.test(line)),
+  );
   let inReqSection = false;
-  for (const rawLine of lines) {
-    const line = collapseSpaces(rawLine);
+  for (const line of lines) {
     if (!line) {
       inReqSection = false;
       continue;
     }
-    if (REQ_HEADING_RE.test(line)) {
-      inReqSection = true;
-      const afterColon = line.split(':').slice(1).join(':').trim();
-      if (afterColon) {
-        for (const part of afterColon.split(/[,;/]/)) {
-          const clean = part.trim();
-          if (clean.length >= 2 && clean.length <= 50 && !MIN_YEARS_RE.test(clean)) {
-            extracted.push(clean);
+    if (!isBulletLine(line)) {
+      if (REQ_HEADING_RE.test(line)) {
+        inReqSection = true;
+        const afterColon = line.split(':').slice(1).join(':').trim();
+        if (afterColon) {
+          for (const part of afterColon.split(/[,;/]/)) {
+            const clean = part.trim();
+            if (clean.length >= 2 && clean.length <= 50 && !MIN_YEARS_RE.test(clean)) {
+              extracted.push(clean);
+            }
           }
         }
+        continue;
       }
-      continue;
+      if (NON_REQ_HEADING_RE.test(line) || SECTION_HEADING_END_RE.test(line)) {
+        inReqSection = false;
+        continue;
+      }
     }
-    const firstChar = line[0];
-    if (firstChar === '-' || firstChar === '*' || firstChar === '+' || firstChar === '•') {
+    if (isBulletLine(line)) {
       const clean = line.slice(1).trim();
-      if ((inReqSection || clean.length <= 50) && clean.length >= 2 && clean.length <= 50 && !MIN_YEARS_RE.test(clean)) {
+      if ((inReqSection || !hasHeadings) && clean.length >= 2 && clean.length <= 50 && !MIN_YEARS_RE.test(clean)) {
         extracted.push(clean);
       }
       continue;
@@ -93,7 +115,6 @@ export interface EvaluateCandidateJdScreenParams {
   candidateYearsExperience: number | null;
   candidateMatchedSkills: readonly string[];
   candidateExpectedWage: string | null;
-  candidateNotes: string | null;
   candidateStage?: HrCandidateStage;
 }
 
@@ -129,7 +150,10 @@ export function evaluateCandidateJdScreen(
   }
 
   const candidateSkillsNorm = params.candidateMatchedSkills
-    .map((s) => ({ raw: s.trim(), norm: normalizeToken(s) }))
+    .map((s) => {
+      const norm = normalizeToken(s);
+      return { raw: s.trim(), norm, words: new Set(tokenizeWords(norm)) };
+    })
     .filter((s) => s.norm.length > 0);
   const candidateSkillSet = new Set(candidateSkillsNorm.map((s) => s.norm));
 
@@ -150,11 +174,11 @@ export function evaluateCandidateJdScreen(
       earnedUnits = earnedUnits.plus(1);
       continue;
     }
-    const partialSkill = candidateSkillsNorm.find(
-      (s) =>
-        (s.norm.length >= 2 && critNorm.includes(s.norm)) ||
-        (critNorm.length >= 2 && s.norm.includes(critNorm)),
-    );
+    const critWords = tokenizeWords(critNorm);
+    const partialSkill =
+      critWords.length > 0
+        ? candidateSkillsNorm.find((s) => critWords.some((word) => s.words.has(word)))
+        : undefined;
     if (partialSkill) {
       criteria.push({
         criterion,
@@ -388,7 +412,6 @@ export const recruitingScreenRead = defineQuery({
       candidateYearsExperience: row.years_experience ?? null,
       candidateMatchedSkills: row.matched_skills ?? [],
       candidateExpectedWage: row.expected_wage ?? null,
-      candidateNotes: null,
       candidateStage: row.stage,
     });
 
