@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { Fragment, useId, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
-import { JOURNAL_VOUCHER_MAX_LINES, needsParty } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_MAX_LINES, needsParty, vietnamToday } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -17,7 +17,6 @@ import { useFormat } from '../i18n/provider.tsx';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { journalAmount, journalFormProblem, journalLineProblem, journalTotals, journalVoucherProblem } from '../lib/journal-voucher.ts';
-import { localToday } from '../lib/reversal.ts';
 
 interface Line {
   key: string;
@@ -39,7 +38,7 @@ export function JournalVoucherFormPanel({ slug, onClose }: { slug: string; onClo
   const f = useFormat();
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
-  const [date, setDate] = useState(() => localToday());
+  const [date, setDate] = useState(() => vietnamToday());
   const [description, setDescription] = useState('');
   const [lines, setLines] = useState<Line[]>(() => [newLine(), newLine()]);
   const [touched, setTouched] = useState(false);
