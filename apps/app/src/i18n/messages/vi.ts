@@ -26432,6 +26432,7 @@ export const vi = {
         declaration: 'Xem tờ khai thuế GTGT',
         export: 'Xuất bảng kê thuế GTGT',
         ledger_tie: 'Đối chiếu thuế GTGT với sổ cái',
+        offset_check: 'Đối chiếu số dư 133 sau bù trừ với chỉ tiêu [43] của tờ khai',
         payment_mark: 'Đánh dấu đã nộp thuế GTGT',
         period: 'Xem thuế GTGT theo kỳ',
         return_mark: 'Đánh dấu đã nộp tờ khai thuế GTGT',

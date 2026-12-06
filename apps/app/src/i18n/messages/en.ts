@@ -26428,6 +26428,7 @@ export const en = {
         declaration: 'Read the VAT return',
         export: 'Export the VAT listing',
         ledger_tie: 'Tie the VAT to the ledger',
+        offset_check: 'Set 133 after the offset beside [43] of the return',
         payment_mark: 'Mark the VAT as paid',
         period: 'Read the VAT for a period',
         return_mark: 'Mark the VAT return as filed',
