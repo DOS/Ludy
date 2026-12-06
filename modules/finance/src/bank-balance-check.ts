@@ -64,7 +64,7 @@ async function countManualVouchersBatch(
             )
           )
       )::text AS n
-    FROM pg_catalog.unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)`.execute(ctx.trx);
+    FROM unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)`.execute(ctx.trx);
   return new Map(rows.map((r) => [r.bank_account, Number(r.n)]));
 }
 
@@ -82,7 +82,7 @@ async function countDuplicateLinesBatch(
       SELECT
         l.bank_account,
         (pg_catalog.count(*) - 1) AS extra
-      FROM pg_catalog.unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)
+      FROM unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)
       INNER JOIN ludy_finance.bank_line l
         ON l.org_id = ${ctx.orgId}::uuid
        AND l.legal_entity_id = ${legalEntityId}::uuid
@@ -118,7 +118,7 @@ async function countBalanceBreaksBatch(
           PARTITION BY l.bank_account
           ORDER BY l.value_date, l.import_id, l.position, l.id
         ) AS prev_balance
-      FROM pg_catalog.unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)
+      FROM unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)
       INNER JOIN ludy_finance.bank_line l
         ON l.org_id = ${ctx.orgId}::uuid
        AND l.legal_entity_id = ${legalEntityId}::uuid
@@ -177,7 +177,7 @@ export async function bankBalanceChecks(
         ),
         0
       )::text AS ledger_balance
-    FROM pg_catalog.unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)`.execute(ctx.trx);
+    FROM unnest(${accountCodes}::text[], ${asOfDates}::date[]) AS req(bank_account, as_of_date)`.execute(ctx.trx);
 
   const ledgerByAccount = new Map(ledgerRows.map((r) => [r.bank_account, r.ledger_balance]));
 
