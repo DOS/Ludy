@@ -21,7 +21,8 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 const KEYS = ['items', 'month'];
 const ITEM_KEYS = ['count', 'key', 'period'];
-const ITEM_NAMES = ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'lock'];
+// Step 0 (#6712, #6652): `depreciation` joins the checklist count items in Batch 10; allowed here before the item lands so main stays strict and Batch 10 passes `Invariant suite (from base)`.
+const ITEM_NAMES = ['proposals', 'invoices', 'bank', 'marketplace', 'stock', 'vat', 'depreciation', 'lock'];
 // Words and figures planted in the books that must never leave.
 const SECRETS = ['Đề xuất bí mật', 'Ông Nam', 'chuyển khoản bí mật', '500000', 'secret supplier'];
 const DROPPED = ['legalEntityId', 'note', 'text', 'direction'];
