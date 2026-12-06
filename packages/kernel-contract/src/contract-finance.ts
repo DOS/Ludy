@@ -275,6 +275,7 @@ import {
   zYearEnd,
   zYearEndNote,
 } from './finance-year-end.ts';
+import { zFxRevaluation, zFxRevaluationInput } from './finance-fx-revaluation.ts';
 import {
   zExpenseVarianceExplanation,
   zFinanceExpenseVariance,
@@ -987,6 +988,11 @@ export const financeContractParts = {
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
   // each return from the tax calendar; explain is the finance coworker's short note ordering the open items, asked of the model outside any transaction from which items are open (no count,
   // no date) and refused when it states a number, a date, a link, a promise, a done step, advice to move money or a certainty (ai says why there is none).
+  // The year-end revaluation worksheet of foreign-currency balances (#6896, slice 1), read only: for a reporting date, the open foreign-currency invoices and the balances the user typed, set at the rate typed per
+  // currency, with the difference and where it goes under the entity's regime. Nothing is posted or stored; the rates, the bank and the typed rows travel with the ask.
+  financeFxRevaluation: {
+    get: oc.input(zFxRevaluationInput).output(zFxRevaluation),
+  },
   financeYearEnd: {
     get: oc.input(zFinanceYearEndInput).output(zYearEnd),
     explain: oc.input(zFinanceYearEndExplainAsk).output(zYearEndNote),

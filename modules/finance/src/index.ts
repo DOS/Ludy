@@ -58,6 +58,7 @@ import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financeYearEndQuery } from './year-end.ts';
+import { financeFxRevaluationQuery } from './fx-revaluation.ts';
 import { financeExpenseVarianceQuery } from './expense-variance.ts';
 import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entries.ts';
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';
@@ -405,6 +406,7 @@ export const financeQueries = [
   financeHomeMoneyQuery,
   financeMonthCloseQuery,
   financeYearEndQuery,
+  financeFxRevaluationQuery,
   financeExpenseVarianceQuery,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
