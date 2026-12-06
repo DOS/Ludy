@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The household books screen (#2517), rendered on the server with the API's answers seeded in the cache: the profile with its books and the notice that the rules wait for the accountant, the
 // S1a table with its total only for a method that keeps S1a, the profile button for owners and admins only, the empty state with no household entity, and the quarterly worksheet 01/CNKD (#2518)
-// only for the percentage method: its provisional label while a rule is unconfirmed (on every figure that depends on a rule, the Excel still offered), the totals held back while revenue has no trade, the split inputs of a household with several trades.
+// for the percentage method and, with its provisional PIT held, the income method (#6784): its provisional label while a rule is unconfirmed (on every figure that depends on a rule, the Excel still offered), the totals held back while revenue has no trade, the split inputs of a household with several trades.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -261,15 +261,74 @@ describe('the household books screen (#2517)', () => {
       expect(html).not.toContain('data-testid="household-cnkd-split-invalid"');
     });
 
-    it('shows no worksheet for group 1 or the income method, and every role reads it', () => {
+    it('shows no worksheet for group 1, and every role reads it', () => {
       expect(page('owner')).not.toContain('data-testid="household-cnkd"');
-      cache.current.clear();
-      const income = profile({ profile: { effectiveFrom: '2026-01-01', taxGroup: 3, pitMethod: 'income', trades: ['goods'], einvoiceRegistered: false, representativeName: null, vatCutEligible: null }, books: [] });
-      expect(page('owner', { profile: income })).not.toContain('data-testid="household-cnkd"');
       for (const role of ['admin', 'member', 'viewer'] as const) {
         cache.current.clear();
         expect(page(role, { profile: percentage() })).toContain('data-testid="household-cnkd"');
       }
+    });
+
+    // The income method files the same quarterly return (#6784): VAT per trade, no PIT columns, the provisional PIT held with its reason and its unconfirmed rule, and no Excel.
+    describe('on the income method', () => {
+      const income = () =>
+        profile({ profile: { effectiveFrom: '2026-01-01', taxGroup: 3, pitMethod: 'income', trades: ['goods'], einvoiceRegistered: false, representativeName: null, vatCutEligible: null }, books: [] });
+      const sheet = () =>
+        cnkd({
+          method: 'income',
+          pitHeld: true,
+          lines: [{ trade: 'goods', revenue: '1600000', vatPercent: '1', pitPercent: '0', vat: '16000', pit: '0' }],
+          totals: { revenue: '1600000', vat: '16000', pit: '0', tax: '16000' },
+          exempt: null,
+          due: null,
+          overpaid: null,
+          unconfirmed: [
+            { kind: 'form', key: '01/CNKD 2026.1', effectiveFrom: '2026-01-01' },
+            { kind: 'rate', key: 'goods', effectiveFrom: '2026-01-01' },
+            { kind: 'rule', key: 'income_method_provisional_pit', effectiveFrom: '2026-01-01' },
+          ],
+        });
+
+      it('shows the worksheet with the VAT, the held provisional PIT and its unconfirmed rule, and no PIT column or Excel', () => {
+        const html = page('owner', { profile: income(), cnkd: sheet() });
+        expect(html).toContain('data-testid="household-cnkd"');
+        expect(html).toContain('data-testid="household-cnkd-pit-held"');
+        expect(html).toContain('The provisional personal income tax of this quarter is held');
+        expect(html).toContain('The formula of the provisional personal income tax of the income method');
+        expect(html).toContain('Waiting for the personal income tax');
+        expect(html).toContain('VAT by percentage on the revenue of the period');
+        expect(html).not.toContain('Personal income tax %');
+        expect(html).toMatch(DOWNLOAD_DISABLED);
+        // The percentage worksheet has none of these.
+        cache.current.clear();
+        const percentageHtml = page('owner', { profile: percentage() });
+        expect(percentageHtml).toContain('Personal income tax %');
+        expect(percentageHtml).not.toContain('data-testid="household-cnkd-pit-held"');
+        expect(percentageHtml).not.toMatch(DOWNLOAD_DISABLED);
+      });
+
+      it('follows the sheet of the quarter, not the method of today: a quarter before a change of method keeps its own columns and its own Excel button', () => {
+        // Income today, a percentage sheet for a past quarter: the PIT columns and the file stay.
+        const past = page('owner', { profile: income(), cnkd: cnkd() });
+        expect(past).toContain('Personal income tax %');
+        expect(past).not.toMatch(DOWNLOAD_DISABLED);
+        expect(past).not.toContain('data-testid="household-cnkd-pit-held"');
+        // The hint follows the sheet too.
+        expect(past).toContain('VAT and personal income tax by the percentages in force');
+        // Percentage today, an income sheet for a past quarter: no PIT columns, the held notice, no file.
+        cache.current.clear();
+        const other = page('owner', { profile: percentage(), cnkd: sheet() });
+        expect(other).not.toContain('Personal income tax %');
+        expect(other).toContain('data-testid="household-cnkd-pit-held"');
+        expect(other).toMatch(DOWNLOAD_DISABLED);
+        expect(other).toContain('is not worked out here yet');
+      });
+
+      it('is in Vietnamese too', () => {
+        const html = page('owner', { profile: income(), cnkd: sheet() }, 'vi');
+        expect(html).toContain('Thuế thu nhập cá nhân tạm nộp của quý này đang được giữ lại');
+        expect(html).toContain('Chờ thuế thu nhập cá nhân');
+      });
     });
 
     it('is in Vietnamese too', () => {

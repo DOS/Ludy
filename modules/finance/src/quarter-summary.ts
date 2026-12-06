@@ -97,13 +97,15 @@ async function vatOf(ctx: QueryContext, entity: string, quarter: string): Promis
   return { output: canonical(output), input: canonical(input), difference: canonical(output.minus(input)), filed: report.filed !== null };
 }
 
-// A household's tax for the quarter, from its 01/CNKD worksheet. A refusal of the worksheet (a group that files no quarterly return, the income method, a profile that changes inside the quarter, a rate not set, a window too large) is
+// A household's tax for the quarter, from its 01/CNKD worksheet. A refusal of the worksheet (a group that files no quarterly return, a profile that changes inside the quarter, a rate not set, a window too large) is
 // the state `not_required`, never an error of the card.
 async function householdTaxOf(ctx: QueryContext, entity: string, period: LedgerPeriod): Promise<QuarterSummaryHouseholdTax> {
   const year = Number(period.from.slice(0, 4));
   const quarter = Number(period.period.slice(6)) as 1 | 2 | 3 | 4;
   try {
     const sheet = await householdCnkd.handler(ctx, { legalEntityId: entity, year, quarter });
+    // The income method's sheet holds its provisional PIT (#6784 slice 3): the card has no tax to show for it, as before the sheet existed.
+    if (sheet.pitHeld) return { state: 'not_required', tax: null, due: null, overpaid: null, commentary: false };
     if (sheet.totals === null) return { state: 'held', tax: null, due: null, overpaid: null, commentary: sheet.commentary };
     return { state: 'ready', tax: sheet.totals.tax, due: sheet.due, overpaid: sheet.overpaid, commentary: sheet.commentary };
   } catch (error: unknown) {
