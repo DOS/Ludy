@@ -14679,6 +14679,10 @@ export const en = {
     caldavPassword: 'App password',
     caldavSubmit: 'Connect',
     externalAllowWriteBack: 'Allow writing appointments (connect again)',
+    externalWriteBackTodos: 'Push personal to-do timeblocks to this calendar',
+    externalWriteBackTodosHint: 'Timeblocked personal to-dos sync as busy blocks ("Busy - Personal to-do") to this Google, Microsoft 365, or CalDAV calendar. Turning this off, completing, untimeblocking, or deleting a to-do removes the synced event.',
+    externalTodoWriteBackTitles: 'Show real to-do titles instead of Busy',
+    externalTodoWriteBackTitlesDisclosure: 'Privacy disclosure: external calendars may be visible to workspace colleagues or external invitees. Turn this on only if you agree to expose personal to-do titles on this external calendar.',
     externalReadEvents: 'Let Ludy read the names and times of meetings in my calendar',
     externalReadEventsHint: 'Ludy stores only the title, time, join address and number of invitees of the meetings in your calendar, from yesterday to 7 days ahead. It never stores invitee email addresses, descriptions or attachments. Only you see this list; turning the switch off or disconnecting deletes it at once. It is never sent to AI, and Ludy never joins a meeting or records by itself.',
     externalAllowReadEvents: 'Allow reading meetings (connect again)',
@@ -24322,6 +24326,7 @@ export const en = {
       CALENDAR_NOT_FOUND: 'This connected calendar was not found',
       CALENDAR_DISCONNECT_PENDING: 'The previous calendar connection is still being revoked; try again in a few minutes',
       CALENDAR_SCOPE_MISSING: 'Connect this calendar again and allow writing appointments',
+      CALENDAR_TODO_WRITEBACK_DISABLED: 'Enable pushing personal to-do timeblocks before showing real titles',
       OAUTH_ADMIN_CONSENT_REQUIRED: 'Your Microsoft organization requires an administrator to allow this app first. Ask your Microsoft 365 administrator to allow Ludy to read calendars, then connect again.',
       OAUTH_MEETINGS_ADMIN_CONSENT_REQUIRED: 'Your Microsoft organization requires an administrator to allow this app first. Your Microsoft 365 administrator has to allow Ludy to read Teams meeting recordings (Ludy cannot do this for you), then you connect again.',
       CALENDAR_READ_SCOPE_MISSING: 'Connect this calendar again and allow Ludy to read the names and times of meetings in your calendar',
@@ -28127,6 +28132,9 @@ export const en = {
         reseal: "Re-encrypt an outside calendar's credential",
         write_back: {
           set: 'Turn writing appointments to an outside calendar on or off',
+        },
+        write_back_todos: {
+          set: 'Turn writing to-do timeblocks and titles to an outside calendar on or off',
         },
         writeback_plan: 'Read what has to be written to an outside calendar',
         writeback_connections: 'List the outside calendars that bookings are written to',

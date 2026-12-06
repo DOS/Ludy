@@ -14678,6 +14678,10 @@ export const vi = {
     caldavPassword: 'Mật khẩu ứng dụng',
     caldavSubmit: 'Kết nối',
     externalAllowWriteBack: 'Cho phép ghi lịch hẹn (kết nối lại)',
+    externalWriteBackTodos: 'Đẩy khung giờ việc cần làm sang lịch ngoài',
+    externalWriteBackTodosHint: 'Các việc cá nhân đã xếp khung giờ sẽ đồng bộ thành sự kiện bận ("Bận - Việc cá nhân") sang lịch Google, Microsoft 365 hoặc CalDAV này. Khi bạn tắt công tắc, hoàn thành, bỏ khung giờ hoặc xóa việc, sự kiện trên lịch ngoài sẽ tự xóa.',
+    externalTodoWriteBackTitles: 'Hiển thị tên việc thật thay vì Bận',
+    externalTodoWriteBackTitlesDisclosure: 'Lưu ý quyền riêng tư: lịch ngoài có thể được đồng nghiệp trong không gian làm việc hoặc khách mời bên ngoài nhìn thấy trạng thái và tiêu đề sự kiện. Chỉ bật nếu bạn đồng ý hiển thị tên việc cá nhân sang lịch ngoài.',
     externalReadEvents: 'Cho Ludy đọc tên và giờ cuộc họp trong lịch',
     externalReadEventsHint: 'Ludy chỉ lưu tên, giờ, địa chỉ vào cuộc họp trực tuyến và số người được mời của các cuộc họp trong lịch của bạn, từ hôm qua đến 7 ngày tới. Không lưu địa chỉ email người được mời, phần mô tả hay tệp đính kèm. Chỉ bạn thấy danh sách này; tắt công tắc hoặc ngắt kết nối là xóa ngay. Không gửi cho AI, và Ludy không bao giờ tự vào cuộc họp hay tự ghi âm.',
     externalAllowReadEvents: 'Cho phép đọc cuộc họp (kết nối lại)',
@@ -24326,6 +24330,7 @@ export const vi = {
       CALENDAR_NOT_FOUND: 'Không tìm thấy lịch đã kết nối này',
       CALENDAR_DISCONNECT_PENDING: 'Đang thu hồi kết nối lịch cũ; vui lòng thử lại sau ít phút',
       CALENDAR_SCOPE_MISSING: 'Hãy kết nối lại lịch này và cho phép ghi lịch hẹn',
+      CALENDAR_TODO_WRITEBACK_DISABLED: 'Hãy bật đồng bộ khung giờ việc cá nhân trước khi hiển thị tên việc',
       OAUTH_ADMIN_CONSENT_REQUIRED: 'Tổ chức Microsoft của bạn yêu cầu quản trị viên cho phép ứng dụng này trước. Hãy nhờ quản trị viên Microsoft 365 cho phép Ludy đọc lịch, rồi kết nối lại.',
       OAUTH_MEETINGS_ADMIN_CONSENT_REQUIRED: 'Tổ chức Microsoft của bạn yêu cầu quản trị viên cho phép ứng dụng này trước. Quản trị viên Microsoft 365 của bạn phải cho phép Ludy đọc bản ghi cuộc họp Teams (Ludy không tự làm được việc này), rồi bạn kết nối lại.',
       CALENDAR_READ_SCOPE_MISSING: 'Hãy kết nối lại lịch này và cho phép Ludy đọc tên và giờ cuộc họp trong lịch',
@@ -28131,6 +28136,9 @@ export const vi = {
         reseal: 'Mã hóa lại thông tin đăng nhập của lịch ngoài',
         write_back: {
           set: 'Bật hoặc tắt ghi lịch hẹn vào lịch ngoài',
+        },
+        write_back_todos: {
+          set: 'Bật hoặc tắt đồng bộ khung giờ và tên việc cá nhân sang lịch ngoài',
         },
         writeback_plan: 'Xem việc cần ghi vào lịch ngoài',
         writeback_connections: 'Xem các lịch ngoài được ghi lịch hẹn vào',
