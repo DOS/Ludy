@@ -76,7 +76,7 @@ export function ledgerChoiceOf(key: string, today: Date = new Date(), fiscalYear
   const allowed =
     fiscalYearEndMonth !== undefined
       ? ledgerYearOptions(today, fiscalYearEndMonth)
-      : [today.getFullYear() + 1, ...yearOptions(today)];
+      : [Number(vietnamToday(today).slice(0, 4)) + 1, ...yearOptions(today)];
   return allowed.includes(year) ? { kind: 'year', year, index: 1 } : null;
 }
 
