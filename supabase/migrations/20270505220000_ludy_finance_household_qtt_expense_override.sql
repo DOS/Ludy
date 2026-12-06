@@ -8,7 +8,7 @@
 --   note: optional short human note (up to 500 chars) explaining the decision.
 --   Written only by finance.household.qtt_expense_override (R2, owner and admin, human user actors only, audited). Every member reads, as the QTT worksheet is read. Nothing deletes a row but the org's purge.
 --   The entity of a row is the org's default unless the writer names one (trigger b_legal_entity with legal_entity_fill; the entity never changes after insert), and le_scope narrows reads and writes to the
---   entities the caller may see. Rows go with the org: ludy_kernel.org_purge is restated with the table added in the next file, 20270505210100_ludy_kernel_org_purge_household_qtt_expense_override.sql.
+--   entities the caller may see. Rows go with the org: ludy_kernel.org_purge is restated with the table added in the next file, 20270505230000_ludy_kernel_org_purge_household_qtt_expense_override.sql.
 SET LOCAL lock_timeout = '2s';
 
 CREATE TABLE IF NOT EXISTS ludy_finance.household_qtt_expense_override (
