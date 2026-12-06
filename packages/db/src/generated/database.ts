@@ -5698,6 +5698,18 @@ export interface NotesNotebookTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_notes.todo_feed */
+export interface NotesTodoFeedTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  owner_user_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  include_titles: Generated<boolean>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_notes.todo_list */
 export interface NotesTodoListTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5711,18 +5723,6 @@ export interface NotesTodoListTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-}
-
-/** ludy_notes.todo_feed */
-export interface NotesTodoFeedTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  owner_user_id: ColumnType<string, string, NotGranted>;
-  token_sha256: ColumnType<string, string, NotGranted>;
-  include_titles: Generated<boolean>;
-  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_notes.todo */
