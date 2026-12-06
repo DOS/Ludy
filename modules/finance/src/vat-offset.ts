@@ -4,25 +4,28 @@
 // four-eyes, fresh MFA, period lock, balanced journal) with no database migration, and nothing posts on its own: a person approves the proposal. The same pattern as the 4212 carry (carry-result.ts, #6765).
 // The entry is keyed by `[vat-offset:<period>]` in its description:
 // - vatOffsetVoucherRequest: refuses a period that has not ended, a return not marked filed, balances that leave nothing to offset, and a standing offset voucher or a pending proposal for that period.
-// - refuseSecondVatOffset: one non-reversed offset voucher (or pending proposal) per org, legal entity and period at a time; allowed again after reversing the previous offset voucher (the reversal dated on or before
-//   the period's last day, so the balances through that day see it).
+// - refuseSecondVatOffset: one non-reversed offset voucher (or pending proposal) per org, legal entity and period at a time; allowed again after reversing the previous offset voucher, provided the reversal is dated on
+//   or before the period's last day. A reversal dated after it (VAT_OFFSET_REVERSAL_LATE) is refused for good: the books at the period end would show the first offset and a new one together, a wrong dated report.
 // - An offset is refused while an offset of a LATER period of the entity stands (VAT_OFFSET_LATER_EXISTS): balances are cumulative, so offsetting an earlier period after a later one would take 133 below zero. The
 //   opposite order is safe. The advisory lock is per entity so that this check cannot race.
 // - checkVatOffsetVoucher: at approval, recomputes the expected voucher from the ledger so a stale or hand-made voucher carrying the key is refused.
-import { sql } from 'kysely';
-import { JOURNAL_VOUCHER_KIND, type JournalVoucherProposal, type JournalVoucherRequest, type VatOffsetProposalRequest } from '@ludy/kernel-contract';
-import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import { sql, type RawBuilder } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import { JOURNAL_VOUCHER_KIND, zId, zVatPeriod, type JournalVoucherProposal, type JournalVoucherRequest, type VatOffsetCheck, type VatOffsetProposalRequest } from '@ludy/kernel-contract';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTotal } from './domain/journal-voucher.ts';
 import {
-  VAT_OFFSET_ACCOUNTS,
-  VAT_OFFSET_INPUT_ACCOUNTS,
+  VAT_OFFSET_IMPORT_PREFIX,
+  VAT_OFFSET_INPUT_PREFIX,
   VAT_OFFSET_KEY_PREFIX,
-  VAT_OFFSET_OUTPUT_ACCOUNTS,
+  VAT_OFFSET_OUTPUT_PREFIX,
   isVatOffsetVoucher,
   parseVatOffsetKey,
   vatOffsetDescription,
   vatOffsetKey,
-  vatOffsetLines,
+  vatOffsetPlan,
   type VatOffsetBalance,
   type VatOffsetExpected,
 } from './domain/vat-offset.ts';
@@ -37,8 +40,10 @@ export interface StandingVatOffsetEntry {
   entryDate: string;
 }
 
-// The balances of 133 and 3331 of one legal entity through a date, every entry and reversal included, as the trial balance reads them.
+// The balances of the input accounts (133 and everything under it) and the output accounts (3331 and everything under it, never 33312) of one legal entity through a date, as the trial balance reads them (every
+// entry and reversal dated on or before it).
 export async function vatOffsetBalances(ctx: Ctx, legalEntityId: string, through: string): Promise<VatOffsetBalance[]> {
+  const vatAccount = sql<boolean>`(l.account_code LIKE ${`${VAT_OFFSET_INPUT_PREFIX}%`} OR (l.account_code LIKE ${`${VAT_OFFSET_OUTPUT_PREFIX}%`} AND l.account_code NOT LIKE ${`${VAT_OFFSET_IMPORT_PREFIX}%`}))`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
@@ -46,25 +51,44 @@ export async function vatOffsetBalances(ctx: Ctx, legalEntityId: string, through
     .select((eb) => [eb.fn.sum<string>('l.debit').as('debit'), eb.fn.sum<string>('l.credit').as('credit')])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
-    .where('l.account_code', 'in', [...VAT_OFFSET_ACCOUNTS])
+    .where(vatAccount)
     .where('j.entry_date', '<=', through)
     .groupBy('l.account_code')
     .execute();
   return rows.map((r) => ({ accountCode: r.account_code, debit: r.debit ?? '0', credit: r.credit ?? '0' }));
 }
 
-// Whether the latest mark of the period's return, by this legal entity, is "filed" (a withdrawn mark counts as none).
-export async function isVatReturnFiled(ctx: Ctx, legalEntityId: string, period: string): Promise<boolean> {
+// The latest mark of the period's return by this legal entity when it is "filed" (a withdrawn mark counts as none), with the figure the return carries out ([43]).
+async function filedReturn(ctx: Ctx, legalEntityId: string, period: string): Promise<{ carriedOut: string } | null> {
   const row = await ctx.trx
     .selectFrom('ludy_finance.vat_return_filed')
-    .select(['status', 'source'])
+    .select(['status', 'source', 'carried_out_amount'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('period', '=', period)
     .orderBy('created_at', 'desc')
     .orderBy('id', 'desc')
     .executeTakeFirst();
-  return row?.status === 'filed' && (row.source === 'entered' || row.source === 'computed');
+  if (row?.status !== 'filed' || (row.source !== 'entered' && row.source !== 'computed')) return null;
+  return { carriedOut: money(row.carried_out_amount ?? '0').toFixed(0) };
+}
+
+// An offset entry of this period that was reversed by an entry dated after the period's last day: the reversal is a real entry of its own date, so the books at the period end still hold the offset, and a new one
+// would sit beside it in every dated report until then.
+async function lateReversalOfOffset(ctx: Ctx, legalEntityId: string, period: string, through: string): Promise<string | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_finance.journal_entry as e')
+    .innerJoin('ludy_finance.journal_entry as r', (join) => join.onRef('r.org_id', '=', 'e.org_id').onRef('r.reverses_entry_id', '=', 'e.id'))
+    .select('r.entry_date')
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.legal_entity_id', '=', legalEntityId)
+    .where('e.source_type', '=', JOURNAL_VOUCHER_SOURCE)
+    .where('e.reverses_entry_id', 'is', null)
+    .where(sql<boolean>`pg_catalog.strpos(e.description, ${vatOffsetKey(period)}) > 0`)
+    .where('r.entry_date', '>', through)
+    .orderBy('r.entry_date')
+    .executeTakeFirst();
+  return row ? String(row.entry_date).slice(0, 10) : null;
 }
 
 // Non-reversed offset entries of one entity dated after `through`, whatever their period: an offset of a later period that stands.
@@ -87,8 +111,10 @@ async function laterVatOffsetEntry(ctx: Ctx, legalEntityId: string, through: str
 
 // Non-reversed offset entries of one entity and period: original voucher entries carrying the key and touching both an output and an input VAT account.
 export async function standingVatOffsetEntries(ctx: Ctx, legalEntityId: string, period: string): Promise<StandingVatOffsetEntry[]> {
-  const touches = (alias: string, accounts: readonly string[]) =>
-    sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line ${sql.raw(alias)} WHERE ${sql.ref(`${alias}.org_id`)} = e.org_id AND ${sql.ref(`${alias}.entry_id`)} = e.id AND ${sql.ref(`${alias}.account_code`)} IN (${sql.join(accounts)}))`;
+  const touches = (alias: string, accounts: RawBuilder<boolean>) =>
+    sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line ${sql.raw(alias)} WHERE ${sql.ref(`${alias}.org_id`)} = e.org_id AND ${sql.ref(`${alias}.entry_id`)} = e.id AND ${accounts})`;
+  const outputSide = sql<boolean>`(b.account_code LIKE ${`${VAT_OFFSET_OUTPUT_PREFIX}%`} AND b.account_code NOT LIKE ${`${VAT_OFFSET_IMPORT_PREFIX}%`})`;
+  const inputSide = sql<boolean>`a.account_code LIKE ${`${VAT_OFFSET_INPUT_PREFIX}%`}`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_entry as e')
     .select(['e.id', 'e.entry_date'])
@@ -98,8 +124,8 @@ export async function standingVatOffsetEntries(ctx: Ctx, legalEntityId: string, 
     .where('e.reverses_entry_id', 'is', null)
     .where(sql<boolean>`pg_catalog.strpos(e.description, ${vatOffsetKey(period)}) > 0`)
     .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`)
-    .where(touches('a', VAT_OFFSET_OUTPUT_ACCOUNTS))
-    .where(touches('b', VAT_OFFSET_INPUT_ACCOUNTS))
+    .where(touches('a', inputSide))
+    .where(touches('b', outputSide))
     .orderBy('e.entry_date')
     .orderBy('e.id')
     .execute();
@@ -158,6 +184,15 @@ async function vatOffsetExpected(ctx: Ctx, legalEntityId: string, period: string
   if (bounds.to >= today) {
     throw new DomainError('VAT_OFFSET_PERIOD_OPEN', 422, `Kỳ ${period} chưa kết thúc nên chưa bù trừ thuế GTGT được`);
   }
+  const lateReversal = await lateReversalOfOffset(ctx, legalEntityId, period, bounds.to);
+  if (lateReversal) {
+    throw new DomainError(
+      'VAT_OFFSET_REVERSAL_LATE',
+      409,
+      `Bút toán bù trừ thuế GTGT kỳ ${period} đã bị đảo bằng bút toán ngày ${lateReversal}, sau ngày cuối kỳ ${bounds.to}, nên sổ cuối kỳ vẫn còn bút toán đó và không lập lại bằng đề xuất này được; hãy lập phiếu kế toán tay (một bút toán đảo không đảo lại được), và lần sau hãy ghi ngày đảo không muộn hơn ${bounds.to}`,
+      { entryDate: lateReversal, periodEnd: bounds.to },
+    );
+  }
   const later = await laterVatOffsetEntry(ctx, legalEntityId, bounds.to);
   if (later) {
     throw new DomainError(
@@ -167,10 +202,10 @@ async function vatOffsetExpected(ctx: Ctx, legalEntityId: string, period: string
       { entryId: later.entryId },
     );
   }
-  if (!(await isVatReturnFiled(ctx, legalEntityId, period))) {
+  if (!(await filedReturn(ctx, legalEntityId, period))) {
     throw new DomainError('VAT_OFFSET_NOT_FILED', 409, `Tờ khai thuế GTGT kỳ ${period} chưa đánh dấu đã nộp; hãy đánh dấu đã nộp rồi mới bù trừ`);
   }
-  const lines = vatOffsetLines(await vatOffsetBalances(ctx, legalEntityId, bounds.to));
+  const { lines } = vatOffsetPlan(await vatOffsetBalances(ctx, legalEntityId, bounds.to));
   if (lines.length === 0) {
     throw new DomainError('VAT_OFFSET_ZERO', 422, `Tại cuối kỳ ${period}, tài khoản 133 hoặc 3331 không có số dư để bù trừ`);
   }
@@ -190,6 +225,9 @@ export async function vatOffsetVoucherRequest(ctx: QueryContext, request: VatOff
   };
 }
 
+// Run inside the approving transaction (kernel.proposal.approve), after the books' share lock and the entity's offset lock, so the balances are read as the approval commits them. Under READ COMMITTED an entry
+// committed inside the period by another session between this read and the commit is not seen (the same gap as the 4212 carry); the period is filed, so it is unlikely, and closing it would mean a lock on every
+// posting to 133 and 3331 or a stronger isolation level, which is shared core and not changed here (#6838 item 5).
 export async function checkVatOffsetVoucher(ctx: QueryContext, payload: JournalVoucherProposal): Promise<void> {
   const period = parseVatOffsetKey(payload.description);
   if (period === null) return;
@@ -200,3 +238,27 @@ export async function checkVatOffsetVoucher(ctx: QueryContext, payload: JournalV
   const expected = await vatOffsetExpected(ctx, payload.legalEntityId, period);
   if (!isVatOffsetVoucher(payload, expected)) throw stale();
 }
+
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+
+// The tag is reserved: only the offset proposal above writes it. A hand-made voucher that carries it is refused when it is asked for (and again at approval, by checkVatOffsetVoucher), so it cannot sit in the Inbox and
+// block the real request with VAT_OFFSET_PENDING.
+export const vatOffsetKeyReserved = () =>
+  new DomainError('VAT_OFFSET_KEY_RESERVED', 422, 'Nhãn [vat-offset:kỳ] chỉ do đề xuất bù trừ thuế GTGT tạo ra; hãy dùng đề xuất đó thay vì tự gõ nhãn');
+
+// What the offset leaves on 133 beside what the filed return carries out ([43]): the two should be the same figure, and a difference is a warning for the accountant, not an error (the amount rule is not changed by it).
+// Read only, answered with the balances through the period's last day; 133 after the offset is what 133 holds once the offset is made, or what it holds now when it is already made.
+export async function vatOffsetCheck(ctx: QueryContext, legalEntityId: string, period: string): Promise<VatOffsetCheck> {
+  const bounds = vatPeriod(period);
+  const filed = await filedReturn(ctx, legalEntityId, period);
+  const plan = vatOffsetPlan(await vatOffsetBalances(ctx, legalEntityId, bounds.to));
+  const carriedOut = filed?.carriedOut ?? null;
+  return { period, filed: filed !== null, offset: plan.amount, inputAfter: plan.inputAfter, carriedOut, differs: carriedOut !== null && money(plan.inputAfter).toFixed(0) !== carriedOut };
+}
+
+export const vatOffsetCheckQuery = defineQuery({
+  name: 'finance.vat.offset_check',
+  input: z.object({ period: zVatPeriod, legalEntityId: zId.optional() }),
+  access: ALL,
+  handler: async (ctx, input): Promise<VatOffsetCheck> => vatOffsetCheck(ctx, await resolveLegalEntity(ctx, input.legalEntityId), input.period),
+});

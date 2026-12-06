@@ -62,6 +62,20 @@ export function outperformance(post: Readonly<Record<string, number>>, earlier: 
 }
 
 /**
+ * How many times the channel's usual engagement the post reached, with no threshold: the same measure as outperformance (the post's engagement over the median of the
+ * channel's earlier posts with counts, the first OUTPERFORM_HISTORY of them), or null when there is no usual to compare with (fewer than OUTPERFORM_MIN_HISTORY earlier posts with
+ * counts, or a usual of 0) or the post has no counts. An automatic Boost rule weighs it against its own threshold (#6539).
+ */
+export function outperformRatio(post: Readonly<Record<string, number>>, earlier: readonly Readonly<Record<string, number>>[]): number | null {
+  if (Object.keys(post).length === 0) return null;
+  const history = earlier.filter((m) => Object.keys(m).length > 0).slice(0, OUTPERFORM_HISTORY);
+  if (history.length < OUTPERFORM_MIN_HISTORY) return null;
+  const usual = median(history.map(engagementOf));
+  if (!(usual > 0)) return null;
+  return engagementOf(post) / usual;
+}
+
+/**
  * A ratio as a notice names it: one decimal at most, rounded down (2.46 is "2.4", 2.0 is "2"), so it never claims more
  * than the counts show; capped at OUTPERFORM_RATIO_CAP.
  */
