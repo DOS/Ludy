@@ -159,6 +159,28 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
       `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, tainted) VALUES ($1, $2, $3, 'comment_thread', 1, 'in', now() - interval '1 hour', now() - interval '1 hour', 'contact', $4, true)`,
       [o.orgId, reviewId, gbpChannel, `[5/5 sao] ${CANARY} đánh giá rất tốt`],
     );
+    // Seed a quiet past customer (won deal, last contact > 60 days ago, active email thread) with canary text
+    // to pin `quietCustomers` projection keys and zero text leakage (#6831).
+    const wonStage = (await rows<{ id: string }>("SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 AND kind = 'won' LIMIT 1", [o.orgId]))[0]?.id;
+    const quietParty = (await rows<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, email) VALUES ($1, $2, 'organization', $3) RETURNING id", [o.orgId, `Khách cũ ${CANARY}`, 'quiet-canary@reach.test']))[0]?.id;
+    const quietDeal = (await rt.execute<Deal>('crm.deal.create', { partyId: quietParty, title: `Hợp đồng cũ ${CANARY}`, amount: '25000000', expectedClose: null }, { actor: asUser(o.owner), orgId: o.orgId })).id;
+    await rows(`UPDATE ludy_crm.deal SET stage_id = $3, closed_at = now() - interval '75 days' WHERE org_id = $1 AND id = $2`, [o.orgId, quietDeal, wonStage]);
+    const emailChannel = randomUUID();
+    const quietIdentity = randomUUID();
+    const quietConv = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by) VALUES ($1, $2, 'email', 'inbox', 'Email', 'active', $3)`,
+      [o.orgId, emailChannel, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id) VALUES ($1, $2, 'email', 'quiet-canary@reach.test', $3, $4)`,
+      [o.orgId, quietIdentity, CANARY, quietParty],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, last_seq, last_inbound_at, last_message_at, opened_at, subject)
+       VALUES ($1, $2, $3, 'email', $4, $5, $6, 'resolved', 1, now() - interval '70 days', now() - interval '70 days', now() - interval '75 days', $7)`,
+      [o.orgId, quietConv, emailChannel, `email-thread-${quietConv}`, quietIdentity, quietParty, `Chủ đề ${CANARY}`],
+    );
     const grantId = await o.grant(SCOPES);
     const conversations = await worker.query<EngageWakeConversations>('kernel.wake.conversations', { unansweredHours: 4, replyWindowHours: 3 }, { actor: o.actor(grantId), orgId: o.orgId });
     const crm = await worker.query<EngageWakeCrm>('crm.wake.facts', {}, { actor: o.actor(grantId), orgId: o.orgId });
@@ -169,7 +191,10 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
     for (const r of conversations.reviews) expect(Object.keys(r).sort()).toEqual(['id', 'since']);
     expect(crm.quoteSteps).toHaveLength(1);
     for (const r of crm.quoteSteps) expect(Object.keys(r).sort()).toEqual(['currency', 'dealAmount', 'dealId', 'sinceOn', 'stepId']);
+    expect(crm.quietCustomers).toHaveLength(1);
+    expect(crm.quietCustomers[0]).toMatchObject({ partyId: quietParty, dealId: quietDeal, conversationId: quietConv, channel: 'email' });
+    for (const r of crm.quietCustomers) expect(Object.keys(r).sort()).toEqual(['channel', 'conversationId', 'dealId', 'lastContactOn', 'partyId']);
     const text = JSON.stringify([conversations, crm]);
-    for (const word of [CANARY, 'Canary', 'BG-2026', 'Hợp đồng', 'cần báo giá']) expect(text).not.toContain(word);
+    for (const word of [CANARY, 'Canary', 'BG-2026', 'Hợp đồng', 'cần báo giá', 'quiet-canary', 'Chủ đề']) expect(text).not.toContain(word);
   });
 });

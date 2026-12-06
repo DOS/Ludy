@@ -4,11 +4,12 @@
 // everyone's. Done and snooze (3, 7 or 14 days) are one click each, for one step or for up to 20 picked at once, which is one action. A viewer reads
 // and marks nothing. A step closes by itself when its deal is edited, moved or closed.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { NEXT_STEP_BULK_MAX, NEXT_STEP_SNOOZE_DAYS, type NextStep, type NextStepCursor, type NextStepSnoozeDays } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -69,7 +70,7 @@ function Row({ step, canEdit, picked, busy, onPick, onDone, onSnooze }: { step: 
   );
 }
 
-export function DealNextSteps({ canEdit }: { canEdit: boolean }) {
+export function DealNextSteps({ canEdit, slug }: { canEdit: boolean; slug: string }) {
   const t = useTranslations('deals.nextSteps');
   const [scope, setScope] = useState<Scope>('mine');
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
@@ -214,6 +215,80 @@ export function DealNextSteps({ canEdit }: { canEdit: boolean }) {
             </Button>
           )}
         </>
+      )}
+      <QuietCustomersSection slug={slug} />
+    </section>
+  );
+}
+
+// Quiet past customers (won deal, 60+ days without contact, active email or Telegram thread, not opted out; #6831).
+// Works with AI off so a person can review and open each thread directly; when Dy is connected, Dy wakes once per
+// window per customer and proposes a one-to-one check-in reply for a person to approve.
+function QuietCustomersSection({ slug }: { slug: string }) {
+  const t = useTranslations('deals.quietCustomers');
+  const { locale } = useLocaleSetting();
+  const quiet = useQuery(orpc.crm.nextSteps.quietCustomers.queryOptions({ input: {} }));
+  const rows = quiet.data?.items ?? [];
+  const days = quiet.data?.thresholdDays ?? 60;
+
+  return (
+    <section className="space-y-3 border-t border-border pt-4" aria-labelledby="quiet-customers-title" data-testid="quiet-customers">
+      <div>
+        <h3 id="quiet-customers-title" className="text-base font-semibold text-foreground">
+          {t('title')}
+        </h3>
+        <p className="text-sm text-muted-foreground">{t('subtitle', { days: String(days) })}</p>
+      </div>
+      {quiet.error !== null && <ErrorText>{errorMessage(quiet.error)}</ErrorText>}
+      {quiet.isPending ? (
+        <p className="text-sm text-muted-foreground">{t('loading')}</p>
+      ) : rows.length === 0 ? (
+        <Empty title={t('empty')} hint={t('emptyHint', { days: String(days) })} />
+      ) : (
+        <ul className="space-y-2" aria-label={t('title')}>
+          {rows.map((item) => (
+            <li
+              key={item.partyId}
+              data-testid="quiet-customer-row"
+              data-party-id={item.partyId}
+              data-channel={item.channel}
+              className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-card p-3 text-sm"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {item.partyName}{' '}
+                  <Badge variant="outline">{t(item.channel === 'email' ? 'channelEmail' : 'channelTelegram')}</Badge>
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {item.dealTitle} · <span className="tabular-nums">{formatMoney(item.dealAmount, locale, item.dealCurrency)}</span> · {t('wonOn', { date: formatDate(item.wonOn, locale) })}
+                </p>
+                <p className="text-xs text-foreground">
+                  {t('lastContact', { date: formatDate(item.lastContactOn, locale), days: String(item.daysQuiet) })}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  to="/o/$slug/social/inbox"
+                  params={{ slug }}
+                  search={{ c: item.conversationId }}
+                  className={buttonVariants({ variant: 'outline', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
+                  data-testid="quiet-customer-thread-link"
+                >
+                  {t('openThread')}
+                </Link>
+                <Link
+                  to="/o/$slug/deals"
+                  params={{ slug }}
+                  search={{ deal: item.dealId }}
+                  className={buttonVariants({ variant: 'ghost', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
+                  data-testid="quiet-customer-deal-link"
+                >
+                  {t('openDeal')}
+                </Link>
+              </div>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

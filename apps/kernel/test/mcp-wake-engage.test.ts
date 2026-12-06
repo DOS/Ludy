@@ -40,13 +40,20 @@ describe('Engage wake feed helpers', () => {
     }
   });
 
-  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow', () => {
-    const [step, deal, booking] = [randomUUID(), randomUUID(), randomUUID()];
-    const items = crmItems({ quoteSteps: [{ stepId: step, dealId: deal, sinceOn: '2026-11-14', dealAmount: '15000000.00', currency: 'VND' }], bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }] });
+  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow, and a quiet past customer', () => {
+    const [step, deal, booking, party, quietDeal, conv] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmItems({
+      quoteSteps: [{ stepId: step, dealId: deal, sinceOn: '2026-11-14', dealAmount: '15000000.00', currency: 'VND' }],
+      bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }],
+      quietCustomers: [{ partyId: party, dealId: quietDeal, conversationId: conv, channel: 'email', lastContactOn: '2026-09-10' }],
+    });
     expect(items.map((i) => i.data)).toEqual([
       { deal_id: deal, next_step_id: step, since: '2026-11-14', deal_amount: '15000000', currency: 'vnd' },
       { booking_id: booking, on: '2026-11-20' },
+      { party_id: party, deal_id: quietDeal, conversation_id: conv, channel: 'email', last_contact_on: '2026-09-10' },
     ]);
+    expect(items[2]?.type).toBe('engage.customer_quiet');
+    expect(items[2]?.key).toBe(`engage_customer_quiet:${party}:2026-09-10`);
     for (const i of items) {
       expect(i.key).toMatch(KEY);
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();

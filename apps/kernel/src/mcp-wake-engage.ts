@@ -66,6 +66,18 @@ export function crmItems(read: EngageWakeCrm): LineWakeItem[] {
     if (dealAmount !== null) out.push(item('engage.quote_unanswered', s.stepId, s.sinceOn, { deal_id: s.dealId, next_step_id: s.stepId, since: s.sinceOn, deal_amount: dealAmount, currency: currencyWord(s.currency) }));
   }
   for (const b of read.bookingsTomorrow) out.push(item('engage.booking_tomorrow', b.bookingId, b.on, { booking_id: b.bookingId, on: b.on }));
+  for (const q of read.quietCustomers) {
+    // Keyed by (partyId, lastContactOn) so each quiet customer wakes Dy at most once per 60-day quiet window (#6831).
+    out.push(
+      item('engage.customer_quiet', q.partyId, q.lastContactOn, {
+        party_id: q.partyId,
+        deal_id: q.dealId,
+        conversation_id: q.conversationId,
+        channel: q.channel,
+        last_contact_on: q.lastContactOn,
+      }),
+    );
+  }
   return out;
 }
 
@@ -143,7 +155,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 
 export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'social.post_comment_new', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'social.post_comment_new', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -184,8 +196,15 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
             const parsed = zEngageWakeCrm.safeParse(raw);
             return parsed.success ? parsed.data : null;
           },
-          (pages) => ({ quoteSteps: pages.flatMap((p) => p.quoteSteps), bookingsTomorrow: pages.flatMap((p) => p.bookingsTomorrow) }),
-          (p) => p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX || p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX,
+          (pages) => ({
+            quoteSteps: pages.flatMap((p) => p.quoteSteps),
+            bookingsTomorrow: pages.flatMap((p) => p.bookingsTomorrow),
+            quietCustomers: pages.flatMap((p) => p.quietCustomers),
+          }),
+          (p) =>
+            p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX ||
+            p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX ||
+            p.quietCustomers.length >= ENGAGE_WAKE_ROWS_MAX,
         );
         if (crm) out.push(...crmItems(crm));
       }
