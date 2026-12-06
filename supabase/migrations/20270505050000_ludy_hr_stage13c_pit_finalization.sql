@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS ludy_hr.pit_finalization_item (
     REFERENCES ludy_hr.payroll_employee (org_id, legal_entity_id, id)
 );
 
+CREATE INDEX IF NOT EXISTS pit_finalization_item_emp_fk_idx
+  ON ludy_hr.pit_finalization_item (org_id, legal_entity_id, employee_id);
+
 CREATE INDEX IF NOT EXISTS pit_finalization_item_year_status_idx
   ON ludy_hr.pit_finalization_item (org_id, legal_entity_id, tax_year, authorization_status);
 

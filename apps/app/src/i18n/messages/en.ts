@@ -17371,6 +17371,7 @@ export const en = {
       hr_recognition_discipline_summary: 'Drafting neutral recognition notes or Arts. 122-126 discipline procedural checklists under P1 pseudonymized aliases',
       hr_approval_triage: 'Grouping clean operational HR requests vs items needing manual inspection under E1..En aliases (never auto-approves)',
       hr_candidate_email_draft: 'Drafting recruiting candidate email templates (interview invite, rejection thank-you, offer letter) using PII-free placeholders',
+      hr_pit_finalization_summary: 'Summarizing annual PIT 08/UQ-QTT-TNCN authorization and 03/TNCN readiness using E1..En aliases only (zero VND amounts or tax IDs)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -23486,6 +23487,9 @@ export const en = {
       HR_PROFILE_CHANGE_INVALID_STATE: 'The current state of this profile change request does not allow this action',
       HR_EMPLOYMENT_LETTER_NOT_FOUND: 'Employment verification letter request not found',
       HR_EMPLOYMENT_LETTER_INVALID_STATE: 'The current state of this verification letter request does not allow this action',
+      HR_EMPLOYEE_INACTIVE: 'Only active employees can submit an annual PIT single-income attestation',
+      HR_PIT_FINALIZATION_NOT_FOUND: 'Annual PIT finalization checklist record not found',
+      HR_PIT_FINALIZATION_INVALID_STATE: 'The current state of this PIT finalization record does not allow this action',
       HR_APPROVAL_BATCH_FORBIDDEN_KIND: 'Cannot batch-approve salary advances, payouts, payroll, discipline, or MFA bank account changes',
       HR_APPROVAL_DELEGATION_NOT_FOUND: 'Approval delegation not found',
       HR_APPROVAL_DELEGATION_SELF: 'You cannot delegate approvals to yourself',
@@ -26353,6 +26357,20 @@ export const en = {
         list: 'List employee employment and income verification letter requests',
         pdf: 'Render the bilingual PDF for an approved employment or income verification letter',
       },
+      declarations: {
+        pit_authorization: {
+          attach_envelope: 'Link a Ludy Sign envelope for an employee 08/UQ-QTT-TNCN PIT authorization',
+          pdf: 'Render the 08/UQ-QTT-TNCN PIT finalization authorization PDF',
+        },
+        pit_finalization: {
+          ai_audit: 'Record a Ly annual PIT finalization summary run (counts only, zero employee PII)',
+          ai_source: 'Read pseudonymized E1..En annual PIT finalization readiness facts for Ly',
+          list: 'List the annual PIT finalization checklist and 08/UQ-QTT-TNCN / 03/TNCN status',
+          sync: 'Sync and classify annual PIT finalization authorization eligibility for employees',
+          sync_sign: 'Sync completed or declined Ludy Sign 08/UQ-QTT-TNCN envelopes into employee PIT authorizations',
+          update: 'Update PIT finalization eligibility, authorization confirmation, or 03/TNCN certificate issuance',
+        },
+      },
       approvals: {
         batch_decide: 'Batch-approve or reject eligible clean operational HR requests',
         delegation: {
@@ -26504,6 +26522,10 @@ export const en = {
           cancel: 'Cancel your own pending employment or income verification letter request',
           list: 'View your own employment and income verification letter requests',
           submit: 'Submit a new request for an employment or income verification letter',
+        },
+        pit_authorization: {
+          get: 'View your own annual PIT single-income attestation and 08/UQ-QTT-TNCN authorization status',
+          submit: 'Submit or update your own single-income attestation for 08/UQ-QTT-TNCN finalization',
         },
         onboarding: {
           cancel: 'Cancel your own pending onboarding confirmation',

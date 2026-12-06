@@ -313,6 +313,14 @@ export async function summarizePitFinalization(
     erased: item.erased,
   }));
 
+  const rawText = [
+    input.todayVn,
+    ...input.items.slice(0, 60).flatMap((item) => [item.alias, item.eligibilityStatus, item.authorizationStatus]),
+  ].join('\n');
+  if (forbidden.length > 0 && findForbiddenLeaks(rawText, forbidden).length > 0) {
+    throw new PayrollPromptLeakError();
+  }
+
   const prompt = buildPitFinalizationPrompt(input, sanitizedItems);
   if (forbidden.length > 0) {
     const skeleton = buildPitFinalizationPrompt({ ...input, items: [] }, []);
@@ -329,6 +337,7 @@ export async function summarizePitFinalization(
       prompt,
     });
   } catch (error: unknown) {
+    if (error instanceof PayrollPromptLeakError) throw error;
     const reason = classifyProviderCatch(error);
     if (reason) {
       return { summary: null, highlights: [], ai: { ok: false, reason } };

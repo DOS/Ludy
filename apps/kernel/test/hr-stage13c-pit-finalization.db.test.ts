@@ -161,7 +161,7 @@ suite('HR Stage 13C PIT finalization checklist & 08/UQ-QTT-TNCN (#6742 S13-3)', 
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
-    await setRolePasswords(adminUrl, { app: 'app_pw', worker: 'worker_pw' });
+    await setRolePasswords(adminUrl, { ludy_app: 'app_pw', ludy_worker: 'worker_pw' });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
@@ -171,24 +171,25 @@ suite('HR Stage 13C PIT finalization checklist & 08/UQ-QTT-TNCN (#6742 S13-3)', 
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'worker_pw';
 
-    adminPool = createPool(adminUrl);
-    appPool = createPool(appUrl.toString());
-    workerPool = createPool(workerUrl.toString());
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
 
-    const baseOpts = {
+    const rtOpts = {
       manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      subjectVault,
+      readAuditKey: randomBytes(32),
+      stepUp: 'required' as const,
       store,
-      seal: subjectVault,
-      commands: [...kernelCommands, ...hrCommands, ...signCommands],
-      queries: [...kernelQueries, ...hrQueries, ...signQueries],
-      sessionStatusSource: createSessionStatusSource(adminPool),
     };
-    rt = new Runtime({ ...baseOpts, db: createDb(appPool), role: 'app' });
-    workerRt = new Runtime({
-      ...baseOpts,
-      db: createDb(workerPool),
-      role: 'worker',
-      commands: [...kernelCommands, orgPurgeCommand],
+    rt = new Runtime(createDb(appPool), rtOpts).register({
+      commands: [...kernelCommands, ...hrCommands, ...signCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries, ...signQueries],
+    });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS, subjectVault }).register({
+      commands: [...kernelCommands, ...hrCommands, orgPurgeCommand({ store })],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
     });
   });
 
@@ -209,30 +210,36 @@ suite('HR Stage 13C PIT finalization checklist & 08/UQ-QTT-TNCN (#6742 S13-3)', 
       displayName: 'Nguyễn Thị Minh Ánh',
       taxCode: '8123456789',
       identityNumber: '079095001234',
-      effectiveFrom: '2025-11-01',
-      contractType: 'indefinite',
-      region: 'I',
-      baseWage: '22000000',
+      employment: {
+        effectiveFrom: '2025-11-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '22000000',
+      },
     });
     await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empA, userId: o.staffA });
 
     const { employeeId: empB } = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       displayName: 'Trần Văn Bình',
       taxCode: '8999999999',
-      effectiveFrom: '2026-06-01',
-      contractType: 'fixed_term',
-      termMonths: 12,
-      region: 'I',
-      baseWage: '15000000',
+      employment: {
+        effectiveFrom: '2026-06-01',
+        contractType: 'fixed_term',
+        termMonths: 12,
+        region: 'I',
+        baseWage: '15000000',
+      },
     });
     await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empB, userId: o.staffB });
 
     const { employeeId: empEnded } = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       displayName: 'Lê Văn Cũ',
-      effectiveFrom: '2025-01-01',
-      contractType: 'indefinite',
-      region: 'I',
-      baseWage: '18000000',
+      employment: {
+        effectiveFrom: '2025-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '18000000',
+      },
     });
     await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: empEnded, endedOn: '2026-09-30' });
 
@@ -405,10 +412,12 @@ suite('HR Stage 13C PIT finalization checklist & 08/UQ-QTT-TNCN (#6742 S13-3)', 
     // 6. When sign module is disabled (o2), manual confirmation fallback works cleanly & syncs finalization_authorized_years.
     const { employeeId: empO2 } = await o2.exec<HrWritten>(o2.owner, 'hr.payroll.employee.add', {
       displayName: 'Phạm Minh Tâm',
-      effectiveFrom: '2025-05-01',
-      contractType: 'indefinite',
-      region: 'I',
-      baseWage: '16000000',
+      employment: {
+        effectiveFrom: '2025-05-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '16000000',
+      },
     });
     await o2.exec(o2.owner, 'hr.declarations.pit_finalization.sync', { taxYear: 2026 });
     const o2List = await o2.query<HrPitFinalizationListResult>(o2.owner, 'hr.declarations.pit_finalization.list', {

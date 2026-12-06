@@ -29,11 +29,12 @@ test('Stage 13C: self-attestation on /hr/my, 08/UQ-QTT-TNCN PDF, checklist sync,
         json: {
           displayName: 'Nguyễn Thị Quyết Toán',
           taxCode: '8123456789',
-          effectiveFrom: `${currentYear - 1}-01-01`,
-          contractType: 'indefinite',
-          region: 'I',
-          baseWage: '20000000',
-          idempotencyKey: crypto.randomUUID(),
+          employment: {
+            effectiveFrom: `${currentYear - 1}-01-01`,
+            contractType: 'indefinite',
+            region: 'I',
+            baseWage: '20000000',
+          },
         },
       },
     });
@@ -63,7 +64,6 @@ test('Stage 13C: self-attestation on /hr/my, 08/UQ-QTT-TNCN PDF, checklist sync,
         json: {
           employeeId: emp1.employeeId,
           userId: selfUser.userId,
-          idempotencyKey: crypto.randomUUID(),
         },
       },
     });
@@ -78,12 +78,13 @@ test('Stage 13C: self-attestation on /hr/my, 08/UQ-QTT-TNCN PDF, checklist sync,
       data: {
         json: {
           displayName: 'Trần Văn Giữa Năm',
-          effectiveFrom: `${currentYear}-07-01`,
-          contractType: 'fixed_term',
-          termMonths: 12,
-          region: 'I',
-          baseWage: '15000000',
-          idempotencyKey: crypto.randomUUID(),
+          employment: {
+            effectiveFrom: `${currentYear}-07-01`,
+            contractType: 'fixed_term',
+            termMonths: 12,
+            region: 'I',
+            baseWage: '15000000',
+          },
         },
       },
     });

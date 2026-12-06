@@ -17374,6 +17374,7 @@ export const vi = {
       hr_recognition_discipline_summary: 'Soạn ghi chú khen thưởng trung tính hoặc danh mục kiểm tra thủ tục kỷ luật Điều 122-126 dưới nhãn ẩn danh P1',
       hr_approval_triage: 'Phân nhóm đơn vận hành HR sạch so với đơn cần rà soát riêng dưới nhãn ẩn danh E1..En (không tự duyệt)',
       hr_candidate_email_draft: 'Soạn nháp email tuyển dụng (mời phỏng vấn, cảm ơn từ chối, thư mời nhận việc) bằng mẫu giữ chỗ không chứa PII',
+      hr_pit_finalization_summary: 'Tóm tắt tiến độ rà soát ủy quyền quyết toán thuế TNCN 08/UQ-QTT-TNCN và chứng từ 03/TNCN bằng mã ẩn danh E1..En (không gửi số tiền VND hay MST/CCCD)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -23490,6 +23491,9 @@ export const vi = {
       HR_PROFILE_CHANGE_INVALID_STATE: 'Trạng thái hiện tại của yêu cầu cập nhật hồ sơ không cho phép thực hiện thao tác này',
       HR_EMPLOYMENT_LETTER_NOT_FOUND: 'Không tìm thấy yêu cầu giấy xác nhận này',
       HR_EMPLOYMENT_LETTER_INVALID_STATE: 'Trạng thái hiện tại của yêu cầu giấy xác nhận không cho phép thực hiện thao tác này',
+      HR_EMPLOYEE_INACTIVE: 'Chỉ nhân viên đang làm việc mới gửi được cam kết quyết toán thuế',
+      HR_PIT_FINALIZATION_NOT_FOUND: 'Không tìm thấy hồ sơ quyết toán thuế TNCN này',
+      HR_PIT_FINALIZATION_INVALID_STATE: 'Trạng thái hiện tại của hồ sơ quyết toán thuế không cho phép thực hiện thao tác này',
       HR_APPROVAL_BATCH_FORBIDDEN_KIND: 'Không thể duyệt hàng loạt yêu cầu tạm ứng, chi trả tiền, bảng lương, kỷ luật hoặc đổi tài khoản ngân hàng MFA',
       HR_APPROVAL_DELEGATION_NOT_FOUND: 'Không tìm thấy ủy quyền duyệt đơn này',
       HR_APPROVAL_DELEGATION_SELF: 'Không thể ủy quyền duyệt đơn cho chính mình',
@@ -26357,6 +26361,20 @@ export const vi = {
         list: 'Xem danh sách yêu cầu giấy xác nhận công tác và thu nhập trong tổ chức',
         pdf: 'Tạo tệp PDF song ngữ cho giấy xác nhận công tác hoặc thu nhập đã duyệt',
       },
+      declarations: {
+        pit_authorization: {
+          attach_envelope: 'Gắn hồ sơ Ludy Ký kết cho giấy ủy quyền 08/UQ-QTT-TNCN của nhân viên',
+          pdf: 'Tạo tệp PDF mẫu 08/UQ-QTT-TNCN cho kỳ quyết toán thuế năm',
+        },
+        pit_finalization: {
+          ai_audit: 'Ghi nhận một lần Ly tóm tắt rà soát quyết toán thuế TNCN (chỉ lưu số lượng, không lưu tên hay PII)',
+          ai_source: 'Đọc dữ kiện rà soát quyết toán thuế TNCN đã ẩn danh E1..En cho Ly',
+          list: 'Xem danh sách kiểm tra quyết toán thuế TNCN và trạng thái 08/UQ-QTT-TNCN / 03/TNCN theo năm',
+          sync: 'Đồng bộ và phân loại điều kiện ủy quyền quyết toán thuế TNCN cho nhân sự trong năm',
+          sync_sign: 'Đồng bộ trạng thái hồ sơ Ludy Ký kết 08/UQ-QTT-TNCN vào hồ sơ ủy quyền thuế của nhân viên',
+          update: 'Cập nhật điều kiện, xác nhận ủy quyền quyết toán thuế hoặc cấp chứng từ 03/TNCN',
+        },
+      },
       approvals: {
         batch_decide: 'Phê duyệt hoặc từ chối hàng loạt nhóm đơn vận hành nhân sự đủ điều kiện',
         delegation: {
@@ -26508,6 +26526,10 @@ export const vi = {
           cancel: 'Hủy yêu cầu giấy xác nhận công tác hoặc thu nhập đang chờ duyệt của chính bạn',
           list: 'Xem danh sách yêu cầu giấy xác nhận công tác và thu nhập của chính bạn',
           submit: 'Gửi yêu cầu cấp giấy xác nhận công tác hoặc thu nhập mới',
+        },
+        pit_authorization: {
+          get: 'Xem trạng thái cam kết thu nhập một nơi và ủy quyền quyết toán thuế năm của chính bạn',
+          submit: 'Gửi hoặc cập nhật cam kết thu nhập một nơi cho mẫu 08/UQ-QTT-TNCN của chính bạn',
         },
         onboarding: {
           cancel: 'Hủy phiếu xác nhận thông tin nhận việc đang chờ duyệt của bạn',

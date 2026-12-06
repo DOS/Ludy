@@ -36,6 +36,7 @@ import {
   defineCommand,
   defineQuery,
   type CommandContext,
+  type Lookup,
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { defaultEmployeeCode } from './contract-pdf.ts';
@@ -787,7 +788,7 @@ export const pitFinalizationUpdate = defineCommand({
 
     if (nextAuthStatus === 'authorized') {
       await syncEmployeeFinalizationYear(ctx.trx, ctx.orgId, existing.employee_id, existing.tax_year, true, ctx.now);
-    } else if (existing.authorization_status === 'authorized' && nextAuthStatus !== 'authorized') {
+    } else if (existing.authorization_status === 'authorized') {
       await syncEmployeeFinalizationYear(ctx.trx, ctx.orgId, existing.employee_id, existing.tax_year, false, ctx.now);
     }
 
@@ -1006,7 +1007,7 @@ export const pitFinalizationSyncSign = defineCommand({
 
     for (const item of pendingItems) {
       if (!item.sign_envelope_id) continue;
-      let envLookup;
+      let envLookup: Lookup<{ envelope: { status: string; sealedFileId: string | null } }>;
       try {
         envLookup = await ctx.query<{ envelope: { status: string; sealedFileId: string | null } }>(
           'sign.envelope.get',
