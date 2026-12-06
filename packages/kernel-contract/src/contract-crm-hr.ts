@@ -168,6 +168,9 @@ import {
   zBookingMove,
   zBookingSuggestInput,
   zBookingSuggestion,
+  zBookingZnsConfigSet,
+  zBookingZnsConfigView,
+  zBookingZnsRemind,
   zEventType,
   zEventTypeInput,
   zEventTypeSetActive,
@@ -830,6 +833,11 @@ export const crmContract = {
     // The org's switch for it (#6512): every role reads it, an owner or an admin sets it; off by default.
     prepSettings: oc.input(z.strictObject({})).output(zBookingPrepSettings),
     setPrepSettings: oc.input(zBookingPrepSettingsInput).output(zBookingPrepSettings),
+    // Zalo ZNS booking reminders within a monthly VND cap (#6829): owner-approved fixed template, hard monthly cap, recorded PDPL consent.
+    znsConfig: oc.input(z.strictObject({})).output(zBookingZnsConfigView),
+    setZnsConfig: oc.input(zBookingZnsConfigSet).output(z.strictObject({ id: z.string(), enabled: z.boolean() })),
+    disableZnsConfig: oc.input(z.strictObject({})).output(z.strictObject({ enabled: z.literal(false) })),
+    znsRemind: oc.input(zBookingZnsRemind).output(z.strictObject({ sendId: z.string(), status: z.literal('queued'), costVnd: z.string(), monthKey: z.string() })),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.

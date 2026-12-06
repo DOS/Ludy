@@ -32,6 +32,8 @@ export interface LudyAdsSchema {
 export interface LudyCrmSchema {
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_feed': CrmBookingFeedTable;
+  'ludy_crm.booking_zns_config': CrmBookingZnsConfigTable;
+  'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -808,6 +810,45 @@ export interface CrmBookingTable {
   prep_state: string | null;
   prep_summary: string | null;
   prep_points: ColumnType<unknown, string | null | undefined, string | null>;
+  zns_consent_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  zns_consent_version: string | null;
+  zns_consent_source: string | null;
+}
+
+/** ludy_crm.booking_zns_config */
+export interface CrmBookingZnsConfigTable {
+  org_id: string;
+  id: Generated<string>;
+  enabled: Generated<boolean>;
+  channel_connection_id: string;
+  template_id: string;
+  template_name: string;
+  template_preview: string;
+  unit_cost_vnd: string;
+  monthly_cap_vnd: string;
+  approved_by: string;
+  approved_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.booking_zns_send */
+export interface CrmBookingZnsSendTable {
+  org_id: string;
+  id: Generated<string>;
+  booking_id: string;
+  channel_connection_id: string;
+  template_id: string;
+  month_key: string;
+  lead: string;
+  cost_vnd: string;
+  status: Generated<string>;
+  provider_msg_id: string | null;
+  error_code: string | null;
+  proposal_id: string | null;
+  requested_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  settled_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
 }
 
 /** ludy_crm.deal_next_step */

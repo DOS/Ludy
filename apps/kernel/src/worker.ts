@@ -6,7 +6,7 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_WAKE_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type UsageLimits } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits } from '@ludy/kernel';
 import { aiDocumentFailure, type AdsCampaignWriter, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, Publisher, Refresher } from '@ludy/channel';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -320,6 +320,11 @@ interface BookingRemindJob {
   bookingId: string;
   startsAt: string;
   lead: '24h' | '1h';
+}
+
+interface BookingZnsRemindJob {
+  orgId: string;
+  sendId: string;
 }
 
 // The reminders before a booking (#1319): how long before it each goes out.
@@ -1786,6 +1791,69 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (!job) return;
       const { orgId, ...input } = job.data;
       await deps.runtime.execute('crm.booking.remind', input, { actor: { type: 'system', component: 'crm.booking' }, orgId });
+    });
+    // Zalo ZNS booking reminders (#6829): sends one fixed Zalo-approved template using the org's sealed Zalo OA token.
+    // Never retried blindly (retryLimit: 0): unclear provider responses settle as 'unknown' and still count toward the monthly cap.
+    await boss.work<BookingZnsRemindJob>(QUEUES.crmBookingZnsRemind, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, sendId } = job.data;
+      const actor = { type: 'system' as const, component: 'crm.booking.zns' };
+      const payload = await deps.runtime.query<{
+        sendId: string;
+        channelConnectionId: string;
+        templateId: string;
+        phone: string;
+        customerName: string;
+        bookingTitle: string;
+        startsAt: string;
+        timeZone: string;
+        businessName: string;
+        location: string | null;
+      } | null>('crm.booking.zns_send_read', { sendId }, { actor, orgId });
+      if (!payload) return;
+      const broker = deps.channels?.broker;
+      const publisher = deps.channels?.publishers?.zalo_oa;
+      if (!broker || !publisher?.sendZnsTemplate) {
+        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'ZALO_ZNS_NOT_CONFIGURED' }, { actor, orgId });
+        return;
+      }
+      let secret: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        secret = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      const formattedTime = new Intl.DateTimeFormat('vi-VN', {
+        timeZone: payload.timeZone || 'Asia/Ho_Chi_Minh',
+        dateStyle: 'short',
+        timeStyle: 'short',
+      }).format(new Date(payload.startsAt));
+      const result = await publisher.sendZnsTemplate({
+        secret,
+        phone: payload.phone,
+        templateId: payload.templateId,
+        templateData: {
+          customer_name: payload.customerName,
+          booking_title: payload.bookingTitle,
+          booking_time: formattedTime,
+          business_name: payload.businessName,
+          ...(payload.location ? { booking_location: payload.location } : {}),
+        },
+        trackingId: sendId,
+      });
+      await deps.runtime.execute(
+        'crm.booking.zns_send_settle',
+        {
+          sendId,
+          status: result.kind,
+          providerMsgId: result.kind === 'sent' ? result.msgId : null,
+          errorCode: result.kind === 'sent' ? null : result.code,
+        },
+        { actor, orgId },
+      );
     });
     // Contact import (#2251): once a day, the staged rows past their 7 days in orgs that never imported again.
     await boss.work(QUEUES.crmImportExpire, { batchSize: 1 }, async () => {
@@ -4597,6 +4665,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     }),
                   ),
                 );
+              }
+              if (crm && row.type === 'crm.booking.zns_remind_queued') {
+                const sendId = String(row.payload.send_id ?? row.payload.sendId ?? '');
+                if (!sendId) return null;
+                return boss.send(QUEUES.crmBookingZnsRemind, { orgId: row.org_id, sendId } satisfies BookingZnsRemindJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmBookingZnsRemind, sendId),
+                  retryLimit: 0,
+                });
               }
               if (social && row.type === 'social.link_preview.requested') {
                 const previewId = String(row.payload.preview_id);
