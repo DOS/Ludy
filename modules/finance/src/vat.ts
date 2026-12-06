@@ -34,6 +34,7 @@ import {
   zVatPeriod,
   zVatReturnMark,
   type DocumentDirection,
+  type VatLedgerTie,
   type VatSuggestedVoucher,
   type VoucherType,
 } from '@ludy/kernel-contract';
@@ -174,6 +175,8 @@ export interface VatReport {
   filed: VatFiledReturn | null;
   // Whether the signed-in member may mark this entity's return filed (#1508); answered by finance.vat.period only.
   filable?: boolean;
+  // The working against the ledger's 133 and 3331 (#6766); answered by finance.vat.period only.
+  ledgerTie?: VatLedgerTie;
 }
 
 function invoiceView(
