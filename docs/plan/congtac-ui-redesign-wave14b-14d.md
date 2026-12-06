@@ -54,13 +54,13 @@
 
 - **Goal:** Upgrade `/o/$slug/my-work` from a narrow single-column list with inline row edit forms into a Todoist-inspired Table-first workspace with List and Split-View Calendar toggles, separating scheduled work date (`Ngay lam`) from hard deadline (`Han chot`).
 
-#### Slice 14C.1: Separate `Ngay lam` (`due_date`) and `Han chot` (`deadline_date`) on `notes.todo`
+#### Slice 14C.1: Separate `Ngay lam` (`due_on`) and `Han chot` (`deadline_date`) on `ludy_notes.todo`
 - **Scope:**
-  - Forward idempotent migration adding nullable `deadline_date DATE` to `notes.todo` (keeping `due_date` as scheduled date `Ngay lam`).
+  - Forward idempotent migration adding nullable `deadline_date DATE` to `ludy_notes.todo` (keeping `due_on` as scheduled date `Ngay lam`).
   - Update `@ludy/kernel-contract` (`packages/kernel-contract/src/notes.ts`), `modules/notes` / `apps/kernel` todo create/update/list commands and reads, `packages/db/src/generated/database.ts`, and DB tests.
   - Module-only migration (Line PO independent security review, no shared-core changes).
 - **Acceptance:**
-  - A member can set, update, and clear `deadlineDate` independently of `dueDate` on personal to-dos via `Runtime.execute()`, with tenant and member-privacy RLS preserved.
+  - A member can set, update, and clear `deadlineDate` independently of `dueOn` on personal to-dos via `Runtime.execute()`, with tenant and member-privacy RLS preserved.
 
 #### Slice 14C.2: Todoist Table Default, List Toggle, Nested My Work Sidebar, 7-Day Strip, and Bulk Reschedule
 - **Scope:**
