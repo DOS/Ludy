@@ -14,7 +14,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { YearEnd, YearEndKey } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { financeCommands, financeQueries, type FinancialStatements } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -152,6 +152,31 @@ suite('the year-end checklist', () => {
     expect(item(await yearEnd(2024, o.owner, o.orgId, branch), 'balances')?.state).toBe('done');
     expect(item(await yearEnd(2024, other.owner, other.orgId), 'balances')?.state).toBe('done');
     expect(item(await yearEnd(2024, o.viewer), 'balances')?.count).toBe(3);
+  });
+
+  it('counts a party marked as a duplicate under the party kept, in the year-end balances and in B01 (#6878)', async () => {
+    const kept = await party('Khách giữ lại');
+    const duplicate = await party('Khách trùng');
+    const payer = await party('Khách trả thừa riêng');
+    const buyer = await party('Khách mua riêng');
+    await rt.execute('kernel.party.mark_duplicate', { partyId: duplicate, keepId: kept }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    // Invoiced to the duplicate, paid by the kept party: one customer, nothing owed either way. A pair that is NOT marked stays as it is: invoiced to one, paid by another, a receivable and a customer credit.
+    await entry('2022-06-10', [{ account: '131', debit: '900000', party: duplicate }, { account: '511', credit: '900000' }], branch);
+    await entry('2022-06-20', [{ account: '112', debit: '900000' }, { account: '131', credit: '900000', party: kept }], branch);
+    await entry('2022-06-11', [{ account: '131', debit: '500000', party: buyer }, { account: '511', credit: '500000' }], branch);
+    await entry('2022-06-21', [{ account: '112', debit: '500000' }, { account: '131', credit: '500000', party: payer }], branch);
+    // Year-end: only the unmarked pair's credit is left to look at (the duplicate's pair nets out on the kept party).
+    expect(item(await yearEnd(2022, o.owner, o.orgId, branch), 'balances')).toEqual({ key: 'balances', state: 'open', waiting: false, count: 1, due: null });
+    // B01: the receivable (131) and the customer advance (312) hold only the unmarked pair, 500000 each; the marked pair does not show gross on both sides.
+    const b01 = (await rt.query<FinancialStatements>('finance.statements.period', { period: '2022-06', legalEntityId: branch }, { actor: asUser(o.owner), orgId: o.orgId })).b01.lines;
+    expect(Number(b01.find((l) => l.code === '131')?.amount)).toBe(500000);
+    expect(Number(b01.find((l) => l.code === '312')?.amount)).toBe(500000);
+    // Unmarked again, the pair reads gross on both sides, as before the folding.
+    await rt.execute('kernel.party.unmark_duplicate', { partyId: duplicate }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+    expect(item(await yearEnd(2022, o.owner, o.orgId, branch), 'balances')?.count).toBe(2);
+    const gross = (await rt.query<FinancialStatements>('finance.statements.period', { period: '2022-06', legalEntityId: branch }, { actor: asUser(o.owner), orgId: o.orgId })).b01.lines;
+    expect(Number(gross.find((l) => l.code === '131')?.amount)).toBe(1400000);
+    expect(Number(gross.find((l) => l.code === '312')?.amount)).toBe(1400000);
   });
 
   it('counts the asset months of the year with no depreciation line, and is done once December is posted', async () => {

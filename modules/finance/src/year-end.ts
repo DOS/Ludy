@@ -22,16 +22,18 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 // The parties and accounts to look at at the fiscal year's last day: a 131 party with a credit balance (the customer paid more than was invoiced), a 331 party with a debit balance (an advance to a
 // supplier), and a 3387 or 141 account with any balance (revenue received in advance, an advance to staff). Each is a legitimate state that a person decides on, so the item says "to look at"
-// and never "wrong". Every entry and reversal through the day is summed, so a reversed one nets out, as the closing entry reads the result accounts.
+// and never "wrong". Every entry and reversal through the day is summed, so a reversed one nets out, as the closing entry reads the result accounts. A party marked as a duplicate (#887) counts under the party
+// kept (#6878), as the trial balance reads it, so a customer's invoices on the duplicate and receipts on the kept party do not read as a credit to look at.
 async function balancesToReview(ctx: QueryContext, entity: string, year: number, fiscalYearEndMonth: number): Promise<number> {
   const { rows } = await sql<{ n: string }>`
     SELECT pg_catalog.count(*)::text AS n FROM (
-      SELECT l.account_code, l.party_id, pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit) AS balance
+      SELECT l.account_code, COALESCE(dp.duplicate_of, l.party_id) AS party_id, pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit) AS balance
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
+      LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
       WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND j.entry_date <= ${yearLast(year, fiscalYearEndMonth)}::date
         AND (l.account_code LIKE '131%' OR l.account_code LIKE '331%' OR l.account_code LIKE '3387%' OR l.account_code LIKE '141%')
-      GROUP BY l.account_code, l.party_id
+      GROUP BY l.account_code, COALESCE(dp.duplicate_of, l.party_id)
     ) x
     WHERE (x.account_code LIKE '131%' AND x.balance < 0) OR (x.account_code LIKE '331%' AND x.balance > 0) OR (x.account_code LIKE '3387%' AND x.balance <> 0) OR (x.account_code LIKE '141%' AND x.balance <> 0)`.execute(ctx.trx);
   return Number(rows[0]?.n ?? 0);

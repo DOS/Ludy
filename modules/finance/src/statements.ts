@@ -122,12 +122,22 @@ export function asEntries(rows: BalanceRow[], date: string, legalEntityId: strin
 }
 
 // The debits and credits of the legal entity's entries in [from, to] (from null: since the first entry), per account,
-// party and reversal. `withoutClosing` leaves out every entry that has a line on the year-end closing account.
-export function balances(ctx: QueryContext, legalEntityId: string, from: string | null, to: string, withoutClosing: boolean): SelectQueryBuilder<Database & { l: Database['ludy_finance.journal_line']; j: Database['ludy_finance.journal_entry'] }, 'l' | 'j', BalanceRow> {
+// party and reversal. A line of a party marked as a duplicate (#887) counts under the party kept, as the trial balance and the aging read it (#6878), so a customer's invoices on the duplicate and receipts on the kept party
+// net out instead of showing as a receivable and an advance side by side. `withoutClosing` leaves out every entry that has a line on the year-end closing account.
+export function balances(
+  ctx: QueryContext,
+  legalEntityId: string,
+  from: string | null,
+  to: string,
+  withoutClosing: boolean,
+): SelectQueryBuilder<Database & { l: Database['ludy_finance.journal_line']; j: Database['ludy_finance.journal_entry']; dp: Database['ludy_kernel.party'] }, 'l' | 'j' | 'dp', BalanceRow> {
+  const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
   let query = ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
     .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
-    .select(['l.account_code', 'l.party_id'])
+    .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
+    .select('l.account_code')
+    .select(kept.as('party_id'))
     .select((eb) => [
       sql<boolean>`j.reverses_entry_id IS NOT NULL`.as('reversal'),
       eb.fn.sum<string | null>('l.debit').as('debit'),
@@ -150,7 +160,7 @@ export function balances(ctx: QueryContext, legalEntityId: string, from: string 
       ),
     );
   }
-  return query.groupBy(['l.account_code', 'l.party_id', sql`j.reverses_entry_id IS NOT NULL`]);
+  return query.groupBy(['l.account_code', kept, sql`j.reverses_entry_id IS NOT NULL`]);
 }
 
 type Part = 'b01' | 'b02' | 'start' | 'last_year' | 'previous';
