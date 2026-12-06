@@ -156,8 +156,8 @@ suite('who reaches the wake reads of wave 2, and what they give back (#6818)', (
     for (const other of [theirs.quoteId, theirs.staleDealId, theirs.queueId, theirs.broken, theirs.variantPost]) expect(text).not.toContain(other);
     const names = ['crm.wake.signals', 'social.wake.facts', 'kernel.wake.channels'] as const;
     for (const name of names) {
-      // A refusal (403 or 404), never a fault or an answer: the grant of org A names no standing in org B.
-      await expect(worker.query(name, {}, { actor: as, orgId: b.orgId })).rejects.toSatisfy((e: unknown) => [403, 404].includes((e as { status?: number }).status ?? 0));
+      // A refusal, never a fault or an answer: the grant of org A has no standing in org B (the database says so, and the runtime answers 401, MCP_GRANT_INVALID).
+      await expect(worker.query(name, {}, { actor: as, orgId: b.orgId })).rejects.toMatchObject({ status: 401, code: 'MCP_GRANT_INVALID' });
       const bound = await a.grant(['ludy.read'], 'member');
       await expect(rt.query(name, {}, { actor: a.actor(bound, 'member'), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
       // A person's own session, the owner's included: the human screens show people these rules, so the wake reads are for a company grant alone.
