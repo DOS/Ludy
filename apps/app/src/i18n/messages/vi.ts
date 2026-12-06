@@ -23849,6 +23849,7 @@ export const vi = {
       HOUSEHOLD_QTT_INPUT: 'Số tiền tự nhập (thuế đã khấu trừ, thuế đã tạm nộp, doanh thu sàn không có chức năng thanh toán) phải là số đồng nguyên và không âm',
       HOUSEHOLD_RATE_MISSING: 'Chưa có tỷ lệ thuế cho một ngành nghề trong hồ sơ',
       HOUSEHOLD_SPLIT_INVALID: 'Cách chia doanh thu theo ngành nghề chưa hợp lệ: mỗi ngành một lần, không âm, tổng không vượt doanh thu trên sổ cái, và hộ chỉ có một ngành thì không cần chia',
+      HOUSEHOLD_DEDUCTION_INVALID: 'Cách phân bổ mức trừ doanh thu miễn thuế TNCN chưa hợp lệ: mỗi ngành một lần, không âm, không vượt doanh thu dương lũy kế của ngành và tổng không vượt ngưỡng miễn thuế của năm',
 
       NOTE_NOT_FOUND: 'Không tìm thấy ghi chú này',
       NOTE_AUTHOR_ONLY: 'Chỉ người viết ghi chú mới làm được việc này; với ghi chú dùng chung, chủ sở hữu và quản trị viên được ghim, lưu trữ hoặc xóa',

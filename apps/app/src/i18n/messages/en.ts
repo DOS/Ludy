@@ -23845,6 +23845,7 @@ export const en = {
       HOUSEHOLD_QTT_INPUT: 'The amounts entered by hand (tax withheld, tax prepaid, revenue of platforms with no payment function) must be whole dong and not negative',
       HOUSEHOLD_RATE_MISSING: 'There is no tax percentage for one of the trades in the profile',
       HOUSEHOLD_SPLIT_INVALID: 'The split of revenue by trade does not fit: each trade once, none negative, together no more than the ledger revenue, and nothing to split for a single trade',
+      HOUSEHOLD_DEDUCTION_INVALID: 'The PIT threshold deduction allocation is not valid: each trade once, none negative, each no more than that trade\'s positive year-to-date revenue, and together no more than the yearly threshold',
 
       NOTE_NOT_FOUND: 'This note was not found.',
       NOTE_AUTHOR_ONLY: 'Only the author can do this; owners and admins may also pin, archive or delete a shared note.',
