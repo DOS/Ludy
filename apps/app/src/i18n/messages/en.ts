@@ -13440,12 +13440,13 @@ export const en = {
       waitingNote: 'Waiting for approval in the Inbox.',
       memberNote: 'You can make the draft. An owner or admin sends it for approval, and someone else approves it.',
       noStart: 'The most it can spend is not known yet.',
-      suggestTitle: 'Posts {marketing} suggests boosting',
+      suggestTitle: 'Posts suggested for boosting',
+      suggestTitlePlain: 'Posts worth boosting',
       suggestHint: 'From the reactions, comments, shares and saves of the posts of the last 14 days. This is only a suggestion: you choose, change what you like and send it, and an approver approves the spend.',
       suggestNone: 'No recent post stands out yet. Once your posts have counts, the best ones show here.',
       suggestCount: '{count, plural, one {# reaction, comment, share or save} other {# reactions, comments, shares and saves}}',
       suggestOpen: 'Boost this post',
-      suggestedBy: 'Suggested by {marketing}',
+      suggestedBy: 'Suggested',
       suggestLoading: 'Looking at your recent posts…',
       untitled: 'Untitled post',
     },
@@ -13577,7 +13578,7 @@ export const en = {
       },
       status: { draft: 'Draft', waiting: 'Waiting for approval', approved: 'Approved' },
       // Asking the AI coworker
-      askTitle: 'Ask {marketing} for a draft',
+      askTitle: 'Ask for a draft',
       askHint: 'Say in a few sentences what to promote, or start from a post. {marketing} writes the name, the audience and the texts; the dates and the budget follow your spend caps, and you read and change everything before it is asked for approval.',
       startFromPost: 'Start from a post',
       postPickerTitle: 'Choose a post',
@@ -22063,6 +22064,7 @@ export const en = {
       state: {
         draft: 'draft',
         aiDraft: 'Drafted by {marketing}, for you to review',
+        aiDraftSource: 'Drafted for you to review',
         waiting: 'waiting for approval',
         queued: 'approved, waiting to run',
         launching: 'being created',
@@ -25142,6 +25144,7 @@ export const en = {
       AI_DRAFT_VISION_FAILED: '{marketing} could not read the photos to draft a post right now; try again later',
       AI_DRAFT_PHOTOS_EMPTY: '{marketing} could not draft a post from these photos; add a few lines about them',
       MEDIA_NOT_ALLOWED: 'You cannot use this file: it is archived, or it belongs to a channel you may not use',
+      MEDIA_REQUIRED: 'This channel requires at least one image or video from the library',
       MEDIA_URLS_BUSY: 'The server is downloading many images; try again in a few seconds',
       MEDIA_URLS_DISABLED: 'This server does not download images from links',
       AI_IDEAS_FAILED: '{marketing} could not suggest ideas right now; try again later',
@@ -25672,6 +25675,7 @@ export const en = {
       },
       autoboost: {
         disable: 'Switch the automated Boost off for an ad account',
+        due: 'List the automated Boost rules that are due to run',
         enable: 'Turn on the automated Boost within a monthly spending cap (an approved request)',
         prepare_enable: 'Prepare the request to turn on the automated Boost',
         run_one: 'Boost one qualifying post within the monthly cap',
@@ -28915,6 +28919,9 @@ export const en = {
         begin: 'Start an auto reply',
         record: 'Record an auto reply',
       },
+      autoboost: {
+        candidates: "List a Page's posts that did much better than usual, for the automated Boost",
+      },
       banned_word: {
         add: 'Add a banned word',
         list: 'List banned words',
@@ -29045,6 +29052,8 @@ export const en = {
         channels: 'Let an AI app list the Engage channels',
         draft_revise: 'Let an AI app rewrite the text of its own Engage post draft that a person sent back',
         change_requests: 'Let an AI app read what a person asked to change on its Engage post drafts',
+        media_library: 'Let an AI app read metadata of the Engage media library',
+        brand_context: 'Let an AI app read the Engage brand voice, banned words, content ideas, occasions and best posting slots',
       },
       media: {
         archive: 'Archive a library file',

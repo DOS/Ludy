@@ -354,7 +354,14 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     expect(asked).toEqual(['ads.mcp.flags']);
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.social.draft']));
-    expect(asked).toEqual(['kernel.wake.conversations']);
+    expect(asked).toEqual(['kernel.wake.conversations', 'social.wake.facts']);
+    // Engage's scope asks the inbox, the CRM's two reads, the channels and Email; a Social that is switched off leaves out the inbox, the channels and Social's own read (#6818).
+    asked.length = 0;
+    await feed.read(grant, plan(['ludy.read', 'ludy.engage.write']));
+    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.signals', 'email.mcp.campaigns', 'kernel.wake.channels', 'kernel.wake.conversations']);
+    asked.length = 0;
+    await feed.read(grant, plan(['ludy.read', 'ludy.engage.write', 'ludy.social.draft'], ['social']));
+    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.signals', 'email.mcp.campaigns']);
 
     const o = await org();
     for (let n = 0; n < 25; n += 1) await o.thread({ kind: 'direct', sinceMinutes: 6 * 60 + n });

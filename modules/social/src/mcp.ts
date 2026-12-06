@@ -21,12 +21,18 @@
 // (one plain line, cut at MCP_NOTE_MAX, never who wrote it or a checklist). The scope is `ludy.read`, but the endpoint lists the tool only to a grant that also holds `ludy.social.draft`, the consent that covers revising.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { plainLine, zId } from '@ludy/kernel-contract';
+import { SOCIAL_IMAGE_TYPES, SOCIAL_VIDEO_TYPES, plainLine, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { channelScope, connectionInScope, mayUse, postInScope, type ChannelScope } from './channel-access.ts';
+import { BANNED_WORDS_MAX } from './domain/banned-words.ts';
 import { PROVIDERS } from './domain/channels.ts';
+import { bestTimes } from './domain/insights.ts';
+import { normalizeMediaTag } from './domain/media-tags.ts';
+import { occasionsBetween } from './domain/occasions.ts';
+import { isValidTimeZone } from './domain/queue.ts';
 import { withSignature } from './domain/signature.ts';
+import { LIBRARY_MEDIA_TYPES } from './library.ts';
 import { postFilterQuery } from './post-filter.ts';
 import { currentAndPrevious, latestMetrics, spanTotals, type WindowTotals } from './metrics.ts';
 
@@ -541,6 +547,16 @@ function requireCompanyGrant(ctx: Pick<QueryContext, 'actor'>): void {
   if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
 }
 
+// Company grant holding `ludy.social.draft` only: matches the MCP tool list gate so both layers refuse `ludy.read`-only, member-bound, and non-MCP actors identically.
+function requireDraftGrant(ctx: Pick<QueryContext, 'actor'>): void {
+  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+  }
+  if (!ctx.actor.mcp.scopes.includes('ludy.social.draft')) {
+    throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép dùng truy vấn soạn bài này');
+  }
+}
+
 // `ludy_social_metrics_summary`: the latest counts of the posts published in the last `days` days (or of one post), newest first, at most `limit`.
 export const mcpMetricsSummary = defineQuery({
   name: 'social.mcp.metrics_summary',
@@ -586,4 +602,290 @@ export const mcpMetricsTotals = defineQuery({
   },
 });
 
-export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals];
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// Media library and brand context reads for Uy (#6819, owner decision 2026-12-06, epic #3857, plan section 3.8):
+// `ludy_social_media_library` (social.mcp.media_library) and `ludy_social_brand_context` (social.mcp.brand_context).
+// Both declare `mcp: { scope: 'ludy.read' }` and `access: ['owner', 'admin']` (matching `social.mcp.change_requests` #6510), and both enforce
+// `grant.kind !== 'member' && grant.scopes.includes('ludy.social.draft')` at the query handler and at the MCP endpoint (`writeScope: MCP_DRAFT_SCOPE`),
+// refusing `ludy.read`-only and member-bound grants.
+// Privacy review:
+// - `social.mcp.media_library` returns metadata only of the org's non-archived Social library files (id, type, mime, sizeBytes, width, height, durationMs,
+//   plain-line tags, plain-line altText, createdAt), marked `tainted: true`. Never returns bytes, storage keys, sha256, buckets, filenames, photographer PII,
+//   archived files, non-social files, or another org's files.
+// - `social.mcp.brand_context` returns org brand voices (plain-line description, useWords, avoidWords, emoji), banned words (plain-line phrase, level, reason,
+//   connectionIds), active content ideas (new/planned, plain-line title and note), upcoming Vietnamese marketing occasions (#702), and best posting slots per
+//   channel, marked `tainted: true`. Never returns author/creator ids, credentials, archived ideas, or another org's rows.
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+export const MCP_MEDIA_DEFAULT = 25;
+export const MCP_MEDIA_MAX = 50;
+export const MCP_BRAND_VOICES_MAX = 50;
+export const MCP_BRAND_IDEAS_MAX = 25;
+export const MCP_BRAND_OCCASIONS_MAX = 50;
+export const MCP_BRAND_SLOTS_CHANNELS_MAX = 50;
+
+export const zMcpMediaLibraryInput = z.strictObject({
+  tag: z.string().max(100).optional().describe('Only media with this tag (case-insensitive).'),
+  type: z.enum(['image', 'video']).optional().describe('Only images or only videos. Leave out for both.'),
+  before: z
+    .strictObject({
+      createdAt: z.iso.datetime({ offset: true }),
+      id: zId,
+    })
+    .optional()
+    .describe('Cursor from the previous page (next.createdAt and next.id) to read older items.'),
+  limit: z.number().int().min(1).max(MCP_MEDIA_MAX).default(MCP_MEDIA_DEFAULT).describe(`How many media items to return (1 to ${MCP_MEDIA_MAX}, default ${MCP_MEDIA_DEFAULT}).`),
+});
+
+export interface McpMediaLibraryItem {
+  id: string;
+  type: 'image' | 'video';
+  mime: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  tags: string[];
+  altText: string | null;
+  createdAt: string;
+}
+
+export interface McpMediaLibrary {
+  items: McpMediaLibraryItem[];
+  next: { createdAt: string; id: string } | null;
+  truncated: boolean;
+  tainted: true;
+}
+
+export const mcpMediaLibrary = defineQuery({
+  name: 'social.mcp.media_library',
+  input: zMcpMediaLibraryInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpMediaLibrary> => {
+    requireDraftGrant(ctx);
+    const allowedMimes = input.type === 'image' ? [...SOCIAL_IMAGE_TYPES] : input.type === 'video' ? [...SOCIAL_VIDEO_TYPES] : [...LIBRARY_MEDIA_TYPES];
+    let q = ctx.trx
+      .selectFrom('ludy_kernel.file as f')
+      .leftJoin('ludy_social.media_attribution as a', (j) => j.onRef('a.org_id', '=', 'f.org_id').onRef('a.file_id', '=', 'f.id'))
+      .leftJoin('ludy_social.media_archive as x', (j) => j.onRef('x.org_id', '=', 'f.org_id').onRef('x.file_id', '=', 'f.id'))
+      .select([
+        'f.id',
+        'f.content_type',
+        'f.size_bytes',
+        'f.duration_ms',
+        'f.image_width',
+        'f.image_height',
+        'f.created_at',
+        sql<string[]>`ARRAY(SELECT t.tag FROM ludy_social.media_tag t WHERE t.org_id = f.org_id AND t.file_id = f.id ORDER BY lower(t.tag), t.tag)`.as('tags'),
+        'a.alt_text',
+      ])
+      .where('f.org_id', '=', ctx.orgId)
+      .where('f.source', '=', 'social')
+      .where('f.content_type', 'in', allowedMimes)
+      .where('x.id', 'is', null);
+    if (input.tag !== undefined) {
+      const normalizedTag = normalizeMediaTag(input.tag);
+      if (normalizedTag !== '') {
+        q = q.where(sql<boolean>`EXISTS (SELECT 1 FROM ludy_social.media_tag t WHERE t.org_id = f.org_id AND t.file_id = f.id AND lower(t.tag) = lower(${normalizedTag}))`);
+      }
+    }
+    if (input.before) {
+      const at = new Date(Date.parse(input.before.createdAt));
+      q = q.where(sql<boolean>`(f.created_at, f.id) < (${at}, ${input.before.id}::uuid)`);
+    }
+    const rows = await q
+      .orderBy('f.created_at', 'desc')
+      .orderBy('f.id', 'desc')
+      .limit(input.limit + 1)
+      .execute();
+    const truncated = rows.length > input.limit;
+    const shown = rows.slice(0, input.limit);
+    const items: McpMediaLibraryItem[] = shown.map((r) => ({
+      id: r.id,
+      type: SOCIAL_VIDEO_TYPES.includes(r.content_type as (typeof SOCIAL_VIDEO_TYPES)[number]) ? 'video' : 'image',
+      mime: plainLine(r.content_type, 100),
+      sizeBytes: Number(r.size_bytes),
+      width: r.image_width ?? null,
+      height: r.image_height ?? null,
+      durationMs: r.duration_ms === null ? null : Number(r.duration_ms),
+      tags: (r.tags ?? [])
+        .map((t) => plainLine(t, 100))
+        .filter((t) => t !== '')
+        .slice(0, 20),
+      altText: optionalLine(r.alt_text, 500),
+      createdAt: r.created_at.toISOString(),
+    }));
+    const last = items.at(-1);
+    return {
+      items,
+      next: truncated && last ? { createdAt: last.createdAt, id: last.id } : null,
+      truncated,
+      tainted: true,
+    };
+  },
+});
+
+export const zMcpBrandContextInput = z.strictObject({
+  daysAhead: z.number().int().min(1).max(90).default(30).describe('How many days ahead to list upcoming marketing occasions (1 to 90, default 30).'),
+  timeZone: z.string().trim().min(1).max(64).refine(isValidTimeZone, 'unknown IANA time zone').default('Asia/Ho_Chi_Minh').describe('IANA time zone for best posting slots and occasion dates (default Asia/Ho_Chi_Minh).'),
+});
+
+export interface McpBrandVoiceRow {
+  connectionId: string | null;
+  description: string;
+  useWords: string[];
+  avoidWords: string[];
+  emoji: boolean;
+}
+
+export interface McpBannedWordRow {
+  phrase: string;
+  level: 'warn' | 'block';
+  reason: string | null;
+  connectionIds: string[];
+}
+
+export interface McpContentIdeaRow {
+  id: string;
+  title: string;
+  note: string | null;
+  stage: 'new' | 'planned';
+  origin: 'human' | 'ai';
+}
+
+export interface McpOccasionRow {
+  id: string;
+  kind: string;
+  date: string;
+}
+
+export interface McpBestSlotChannel {
+  connectionId: string;
+  slots: Array<{ weekday: number; hour: number; posts: number; engagement: number }>;
+}
+
+export interface McpBrandContext {
+  brandVoices: McpBrandVoiceRow[];
+  bannedWords: McpBannedWordRow[];
+  ideas: McpContentIdeaRow[];
+  ideasTruncated: boolean;
+  occasions: McpOccasionRow[];
+  bestSlots: McpBestSlotChannel[];
+  tainted: true;
+}
+
+function ymdInZone(date: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${y}-${m}-${d}`;
+}
+
+export const mcpBrandContext = defineQuery({
+  name: 'social.mcp.brand_context',
+  input: zMcpBrandContextInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpBrandContext> => {
+    requireDraftGrant(ctx);
+    const scope = await channelScope(ctx);
+
+    const voiceRows = await ctx.trx
+      .selectFrom('ludy_social.brand_voice')
+      .select(['channel_connection_id', 'description', 'use_words', 'avoid_words', 'emoji'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(MCP_BRAND_VOICES_MAX)
+      .execute();
+    const seenVoices = new Set<string>();
+    const brandVoices: McpBrandVoiceRow[] = [];
+    for (const r of voiceRows) {
+      const key = r.channel_connection_id ?? '';
+      if (seenVoices.has(key)) continue;
+      seenVoices.add(key);
+      brandVoices.push({
+        connectionId: r.channel_connection_id,
+        description: plainLine(r.description, 600),
+        useWords: (r.use_words ?? []).map((w) => plainLine(w, 40)).filter((w) => w !== '').slice(0, 20),
+        avoidWords: (r.avoid_words ?? []).map((w) => plainLine(w, 40)).filter((w) => w !== '').slice(0, 20),
+        emoji: r.emoji,
+      });
+    }
+    brandVoices.sort((a, b) => (a.connectionId === null ? -1 : b.connectionId === null ? 1 : a.connectionId.localeCompare(b.connectionId)));
+
+    const bannedRows = await ctx.trx
+      .selectFrom('ludy_social.banned_word')
+      .select(['phrase', 'level', 'reason', 'connection_ids'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('normalized')
+      .limit(BANNED_WORDS_MAX)
+      .execute();
+    const bannedWords: McpBannedWordRow[] = bannedRows.map((r) => ({
+      phrase: plainLine(r.phrase, 100),
+      level: r.level,
+      reason: optionalLine(r.reason, 200),
+      connectionIds: r.connection_ids ?? [],
+    }));
+
+    const ideaRows = await ctx.trx
+      .selectFrom('ludy_social.idea')
+      .select(['id', 'title', 'note', 'stage', 'origin'])
+      .where('org_id', '=', ctx.orgId)
+      .where('stage', 'in', ['new', 'planned'])
+      .orderBy('updated_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(MCP_BRAND_IDEAS_MAX + 1)
+      .execute();
+    const ideasTruncated = ideaRows.length > MCP_BRAND_IDEAS_MAX;
+    const ideas: McpContentIdeaRow[] = ideaRows.slice(0, MCP_BRAND_IDEAS_MAX).map((r) => ({
+      id: r.id,
+      title: plainLine(r.title, 200),
+      note: optionalLine(r.note, 500),
+      stage: r.stage as 'new' | 'planned',
+      origin: r.origin,
+    }));
+
+    const now = new Date();
+    const fromYmd = ymdInZone(now, input.timeZone);
+    const toYmd = ymdInZone(new Date(now.getTime() + input.daysAhead * 86_400_000), input.timeZone);
+    const occasions: McpOccasionRow[] = occasionsBetween(fromYmd, toYmd)
+      .slice(0, MCP_BRAND_OCCASIONS_MAX)
+      .map((o) => ({
+        id: plainLine(o.id, 64),
+        kind: plainLine(o.kind, 32),
+        date: o.date,
+      }));
+
+    const samples = await latestMetrics(ctx.trx, ctx.orgId, { days: 90, liveOnly: true }, 500, scope);
+    const slotMap = bestTimes(
+      samples.map((s) => ({ connectionId: s.connectionId, publishedAt: s.publishedAt, metrics: s.metrics })),
+      input.timeZone,
+    );
+    const bestSlots: McpBestSlotChannel[] = [...slotMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(0, MCP_BRAND_SLOTS_CHANNELS_MAX)
+      .map(([connectionId, slots]) => ({
+        connectionId,
+        slots: slots.map((s) => ({
+          weekday: s.weekday,
+          hour: s.hour,
+          posts: s.posts,
+          engagement: Math.round(s.engagement * 100) / 100,
+        })),
+      }));
+
+    return {
+      brandVoices,
+      bannedWords,
+      ideas,
+      ideasTruncated,
+      occasions,
+      bestSlots,
+      tainted: true,
+    };
+  },
+});
+
+export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals, mcpMediaLibrary, mcpBrandContext];
