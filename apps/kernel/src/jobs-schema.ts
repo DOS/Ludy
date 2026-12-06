@@ -184,10 +184,6 @@ export const SOCIAL_PUBLISH_QUEUES: readonly string[] = CHANNEL_PROVIDERS.map(so
 // migration (20261022050000).
 export const MAIL_QUEUES: readonly string[] = ['kernel-mail-send', 'kernel-mail-bulk'];
 
-// Legacy queues kept in the database during an expand-then-contract rollout for rollback safety (docs/runbooks/deploy.md);
-// unscheduled by the worker on startup and dropped once the release ships live (#5822 -> #5930).
-export const LEGACY_ROLLBACK_QUEUES: readonly string[] = ['meetings-summary-sweep'];
-
 // What a queue's jobs reach over the network (plan §4.6 `defineJob`, §7.7, #1653):
 // - 'none': only services of the stack itself, which `docker compose up` runs beside the worker: the database, the blob
 //   store, crove-extract and Supabase Auth. They are infrastructure the operator configures, holding the deployment's
