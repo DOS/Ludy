@@ -56,6 +56,8 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { ProjectBoardView, type BoardColumnStatus } from '../components/project-board.tsx';
+import { ProjectActiveFilterChips, type ActiveProjectFilterChip } from '../components/project-active-filters.tsx';
+import { ProjectDisplayPopover } from '../components/project-display-popover.tsx';
 import { ProjectTimelineView } from '../components/project-timeline.tsx';
 import { ProjectAcceptanceSignHandoff, useSignAppEnabled } from '../components/project-acceptance-sign-handoff.tsx';
 import { ProjectNavCustomizeDialog } from '../components/project-nav-customize-dialog.tsx';
@@ -133,7 +135,15 @@ import {
   type TaskPlacement,
 } from '../lib/projects.ts';
 import { EMPTY_PROJECT_TIME_FILTER, type ProjectTimeFilterState } from '../lib/projects-time.ts';
-import { EMPTY_TASK_FILTER, astToTaskFilter, taskFilterToAst, type TaskFilterState } from '../lib/task-filter.ts';
+import {
+  EMPTY_TASK_FILTER,
+  astToTaskFilter,
+  taskConditionLabel,
+  taskFilterToAst,
+  taskSortValue,
+  type TaskFilterState,
+} from '../lib/task-filter.ts';
+import { useProjectDisplayPrefs } from '../lib/project-display-prefs.ts';
 import {
   PROJECT_VIEW_SELECT_EVENT,
   clearPendingProjectView,
@@ -650,6 +660,7 @@ export function ProjectDetailView({
 } = {}) {
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
   const t = useTranslations('projects');
+  const tt = useTranslations('tasks');
   const tc = useTranslations('common');
   const tn = useTranslations('notes');
   const tNav = useTranslations('nav');
@@ -679,6 +690,8 @@ export function ProjectDetailView({
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
   const [cyclesExpanded, setCyclesExpanded] = useState(initialCyclesExpanded);
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
+  const [displayPrefs, displayPrefsActions] = useProjectDisplayPrefs();
+  const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddTitle, setQuickAddTitle] = useState('');
   const [quickAddSeatId, setQuickAddSeatId] = useState('');
@@ -798,6 +811,7 @@ export function ProjectDetailView({
     setCustomFieldsOpen(false);
     setAutomationsOpen(false);
     setGithubOpen(false);
+    setFilterPopoverOpen(false);
     setCycleFilter({ mode: 'all' });
     setPriorityFilters([]);
     setIssueTypeFilters([]);
@@ -1219,6 +1233,215 @@ export function ProjectDetailView({
               ? t('detail.viewNotes')
               : t('detail.workItemsTab');
 
+  const filterPositions = seats.map((seat) => ({
+    id: seat.id,
+    label: seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix')),
+  }));
+
+  const extraSortOptions = [
+    { value: 'priority:desc', label: t('softwareMeta.sort.priorityDesc') },
+    { value: 'priority:asc', label: t('softwareMeta.sort.priorityAsc') },
+    { value: 'story_points:desc', label: t('softwareMeta.sort.storyPointsDesc') },
+    { value: 'story_points:asc', label: t('softwareMeta.sort.storyPointsAsc') },
+  ];
+
+  const clearAllProjectFilters = () => {
+    if (view === 'timeline') {
+      setTimelinePositionId('');
+      setTimelineIncludeCancelled(false);
+      setSavedViewClearKey((n) => n + 1);
+      return;
+    }
+    setBar(EMPTY_TASK_FILTER);
+    setSort(null);
+    setPositionId('');
+    setIncludeCancelled(false);
+    setPriorityFilters([]);
+    setIssueTypeFilters([]);
+    setLabelFilters([]);
+    setMilestoneFilter('');
+    setCustomFieldFilters([]);
+    setSavedViewClearKey((n) => n + 1);
+    setKernelViewClearKey((n) => n + 1);
+  };
+
+  const activeFilterChips: ActiveProjectFilterChip[] = [];
+  if (view === 'timeline') {
+    if (timelinePositionId) {
+      const seatLabel =
+        timelinePositionId === 'root'
+          ? t('detail.rootPosition')
+          : (filterPositions.find((p) => p.id === timelinePositionId)?.label ?? timelinePositionId);
+      activeFilterChips.push({
+        key: 'position',
+        label: `${t('detail.positionFilter')}: ${seatLabel}`,
+        onDismiss: () => setTimelinePositionId(''),
+      });
+    }
+    if (timelineIncludeCancelled) {
+      activeFilterChips.push({
+        key: 'include-cancelled',
+        label: t('detail.includeCancelled'),
+        onDismiss: () => setTimelineIncludeCancelled(false),
+      });
+    }
+  } else if (view === 'board' || view === 'list') {
+    const trimmedSearch = bar.search.trim();
+    if (trimmedSearch) {
+      activeFilterChips.push({
+        key: 'search',
+        label: `${tt('filters.search')}: ${trimmedSearch}`,
+        onDismiss: () => setBar({ ...bar, search: '' }),
+      });
+    }
+    if (bar.status) {
+      activeFilterChips.push({
+        key: 'status',
+        label: `${tt('filters.status')}: ${tt(`status.${bar.status}`)}`,
+        onDismiss: () => setBar({ ...bar, status: '' }),
+      });
+    }
+    if (bar.assignee) {
+      const assigneeLabel =
+        bar.assignee === 'me'
+          ? tt('filters.assigneeMe')
+          : bar.assignee === 'none'
+            ? tt('filters.assigneeNone')
+            : (filterPositions.find((p) => p.id === bar.assignee)?.label ?? tt('filters.removed'));
+      activeFilterChips.push({
+        key: 'assignee',
+        label: `${tt('filters.assignee')}: ${assigneeLabel}`,
+        onDismiss: () => setBar({ ...bar, assignee: '' }),
+      });
+    }
+    if (bar.due) {
+      const dueLabel =
+        bar.due === 'overdue'
+          ? tt('filters.dueOverdue')
+          : bar.due === 'soon'
+            ? tt('filters.dueSoon')
+            : tt('filters.dueEmpty');
+      activeFilterChips.push({
+        key: 'due',
+        label: `${tt('filters.due')}: ${dueLabel}`,
+        onDismiss: () => setBar({ ...bar, due: '' }),
+      });
+    }
+    if (bar.tainted) {
+      activeFilterChips.push({
+        key: 'tainted',
+        label: `${tt('filters.tainted')}: ${bar.tainted === 'true' ? tt('filters.taintedAi') : tt('filters.taintedHuman')}`,
+        onDismiss: () => setBar({ ...bar, tainted: '' }),
+      });
+    }
+    for (let idx = 0; idx < bar.rest.length; idx += 1) {
+      const cond = bar.rest[idx];
+      if (!cond) continue;
+      activeFilterChips.push({
+        key: `rest-${idx}`,
+        label: taskConditionLabel(cond, tt, filterPositions),
+        onDismiss: () => setBar({ ...bar, rest: bar.rest.filter((_, j) => j !== idx) }),
+      });
+    }
+    if (positionId) {
+      const seatLabel =
+        positionId === 'root'
+          ? t('detail.rootPosition')
+          : (filterPositions.find((p) => p.id === positionId)?.label ?? positionId);
+      activeFilterChips.push({
+        key: 'position',
+        label: `${t('detail.positionFilter')}: ${seatLabel}`,
+        onDismiss: () => setPositionId(''),
+      });
+    }
+    if (includeCancelled) {
+      activeFilterChips.push({
+        key: 'include-cancelled',
+        label: t('detail.includeCancelled'),
+        onDismiss: () => setIncludeCancelled(false),
+      });
+    }
+    for (const p of priorityFilters) {
+      activeFilterChips.push({
+        key: `priority-${p}`,
+        label: `${t('softwareMeta.priorityLabel')}: ${t(`softwareMeta.priorities.${p}`)}`,
+        onDismiss: () => setPriorityFilters((prev) => prev.filter((item) => item !== p)),
+      });
+    }
+    for (const kind of issueTypeFilters) {
+      activeFilterChips.push({
+        key: `issue-type-${kind}`,
+        label: `${t('softwareMeta.issueTypeLabel')}: ${t(`softwareMeta.issueTypes.${kind}`)}`,
+        onDismiss: () => setIssueTypeFilters((prev) => prev.filter((item) => item !== kind)),
+      });
+    }
+    for (const labelId of labelFilters) {
+      const lbl = (board.labels ?? []).find((item) => item.id === labelId);
+      activeFilterChips.push({
+        key: `label-${labelId}`,
+        label: lbl ? lbl.name : labelId,
+        leading: lbl ? (
+          <span className={`size-2 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[lbl.colorToken]}`} aria-hidden="true" />
+        ) : undefined,
+        onDismiss: () => setLabelFilters((prev) => prev.filter((item) => item !== labelId)),
+      });
+    }
+    if (milestoneFilter) {
+      const ms = (board.milestones ?? []).find((item) => item.id === milestoneFilter);
+      activeFilterChips.push({
+        key: 'milestone',
+        label: `${t('softwareMeta.milestonesLabel')}: ${ms ? ms.name : milestoneFilter}`,
+        onDismiss: () => setMilestoneFilter(''),
+      });
+    }
+    for (const cfFilter of customFieldFilters) {
+      const field = (board.customFields ?? []).find((f) => f.id === cfFilter.fieldId);
+      const valText = Array.isArray(cfFilter.value)
+        ? cfFilter.value.join(', ')
+        : cfFilter.value !== undefined
+          ? String(cfFilter.value)
+          : '';
+      activeFilterChips.push({
+        key: `cf-${cfFilter.fieldId}-${cfFilter.op}`,
+        label: valText ? `${field?.name ?? cfFilter.fieldId}: ${valText}` : (field?.name ?? cfFilter.fieldId),
+        onDismiss: () =>
+          setCustomFieldFilters((prev) =>
+            prev.filter((item) => !(item.fieldId === cfFilter.fieldId && item.op === cfFilter.op)),
+          ),
+      });
+    }
+    if (sort) {
+      const sortVal = taskSortValue(sort);
+      const extraLabel = extraSortOptions.find((o) => o.value === sortVal)?.label;
+      type TaskSortMessageKey =
+        | 'sort.due_asc'
+        | 'sort.due_desc'
+        | 'sort.created_asc'
+        | 'sort.created_desc'
+        | 'sort.updated_asc'
+        | 'sort.updated_desc'
+        | 'sort.title_asc'
+        | 'sort.title_desc';
+      const sortKeyMap: Record<string, TaskSortMessageKey> = {
+        'due:asc': 'sort.due_asc',
+        'due:desc': 'sort.due_desc',
+        'created:asc': 'sort.created_asc',
+        'created:desc': 'sort.created_desc',
+        'updated:asc': 'sort.updated_asc',
+        'updated:desc': 'sort.updated_desc',
+        'title:asc': 'sort.title_asc',
+        'title:desc': 'sort.title_desc',
+      };
+      const sortKey = sortKeyMap[sortVal];
+      const sortLabel = extraLabel ?? (sortKey ? tt(sortKey) : sortVal);
+      activeFilterChips.push({
+        key: 'sort',
+        label: `${tt('filters.sort')}: ${sortLabel}`,
+        onDismiss: () => setSort(null),
+      });
+    }
+  }
+
   return (
     <div className="flex min-w-0 flex-col">
       <header
@@ -1517,6 +1740,326 @@ export function ProjectDetailView({
             </Tabs>
           )}
 
+          {isWorkItemsView && (
+            <>
+              <Popover open={filterPopoverOpen} onOpenChange={setFilterPopoverOpen}>
+                <PopoverTrigger
+                  data-testid="project-filter-button"
+                  aria-label={
+                    activeFilterChips.length > 0
+                      ? t('filterPopover.buttonCount', { count: String(activeFilterChips.length) })
+                      : t('filterPopover.button')
+                  }
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className={cn(
+                        'min-h-11 gap-1.5 px-2.5 text-xs md:min-h-7',
+                        activeFilterChips.length > 0 && 'border-primary/40 bg-primary/5 text-primary',
+                      )}
+                    />
+                  }
+                >
+                  <ProjectIcon name="filters" className="size-3.5 shrink-0" />
+                  <span>{t('filterPopover.button')}</span>
+                  {activeFilterChips.length > 0 && (
+                    <span
+                      data-testid="project-filter-count"
+                      className="rounded-full bg-primary px-1.5 text-[11px] text-primary-foreground tabular-nums"
+                    >
+                      {activeFilterChips.length}
+                    </span>
+                  )}
+                </PopoverTrigger>
+                <PopoverContent
+                  data-testid="project-filter-popover"
+                  align="end"
+                  className="w-96 max-w-[calc(100vw-2rem)] p-4"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+                    <PopoverTitle className="text-xs font-semibold">{t('filterPopover.title')}</PopoverTitle>
+                    {activeFilterChips.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={clearAllProjectFilters}
+                        data-testid="project-filter-popover-clear"
+                        className="h-auto min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-6"
+                      >
+                        {t('filterPopover.clearAll')}
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="mt-3 space-y-3">
+                    {(view === 'board' || view === 'list') && (
+                      <TaskFilterBar
+                        idPrefix="project-tasks-filter"
+                        bar={bar}
+                        setBar={setBar}
+                        sort={sort}
+                        setSort={setSort}
+                        extraSortOptions={extraSortOptions}
+                        positions={filterPositions}
+                      />
+                    )}
+
+                    <div className="space-y-2 border-t border-border pt-3">
+                      <div className="flex flex-col gap-1">
+                        <Label
+                          htmlFor={view === 'timeline' ? 'project-timeline-seat-filter' : 'project-seat-filter'}
+                          className="text-xs text-subtle-foreground"
+                        >
+                          {t('detail.positionFilter')}
+                        </Label>
+                        <NativeSelect
+                          id={view === 'timeline' ? 'project-timeline-seat-filter' : 'project-seat-filter'}
+                          data-testid={view === 'timeline' ? 'timeline-seat-filter' : 'project-seat-filter'}
+                          aria-label={t('detail.positionFilter')}
+                          value={view === 'timeline' ? timelinePositionId : positionId}
+                          onChange={(e) =>
+                            view === 'timeline'
+                              ? setTimelinePositionId(e.target.value)
+                              : setPositionId(e.target.value)
+                          }
+                          className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                        >
+                          <NativeSelectOption value="">{t('detail.allPositions')}</NativeSelectOption>
+                          <NativeSelectOption value="root">{t('detail.rootPosition')}</NativeSelectOption>
+                          {seats.map((seat) => (
+                            <NativeSelectOption key={seat.id} value={seat.id}>
+                              {seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix'))}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      </div>
+
+                      <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground sm:min-h-8">
+                        <Checkbox
+                          data-testid={
+                            view === 'timeline' ? 'timeline-include-cancelled' : 'project-include-cancelled'
+                          }
+                          checked={view === 'timeline' ? timelineIncludeCancelled : includeCancelled}
+                          onCheckedChange={(checked) =>
+                            view === 'timeline'
+                              ? setTimelineIncludeCancelled(checked === true)
+                              : setIncludeCancelled(checked === true)
+                          }
+                        />
+                        <span>{t('detail.includeCancelled')}</span>
+                      </label>
+
+                      {(view === 'board' || view === 'list') &&
+                        (() => {
+                          const singlePriority = priorityFilters.length === 1 ? priorityFilters[0] : undefined;
+                          const singleIssueType = issueTypeFilters.length === 1 ? issueTypeFilters[0] : undefined;
+                          return (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <ToolbarMultiFilterPopover
+                                triggerTestId="project-priority-filter"
+                                popoverTestId="project-priority-filter-popover"
+                                title={t('softwareMeta.priorityLabel')}
+                                triggerText={
+                                  singlePriority !== undefined
+                                    ? t(`softwareMeta.priorities.${singlePriority}`)
+                                    : priorityFilters.length > 1
+                                      ? t('softwareMeta.priorityFilterSelected', {
+                                          count: String(priorityFilters.length),
+                                        })
+                                      : t('softwareMeta.filters.priorityAll')
+                                }
+                                triggerAriaLabel={
+                                  singlePriority !== undefined
+                                    ? `${t('softwareMeta.priorityLabel')}: ${t(`softwareMeta.priorities.${singlePriority}`)}`
+                                    : undefined
+                                }
+                                options={PROJECT_TASK_PRIORITIES.map((p) => ({
+                                  value: p,
+                                  label: t(`softwareMeta.priorities.${p}`),
+                                  testId: `project-priority-option-${p}`,
+                                  leading:
+                                    p === 'none' ? (
+                                      <span className="size-3.5 shrink-0" aria-hidden="true" />
+                                    ) : (
+                                      <ProjectIcon
+                                        name={PRIORITY_ICON_NAME[p]}
+                                        className="size-3.5 shrink-0 text-muted-foreground"
+                                        aria-hidden="true"
+                                      />
+                                    ),
+                                }))}
+                                selected={priorityFilters}
+                                onToggle={(p, checked) =>
+                                  setPriorityFilters((prev) => toggleFilterSelection(prev, p, checked))
+                                }
+                              />
+
+                              <ToolbarMultiFilterPopover
+                                triggerTestId="project-issue-type-filter"
+                                popoverTestId="project-issue-type-filter-popover"
+                                title={t('softwareMeta.issueTypeLabel')}
+                                triggerText={
+                                  singleIssueType !== undefined
+                                    ? t(`softwareMeta.issueTypes.${singleIssueType}`)
+                                    : issueTypeFilters.length > 1
+                                      ? t('softwareMeta.issueTypeFilterSelected', {
+                                          count: String(issueTypeFilters.length),
+                                        })
+                                      : t('softwareMeta.filters.issueTypeAll')
+                                }
+                                triggerAriaLabel={
+                                  singleIssueType !== undefined
+                                    ? `${t('softwareMeta.issueTypeLabel')}: ${t(`softwareMeta.issueTypes.${singleIssueType}`)}`
+                                    : undefined
+                                }
+                                options={PROJECT_TASK_ISSUE_TYPES.map((kind) => ({
+                                  value: kind,
+                                  label: t(`softwareMeta.issueTypes.${kind}`),
+                                  testId: `project-issue-type-option-${kind}`,
+                                  leading:
+                                    kind === 'task' ? (
+                                      <span className="size-3.5 shrink-0" aria-hidden="true" />
+                                    ) : (
+                                      <ProjectIcon
+                                        name={ISSUE_TYPE_ICON_NAME[kind]}
+                                        className="size-3.5 shrink-0 text-muted-foreground"
+                                        aria-hidden="true"
+                                      />
+                                    ),
+                                }))}
+                                selected={issueTypeFilters}
+                                onToggle={(kind, checked) =>
+                                  setIssueTypeFilters((prev) => toggleFilterSelection(prev, kind, checked))
+                                }
+                              />
+
+                              {(board.labels?.length ?? 0) > 0 && (
+                                <ToolbarMultiFilterPopover
+                                  triggerTestId="project-label-filter"
+                                  popoverTestId="project-label-filter-popover"
+                                  title={t('softwareMeta.labelsLabel')}
+                                  triggerText={
+                                    labelFilters.length > 0
+                                      ? t('softwareMeta.labelsFilterSelected', {
+                                          count: String(labelFilters.length),
+                                        })
+                                      : t('softwareMeta.filters.labelAll')
+                                  }
+                                  options={(board.labels ?? []).map((label) => ({
+                                    value: label.id,
+                                    label: label.name,
+                                    leading: (
+                                      <span
+                                        className={`size-2 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[label.colorToken]}`}
+                                      />
+                                    ),
+                                  }))}
+                                  selected={labelFilters}
+                                  onToggle={(labelId, checked) =>
+                                    setLabelFilters((prev) => toggleFilterSelection(prev, labelId, checked))
+                                  }
+                                />
+                              )}
+
+                              {((board.milestones?.length ?? 0) > 0 || Boolean(milestoneFilter)) && (
+                                <div className="flex min-w-36 items-center gap-2">
+                                  <Label htmlFor="project-milestone-filter" className="sr-only">
+                                    {t('softwareMeta.milestonesLabel')}
+                                  </Label>
+                                  <NativeSelect
+                                    id="project-milestone-filter"
+                                    data-testid="project-milestone-filter"
+                                    aria-label={t('softwareMeta.milestonesLabel')}
+                                    value={milestoneFilter}
+                                    onChange={(e) => setMilestoneFilter(e.target.value)}
+                                    className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
+                                  >
+                                    <NativeSelectOption value="">
+                                      {t('softwareMeta.filters.milestoneAll')}
+                                    </NativeSelectOption>
+                                    {milestoneFilter &&
+                                      !(board.milestones ?? []).some((m) => m.id === milestoneFilter) && (
+                                        <NativeSelectOption value={milestoneFilter}>
+                                          {milestoneFilter}
+                                        </NativeSelectOption>
+                                      )}
+                                    {(board.milestones ?? []).map((ms) => (
+                                      <NativeSelectOption key={ms.id} value={ms.id}>
+                                        {ms.name}
+                                      </NativeSelectOption>
+                                    ))}
+                                  </NativeSelect>
+                                </div>
+                              )}
+
+                              {(board.customFields?.length ?? 0) > 0 && (
+                                <ProjectCustomFieldsFilterPopover
+                                  fields={board.customFields ?? []}
+                                  value={customFieldFilters}
+                                  onChange={setCustomFieldFilters}
+                                />
+                              )}
+
+                              {(priorityFilters.length > 0 ||
+                                issueTypeFilters.length > 0 ||
+                                labelFilters.length > 0 ||
+                                milestoneFilter ||
+                                customFieldFilters.length > 0) && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setPriorityFilters([]);
+                                    setIssueTypeFilters([]);
+                                    setLabelFilters([]);
+                                    setMilestoneFilter('');
+                                    setCustomFieldFilters([]);
+                                    setSavedViewClearKey((n) => n + 1);
+                                  }}
+                                  data-testid="project-software-filters-clear"
+                                  className="min-h-11 md:min-h-8"
+                                >
+                                  {t('softwareMeta.filters.clearAll')}
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })()}
+                    </div>
+
+                    <div className="space-y-2 border-t border-border pt-3">
+                      <ProjectSavedViewsBar
+                        slug={slug}
+                        projectId={project.id}
+                        viewMode={toProjectSavedViewMode(view)}
+                        filters={currentSavedViewFilters}
+                        sort={currentSavedViewSort}
+                        onApply={applySavedView}
+                        clearKey={savedViewClearKey}
+                        archived={project.status === 'archived'}
+                      />
+                      {(view === 'board' || view === 'list') && (
+                        <ViewTabs
+                          scope="kernel.task"
+                          filters={filters}
+                          sort={kernelTaskSort}
+                          onApply={applyKernelView}
+                          clearKey={kernelViewClearKey}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </PopoverContent>
+              </Popover>
+
+              <ProjectDisplayPopover prefs={displayPrefs} actions={displayPrefsActions} />
+            </>
+          )}
+
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label={t('detail.projectActionsMenu')}
@@ -1701,6 +2244,14 @@ export function ProjectDetailView({
         </div>
       </header>
 
+      {isWorkItemsView && (
+        <ProjectActiveFilterChips
+          chips={activeFilterChips}
+          onAddFilter={() => setFilterPopoverOpen(true)}
+          onClearAll={clearAllProjectFilters}
+        />
+      )}
+
       <div className="space-y-3 px-3 py-3 md:px-4">
         {project.visibility !== 'private' && (
           <div className="flex flex-wrap items-center gap-2 empty:hidden">
@@ -1798,214 +2349,15 @@ export function ProjectDetailView({
           </Alert>
         )}
 
-        {isWorkItemsView && (
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card/60 px-2.5 py-1.5">
-            <div className="flex min-w-44 items-center gap-2">
-              <Label
-                htmlFor={view === 'timeline' ? 'project-timeline-seat-filter' : 'project-seat-filter'}
-                className="sr-only"
-              >
-                {t('detail.positionFilter')}
-              </Label>
-              <NativeSelect
-                id={view === 'timeline' ? 'project-timeline-seat-filter' : 'project-seat-filter'}
-                data-testid={view === 'timeline' ? 'timeline-seat-filter' : 'project-seat-filter'}
-                aria-label={t('detail.positionFilter')}
-                value={view === 'timeline' ? timelinePositionId : positionId}
-                onChange={(e) =>
-                  view === 'timeline' ? setTimelinePositionId(e.target.value) : setPositionId(e.target.value)
-                }
-                className="w-full text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
-              >
-                <NativeSelectOption value="">{t('detail.allPositions')}</NativeSelectOption>
-                <NativeSelectOption value="root">{t('detail.rootPosition')}</NativeSelectOption>
-                {seats.map((seat) => (
-                  <NativeSelectOption key={seat.id} value={seat.id}>
-                    {seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix'))}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-
-            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground sm:min-h-8">
-              <Checkbox
-                data-testid={view === 'timeline' ? 'timeline-include-cancelled' : 'project-include-cancelled'}
-                checked={view === 'timeline' ? timelineIncludeCancelled : includeCancelled}
-                onCheckedChange={(checked) =>
-                  view === 'timeline'
-                    ? setTimelineIncludeCancelled(checked === true)
-                    : setIncludeCancelled(checked === true)
-                }
-              />
-              <span>{t('detail.includeCancelled')}</span>
-            </label>
-
-            {(view === 'board' || view === 'list') && (() => {
-              const singlePriority = priorityFilters.length === 1 ? priorityFilters[0] : undefined;
-              const singleIssueType = issueTypeFilters.length === 1 ? issueTypeFilters[0] : undefined;
-              return (
-                <>
-                  <ToolbarMultiFilterPopover
-                    triggerTestId="project-priority-filter"
-                    popoverTestId="project-priority-filter-popover"
-                    title={t('softwareMeta.priorityLabel')}
-                    triggerText={
-                      singlePriority !== undefined
-                        ? t(`softwareMeta.priorities.${singlePriority}`)
-                        : priorityFilters.length > 1
-                          ? t('softwareMeta.priorityFilterSelected', { count: String(priorityFilters.length) })
-                          : t('softwareMeta.filters.priorityAll')
-                    }
-                    triggerAriaLabel={
-                      singlePriority !== undefined
-                        ? `${t('softwareMeta.priorityLabel')}: ${t(`softwareMeta.priorities.${singlePriority}`)}`
-                        : undefined
-                    }
-                    options={PROJECT_TASK_PRIORITIES.map((p) => ({
-                      value: p,
-                      label: t(`softwareMeta.priorities.${p}`),
-                      testId: `project-priority-option-${p}`,
-                      leading:
-                        p === 'none' ? (
-                          <span className="size-3.5 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <ProjectIcon
-                            name={PRIORITY_ICON_NAME[p]}
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        ),
-                    }))}
-                    selected={priorityFilters}
-                    onToggle={(p, checked) => setPriorityFilters((prev) => toggleFilterSelection(prev, p, checked))}
-                  />
-
-                  <ToolbarMultiFilterPopover
-                    triggerTestId="project-issue-type-filter"
-                    popoverTestId="project-issue-type-filter-popover"
-                    title={t('softwareMeta.issueTypeLabel')}
-                    triggerText={
-                      singleIssueType !== undefined
-                        ? t(`softwareMeta.issueTypes.${singleIssueType}`)
-                        : issueTypeFilters.length > 1
-                          ? t('softwareMeta.issueTypeFilterSelected', { count: String(issueTypeFilters.length) })
-                          : t('softwareMeta.filters.issueTypeAll')
-                    }
-                    triggerAriaLabel={
-                      singleIssueType !== undefined
-                        ? `${t('softwareMeta.issueTypeLabel')}: ${t(`softwareMeta.issueTypes.${singleIssueType}`)}`
-                        : undefined
-                    }
-                    options={PROJECT_TASK_ISSUE_TYPES.map((kind) => ({
-                      value: kind,
-                      label: t(`softwareMeta.issueTypes.${kind}`),
-                      testId: `project-issue-type-option-${kind}`,
-                      leading:
-                        kind === 'task' ? (
-                          <span className="size-3.5 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <ProjectIcon
-                            name={ISSUE_TYPE_ICON_NAME[kind]}
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        ),
-                    }))}
-                    selected={issueTypeFilters}
-                    onToggle={(kind, checked) => setIssueTypeFilters((prev) => toggleFilterSelection(prev, kind, checked))}
-                  />
-
-                  {(board.labels?.length ?? 0) > 0 && (
-                    <ToolbarMultiFilterPopover
-                      triggerTestId="project-label-filter"
-                      popoverTestId="project-label-filter-popover"
-                      title={t('softwareMeta.labelsLabel')}
-                      triggerText={
-                        labelFilters.length > 0
-                          ? t('softwareMeta.labelsFilterSelected', { count: String(labelFilters.length) })
-                          : t('softwareMeta.filters.labelAll')
-                      }
-                      options={(board.labels ?? []).map((label) => ({
-                        value: label.id,
-                        label: label.name,
-                        leading: <span className={`size-2 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[label.colorToken]}`} />,
-                      }))}
-                      selected={labelFilters}
-                      onToggle={(labelId, checked) =>
-                        setLabelFilters((prev) => toggleFilterSelection(prev, labelId, checked))
-                      }
-                    />
-                  )}
-
-                  {((board.milestones?.length ?? 0) > 0 || Boolean(milestoneFilter)) && (
-                    <div className="flex min-w-36 items-center gap-2">
-                      <Label htmlFor="project-milestone-filter" className="sr-only">
-                        {t('softwareMeta.milestonesLabel')}
-                      </Label>
-                      <NativeSelect
-                        id="project-milestone-filter"
-                        data-testid="project-milestone-filter"
-                        aria-label={t('softwareMeta.milestonesLabel')}
-                        value={milestoneFilter}
-                        onChange={(e) => setMilestoneFilter(e.target.value)}
-                        className="w-full text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
-                      >
-                        <NativeSelectOption value="">{t('softwareMeta.filters.milestoneAll')}</NativeSelectOption>
-                        {milestoneFilter &&
-                          !(board.milestones ?? []).some((m) => m.id === milestoneFilter) && (
-                            <NativeSelectOption value={milestoneFilter}>{milestoneFilter}</NativeSelectOption>
-                          )}
-                        {(board.milestones ?? []).map((ms) => (
-                          <NativeSelectOption key={ms.id} value={ms.id}>
-                            {ms.name}
-                          </NativeSelectOption>
-                        ))}
-                      </NativeSelect>
-                    </div>
-                  )}
-
-                  {(board.customFields?.length ?? 0) > 0 && (
-                    <ProjectCustomFieldsFilterPopover
-                      fields={board.customFields ?? []}
-                      value={customFieldFilters}
-                      onChange={setCustomFieldFilters}
-                    />
-                  )}
-
-                  {(priorityFilters.length > 0 || issueTypeFilters.length > 0 || labelFilters.length > 0 || milestoneFilter || customFieldFilters.length > 0) && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setPriorityFilters([]);
-                        setIssueTypeFilters([]);
-                        setLabelFilters([]);
-                        setMilestoneFilter('');
-                        setCustomFieldFilters([]);
-                        setSavedViewClearKey((n) => n + 1);
-                      }}
-                      data-testid="project-software-filters-clear"
-                      className="min-h-11 md:min-h-8"
-                    >
-                      {t('softwareMeta.filters.clearAll')}
-                    </Button>
-                  )}
-                </>
-              );
-            })()}
-          </div>
-        )}
-
       <ProjectMeetingsCard projectId={project.id} />
 
-      {(view === 'board' || view === 'list' || view === 'timeline' || view === 'analytics') && (
+      {view === 'analytics' && (
         <ProjectSavedViewsBar
           slug={slug}
           projectId={project.id}
-          viewMode={toProjectSavedViewMode(view)}
-          filters={view === 'analytics' ? {} : currentSavedViewFilters}
-          sort={view === 'analytics' ? null : currentSavedViewSort}
+          viewMode="analytics"
+          filters={{}}
+          sort={null}
           onApply={applySavedView}
           clearKey={savedViewClearKey}
           archived={project.status === 'archived'}
@@ -2069,6 +2421,7 @@ export function ProjectDetailView({
               slug={slug}
               timeline={timelineQuery.data}
               canWrite={timelineQuery.data.project.canWrite}
+              showAssignee={displayPrefs.properties.assignee}
               savingTaskId={savingTimelineTaskId}
               saveError={setTaskDates.error}
               onResetSaveError={() => setTaskDates.reset()}
@@ -2106,33 +2459,6 @@ export function ProjectDetailView({
             <p className="text-xs text-muted-foreground">{t('detail.truncated', { count: String(tasks.length) })}</p>
           )}
 
-          <div className="space-y-2">
-            <ViewTabs
-              scope="kernel.task"
-              filters={filters}
-              sort={kernelTaskSort}
-              onApply={applyKernelView}
-              clearKey={kernelViewClearKey}
-            />
-            <TaskFilterBar
-              idPrefix="project-tasks-filter"
-              bar={bar}
-              setBar={setBar}
-              sort={sort}
-              setSort={setSort}
-              extraSortOptions={[
-                { value: 'priority:desc', label: t('softwareMeta.sort.priorityDesc') },
-                { value: 'priority:asc', label: t('softwareMeta.sort.priorityAsc') },
-                { value: 'story_points:desc', label: t('softwareMeta.sort.storyPointsDesc') },
-                { value: 'story_points:asc', label: t('softwareMeta.sort.storyPointsAsc') },
-              ]}
-              positions={seats.map((seat) => ({
-                id: seat.id,
-                label: seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix')),
-              }))}
-            />
-          </div>
-
           {boardQuery.error && <ErrorText>{errorMessage(boardQuery.error)}</ErrorText>}
           {moveError !== null && <ErrorText>{errorMessage(moveError)}</ErrorText>}
           {createTask.error && <ErrorText>{errorMessage(createTask.error)}</ErrorText>}
@@ -2150,6 +2476,8 @@ export function ProjectDetailView({
             milestones={board.milestones ?? []}
             issueTemplates={board.issueTemplates ?? []}
             customFields={board.customFields ?? []}
+            displayPrefs={displayPrefs}
+            onShowEmptyCols={() => displayPrefsActions.setShowEmptyCols(true)}
             canEdit={project.canWrite}
             includeCancelled={effectiveIncludeCancelled}
             creatingTask={createTask.isPending}

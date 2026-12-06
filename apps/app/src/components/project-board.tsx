@@ -70,6 +70,11 @@ import { seatOptionLabel } from './project-task-dialog.tsx';
 import { shouldConfirmBlockedStatusMove } from './project-dependencies.tsx';
 import { formatRecurrenceBadgeLabel } from './task-recurrence-control.tsx';
 import { taskTitleText } from '../lib/task-title.ts';
+import {
+  DEFAULT_PROJECT_DISPLAY_PREFS,
+  useCollapsedBoardColumns,
+  type ProjectDisplayPrefs,
+} from '../lib/project-display-prefs.ts';
 
 export type BoardColumnStatus = 'todo' | 'in_progress' | 'waiting' | 'in_review' | 'done';
 
@@ -572,27 +577,30 @@ function StoryPointsChip({
 function TaskSoftwareMetaBadges({
   task,
   parentTitle,
+  displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
 }: {
   task: ProjectTaskCard;
   parentTitle?: string | undefined;
+  displayPrefs?: ProjectDisplayPrefs | undefined;
 }) {
   const t = useTranslations('projects');
   const priority = task.priority ?? 'none';
   const issueType = task.issueType ?? 'task';
   const labels = task.labels ?? [];
-  const visibleLabels = labels.slice(0, 3);
-  const overflowCount = Math.max(0, labels.length - 3);
-  const hasMilestone = Boolean(task.milestoneName);
-  const subIssueCount = task.subIssueCount ?? 0;
+  const visibleLabels = displayPrefs.properties.labels ? labels.slice(0, 3) : [];
+  const overflowCount = displayPrefs.properties.labels ? Math.max(0, labels.length - 3) : 0;
+  const hasMilestone = displayPrefs.properties.milestone && Boolean(task.milestoneName);
+  const showPriority = displayPrefs.properties.priority && priority !== 'none';
+  const subIssueCount = displayPrefs.showSubIssues ? (task.subIssueCount ?? 0) : 0;
   const subIssueDoneCount = task.subIssueDoneCount ?? 0;
   const attachmentCount = task.attachmentCount ?? 0;
-  const hasParent = Boolean(task.parentTaskId);
+  const hasParent = displayPrefs.showSubIssues && Boolean(task.parentTaskId);
 
   if (
-    priority === 'none' &&
+    !showPriority &&
     issueType === 'task' &&
     !hasMilestone &&
-    labels.length === 0 &&
+    visibleLabels.length === 0 &&
     subIssueCount === 0 &&
     attachmentCount === 0 &&
     !hasParent
@@ -617,7 +625,7 @@ function TaskSoftwareMetaBadges({
           </span>
         </Badge>
       )}
-      {priority !== 'none' && (
+      {showPriority && (
         <Badge
           variant={PRIORITY_BADGE_VARIANT[priority]}
           className="h-5 gap-1 px-1.5 text-[11px]"
@@ -639,7 +647,7 @@ function TaskSoftwareMetaBadges({
           <span>{t(`softwareMeta.issueTypes.${issueType}`)}</span>
         </Badge>
       )}
-      {task.milestoneName && (
+      {hasMilestone && task.milestoneName && (
         <Badge
           variant="outline"
           className="h-5 max-w-36 gap-1 px-1.5 text-[11px]"
@@ -706,6 +714,7 @@ function TaskMetaBadges({
   task,
   seats,
   customFields = [],
+  displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
   pointsEnabled = false,
   cyclesEnabled = false,
   githubEnabled = false,
@@ -717,6 +726,7 @@ function TaskMetaBadges({
   task: ProjectTaskCard;
   seats: readonly ProjectSeat[];
   customFields?: readonly ProjectCustomField[] | undefined;
+  displayPrefs?: ProjectDisplayPrefs | undefined;
   pointsEnabled?: boolean;
   cyclesEnabled?: boolean;
   githubEnabled?: boolean;
@@ -734,19 +744,28 @@ function TaskMetaBadges({
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground">
-        {seat.isAgent ? <ProjectIcon name="bot" className="size-3 text-primary" /> : <ProjectIcon name="user" className="size-3 text-muted-foreground" />}
-        <span className="truncate">{seat.label}</span>
-      </span>
-      <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} />
-      {cyclesEnabled && cycleName && (
+      {displayPrefs.properties.assignee && (
+        <span
+          data-testid="task-assignee-chip"
+          className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+        >
+          {seat.isAgent ? <ProjectIcon name="bot" className="size-3 text-primary" /> : <ProjectIcon name="user" className="size-3 text-muted-foreground" />}
+          <span className="truncate">{seat.label}</span>
+        </span>
+      )}
+      <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} displayPrefs={displayPrefs} />
+      {displayPrefs.properties.milestone && cyclesEnabled && cycleName && (
         <Badge variant="outline" className="h-5 px-1.5 text-[11px]" data-testid="task-cycle-badge">
           {cycleName}
         </Badge>
       )}
       <StoryPointsChip task={task} pointsEnabled={pointsEnabled} canEdit={canEdit} onSetTaskPoints={onSetTaskPoints} />
-      {task.due && (
-        <Badge variant={overdue ? 'destructive' : 'outline'} className="h-5 gap-1 px-1.5 text-[11px] tabular-nums">
+      {displayPrefs.properties.dueDate && task.due && (
+        <Badge
+          variant={overdue ? 'destructive' : 'outline'}
+          className="h-5 gap-1 px-1.5 text-[11px] tabular-nums"
+          data-testid="task-due-badge"
+        >
           <ProjectIcon name="calendar" className="size-3" />
           <span>{overdue ? `${t('task.overdue')} · ${f.date(task.due)}` : f.date(task.due)}</span>
         </Badge>
@@ -768,7 +787,7 @@ function TaskMetaBadges({
           <span>{t('task.checkedOut')}</span>
         </Badge>
       )}
-      <TaskChecklistBadge steps={task.checklist ?? []} />
+      {displayPrefs.showSubIssues && <TaskChecklistBadge steps={task.checklist ?? []} />}
       <ProjectCustomFieldCardPills
         values={task.customFields ?? []}
         customFields={customFields}
@@ -872,6 +891,7 @@ function TaskBoardCard({
   seats,
   customColumns,
   customFields = [],
+  displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
   canEdit,
   pointsEnabled,
   cyclesEnabled,
@@ -905,6 +925,7 @@ function TaskBoardCard({
   seats: readonly ProjectSeat[];
   customColumns: readonly ProjectColumn[];
   customFields?: readonly ProjectCustomField[] | undefined;
+  displayPrefs?: ProjectDisplayPrefs | undefined;
   canEdit: boolean;
   pointsEnabled: boolean;
   cyclesEnabled: boolean;
@@ -1000,7 +1021,7 @@ function TaskBoardCard({
               </span>
             </button>
           )}
-          {githubEnabled && task.taskKey && (
+          {displayPrefs.properties.id && githubEnabled && task.taskKey && (
             <Badge
               variant="outline"
               className="h-5 shrink-0 px-1.5 font-mono text-[11px]"
@@ -1099,6 +1120,7 @@ function TaskBoardCard({
           task={task}
           seats={seats}
           customFields={customFields}
+          displayPrefs={displayPrefs}
           pointsEnabled={pointsEnabled}
           cyclesEnabled={cyclesEnabled}
           githubEnabled={githubEnabled}
@@ -1275,6 +1297,8 @@ export function ProjectBoardView({
   milestones = [],
   issueTemplates = [],
   customFields = [],
+  displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
+  onShowEmptyCols,
   defaultSubIssueListMode = 'grouped',
   canEdit,
   includeCancelled,
@@ -1304,6 +1328,8 @@ export function ProjectBoardView({
   milestones?: readonly ProjectMilestone[] | undefined;
   issueTemplates?: readonly ProjectIssueTemplate[] | undefined;
   customFields?: readonly ProjectCustomField[] | undefined;
+  displayPrefs?: ProjectDisplayPrefs | undefined;
+  onShowEmptyCols?: (() => void) | undefined;
   defaultSubIssueListMode?: SubIssueListMode | undefined;
   canEdit: boolean;
   includeCancelled: boolean;
@@ -1349,6 +1375,16 @@ export function ProjectBoardView({
   const [dropTarget, setDropTarget] = useState<{ anchorId: string; place: 'before' | 'after' } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<ProjectTaskCard | null>(null);
   const [subIssueListMode, setSubIssueListMode] = useState<SubIssueListMode>(defaultSubIssueListMode);
+  const [persistedCollapsedCols, togglePersistedCollapsedCol] = useCollapsedBoardColumns(projectId);
+  const [localCollapsedCols, setLocalCollapsedCols] = useState<string[]>([]);
+  const collapsedColKeys = projectId ? persistedCollapsedCols : localCollapsedCols;
+  const toggleColumnCollapsed = (colKey: string) => {
+    if (projectId) {
+      togglePersistedCollapsedCol(colKey);
+      return;
+    }
+    setLocalCollapsedCols((prev) => (prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey]));
+  };
   const [pendingBlockedMove, setPendingBlockedMove] = useState<{
     task: ProjectTaskCard;
     nextStatus: TaskStatus;
@@ -1359,12 +1395,16 @@ export function ProjectBoardView({
   const customColumns = customColumnsProp ?? [];
   const activeCustomFields = customFields.filter((f) => f.archivedAt === null);
   const hasCustomColumns = customColumns.length > 0;
-  const buckets = groupBoardTasksByColumn(tasks, customColumns, includeCancelled);
+  const boardVisibleTasks = displayPrefs.showSubIssues ? tasks : tasks.filter((item) => !item.parentTaskId);
+  const allBuckets = groupBoardTasksByColumn(boardVisibleTasks, customColumns, includeCancelled);
+  const buckets = displayPrefs.showEmptyCols ? allBuckets : allBuckets.filter((bucket) => bucket.tasks.length > 0);
+  const hasCollapsedColumns = buckets.some((bucket) => collapsedColKeys.includes(bucket.key));
   const listTasks = includeCancelled ? tasks : tasks.filter((item) => item.status !== 'cancelled');
   const taskTitleById = new Map(tasks.map((item) => [item.id, taskTitleText(item)]));
   const hasAnyHierarchy = tasks.some((item) => Boolean(item.parentTaskId) || (item.subIssueCount ?? 0) > 0);
-  const displayListRows = arrangeListTasksByHierarchy(listTasks, subIssueListMode);
-  const listReorderPeers = computeListReorderPeers(displayListRows, subIssueListMode);
+  const effectiveSubIssueListMode: SubIssueListMode = displayPrefs.showSubIssues ? subIssueListMode : 'hide';
+  const displayListRows = arrangeListTasksByHierarchy(listTasks, effectiveSubIssueListMode);
+  const listReorderPeers = computeListReorderPeers(displayListRows, effectiveSubIssueListMode);
   const selectedSet = new Set(selectedTaskIds);
   const orderedBoardIds = buckets.flatMap((bucket) => bucket.tasks.map((item) => item.id));
   const orderedListIds = displayListRows.map(({ task }) => task.id);
@@ -1522,11 +1562,34 @@ export function ProjectBoardView({
       )}
 
       {view === 'board' ? (
+        buckets.length === 0 ? (
+          <div
+            data-testid="project-board-all-columns-empty"
+            className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-10 text-center"
+          >
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">{t('board.allColumnsEmptyTitle')}</p>
+              <p className="text-xs text-muted-foreground">{t('board.allColumnsEmptyHint')}</p>
+            </div>
+            {onShowEmptyCols && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onShowEmptyCols}
+                data-testid="board-show-empty-cols-btn"
+                className="min-h-11 md:min-h-8"
+              >
+                {t('board.showEmptyColsBtn')}
+              </Button>
+            )}
+          </div>
+        ) : (
         <div
           data-testid="project-board"
           className={
-            hasCustomColumns
-              ? 'flex gap-3 overflow-x-auto pb-2'
+            hasCustomColumns || hasCollapsedColumns
+              ? 'flex flex-col gap-3 pb-2 md:flex-row md:overflow-x-auto'
               : `grid gap-3 sm:grid-cols-2 lg:grid-cols-3 ${buckets.length === 6 ? '2xl:grid-cols-6' : '2xl:grid-cols-5'}`
           }
         >
@@ -1541,6 +1604,7 @@ export function ProjectBoardView({
             const overWip = wipLimit !== null && items.length > wipLimit;
             const quickAddStatus: BoardColumnStatus | null = status === 'cancelled' ? null : status;
             const quickAddColumnId = isCustom ? bucket.column.id : undefined;
+            const isCollapsed = collapsedColKeys.includes(bucket.key);
 
             return (
               <section
@@ -1549,6 +1613,7 @@ export function ProjectBoardView({
                 data-testid="project-column"
                 data-column-id={isCustom ? bucket.column.id : undefined}
                 data-status={status}
+                data-collapsed={isCollapsed ? 'true' : 'false'}
                 onDragEnter={(e) => {
                   if (canEdit) e.preventDefault();
                 }}
@@ -1564,8 +1629,14 @@ export function ProjectBoardView({
                   }
                 }}
                 onDrop={(e) => handleDropOnBucket(e, bucket)}
-                className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 p-2.5 transition-colors ${
-                  hasCustomColumns ? 'w-72 shrink-0 md:w-80' : ''
+                className={`flex min-w-0 flex-col rounded-xl border bg-muted/35 transition-colors ${
+                  isCollapsed
+                    ? 'p-1.5 md:w-12 md:shrink-0 md:items-center md:py-2.5'
+                    : hasCustomColumns
+                      ? 'w-72 shrink-0 p-2.5 md:w-80'
+                      : hasCollapsedColumns
+                        ? 'p-2.5 md:min-w-64 md:flex-1'
+                        : 'p-2.5'
                 } ${
                   isOver
                     ? 'border-primary/60 bg-primary/5 ring-2 ring-primary/30'
@@ -1574,7 +1645,48 @@ export function ProjectBoardView({
                       : 'border-border'
                 }`}
               >
-                <header className="mb-2.5 flex items-center justify-between gap-2 px-1">
+                {isCollapsed ? (
+                  <div className="flex items-center justify-between gap-2 md:flex-col md:justify-start md:gap-2.5">
+                    <button
+                      type="button"
+                      aria-expanded={false}
+                      aria-label={t('board.expandColumn', { status: title })}
+                      title={t('board.expandColumn', { status: title })}
+                      data-testid={`column-collapse-toggle-${bucket.key}`}
+                      onClick={() => toggleColumnCollapsed(bucket.key)}
+                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                    >
+                      <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                        <path d="M6 3.5L10.5 8L6 12.5" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </button>
+                    <div className="flex min-w-0 items-center gap-2 md:flex-col">
+                      <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+                      <Badge
+                        variant={overWip ? 'warning' : 'outline'}
+                        data-testid={wipLimit !== null ? (overWip ? 'column-wip-exceeded' : 'column-wip-count') : undefined}
+                        aria-label={
+                          wipLimit !== null
+                            ? overWip
+                              ? t('board.wipExceededLabel', { count: String(items.length), limit: String(wipLimit) })
+                              : t('board.wipCountLabel', { count: String(items.length), limit: String(wipLimit) })
+                            : undefined
+                        }
+                        className="h-5 shrink-0 px-1.5 text-[11px] tabular-nums"
+                      >
+                        {wipLimit !== null ? `${items.length}/${wipLimit}` : items.length}
+                      </Badge>
+                      <h2
+                        className="truncate text-xs font-semibold text-foreground md:[writing-mode:vertical-rl] md:rotate-180 md:py-1"
+                        title={isCustom ? `${title} · ${tt(`status.${status}`)}` : title}
+                      >
+                        {title}
+                      </h2>
+                    </div>
+                  </div>
+                ) : (
+                <>
+                <header className="mb-2.5 flex items-center justify-between gap-1.5 px-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
                     <h2
@@ -1584,26 +1696,41 @@ export function ProjectBoardView({
                       {title}
                     </h2>
                   </div>
-                  {wipLimit !== null ? (
-                    <Badge
-                      variant={overWip ? 'warning' : 'outline'}
-                      data-testid={overWip ? 'column-wip-exceeded' : 'column-wip-count'}
-                      aria-label={
-                        overWip
-                          ? t('board.wipExceededLabel', { count: String(items.length), limit: String(wipLimit) })
-                          : t('board.wipCountLabel', { count: String(items.length), limit: String(wipLimit) })
-                      }
-                      className="h-5 shrink-0 px-1.5 text-[11px] tabular-nums"
+                  <div className="flex shrink-0 items-center gap-1">
+                    {wipLimit !== null ? (
+                      <Badge
+                        variant={overWip ? 'warning' : 'outline'}
+                        data-testid={overWip ? 'column-wip-exceeded' : 'column-wip-count'}
+                        aria-label={
+                          overWip
+                            ? t('board.wipExceededLabel', { count: String(items.length), limit: String(wipLimit) })
+                            : t('board.wipCountLabel', { count: String(items.length), limit: String(wipLimit) })
+                        }
+                        className="h-5 shrink-0 px-1.5 text-[11px] tabular-nums"
+                      >
+                        {overWip
+                          ? t('board.wipExceededText', { count: String(items.length), limit: String(wipLimit) })
+                          : t('board.wipBadge', { count: String(items.length), limit: String(wipLimit) })}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-[11px] tabular-nums">
+                        {items.length}
+                      </Badge>
+                    )}
+                    <button
+                      type="button"
+                      aria-expanded={true}
+                      aria-label={t('board.collapseColumn', { status: title })}
+                      title={t('board.collapseColumn', { status: title })}
+                      data-testid={`column-collapse-toggle-${bucket.key}`}
+                      onClick={() => toggleColumnCollapsed(bucket.key)}
+                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
                     >
-                      {overWip
-                        ? t('board.wipExceededText', { count: String(items.length), limit: String(wipLimit) })
-                        : t('board.wipBadge', { count: String(items.length), limit: String(wipLimit) })}
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-[11px] tabular-nums">
-                      {items.length}
-                    </Badge>
-                  )}
+                      <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                        <path d="M10 3.5L5.5 8L10 12.5" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </button>
+                  </div>
                 </header>
 
                 <ul className="space-y-2" aria-label={title}>
@@ -1623,6 +1750,7 @@ export function ProjectBoardView({
                           seats={seats}
                           customColumns={customColumns}
                           customFields={activeCustomFields}
+                          displayPrefs={displayPrefs}
                           canEdit={canEdit}
                           pointsEnabled={pointsEnabled}
                           cyclesEnabled={cyclesEnabled}
@@ -1685,10 +1813,13 @@ export function ProjectBoardView({
                     />
                   </div>
                 )}
+                </>
+                )}
               </section>
             );
           })}
         </div>
+        )
       ) : (
         <div className="space-y-3" data-testid="project-list">
           {hasAnyHierarchy && (
@@ -1807,7 +1938,7 @@ export function ProjectBoardView({
                         >
                           {taskTitleText(task)}
                         </Link>
-                        {githubEnabled && task.taskKey && (
+                        {displayPrefs.properties.id && githubEnabled && task.taskKey && (
                           <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px]" data-testid="task-github-key">
                             {task.taskKey}
                           </Badge>
@@ -1841,12 +1972,12 @@ export function ProjectBoardView({
                             <span>{t('dependencies.cardBlockingBadge', { count: task.blockingCount ?? 0 })}</span>
                           </Badge>
                         )}
-                        {cyclesEnabled && task.cycleId && cycleNamesById?.get(task.cycleId) && (
+                        {displayPrefs.properties.milestone && cyclesEnabled && task.cycleId && cycleNamesById?.get(task.cycleId) && (
                           <Badge variant="outline" className="h-5 px-1.5 text-[11px]" data-testid="task-cycle-badge">
                             {cycleNamesById.get(task.cycleId)}
                           </Badge>
                         )}
-                        <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} />
+                        <TaskSoftwareMetaBadges task={task} parentTitle={parentTitle} displayPrefs={displayPrefs} />
                         <StoryPointsChip
                           task={task}
                           pointsEnabled={pointsEnabled}
@@ -1855,17 +1986,24 @@ export function ProjectBoardView({
                         />
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                        <span className="inline-flex items-center gap-1">
-                          {seat.isAgent ? <ProjectIcon name="bot" className="size-3.5 text-primary" /> : <ProjectIcon name="user" className="size-3.5" />}
-                          <span>{seat.label}</span>
-                        </span>
-                        {task.due && (
-                          <span className={`inline-flex items-center gap-1 tabular-nums ${overdue ? 'font-medium text-destructive' : ''}`}>
+                        {displayPrefs.properties.assignee && (
+                          <span className="inline-flex items-center gap-1" data-testid="task-assignee-chip">
+                            {seat.isAgent ? <ProjectIcon name="bot" className="size-3.5 text-primary" /> : <ProjectIcon name="user" className="size-3.5" />}
+                            <span>{seat.label}</span>
+                          </span>
+                        )}
+                        {displayPrefs.properties.dueDate && task.due && (
+                          <span
+                            data-testid="task-due-badge"
+                            className={`inline-flex items-center gap-1 tabular-nums ${overdue ? 'font-medium text-destructive' : ''}`}
+                          >
                             <ProjectIcon name="calendar" className="size-3.5" />
                             <span>{overdue ? `${t('task.overdue')} · ${f.date(task.due)}` : f.date(task.due)}</span>
                           </span>
                         )}
-                        <TaskChecklistBadge steps={task.checklist ?? []} className="inline-flex items-center gap-1 tabular-nums" />
+                        {displayPrefs.showSubIssues && (
+                          <TaskChecklistBadge steps={task.checklist ?? []} className="inline-flex items-center gap-1 tabular-nums" />
+                        )}
                         {task.commentCount > 0 && (
                           <span className="inline-flex items-center gap-1 tabular-nums">
                             <NavIcon name="comments" className="size-3.5" />
