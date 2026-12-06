@@ -142,7 +142,7 @@ const DUPLICATE_CHECK: Readonly<InvoiceCheck> = Object.freeze({ id: 'duplicate',
 // documents of the entity the invoice is read in count (#2423): the lookup runs as the system, so nothing else narrows
 // it, and a flag's sentence shows the median, the prices and the tail of an account, which must not come from another
 // entity's books (a member limited to one entity sees the flags of its proposals).
-async function vendorHistory(ctx: QueryContext, partyId: string, legalEntityId: string, current: { series: string; number: string }): Promise<VendorHistory> {
+async function vendorHistory(ctx: QueryContext, partyId: string, legalEntityId: string, current: { series: string; number: string }): Promise<VendorHistory | null> {
   const historyDocs = (normalOnly: boolean) => {
     const query = ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
@@ -160,7 +160,7 @@ async function vendorHistory(ctx: QueryContext, partyId: string, legalEntityId: 
     return normalOnly ? query.where('d.correction_kind', 'is', null).where(sql<boolean>`d.total::numeric > 0`) : query;
   };
   const documents = await historyDocs(false).select(['d.id', 'd.total', 'd.proposal_id', 'd.correction_kind']).execute();
-  if (documents.length === 0) return { totals: [], prices: [], bankAccounts: [] };
+  if (documents.length === 0) return null;
   // Adjustments, replacements, and non-positive invoices (such as standalone credit notes or zero-total documents) are
   // excluded from baseline totals (#2425). Only re-query when excluded rows filled part of the window and may have
   // pushed older positive non-correction invoices past it.
@@ -771,10 +771,11 @@ export async function extractAndPropose(
   // allowed to make the whole reading invalid.
   const { bankAccount: sellerAccount, ...sellerRest } = invoice.seller;
   const bankAccount = sellerAccount && sellerAccount.length <= PARTY_BANK_ACCOUNT_MAX ? sellerAccount : undefined;
+  const signatureStatus = invoice.signature?.status ?? (method === 'einvoice_xml' ? undefined : ('not_applicable' as const));
   if (!sale) {
     checks.push(
       ...anomalyChecks(
-        { sellerBankAccount: bankAccount, total: inDong ? booked.total : null, lines: inDong ? lines : [], related: invoice.related },
+        { sellerBankAccount: bankAccount, total: inDong ? booked.total : null, lines: inDong ? lines : [], related: invoice.related, signatureStatus },
         lookup.history ?? null,
       ),
     );

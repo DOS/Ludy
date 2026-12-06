@@ -284,6 +284,11 @@ export const projectTaskBulkUpdate = defineCommand({
       taskIds: sortedTaskIds,
       changedFields,
     });
+    await ctx.emit('projects.task.bulk_updated', {
+      projectId: project.id,
+      taskIds: sortedTaskIds,
+      changedFields,
+    });
     await ctx.activity(
       'projects.project',
       project.id,

@@ -2,8 +2,7 @@
 // Reads a meeting's published summary (or the recorder's non-empty draft) through the audited sensitive-query path
 // and saves it as a note linked to the meeting (#1679, step N10): shared with the org when the meeting is open to the org, the author's private note when it is for attendees only (#6108).
 import {
-  NOTE_BODY_MAX,
-  NOTE_TITLE_MAX,
+  formatMeetingSummaryNote,
   type MeetingDetail,
   type MeetingResults,
   type NoteFromMeetingSummaryInput,
@@ -60,15 +59,19 @@ export async function saveMeetingSummaryAsNote(
     throw new DomainError('MEETING_SUMMARY_EMPTY', 409, 'Cuộc họp chưa có tóm tắt để lưu thành ghi chú');
   }
 
-  const summaryText = source.summary.trim();
-  const decisions = source.decisions.map((d) => d.trim()).filter(Boolean);
-  const decisionsText = decisions.length > 0 ? `## Quyết định\n${decisions.map((d) => `- ${d}`).join('\n')}` : '';
-  const body = [summaryText, decisionsText].filter(Boolean).join('\n\n').slice(0, NOTE_BODY_MAX);
-  const title = (input.title?.trim() || meeting.title.trim() || 'Tóm tắt cuộc họp').slice(0, NOTE_TITLE_MAX);
+  const formatted = formatMeetingSummaryNote({
+    meetingTitle: meeting.title,
+    summary: source.summary,
+    decisions: source.decisions,
+    overrideTitle: input.title,
+  });
+  if (!formatted) {
+    throw new DomainError('MEETING_SUMMARY_EMPTY', 409, 'Cuộc họp chưa có tóm tắt để lưu thành ghi chú');
+  }
 
   return runtime.execute<NoteWritten>(
     'notes.note.from_meeting_summary',
-    { meetingId: input.meetingId, title, body },
+    { meetingId: input.meetingId, title: formatted.title, body: formatted.body },
     as,
   );
 }

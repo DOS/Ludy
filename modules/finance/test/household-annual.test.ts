@@ -8,6 +8,8 @@ import { annualTax, periodTax, type AnnualInput } from '../src/domain/household-
 const RATES = new Map([
   ['goods', { vatPercent: '1', pitPercent: '0.5' }],
   ['services', { vatPercent: '5', pitPercent: '2' }],
+  ['asset_rental_agents', { vatPercent: '5', pitPercent: '5' }],
+  ['property_rental', { vatPercent: '5', pitPercent: '5' }],
 ] as Array<[HouseholdTrade, { vatPercent: string; pitPercent: string }]>);
 const input = (revenue: Array<[HouseholdTrade, string]>, over: Partial<AnnualInput> = {}): AnnualInput => ({
   revenue: new Map(revenue),
@@ -83,6 +85,16 @@ describe('annualTax', () => {
     const t = annualTax(input([['goods', '1500000000'], ['services', '-100000000']], { deductionTrade: 'goods' }));
     expect(t.revenue).toBe('1400000000');
     expect(t.vatBefore).toBe('15000000');
+  });
+
+  it('computes the two added 2026 rate groups at exact rates: asset rental/agents (5%/5%) and property rental except lodging (PIT 5% x (revenue - 1 billion)) (#6781)', () => {
+    // Asset rental, insurance, lottery and multi-level sales agents: 1.5 billion -> VAT 75,000,000; PIT before cut (0.5bn x 5%) = 25,000,000; Decree 398 cut 30% = 7,500,000.
+    const agent = annualTax(input([['asset_rental_agents', '1500000000']], { pitCut: PIT_CUT }));
+    expect(agent).toMatchObject({ crossed: true, vatBefore: '75000000', vat: '75000000', pitBefore: '25000000', pitCut: '7500000', pit: '17500000', held: null });
+    // Property rental except lodging: 1.2 billion -> VAT 60,000,000; PIT before cut (0.2bn x 5%) = 10,000,000; at 1 billion -> 0.
+    const rental = annualTax(input([['property_rental', '1200000000']], { pitCut: PIT_CUT }));
+    expect(rental).toMatchObject({ crossed: true, vatBefore: '60000000', vat: '60000000', pitBefore: '10000000', pitCut: '3000000', pit: '7000000', held: null });
+    expect(annualTax(input([['property_rental', '1000000000']], { pitCut: PIT_CUT }))).toMatchObject({ crossed: false, vat: '0', pitBefore: '0', pit: '0' });
   });
 });
 

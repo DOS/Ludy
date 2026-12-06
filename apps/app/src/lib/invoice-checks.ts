@@ -57,6 +57,8 @@ export function invoiceCheckMessage(check: Check, t: Translate, format: { money:
       return t('invoiceChecks.accounts.classified');
     case 'anomaly_bank.changed':
       return has('previous', 'current') ? t('invoiceChecks.anomaly_bank.changed', { previous: p.previous ?? '', current: p.current ?? '' }) : check.message;
+    case 'anomaly_new_seller.unverified_bank':
+      return has('current') ? t('invoiceChecks.anomaly_new_seller.unverified_bank', { current: p.current ?? '' }) : check.message;
     case 'anomaly_amount.unusual':
       if (!has('total', 'usual', 'count')) return check.message;
       return amountSentence(t, p, money);
@@ -64,6 +66,8 @@ export function invoiceCheckMessage(check: Check, t: Translate, format: { money:
       return has('count') ? t('invoiceChecks.anomaly_cash.payrollLimit', { count: p.count ?? '' }) : check.message;
     case 'anomaly_cash.supplier_limit':
       return has('threshold') ? t('invoiceChecks.anomaly_cash.supplierLimit', { threshold: money(p.threshold ?? '') }) : check.message;
+    case 'cash_balance.negative':
+      return has('account', 'date', 'amount') ? t('invoiceChecks.cash_balance.negative', { account: p.account ?? '', date: date(p.date ?? ''), amount: money(p.amount ?? '') }) : check.message;
     case 'anomaly_payroll.active_payment':
       return has('accounts') ? t('invoiceChecks.anomaly_payroll.activePayment', { accounts: p.accounts ?? '' }) : check.message;
     case 'anomaly_price.jump':

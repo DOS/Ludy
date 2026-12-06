@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The payload of a VietQR code (NAPAS 247 transfer to an account, EMVCo merchant-presented QR, service code QRIBFTTA) for a transfer of a known amount with a memo (#6709). Pure and offline: no
-// bank is called and nothing moves; the payload is only the text a banking app reads from the picture. The payload is built when, and only when, the bank's NAPAS BIN is a verified one (the
-// BINs are added to banks.ts by the accountant's checked list, #2535): a missing BIN or an input that does not fit the format gives null, and the caller sends its mail without a code. A BIN is never
-// written from memory, because a wrong one sends a payment to the wrong bank.
+// bank is called and nothing moves; the payload is only the text a banking app reads from the picture. The payload is built when, and only when, the bank has a verified NAPAS BIN (`VN_BANK_BINS` in
+// banks.ts, sourced 2026-12-06, #6709 and #2535): a missing BIN or an input that does not fit the format gives null, and the caller sends its mail without a code. A BIN is never written from memory,
+// because a wrong one sends a payment to the wrong bank.
 import { Decimal } from 'decimal.js';
-import { bankByCode } from './banks.ts';
+import { vietQrBinOf } from './banks.ts';
 
 const NAPAS_GUID = 'A000000727';
 const NAPAS_SERVICE_CODE = 'QRIBFTTA';
@@ -63,11 +63,17 @@ export function buildVietQrPayload(input: VietQrInput): string | null {
   return `${unsigned}${crc16Ccitt(unsigned)}`;
 }
 
+/** The sourced BIN of a bank of the list (`VN_BANK_BINS`), shaped as the lookup of `vietQrForBank`; undefined for a bank without one. */
+const sourcedBin = (code: string): { napasBin: string } | undefined => {
+  const napasBin = vietQrBinOf(code);
+  return napasBin === undefined ? undefined : { napasBin };
+};
+
 /**
- * The payload for an account at a bank of the list (banks.ts), or null when the bank has no verified NAPAS BIN there (every bank today, until the checked list lands) or the code is not a bank of the list.
- * The caller sends its mail without a QR on null; nothing here fills a BIN in. `lookup` is the bank list; a test passes its own to show the path that switches on once a checked BIN lands.
+ * The payload for an account at a bank of the list (banks.ts), or null when the bank has no verified NAPAS BIN there (`VN_BANK_BINS`; a bank without one is named, with the reason, in that comment) or the code
+ * is not a bank of the list. The caller sends its mail without a QR on null; nothing here fills a BIN in. `lookup` is the BIN source; a test passes its own.
  */
-export function vietQrForBank(bankCode: string, input: Omit<VietQrInput, 'bin'>, lookup: (code: string) => { napasBin?: string | undefined } | undefined = bankByCode): string | null {
+export function vietQrForBank(bankCode: string, input: Omit<VietQrInput, 'bin'>, lookup: (code: string) => { napasBin?: string | undefined } | undefined = sourcedBin): string | null {
   const bin = lookup(bankCode.trim().toUpperCase())?.napasBin;
   return bin === undefined ? null : buildVietQrPayload({ ...input, bin });
 }
