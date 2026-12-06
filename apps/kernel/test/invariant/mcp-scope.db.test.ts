@@ -188,8 +188,11 @@ const SOCIAL_READS: readonly string[] = ['social.mcp.channels:ludy.read', 'socia
 // Graduated into REACHABLE in #6441 step 1; pinned in test/invariant/mcp-email-reads.db.test.ts.
 const EMAIL_READS: readonly string[] = [];
 
-// Graduated into REACHABLE in #6708 step 1.
-const ADS_READS: readonly string[] = [];
+// Step 0 of #6825 (owner decision 2026-12-06, Engage PO popup): pre-register `ads.mcp.attribution` so step 1 can register the
+// Meta ad attribution report read (cost per conversation and per won deal by campaign, decimal strings, company grant of an owner
+// or admin only, no data sent to Meta, org-scoped RLS) without the base copy of this test rejecting it. Graduates into REACHABLE
+// in step 1 with its projection invariant test under test/invariant/.
+const ADS_READS: readonly string[] = ['ads.mcp.attribution:ludy.read'];
 
 // Graduated into REACHABLE in #6625 step 1.
 
