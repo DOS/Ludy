@@ -7,8 +7,8 @@
 //   an amount over it), an entity that is not the entry's, and an issue date after the opening date; an insert that leaves the entity out takes the entry's;
 // - two inserts that together exceed a line: exactly one wins (the advisory lock the trigger takes before it reads the sum);
 // - row security: a viewer or a member cannot write or delete, reads see the rows, another org's owner can neither read nor write them, and a member limited to another entity sees none;
-// - rows of a reversed opening entry count for nothing and are counted as `inertInvoices`, and a new opening entry starts with an empty breakdown.
-// The org purge of the table is covered by org-purge.db.test.ts ("has a rule for every table with an org_id"); the readers that lay a balance over these invoices come in the next change.
+// - rows of a reversed opening entry count for nothing and are counted as `inertInvoices`, the database adds no row to such an entry and changes none on it, and a new opening entry starts with an empty breakdown.
+// The table is kept with the books at an org's purge (KEPT in org-purge-coverage.ts, covered by org-purge.db.test.ts); the readers that lay a balance over these invoices come in the next change.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -367,6 +367,9 @@ suite('the open invoices behind an opening balance (#6898)', () => {
     // Reversed on its own date, as the reversal command dates it: the opening entry is no longer in force.
     await entry('kernel.proposal', OPENING_DATE, openingLines().map((l) => ({ account: l.account, ...(l.credit ? { debit: l.credit } : {}), ...(l.debit ? { credit: l.debit } : {}), party: l.party ?? null })), openingId);
     expect(await list()).toMatchObject({ openingEntry: null, lines: [], inertInvoices: 3 });
+    // The database adds no row to an opening entry that was reversed, and changes none on it.
+    expect(await rawInsert({ line: LINE.b, number: 'LATE-1', amount: '100' })).toMatch(/OPENING_INVOICE_ENTRY_REVERSED/);
+    expect(await admin((c) => c.query(`UPDATE ludy_finance.opening_invoice SET amount = 1 WHERE org_id = $1 AND entry_id = $2 AND invoice_number = 'OLD-1'`, [o.orgId, openingId]).then(() => null, (e: Error) => e.message))).toMatch(/OPENING_INVOICE_ENTRY_REVERSED/);
     await expect(replace({ invoices: [invoice('X-1', '100')] })).rejects.toMatchObject({ code: 'OPENING_INVOICE_NO_OPENING_ENTRY' });
     // A new opening entry: its lines show with no invoices, the old rows stay inert (and counted), and the same party can be broken down again.
     const newer = await entry('finance.opening_balance', OPENING_DATE, openingLines());

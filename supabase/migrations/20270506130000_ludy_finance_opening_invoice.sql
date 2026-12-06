@@ -14,10 +14,11 @@
 --      the line cannot both pass (READ COMMITTED, the runtime's isolation for commands).
 --   3. The issue date is on or before the date of the opening entry (the invoices are open AS AT that date); the due date, when given, is on or after the issue date (a CHECK).
 --   4. The row's entity is the entry's: filled from it when the writer leaves it out, refused when it names another. It never changes.
+--   5. The opening entry must not be reversed (OPENING_INVOICE_ENTRY_REVERSED): rows are never added to, or changed on, an entry that no longer counts.
 -- Rows of an opening entry that was reversed stay but count for nothing: the readers join only the opening entry in force. Journal lines are append-only, so the line a row hangs on never changes.
 -- Policies: tenant isolation (apply_tenant_rls) and le_scope as on the other entity-scoped finance tables; owners and admins (and the system context) insert, update and delete, every member of the org reads.
 -- The tenant role may change only the four editable columns. A breakdown is a working record, not a ledger: a correction replaces the rows (finance.opening_invoice.replace, audited), so owners and admins may
--- delete. Rows go with the org: ludy_kernel.org_purge is restated with the table added in the next file, 20270506100100_ludy_kernel_org_purge_opening_invoice.sql.
+-- delete. The table is kept with the books, like the opening entry it breaks down (org_purge does not delete it; see KEPT in apps/kernel/test/org-purge-coverage.ts and docs/runbooks/org-offboarding.md).
 SET LOCAL lock_timeout = '2s';
 
 CREATE TABLE IF NOT EXISTS ludy_finance.opening_invoice (
@@ -91,6 +92,10 @@ BEGIN
   FROM ludy_finance.journal_entry e WHERE e.org_id = NEW.org_id AND e.id = NEW.entry_id;
   IF NOT FOUND OR v_source <> 'finance.opening_balance' THEN
     RAISE EXCEPTION 'OPENING_INVOICE_NO_OPENING_LINE' USING ERRCODE = '23514';
+  END IF;
+  -- An opening entry that has been reversed no longer counts: the readers ignore its rows, so none is added to it or changed on it.
+  IF EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = NEW.org_id AND r.reverses_entry_id = NEW.entry_id) THEN
+    RAISE EXCEPTION 'OPENING_INVOICE_ENTRY_REVERSED' USING ERRCODE = '23514';
   END IF;
   SELECT l.account_code, l.debit, l.credit, l.party_id INTO v_account, v_debit, v_credit, v_party
   FROM ludy_finance.journal_line l WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND l.line_no = NEW.line_no;
