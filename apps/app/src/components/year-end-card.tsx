@@ -27,8 +27,10 @@ const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm text-link hover:un
 function ItemLink({ item, slug, children }: { item: YearEndItem; slug: string; children: ReactNode }) {
   const params = { slug };
   switch (item.key) {
-    case 'balances':
     case 'closing_entry':
+      // A stale closing (#6761) is reversed and made again, both on the Journal screen; otherwise the Ledger is where the closing is looked at.
+      return item.stale ? <Link to="/o/$slug/journal" params={params} className={LINK_CLASS}>{children}</Link> : <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
+    case 'balances':
     case 'months_locked':
       return <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'depreciation':
@@ -60,8 +62,12 @@ function Row({ item, slug }: { item: YearEndItem; slug: string }) {
   // An open item that waits for the year to end has its own wording.
   // Depreciation also says how many purchase lines on an asset account the register does not know (#6641), then the months not posted when there are some.
   const unregistered = item.key === 'depreciation' && item.state === 'open' && item.unregistered ? t('items.depreciation.unregistered', { count: item.unregistered }) : null;
+  // A closing that is in force but out of date (#6761): the coworker says so in one sentence and names the two steps; the item is open, so the status badge and the link are the open ones.
+  const stale = item.key === 'closing_entry' && item.state === 'open' && item.stale === true;
   const text =
-    unregistered !== null
+    stale
+      ? t('items.closing_entry.stale')
+      : unregistered !== null
       ? item.count > 0
         ? `${unregistered}. ${t('items.depreciation.open', { count: item.count })}`
         : unregistered
@@ -93,7 +99,7 @@ function Row({ item, slug }: { item: YearEndItem; slug: string }) {
       </span>
       {item.state === 'open' && (
         <ItemLink item={item} slug={slug}>
-          {t(`items.${item.key}.link`)}
+          {stale ? t('items.closing_entry.staleLink') : t(`items.${item.key}.link`)}
         </ItemLink>
       )}
     </li>

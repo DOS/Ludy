@@ -13,7 +13,7 @@ import { countUnregisteredAssetLines } from './fixed-assets.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
-import { isClosed } from './year-closing.ts';
+import { closingIsStale, isClosed } from './year-closing.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -138,6 +138,7 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
   const tax = household ? { obligations: [], fiscalYearEndMonth: 12, marked: new Set<TaxObligation>() } : await taxMarks(ctx, entity, input.year);
   const fyEndMonth = tax.fiscalYearEndMonth;
   const stock = await stockCount(ctx, entity, input.year, fyEndMonth);
+  const closed = household ? false : await isClosed(ctx, input.year, entity, fyEndMonth);
   return buildYearEnd(entity, input.year, today, {
     household,
     balances: await balancesToReview(ctx, entity, input.year, fyEndMonth),
@@ -145,7 +146,9 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
     unregisteredAssets: await countUnregisteredAssetLines(ctx, entity, yearLast(input.year, fyEndMonth)),
     stockKept: stock.kept,
     stockCounted: stock.counted,
-    closed: household ? false : await isClosed(ctx, input.year, entity, fyEndMonth),
+    closed,
+    // Only a year with a closing in force can be stale: one ledger read, skipped for every other year.
+    closingStale: closed ? await closingIsStale(ctx, input.year, entity, fyEndMonth) : false,
     lockedThrough: await periodLockedThrough(ctx, entity),
     tax,
     householdReturn: household ? await householdReturn(ctx, entity, input.year) : { required: false, prepared: false },
