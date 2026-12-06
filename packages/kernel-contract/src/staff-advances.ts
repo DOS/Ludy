@@ -21,9 +21,10 @@ const zStaffAdvance = z.strictObject({
   name: z.string().max(300),
   // What the person still holds: debit minus credit of their 141 lines, a decimal string above zero.
   balance: zMoney,
-  // The date of the oldest advance not yet settled (the person's credits settle the oldest advances first) and the whole days from it to the day read.
-  oldestDate: zLocalDate,
-  daysOpen: z.number().int().min(0),
+  // The date of the oldest advance not yet settled (the person's credits settle the oldest advances first) and the whole days from it to the day read. Both null when none of the person's lines was read (the read was cut,
+  // `truncated`): the date is then unknown, never guessed.
+  oldestDate: zLocalDate.nullable(),
+  daysOpen: z.number().int().min(0).nullable(),
 });
 
 export const zStaffAdvances = z.strictObject({

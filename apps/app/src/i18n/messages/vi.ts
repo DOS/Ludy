@@ -1026,6 +1026,7 @@ export const vi = {
       colSince: 'Tạm ứng cũ nhất chưa hoàn',
       colSettle: 'Hoàn ứng',
       since: 'Từ {date} ({days} ngày)',
+      sinceUnknown: 'Chưa biết: danh sách các dòng bị cắt',
       settleJournal: 'Quyết toán bằng chứng từ',
       settleCash: 'Nộp lại tiền',
       settleJournalFor: 'Quyết toán tạm ứng của {name} bằng chứng từ',

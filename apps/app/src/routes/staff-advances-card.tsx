@@ -40,7 +40,7 @@ export function StaffAdvancesTable({ data, canSettle, onJournal, onCash }: { dat
                 {f.money(p.balance)}
               </TableCell>
               <TableCell className="tabular-nums text-muted-foreground" data-label={t('colSince')}>
-                {t('since', { date: f.date(p.oldestDate), days: String(p.daysOpen) })}
+                {p.oldestDate === null || p.daysOpen === null ? t('sinceUnknown') : t('since', { date: f.date(p.oldestDate), days: String(p.daysOpen) })}
               </TableCell>
               {canSettle && (
                 <TableCell data-label={t('colSettle')}>

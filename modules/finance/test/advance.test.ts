@@ -71,8 +71,8 @@ describe('buildStaffAdvances', () => {
     expect(built.total).toBe('850');
   });
 
-  it('falls back to the first line read when the lines show no unsettled advance, and to the day read when there is none', () => {
-    const built = buildStaffAdvances([person('a', 'An', '100', [settle('2026-02-01', '5'), adv('2026-02-02', '5')]), person('b', 'Bình', '100', [])], asOf);
-    expect(built.persons.map((p) => [p.partyId, p.oldestDate])).toEqual([['a', '2026-02-01'], ['b', '2026-12-06']]);
+  it('falls back to the first line read when the lines show no unsettled advance, and has no date, sorted last, when no line of the person was read', () => {
+    const built = buildStaffAdvances([person('b', 'Bình', '9000', []), person('a', 'An', '100', [settle('2026-02-01', '5'), adv('2026-02-02', '5')])], asOf);
+    expect(built.persons.map((p) => [p.partyId, p.oldestDate, p.daysOpen])).toEqual([['a', '2026-02-01', 308], ['b', null, null]]);
   });
 });

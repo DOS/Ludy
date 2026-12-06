@@ -1024,6 +1024,7 @@ export const en = {
       colSince: 'Oldest advance not settled',
       colSettle: 'Settle',
       since: 'Since {date} ({days} days)',
+      sinceUnknown: 'Not known: the list of lines was cut',
       settleJournal: 'Settle with a voucher',
       settleCash: 'Money handed back',
       settleJournalFor: 'Settle the advance of {name} with a voucher',

@@ -45,14 +45,14 @@ export interface PersonMovements {
 }
 
 // The open advances of the persons with a debit balance, oldest unsettled first, ties by the larger balance, then name and id so the order never changes between two reads. A person whose lines do not show an
-// unsettled advance (the lines left out of the read) falls back to the date of their first line.
+// unsettled advance falls back to the date of their first line read; a person none of whose lines was read (the read was cut) has no date: null, sorted last, never a guess.
 export function buildStaffAdvances(people: readonly PersonMovements[], asOf: string): { persons: StaffAdvance[]; total: string } {
   const open = people.filter((p) => new Decimal(p.balance).greaterThan(0));
   const rows = open.map((p) => {
     const oldest = oldestOpenAdvance(p.movements);
-    const date = oldest?.date ?? p.movements[0]?.date ?? asOf;
-    return { partyId: p.partyId, name: p.name.slice(0, 300), balance: canonical(new Decimal(p.balance)), oldestDate: date, daysOpen: daysBetween(date, asOf) };
+    const date = oldest?.date ?? p.movements[0]?.date ?? null;
+    return { partyId: p.partyId, name: p.name.slice(0, 300), balance: canonical(new Decimal(p.balance)), oldestDate: date, daysOpen: date === null ? null : daysBetween(date, asOf) };
   });
-  rows.sort((a, b) => a.oldestDate.localeCompare(b.oldestDate) || new Decimal(b.balance).comparedTo(a.balance) || a.name.localeCompare(b.name) || a.partyId.localeCompare(b.partyId));
+  rows.sort((a, b) => (a.oldestDate ?? '9999-12-31').localeCompare(b.oldestDate ?? '9999-12-31') || new Decimal(b.balance).comparedTo(a.balance) || a.name.localeCompare(b.name) || a.partyId.localeCompare(b.partyId));
   return { persons: rows, total: canonical(rows.reduce((sum, r) => sum.plus(r.balance), new Decimal(0))) };
 }
