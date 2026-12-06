@@ -48,7 +48,7 @@ import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
-import { checkBankLineVoucher, lineMatchFor, lockBankLine, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
+import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
 import {
   VOUCHER_LABELS,
   VOUCHER_SOURCE,
@@ -301,12 +301,18 @@ export async function buildVoucherProposal(
   let matchedBy: BankMatchedBy | undefined;
   // Masked counterparty account tail shown on the proposal when approving teaches an `account` rule (#6432).
   let counterpartyAccountMask: string | undefined;
+  if (input.counterBankLineId && !input.bankLineId) {
+    throw new DomainError('VOUCHER_INVALID', 422, 'Dòng sao kê đối ứng chỉ dùng kèm dòng sao kê chính của chứng từ', { problems: ['COUNTER_WITHOUT_PRIMARY'] });
+  }
   if (input.bankLineId) {
-    // One voucher proposal per line at a time: a second request for the line waits here for the first to commit,
-    // then sees its proposal.
-    await lockBankLine(ctx, input.bankLineId);
+    // One voucher proposal per line at a time (locked in deterministic order for paired internal transfers):
+    // a second request for either line waits here for the first to commit, then sees its proposal.
+    await lockBankLines(ctx, [input.bankLineId, input.counterBankLineId]);
     const voucher = { type: input.type, date: input.date, cashAccount: input.cashAccount, total: voucherTotal(input.lines) };
     const line = await checkBankLineVoucher(ctx, input.bankLineId, voucher, { pendingToo: true, legalEntityId: input.legalEntityId });
+    if (input.counterBankLineId) {
+      await checkCounterBankLineVoucher(ctx, input.counterBankLineId, line, input.lines, { pendingToo: true });
+    }
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
@@ -352,6 +358,7 @@ export async function buildVoucherProposal(
     total: voucherTotal(input.lines),
     ...(checks.length > 0 ? { checks } : {}),
     ...(input.bankLineId ? { bankLineId: input.bankLineId } : {}),
+    ...(input.counterBankLineId ? { counterBankLineId: input.counterBankLineId } : {}),
     ...(matchedBy ? { matchedBy } : {}),
     ...(counterpartyAccountMask ? { counterpartyAccountMask } : {}),
     legalEntityId,
@@ -403,15 +410,21 @@ export async function recordVoucherPayload(
   let taughtBy: { description: string; counterpartyAccount: string | null } | null = null;
   // Original bank statement description when settling an open bank line (#5427), used to learn no-party account rules.
   let bankLineDescription: string | null = null;
+  if (payload.counterBankLineId && !payload.bankLineId) {
+    throw new DomainError('VOUCHER_INVALID', 422, 'Dòng sao kê đối ứng chỉ dùng kèm dòng sao kê chính của chứng từ', { problems: ['COUNTER_WITHOUT_PRIMARY'] });
+  }
   if (payload.bankLineId) {
-    // Under the line's lock, like the payout's record (#2516): a payout that holds the line commits first, and the check below then sees it; the database's own check sees only bank vouchers.
-    await lockBankLine(ctx, payload.bankLineId);
+    // Under deterministic locks for both lines, like the payout's record (#2516, #6764).
+    await lockBankLines(ctx, [payload.bankLineId, payload.counterBankLineId]);
     const line = await checkBankLineVoucher(
       ctx,
       payload.bankLineId,
       { type: payload.type, date: payload.date, cashAccount: payload.cashAccount, total },
       { pendingToo: false, legalEntityId: payload.legalEntityId },
     );
+    if (payload.counterBankLineId) {
+      await checkCounterBankLineVoucher(ctx, payload.counterBankLineId, line, payload.lines, { pendingToo: false });
+    }
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
@@ -508,6 +521,7 @@ export async function recordVoucherPayload(
       amount: total,
       proposal_id: ctx.proposalId,
       bank_line_id: payload.bankLineId ?? null,
+      counter_bank_line_id: payload.counterBankLineId ?? null,
       ...(storedFxRows.length > 0 ? { fx_settlements: sql`${JSON.stringify(storedFxRows)}::jsonb` as unknown as typeof storedFxRows } : {}),
       ...(payroll ? { payroll_run_id: payroll.runId, payroll_payment_kind: payroll.kind } : {}),
       ...(supplierPaymentId ? { supplier_payment_id: supplierPaymentId } : {}),
@@ -554,7 +568,7 @@ export async function recordVoucherPayload(
   // A user approved a single-line bank voucher with no party: teach bank_account_rule for that chart account (#5427).
   const onlyLine = payload.lines.length === 1 ? payload.lines[0] : undefined;
   const learnedAccount =
-    bankLineDescription !== null && !party && !payroll && !supplierPaymentId && onlyLine
+    bankLineDescription !== null && !party && !payroll && !supplierPaymentId && !payload.counterBankLineId && onlyLine
       ? await learnAccountFromVoucher(ctx, {
           voucherId: voucher.id,
           voucherType: payload.type,

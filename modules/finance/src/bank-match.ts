@@ -21,8 +21,13 @@ import {
   defaultCounterAccount,
   voucherCode,
   zAccountCode,
+  zBankInternalTransferMatchesInput,
   zId,
   zLedgerPeriod,
+  type BankCashTransferCandidate,
+  type BankInternalTransferCandidate,
+  type BankInternalTransferMatch,
+  type BankInternalTransferMatches,
   type BankLine,
   type BankLineCandidate,
   type BankLineState,
@@ -40,10 +45,20 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
+import { chartAccounts } from './accounts.ts';
 import { learnedParties } from './bank-rules.ts';
 import { remindedParties } from './reminder-memo.ts';
-import { matchLine, numbersIn, type MatchCandidate, type OpenInvoices } from './domain/bank-match.ts';
+import {
+  INTERNAL_TRANSFER_MAX_DAYS,
+  daysBetweenIsoDates,
+  detectCashBankTransfer,
+  detectInternalTransferPairs,
+  matchLine,
+  numbersIn,
+  type MatchCandidate,
+  type OpenInvoices,
+} from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadOpenForeignInvoices } from './fx-settlement.ts';
@@ -130,8 +145,14 @@ export async function findBankLine(ctx: QueryContext, id: string): Promise<Store
 export const lockBankLine = (ctx: QueryContext, id: string) =>
   sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_finance.bank_line:${ctx.orgId}:${id.toLowerCase()}`}, 0))`.execute(ctx.trx);
 
+// Lock one or more bank lines in deterministic lowercase order so concurrent paired-line requests never deadlock (#6764).
+export async function lockBankLines(ctx: QueryContext, ids: readonly (string | null | undefined)[]): Promise<void> {
+  const unique = [...new Set(ids.filter((id): id is string => Boolean(id)).map((id) => id.toLowerCase()))].sort();
+  for (const id of unique) await lockBankLine(ctx, id);
+}
+
 // The state of each of the lines: the posted voucher whose entry is not reversed, else a pending voucher proposal,
-// else open.
+// else open. Checks both primary bank_line_id and paired counter_bank_line_id (#6764).
 export async function bankLineStates(ctx: QueryContext, ids: readonly string[]): Promise<Map<string, BankLineState>> {
   const states = new Map<string, BankLineState>(ids.map((id) => [id, { status: 'open' }]));
   if (ids.length === 0) return states;
@@ -149,31 +170,49 @@ export async function bankLineStates(ctx: QueryContext, ids: readonly string[]):
       join.onRef('e.org_id', '=', 'v.org_id').onRef('e.source_id', '=', 'v.id').on('e.source_type', '=', VOUCHER_SOURCE).on('e.reverses_entry_id', 'is', null).on(latestRevision('e')),
     )
     .leftJoin('ludy_finance.journal_entry as r', (join) => join.onRef('r.org_id', '=', 'e.org_id').onRef('r.reverses_entry_id', '=', 'e.id'))
-    .select(['v.id', 'v.bank_line_id', 'v.voucher_type', 'v.number'])
+    .select(['v.id', 'v.bank_line_id', 'v.counter_bank_line_id', 'v.voucher_type', 'v.number'])
     .where('v.org_id', '=', ctx.orgId)
-    .where('v.bank_line_id', 'in', lowerIds)
+    .where((eb) => eb.or([eb('v.bank_line_id', 'in', lowerIds), eb('v.counter_bank_line_id', 'in', lowerIds)]))
     .where('r.id', 'is', null)
     .execute();
   const proposed = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
     // Stored payloads keep the UUID case sent by the caller (zId is z.uuid()), so match case-insensitively and map back to every matching caller key.
-    .select(['id', sql<string>`pg_catalog.lower(payload->>'bankLineId')`.as('line_id')])
+    .select([
+      'id',
+      sql<string | null>`pg_catalog.lower(payload->>'bankLineId')`.as('line_id'),
+      sql<string | null>`pg_catalog.lower(payload->>'counterBankLineId')`.as('counter_line_id'),
+    ])
     .where('org_id', '=', ctx.orgId)
     // A payment voucher of a pay run (#2532) settles a bank line too, so its pending proposal counts as proposed.
     // A supplier payment's settlement (#3700 S3c) holds its line too: a second voucher for the same line cannot be requested while it waits, so the one approved first cannot starve the other.
     .where('command', 'in', BANK_LINE_PENDING_COMMANDS)
     .where('status', '=', 'pending')
-    .where(sql<string>`pg_catalog.lower(payload->>'bankLineId')`, 'in', lowerIds)
+    .where((eb) =>
+      eb.or([
+        eb(sql<string>`pg_catalog.lower(payload->>'bankLineId')`, 'in', lowerIds),
+        eb(sql<string>`pg_catalog.lower(payload->>'counterBankLineId')`, 'in', lowerIds),
+      ]),
+    )
     .orderBy('created_at')
     .execute();
   for (const p of proposed) {
     const state: BankLineState = { status: 'proposed', proposalId: p.id };
-    for (const id of byLower.get(p.line_id) ?? []) states.set(id, state);
+    if (p.line_id) {
+      for (const id of byLower.get(p.line_id) ?? []) states.set(id, state);
+    }
+    if (p.counter_line_id) {
+      for (const id of byLower.get(p.counter_line_id) ?? []) states.set(id, state);
+    }
   }
   for (const v of settled) {
-    if (!v.bank_line_id) continue;
     const state: BankLineState = { status: 'matched', voucherId: v.id, code: voucherCode(v.voucher_type as VoucherType, v.number) };
-    for (const id of byLower.get(v.bank_line_id.toLowerCase()) ?? []) states.set(id, state);
+    if (v.bank_line_id) {
+      for (const id of byLower.get(v.bank_line_id.toLowerCase()) ?? []) states.set(id, state);
+    }
+    if (v.counter_bank_line_id) {
+      for (const id of byLower.get(v.counter_bank_line_id.toLowerCase()) ?? []) states.set(id, state);
+    }
   }
   // A platform's payout (#2516) settles a line too: the general voucher that names it, shown as matched with its own code (NVK).
   for (const v of await payoutVouchersOfLines(ctx, lowerIds)) {
@@ -230,6 +269,49 @@ export async function checkBankLineVoucher(
     throw new DomainError('BANK_LINE_PROPOSED', 409, 'Dòng sao kê này đã có chứng từ đang chờ duyệt', { proposalId: state.proposalId });
   }
   return line;
+}
+
+// Validates the paired second statement line of an internal bank-to-bank transfer (#6764): same org and legal entity,
+// different bank account, exact same amount, opposite sign, dates <= 2 days apart, not already matched/proposed, and
+// the voucher's single counter line posts to the paired line's bank account.
+export async function checkCounterBankLineVoucher(
+  ctx: QueryContext,
+  counterBankLineId: string,
+  primaryLine: StoredBankLine,
+  voucherLines: ReadonlyArray<{ account: string; amount: string }>,
+  options: { pendingToo: boolean },
+): Promise<StoredBankLine> {
+  if (counterBankLineId.toLowerCase() === primaryLine.id.toLowerCase()) {
+    throw new DomainError('BANK_LINE_MISMATCH', 422, 'Hai dòng sao kê chuyển khoản nội bộ phải khác nhau', { problems: ['SAME_LINE'] });
+  }
+  const counterLine = await findBankLine(ctx, counterBankLineId);
+  if (!counterLine || counterLine.legalEntityId !== primaryLine.legalEntityId) {
+    throw new DomainError('BANK_LINE_NOT_FOUND', 422, 'Không tìm thấy dòng sao kê đối ứng trong cùng đơn vị; hãy tải lại trang ngân hàng');
+  }
+  const problems: string[] = [];
+  if (counterLine.bankAccount === primaryLine.bankAccount) problems.push('COUNTER_ACCOUNT');
+  const primaryAmt = money(primaryLine.amount);
+  const counterAmt = money(counterLine.amount);
+  if (!counterAmt.abs().equals(primaryAmt.abs())) problems.push('COUNTER_AMOUNT');
+  if (counterAmt.isPositive() === primaryAmt.isPositive()) problems.push('COUNTER_DIRECTION');
+  if (Math.abs(daysBetweenIsoDates(primaryLine.date, counterLine.date)) > INTERNAL_TRANSFER_MAX_DAYS) problems.push('COUNTER_DATE');
+  if (voucherLines.length !== 1 || voucherLines[0]?.account !== counterLine.bankAccount) problems.push('COUNTER_VOUCHER_LINE');
+  if (problems.length > 0) {
+    throw new DomainError(
+      'BANK_LINE_MISMATCH',
+      422,
+      'Dòng sao kê đối ứng phải khác tài khoản ngân hàng, cùng số tiền, ngược chiều, cách tối đa 2 ngày và khớp tài khoản đối ứng trên chứng từ',
+      { problems },
+    );
+  }
+  const state = (await bankLineStates(ctx, [counterLine.id])).get(counterLine.id);
+  if (state?.status === 'matched') {
+    throw new DomainError('BANK_LINE_MATCHED', 409, `Dòng sao kê đối ứng đã có chứng từ ${state.code}`, { voucherId: state.voucherId, code: state.code });
+  }
+  if (options.pendingToo && state?.status === 'proposed') {
+    throw new DomainError('BANK_LINE_PROPOSED', 409, 'Dòng sao kê đối ứng đang có chứng từ chờ duyệt', { proposalId: state.proposalId });
+  }
+  return counterLine;
 }
 
 type PartyRow = { id: string; name: string; tax_code: string | null };
@@ -409,7 +491,16 @@ export const bankLineVoucher = defineQuery({
             })
           ).map(({ partyGroupId: _group, ...invoice }) => invoice)
         : [];
-    return foreignInvoices.length > 0 ? { ...made, foreignInvoices } : made;
+    const internalTransfer =
+      state.status === 'open' && made.voucher !== null
+        ? (await internalTransferMatchesForLines(ctx, [line])).get(line.id.toLowerCase())
+        : undefined;
+    const hasInternalTransfer = internalTransfer !== undefined && (internalTransfer.pairs.length > 0 || internalTransfer.cashTransfer !== null);
+    return {
+      ...made,
+      ...(foreignInvoices.length > 0 ? { foreignInvoices } : {}),
+      ...(hasInternalTransfer ? { internalTransfer } : {}),
+    };
   },
 });
 
@@ -482,7 +573,7 @@ export const bankOpenLines = defineQuery({
               )
               .select('v.id')
               .whereRef('v.org_id', '=', 'l.org_id')
-              .whereRef('v.bank_line_id', '=', 'l.id')
+              .where((eb) => eb.or([eb('v.bank_line_id', '=', eb.ref('l.id')), eb('v.counter_bank_line_id', '=', eb.ref('l.id'))]))
               .where(({ not, exists, selectFrom }) =>
                 not(exists(selectFrom('ludy_finance.journal_entry as r').select('r.id').whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id'))),
               ),
@@ -499,7 +590,9 @@ export const bankOpenLines = defineQuery({
               .where('p.command', 'in', BANK_LINE_PENDING_COMMANDS)
               .where('p.status', '=', 'pending')
               // Stored payloads keep the UUID case sent by the caller (zId is z.uuid()), so match case-insensitively.
-              .where(sql`pg_catalog.lower(p.payload->>'bankLineId')`, '=', sql`pg_catalog.lower(l.id::text)`),
+              .where(
+                sql<boolean>`(pg_catalog.lower(p.payload->>'bankLineId') = pg_catalog.lower(l.id::text) OR pg_catalog.lower(p.payload->>'counterBankLineId') = pg_catalog.lower(l.id::text))`,
+              ),
           ),
         ),
       )
@@ -716,6 +809,146 @@ export const bankSignDepositMatches = defineQuery({
         date: line.date,
         candidates: matchSignDepositCandidatesForLine(line, deposits),
       });
+    }
+    return { matches };
+  },
+});
+
+const INTERNAL_TRANSFER_CANDIDATE_ROWS = 500;
+
+function shiftIsoDate(date: string, deltaDays: number): string {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+}
+
+// Batched internal transfer pair detector + cash deposit/withdrawal (111 <-> 112) hint for open bank lines (#6764).
+// Reads candidate lines once per legal entity (bounded) and resolves account names once per entity: zero N+1.
+export async function internalTransferMatchesForLines(
+  ctx: QueryContext,
+  openLines: readonly StoredBankLine[],
+): Promise<Map<string, BankInternalTransferMatch>> {
+  const out = new Map<string, BankInternalTransferMatch>();
+  if (openLines.length === 0) return out;
+
+  const byEntity = new Map<string, StoredBankLine[]>();
+  for (const line of openLines) {
+    const list = byEntity.get(line.legalEntityId);
+    if (list) list.push(line);
+    else byEntity.set(line.legalEntityId, [line]);
+  }
+
+  for (const [legalEntityId, entityLines] of byEntity) {
+    const wholeLines = entityLines.filter((l) => {
+      const amt = money(l.amount).abs();
+      return !amt.isZero() && amt.isInteger() && amt.lessThan('1e15');
+    });
+    for (const line of entityLines) {
+      out.set(line.id.toLowerCase(), { bankLineId: line.id, pairs: [], cashTransfer: null });
+    }
+    if (wholeLines.length === 0) continue;
+
+    let minDate = wholeLines[0]!.date;
+    let maxDate = wholeLines[0]!.date;
+    const absAmounts = new Set<string>();
+    for (const l of wholeLines) {
+      if (l.date < minDate) minDate = l.date;
+      if (l.date > maxDate) maxDate = l.date;
+      absAmounts.add(money(l.amount).abs().toFixed());
+    }
+    const windowFrom = shiftIsoDate(minDate, -INTERNAL_TRANSFER_MAX_DAYS);
+    const windowTo = shiftIsoDate(maxDate, INTERNAL_TRANSFER_MAX_DAYS);
+    const amountList = [...absAmounts];
+
+    const rawCandidates = await ctx.trx
+      .selectFrom('ludy_finance.bank_line')
+      .select(['id', 'bank_account', 'value_date', 'description', 'amount', 'running_balance', 'bank_ref', 'counterparty_account', 'ambiguous', 'import_id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('value_date', '>=', windowFrom)
+      .where('value_date', '<=', windowTo)
+      .where(sql<boolean>`pg_catalog.abs(amount) = ANY(${amountList}::numeric[])`)
+      .orderBy('value_date')
+      .orderBy('id')
+      .limit(INTERNAL_TRANSFER_CANDIDATE_ROWS)
+      .execute();
+
+    const candidateStates = rawCandidates.length > 0 ? await bankLineStates(ctx, rawCandidates.map((r) => r.id)) : new Map<string, BankLineState>();
+    const openCandidates: StoredBankLine[] = rawCandidates
+      .filter((r) => (candidateStates.get(r.id)?.status ?? 'open') === 'open')
+      .map((row) => ({
+        id: row.id,
+        bankAccount: row.bank_account,
+        date: row.value_date,
+        description: row.description,
+        amount: new Decimal(row.amount).toFixed(),
+        balance: row.running_balance === null ? null : new Decimal(row.running_balance).toFixed(),
+        reference: row.bank_ref,
+        counterpartyAccount: row.counterparty_account,
+        ambiguous: row.ambiguous,
+        importId: row.import_id,
+        legalEntityId: row.legal_entity_id,
+      }));
+
+    const neededCodes = new Set<string>(['1111', '111']);
+    for (const c of openCandidates) neededCodes.add(c.bankAccount);
+    const chart = await chartAccounts(ctx, [...neededCodes], { legalEntityId, date: maxDate });
+    const cashAcc = chart.get('1111')?.active ? chart.get('1111') : chart.get('111')?.active ? chart.get('111') : undefined;
+
+    for (const line of wholeLines) {
+      const pairs: BankInternalTransferCandidate[] = detectInternalTransferPairs(line, openCandidates).map((p) => ({
+        kind: 'bank_to_bank',
+        counterBankLineId: p.counterLineId,
+        counterBankAccount: p.counterBankAccount,
+        counterBankAccountName: chart.get(p.counterBankAccount)?.name ?? p.counterBankAccount,
+        counterDate: p.counterDate,
+        counterDescription: p.counterDescription,
+        amount: money(p.amount).toFixed(0),
+        daysApart: p.daysApart,
+      }));
+      const cashHint = detectCashBankTransfer(line);
+      const cashTransfer: BankCashTransferCandidate | null =
+        cashHint && cashAcc
+          ? {
+              kind: cashHint.kind,
+              counterAccount: cashAcc.code,
+              counterAccountName: cashAcc.name,
+              amount: money(line.amount).abs().toFixed(0),
+            }
+          : null;
+      out.set(line.id.toLowerCase(), { bankLineId: line.id, pairs, cashTransfer });
+    }
+  }
+
+  return out;
+}
+
+// Batched lookup of internal bank-to-bank transfer pairs and cash deposit/withdrawal hints across up to 50 open bank lines (#6764).
+export const bankInternalTransferMatches = defineQuery({
+  name: 'finance.bank.internal_transfer_matches',
+  input: zBankInternalTransferMatchesInput,
+  access: REQUESTERS,
+  handler: async (ctx, input): Promise<BankInternalTransferMatches> => {
+    const orderedUniqueIds: string[] = [];
+    const seen = new Set<string>();
+    for (const id of input.bankLineIds) {
+      const normalized = id.toLowerCase();
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      orderedUniqueIds.push(id);
+    }
+    if (orderedUniqueIds.length === 0) return { matches: [] };
+
+    const lines = await findBankLines(ctx, orderedUniqueIds);
+    const byId = new Map(lines.map((line) => [line.id.toLowerCase(), line]));
+    const states = lines.length > 0 ? await bankLineStates(ctx, lines.map((l) => l.id)) : new Map<string, BankLineState>();
+    const openLines = lines.filter((l) => (states.get(l.id)?.status ?? 'open') === 'open');
+    const computed = await internalTransferMatchesForLines(ctx, openLines);
+
+    const matches: BankInternalTransferMatch[] = [];
+    for (const id of orderedUniqueIds) {
+      const line = byId.get(id.toLowerCase());
+      if (!line) continue;
+      matches.push(computed.get(line.id.toLowerCase()) ?? { bankLineId: line.id, pairs: [], cashTransfer: null });
     }
     return { matches };
   },
