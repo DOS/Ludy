@@ -136,7 +136,7 @@ export const householdProfileSet = defineCommand({
       const since = incomeRunStart(rows);
       const until = since === null ? null : incomeMethodLockedUntil(since);
       if (until !== null && input.effectiveFrom <= until) {
-        throw new DomainError('HOUSEHOLD_INCOME_METHOD_LOCKED', 409, `Hộ đã tính thuế theo thu nhập từ ${since}; phương pháp này giữ ít nhất 2 năm liên tiếp nên chưa chuyển về tính theo tỷ lệ được trước ngày ${until}`, { since, until });
+        throw new DomainError('HOUSEHOLD_INCOME_METHOD_LOCKED', 409, `Hộ đã tính thuế theo thu nhập từ ${since}. Theo Nghị định 68/2026/NĐ-CP, Điều 4 khoản 5 điểm đ, phương pháp này phải giữ 2 năm liên tiếp, nên hộ chưa chuyển về tính theo tỷ lệ được; hồ sơ tính theo tỷ lệ phải có hiệu lực từ năm ${Number(until.slice(0, 4)) + 1}`, { since, until });
       }
     }
     const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;

@@ -23907,7 +23907,7 @@ export const vi = {
       HOUSEHOLD_PROFILE_DATE: 'Ngày hiệu lực không hợp lệ',
       HOUSEHOLD_PROFILE_ORDER: 'Hồ sơ mới phải có hiệu lực sau hồ sơ gần nhất; một thay đổi là một dòng mới từ ngày đó',
       HOUSEHOLD_PROFILE_LOCKED: 'Kỳ này đã khóa sổ; hồ sơ mới phải có hiệu lực sau kỳ đã khóa',
-      HOUSEHOLD_INCOME_METHOD_LOCKED: 'Phương pháp tính theo thu nhập phải giữ 2 năm liên tiếp nên hộ chưa chuyển về tính theo tỷ lệ được',
+      HOUSEHOLD_INCOME_METHOD_LOCKED: 'Phương pháp tính theo thu nhập phải giữ 2 năm liên tiếp (Nghị định 68/2026/NĐ-CP, Điều 4 khoản 5 điểm đ), tính từ năm bắt đầu và năm kế tiếp, nên hộ chưa chuyển về tính theo tỷ lệ được; hồ sơ tính theo tỷ lệ có hiệu lực được từ năm sau khi hết khóa',
       MARKETPLACE_VAT_RATE_DATE: 'Ngày hiệu lực không hợp lệ',
       MARKETPLACE_VAT_RATE_LOCKED: 'Kỳ này đã khóa sổ; thuế suất mới phải có hiệu lực sau kỳ đã khóa',
       HOUSEHOLD_BOOK_NOT_REQUIRED: 'Hồ sơ hộ kinh doanh của pháp nhân này không yêu cầu sổ S1a trong kỳ đã chọn',

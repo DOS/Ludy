@@ -23903,7 +23903,7 @@ export const en = {
       HOUSEHOLD_PROFILE_DATE: 'The effective date is not valid',
       HOUSEHOLD_PROFILE_ORDER: 'A new profile must take effect after the latest one; a change is a new row from its date',
       HOUSEHOLD_PROFILE_LOCKED: 'The period is locked; the new profile must take effect after the locked period',
-      HOUSEHOLD_INCOME_METHOD_LOCKED: 'The income method is kept for two consecutive years, so the household cannot go back to the percentage method yet',
+      HOUSEHOLD_INCOME_METHOD_LOCKED: 'The income method must be kept for two consecutive years (Decree 68/2026 Art. 4.5.đ), the year it began and the next one, so the household cannot go back to the percentage method yet; a percentage profile can take effect from the year after the lock ends',
       MARKETPLACE_VAT_RATE_DATE: 'The effective date is not valid',
       MARKETPLACE_VAT_RATE_LOCKED: 'The period is locked; the new VAT rate must take effect after the locked period',
       HOUSEHOLD_BOOK_NOT_REQUIRED: 'The household profile of this legal entity does not require the S1a book in the period chosen',

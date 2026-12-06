@@ -174,7 +174,7 @@ suite('the tax calendar of a household business (#6784 slice 1)', () => {
     await setProfile(o, { effectiveFrom: `${year}-01-01` });
     const c = await calendar(o, year);
     expect(c.alerts).toEqual([expect.objectContaining({ kind: 'income_method_locked', until: `${year + 1}-12-31` })]);
-    await expect(setProfile(o, { effectiveFrom: `${year + 1}-06-01`, taxGroup: 2, pitMethod: 'percentage' })).rejects.toMatchObject({ code: 'HOUSEHOLD_INCOME_METHOD_LOCKED' });
+    await expect(setProfile(o, { effectiveFrom: `${year + 1}-06-01`, taxGroup: 2, pitMethod: 'percentage' })).rejects.toMatchObject({ code: 'HOUSEHOLD_INCOME_METHOD_LOCKED', message: expect.stringContaining('Điều 4 khoản 5 điểm đ') });
     // Group 1 names no method and is not held back; going through it does not open the way to the percentage method.
     await setProfile(o, { effectiveFrom: `${year}-07-01`, taxGroup: 1, pitMethod: null });
     await expect(setProfile(o, { effectiveFrom: `${year + 1}-06-01`, taxGroup: 2, pitMethod: 'percentage' })).rejects.toMatchObject({ code: 'HOUSEHOLD_INCOME_METHOD_LOCKED' });
