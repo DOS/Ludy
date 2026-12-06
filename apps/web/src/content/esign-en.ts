@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// English copy of the Ludy eSign page (/en/esign), in the shape of esign-vi.ts. Covers v0.3.20 (Slices 1-12a live
-// on pilot) and Slices 12b-13 on dev / Batch 10 (awaiting promotion and v* tag deploy to pilot). The example company
-// and vendors stay Vietnamese only where they are already allowed proper names in test/vietnamese.ts.
+// English copy of the Ludy eSign page (/en/esign), in the shape of esign-vi.ts. Covers v0.3.21 (Slices 1-13 live
+// on pilot) and #6757 36-bank automatic EMVCo NAPAS 247 deposit VietQR (promoted to main via Batch 11 #6841, ready
+// for v0.3.22). The example company and vendors stay Vietnamese only where they are already allowed proper names in
+// test/vietnamese.ts.
 import type { EsignCopy } from './esign-vi';
 import { N } from './roster';
 
@@ -77,7 +78,7 @@ export const esignEn: EsignCopy = {
         points: [
           'One-click handoff from Ludy Engage quotes or sales orders (draft, sent or non-expired accepted): exports the quote/order PDF, pre-fills the buyer, shows live signing status back on the quote/order and unlocks the Post-Seal Cash Bridge (PostSealBridgeCard, sign.post_seal_draft) for explicit human-clicked Ludy Accounting invoice drafts (excluding HR and meeting minutes) and Ludy CRM quote or sales-order updates',
           `3-mode Zalo OA handoff in Ludy Engage Inbox (invite, remind, completed): on non-confidential envelopes, pick an active signer and an open direct Zalo OA thread inside the 48-hour reply window to pre-fill an invitation (invite), a reminder with optional ${N.gm} Smart Remind draft (remind), or a sealed completion notice (completed, containing zero private PDF URLs and strictly hidden on HR contracts and meeting minutes); a person reviews and clicks Send without requiring paid ZNS templates`,
-          'Fixed or dynamic formula-linked NAPAS VietQR deposits bridged to Ludy Accounting: configure an org receiving bank profile (upload an optional static VietQR PNG <= 256 KB, or select a server decimal.js formula field plus a deposit_percent from 1 to 100 before sending so the server computes deposit = formula_value x deposit_percent / 100 when the final signer finishes; when no static QR is uploaded and a bank entry lacks a verified catalog NAPAS BIN, signers see copyable bank account, amount and CK-... transfer details), freeze the payee bank snapshot on send, show the non-blocking deposit card after remote signing finishes (hidden on in-person counter or ?in_person=1 sessions, zero escrow) and propose money-in bank statement matches for accountant confirmation in Ludy Accounting',
+          'Automatic 36-bank or dynamic formula-linked NAPAS VietQR deposits bridged to Ludy Accounting: configure an org receiving bank profile (auto-generates EMVCo NAPAS 247 QRIBFTTA codes for 36 Vietnamese banks with SBV Document 1589/NHNN-TT + api.vietqr.io cross-checked NAPAS BINs in VN_BANK_BINS, verified server-side with inline SQL CRC-16/CCITT-FALSE in freeze_envelope_deposit_snapshot and jsQR decode round-trip tests; upload an optional static VietQR PNG <= 256 KB, or select a server decimal.js formula field plus a deposit_percent from 1 to 100 before sending so the server computes deposit = formula_value x deposit_percent / 100 when the final signer finishes; for the 14 excluded banks without a static QR image, signers see copyable bank account, amount and CK-... manual transfer fallback), freeze the payee bank snapshot on send, show the non-blocking deposit card after remote signing finishes (hidden on in-person counter or ?in_person=1 sessions, zero escrow) and propose money-in bank statement matches for accountant confirmation in Ludy Accounting',
           'Handoff from explicitly shared meeting minutes in Ludy Teamwork: generates an A4 minutes PDF pre-filled with attendees while enforcing strict reader-scoped confidentiality (404 zero-existence parity for non-readers, even owners or admins not shared on an attendees-only meeting)',
           'One-click acceptance minutes from non-private projects in Ludy Projects: builds a completed-task table deterministically when AI is off or uses a metered deliverable summary, then opens a pre-filled Ludy Accounting sales invoice draft once sealed for human review',
           'Handoff from labor contracts in Ludy HR locked strictly to workspace owners, admins and the envelope creator (strictly excluded from Zalo OA handoffs, public VietQR deposits, webhooks and MCP), displaying a Decree 337/2025/ND-CP compliance notice',
@@ -134,7 +135,7 @@ export const esignEn: EsignCopy = {
   },
   soon: {
     title: 'Coming soon',
-    lead: 'These items rely on external partner credentials, expanded bank catalog synchronization or legal counsel sign-off before general rollout. For release tracking: v0.3.20 (Slices 1-12a) is live on pilot, while Slices 12b-13 (Batch 10) are landed on dev awaiting promotion to main and the next v* pilot release tag.',
+    lead: 'These items rely on external partner credentials, direct NAPAS/VNeID verification or legal counsel sign-off before general rollout. For release tracking: v0.3.21 (Slices 1-13) is live on pilot, while 36-bank automatic deposit VietQR (#6757, promoted to main via Batch 11 #6841) is ready for the v0.3.22 pilot release.',
     label: 'Coming soon',
     items: [
       {
@@ -142,8 +143,8 @@ export const esignEn: EsignCopy = {
         body: 'Per-organization settings, PAdES-LTV CMS embedding and offline Sandbox PAdES testing already ship in Ludy eSign. Activating live public CA connections remains gated on legal review (#62) under Law 20/2023/QH15 and Decree 23/2025/ND-CP plus each organization’s licensed CA credentials.',
       },
       {
-        title: 'Statutory Decree 337/2025/ND-CP eContract reporting (Slice 6e: VNeID/C06) & NAPAS bank registry (#2535)',
-        body: 'HR labor contract envelopes already enforce strict visibility and display the Decree 337/2025/ND-CP compliance notice. Direct integration with a licensed eContract provider for TSA timestamps, VNeID/C06 checks and 24-hour Ministry of Home Affairs IDs (Slice 6e) awaits legal counsel sign-off (#62), alongside dynamic NAPAS bank registry updates (#2535).',
+        title: 'Statutory Decree 337/2025/ND-CP eContract reporting (Slice 6e: VNeID/C06) & direct NAPAS/VNeID verification (#2535)',
+        body: 'HR labor contract envelopes already enforce strict visibility and display the Decree 337/2025/ND-CP compliance notice. Direct integration with a licensed eContract provider for TSA timestamps, VNeID/C06 checks and 24-hour Ministry of Home Affairs IDs (Slice 6e) awaits legal counsel sign-off (#62), alongside direct NAPAS/VNeID verification and expanded coverage for the 14 excluded banks (#2535).',
       },
     ],
   },
@@ -208,7 +209,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Does post-sign VietQR deposit custody funds or block signing?',
-        a: 'No. The VietQR deposit card (fixed amount or computed on final signer completion as selected formula field value x pre-configured deposit_percent 1..100 / 100) appears only after remote signing finishes (hidden on in-person counter or ?in_person=1 sessions), so it never blocks signature completion. Funds transfer directly to your organization’s bank account using the payee snapshot frozen immutably on send (zero escrow or PSP custody), and the CK-... memo token lets Ludy Accounting suggest matches when bank statements arrive.',
+        a: 'No. The VietQR deposit card (auto-generating EMVCo NAPAS 247 QRIBFTTA codes verified with inline SQL CRC-16/CCITT-FALSE for 36 Vietnamese banks in VN_BANK_BINS using either a fixed amount or selected formula field value x pre-configured deposit_percent 1..100 / 100 on final signer completion, with copyable manual transfer fallback for the 14 excluded banks) appears only after remote signing finishes (hidden on in-person counter or ?in_person=1 sessions), so it never blocks signature completion. Funds transfer directly to your organization’s bank account using the payee snapshot frozen immutably on send (zero escrow or PSP custody), and the CK-... memo token lets Ludy Accounting suggest matches when bank statements arrive.',
       },
       {
         q: 'How can anyone verify a signed PDF or export dossiers for tax audits without external tools?',
@@ -433,8 +434,8 @@ export const esignEn: EsignCopy = {
   },
   comparison: {
     title: 'How Ludy eSign compares with Documenso, DocuSign and MISA',
-    lead: 'Side-by-side v11 comparison for one-person companies and Vietnamese SMEs: self-hosted AGPL with zero per-seat fees, CSV/XLSX & CRM Bulk Send (<= 200/batch), pre-send internal approvals, custom org branding, auto-reminder cadence and 3-mode Zalo OA, 6 ready-to-use SME starters with a 375px mobile ceremony dock, repeating items.* .docx quote tables, word-level redline diffs, dynamic formula VietQR, full-page Vault FTS, quarterly Audit Dossier ZIPs and transparent boundaries on live CAs awaiting legal review (#62).',
-    caption: 'v11 feature comparison between Ludy eSign, Documenso, DocuSign, and MISA AMIS WeSign + MISA eSign across 11 Vietnamese SME e-signature capabilities.',
+    lead: 'Side-by-side v12 comparison for one-person companies and Vietnamese SMEs: self-hosted AGPL with zero per-seat fees, CSV/XLSX & CRM Bulk Send (<= 200/batch), pre-send internal approvals, custom org branding, auto-reminder cadence and 3-mode Zalo OA, 6 ready-to-use SME starters with a 375px mobile ceremony dock, repeating items.* .docx quote tables, word-level redline diffs, 36-bank automatic deposit VietQR (14 excluded banks manual transfer fallback), full-page Vault FTS, quarterly Audit Dossier ZIPs and transparent boundaries on live CAs awaiting legal review (#62).',
+    caption: 'v12 feature comparison between Ludy eSign, Documenso, DocuSign, and MISA AMIS WeSign + MISA eSign across 11 Vietnamese SME e-signature capabilities.',
     capabilityLabel: 'Capability',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL self-host' },
@@ -477,7 +478,7 @@ export const esignEn: EsignCopy = {
         id: 'post-sign-vietqr',
         label: 'Dynamic formula VietQR & post-seal cash bridge',
         values: [
-          'Fixed or formula-computed NAPAS VietQR deposits (formula field x deposit_percent 1-100%) after remote signing (zero escrow), Ludy Accounting bank-statement match suggestions and post-seal invoice/CRM bridge on non-confidential envelopes.',
+          'Automatic EMVCo NAPAS 247 (QRIBFTTA) VietQR deposits for 36 Vietnamese banks (SBV 1589/NHNN-TT + api.vietqr.io VN_BANK_BINS, inline SQL CRC-16/CCITT-FALSE verified) with copyable manual transfer fallback for 14 excluded banks, fixed or formula-computed (formula field x deposit_percent 1-100%) after remote signing (zero escrow), Ludy Accounting bank-statement match suggestions and post-seal invoice/CRM bridge on non-confidential envelopes.',
           'Not included in core e-signing, VietQR or accounting handoffs.',
           'Card or ACH payment collection on higher Business Pro plans, without local VietQR.',
           'Separate billing handled via external AMIS Accounting and meInvoice modules.',
@@ -497,7 +498,7 @@ export const esignEn: EsignCopy = {
         id: 'public-ca-decree-337',
         label: 'Vietnam Public CA (Law 20/2023) & Decree 337/2025',
         values: [
-          'Offline Sandbox PAdES and VNPT SmartCA, Viettel MySign and MISA WeSign adapters shipped; live CA activation (#62), VNeID or Ministry of Home Affairs sync (Slice 6e) and dynamic NAPAS bank registry (#2535) remain upcoming.',
+          'Offline Sandbox PAdES and VNPT SmartCA, Viettel MySign and MISA WeSign adapters shipped; live CA activation (#62), VNeID or Ministry of Home Affairs sync (Slice 6e) and direct NAPAS/VNeID verification (#2535) remain upcoming.',
           'Generic X.509 and CSC certificate signing, with no built-in Vietnam public CA providers.',
           'Supports partner certificate authorities globally, without Ministry of Home Affairs labor contract sync.',
           'Built-in MISA eSign remote CA, USB Token signing and Ministry of Home Affairs or VNeID portal sync.',
@@ -554,6 +555,6 @@ export const esignEn: EsignCopy = {
         ],
       },
     ],
-    note: 'Comparison note v11 (2026-12-06): v0.3.20 (Slices 1-12a) is live on pilot; Slices 12b-13 (Batch 10: #6668, #6721, #6722) are landed on dev awaiting promotion to main and the next v* pilot release tag. Capabilities for Documenso, DocuSign and MISA AMIS WeSign + MISA eSign reflect publicly documented product scopes as of December 2026; live public CA credentials (#62), Decree 337/2025 VNeID sync (Slice 6e) and dynamic NAPAS bank registry updates (#2535) remain under Coming soon.',
+    note: 'Comparison note v12 (2026-12-06): v0.3.21 (Slices 1-13: 6 Vietnamese SME starters incl. Office/House Lease, word-level redline diff, dynamic .docx items.* quote tables, 19 metered AI features) is live on pilot; 36-bank automatic deposit VietQR (#6757, 14 excluded banks manual fallback, CRC-16/CCITT-FALSE and jsQR verified) was promoted to main via Batch 11 (#6841) and is ready for v0.3.22. Capabilities for Documenso, DocuSign and MISA AMIS WeSign + MISA eSign reflect publicly documented product scopes as of December 2026; live public CA credentials (#62), Decree 337/2025 VNeID sync (Slice 6e) and direct NAPAS/VNeID verification (#2535) remain under Coming soon.',
   },
 };

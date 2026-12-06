@@ -11,6 +11,7 @@ import {
   isCalendarDate,
   isInflow,
   levelOneAccount,
+  vietnamToday,
   type BankLineVoucher,
   type CashVoucherView,
   type OpenForeignInvoice,
@@ -37,7 +38,6 @@ import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
-import { localToday } from '../lib/reversal.ts';
 import { isPrintableVoucherType } from '../lib/voucher-print.ts';
 import { withSearch } from '../lib/search.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
@@ -173,7 +173,7 @@ export function VoucherFormPanel({
   const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
   const prefill = fromLine?.voucher ?? null;
   const [type, setType] = useState<VoucherType>(prefill?.type ?? copy?.type ?? 'cash_payment');
-  const [date, setDate] = useState(() => prefill?.date ?? localToday());
+  const [date, setDate] = useState(() => prefill?.date ?? vietnamToday());
   const [cashAccount, setCashAccount] = useState(prefill ? (fromLine?.bankAccount ?? '') : (copy?.cashAccount ?? ''));
   const [partyId, setPartyId] = useState(fromLine?.suggested?.party.id ?? copy?.partyId ?? '');
   const [personName, setPersonName] = useState(copy?.personName ?? '');
