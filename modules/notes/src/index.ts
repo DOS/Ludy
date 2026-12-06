@@ -1,3 +1,4 @@
+import type { CommandDef, QueryDef } from '@ludy/kernel-runtime';
 import { attachmentCommands, attachmentQueries } from './attachments.ts';
 import { exportQueries } from './export.ts';
 import { importCommands } from './imports.ts';
@@ -17,6 +18,8 @@ export * from './todo-feed.ts';
 export * from './todos.ts';
 export * from './vy.ts';
 
-export const notesCommands = [...noteCommands, ...attachmentCommands, ...notebookCommands, ...todoCommands, ...todoListCommands, ...todoFeedCommands, ...vyCommands, ...systemCommands, ...importCommands];
-export const notesQueries = [...noteQueries, ...attachmentQueries, ...notebookQueries, ...todoQueries, ...meetingHandoffQueries, ...todoListQueries, ...todoFeedQueries, ...myWorkQueries, ...exportQueries, ...vyQueries, ...systemQueries];
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across notes commands.
+export const notesCommands: CommandDef<any, any>[] = [...noteCommands, ...attachmentCommands, ...notebookCommands, ...todoCommands, ...todoListCommands, ...todoFeedCommands, ...vyCommands, ...systemCommands, ...importCommands];
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across notes queries.
+export const notesQueries: QueryDef<any, any>[] = [...noteQueries, ...attachmentQueries, ...notebookQueries, ...todoQueries, ...meetingHandoffQueries, ...todoListQueries, ...todoFeedQueries, ...myWorkQueries, ...exportQueries, ...vyQueries, ...systemQueries];
 export { notesManifest } from './manifest.ts';
