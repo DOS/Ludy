@@ -204,18 +204,19 @@ function ChangeBankDialog({ number, onClose }: { number: BankAccountNumberView; 
         busy={set.isPending}
         dirty={bankCode !== (number.bankCode ?? '')}
         submitLabel={t('saveBank')}
-        submitDisabled={bankCode === '' || bankCode === (number.bankCode ?? '')}
+        submitDisabled={bankCode === (number.bankCode ?? '')}
         onClose={onClose}
         onSubmit={(event) => {
           event.preventDefault();
-          if (bankCode === '') return;
-          record({ bankAccount: number.bankAccount, accountNumber: number.accountNumber, legalEntityId: number.legalEntityId, bankCode });
+          if (bankCode === (number.bankCode ?? '')) return;
+          // The empty choice says no bank on purpose (#6732): null removes the bank on record, while leaving the field out would keep it.
+          record({ bankAccount: number.bankAccount, accountNumber: number.accountNumber, legalEntityId: number.legalEntityId, bankCode: bankCode === '' ? null : bankCode });
         }}
       >
         <p className="font-mono text-sm">{number.accountNumber}</p>
         <div className="space-y-1">
           <Label htmlFor={bankCodeId}>{t('bank')}</Label>
-          <BankSelect id={bankCodeId} value={bankCode} onChange={setBankCode} />
+          <BankSelect id={bankCodeId} value={bankCode} emptyLabel={t('noBank')} onChange={setBankCode} />
         </div>
         {error && <ErrorText>{errorMessage(error)}</ErrorText>}
       </FormDialog>

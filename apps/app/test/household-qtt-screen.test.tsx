@@ -128,6 +128,8 @@ const qtt = (over: Partial<HouseholdQtt> = {}): HouseholdQtt => ({
   rate: { revenueOver: '0', percent: '15', effectiveFrom: '2026-01-01', status: 'commentary' },
   threshold: '1000000000',
   unmappedCosts: '0',
+  flaggedExpenses: [],
+  excludedExpensesTotal: '0',
   holds: [],
   notes: ['costs_not_checked', 'reduction_not_in_form'],
   entered: { withheld: '10000000', prepaid: '50000000', noPaymentRevenue: '0' },
@@ -334,5 +336,52 @@ describe('the 02/CNKD-TNCN-QTT worksheet on the household screen (#5285)', () =>
     });
     expect(heldHtml).toContain('data-testid="household-qtt-explanation"');
     expect(heldHtml).toContain('Doanh thu không vượt ngưỡng nên phần tính thuế đang tạm giữ.');
+  });
+
+  it('renders flagged non-deductible expenses with reason badges, Ly coworker note, and accessible 44px action buttons for owners', () => {
+    const flagged = [
+      {
+        entryId: E(2),
+        lineNo: 1,
+        date: '2026-04-15',
+        accountCode: '642',
+        group: 'other' as const,
+        reference: 'PC-12',
+        description: 'Chi tiếp khách tiền mặt',
+        amount: '6000000',
+        reason: 'cash_over_5m' as const,
+        reasons: ['cash_over_5m' as const],
+        status: 'excluded' as const,
+        note: null,
+        decidedAt: null,
+      },
+      {
+        entryId: E(3),
+        lineNo: 1,
+        date: '2026-05-01',
+        accountCode: '811',
+        group: 'other' as const,
+        reference: 'PKT-5',
+        description: 'Tiền phạt chậm nộp thuế',
+        amount: '2000000',
+        reason: 'fines' as const,
+        reasons: ['fines' as const],
+        status: 'overridden_deductible' as const,
+        note: 'Kế toán kiểm tra lại',
+        decidedAt: '2026-11-10T01:00:00.000Z',
+      },
+    ];
+    const html = page({ qtt: qtt({ flaggedExpenses: flagged, excludedExpensesTotal: '6000000' }) }, 'vi');
+    expect(html).toContain('data-testid="household-qtt-flagged-expenses"');
+    expect(html).toContain('data-testid="household-qtt-excluded-summary"');
+    expect(html).toContain('data-testid="household-qtt-expenses-coworker-note"');
+    expect(html).toContain(COWORKERS.finance);
+    expect(html).toContain('data-testid="household-qtt-reason-cash_over_5m"');
+    expect(html).toContain('data-testid="household-qtt-reason-fines"');
+    expect(html).toContain('data-testid="household-qtt-status-excluded"');
+    expect(html).toContain('data-testid="household-qtt-status-overridden_deductible"');
+    expect(html).toContain(`data-testid="household-qtt-confirm-${E(2)}-1"`);
+    expect(html).toContain(`data-testid="household-qtt-override-${E(2)}-1"`);
+    expect(html).toContain('min-h-11');
   });
 });
