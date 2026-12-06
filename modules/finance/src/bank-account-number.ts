@@ -7,8 +7,10 @@
 //   account (or as a bank feed mapping of another account) is BANK_ACCOUNT_NUMBER_TAKEN. A bank account may hold several.
 //   The bank the number is at (a code of the bank list, #6709) may be given with it; the same number on the same account with another bank replaces the record (a row is never updated: it is removed and made
 //   again in one transaction with the same id, recorder and time; one set event is audited, with the previous bank).
+//   A set is R3 (#6816): the number is also what the reminder mail's VietQR encodes (#6709), so a wrong number is scanned and paid without a person reading it. It needs a fresh second factor, as a
+//   supplier's bank account does (supplier-bank-account.ts), and the owners are told who set it and when, with the number masked (finance.bank_number_changed, notifications.ts). Who may set it is unchanged.
 // - finance.bank_account_number.clear: removes a number; the lines already imported stay. Changing a number is a clear
-//   and a set; both are audited, with the number replaced by its class (the audit trail never holds an account number).
+//   and a set; both are audited, with the number replaced by its class (the audit trail never holds an account number). A clear leaves the reminder with no account to pay into, so it stays R1.
 // - finance.bank_account_number.list: the numbers the caller's entities hold, for the Settings card (owners and admins).
 // A number belongs to an entity (the row is under the entity scope): the one that holds the bank account, as a feed
 // mapping does. Nothing here moves money or posts a line.
@@ -35,12 +37,15 @@ export const BANK_ACCOUNT_NUMBER_MAX = 500;
 // (as #2079 did for a feed mapping): nothing says which entity or account holds it.
 const taken = () => new DomainError('BANK_ACCOUNT_NUMBER_TAKEN', 409, 'Số tài khoản này đã gắn với một tài khoản ngân hàng khác của tổ chức; hãy gỡ số đó ở tài khoản kia trước');
 
+// The event a recorded number writes (#6816), told to the owners by finance.notification.dispatch. It holds ids, the chart code and the last four digits only: never the number.
+export const BANK_ACCOUNT_NUMBER_CHANGED_EVENT = 'finance.bank_account_number.changed';
+
 export const bankAccountNumberSet = defineCommand({
   name: 'finance.bank_account_number.set',
   input: zBankAccountNumberSet,
-  // It decides which bank account a statement's lines are offered to (a member still imports them) and posts nothing (R1,
-  // as mapping a bank feed account is).
-  risk: 'R1',
+  // It decides which bank account a statement's lines are offered to (a member still imports them) and posts nothing, but the number is where a customer is told to pay in (the reminder's text and its VietQR,
+  // #6709), so a stolen session must not be enough to change it (#6816): R3, a human with a fresh second factor (policy P11), as a supplier's bank account is. Who may do it is unchanged: owners and admins.
+  risk: 'R3',
   sideEffect: 'internal',
   access: MANAGERS,
   handler: async (ctx, input): Promise<{ id: string }> => {
@@ -115,6 +120,8 @@ export const bankAccountNumberSet = defineCommand({
       ...(input.bankCode === undefined ? {} : { bankCode: input.bankCode }),
       ...(replaced ? { previousBankCode: replaced.bankCode } : {}),
     });
+    // The owners are told, from the event (the same transaction as the record, so a number never lands without its notice). `change` says whether a number was added or only its bank replaced; the last four digits mask the rest.
+    await ctx.emit(BANK_ACCOUNT_NUMBER_CHANGED_EVENT, { numberId: inserted.id, bankAccount: input.bankAccount, legalEntityId, last4: digits.slice(-4), change: replaced ? 'bank' : 'new' });
     return { id: inserted.id };
   },
 });
