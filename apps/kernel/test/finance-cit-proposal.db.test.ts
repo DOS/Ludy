@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The year-end CIT entry (#6710, slice 2) on PostgreSQL 17: a member asks for it through kernel.proposal.request with the voucher command and {cit: {year}}, the server builds Dr the CIT expense account of the books (821
-// under Circular 133, 8211 under Circular 99) / Cr 3334 dated 31 December from the year's estimate less the credits already on 3334 (entries a reversal undid do not count), an owner approves it (R3, four-eyes, fresh MFA)
+// under Circular 133, 82111 under Circular 99) / Cr 3334 dated 31 December from the year's estimate less the credits already on 3334 (entries a reversal undid do not count), an owner approves it (R3, four-eyes, fresh MFA)
 // and the approval posts one general journal voucher. Refused: a second entry or request for an entity and year, a year not ended, a year closed to 911, a year with nothing to book, a locked period, a household, a stale
 // amount and a voucher made by hand with the key. Nothing changes in the database: the command is the voucher's own. The rules are unit-tested in modules/finance/test/cit-proposal.test.ts.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database (CI only: a run without it is skipped, not passed).
@@ -184,7 +184,7 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     expect(await net(main, '3334')).toBe(-120000000);
     // The CIT expense is not part of the profit before tax, and the credit now covers the estimate: nothing is left to book.
     const after = await estimate(main);
-    expect(after).toMatchObject({ profitYtd: '600000000', estimateYtd: '120000000', toBook: '0', booked: { debit: '0', credit: '120000000', balance: '120000000' } });
+    expect(after).toMatchObject({ profitYtd: '600000000', estimateYtd: '120000000', toBook: '0', booked: { debit: '0', credit: '120000000', balance: '120000000', priorYearTrueUps: '0' } });
   });
 
   it('refuses a second request while the entry stands, and lets a corrected one be proposed once it is reversed', async () => {
@@ -214,13 +214,13 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     expect(second.proposalId).not.toBe(first.proposalId);
   });
 
-  it('books 8211 under Circular 99 and 821 under Circular 133', async () => {
+  it('books 82111 under Circular 99 and 821 under Circular 133', async () => {
     const { proposalId } = await askCit(ids.tt99!);
     const d = await detail(proposalId);
-    expect(d.journalVoucher.lines.map((l) => l.account)).toEqual(['8211', '3334']);
+    expect(d.journalVoucher.lines.map((l) => l.account)).toEqual(['82111', '3334']);
     expect(d.journalVoucher.total).toBe('120000000');
     await approve(proposalId);
-    expect(await net(ids.tt99!, '8211')).toBe(120000000);
+    expect(await net(ids.tt99!, '82111')).toBe(120000000);
   });
 
   it('books only what 3334 does not already hold as credits of the year', async () => {

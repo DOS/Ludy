@@ -13,14 +13,15 @@ export type CitEstimateQuarter = z.infer<typeof zCitEstimateQuarter>;
 export const zFinanceCitEstimateInput = z.object({ quarter: zCitEstimateQuarter, legalEntityId: zId.optional() });
 export type FinanceCitEstimateInput = z.infer<typeof zFinanceCitEstimateInput>;
 
-// Why this rate was used. reduced_15 and reduced_17: the prior year's revenue is known and falls in the band. standard_over_ceiling: it is known and above the top band. standard_unknown_revenue: Ludy does not know it (the books do not
+// Why this rate was used. exempt (from the 2026 period): the prior year's revenue is known and is up to 1 billion dong, so no CIT is estimated (Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3). reduced_15 and reduced_17: the prior year's revenue is known and falls in the band. standard_over_ceiling: it is known and above the top band. standard_unknown_revenue: Ludy does not know it (the books do not
 // cover the whole prior year), so the standard rate is used and the worksheet says so.
-export const CIT_RATE_BASES = ['reduced_15', 'reduced_17', 'standard_over_ceiling', 'standard_unknown_revenue'] as const;
+export const CIT_RATE_BASES = ['exempt', 'reduced_15', 'reduced_17', 'standard_over_ceiling', 'standard_unknown_revenue'] as const;
 export const zCitRateBasis = z.enum(CIT_RATE_BASES);
 export type CitRateBasis = z.infer<typeof zCitRateBasis>;
 
-// What the estimate does not count, as fixed keys the screen gives their words. Always all of them: the worksheet never knows any of them.
-export const CIT_NOT_COUNTED = ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party'] as const;
+// What the estimate does not count, as fixed keys the screen gives their words. Always all of them: the worksheet never knows any of them. excluded_income: the income Nghị định 320/2025/NĐ-CP Điều 23 khoản 9 leaves out of
+// the 15%, 17% and exempt rates (transfers of capital and real estate, work abroad, oil and gas, minerals, online games and excise goods).
+export const CIT_NOT_COUNTED = ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party', 'excluded_income'] as const;
 export const zCitNotCounted = z.enum(CIT_NOT_COUNTED);
 export type CitNotCounted = z.infer<typeof zCitNotCounted>;
 
@@ -49,8 +50,11 @@ export const zFinanceCitEstimate = z.object({
     // The rate in percent as a decimal string ('20', '17', '15').
     percent: z.string(),
     basis: zCitRateBasis,
-    // The prior year's revenue from selling goods and services (account 511 of the year before, closing entries left out) when the basis needs it, null when Ludy does not know it.
+    // The prior year's revenue that decides the rate when the basis needs it, null when Ludy does not know it: the sales revenue net of its deductions plus the financial and other income (accounts 511 less 521, 515 and 711 of
+    // the year before, closing entries left out; Nghị định 320/2025/NĐ-CP Điều 11 khoản 4).
     priorYearRevenue: zMoney.nullable(),
+    // The parts of that revenue (null with it): 511 sales, 521 deductions as a positive amount subtracted, 515 financial income and 711 other income.
+    priorYearParts: z.object({ sales: zMoney, deductions: zMoney, financial: zMoney, other: zMoney }).nullable(),
     // The legal source of the row that gave the rate, as printed in the rate table.
     source: z.string(),
   }),
@@ -59,7 +63,8 @@ export const zFinanceCitEstimate = z.object({
   estimateYtd: zMoney,
   estimateQuarter: zMoney,
   // What the books hold on 3334 (Thuế thu nhập doanh nghiệp): the year's debits and credits up to `to` and the balance at `to` (credit positive: owed).
-  booked: z.object({ debit: zMoney, credit: zMoney, balance: zMoney }),
+  // priorYearTrueUps: the part of the year's credits that stands on entries tagged `[cit-prior:<year>]` (a true-up of a prior year's tax): it is left out of what the year has accrued.
+  booked: z.object({ debit: zMoney, credit: zMoney, balance: zMoney, priorYearTrueUps: zMoney }),
   // The part of the year-to-date estimate not yet credited to 3334 in the year (0 when the credits cover it): what the year-end entry would book (slice 2, journal-voucher request {cit: {year}}). The credits counted are those of
   // entries that still stand: an entry a reversal undid (whatever the reversal's date) is not an accrual. The card offers that entry for the fourth quarter of a year that has ended, when this is above 0; for any other quarter it is only this arithmetic.
   toBook: zMoney,
