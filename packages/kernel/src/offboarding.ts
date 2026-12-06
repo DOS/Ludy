@@ -197,6 +197,8 @@ export const EXPORT_TABLES = {
   'finance.cit_year_input': { from: 'ludy_finance.cit_year_input', omit: [] },
   // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).
   'finance.household_qtt_expense_override': { from: 'ludy_finance.household_qtt_expense_override', omit: [] },
+  // The open invoices behind an opening balance line of a customer or supplier (#6898): number, dates and amount, no names.
+  'finance.opening_invoice': { from: 'ludy_finance.opening_invoice', omit: [] },
   // How long a customer has to pay, and the weekly reminder item.
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },
