@@ -11,7 +11,9 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   addTodoLocalDays,
-  nextMondayFrom,
+  isVietnamHoliday,
+  weekdayOf,
+  zonedDate,
   zonedInstant,
   type CalendarEventView,
   type MyCalendar,
@@ -30,10 +32,15 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const VN = 'Asia/Ho_Chi_Minh';
+const DAY_MS = 86_400_000;
 const suite = ADMIN ? describe : describe.skip;
 
 function nextWorkday(): string {
-  return nextMondayFrom('2030-01-01');
+  let date = zonedDate(VN, Date.now() + 2 * DAY_MS);
+  while (weekdayOf(date) !== 1 || isVietnamHoliday(date)) {
+    date = zonedDate(VN, Date.parse(`${date}T12:00:00Z`) + DAY_MS);
+  }
+  return date;
 }
 
 suite('personal to-do timeblocking and calendar overlay on PostgreSQL (#6751)', () => {
