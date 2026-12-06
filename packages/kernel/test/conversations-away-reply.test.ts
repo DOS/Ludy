@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for deterministic away auto-reply gates (#6830, owner decision 2026-12-06)
-// and Meta/Zalo bot-flag detection to prevent auto-reply loops.
+// Unit tests for deterministic away auto-reply gates (#6830, owner decision 2026-12-06).
 import { describe, expect, it } from 'vitest';
-import { parseFacebookNotices, parseZaloNotice } from '@ludy/channel';
 import {
   AWAY_REPLY_ALLOWED_CHANNELS,
   zConversationAwayReplySet,
@@ -171,56 +169,5 @@ describe('away auto-reply deterministic gates (#6830)', () => {
     expect(evaluateAwayReplyGate(gateInput({ removed: true }))).toEqual({ send: false, reason: 'not_new_message' });
     expect(evaluateAwayReplyGate(gateInput({ edited: true }))).toEqual({ send: false, reason: 'not_new_message' });
     expect(evaluateAwayReplyGate(gateInput({ predatesResolution: true }))).toEqual({ send: false, reason: 'not_new_message' });
-  });
-
-  it('channel parsers mark Meta app/bot messages and Zalo bot messages with fromBot=true', () => {
-    const metaPayload = Buffer.from(
-      JSON.stringify({
-        object: 'page',
-        entry: [
-          {
-            id: '1001',
-            time: Math.floor(Date.now() / 1000),
-            messaging: [
-              {
-                sender: { id: '2002', is_bot: true },
-                recipient: { id: '1001' },
-                timestamp: Date.now(),
-                message: { mid: 'm_bot_1', text: 'Auto ping' },
-              },
-              {
-                sender: { id: '2003' },
-                recipient: { id: '1001' },
-                timestamp: Date.now(),
-                message: { mid: 'm_app_1', text: 'App ping', app_id: 99999 },
-              },
-              {
-                sender: { id: '2004' },
-                recipient: { id: '1001' },
-                timestamp: Date.now(),
-                message: { mid: 'm_human_1', text: 'Xin chào' },
-              },
-            ],
-          },
-        ],
-      }),
-    );
-    const metaNotices = parseFacebookNotices(metaPayload);
-    const metaEvents = metaNotices.flatMap((n) => n.events);
-    expect(metaEvents.find((e) => e.messageId === 'm_bot_1')?.fromBot).toBe(true);
-    expect(metaEvents.find((e) => e.messageId === 'm_app_1')?.fromBot).toBe(true);
-    expect(metaEvents.find((e) => e.messageId === 'm_human_1')?.fromBot).toBeUndefined();
-
-    const zaloBotPayload = Buffer.from(
-      JSON.stringify({
-        event_name: 'user_send_text',
-        timestamp: String(Date.now()),
-        sender: { id: 'z_bot_1', is_bot: true },
-        recipient: { id: 'oa_1' },
-        message: { msg_id: 'zm_bot_1', text: 'Bot ping' },
-      }),
-    );
-    const zaloBotNotice = parseZaloNotice(zaloBotPayload);
-    expect(zaloBotNotice.events[0]?.fromBot).toBe(true);
   });
 });

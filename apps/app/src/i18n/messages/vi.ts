@@ -25236,6 +25236,8 @@ export const vi = {
       ATTACHMENT_NOT_FOUND: 'Không tìm thấy ảnh này',
       DRAFT_NOT_FOUND: 'Không tìm thấy bản nháp này',
       DRAFT_NOT_NEEDED: 'Chưa có tin nhắn mới của khách để soạn câu trả lời',
+      AWAY_REPLY_TEXT_REQUIRED: 'Hãy lưu nội dung tin nhắn tự động trước khi duyệt',
+      AWAY_REPLY_TEXT_CHANGED: 'Nội dung tin nhắn tự động vừa thay đổi, hãy tải lại rồi duyệt',
       SAVED_REPLY_NOT_FOUND: 'Không tìm thấy câu trả lời mẫu này',
       SAVED_REPLY_LIMIT: 'Mỗi tổ chức lưu tối đa 200 câu trả lời mẫu',
       CONVERSATION_MOVED: 'Hội thoại vừa có tin mới, hãy đọc lại trước khi trả lời',

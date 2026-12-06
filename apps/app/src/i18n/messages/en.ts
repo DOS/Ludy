@@ -25232,6 +25232,8 @@ export const en = {
       ATTACHMENT_NOT_FOUND: 'This image was not found',
       DRAFT_NOT_FOUND: 'This draft was not found',
       DRAFT_NOT_NEEDED: 'There is no new customer message to draft a reply to',
+      AWAY_REPLY_TEXT_REQUIRED: 'Save the away message text before approving it',
+      AWAY_REPLY_TEXT_CHANGED: 'The away message text changed; reload and approve again',
       SAVED_REPLY_NOT_FOUND: 'This saved reply was not found',
       SAVED_REPLY_LIMIT: 'Each organization keeps at most 200 saved replies',
       CONVERSATION_MOVED: 'The conversation has a new message, read it before you reply',
