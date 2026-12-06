@@ -42,14 +42,21 @@ describe('typed amounts', () => {
   });
 });
 
+describe('the typed rows keep a stable key', () => {
+  it('gives every new row its own id, so a removed row never shifts the others', () => {
+    const ids = [emptyFxRow(), emptyFxRow(), emptyFxRow()].map((r) => r.id);
+    expect(new Set(ids).size).toBe(3);
+  });
+});
+
 describe('the request built from the typed rows and rates', () => {
   it('ignores an empty row, keeps a complete one and lists the indexes of a wrong one', () => {
     const rows = [
       { ...emptyFxRow() },
-      { account: '1122', currency: 'USD', label: ' Vietcombank USD ', foreign: '2000', book: '48.000.000' },
-      { account: '34', currency: 'USD', label: '', foreign: '1', book: '' },
-      { account: '341', currency: 'EUR', label: '', foreign: 'abc', book: '' },
-      { account: '341', currency: 'EUR', label: '', foreign: '300', book: '' },
+      { id: 'b', account: '1122', currency: 'USD', label: ' Vietcombank USD ', foreign: '2000', book: '48.000.000' },
+      { id: 'c', account: '34', currency: 'USD', label: '', foreign: '1', book: '' },
+      { id: 'd', account: '341', currency: 'EUR', label: '', foreign: 'abc', book: '' },
+      { id: 'e', account: '341', currency: 'EUR', label: '', foreign: '300', book: '' },
     ];
     const { items, invalid } = fxItemsOf(rows);
     expect(invalid).toEqual([2, 3]);

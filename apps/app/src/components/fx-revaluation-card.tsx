@@ -156,6 +156,16 @@ export function FxRevaluationCard({ legalEntityId, ready, today = new Date() }: 
     items: [],
     excludedDocumentIds: [],
   }));
+  // Another legal entity starts from empty: what was typed for one entity (rates, rows, the invoices left out) never rides to the next. Reset during render, so the first paint of the new entity is already clean.
+  const [seenEntity, setSeenEntity] = useState(legalEntityId);
+  if (seenEntity !== legalEntityId) {
+    setSeenEntity(legalEntityId);
+    setBank('');
+    setRateTexts({});
+    setDrafts([]);
+    setExcluded(new Set());
+    setAsked({ asOf, rates: [], items: [], excludedDocumentIds: [] });
+  }
   const { rates, invalid: badRates } = fxRatesOf(rateTexts);
   const { items, invalid: badRows } = fxItemsOf(drafts);
   const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
@@ -202,7 +212,7 @@ export function FxRevaluationCard({ legalEntityId, ready, today = new Date() }: 
           <p className="text-xs font-medium">{t('typed.title')}</p>
           <p className="text-xs text-subtle-foreground">{t('typed.hint')}</p>
           {drafts.map((row, index) => (
-            <RowEditor key={index} index={index} row={row} bad={badRows.includes(index)} onChange={(next) => setDrafts(drafts.map((d, i) => (i === index ? next : d)))} onRemove={() => setDrafts(drafts.filter((_, i) => i !== index))} />
+            <RowEditor key={row.id} index={index} row={row} bad={badRows.includes(index)} onChange={(next) => setDrafts(drafts.map((d, i) => (i === index ? next : d)))} onRemove={() => setDrafts(drafts.filter((_, i) => i !== index))} />
           ))}
           <Button type="button" variant="outline" className="min-h-11 md:min-h-8" onClick={() => setDrafts([...drafts, emptyFxRow()])}>
             {t('typed.add')}

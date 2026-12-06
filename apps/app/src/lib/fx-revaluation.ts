@@ -39,6 +39,8 @@ export const fxBook = (text: string): string | null => {
 };
 
 export interface FxRowDraft {
+  // A stable key for the row in the list (never shown or sent), so removing a row keeps the other rows' inputs and focus.
+  id: string;
   account: string;
   currency: string;
   label: string;
@@ -46,7 +48,8 @@ export interface FxRowDraft {
   book: string;
 }
 
-export const emptyFxRow = (): FxRowDraft => ({ account: '', currency: 'USD', label: '', foreign: '', book: '' });
+let nextRowId = 0;
+export const emptyFxRow = (): FxRowDraft => ({ id: `fx-row-${(nextRowId += 1)}`, account: '', currency: 'USD', label: '', foreign: '', book: '' });
 
 const blank = (r: FxRowDraft) => r.account.trim() === '' && r.foreign.trim() === '' && r.book.trim() === '' && r.label.trim() === '';
 
