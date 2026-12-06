@@ -25992,6 +25992,10 @@ export const en = {
         export: 'Export the stock report',
         low: 'View the items running low',
         move_from_order_line: 'Record the stock out or return of a sales order line',
+        opening: {
+          check: 'Check opening stock against opening ledger balances',
+          record: 'Record opening stock on hand',
+        },
         periods: 'View the months of stock that were closed',
         prepare_close: 'Prepare the proposal to close the stock of a month',
         prepare_count: 'Prepare the proposal to confirm a count',

@@ -25996,6 +25996,10 @@ export const vi = {
         export: 'Xuất báo cáo nhập xuất tồn',
         low: 'Xem các mặt hàng sắp hết',
         move_from_order_line: 'Ghi xuất kho hoặc hoàn kho cho dòng đơn bán hàng',
+        opening: {
+          check: 'Xem đối chiếu tồn kho đầu kỳ với số dư đầu kỳ tài khoản kho',
+          record: 'Ghi nhận tồn kho đầu kỳ',
+        },
         periods: 'Xem các tháng đã đóng sổ kho',
         prepare_close: 'Chuẩn bị đề xuất đóng sổ kho',
         prepare_count: 'Chuẩn bị đề xuất xác nhận kiểm kê',
