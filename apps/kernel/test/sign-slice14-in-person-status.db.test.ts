@@ -139,12 +139,12 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
     return { fileId, sha256 };
   }
 
-  async function ingestAttachmentPng(targetOrgId: string, actor: ReturnType<typeof asOwnerA>, filename: string) {
+  async function ingestAttachmentPng(targetOrgId: string, filename: string) {
     const pngBytes = makePngBytes();
     const sha256 = sha256Hex(pngBytes);
     const key = fileKey(targetOrgId, sha256);
     const generation = await store.put(key, pngBytes);
-    const { fileId } = await runtime.execute<{ fileId: string }>(
+    const { fileId } = await workerRuntime.execute<{ fileId: string }>(
       'kernel.file.ingest',
       {
         filename,
@@ -155,7 +155,7 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
         generation,
         source: 'sign_attachment',
       },
-      { actor, orgId: targetOrgId },
+      { actor: asSystem, orgId: targetOrgId },
     );
     return { fileId, sha256, sizeBytes: pngBytes.byteLength };
   }
@@ -367,7 +367,7 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
     ).rejects.toMatchObject({ status: 404 });
 
     // 3. Simulate signer viewing, uploading CCCD photo attachment, and signing.
-    const pngUpload = await ingestAttachmentPng(orgAId, asOwnerA(), 'cccd-front.png');
+    const pngUpload = await ingestAttachmentPng(orgAId, 'cccd-front.png');
     const adminClient = new pg.Client({ connectionString: adminUrl });
     await adminClient.connect();
     try {
@@ -549,10 +549,11 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
     ).rejects.toMatchObject({ status: 404 });
 
     // Toggle 'sign' app off for Org A -> MODULE_OFF (404).
+    const ownerMfa = { ...asOwnerA(), aal: 'aal2' as const };
     await runtime.execute(
       'kernel.org.set_app',
       { module: 'sign', enabled: false },
-      { actor: asOwnerA(), orgId: orgAId },
+      { actor: ownerMfa, orgId: orgAId },
     );
     try {
       expect(await runtime.appOn(orgAId, 'sign', { fresh: true })).toBe(false);
@@ -567,7 +568,7 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
       await runtime.execute(
         'kernel.org.set_app',
         { module: 'sign', enabled: true },
-        { actor: asOwnerA(), orgId: orgAId },
+        { actor: ownerMfa, orgId: orgAId },
       );
     }
   });
