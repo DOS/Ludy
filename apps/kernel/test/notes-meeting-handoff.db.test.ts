@@ -286,6 +286,14 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     expect(recNote.tainted).toBe(true);
     await expect(query('attendee', 'notes.note.get', { noteId: pub.handoff!.noteId! })).rejects.toMatchObject({ code: 'NOTE_NOT_FOUND' });
 
+    // ADR-0037 section 3: meetings.result.publish audit log never correlates private noteId with meetingId.
+    const pubAudit = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.result.publish' AND target_id = $2 ORDER BY occurred_at DESC LIMIT 1`,
+      [orgId, privateMeetingId],
+    );
+    expect(pubAudit[0]?.detail).toMatchObject({ handoffNoteCreated: true, handoffTodoCount: 2 });
+    expect(JSON.stringify(pubAudit[0]?.detail)).not.toContain(pub.handoff!.noteId!);
+
     // Manual action items produce untainted personal to-dos with due_on and meeting link.
     const ownTodo = await query<Todo>('recorder', 'notes.todo.get', { todoId: pub.handoff!.todoIds[0]! });
     expect(ownTodo.tainted).toBe(false);
@@ -349,7 +357,8 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     const otherWork = await query<MyWork>('other', 'notes.my_work', {});
     expect(otherWork.todos.some((t) => t.id === orgPub.handoff!.todoIds[0])).toBe(false);
 
-    // Trashing a personal to-do allows recreating a new one from the same action item.
+    // Trashing a personal to-do allows recreating a new one from the same action item,
+    // and restoring the old trashed to-do returns a clean 409 until the active replacement is removed.
     await exec<TodoWritten>('recorder', 'notes.todo.delete', { todoId: orgPub.handoff!.todoIds[0]! });
     const recreated = await saveMeetingActionItemsAsTodos(runtime, orgId, asUser('recorder'), {
       meetingId: orgMeetingId,
@@ -358,6 +367,25 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     });
     expect(recreated.todos[0]?.created).toBe(true);
     expect(recreated.todos[0]?.todoId).not.toBe(orgPub.handoff!.todoIds[0]);
+
+    await expect(
+      exec('recorder', 'notes.todo.restore', { todoId: orgPub.handoff!.todoIds[0]! }),
+    ).rejects.toMatchObject({ code: 'ACTION_ITEM_TODO_ALREADY_EXISTS', status: 409 });
+
+    await exec<TodoWritten>('recorder', 'notes.todo.delete', { todoId: recreated.todos[0]!.todoId });
+    await exec<TodoWritten>('recorder', 'notes.todo.restore', { todoId: orgPub.handoff!.todoIds[0]! });
+
+    // Trashing a summary note allows recreating a new one, and restoring the old trashed note
+    // returns a clean 409 until the active replacement is removed.
+    await exec('recorder', 'notes.note.delete', { noteId: orgPub.handoff!.noteId! });
+    const recreatedNote = await saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), { meetingId: orgMeetingId });
+    expect(recreatedNote.noteId).not.toBe(orgPub.handoff!.noteId);
+    await expect(
+      exec('recorder', 'notes.note.restore', { noteId: orgPub.handoff!.noteId! }),
+    ).rejects.toMatchObject({ code: 'MEETING_SUMMARY_NOTE_ALREADY_EXISTS', status: 409 });
+
+    await exec('recorder', 'notes.note.delete', { noteId: recreatedNote.noteId });
+    await exec('recorder', 'notes.note.restore', { noteId: orgPub.handoff!.noteId! });
   });
 
   it('enforces DRAFT_NOT_REVIEWED, marks AI-derived action item todos as tainted, rejects cross-org/unauthorized callers, and supports HTTP RPC', async () => {

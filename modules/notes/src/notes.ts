@@ -664,10 +664,63 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
     target,
     handler: async (ctx, input): Promise<NoteWritten> => {
       const userId = userOf(ctx.actor);
+      const isRestore = name === 'notes.note.restore';
+      const sourceMeta = isRestore
+        ? await ctx.trx
+            .selectFrom('ludy_notes.note')
+            .select(['author_user_id', 'source_meeting_id', 'source_kind', 'deleted_at'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.noteId)
+            .executeTakeFirst()
+        : undefined;
+      if (isRestore && sourceMeta && sourceMeta.deleted_at !== null && sourceMeta.source_meeting_id !== null && sourceMeta.source_kind === 'summary') {
+        await lockNotesEraseShared(ctx);
+        const summaryLockKey = `notes.summary_note:${ctx.orgId.toLowerCase()}:${sourceMeta.author_user_id.toLowerCase()}:${sourceMeta.source_meeting_id.toLowerCase()}`;
+        await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${summaryLockKey}, 0))`.execute(ctx.trx);
+      }
       const before = await loadForChange(ctx, input.noteId, (row) => assertMayManage(ctx, row, userId));
       if (!allowInTrash) assertNotInTrash(before);
+      if (isRestore && before.deleted_at !== null && sourceMeta?.source_meeting_id && sourceMeta.source_kind === 'summary') {
+        const activeReplacement = await ctx.trx
+          .selectFrom('ludy_notes.note')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('author_user_id', '=', before.author_user_id)
+          .where('source_meeting_id', '=', sourceMeta.source_meeting_id)
+          .where('source_kind', '=', 'summary')
+          .where('deleted_at', 'is', null)
+          .where('id', '<>', input.noteId)
+          .executeTakeFirst();
+        if (activeReplacement) {
+          throw new DomainError(
+            'MEETING_SUMMARY_NOTE_ALREADY_EXISTS',
+            409,
+            'Bạn đã có ghi chú tóm tắt đang hoạt động cho cuộc họp này; hãy xóa ghi chú đó trước khi khôi phục',
+          );
+        }
+      }
       const set = change(ctx.now);
-      await ctx.trx.updateTable('ludy_notes.note').set(set).where('org_id', '=', ctx.orgId).where('id', '=', input.noteId).execute();
+      if (isRestore) {
+        await sql`SAVEPOINT note_restore_uq`.execute(ctx.trx);
+        try {
+          await ctx.trx.updateTable('ludy_notes.note').set(set).where('org_id', '=', ctx.orgId).where('id', '=', input.noteId).execute();
+          await sql`RELEASE SAVEPOINT note_restore_uq`.execute(ctx.trx);
+        } catch (error: unknown) {
+          await sql`ROLLBACK TO SAVEPOINT note_restore_uq`.execute(ctx.trx);
+          await sql`RELEASE SAVEPOINT note_restore_uq`.execute(ctx.trx);
+          const pgErr = error as { code?: string; constraint?: string } | null | undefined;
+          if (pgErr?.code === '23505' && pgErr.constraint === 'note_author_meeting_summary_uq') {
+            throw new DomainError(
+              'MEETING_SUMMARY_NOTE_ALREADY_EXISTS',
+              409,
+              'Bạn đã có ghi chú tóm tắt đang hoạt động cho cuộc họp này; hãy xóa ghi chú đó trước khi khôi phục',
+            );
+          }
+          throw error;
+        }
+      } else {
+        await ctx.trx.updateTable('ludy_notes.note').set(set).where('org_id', '=', ctx.orgId).where('id', '=', input.noteId).execute();
+      }
       ctx.audit({ noteId: input.noteId, visibility: before.visibility, authorUserId: before.author_user_id, changed: Object.keys(set) });
       return written(before);
     },

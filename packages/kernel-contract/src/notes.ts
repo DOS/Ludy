@@ -809,6 +809,20 @@ export const zTodoFromMeetingActionItemsResult = z.object({
 });
 export type TodoFromMeetingActionItemsResult = z.infer<typeof zTodoFromMeetingActionItemsResult>;
 
+export const zTodoFromMeetingActionItemEntry = z.strictObject({
+  actionItemId: zId,
+  title: zTodoTitle,
+  dueOn: zDay.nullable().default(null),
+  tainted: z.boolean().default(true),
+});
+
+export const zTodoFromMeetingActionItemCommand = z.strictObject({
+  meetingId: zId,
+  items: z.array(zTodoFromMeetingActionItemEntry).min(1).max(100),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+export type TodoFromMeetingActionItemCommandInput = z.input<typeof zTodoFromMeetingActionItemCommand>;
+
 // How many to-dos each member has, for an owner or admin before removing them (ADR-0037 §4). No text.
 export const zTodoCount = z.object({ userId: z.string(), todos: z.number().int() });
 export type TodoCount = z.infer<typeof zTodoCount>;

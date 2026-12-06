@@ -330,6 +330,13 @@ export const resultPublish = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const { userId } = await recorderMeeting(ctx, input.meetingId, 'share its summary');
+    const wantsHandoff = Boolean(input.createNote || input.createPersonalTodos);
+    // Lock DAG: acquire notes.erase:<org> SHARED before locking ludy_meetings.meeting FOR NO KEY UPDATE,
+    // matching packages/kernel/src/personal-data.ts (notes.erase EXCLUSIVE -> meetings.meeting FOR NO KEY UPDATE).
+    if (wantsHandoff) {
+      const notesEraseKey = `notes.erase:${ctx.orgId.toLowerCase()}`;
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${notesEraseKey}, 0))`.execute(ctx.trx);
+    }
     // The meeting row is held first, before any row of it is locked, in the order the personal-data erasure and a meeting's delete take (the meeting, then its rows), so a publish cannot deadlock with
     // them; meetings.chapters.save holds it too, so a save and this publish are one after the other.
     const meetingRow = await ctx.trx
@@ -451,7 +458,6 @@ export const resultPublish = defineCommand({
     // what they may read, is decided by the worker's dispatch when it runs.
     if (published !== null) await emitTrackerAlert(ctx, input.meetingId);
 
-    const wantsHandoff = Boolean(input.createNote || input.createPersonalTodos);
     let handoffNoteId: string | null = null;
     let handoffTodoIds: string[] = [];
     if (wantsHandoff) {
@@ -528,7 +534,7 @@ export const resultPublish = defineCommand({
       items: items.length,
       chapters,
       lines,
-      ...(wantsHandoff ? { handoffNoteId, handoffTodoCount: handoffTodoIds.length } : {}),
+      ...(wantsHandoff ? { handoffNoteCreated: handoffNoteId !== null, handoffTodoCount: handoffTodoIds.length } : {}),
     });
     return {
       meetingId: input.meetingId,

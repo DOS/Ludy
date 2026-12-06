@@ -784,6 +784,8 @@ export function MeetingResults({
   const rootT = useTranslations();
   const minutesEsignOn = useMinutesEsign();
   const notesOn = hasNotesModule();
+  const me = useQuery(orpc.me.get.queryOptions());
+  const currentUserId = me.data?.userId ?? null;
   const query = useQuery({ ...orpc.meetings.results.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const handoffQuery = useQuery({
     ...orpc.notes.meetingHandoffState.queryOptions({ input: { meetingId } }),
@@ -797,6 +799,7 @@ export function MeetingResults({
   const localDoneRef = useRef<HTMLDivElement | null>(null);
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
   const [handoffOnPublish, setHandoffOnPublish] = useState(true);
+  const publishHandoffHintId = useId();
   useEffect(() => {
     setHasUnsavedDraft(false);
     setHandoffOnPublish(true);
@@ -855,7 +858,11 @@ export function MeetingResults({
     (handoffQuery.data?.actionItemTodos ?? []).map((entry) => [entry.actionItemId.toLowerCase(), entry.todoId]),
   );
   const eligibleTodoItemIds = items
-    .filter((item) => item.stage === 'published' || (isRecorder && !item.tainted))
+    .filter(
+      (item) =>
+        (item.stage === 'published' || (isRecorder && !item.tainted)) &&
+        (item.whoUserId === null || (currentUserId !== null && item.whoUserId === currentUserId)),
+    )
     .map((item) => item.id);
   // What Vy wrote and the recorder has not read: the draft is not shared until they confirm it (or rewrite it).
   // The rows on the screen that Vy wrote: the review names exactly these, so a row copied in another tab after this one loaded keeps its mark.
@@ -867,6 +874,11 @@ export function MeetingResults({
   // The shared text as the translation reads it (the summary, the decisions and the titles of the shared items).
   const publishedOriginal = { summary: published?.summary ?? '', decisions: published?.decisions ?? [], items: items.filter((i) => i.stage === 'published') };
   const effectiveRedactedEpoch = redaction ? redaction.redactedEpoch : localRedactedEpoch;
+  useEffect(() => {
+    if (notesOn && effectiveRedactedEpoch > 0) {
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
+    }
+  }, [notesOn, effectiveRedactedEpoch]);
   return (
     <Card data-testid="meeting-results">
       <CardHeader>
@@ -897,7 +909,7 @@ export function MeetingResults({
         {!isRecorder && published !== null && <MeetingCatchUp key={`catch-up-${meetingId}-${effectiveRedactedEpoch}`} meetingId={meetingId} />}
         {canSaveAsNote && (
           <SaveSummaryAsNote
-            key={meetingId}
+            key={`${meetingId}-${effectiveRedactedEpoch}`}
             meetingId={meetingId}
             visibility={visibility}
             slug={slug}
@@ -1078,12 +1090,13 @@ export function MeetingResults({
                     className="size-4 shrink-0 accent-primary"
                     checked={handoffOnPublish}
                     disabled={publish.isPending}
+                    aria-describedby={publishHandoffHintId}
                     onChange={(e) => setHandoffOnPublish(e.target.checked)}
                     data-testid="publish-handoff-checkbox"
                   />
                   <span>{t('publishHandoffLabel')}</span>
                 </label>
-                <p className="pl-6.5 text-xs text-muted-foreground">
+                <p id={publishHandoffHintId} className="pl-6.5 text-xs text-muted-foreground">
                   {t(visibility === 'org' ? 'publishHandoffHintOrg' : 'publishHandoffHintPrivate')}
                 </p>
               </div>

@@ -10,7 +10,6 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
-  DEFAULT_TIME_ZONE,
   PROJECT_TASK_MAP_LIMIT,
   REBALANCE_AT,
   TODO_LISTS_MAX,
@@ -31,14 +30,12 @@ import {
   todoDueInstant,
   todoLocalTime,
   todoStanding,
-  zDay,
-  zId,
   zMyWorkInput,
   zNoteMeetingHandoffState,
   zNoteMeetingHandoffStateInput,
-  zTimeZone,
   zTodoComplete,
   zTodoCreate,
+  zTodoFromMeetingActionItemCommand,
   zTodoQuickCapture,
   zTodoHandOver,
   zTodoLinkAdd,
@@ -51,7 +48,6 @@ import {
   zTodoReopen,
   zTodoReorder,
   zTodoReschedule,
-  zTodoTitle,
   zTodoUpdate,
   zonedDate,
   type MeetingDetail,
@@ -1632,21 +1628,57 @@ function trashCommand(name: string, toTrash: boolean) {
       userOf(ctx.actor);
       const meta = await ctx.trx
         .selectFrom('ludy_notes.todo')
-        .select(['id', 'series_id', 'recurrence'])
+        .select(['id', 'owner_user_id', 'series_id', 'recurrence', 'source_action_item_id', 'deleted_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.todoId)
         .executeTakeFirst();
       if (meta && (meta.series_id !== null || meta.recurrence !== null)) {
         await lockTodoSeries(ctx, meta.series_id ?? meta.id);
       }
+      if (!toTrash && meta && meta.deleted_at !== null && meta.source_action_item_id !== null) {
+        await lockTodoSortOrder(ctx, meta.owner_user_id);
+      }
       const before = await load(ctx, input.todoId, true);
       if ((before.deleted_at !== null) === toTrash) return written(before);
-      await ctx.trx
-        .updateTable('ludy_notes.todo')
-        .set({ deleted_at: toTrash ? ctx.now : null, ...(toTrash ? {} : { reminded_at: reminderPassed(ctx.now) }), updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.todoId)
-        .execute();
+      if (!toTrash && before.source_action_item_id !== null) {
+        const activeReplacement = await ctx.trx
+          .selectFrom('ludy_notes.todo')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('source_action_item_id', '=', before.source_action_item_id)
+          .where('deleted_at', 'is', null)
+          .where('id', '<>', input.todoId)
+          .executeTakeFirst();
+        if (activeReplacement) {
+          throw new DomainError(
+            'ACTION_ITEM_TODO_ALREADY_EXISTS',
+            409,
+            'Bạn đã có việc cá nhân đang hoạt động cho mục cuộc họp này; hãy xóa việc đó trước khi khôi phục',
+          );
+        }
+      }
+      await sql`SAVEPOINT todo_restore_uq`.execute(ctx.trx);
+      try {
+        await ctx.trx
+          .updateTable('ludy_notes.todo')
+          .set({ deleted_at: toTrash ? ctx.now : null, ...(toTrash ? {} : { reminded_at: reminderPassed(ctx.now) }), updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.todoId)
+          .execute();
+        await sql`RELEASE SAVEPOINT todo_restore_uq`.execute(ctx.trx);
+      } catch (error: unknown) {
+        await sql`ROLLBACK TO SAVEPOINT todo_restore_uq`.execute(ctx.trx);
+        await sql`RELEASE SAVEPOINT todo_restore_uq`.execute(ctx.trx);
+        const pgErr = error as { code?: string; constraint?: string } | null | undefined;
+        if (pgErr?.code === '23505' && pgErr.constraint === 'todo_source_action_item_uq') {
+          throw new DomainError(
+            'ACTION_ITEM_TODO_ALREADY_EXISTS',
+            409,
+            'Bạn đã có việc cá nhân đang hoạt động cho mục cuộc họp này; hãy xóa việc đó trước khi khôi phục',
+          );
+        }
+        throw error;
+      }
       ctx.audit({ todoId: input.todoId, changed: ['deletedAt'] });
       return written(before);
     },
@@ -1722,19 +1754,6 @@ export const todoHandOver = defineCommand({
   },
 });
 
-const zTodoFromMeetingActionItemEntry = z.strictObject({
-  actionItemId: zId,
-  title: zTodoTitle,
-  dueOn: zDay.nullable().default(null),
-  tainted: z.boolean().default(true),
-});
-
-const zTodoFromMeetingActionItemCommand = z.strictObject({
-  meetingId: zId,
-  items: z.array(zTodoFromMeetingActionItemEntry).min(1).max(100),
-  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
-});
-
 // Creates owner-only personal to-dos from reviewed or published meeting action items (#6750, ADR-0067),
 // idempotent per (org_id, owner_user_id, source_action_item_id). Audit records counts/ids only, never text or meetingId.
 export const todoFromMeetingActionItem = defineCommand({
@@ -1758,7 +1777,7 @@ export const todoFromMeetingActionItem = defineCommand({
       throw new DomainError('NOTES_MEETING_UNAVAILABLE', 400, 'Tính năng Biên bản cuộc họp đang tắt');
     }
 
-    const deduped: Array<z.infer<typeof zTodoFromMeetingActionItemEntry>> = [];
+    const deduped: Array<z.infer<typeof zTodoFromMeetingActionItemCommand>['items'][number]> = [];
     const seen = new Set<string>();
     for (const entry of input.items) {
       const key = entry.actionItemId.toLowerCase();
@@ -1767,7 +1786,29 @@ export const todoFromMeetingActionItem = defineCommand({
       deduped.push({ ...entry, actionItemId: key });
     }
 
-    for (const entry of deduped) {
+    await lockNotesEraseShared(ctx);
+    await lockTodoSortOrder(ctx, userId);
+
+    const actionItemIds = deduped.map((d) => d.actionItemId);
+    const existingRows = await ctx.trx
+      .selectFrom('ludy_notes.todo')
+      .select(['id', 'revision', 'source_meeting_id', 'source_action_item_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('owner_user_id', '=', userId)
+      .where('source_action_item_id', 'in', actionItemIds)
+      .where('deleted_at', 'is', null)
+      .execute();
+    const existingByItem = new Map<string, { todoId: string; revision: number }>();
+    for (const r of existingRows) {
+      if (r.source_action_item_id === null) continue;
+      if (r.source_meeting_id?.toLowerCase() !== input.meetingId.toLowerCase()) {
+        throw new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Không tìm thấy việc cần làm trong cuộc họp này');
+      }
+      existingByItem.set(r.source_action_item_id.toLowerCase(), { todoId: r.id, revision: r.revision });
+    }
+
+    const toCreate = deduped.filter((d) => !existingByItem.has(d.actionItemId));
+    for (const entry of toCreate) {
       let src;
       try {
         src = await ctx.query<{ meetingId: string }>('meetings.action_item.source', { itemId: entry.actionItemId });
@@ -1787,26 +1828,6 @@ export const todoFromMeetingActionItem = defineCommand({
         throw new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Không tìm thấy việc cần làm trong cuộc họp này');
       }
     }
-
-    await lockNotesEraseShared(ctx);
-    await lockTodoSortOrder(ctx, userId);
-
-    const actionItemIds = deduped.map((d) => d.actionItemId);
-    const existingRows = await ctx.trx
-      .selectFrom('ludy_notes.todo')
-      .select(['id', 'revision', 'source_action_item_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('owner_user_id', '=', userId)
-      .where('source_action_item_id', 'in', actionItemIds)
-      .where('deleted_at', 'is', null)
-      .execute();
-    const existingByItem = new Map(
-      existingRows
-        .filter((r): r is { id: string; revision: number; source_action_item_id: string } => r.source_action_item_id !== null)
-        .map((r) => [r.source_action_item_id.toLowerCase(), { todoId: r.id, revision: r.revision }]),
-    );
-
-    const toCreate = deduped.filter((d) => !existingByItem.has(d.actionItemId));
     const sortKeys = await placeFrontBatch(ctx, toCreate.length);
     const createdByItem = new Map<string, { todoId: string; revision: number }>();
 
