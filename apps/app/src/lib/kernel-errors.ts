@@ -1592,6 +1592,16 @@ export const KERNEL_ERROR_CODES = [
   'STOCK_SURPLUS_RESOLVED',
   'STOCK_SURPLUS_PENDING',
   'STOCK_SURPLUS_STALE',
+  // Opening stock on hand when the books begin (#6762).
+  'STOCK_OPENING_ALREADY_RECORDED',
+  'STOCK_OPENING_ITEM_HAS_MOVES',
+  'STOCK_OPENING_DUPLICATE_ITEM',
+  'STOCK_OPENING_ITEM_ENTITY',
+  'STOCK_OPENING_ITEM_INACTIVE',
+  'STOCK_OPENING_FUTURE',
+  'STOCK_OPENING_CLOSED',
+  'STOCK_OPENING_VALUE_ZERO',
+  'STOCK_MOVE_OPENING',
   // The books of the entity changed since a sale was proposed (#3712 slice 4).
   'BOOKS_REGIME_CHANGED',
   // A month of depreciation is not built across a change of the books' chart for an asset on an account the two circulars use differently (#1403).
