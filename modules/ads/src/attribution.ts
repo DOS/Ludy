@@ -54,8 +54,9 @@ interface UnlinkedBucket {
 async function readWonDeals(ctx: QueryContext): Promise<{ crmAvailable: boolean; deals: CrmWonDealSignal[] }> {
   if (!ctx.installed('crm')) return { crmAvailable: false, deals: [] };
   try {
-    const deals = await ctx.query<CrmWonDealSignal[]>('crm.signals.won_deals', {});
-    return { crmAvailable: true, deals };
+    const res = await ctx.query<CrmWonDealSignal[]>('crm.signals.won_deals', {});
+    if (res.status !== 'ok') return { crmAvailable: false, deals: [] };
+    return { crmAvailable: true, deals: res.value };
   } catch (error) {
     if (error instanceof DomainError && (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED')) {
       return { crmAvailable: false, deals: [] };

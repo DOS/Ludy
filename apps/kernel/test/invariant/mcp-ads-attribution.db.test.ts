@@ -13,7 +13,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { AdsAttributionReport } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
 import { adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
-import { crmCommands, crmManifest, crmQueries } from '@ludy/mod-crm';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -93,13 +93,14 @@ suite('the Meta ad attribution MCP read and human report: projection, decimal co
     userId: string,
     kind: 'company' | 'member',
     scopes: readonly string[] = ['ludy.read'],
+    dbScopes: readonly string[] = kind === 'member' || !scopes.includes('ludy.read') ? ['ludy.read'] : scopes,
   ): Promise<UserActor> {
     const id = randomUUID();
     grantCounter += 1;
     await sqlAdmin(
       `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
        VALUES ($1, $2, $3, $4, 'Test MCP Client', 'mcp.example.com', $5, $6, clock_timestamp(), now() + interval '30 days', $3, $7, $8)`,
-      [org, id, userId, `client-${grantCounter}-${id}`, scopes, `oauth-${id}`, kind, kind === 'member' ? userId : null],
+      [org, id, userId, `client-${grantCounter}-${id}`, dbScopes, `oauth-${id}`, kind, kind === 'member' ? userId : null],
     );
     return { type: 'user', userId, aal: 'aal1', mcp: { grantId: id, clientId: `client-${grantCounter}`, clientName: 'Test MCP Client', scopes, kind } };
   }
@@ -240,7 +241,7 @@ suite('the Meta ad attribution MCP read and human report: projection, decimal co
     pools.push(workerPool);
     const workerDb = createDb(workerPool);
 
-    const manifests = [...TEST_MANIFESTS, adsManifest.tables, crmManifest.tables];
+    const manifests = [...TEST_MANIFESTS, adsManifest.tables];
     const defs = {
       commands: [...kernelCommands, ...adsCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries, ...crmQueries],
@@ -559,6 +560,15 @@ suite('the Meta ad attribution MCP read and human report: projection, decimal co
     const memberGrantErr = await refusal(readAttribution({ from: WINDOW_FROM, to: WINDOW_TO }, 'owner', 'member', orgA));
     expect(memberGrantErr.status).toBe(403);
 
+    // Non-admin company grants (member, viewer) and grants missing ludy.read are refused.
+    for (const who of ['member', 'viewer'] as const) {
+      const roleGrantErr = await refusal(readAttribution({ from: WINDOW_FROM, to: WINDOW_TO }, who, 'company', orgA));
+      expect([401, 403], `company ${who}`).toContain(roleGrantErr.status);
+    }
+    const missingScopeErr = await refusal(readAttribution({ from: WINDOW_FROM, to: WINDOW_TO }, 'owner', 'company', orgA, []));
+    expect(missingScopeErr.status).toBe(403);
+    expect(missingScopeErr.details).toMatchObject({ rule: 'mcp_scope' });
+
     // Browser session is refused on ads.mcp.attribution.
     const browserMcpErr = await refusal(
       runtime.query('ads.mcp.attribution', { from: WINDOW_FROM, to: WINDOW_TO }, { actor: asUser('owner'), orgId: orgA }),
@@ -579,6 +589,24 @@ suite('the Meta ad attribution MCP read and human report: projection, decimal co
       runtime.query('ads.attribution.report', { from: WINDOW_FROM, to: WINDOW_TO }, { actor: asUser('member'), orgId: orgA }),
     );
     expect(memberHumanErr.status).toBe(403);
+    const viewerHumanErr = await refusal(
+      runtime.query('ads.attribution.report', { from: WINDOW_FROM, to: WINDOW_TO }, { actor: asUser('viewer'), orgId: orgA }),
+    );
+    expect(viewerHumanErr.status).toBe(403);
+
+    // When CRM is disabled (apps_off), attribution degrades cleanly with crmAvailable: false and zero won deals.
+    await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['crm']::text[] WHERE org_id = $1`, [orgA]);
+    try {
+      const noCrmRes = await readAttribution({ from: WINDOW_FROM, to: WINDOW_TO }, 'owner', 'company', orgA);
+      expect(noCrmRes.crmAvailable).toBe(false);
+      const camp1NoCrm = noCrmRes.campaigns.find((c) => c.campaignExternalId === 'camp_meta_1');
+      expect(camp1NoCrm?.conversations).toBe(2);
+      expect(camp1NoCrm?.wonDeals).toBe(0);
+      expect(camp1NoCrm?.wonAmount).toBe('0');
+      expect(camp1NoCrm?.costPerWonDeal).toBeNull();
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1`, [orgA]);
+    }
 
     // Org B cannot see Org A and Org A cannot filter by Org B's adAccountId.
     const crossAccountErr = await refusal(readAttribution({ from: WINDOW_FROM, to: WINDOW_TO, adAccountId: accounts.orgB }, 'owner', 'company', orgA));
