@@ -59,7 +59,24 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     expires: '2027-01-31',
   },
 ];
-const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [];
+const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_hr.l1_managed_probation_contract_summary(uuid,uuid,date,integer)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Stage 14A (#6971): zero-PII L1 managed-department probation/contract summary helper',
+      expires: '2027-01-31',
+    },
+  ],
+  [
+    'ludy_hr.shift_swap_employees_active(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    {
+      reason: 'Stage 14A (#6971): non-erased employee check for L1 shift swap approvals',
+      expires: '2027-01-31',
+    },
+  ],
+];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_by_token(text,boolean)', app: 'social', mode: 'direct', entitlement: 'sql_helper', secdef: false, appExecutable: false },
