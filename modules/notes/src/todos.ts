@@ -1645,6 +1645,7 @@ function trashCommand(name: string, toTrash: boolean) {
           .selectFrom('ludy_notes.todo')
           .select('id')
           .where('org_id', '=', ctx.orgId)
+          .where('owner_user_id', '=', before.owner_user_id)
           .where('source_action_item_id', '=', before.source_action_item_id)
           .where('deleted_at', 'is', null)
           .where('id', '<>', input.todoId)
@@ -1808,6 +1809,7 @@ export const todoFromMeetingActionItem = defineCommand({
     }
 
     const toCreate = deduped.filter((d) => !existingByItem.has(d.actionItemId));
+    const canonicalMeetingIdByItem = new Map<string, string>();
     for (const entry of toCreate) {
       let src;
       try {
@@ -1827,12 +1829,14 @@ export const todoFromMeetingActionItem = defineCommand({
       if (src.value.meetingId.toLowerCase() !== input.meetingId.toLowerCase()) {
         throw new DomainError('ACTION_ITEM_NOT_FOUND', 404, 'Không tìm thấy việc cần làm trong cuộc họp này');
       }
+      canonicalMeetingIdByItem.set(entry.actionItemId, src.value.meetingId);
     }
     const sortKeys = await placeFrontBatch(ctx, toCreate.length);
     const createdByItem = new Map<string, { todoId: string; revision: number }>();
 
     for (let i = 0; i < toCreate.length; i += 1) {
       const entry = toCreate[i]!;
+      const canonicalMeetingId = canonicalMeetingIdByItem.get(entry.actionItemId)!;
       const when = due({ dueOn: entry.dueOn, dueTime: null, timeZone: input.timeZone });
       const remind = remindAt('auto', when, ctx.now);
       const row = await ctx.trx
@@ -1852,7 +1856,7 @@ export const todoFromMeetingActionItem = defineCommand({
           reminded_at: remind.passed ? ctx.now : null,
           sort_key: sortKeys[i]!,
           source_note_id: null,
-          source_meeting_id: input.meetingId,
+          source_meeting_id: canonicalMeetingId,
           source_action_item_id: entry.actionItemId,
           recurrence: null,
           tainted: entry.tainted,
@@ -1869,7 +1873,7 @@ export const todoFromMeetingActionItem = defineCommand({
           note_id: null,
           todo_id: row.id,
           target_type: 'meetings.meeting',
-          target_id: input.meetingId,
+          target_id: canonicalMeetingId,
           party_id: null,
           file_id: null,
           task_id: null,

@@ -386,6 +386,17 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
 
     await exec('recorder', 'notes.note.delete', { noteId: recreatedNote.noteId });
     await exec('recorder', 'notes.note.restore', { noteId: orgPub.handoff!.noteId! });
+
+    // On an org-visible meeting where both User A (recorder) and User B (other) saved summary notes,
+    // User B's active summary note does not block User A from trashing and restoring their own note.
+    const otherSummaryNote = await saveMeetingSummaryAsNote(runtime, orgId, asUser('other'), { meetingId: orgMeetingId });
+    expect(otherSummaryNote.noteId).not.toBe(orgPub.handoff!.noteId);
+    await exec('recorder', 'notes.note.delete', { noteId: orgPub.handoff!.noteId! });
+    await exec('recorder', 'notes.note.restore', { noteId: orgPub.handoff!.noteId! });
+    const restoredRecNote = await query<Note>('recorder', 'notes.note.get', { noteId: orgPub.handoff!.noteId! });
+    const activeOtherNote = await query<Note>('other', 'notes.note.get', { noteId: otherSummaryNote.noteId });
+    expect(restoredRecNote.deletedAt).toBeNull();
+    expect(activeOtherNote.deletedAt).toBeNull();
   });
 
   it('enforces DRAFT_NOT_REVIEWED, marks AI-derived action item todos as tainted, rejects cross-org/unauthorized callers, and supports HTTP RPC', async () => {
