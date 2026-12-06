@@ -96,14 +96,15 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
   });
 
   // An entry of the ledger written by the database owner (the triggers fire as for any writer), with its lines.
-  async function entry(entity: string, orgId: string, date: string, description: string, lines: Array<[string, number, number]>): Promise<string> {
+  // Uses finance.bank_match as a documented non-cash source by default so baseline QTT arithmetic tests are not flagged by Decree 68 expense rules.
+  async function entry(entity: string, orgId: string, date: string, description: string, lines: Array<[string, number, number]>, sourceType = 'finance.bank_match'): Promise<string> {
     return admin(async (a) => {
       await a.query('BEGIN');
       try {
         const id = (
           await a.query<{ id: string }>(
             'INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-            [orgId, date, description, 'finance.journal_voucher', randomUUID(), entity],
+            [orgId, date, description, sourceType, randomUUID(), entity],
           )
         ).rows[0]?.id as string;
         let no = 1;
@@ -141,11 +142,11 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     await entry(o.household, o.orgId, '2025-12-31', 'Bán năm trước', [['111', 777_000, 0], ['511', 0, 777_000]]);
     await entry(o.household, o.orgId, '2027-01-02', 'Bán năm sau', [['111', 555_000, 0], ['511', 0, 555_000]]);
     await entry(o.company, o.orgId, '2026-05-05', 'Bán của công ty', [['111', 999_000_000, 0], ['511', 0, 999_000_000]]);
-    await entry(o.household, o.orgId, '2026-04-01', 'Giá vốn', [['632', 700_000_000, 0], ['111', 0, 700_000_000]]);
-    await entry(o.household, o.orgId, '2026-06-01', 'Chi phí quản lý', [['642', 150_000_000, 0], ['111', 0, 150_000_000]]);
-    await entry(o.household, o.orgId, '2026-07-01', 'Lãi vay', [['635', 20_000_000, 0], ['111', 0, 20_000_000]]);
-    await entry(o.household, o.orgId, '2027-02-01', 'Chi năm sau', [['632', 1_000, 0], ['111', 0, 1_000]]);
-    await entry(o.company, o.orgId, '2026-05-06', 'Chi của công ty', [['632', 5_000_000, 0], ['111', 0, 5_000_000]]);
+    await entry(o.household, o.orgId, '2026-04-01', 'Giá vốn', [['632', 700_000_000, 0], ['112', 0, 700_000_000]]);
+    await entry(o.household, o.orgId, '2026-06-01', 'Chi phí quản lý', [['642', 150_000_000, 0], ['112', 0, 150_000_000]]);
+    await entry(o.household, o.orgId, '2026-07-01', 'Lãi vay', [['635', 20_000_000, 0], ['112', 0, 20_000_000]]);
+    await entry(o.household, o.orgId, '2027-02-01', 'Chi năm sau', [['632', 1_000, 0], ['112', 0, 1_000]]);
+    await entry(o.company, o.orgId, '2026-05-06', 'Chi của công ty', [['632', 5_000_000, 0], ['112', 0, 5_000_000]]);
   }
 
   it('works out the year from the ledger: revenue, costs by group, the 15% band, the tax and the balance', async () => {
@@ -202,7 +203,7 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     const o = await org();
     await setProfile(o);
     await entry(o.household, o.orgId, '2026-05-05', 'Bán hàng', [['111', 3_500_000_000, 0], ['511', 0, 3_500_000_000]]);
-    await entry(o.household, o.orgId, '2026-06-05', 'Giá vốn', [['632', 1_000_000_000, 0], ['111', 0, 1_000_000_000]]);
+    await entry(o.household, o.orgId, '2026-06-05', 'Giá vốn', [['632', 1_000_000_000, 0], ['112', 0, 1_000_000_000]]);
     const w = await qtt(o);
     expect(line(w, '11')).toBe('2500000000');
     expect(line(w, '12')).toBe('17');
@@ -242,7 +243,7 @@ suite('the 02/CNKD-TNCN-QTT annual worksheet of a household business (#5285)', (
     const o = await org();
     await setProfile(o);
     await entry(o.household, o.orgId, '2026-05-05', 'Bán hàng', [['111', 1_200_000_000, 0], ['511', 0, 1_200_000_000]]);
-    await entry(o.household, o.orgId, '2026-06-05', 'Giá vốn', [['632', 1_500_000_000, 0], ['111', 0, 1_500_000_000]]);
+    await entry(o.household, o.orgId, '2026-06-05', 'Giá vốn', [['632', 1_500_000_000, 0], ['112', 0, 1_500_000_000]]);
     const w = await qtt(o);
     expect(w.holds).toEqual(['loss']);
     expect(line(w, '11')).toBe('-300000000');

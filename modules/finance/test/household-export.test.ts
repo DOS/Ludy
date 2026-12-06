@@ -326,6 +326,8 @@ const qttData = (over: Partial<HouseholdQtt> = {}): HouseholdQtt => ({
   rate: { revenueOver: '0', percent: '15', effectiveFrom: '2026-01-01', status: 'confirmed' },
   threshold: '1000000000',
   unmappedCosts: '0',
+  flaggedExpenses: [],
+  excludedExpensesTotal: '0',
   holds: [],
   notes: ['costs_not_checked', 'reduction_not_in_form'],
   entered: { withheld: '10000000', prepaid: '50000000', noPaymentRevenue: '0' },
