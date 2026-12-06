@@ -153,6 +153,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #6898 (step 1 of 2): the open invoices behind an opening balance line of a customer or supplier (org_id, le_scope, apply_tenant_rls; written by owners and admins). Lands before its table.
+  'ludy_finance.opening_invoice',
   // Stage 13 HR (#6740, #6742, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed); #6741 (bhxh_c12_reconcile) graduated to active RLS checks.
   'ludy_hr.pit_finalization_item',
   'ludy_hr.review_cycle',
@@ -170,6 +172,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #6828 (bio inquiry form, step 0): consent record per public bio page inquiry submission (org_id, apply_tenant_rls). Lands before its migration.
+  'ludy_social.bio_inquiry',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -7107,6 +7111,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return { setup: [{ table: 'ludy_social.bio_page', values: page }], row: { org_id: o.id, page_id: page.id, target: 'button:0', day: '2026-10-20', clicks: 2 } };
     },
     noInsertControl: 'only the bio page definer counts clicks, for a visitor following a link; tenant roles may only read them',
+  },
+  // Consent record per public bio page inquiry submission (#6828, step 0): stores consent_version and consented_at without duplicating PII; lands in PENDING_TABLES before its migration.
+  'ludy_social.bio_inquiry': {
+    make: (o) => {
+      const page = socialBioPageRow(o);
+      return {
+        setup: [{ table: 'ludy_social.bio_page', values: page }],
+        row: { org_id: o.id, id: randomUUID(), page_id: page.id, consent_version: 'v1-draft-pending-62' },
+      };
+    },
   },
   'ludy_social.bio_page': { make: (o) => ({ row: socialBioPageRow(o) }) },
   // The org's brand voice for AI drafts, or one channel's (#741).
