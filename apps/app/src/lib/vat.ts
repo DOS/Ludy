@@ -1,6 +1,7 @@
 // The VAT working screen's period picker (issue #316): a month ("2026-09") or a quarter ("2026-Q3"). The server checks
 // the period again (zVatPeriod); these helpers only build it and pick a sensible default.
 import { z } from 'zod';
+import { vietnamToday } from '@ludy/kernel-contract';
 import { toUnits } from './decimal.ts';
 import { readSearch, type Defined } from './search.ts';
 import { normalizeAmount } from './vouchers.ts';
@@ -18,10 +19,14 @@ export function periodKey(choice: PeriodChoice): string {
   return choice.kind === 'month' ? `${choice.year}-${String(choice.index).padStart(2, '0')}` : `${choice.year}-Q${choice.index}`;
 }
 
-// A return is filed after its period ends, so the default is the month (or quarter) before the one containing today.
+function vietnamYearMonth(today: Date): { year: number; month: number } {
+  const day = vietnamToday(today);
+  return { year: Number(day.slice(0, 4)), month: Number(day.slice(5, 7)) };
+}
+
+// A return is filed after its period ends, so the default is the month (or quarter) before the one containing today in Vietnam time (#6879).
 export function defaultPeriod(kind: PeriodKind, today: Date = new Date()): PeriodChoice {
-  const year = today.getFullYear();
-  const month = today.getMonth() + 1;
+  const { year, month } = vietnamYearMonth(today);
   if (kind === 'month') return month === 1 ? { kind, year: year - 1, index: 12 } : { kind, year, index: month - 1 };
   const quarter = Math.ceil(month / 3);
   return quarter === 1 ? { kind, year: year - 1, index: 4 } : { kind, year, index: quarter - 1 };
@@ -33,9 +38,9 @@ export function switchKind(choice: PeriodChoice, kind: PeriodKind): PeriodChoice
   return kind === 'quarter' ? { kind, year: choice.year, index: Math.ceil(choice.index / 3) } : { kind, year: choice.year, index: (choice.index - 1) * 3 + 1 };
 }
 
-// The years offered: this year and the five before it (a return may be amended for earlier periods).
+// The years offered: this year in Vietnam time and the five before it (a return may be amended for earlier periods).
 export function yearOptions(today: Date = new Date()): number[] {
-  const year = today.getFullYear();
+  const { year } = vietnamYearMonth(today);
   return Array.from({ length: 6 }, (_, i) => year - i);
 }
 

@@ -199,10 +199,11 @@ interface ConversationRow {
   last_message_at: Date | null;
   reply_window_until: Date | null;
   resolved_at: Date | null;
+  referral_ad_id: string | null;
 }
 const CONVERSATION_COLUMNS = [
   'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'sender_unverified', 'status',
-  'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at',
+  'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id',
 ] as const;
 
 // The thread, locked. A thread the caller may not read is not found (row-level security hides it).
@@ -2333,6 +2334,7 @@ async function ingestEvent(
     .orderBy('updated_at', 'desc')
     .limit(1)
     .executeTakeFirst();
+  const referralAdId = event.direction === 'in' && event.kind === 'direct' ? (event.referralAdId ?? null) : null;
   await ctx.trx
     .insertInto('ludy_kernel.conversation')
     .values({
@@ -2345,6 +2347,7 @@ async function ingestEvent(
       party_id: event.kind === 'email' && event.verified !== true ? null : (linked?.party_id ?? null),
       subject: event.kind === 'email' ? (event.subject ?? null) : null,
       sender_unverified: event.kind === 'email' && event.verified !== true,
+      referral_ad_id: referralAdId,
       status: 'new',
       opened_at: ctx.now,
       created_at: ctx.now,
@@ -2371,6 +2374,18 @@ async function ingestEvent(
     .where('external_message_id', '=', event.messageId)
     .executeTakeFirst();
   if (again) return 'duplicates';
+
+  // Backfill first-touch Meta ad referral on an existing thread only when none was recorded yet (never overwrite existing attribution).
+  if (referralAdId !== null && conversation.referral_ad_id === null) {
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation')
+      .set({ referral_ad_id: referralAdId, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conversation.id)
+      .where('referral_ad_id', 'is', null)
+      .execute();
+    conversation.referral_ad_id = referralAdId;
+  }
 
   // The org's own message seen from the platform's inbox: a reply of ours still being sent takes the platform's id, else it
   // is a message written outside Ludy.

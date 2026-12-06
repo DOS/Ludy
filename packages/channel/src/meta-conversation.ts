@@ -26,6 +26,8 @@ import { graphTime } from './recent.ts';
 export const FACEBOOK_MAX_NOTICE_BYTES = 256 * 1024;
 export const FACEBOOK_SIGNATURE_HEADER = 'x-hub-signature-256';
 export const META_USER_ID = /^\d{1,32}$/;
+// Opaque Meta Click-to-Message referral ad id (#6825): trimmed ASCII alphanumeric, underscore, or hyphen, capped at 64 chars (matches ad_object.external_id).
+export const META_REFERRAL_AD_ID = /^[A-Za-z0-9_-]{1,64}$/;
 // The hosts Meta serves a customer's Messenger and Page comment image attachments from (CV4 #2308, CV5c #2357, #3300), checked on every redirect hop by the egress guard.
 export const FACEBOOK_MEDIA_HOSTS: readonly string[] = ['fbcdn.net', 'fbsbx.com'];
 // The hosts Meta serves a customer's Instagram comment and DM image attachments from (CV7 #2309, CV5c #2357, #3300).
@@ -152,6 +154,10 @@ interface MessagingAttachment {
   payload?: { url?: unknown } | null;
 }
 
+interface MessagingReferral {
+  ad_id?: unknown;
+}
+
 interface MessagingMessage {
   mid?: unknown;
   text?: unknown;
@@ -159,6 +165,7 @@ interface MessagingMessage {
   is_deleted?: unknown;
   is_unsupported?: unknown;
   attachments?: MessagingAttachment[] | null;
+  referral?: MessagingReferral | null;
 }
 
 interface MessagingItem {
@@ -166,6 +173,7 @@ interface MessagingItem {
   recipient?: { id?: unknown } | null;
   timestamp?: unknown;
   message?: MessagingMessage | null;
+  referral?: MessagingReferral | null;
 }
 
 interface WebhookEntry {
@@ -265,6 +273,15 @@ function commentImagesOf(source: CommentAttachmentSource): Array<{ kind: 'image'
   return out;
 }
 
+function referralAdIdOf(item: MessagingItem, msg: MessagingMessage): string | undefined {
+  const candidates = [item.referral?.ad_id, msg.referral?.ad_id];
+  for (const raw of candidates) {
+    const id = idOf(raw);
+    if (id !== null && META_REFERRAL_AD_ID.test(id)) return id;
+  }
+  return undefined;
+}
+
 function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingItem, now: number): InboundConversationEvent | null {
   if (!item || typeof item !== 'object') return null;
   const msg = item.message;
@@ -297,6 +314,7 @@ function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingI
     : images.length > 0
       ? CUSTOMER_IMAGE_PLACEHOLDER
       : DIRECT_CUSTOMER_ATTACHMENT_PLACEHOLDER;
+  const referralAdId = !isEcho ? referralAdIdOf(item, msg) : undefined;
   return {
     kind: 'direct',
     threadId: customerId,
@@ -306,6 +324,7 @@ function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingI
     text: rawText !== '' ? rawText : placeholder,
     at,
     ...(images.length > 0 ? { attachments: images } : {}),
+    ...(referralAdId ? { referralAdId } : {}),
   };
 }
 
