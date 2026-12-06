@@ -1640,6 +1640,7 @@ export interface FinanceDepreciationLineTable {
   entry_id: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
+  generation: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_finance.einvoice_connection */
