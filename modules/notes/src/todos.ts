@@ -136,8 +136,8 @@ interface SummaryRow {
   remind_at: Date | string | null;
   sort_key: string;
   source_note_id: string | null;
-  source_meeting_id?: string | null;
-  source_action_item_id?: string | null;
+  source_meeting_id: string | null;
+  source_action_item_id: string | null;
   task_id: string | null;
   recurrence: unknown;
   series_id: string | null;
@@ -1640,13 +1640,15 @@ function trashCommand(name: string, toTrash: boolean) {
       }
       const before = await load(ctx, input.todoId, true);
       if ((before.deleted_at !== null) === toTrash) return written(before);
-      if (!toTrash && before.source_action_item_id !== null) {
+      const ownerUserId = meta?.owner_user_id;
+      const sourceActionItemId = before.source_action_item_id;
+      if (!toTrash && sourceActionItemId !== null && ownerUserId) {
         const activeReplacement = await ctx.trx
           .selectFrom('ludy_notes.todo')
           .select('id')
           .where('org_id', '=', ctx.orgId)
-          .where('owner_user_id', '=', before.owner_user_id)
-          .where('source_action_item_id', '=', before.source_action_item_id)
+          .where('owner_user_id', '=', ownerUserId)
+          .where('source_action_item_id', '=', sourceActionItemId)
           .where('deleted_at', 'is', null)
           .where('id', '<>', input.todoId)
           .executeTakeFirst();
