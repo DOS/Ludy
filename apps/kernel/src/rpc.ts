@@ -3076,6 +3076,12 @@ export function createRpcHandler(
         handOver: os.notes.todos.handOver.handler(notesCommand('notes.todo.hand_over')),
         myWork: os.notes.todos.myWork.handler(notesQuery('notes.my_work')),
         counts: os.notes.todos.counts.handler(notesQuery('notes.todo.counts')),
+        feed: {
+          get: os.notes.todos.feed.get.handler(notesQuery('notes.todo_feed.get')),
+          create: os.notes.todos.feed.create.handler(notesCommand('notes.todo_feed.create')),
+          setIncludeTitles: os.notes.todos.feed.setIncludeTitles.handler(notesCommand('notes.todo_feed.set_include_titles')),
+          revoke: os.notes.todos.feed.revoke.handler(notesCommand('notes.todo_feed.revoke')),
+        },
         lists: {
           list: os.notes.todos.lists.list.handler(notesQuery('notes.todo_list.list')),
           create: os.notes.todos.lists.create.handler(notesCommand('notes.todo_list.create')),

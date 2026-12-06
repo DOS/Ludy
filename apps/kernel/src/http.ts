@@ -368,6 +368,7 @@ import {
 } from './sign-link.ts';
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
+import { notesTodoFeed, renderTodoFeedIcs } from './notes-todo-feed.ts';
 import { BIO_HITS_PER_MINUTE, BIO_PAGE_CSP, bioGo, bioImage, bioView, renderBioPage } from './bio-page.ts';
 import {
   EMAIL_SIGNUP_PER_FORM_PER_MINUTE,
@@ -2362,7 +2363,8 @@ export function createHttpApp(deps: HttpDeps) {
   // lookup logs the database error, never the request. An unknown, malformed or revoked token is a plain 404.
   const socialFeeds = runtime.installed('social');
   const bookingFeeds = runtime.installed('crm');
-  if (socialFeeds || bookingFeeds) {
+  const todoFeeds = runtime.installed('notes');
+  if (socialFeeds || bookingFeeds || todoFeeds) {
     const calendarFeedLimit = deps.calendarFeedLimit ?? new RateLimiter({ perMinute: CALENDAR_FEED_HITS_PER_MINUTE });
     app.get('/cal/:file', async (c) => {
       const decision = calendarFeedLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
@@ -2384,6 +2386,10 @@ export function createHttpApp(deps: HttpDeps) {
         if (token && ics === null && bookingFeeds) {
           const feed = await bookingFeed(runtime, token);
           if (feed) ics = renderBookingFeedIcs(feed, appUrl(config), now, config.BRAND_NAME);
+        }
+        if (token && ics === null && todoFeeds) {
+          const feed = await notesTodoFeed(runtime, token);
+          if (feed) ics = renderTodoFeedIcs(feed, appUrl(config), now, config.BRAND_NAME);
         }
         if (ics === null) return c.text('Không tìm thấy lịch này', 404, headers);
         return c.body(ics, 200, { ...headers, 'content-type': 'text/calendar; charset=utf-8' });

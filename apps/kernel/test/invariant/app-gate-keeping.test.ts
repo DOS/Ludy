@@ -80,6 +80,8 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'meetings.shred.replay',
       'meetings.translation.transcript_stop',
       'notes.member_items.purge',
+      'notes.todo_feed.revoke',
+      'notes.todo_feed.revoke_for_member',
       'notes.trash.empty',
       'social.calendar_feed.revoke',
       'social.chat_alert.reseal',
@@ -88,13 +90,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.review_link.revoke',
     ].sort();
     // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off.
-    // Step 1 of 2 (Refs #6748 / #6749 / #6752, ADR-0067): notes.todo_feed.revoke and notes.todo_feed.revoke_for_member remain runnable when Notes is off for security/member removal.
     // Accepted present or absent here so follow-up slices can declare runsWhenOff on them, pass this file from the base branch, and move them into current.
     const pending = new Set([
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
-      'notes.todo_feed.revoke',
-      'notes.todo_feed.revoke_for_member',
     ]);
     expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });
