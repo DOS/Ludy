@@ -1427,6 +1427,9 @@ export const vi = {
       items: {
         balances: {
           open: '{count, plural, other {# số dư cần xem lại cuối năm (công nợ khách hàng, nhà cung cấp, doanh thu nhận trước hoặc tạm ứng)}}',
+          partyless: '{count, plural, other {# số dư tài khoản 131/331 chưa gắn đối tượng (xem dòng "Chưa gắn đối tượng" trong Sổ công nợ)}}',
+          partylessIncluded: 'Trong đó {count, plural, other {# số dư 131/331 chưa gắn đối tượng}}.',
+          partylessLink: 'Mở Sổ công nợ (Chưa gắn đối tượng)',
           waiting: 'Số dư cần xem lại cuối năm',
           done: 'Không có số dư công nợ khách hàng, nhà cung cấp, doanh thu nhận trước hay tạm ứng nằm bất thường cuối năm',
           na: 'Không áp dụng',
