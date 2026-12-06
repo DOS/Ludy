@@ -20,6 +20,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { AdsAutoboostRule, AdsAutoboostRun } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createSessionStatusSource } from '../../src/sessions.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -233,7 +234,8 @@ suite('where a launch of the automatic Boost may come from (#6511, #6539)', () =
     workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     workerPool = createDbPool({ connectionString: workerUrl, max: 4 }, dbIds);
-    const registered = { commands: [...kernelCommands, ...adsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries] };
+    // Finance is registered too: the agent of the case below is installed from a finance template, which needs its module on.
+    const registered = { commands: [...kernelCommands, ...adsCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries, ...financeQueries] };
     const manifests = [...TEST_MANIFESTS, adsManifest.tables];
     rt = new Runtime(createDb(appPool), { manifests, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(registered);
     worker = new Runtime(createDb(workerPool), { manifests }).register(registered);
