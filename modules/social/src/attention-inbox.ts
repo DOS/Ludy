@@ -16,7 +16,7 @@ const ATTENTION_SCAN_MAX = 500;
 export const ATTENTION_CHANNEL_STATUSES = ['expired', 'error'] as const;
 // The connections of other modules, which are not Social channels to reconnect: bank feeds, ad accounts (AD_PROVIDERS), e-invoice providers, marketplace seller accounts, accounting integrations, GitHub and the Inbox's email connection: the Channels screen, where the flag leads, lists none of them (kernel.channel.list). One list for the three
 // places that count or list the channels to reconnect (this inbox, the Today flag and the multi-client home), so they cannot drift (#2565, #2249). It uses LIKE patterns (`\_` is a literal underscore) plus the explicit AD_PROVIDERS list so Social providers ending in `_ads` stay visible.
-const NON_SOCIAL_PROVIDER_PATTERNS = [...OTHER_MODULE_PROVIDER_PREFIXES.map(likePattern), 'email'] as const;
+const NON_SOCIAL_PROVIDER_PATTERNS = [...OTHER_MODULE_PROVIDER_PREFIXES.map(likePattern), 'email', 'bio\\_inquiry'] as const;
 // A `where` for a query on ludy_kernel.channel_connection alone: true for the provider of a Social or messaging channel.
 export const socialChannelProvider = sql<boolean>`provider NOT LIKE ALL (${sql.val([...NON_SOCIAL_PROVIDER_PATTERNS])}::text[]) AND provider <> ALL (${sql.val([...AD_PROVIDERS])}::text[])`;
 

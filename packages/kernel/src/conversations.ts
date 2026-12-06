@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  BIO_INQUIRY_PROVIDER,
   CONVERSATION_CALL_STALE_MS,
   CONVERSATION_DRAFT_MAX,
   CONVERSATION_FACEBOOK_DIRECT_MAX,
@@ -57,6 +58,7 @@ import {
   zConversationHistoryRecord,
   zConversationHide,
   zConversationId,
+  zConversationBioInquiryIngest,
   zConversationEmailIngest,
   zConversationIngest,
   zConversationLinkContact,
@@ -1257,6 +1259,70 @@ export const conversationAddressIssue = defineCommand({
     const { rows } = await sql<{ token: string | null }>`SELECT ludy_kernel.conversation_address_issue() AS token`.execute(ctx.trx);
     if (!rows[0]?.token) throw new DomainError('INTERNAL', 500, 'Không tạo được địa chỉ email của Hộp thư');
     return { issued: true };
+  },
+});
+
+// The org's bio inquiry connection (#6828): one virtual direct channel made when the first visitor inquiry arrives
+// from the org's public link-in-bio page. Carries no platform credential.
+async function bioInquiryConnectionId(ctx: CommandContext): Promise<string> {
+  const find = () =>
+    ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', BIO_INQUIRY_PROVIDER)
+      .where('status', '<>', 'revoked')
+      .orderBy('connected_at')
+      .limit(1)
+      .executeTakeFirst();
+  const existing = await find();
+  if (existing) return existing.id;
+  const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('created_by').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+  await ctx.trx
+    .insertInto('ludy_kernel.channel_connection')
+    .values({ org_id: ctx.orgId, provider: BIO_INQUIRY_PROVIDER, external_account_id: 'bio', display_name: 'Trang giới thiệu', status: 'active', connected_by: org.created_by, connected_at: ctx.now, updated_at: ctx.now })
+    .onConflict((oc) => oc.columns(['org_id', 'provider', 'external_account_id']).where('status', '<>', 'revoked').doNothing())
+    .execute();
+  const made = await find();
+  if (!made) throw new DomainError('BIO_INQUIRY_CONNECTION', 409, 'Không mở được kênh liên hệ từ trang bio');
+  return made.id;
+}
+
+// A public bio page inquiry the worker claimed (#6828): lands in Hop thu as a direct conversation so Dy wakes via
+// engage.conversation_new (or a person answers by hand with AI off), and links conversation_id back to bio_inquiry.
+export const conversationBioInquiryIngest = defineCommand({
+  name: 'kernel.conversation.bio_inquiry_ingest',
+  input: zConversationBioInquiryIngest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null }> => {
+    requireSystem(ctx);
+    const connectionId = await bioInquiryConnectionId(ctx);
+    const contactId = phoneKey(input.phone) ?? input.phone.trim();
+    const threadId = `bio:${input.inquiryId}`;
+    const messageId = `bio-msg:${input.inquiryId}`;
+    const text = `Họ tên: ${input.name}\nSố điện thoại: ${input.phone}\n\n${input.message}`;
+    const result = await ingestEvents(ctx, connectionId, [
+      {
+        kind: 'direct',
+        threadId,
+        messageId,
+        direction: 'in',
+        contact: { id: contactId, name: input.name },
+        text,
+        at: input.consentedAt,
+      },
+    ]);
+    const conv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
+    return { ...result, conversationId: conv?.id ?? null };
   },
 });
 
@@ -2796,7 +2862,7 @@ export const conversationGet = defineQuery({
     const hideAllowed = Boolean(rules?.canHide) && (connection?.provider !== 'youtube' || connection.scopes.includes(YOUTUBE_COMMENT_SCOPE));
     let reason: ConversationDetail['reply']['reason'] = null;
     if (!connection || connection.status !== 'active') reason = 'channel_inactive';
-    else if (!rules || !rules.kinds.includes(row.kind as ConversationKind) || (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)) reason = 'not_supported';
+    else if (!rules || !rules.kinds.includes(row.kind as ConversationKind) || connection.provider === BIO_INQUIRY_PROVIDER || (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)) reason = 'not_supported';
     else if (isReplyWindowClosed(connection.provider, row.kind as ConversationKind, parent?.external_thread_id ?? '', row.reply_window_until, row.last_inbound_at, Date.now())) reason = 'window_closed';
     else reason = (await businessReplyBlock(ctx, row.channel_connection_id, connection.provider, parent?.external_thread_id ?? '', row.reply_window_until, Date.now())) ?? null;
     let gap: ConversationDetail['gap'] = null;
@@ -2943,7 +3009,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       const connection = await connectionOf(ctx, conversation.channel_connection_id);
       if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
       const rules = conversationRules(connection.provider);
-      if (!rules || !rules.kinds.includes(conversation.kind) || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+      if (!rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
         throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
       }
       const replyMax =
@@ -7242,7 +7308,7 @@ async function openDraft(ctx: CommandContext, conversation: ConversationRow, sou
   // A draft nobody can send is not made: the channel does not take replies here, or the platform's reply window has closed.
   const connection = await connectionOf(ctx, conversation.channel_connection_id);
   const rules = connection ? conversationRules(connection.provider) : null;
-  if (!rules || !rules.kinds.includes(conversation.kind) || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+  if (!rules || !rules.kinds.includes(conversation.kind) || connection?.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
     throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
   }
   if (connection && isReplyWindowClosed(connection.provider, conversation.kind, conversation.external_thread_id, conversation.reply_window_until, conversation.last_inbound_at, ctx.now.getTime())) {
@@ -7446,6 +7512,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
   const hasCustomBudget = options.youtubeOrgDailyBudget !== undefined;
   return [
     conversationAddressIssue,
+    conversationBioInquiryIngest,
     conversationEmailIngest,
     conversationIngest,
     conversationMerge,

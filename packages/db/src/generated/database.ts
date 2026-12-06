@@ -413,6 +413,7 @@ export interface LudySocialSchema {
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.banned_word': SocialBannedWordTable;
   'ludy_social.bio_click': SocialBioClickTable;
+  'ludy_social.bio_inquiry': SocialBioInquiryTable;
   'ludy_social.bio_page': SocialBioPageTable;
   'ludy_social.brand_voice': SocialBrandVoiceTable;
   'ludy_social.calendar_feed': SocialCalendarFeedTable;
@@ -7071,6 +7072,17 @@ export interface SocialBioClickTable {
   clicks: ColumnType<string, NotGranted, NotGranted>;
 }
 
+/** ludy_social.bio_inquiry */
+export interface SocialBioInquiryTable {
+  org_id: string;
+  id: Generated<string>;
+  page_id: string;
+  conversation_id: string | null;
+  consent_version: string;
+  consented_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_social.bio_page */
 export interface SocialBioPageTable {
   org_id: string;
@@ -7085,6 +7097,7 @@ export interface SocialBioPageTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  inquiry_enabled: Generated<boolean>;
 }
 
 /** ludy_social.brand_voice */

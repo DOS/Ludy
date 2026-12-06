@@ -7,7 +7,7 @@ import { CHAT_ALERT_TEST_TEXT, chatAlertTestText } from '../src/chat-alerts.ts';
 import { probeStatus, renderStatusPage, statusView } from '../src/status-page.ts';
 
 const NOW = new Date('2026-10-20T12:00:00Z');
-const BIO: BioView = { title: 'Tiệm bánh', about: null, avatar: false, avatarId: null, buttons: [], posts: [] };
+const BIO: BioView = { title: 'Tiệm bánh', about: null, avatar: false, avatarId: null, buttons: [], posts: [], inquiryEnabled: false };
 const FEED: CalendarFeed = {
   slug: 'tiem-banh',
   name: 'Tiệm bánh',

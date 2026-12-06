@@ -27,6 +27,7 @@ import {
 } from '@ludy/channel';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
+import { BIO_INQUIRY_PROVIDER, zConversationBioInquiryIngest, zId } from '@ludy/kernel-contract';
 import { BlobConflictError, DomainError, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, withAiScope, type AiMeter, type ConversationWriter, type ReplyDraftResult } from '@ludy/agent';
 import type { AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits } from '@ludy/kernel';
@@ -36,6 +37,7 @@ import { fetchConversationImage, fetchConversationMedia, mediaHostsOf, type Fetc
 import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
+const zBioInquiryNotice = zConversationBioInquiryIngest.extend({ orgId: zId });
 
 // A notice is claimed for this long; a worker that dies holding it lets it go to the next claim.
 export const CONVERSATION_LEASE_SECONDS = 120;
@@ -235,6 +237,35 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
       await finishNotice(deps.workerDb, notice.seq);
       out.dropped++;
       log(`dropped notice ${notice.seq} (${notice.provider}): invalid received_at`);
+      continue;
+    }
+    if (notice.provider === BIO_INQUIRY_PROVIDER) {
+      let parsedBio: ReturnType<typeof zBioInquiryNotice.safeParse> | null = null;
+      try {
+        parsedBio = zBioInquiryNotice.safeParse(JSON.parse(notice.body.toString('utf8')));
+      } catch {
+        parsedBio = null;
+      }
+      if (!parsedBio?.success) {
+        await finishNotice(deps.workerDb, notice.seq);
+        out.dropped++;
+        log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
+        continue;
+      }
+      const { orgId, ...inquiry } = parsedBio.data;
+      try {
+        const done = await deps.runtime.execute<{ stored: number; conversationId?: string | null }>('kernel.conversation.bio_inquiry_ingest', inquiry, { actor: SYSTEM, orgId });
+        if (done.conversationId && deps.runtime.installed('social')) {
+          await deps.runtime.execute('social.bio.inquiry_link', { inquiryId: inquiry.inquiryId, conversationId: done.conversationId }, { actor: SYSTEM, orgId });
+        }
+        out.stored += done.stored;
+        await finishNotice(deps.workerDb, notice.seq);
+      } catch (error) {
+        if (isPermanent(error)) {
+          log(`a ${notice.provider} notice was refused by ingest (${(error as DomainError).code})`);
+          await finishNotice(deps.workerDb, notice.seq);
+        }
+      }
       continue;
     }
     const parse = Object.hasOwn(NOTICE_PARSERS, notice.provider) ? NOTICE_PARSERS[notice.provider] : undefined;

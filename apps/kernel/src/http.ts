@@ -369,7 +369,7 @@ import {
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
 import { notesTodoFeed, renderTodoFeedIcs } from './notes-todo-feed.ts';
-import { BIO_HITS_PER_MINUTE, BIO_PAGE_CSP, bioGo, bioImage, bioView, renderBioPage } from './bio-page.ts';
+import { BIO_HITS_PER_MINUTE, BIO_INQUIRY_BODY_MAX, BIO_INQUIRY_PER_SLUG_PER_MINUTE, BIO_INQUIRY_REQUESTS_PER_MINUTE, BIO_PAGE_CSP, bioGo, bioImage, bioInquirySubmit, bioView, renderBioPage } from './bio-page.ts';
 import {
   EMAIL_SIGNUP_PER_FORM_PER_MINUTE,
   EMAIL_SIGNUP_SUBMITS_PER_MINUTE,
@@ -682,6 +682,7 @@ export interface HttpDeps {
   calendarFeedLimit?: RateLimiter;
   // The per-client budget of link-in-bio pages, their links and images (#707), replaceable in tests.
   bioLimit?: RateLimiter;
+  bioInquiryLimits?: { requests?: RateLimiter; perSlug?: RateLimiter };
   // The public booking page (#1318): page reads, requests per address, and requests per event type.
   bookingLimits?: { views: RateLimiter; requests: RateLimiter; perType: RateLimiter; polls: RateLimiter };
   // Checks a booking request's Turnstile token (#1353); unset, built from TURNSTILE_SECRET when the deployment sets it.
@@ -4250,8 +4251,8 @@ export function createHttpApp(deps: HttpDeps) {
 
   if (runtime.installed('social')) {
     const reviewLimits = deps.reviewLimits ?? { views: new RateLimiter({ perMinute: REVIEW_VIEWS_PER_MINUTE }), answers: new RateLimiter({ perMinute: REVIEW_ANSWERS_PER_MINUTE }) };
-    const reviewBudget = (c: Context, bucket: RateLimiter) => {
-      const decision = bucket.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+    const reviewBudget = (c: Context, bucket: RateLimiter, key = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS))) => {
+      const decision = bucket.take(key);
       if (decision.allowed) return null;
       // Behind a proxy that is not trusted, every client shares one budget: say so, as the auth and stream routes do.
       warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
@@ -4298,8 +4299,11 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
     // An org's link-in-bio page (#707): the page, its counted links and its images, under one per-client budget. An
-    // unpublished or unknown page is a plain 404 for all three.
+    // unpublished or unknown page is a plain 404 for all three. Inquiry submissions (#6828) share the booking-page
+    // abuse gate pattern: tighter per-IP and per-slug budgets plus a 4 KB body cap.
     const bioLimit = deps.bioLimit ?? new RateLimiter({ perMinute: BIO_HITS_PER_MINUTE });
+    const bioInquiryLimit = deps.bioInquiryLimits?.requests ?? new RateLimiter({ perMinute: BIO_INQUIRY_REQUESTS_PER_MINUTE });
+    const bioInquiryPerSlug = deps.bioInquiryLimits?.perSlug ?? new RateLimiter({ perMinute: BIO_INQUIRY_PER_SLUG_PER_MINUTE });
     const notFound = (c: Context) => c.text('Không tìm thấy trang này', 404);
     app.get('/b/:slug', async (c) => {
       const limited = reviewBudget(c, bioLimit);
@@ -4308,7 +4312,37 @@ export function createHttpApp(deps: HttpDeps) {
         const slug = c.req.param('slug');
         const view = await bioView(runtime, slug);
         if (!view) return notFound(c);
-        return c.html(renderBioPage(slug, view, config.BRAND_NAME), 200, { 'content-security-policy': BIO_PAGE_CSP, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+        const inquiryStatus = c.req.query('inquiry') === 'sent' ? 'sent' : undefined;
+        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryStatus), 200, { 'content-security-policy': BIO_PAGE_CSP, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.post('/b/:slug/inquiry', bodyLimit({ maxSize: BIO_INQUIRY_BODY_MAX }), async (c) => {
+      const slug = c.req.param('slug');
+      const limited = reviewBudget(c, bioInquiryLimit) ?? reviewBudget(c, bioInquiryPerSlug, slug);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      const contentType = c.req.header('content-type') ?? '';
+      const isJson = contentType.toLowerCase().includes('application/json');
+      let payload: unknown = null;
+      if (isJson) {
+        payload = await c.req.json().catch(() => null);
+      } else {
+        const form = await c.req.parseBody().catch(() => null);
+        if (form && typeof form === 'object') {
+          const obj: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(form)) {
+            if (typeof v === 'string') obj[k] = v;
+          }
+          payload = obj;
+        }
+      }
+      try {
+        const result = await bioInquirySubmit(runtime, slug, payload);
+        if (!result) return notFound(c);
+        return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/b/${slug}?inquiry=sent`, 303);
       } catch (error) {
         return problem(c, error);
       }

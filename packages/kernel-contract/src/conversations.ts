@@ -95,10 +95,18 @@ export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationPr
   youtube: { kinds: ['comment_thread'], replyMax: CONVERSATION_REPLY_MAX, canHide: true, windowHours: null },
   // An email reply is as long as any other reply the core takes (CONVERSATION_REPLY_MAX), so the input, the box and the channel agree.
   email: { kinds: ['email'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
+  // Bio page inquiry form (#6828): direct inquiry from the public link-in-bio page. No external platform behind it,
+  // so replies are drafted and sent by hand through the customer's phone or linked channel, with no reply window or hide action.
+  bio_inquiry: { kinds: ['direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
 };
 // Customer email (#2439, plan section 6.7): a conversation channel with no platform behind it, so no reply window and nothing to hide; a
 // reply goes out through the kernel mail pipeline, not an adapter. The connection is made when the first mail arrives.
 export const EMAIL_PROVIDER = 'email';
+// Public bio page inquiry form (#6828, owner decision 2026-12-06): virtual direct channel created on first inquiry.
+export const BIO_INQUIRY_PROVIDER = 'bio_inquiry';
+// Consent wording version stored on each ludy_social.bio_inquiry row. Final Vietnamese consent wording is pending lawyer review (#62).
+export const BIO_INQUIRY_CONSENT_VERSION = 'v1-draft-pending-62';
+export const BIO_INQUIRY_CONSENT_LINE_VI = 'Tôi đồng ý gửi tên, số điện thoại và nội dung tin nhắn này để cửa hàng liên hệ tư vấn.';
 // A customer's reply names earlier Message-IDs; at most this many are kept and looked up.
 export const EMAIL_REFS_MAX = 50;
 export const EMAIL_SUBJECT_MAX = 300;
@@ -207,6 +215,19 @@ export const zConversationEmailIngest = z.strictObject({
   events: z.array(zConversationEvent.refine((event) => event.kind === 'email', 'email events only')).min(1).max(CONVERSATION_EVENTS_MAX),
 });
 export type ConversationEmailIngestInput = z.infer<typeof zConversationEmailIngest>;
+// What the conversations worker hands the core for one public bio page inquiry (#6828): the org was resolved strictly
+// from the published bio page by ludy_social.bio_page_inquiry_submit, never from visitor input.
+export const zConversationBioInquiryIngest = z.strictObject({
+  inquiryId: zId,
+  pageId: zId,
+  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/),
+  name: zText(100).pipe(z.string().min(1)),
+  phone: zText(30).pipe(z.string().min(6)),
+  message: zText(2000).pipe(z.string().min(1)),
+  consentVersion: zText(64).pipe(z.string().min(1)),
+  consentedAt: z.iso.datetime({ offset: true }),
+});
+export type ConversationBioInquiryIngestInput = z.infer<typeof zConversationBioInquiryIngest>;
 export const zConversationAwayReplyEnqueue = z.strictObject({
   conversationId: zId,
   connectionId: zId,
@@ -222,7 +243,6 @@ export const zConversationAwayReplyEnqueue = z.strictObject({
   predatesResolution: z.boolean(),
 });
 export type ConversationAwayReplyEnqueue = z.infer<typeof zConversationAwayReplyEnqueue>;
-
 export const zConversationIngested = z.strictObject({
   stored: z.number().int().min(0),
   duplicates: z.number().int().min(0),
