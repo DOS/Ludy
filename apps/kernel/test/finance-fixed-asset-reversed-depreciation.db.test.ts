@@ -138,6 +138,8 @@ suite('reversed depreciation of a fixed asset (#6715)', () => {
     expect(await list()).toEqual([expect.objectContaining({ id: cnc, posted: '3000000', postedMonths: 3, lastPostedMonth: '2026-03' })]);
     yearOpenBefore = await yearOpen();
     await reverseMonth(cnc, '2026-03');
+    // One more asset month of the year is open than before the reversal.
+    expect(await yearOpen()).toBe(yearOpenBefore + 1);
     // The line stays (the table is append-only) but the register no longer counts it.
     expect(await lineCount()).toBe(3);
     expect(await list()).toEqual([expect.objectContaining({ id: cnc, posted: '2000000', postedMonths: 2, lastPostedMonth: '2026-02', remaining: '34000000' })]);
@@ -159,8 +161,8 @@ suite('reversed depreciation of a fixed asset (#6715)', () => {
   it('reads a reversed month as open in the month and year-end checklists', async () => {
     expect((await monthClose('2026-03')).items.find((i) => i.key === 'depreciation')).toMatchObject({ count: 1 });
     expect((await monthClose('2026-02')).items.find((i) => i.key === 'depreciation')).toMatchObject({ count: 0 });
-    // One more asset month is open in the year than before the reversal.
-    expect(await yearOpen()).toBe(yearOpenBefore + 1);
+    // March is open again but April was posted since: the year has as many open asset months as before the reversal.
+    expect(await yearOpen()).toBe(yearOpenBefore);
   });
 
   it('takes a reversed month out of 214 in the disposal voucher and leaves it to 811', async () => {
