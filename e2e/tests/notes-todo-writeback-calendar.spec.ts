@@ -5,12 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { sql } from '../lib/db.ts';
+import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 async function auditConnectionsScreen(page: Page, path: string, theme: 'light' | 'dark'): Promise<string[]> {
   await page.evaluate((value) => localStorage.setItem('ludy-theme', value), theme);
   await page.goto(path);
+  await page.reload();
   await page.waitForLoadState('networkidle');
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
   await expect(page.getByTestId('calendar-write-back-todos')).toBeVisible();
@@ -45,7 +46,7 @@ test('opt-in 2-way to-do calendar write-back toggles, DB persistence, and mobile
 
   // Seed an active CalDAV connection with write scope for the signed-in user.
   const connId = randomUUID();
-  sql(
+  exec(
     `INSERT INTO ludy_kernel.calendar_connection (
        org_id, id, user_id, provider, external_account, display_name, scopes, status
      )
@@ -57,7 +58,7 @@ test('opt-in 2-way to-do calendar write-back toggles, DB persistence, and mobile
     { connId, slug, email },
   );
 
-  const settingsPath = `/o/${slug}/settings/sales#working-hours`;
+  const settingsPath = `/o/${slug}/settings/sales#booking-settings`;
   await page.goto(settingsPath);
 
   const wbToggle = page.getByTestId('calendar-write-back-todos');
