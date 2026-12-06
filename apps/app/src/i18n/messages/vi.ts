@@ -12149,7 +12149,7 @@ export const vi = {
     changeBank: 'Đổi',
     changeBankOf: 'Đổi ngân hàng của số tài khoản {number}',
     changeBankTitle: 'Ngân hàng của tài khoản này',
-    changeBankHint: 'Ngân hàng giữ tài khoản này. Thư nhắc nợ dùng nó để vẽ mã QR chuyển khoản khi ngân hàng có mã định danh đã được kiểm chứng; nếu không, thư không có mã QR và vẫn ghi số tài khoản cùng nội dung chuyển khoản.',
+    changeBankHint: 'Ngân hàng giữ tài khoản này. Thư nhắc nợ dùng nó để vẽ mã QR chuyển khoản khi ngân hàng có mã định danh đã được kiểm chứng; nếu không, thư không có mã QR và vẫn ghi số tài khoản cùng nội dung chuyển khoản. Chọn "Chưa chọn ngân hàng" để bỏ ngân hàng đang ghi.',
     saveBank: 'Lưu ngân hàng',
     // The action the second-factor dialog names (it reads "Đang chờ: ghi số tài khoản nhận tiền."): recording a number, or changing its bank, is refused without a fresh second factor (#6816).
     stepUp: 'ghi số tài khoản nhận tiền',
