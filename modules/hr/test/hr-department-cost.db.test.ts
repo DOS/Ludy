@@ -7,7 +7,6 @@
 //    legal-entity & cross-org isolation, non-manager 403 refusal, and audited .xlsx export.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -51,6 +50,8 @@ const setRuleStatus = (status: 'confirmed' | 'commentary') => {
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+
+type PoolHandle = ReturnType<typeof createPool>;
 
 describe('HR Stage 14C Department Cost pure unit tests (#6973)', () => {
   it('registers summary query and export command with kernel.legal_entity audit target', () => {
@@ -129,6 +130,28 @@ describe('HR Stage 14C Department Cost pure unit tests (#6973)', () => {
     });
     expect(toMoney(adjLine.otherGrossPay)).toBe('-250000.5');
     expect(toMoney(adjLine.employerCost)).toBe('-308750.5');
+
+    // Numeric JSON fields (when parsed as JS numbers rather than strings) still convert safely via Decimal.
+    const numericJsonLine = extractPayrollLineCostComponents({
+      kind: 'pay',
+      gross: '22000000',
+      employer_insurance: '4300000',
+      union_fee: '400000',
+      employer_cost: '26700000',
+      inputs: { bonus: 500000, retroPay: 200000, kpiCommission: 300000 },
+      breakdown: {
+        pay: {
+          baseWage: 20000000,
+          allowances: [{ label: 'Ăn trưa', paid: 1000000 }],
+          overtime: [],
+          bonus: 1000000,
+        },
+      },
+    });
+    expect(toMoney(numericJsonLine.baseAndWorkPay)).toBe('20000000');
+    expect(toMoney(numericJsonLine.allowances)).toBe('1000000');
+    expect(toMoney(numericJsonLine.bonusesAndCommissions)).toBe('800000'); // 500k regular bonus + 300k KPI
+    expect(toMoney(numericJsonLine.otherGrossPay)).toBe('200000'); // 200k retro remainder
   });
 
   it('builds a formula-safe 2-sheet ExcelJS workbook and neutralizes formula-prefixed names', async () => {
@@ -207,8 +230,8 @@ describe('HR Stage 14C Department Cost pure unit tests (#6973)', () => {
 suite('HR Stage 14C Department Cost DB integration (#6973)', () => {
   const dbName = `ludy_test_hr14c_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
-  let adminPool: pg.Pool;
-  let appPool: pg.Pool;
+  let adminPool: PoolHandle;
+  let appPool: PoolHandle;
   let rt: Runtime;
   const root = parseVaultKey(randomBytes(32).toString('base64'));
   const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
@@ -260,8 +283,7 @@ suite('HR Stage 14C Department Cost DB integration (#6973)', () => {
   }
 
   beforeAll(async () => {
-    const rootPool = new pg.Client({ connectionString: ADMIN as string });
-    await rootPool.connect();
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1, resetOnRelease: false });
     await rootPool.query(`CREATE DATABASE ${dbName}`);
     await rootPool.end();
 
@@ -271,11 +293,11 @@ suite('HR Stage 14C Department Cost DB integration (#6973)', () => {
     await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
 
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
 
-    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
     appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
 
     rt = new Runtime(createDb(appPool), {
@@ -293,8 +315,7 @@ suite('HR Stage 14C Department Cost DB integration (#6973)', () => {
     await appPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
-    const rootPool = new pg.Client({ connectionString: ADMIN });
-    await rootPool.connect();
+    const rootPool = createPool({ connectionString: ADMIN, max: 1, resetOnRelease: false });
     await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
     await rootPool.end();
   });
@@ -395,10 +416,13 @@ suite('HR Stage 14C Department Cost DB integration (#6973)', () => {
       amount: '1200000.25',
       description: 'Vé máy bay',
     });
-    await o.exec<HrTripExpenseActionResult>(o.admin, 'hr.business_trip_expense.approve', {
-      expenseId: exp1.expenseId,
-      settlementMode: 'voucher',
-    });
+    // Mark voucher-settled expense approved directly in DB because modules/hr test runtime omits finance.* commands.
+    await adminPool.query(
+      `UPDATE ludy_hr.business_trip_expense
+       SET status = 'approved', settlement_mode = 'voucher', reviewed_by = $2, reviewed_at = now(), updated_at = now()
+       WHERE org_id = $3 AND id = $1`,
+      [exp1.expenseId, o.admin, o.orgId],
+    );
 
     const exp2 = await o.exec<HrTripExpenseActionResult>(o.member, 'hr.self.business_trip_expense.submit', {
       tripRequestId: tripSub.requestId,
@@ -472,6 +496,10 @@ suite('HR Stage 14C Department Cost DB integration (#6973)', () => {
     expect(withDrafts.includeDraftRuns).toBe(true);
     expect(withDrafts.payrollRunCount).toBe(2);
     expect(withDrafts.draftRunIncludedCount).toBe(1);
+    expect(withDrafts.totals.approvedTripExpenses).toBe('2000000.5');
+    expect(
+      money(withDrafts.totals.employerCost).plus(withDrafts.totals.approvedTripExpenses).equals(money(withDrafts.totals.totalPersonnelCost)),
+    ).toBe(true);
     expect(money(withDrafts.totals.grossPay).gt(money(defaultSummary.totals.grossPay))).toBe(true);
 
     // 3. RBAC & legal-entity / cross-org isolation

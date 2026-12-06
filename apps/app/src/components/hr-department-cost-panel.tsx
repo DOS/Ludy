@@ -99,6 +99,7 @@ export function HrDepartmentCostPanel({
         fromMonth,
         toMonth,
         includeDraftRuns,
+        lang: locale,
         ...(activeLegalEntityId ? { legalEntityId: activeLegalEntityId } : {}),
       },
     }),

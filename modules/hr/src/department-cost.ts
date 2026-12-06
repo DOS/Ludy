@@ -89,12 +89,31 @@ function parseJsonObject(raw: unknown): Record<string, unknown> | null {
 }
 
 function safeMoney(raw: unknown): DecimalValue {
-  if (typeof raw !== 'string' || raw.trim() === '') return money(0);
-  try {
-    return money(raw);
-  } catch {
-    return money(0);
+  if (raw === null || raw === undefined) return money(0);
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return money(0);
+    try {
+      return money(String(raw));
+    } catch {
+      return money(0);
+    }
   }
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') return money(0);
+    try {
+      return money(raw);
+    } catch {
+      return money(0);
+    }
+  }
+  if (typeof raw === 'object' && 'toFixed' in raw && typeof (raw as { toFixed?: unknown }).toFixed === 'function') {
+    try {
+      return money(raw as DecimalValue);
+    } catch {
+      return money(0);
+    }
+  }
+  return money(0);
 }
 
 interface LineCostComponents {
@@ -159,17 +178,26 @@ export function extractPayrollLineCostComponents(line: {
       }
 
       const kpiCommission =
-        typeof pay.kpiCommission === 'string'
+        pay.kpiCommission !== undefined && pay.kpiCommission !== null
           ? safeMoney(pay.kpiCommission)
-          : typeof inputs?.kpiCommission === 'string' && safeMoney(inputs.kpiCommission).gt(0)
+          : inputs?.kpiCommission !== undefined &&
+              inputs?.kpiCommission !== null &&
+              safeMoney(inputs.kpiCommission).gt(0)
             ? safeMoney(inputs.kpiCommission).toDecimalPlaces(0)
             : money(0);
 
       const bonusField = safeMoney(pay.bonus);
       let regularBonus = bonusField;
-      if (typeof pay.retroPay !== 'string' && typeof inputs?.retroPay === 'string' && safeMoney(inputs.retroPay).gt(0)) {
+      if (
+        (pay.retroPay === undefined || pay.retroPay === null) &&
+        inputs?.retroPay !== undefined &&
+        inputs?.retroPay !== null &&
+        safeMoney(inputs.retroPay).gt(0)
+      ) {
         const rawInputBonus =
-          typeof inputs.bonus === 'string' ? safeMoney(inputs.bonus).toDecimalPlaces(0) : money(0);
+          inputs.bonus !== undefined && inputs.bonus !== null
+            ? safeMoney(inputs.bonus).toDecimalPlaces(0)
+            : money(0);
         const retroRemainder = bonusField.minus(rawInputBonus).minus(kpiCommission);
         if (retroRemainder.gt(0)) {
           regularBonus = rawInputBonus;
@@ -285,7 +313,7 @@ export async function computeDepartmentCostSummary(
   const fromMonth = parsed.fromMonth;
   const toMonth = parsed.toMonth ?? parsed.fromMonth;
   const includeDraftRuns = parsed.includeDraftRuns;
-  const lang = options.lang ?? 'vi';
+  const lang = options.lang ?? parsed.lang ?? 'vi';
   const unassignedLabel = lang === 'en' ? UNASSIGNED_DEPT_NAME_EN : UNASSIGNED_DEPT_NAME_VI;
   const fnLabels = lang === 'en' ? PAY_FUNCTION_LABELS_EN : PAY_FUNCTION_LABELS_VI;
   const includedRunStatuses: HrRunStatus[] = includeDraftRuns ? [...ALL_RUN_STATUSES] : [...LOCKED_RUN_STATUSES];

@@ -19,6 +19,7 @@ const zHrDepartmentCostAskShape = {
   fromMonth: zHrMonth,
   toMonth: zHrMonth.optional(),
   includeDraftRuns: z.boolean().default(false),
+  lang: z.enum(['vi', 'en']).optional(),
 };
 
 function validateDepartmentCostMonthRange(
