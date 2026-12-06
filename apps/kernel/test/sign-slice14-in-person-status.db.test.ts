@@ -113,10 +113,10 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
   let ownerBId: string;
   const store = new MemoryStore();
 
-  const asOwnerA = () => ({ type: 'user' as const, userId: ownerAId, sessionId: `sess-owner-a-${randomUUID()}` });
-  const asMemberA = () => ({ type: 'user' as const, userId: memberAId, sessionId: `sess-member-a-${randomUUID()}` });
-  const asOwnerB = () => ({ type: 'user' as const, userId: ownerBId, sessionId: `sess-owner-b-${randomUUID()}` });
-  const asSystem = { type: 'system' as const, service: 'sign-slice14a-test' };
+  const asOwnerA = () => ({ type: 'user' as const, userId: ownerAId, sessionId: `sess-owner-a-${randomUUID()}`, aal: 'aal1' as const });
+  const asMemberA = () => ({ type: 'user' as const, userId: memberAId, sessionId: `sess-member-a-${randomUUID()}`, aal: 'aal1' as const });
+  const asOwnerB = () => ({ type: 'user' as const, userId: ownerBId, sessionId: `sess-owner-b-${randomUUID()}`, aal: 'aal1' as const });
+  const asSystem = { type: 'system' as const, component: 'sign-slice14a-test' };
 
   async function ingestPdf(targetOrgId: string, actor: ReturnType<typeof asOwnerA>, tag: string) {
     const pdfBytes = makePdf(`${tag}-${randomUUID()}`);
@@ -427,6 +427,12 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
     const fakeAi: SignAi = {
       budget: new AiBudget({ maxConcurrentPerOrg: 4, maxPerMinutePerUser: 20 }),
       reader: {
+        proposeFields: async () => {
+          throw new Error('unused');
+        },
+        summarizeRiskClauses: async () => {
+          throw new Error('unused');
+        },
         checkKycAttachment: async (req) => {
           sawImageBytes = req.image?.bytes.byteLength ?? 0;
           return {

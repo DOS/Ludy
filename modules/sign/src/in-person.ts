@@ -288,8 +288,7 @@ export const signSignerInPersonStatusQuery = defineQuery({
       .orderBy('created_at', 'asc')
       .execute();
 
-    const nextSignerRow =
-      otherUnsignedSigners.find((s) => s.routing_order >= signer.routing_order) ?? otherUnsignedSigners[0] ?? null;
+    const nextSignerRow = otherUnsignedSigners[0] ?? null;
 
     return {
       envelopeId: env.id,
