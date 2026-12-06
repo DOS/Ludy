@@ -249,7 +249,7 @@ export function MyWorkVyPlannerPanel({
           dueOn: nextDueOn,
           dueTime: draft.proposedTime,
           durationMinutes: draft.proposedDurationMinutes,
-          timeZone: result?.timeZone ?? viewerTz,
+          timeZone: viewerTz,
         });
         return { todoId: item.todoId, timeblockedAt: draft.proposedTime };
       }

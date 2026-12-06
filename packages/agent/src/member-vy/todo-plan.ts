@@ -343,7 +343,6 @@ export function checkTodoPlan(raw: string, input: Pick<TodoPlanInput, 'todos' | 
       !todo ||
       !isOverdueTodo(todo, input.today) ||
       seenReschedule.has(item.todoId) ||
-      reschedules.length >= TODO_PLAN_LIMITS.maxRescheduleDaysAhead ||
       reschedules.length >= TODO_PLAN_LIMITS.maxReschedules ||
       !isValidCalendarDate(item.dueOn) ||
       item.dueOn < input.today ||

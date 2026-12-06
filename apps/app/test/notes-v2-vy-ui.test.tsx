@@ -1222,9 +1222,10 @@ describe('Notes v2 Vy polish & validation (#4322)', () => {
     const focusId = '30000000-0000-4000-8000-000000000099';
     const plan: TodoPlanResult = {
       state: 'ready',
+      runId: 'run-slot-1',
       today: '2026-11-18',
-      timeZone: 'Asia/Ho_Chi_Minh',
       dropped: 0,
+      errorCode: null,
       freeWindows: [
         { startMinute: 480, endMinute: 600, startTime: '08:00', endTime: '10:00', minutes: 120 },
       ],
@@ -1262,30 +1263,35 @@ describe('Notes v2 Vy polish & validation (#4322)', () => {
     });
     queryClientState.current.setQueryData(['ai', 'availability', 'notes'], { available: true });
 
-    let capturedTree: ReactElement | null = null;
-    const renderProbe = () => {
+    const ref = createRef<HTMLButtonElement>();
+    let capturedTree: ReactNode = null;
+    function Probe(props: Parameters<typeof MyWorkVyPlannerPanel>[0]) {
+      hookDriver.inTargetComponent = true;
       hookDriver.stateCursor = 0;
       hookDriver.refCursor = 0;
       hookDriver.mutationCursor = 0;
-      hookDriver.inTargetComponent = true;
       try {
-        capturedTree = MyWorkVyPlannerPanel({
-          slug: 'acme',
-          open: true,
-          viewerTz: 'Asia/Ho_Chi_Minh',
-          triggerRef: createRef<HTMLButtonElement>(),
-          onClose: () => {},
-          initialResult: plan,
-        });
+        const rendered = MyWorkVyPlannerPanel(props);
+        capturedTree = rendered;
+        return rendered;
       } finally {
         hookDriver.inTargetComponent = false;
       }
-      return renderToStaticMarkup(
-        <IntlProvider locale="vi" messages={catalog('vi')}>
-          {capturedTree}
-        </IntlProvider>,
+    }
+    const renderProbe = () =>
+      renderToStaticMarkup(
+        wrap(
+          'vi',
+          <Probe
+            slug="acme"
+            open
+            viewerTz="Asia/Ho_Chi_Minh"
+            triggerRef={ref}
+            onClose={() => {}}
+            initialResult={plan}
+          />,
+        ),
       );
-    };
 
     const html = renderProbe();
     expect(html).toContain('08:00-10:00');

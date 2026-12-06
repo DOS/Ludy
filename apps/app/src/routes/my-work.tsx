@@ -1287,7 +1287,7 @@ function TimeblockDialog({
   const t = useTranslations('myWork');
   const common = useTranslations('common');
   if (!state) return null;
-  const canSave = state.dueOn !== '' && /^\d{2}:\d{2}$/.test(state.dueTime) && !pending;
+  const canSave = state.dueOn !== '' && /^([01]\d|2[0-3]):[0-5]\d$/.test(state.dueTime) && !pending;
   const isTimeblocked = state.todo.dueTime !== null && state.todo.durationMinutes !== null;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>

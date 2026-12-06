@@ -1260,6 +1260,7 @@ export const todoComplete = defineCommand({
               section_id: nextSectionId,
               due_on: shifted.dueOn,
               due_at: shifted.dueAt,
+              duration_minutes: before.duration_minutes,
               time_zone: before.time_zone,
               remind_at: shifted.remindAt,
               reminded_at: passedAt(shifted.remindAt, ctx.now),
