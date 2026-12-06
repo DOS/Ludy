@@ -7,7 +7,7 @@ import { inflateSync } from 'node:zlib';
 import { sql } from 'kysely';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
-import { Decimal, bankByCode } from '@ludy/l10n-vn';
+import { Decimal, bankByCode, vietQrBinOf } from '@ludy/l10n-vn';
 import {
   SIGN_DEPOSIT_DUE_DAYS_MAX,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
@@ -757,13 +757,14 @@ export async function runSignSubmit(
               .toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
             if (computed.isFinite() && computed.gt(0) && computed.lte('9999999999999999')) {
               depositAmount = computed.toFixed(0);
-              const bank = bankByCode(fd.bankCode);
+              const normalizedBankCode = fd.bankCode.trim().toUpperCase();
+              const bank = bankByCode(normalizedBankCode);
               emvcoPayload = buildVietQrEmvcoPayload({
                 bankCode: fd.bankCode,
                 accountNumber: fd.accountNumber,
                 amount: depositAmount,
                 memoToken: fd.memoToken,
-                napasBin: bank?.napasBin ?? null,
+                napasBin: bank?.napasBin ?? vietQrBinOf(normalizedBankCode) ?? null,
               });
             }
           }

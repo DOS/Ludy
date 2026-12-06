@@ -909,6 +909,18 @@ export const en = {
     overdue: '{amount} of sales invoices are already past their due date. They are not counted here.',
     unlinked: '{amount} of what customers owe belongs to no sales invoice and is not counted here.',
     taxMarkers: 'Tax due dates in the next 30 days (no amount is counted):',
+    taxEstimates: {
+      title: 'Tax estimates from the books',
+      badge: 'estimated from books',
+      toggleOn: 'Tax estimates included in forecast',
+      toggleOff: 'Tax estimates hidden from forecast',
+      toggleHint: 'Switch derived VAT payable and provisional CIT estimates on or off.',
+      vatPayable: 'VAT payable for {period}',
+      citProvisional: 'Provisional CIT for {period}',
+      dueDate: 'Due {date}',
+      lyNote: '{finance} note: Upcoming VAT and provisional CIT estimates from the books are placed on their statutory due dates so you can see the outflow early. They are read-only estimates, kept separate from items you entered.',
+      hiddenNote: 'Derived tax estimates from the books are turned off; the forecast counts only book balances and items you entered.',
+    },
     truncated: 'The books hold more customers or invoices than one forecast reads, so these figures are partial.',
     notIncluded: {
       line: 'Not in these figures: {items}.',
@@ -14360,6 +14372,15 @@ export const en = {
     rules: {
       title: 'How it is worked out',
     },
+    ledgerTie: {
+      title: 'Tie-out to the ledger',
+      ok: 'The working VAT matches the ledger turnover of the period.',
+      off: 'The working VAT differs from the ledger turnover of the period. Usually a manual journal on a tax account, an invoice posted to another tax account, a marketplace settlement (posted through a journal voucher, not in the working), an opening balance, or an invoice date that differs from its posting date; look at the entries of the period.',
+      columns: { side: 'Side', working: 'Working', ledger: 'Ledger', difference: 'Difference' },
+      rows: { input: 'Input VAT against the debit turnover of account {account}', output: 'Output VAT against the credit turnover of account {account}' },
+      match: 'Match',
+      link: 'See the entries of the period',
+    },
     indicatorsTitle: 'Form 01/GTGT indicators',
     indicatorsNote:
       'Indicator [25] (deductible input VAT) and those from [36] on are for your accountant to decide. Sales at the reduced 8% rate go in [32] and [33] with the VAT reduction appendix. Voided documents are left out.',
@@ -26335,6 +26356,7 @@ export const en = {
       vat: {
         declaration: 'Read the VAT return',
         export: 'Export the VAT listing',
+        ledger_tie: 'Tie the VAT to the ledger',
         payment_mark: 'Mark the VAT as paid',
         period: 'Read the VAT for a period',
         return_mark: 'Mark the VAT return as filed',
