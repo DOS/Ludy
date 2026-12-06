@@ -142,9 +142,21 @@ suite('who reaches the wake reads of Engage, and what they give back (#3862)', (
     const grantId = await o.grant(SCOPES);
     const conversations = await worker.query<EngageWakeConversations>('kernel.wake.conversations', { unansweredHours: 4, replyWindowHours: 3 }, { actor: o.actor(grantId), orgId: o.orgId });
     const crm = await worker.query<EngageWakeCrm>('crm.wake.facts', {}, { actor: o.actor(grantId), orgId: o.orgId });
-    expect(Object.keys(conversations).sort()).toEqual(['comments', 'newInbound', 'replyWindow', 'unanswered']);
+    // Step 0 for #6827 (Google Maps reviews in Hộp thư): allow `reviews` optionally until Step 1 lands,
+    // pinning its row shape (`id`, `since`) whenever present so no customer or review text can ride in it.
+    const conversationKeys = Object.keys(conversations).sort();
+    const baseKeys = ['comments', 'newInbound', 'replyWindow', 'unanswered'];
+    expect(
+      conversationKeys.every((k) => baseKeys.includes(k) || k === 'reviews') && baseKeys.every((k) => conversationKeys.includes(k)),
+      `unexpected keys on kernel.wake.conversations: ${conversationKeys.join(', ')}`,
+    ).toBe(true);
     for (const r of conversations.unanswered) expect(Object.keys(r).sort()).toEqual(['id', 'kind', 'since']);
     for (const r of conversations.replyWindow) expect(Object.keys(r).sort()).toEqual(['closesAt', 'id']);
+    const reviews = (conversations as { reviews?: Array<Record<string, unknown>> }).reviews;
+    if (reviews !== undefined) {
+      expect(Array.isArray(reviews)).toBe(true);
+      for (const r of reviews) expect(Object.keys(r).sort()).toEqual(['id', 'since']);
+    }
     expect(crm.quoteSteps).toHaveLength(1);
     for (const r of crm.quoteSteps) expect(Object.keys(r).sort()).toEqual(['currency', 'dealAmount', 'dealId', 'sinceOn', 'stepId']);
     const text = JSON.stringify([conversations, crm]);

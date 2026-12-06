@@ -41,3 +41,89 @@ export const zStaffAdvances = z.strictObject({
 });
 export type StaffAdvances = z.infer<typeof zStaffAdvances>;
 export type StaffAdvance = z.infer<typeof zStaffAdvance>;
+
+// Maximum candidate purchase documents returned per employee advance settlement read (#6927, slice 2).
+// One more than the bound tells it was hit (`truncated`); fits within JOURNAL_VOUCHER_MAX_LINES (50 = 49 debits + 1 credit).
+export const ADVANCE_SETTLE_CANDIDATES_MAX = 50;
+export const ADVANCE_SETTLE_SELECTED_MAX = 49;
+
+export const zAdvanceSettleMatchReason = z.enum(['named_party', 'uploader', 'creator']);
+export type AdvanceSettleMatchReason = z.infer<typeof zAdvanceSettleMatchReason>;
+
+export const zAdvanceSettleCandidatesInput = z.strictObject({
+  partyId: zId,
+  asOf: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+});
+export type AdvanceSettleCandidatesInput = z.infer<typeof zAdvanceSettleCandidatesInput>;
+
+export const zAdvanceSettleCandidate = z.strictObject({
+  documentId: zId,
+  invoiceSeries: z.string().max(40),
+  invoiceNumber: z.string().max(80),
+  invoiceDate: zLocalDate,
+  supplierPartyId: zId,
+  supplierName: z.string().max(300),
+  total: zMoney,
+  matchReason: zAdvanceSettleMatchReason,
+  summary: z.string().max(200),
+});
+export type AdvanceSettleCandidate = z.infer<typeof zAdvanceSettleCandidate>;
+
+export const zAdvanceSettleCandidates = z.strictObject({
+  asOf: zLocalDate,
+  legalEntityId: zId,
+  partyId: zId,
+  partyName: z.string().max(300),
+  openBalance: zMoney,
+  oldestDate: zLocalDate.nullable(),
+  candidates: z.array(zAdvanceSettleCandidate).max(ADVANCE_SETTLE_CANDIDATES_MAX),
+  truncated: z.boolean(),
+});
+export type AdvanceSettleCandidates = z.infer<typeof zAdvanceSettleCandidates>;
+
+export const zAdvanceSettleAiStatus = z.enum(['ok', 'off', 'budget_exceeded', 'failed']);
+export type AdvanceSettleAiStatus = z.infer<typeof zAdvanceSettleAiStatus>;
+
+export const zAdvanceSettleWarningCode = z.enum([
+  'ai_off',
+  'budget_exceeded',
+  'ai_failed',
+  'parse_failed',
+  'unknown_document',
+  'exceeds_balance',
+  'too_many_selected',
+  'note_dropped',
+]);
+export type AdvanceSettleWarningCode = z.infer<typeof zAdvanceSettleWarningCode>;
+
+export const zAdvanceSettleWarning = z.strictObject({
+  code: zAdvanceSettleWarningCode,
+  detail: z.string().max(200).optional(),
+});
+export type AdvanceSettleWarning = z.infer<typeof zAdvanceSettleWarning>;
+
+export const zAdvanceSettleProposeInput = z.strictObject({
+  partyId: zId,
+  asOf: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+  language: z.enum(['vi', 'en']).default('vi'),
+});
+export type AdvanceSettleProposeInput = z.infer<typeof zAdvanceSettleProposeInput>;
+
+export const zAdvanceSettleProposal = z.strictObject({
+  asOf: zLocalDate,
+  legalEntityId: zId,
+  partyId: zId,
+  partyName: z.string().max(300),
+  openBalance: zMoney,
+  oldestDate: zLocalDate.nullable(),
+  candidates: z.array(zAdvanceSettleCandidate).max(ADVANCE_SETTLE_CANDIDATES_MAX),
+  truncated: z.boolean(),
+  aiStatus: zAdvanceSettleAiStatus,
+  selectedIds: z.array(zId).max(ADVANCE_SETTLE_SELECTED_MAX),
+  proposedTotal: zMoney,
+  note: z.string().max(500).nullable(),
+  warnings: z.array(zAdvanceSettleWarning),
+});
+export type AdvanceSettleProposal = z.infer<typeof zAdvanceSettleProposal>;

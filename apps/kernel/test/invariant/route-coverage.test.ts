@@ -87,6 +87,8 @@ const PUBLIC: Record<string, string> = {
     "a booking page's event type, its free slots and the booking itself (#1318): public by design, rate limited per IP and per event type; it shows free slots only, nothing of the host's calendar, and books through one command",
   '/b/:slug/go/:target': 'a link-in-bio link: public by design, redirects to the stored target',
   '/b/:slug/img/:file': 'a link-in-bio image: public by design',
+  '/b/:slug/inquiry':
+    'link-in-bio inquiry form submission (#6828): public by design, rate limited per IP and per slug, honeypot, size caps, and required consent; resolves org strictly from the published bio page via SECURITY DEFINER with org_app_on and entitlement gate returning opaque 404',
   '/assets/*': "the SPA's static files",
   '/favicon.svg': "the SPA's icon",
   '/*': 'the SPA shell (index.html) and the security headers on every response; no data',
@@ -153,8 +155,6 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/b/:slug/inquiry':
-    'link-in-bio inquiry form submission (#6828): public by design, rate limited per IP and per slug, honeypot, size caps, and required consent; resolves org strictly from the published bio page via SECURITY DEFINER with org_app_on and entitlement gate returning opaque 404',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

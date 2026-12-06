@@ -286,6 +286,7 @@ export const EXPORT_TABLES = {
   'social.account_snapshot': { from: 'ludy_social.account_snapshot', omit: [] },
   'social.banned_word': { from: 'ludy_social.banned_word', omit: [] },
   'social.bio_click': { from: 'ludy_social.bio_click', omit: [] },
+  'social.bio_inquiry': { from: 'ludy_social.bio_inquiry', omit: [] },
   'social.bio_page': { from: 'ludy_social.bio_page', omit: [] },
   'social.brand_voice': { from: 'ludy_social.brand_voice', omit: [] },
   'social.calendar_note': { from: 'ludy_social.calendar_note', omit: [] },

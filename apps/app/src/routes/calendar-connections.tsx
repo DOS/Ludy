@@ -49,6 +49,7 @@ function ConnectionRow({
   const f = useFormat();
   const disconnect = useMutation(orpc.calendar.disconnect.mutationOptions({ onSuccess: refresh }));
   const writeBack = useMutation(orpc.calendar.setWriteBack.mutationOptions({ onSuccess: refresh }));
+  const writeBackTodos = useMutation(orpc.calendar.setWriteBackTodos.mutationOptions({ onSuccess: refresh }));
   const readEvents = useMutation(orpc.meetings.agenda.setReadEvents.mutationOptions({ onSuccess: refreshAgenda }));
   // Writing appointments: for a member who edits, on a connection that works; a CalDAV one only when it may write (it has no grant to reconnect for).
   const offerWriteBack = offersWriteBack(connection, canEdit);
@@ -89,30 +90,65 @@ function ConnectionRow({
       </div>
       {offerWriteBack &&
         (connection.canWriteBack ? (
-          <div className="mt-1">
-            <label className="flex items-start gap-2 text-xs text-muted-foreground">
-              <Checkbox checked={connection.writeBack} disabled={writeBack.isPending} onCheckedChange={(on) => writeBack.mutate({ connectionId: connection.id, enabled: on === true })} />
-              <span className="font-medium text-foreground">{t('externalWriteBack')}</span>
-            </label>
-            {/* Outside the label, so opening the words never ticks the box. */}
-            <div className="ml-6">
-              <More>
-                <p>{writeBackHint}</p>
-              </More>
+          <>
+            <div className="mt-1">
+              <label className="flex items-start gap-2 text-xs text-muted-foreground max-md:min-h-11 max-md:items-center">
+                <Checkbox checked={connection.writeBack} disabled={writeBack.isPending} onCheckedChange={(on) => writeBack.mutate({ connectionId: connection.id, enabled: on === true })} />
+                <span className="font-medium text-foreground">{t('externalWriteBack')}</span>
+              </label>
+              {/* Outside the label, so opening the words never ticks the box. */}
+              <div className="ml-6">
+                <More>
+                  <p>{writeBackHint}</p>
+                </More>
+              </div>
             </div>
-          </div>
+            <div className="mt-1" data-testid="calendar-todo-write-back-section">
+              <label className="flex items-start gap-2 text-xs text-muted-foreground max-md:min-h-11 max-md:items-center">
+                <Checkbox
+                  checked={connection.writeBackTodos}
+                  disabled={writeBackTodos.isPending}
+                  onCheckedChange={(on) => writeBackTodos.mutate({ connectionId: connection.id, writeBackTodos: on === true })}
+                  data-testid="calendar-write-back-todos"
+                />
+                <span className="font-medium text-foreground">{t('externalWriteBackTodos')}</span>
+              </label>
+              <div className="ml-6">
+                <More>
+                  <p>{t('externalWriteBackTodosHint')}</p>
+                </More>
+                <label className="mt-1 flex items-start gap-2 text-xs text-muted-foreground max-md:min-h-11 max-md:items-center">
+                  <Checkbox
+                    checked={connection.todoWriteBackTitles}
+                    disabled={!connection.writeBackTodos || writeBackTodos.isPending}
+                    onCheckedChange={(on) => writeBackTodos.mutate({ connectionId: connection.id, todoWriteBackTitles: on === true })}
+                    data-testid="calendar-todo-write-back-titles"
+                  />
+                  <span className={connection.writeBackTodos ? 'font-medium text-foreground' : 'font-medium text-muted-foreground'}>{t('externalTodoWriteBackTitles')}</span>
+                </label>
+                <p className="ml-6 text-xs text-subtle-foreground" data-testid="calendar-todo-write-back-disclosure">
+                  {t('externalTodoWriteBackTitlesDisclosure')}
+                </p>
+              </div>
+            </div>
+          </>
         ) : (
           <div className="mt-1 text-xs text-muted-foreground">
             <p className="font-medium text-foreground">{t('externalWriteBack')}</p>
             <More>
               <p>{writeBackHint}</p>
             </More>
-            <Button type="button" variant="outline" size="sm" className="mt-1" onClick={onAllowWriteBack}>
+            <p className="mt-1 font-medium text-foreground">{t('externalWriteBackTodos')}</p>
+            <More>
+              <p>{t('externalWriteBackTodosHint')}</p>
+            </More>
+            <Button type="button" variant="outline" size="sm" className="mt-1 max-md:min-h-11" onClick={onAllowWriteBack}>
               {t('externalAllowWriteBack')}
             </Button>
           </div>
         ))}
       {writeBack.error && <ErrorText>{errorMessage(writeBack.error)}</ErrorText>}
+      {writeBackTodos.error && <ErrorText>{errorMessage(writeBackTodos.error)}</ErrorText>}
       {offerReadEvents &&
         (connection.canReadEvents ? (
           <div className="mt-1">

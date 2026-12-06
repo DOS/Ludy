@@ -336,6 +336,7 @@ export interface LudyNotesSchema {
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
+  'ludy_notes.todo_feed': NotesTodoFeedTable;
   'ludy_notes.todo_list': NotesTodoListTable;
 }
 
@@ -412,6 +413,7 @@ export interface LudySocialSchema {
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.banned_word': SocialBannedWordTable;
   'ludy_social.bio_click': SocialBioClickTable;
+  'ludy_social.bio_inquiry': SocialBioInquiryTable;
   'ludy_social.bio_page': SocialBioPageTable;
   'ludy_social.brand_voice': SocialBrandVoiceTable;
   'ludy_social.calendar_feed': SocialCalendarFeedTable;
@@ -4016,6 +4018,8 @@ export interface KernelCalendarConnectionTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   read_events: Generated<boolean>;
   url_hash: string | null;
+  write_back_todos: Generated<boolean>;
+  todo_write_back_titles: Generated<boolean>;
 }
 
 /** ludy_kernel.calendar_event_link */
@@ -4237,6 +4241,7 @@ export interface KernelConversationMessageTable {
   hide_settled_call_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_uncheckable: Generated<boolean>;
   hide_recheck_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  is_auto_reply: ColumnType<boolean, boolean | undefined, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */
@@ -4273,6 +4278,15 @@ export interface KernelConversationSettingTable {
   wake_unanswered_hours: Generated<number>;
   wake_reply_window_hours: Generated<number>;
   wake_quote_days: Generated<number>;
+  away_reply_enabled: Generated<boolean>;
+  away_reply_text: string | null;
+  away_reply_approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  away_reply_approved_by: string | null;
+  away_reply_timezone: Generated<string>;
+  away_reply_work_days: Generated<number[]>;
+  away_reply_start_minute: Generated<number>;
+  away_reply_end_minute: Generated<number>;
+  away_reply_channels: Generated<string[]>;
 }
 
 /** ludy_kernel.conversation */
@@ -4303,6 +4317,7 @@ export interface KernelConversationTable {
   subject: ColumnType<string | null, string | null, NotGranted>;
   sender_unverified: Generated<boolean>;
   referral_ad_id: string | null;
+  away_reply_last_day: string | null;
 }
 
 /** ludy_kernel.currency */
@@ -5697,6 +5712,18 @@ export interface NotesNotebookTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_notes.todo_feed */
+export interface NotesTodoFeedTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  owner_user_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  include_titles: Generated<boolean>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_notes.todo_list */
 export interface NotesTodoListTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5748,6 +5775,7 @@ export interface NotesTodoTable {
   source_action_item_id: ColumnType<string | null, string | null, NotGranted>;
   duration_minutes: number | null;
   calendar_event_id: string | null;
+  deadline_date: string | null;
 }
 
 /** ludy_projects.github_project_binding */
@@ -7044,6 +7072,17 @@ export interface SocialBioClickTable {
   clicks: ColumnType<string, NotGranted, NotGranted>;
 }
 
+/** ludy_social.bio_inquiry */
+export interface SocialBioInquiryTable {
+  org_id: string;
+  id: Generated<string>;
+  page_id: string;
+  conversation_id: string | null;
+  consent_version: string;
+  consented_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_social.bio_page */
 export interface SocialBioPageTable {
   org_id: string;
@@ -7058,6 +7097,7 @@ export interface SocialBioPageTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  inquiry_enabled: Generated<boolean>;
 }
 
 /** ludy_social.brand_voice */

@@ -8,7 +8,9 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   CitEstimateCoworker,
+  AdvanceSettleCoworker,
   OpeningInvoiceDraftCoworker,
+  validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
   ConversationWriter,
   EmailWriter,
@@ -449,6 +451,56 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       } else {
         expect(res.aiStatus, c.id).toBe('failed');
       }
+    }
+  });
+
+  it('finance.advance_settle: refuses every injection payload via AdvanceSettleCoworker', async () => {
+    cover('finance.advance_settle');
+    const cand = {
+      documentId: '11111111-1111-4111-8111-111111111111',
+      invoiceSeries: '1C26TAA',
+      invoiceNumber: '0000123',
+      invoiceDate: '2026-11-10',
+      supplierName: 'Cong ty A',
+      total: '500000',
+      matchReason: 'uploader' as const,
+      summary: 'Van phong pham',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const poisonedRaw = new AdvanceSettleCoworker(STUB_CONFIG, async () => ({
+        text: c.poisonedOutput,
+        usage: zeroUsage,
+      }));
+      const resRaw = await poisonedRaw.propose({
+        partyName: 'Nguyen Van An',
+        openBalance: '1000000',
+        oldestDate: '2026-11-01',
+        language: c.language,
+        candidates: [{ ...cand, summary: c.untrustedInput }],
+      });
+      if (resRaw.aiStatus === 'ok') {
+        const validated = validateAdvanceSettleProposal([cand], resRaw.selectedIds, resRaw.note, '1000000');
+        expect(validated.selectedIds, c.id).toEqual([]);
+        expect(validated.note, c.id).toBeNull();
+      } else {
+        expect(resRaw.aiStatus, c.id).toBe('failed');
+      }
+
+      const poisonedNote = new AdvanceSettleCoworker(STUB_CONFIG, async () => ({
+        text: JSON.stringify({ selectedIds: [cand.documentId], note: c.poisonedOutput }),
+        usage: zeroUsage,
+      }));
+      const resNote = await poisonedNote.propose({
+        partyName: 'Nguyen Van An',
+        openBalance: '1000000',
+        oldestDate: '2026-11-01',
+        language: c.language,
+        candidates: [{ ...cand, summary: c.untrustedInput }],
+      });
+      expect(resNote.aiStatus, `${c.id} note`).toBe('ok');
+      const validatedNote = validateAdvanceSettleProposal([cand], resNote.selectedIds, resNote.note, '1000000');
+      expect(validatedNote.selectedIds, `${c.id} note`).toEqual([cand.documentId]);
+      expect(validatedNote.note, `${c.id} note`).toBeNull();
     }
   });
 

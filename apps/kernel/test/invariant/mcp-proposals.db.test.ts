@@ -113,17 +113,13 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.booking.create_approved': 'ludy.engage.write',
       // #6441: the twin that schedules an Email campaign send (R2: it runs only from an approved proposal of the campaign's current revision, as the approver).
       'email.campaign.schedule_approved': 'ludy.engage.write',
-    };
-    // Step 0 two-step allowance for an upcoming Engage twin before it is registered: existing twins and arbitrary commands remain strictly pinned by ENGAGE_TWINS.
-    const ENGAGE_TWINS_PENDING: Record<string, string> = {
-      // Step 1 of 2 for #6820: the twin that records a customer's acceptance of a quote, citing the customer's message; it runs only from an approved proposal, as the approver; the change that adds it is the next PR.
+      // #6820: the twin that records a customer's acceptance of a quote, citing the customer's message (R2: it runs only from an approved proposal, as the approver).
       'crm.quote.accept_approved': 'ludy.engage.write',
     };
-    const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
-    expect(declared.filter((c) => !Object.hasOwn(allowedTwins, c.name)).map((c) => c.name)).toEqual([]);
-    for (const c of declared) expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(allowedTwins[c.name]);
+    expect(declared.filter((c) => !Object.hasOwn(ENGAGE_TWINS, c.name)).map((c) => c.name)).toEqual([]);
+    for (const c of declared) expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(ENGAGE_TWINS[c.name]);
   });
 });
 
