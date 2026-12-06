@@ -23,7 +23,7 @@ import { DomainError, Runtime, contentGeneration, fileKey, sha256Hex, type BlobS
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { proposeEnvelopeKycCheck, type SignAi } from '../src/sign-ai.ts';
-import { AiBudget } from '../src/rate-limit.ts';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -213,8 +213,8 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
       name: 'Owner B',
     });
 
-    orgAId = (await createOrg(appDb, { name: 'Org A Slice 14a', ownerUserId: ownerAId })).orgId;
-    orgBId = (await createOrg(appDb, { name: 'Org B Slice 14a', ownerUserId: ownerBId })).orgId;
+    orgAId = (await createOrg(runtime, asOwnerA(), 'Org A Slice 14a')).orgId;
+    orgBId = (await createOrg(runtime, asOwnerB(), 'Org B Slice 14a')).orgId;
 
     const memberAdmin = new pg.Client({ connectionString: adminUrl });
     await memberAdmin.connect();
@@ -425,7 +425,7 @@ suite('eSign Slice 14a: live counter QR status, CCCD QR match, and Vy Vision KYC
     // 5. Vy Vision KYC on PNG attachment via BlobStore: receives image bytes, stores needs_review with masked ID.
     let sawImageBytes = 0;
     const fakeAi: SignAi = {
-      budget: new AiBudget({ maxConcurrentPerOrg: 4, maxPerMinutePerUser: 20 }),
+      budget: new DraftBudget({ perOrgPerMinute: 20, perUserPerMinute: 20 }),
       reader: {
         proposeFields: async () => {
           throw new Error('unused');
