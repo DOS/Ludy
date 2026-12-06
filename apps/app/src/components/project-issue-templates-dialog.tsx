@@ -37,6 +37,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import {
   ISSUE_TYPE_BADGE_VARIANT,
   ISSUE_TYPE_ICON_NAME,
@@ -576,8 +577,8 @@ export function CreateProjectTaskWithTemplateDialog({
   ) => void;
 }) {
   const t = useTranslations('projects');
-  const tt = useTranslations('tasks');
   const tc = useTranslations('common');
+  const rootAssignee = useRootAssigneeLabel();
   const templateSelectId = useId();
   const titleId = useId();
   const bodyId = useId();
@@ -746,7 +747,7 @@ export function CreateProjectTaskWithTemplateDialog({
                 onChange={(e) => setAssignee(e.target.value)}
                 className="w-full [&>select]:min-h-11 md:[&>select]:min-h-9"
               >
-                <NativeSelectOption value="">{tt('rootAssignee')}</NativeSelectOption>
+                <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
                 {seats.map((seat) => (
                   <NativeSelectOption key={seat.id} value={seat.id}>
                     {seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix'))}

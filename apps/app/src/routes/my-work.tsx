@@ -94,6 +94,7 @@ import {
 } from '../lib/my-work.ts';
 import { parseTags, tagCounts } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
+import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 
 const LIST_COLOR_DOT: Record<TodoListColor, string> = {
@@ -601,6 +602,7 @@ function positionTitle(chart: Chart | undefined, id: string | null, root: string
 function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug: string; chart: Chart | undefined; projectsActive: boolean }) {
   const t = useTranslations('myWork');
   const tt = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
   return (
     <li data-testid="my-work-task" className="flex flex-wrap items-center gap-3 px-4 py-2">
@@ -625,7 +627,7 @@ function TaskRow({ task, slug, chart, projectsActive }: { task: MyWorkTask; slug
           {tt('tainted')}
         </Badge>
       )}
-      <span className="text-xs text-subtle-foreground">{positionTitle(chart, task.positionId, tt('rootAssignee'), tt('unknownPosition'))}</span>
+      <span className="text-xs text-subtle-foreground">{positionTitle(chart, task.positionId, rootAssignee, tt('unknownPosition'))}</span>
       {task.steps && task.steps.total > 0 && (
         <TaskChecklistBadge
           steps={task.steps}

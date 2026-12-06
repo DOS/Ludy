@@ -91,6 +91,7 @@ export * from './hr-certificates.ts';
 export * from './hr-employee-documents.ts';
 export * from './hr-recognition-discipline.ts';
 export * from './hr-approval-triage.ts';
+export * from './hr-review-draft.ts';
 export * from './hr-pit-finalization.ts';
 export * from './meter.ts';
 export * from './proofread.ts';

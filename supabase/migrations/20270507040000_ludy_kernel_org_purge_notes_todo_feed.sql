@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Wave 14A Slice 3 (#6752, Refs #6748):
--- Restate ludy_kernel.org_purge verbatim from 20270507020000_ludy_kernel_org_purge_stage13c.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270507130000_ludy_kernel_org_purge_stage13a.sql
 -- adding ludy_notes.todo_feed to v_kernel_first ahead of ludy_notes.link.
 SET LOCAL lock_timeout = '2s';
 
@@ -161,6 +161,12 @@ BEGIN
   DELETE FROM ludy_finance.einvoice_draft d WHERE d.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.einvoice_draft', v_n);
+  DELETE FROM ludy_hr.review_participant rp WHERE rp.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.review_participant', v_n);
+  DELETE FROM ludy_hr.review_cycle rc WHERE rc.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.review_cycle', v_n);
   DELETE FROM ludy_hr.candidate_email_delivery ced WHERE ced.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.candidate_email_delivery', v_n);

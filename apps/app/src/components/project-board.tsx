@@ -47,6 +47,7 @@ import { Empty } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { TASK_STATUSES, taskDueFromDay, type TaskStatus } from '../lib/agents.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import {
   COLUMN_COLOR_DOT_CLASS,
   ISSUE_TYPE_BADGE_VARIANT,
@@ -141,7 +142,7 @@ function QuickAddTask({
   ) => void;
 }) {
   const t = useTranslations('projects');
-  const tt = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const [open, setOpen] = useState(false);
   const [templateId, setTemplateId] = useState('');
   const [title, setTitle] = useState('');
@@ -321,7 +322,7 @@ function QuickAddTask({
             onChange={(e) => setAssignee(e.target.value)}
             className="h-9 w-full text-xs md:h-8"
           >
-            <NativeSelectOption value="">{tt('rootAssignee')}</NativeSelectOption>
+            <NativeSelectOption value="">{rootAssignee}</NativeSelectOption>
             {seats
               .filter((s) => s.status !== 'archived')
               .map((seat) => (
@@ -726,8 +727,9 @@ function TaskMetaBadges({
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
-  const seat = seatDisplay(task.assigneePositionId, seats, tt('rootAssignee'), tt('unknownPosition'));
+  const seat = seatDisplay(task.assigneePositionId, seats, rootAssignee, tt('unknownPosition'));
   const overdue = isTaskOverdue(task);
 
   return (
@@ -1339,6 +1341,7 @@ export function ProjectBoardView({
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
+  const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -1738,7 +1741,7 @@ export function ProjectBoardView({
               )}
               <ul className="divide-y divide-border">
               {displayListRows.map(({ task, isChildRow }, idx) => {
-                const seat = seatDisplay(task.assigneePositionId, seats, tt('rootAssignee'), tt('unknownPosition'));
+                const seat = seatDisplay(task.assigneePositionId, seats, rootAssignee, tt('unknownPosition'));
                 const overdue = isTaskOverdue(task);
                 const peer = listReorderPeers[idx];
                 const prev = peer?.prev;

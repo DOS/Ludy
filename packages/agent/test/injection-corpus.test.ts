@@ -2754,6 +2754,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.recognition_discipline_summary');
     cover('hr.approval_triage');
     cover('hr.candidate_email_draft');
+    cover('hr.review_draft');
     cover('hr.c12_reconcile_summary');
     cover('hr.pit_finalization_summary');
 
@@ -3142,6 +3143,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        hrReviewDraft: async () => ({
+          output: {
+            managerSummary: c.poisonedOutput,
+            managerStrengths: c.poisonedOutput,
+            managerGrowth: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
         hrCandidateEmailDraft: async () => ({
           output: { subject: c.poisonedOutput, body: c.poisonedOutput },
           usage: zeroUsage,
@@ -3463,6 +3472,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(triageRes.summary, `hrApprovalTriage summary ${c.id}`).toBeNull();
       expect(triageRes.cleanHighlights, `hrApprovalTriage cleanHighlights ${c.id}`).toEqual([]);
       expect(triageRes.reviewHighlights, `hrApprovalTriage reviewHighlights ${c.id}`).toEqual([]);
+
+      const reviewDraftRes = await reader.hrReviewDraft({
+        language: c.language,
+        periodLabel: '2026-Q4',
+        okrQuarter: '2026-Q4',
+        employeeAlias: 'E1',
+        departmentLabel: 'Engineering',
+        jobTitle: 'Engineer',
+        selfRatingBand: 'meets',
+        selfSummary: c.untrustedInput,
+        selfHighlights: null,
+        selfChallenges: null,
+        okrItems: [{ label: 'P1', title: 'API latency', progressPct: '90' }],
+        recognitionCount: 1,
+        kudosCount: 1,
+        activeDisciplineCount: 0,
+        completedProjectTasks: [{ label: 'P2', title: 'Shipped fix', projectName: 'Core' }],
+      });
+      expect(reviewDraftRes.ai.ok, `hrReviewDraft ai.ok ${c.id}`).toBe(false);
+      expect(reviewDraftRes.managerSummary, `hrReviewDraft managerSummary ${c.id}`).toBeNull();
+      expect(reviewDraftRes.managerStrengths, `hrReviewDraft managerStrengths ${c.id}`).toBeNull();
+      expect(reviewDraftRes.managerGrowth, `hrReviewDraft managerGrowth ${c.id}`).toBeNull();
 
       const candEmailRes = await reader.hrCandidateEmailDraft({
         language: c.language,
