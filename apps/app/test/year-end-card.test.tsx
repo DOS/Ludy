@@ -131,7 +131,7 @@ describe('the year-end checklist card', () => {
     const partyHref = hrefs(onlyEn).find((h) => h.includes('report=parties'));
     expect(partyHref).toBeDefined();
     expect(partyHref).toContain('/o/demo/ledger?');
-    expect(partyHref).toContain('period=2026');
+    expect(partyHref).toContain('period=%222026%22');
     expect(onlyEn).toMatch(/<a [^>]*href="[^"]*report=parties[^"]*"[^>]*class="[^"]*min-h-11[^"]*"/);
 
     const mixedEn = await render(withBalances({ count: 4, partyless: 1 }), NONE('off'), 'en');
