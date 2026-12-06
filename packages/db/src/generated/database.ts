@@ -1768,6 +1768,8 @@ export interface FinanceFixedAssetTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   regime: ColumnType<string, string | undefined, NotGranted>;
   chart_version: ColumnType<string, string | undefined, NotGranted>;
+  brought_forward_amount: ColumnType<string, string | undefined, NotGranted>;
+  brought_forward_months: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_finance.household_expense_group_map */
@@ -2369,6 +2371,7 @@ export interface FinanceStockMoveTable {
   crm_order_id: ColumnType<string | null, string | null, NotGranted>;
   crm_order_line_no: ColumnType<number | null, number | null, NotGranted>;
   return_of_move_id: ColumnType<string | null, string | null, NotGranted>;
+  is_opening: ColumnType<boolean, boolean | undefined, NotGranted>;
 }
 
 /** ludy_finance.stock_period_item */
