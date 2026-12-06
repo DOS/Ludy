@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745):
-// verifies Slices 1 through 13 coverage, 6 SME starters, 19 Vy features, bilingual group/visual parity, and DESIGN.md visual/copy rules.
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870):
+// verifies Slices 1 through 13 coverage, 36-bank automatic deposit VietQR (#6757), 6 SME starters, 19 Vy features, bilingual group/visual parity, and DESIGN.md visual/copy rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,8 +9,8 @@ import { esignVi } from '../src/content/esign-vi';
 
 const WEB_SRC = join(import.meta.dirname, '..', 'src');
 
-describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #6745)', () => {
-  it('covers Slices 1 through 13 capabilities, 6 SME starters, 19 Vy features and lean nav in both Vietnamese and English', () => {
+describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870)', () => {
+  it('covers Slices 1 through 13 capabilities, 36-bank automatic VietQR (#6757), 6 SME starters, 19 Vy features and lean nav in both Vietnamese and English', () => {
     const viText = JSON.stringify(esignVi);
     const enText = JSON.stringify(esignEn);
 
@@ -40,6 +40,17 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       'Zalo OA',
       'quét mã QR',
       'VietQR',
+      'QRIBFTTA',
+      '36 ngân hàng',
+      '1589/NHNN-TT',
+      'VN_BANK_BINS',
+      'CRC-16/CCITT-FALSE',
+      'freeze_envelope_deposit_snapshot',
+      'jsQR',
+      '14 ngân hàng',
+      'v0.3.21',
+      'v0.3.22',
+      'v12',
       'CK-',
       'zero escrow',
       '19 tính năng',
@@ -120,6 +131,17 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       'Zalo OA',
       'QR scan-to-sign',
       'VietQR',
+      'QRIBFTTA',
+      '36 Vietnamese banks',
+      '1589/NHNN-TT',
+      'VN_BANK_BINS',
+      'CRC-16/CCITT-FALSE',
+      'freeze_envelope_deposit_snapshot',
+      'jsQR',
+      '14 excluded banks',
+      'v0.3.21',
+      'v0.3.22',
+      'v12',
       'CK-',
       'zero escrow',
       '19 metered',
