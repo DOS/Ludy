@@ -37,7 +37,7 @@ const LABEL: Record<YearEndKey, string> = {
   balances: 'Customer, supplier, unearned revenue and advance balances that sit on the unusual side at the year end and need a person to look at them',
   depreciation: 'Fixed assets and prepaid costs not yet entered in the register (purchase lines booked to an asset account), or their depreciation and allocation not posted for the months that have ended',
   stock_count: 'The stock count at the year end has not been confirmed',
-  closing_entry: 'The year-closing entry to the result account has not been made',
+  closing_entry: 'The year-closing entry to the result account has not been made, or an entry was posted into the year after it was made, so it has to be reversed and made again',
   months_locked: 'The period lock does not cover the whole year',
   statements: 'The annual financial statements are not marked as filed',
   cit: 'The annual corporate income tax finalization is not marked as filed',

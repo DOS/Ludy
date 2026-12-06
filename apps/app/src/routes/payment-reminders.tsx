@@ -303,8 +303,8 @@ export function DraftCard({
   );
 }
 
-// The transfer note the mail asks the customer to write with the account (#6709), and the VietQR picture of the transfer when the chosen account can have one. The picture is dormant until an account records its
-// bank and the bank has a verified NAPAS BIN: until then `qr` is null and only the note shows.
+// The transfer note the mail asks the customer to write with the account (#6709), and the VietQR picture of the transfer when the chosen account can have one. The picture shows when the account's bank is recorded
+// and has a verified NAPAS BIN (`VN_BANK_BINS`); otherwise `qr` is null and only the note shows.
 function TransferNote({ draft, payToId }: { draft: PaymentReminderDraft; payToId: string | null }) {
   const t = useTranslations('paymentReminders');
   const chosen = draft.payTo.find((p) => p.id === payToId);

@@ -1187,6 +1187,15 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
               <dd className="tabular-nums" data-testid="household-cnkd-withheld">
                 {f.money(data.withheld.total)}
               </dd>
+              {data.exempt && data.exempt !== '0' && (
+                <>
+                  <dt className="text-subtle-foreground">{t('cnkdExempt')}</dt>
+                  <dd className="tabular-nums" data-testid="household-cnkd-exempt">
+                    {f.money(data.exempt)}
+                    {provisional}
+                  </dd>
+                </>
+              )}
               <dt className="font-medium text-foreground">{t('cnkdDue')}</dt>
               <dd className="font-medium tabular-nums" data-testid="household-cnkd-due">
                 {data.due === null ? t('cnkdDuePending') : f.money(data.due)}
@@ -1204,7 +1213,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             </dl>
           )}
           <VatCutNotes cut={data.vatCut} prefix="household-cnkd" mark={provisional} />
-          <YearToDateNotes ytd={data.yearToDate} prefix="household-cnkd-ytd" mark={provisional} withPit trades={trades} picked={deductionTrade} onPick={setDeductionTrade} />
+          <YearToDateNotes ytd={data.yearToDate} prefix="household-cnkd-ytd" mark={provisional} withPit separatePitCut trades={trades} picked={deductionTrade} onPick={setDeductionTrade} />
           <p className="mt-3 text-xs text-muted-foreground">{t('cnkdWithheldHint')}</p>
           {data.withheld.settlements.length > 0 && (
             <ul className="mt-1 list-disc pl-5 text-sm">
@@ -1254,7 +1263,25 @@ function VatCutNotes({ cut, prefix, mark }: { cut: HouseholdVatCut; prefix: stri
 
 // The yearly rule under the totals of a book (#3710 slice 3): tax is on the year-to-date revenue, nothing is owed up to the threshold, VAT is on all revenue above it and PIT only on the part above it. With several
 // trades the household picks the trade that takes the deduction; until it does the PIT is held back (`payable` is null) and nothing is guessed. The income method (S2b) has no PIT and asks no deduction.
-function YearToDateNotes({ ytd, prefix, mark, withPit, trades, picked, onPick }: { ytd: HouseholdYearToDate; prefix: string; mark: ReactNode; withPit: boolean; trades: readonly string[]; picked: string; onPick: (trade: string) => void }) {
+function YearToDateNotes({
+  ytd,
+  prefix,
+  mark,
+  withPit,
+  separatePitCut = false,
+  trades,
+  picked,
+  onPick,
+}: {
+  ytd: HouseholdYearToDate;
+  prefix: string;
+  mark: ReactNode;
+  withPit: boolean;
+  separatePitCut?: boolean;
+  trades: readonly string[];
+  picked: string;
+  onPick: (trade: string) => void;
+}) {
   const t = useTranslations('household');
   const f = useFormat();
   const pay = ytd.payable;
@@ -1316,16 +1343,16 @@ function YearToDateNotes({ ytd, prefix, mark, withPit, trades, picked, onPick }:
           )}
           {withPit && (
             <>
-              <dt className="text-subtle-foreground">{t('ytdPitPayable')}</dt>
+              <dt className="text-subtle-foreground">{t(separatePitCut ? 'ytdPitPayableCnkd' : 'ytdPitPayable')}</dt>
               <dd className="tabular-nums" data-testid={`${prefix}-pit`}>
-                {f.money(pay.pit)}
+                {f.money(separatePitCut ? pay.pitBefore : pay.pit)}
                 {mark}
               </dd>
             </>
           )}
           {withPit && ytd.pitCut && (ytd.pitCut.applied || !isZeroAmount(pay.pitCut)) && (
             <>
-              <dt className="text-subtle-foreground">{t('ytdPitCut', { percent: ytd.pitCut.percent })}</dt>
+              <dt className="text-subtle-foreground">{t(separatePitCut ? 'ytdPitCutSeparate' : 'ytdPitCut', { percent: ytd.pitCut.percent })}</dt>
               <dd className="tabular-nums" data-testid={`${prefix}-pitcut`}>
                 {f.money(pay.pitCut)}
                 {mark}

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vietnamese copy of the Ludy eSign page (/esign). esign-en.ts mirrors this shape. Covers v0.3.18 (Slices 1-7b-2 +
-// lean nav F7 live on pilot), Slices 7c-1/7c-2/7c-4/7c-5 + Wave 4A E2E on main (awaiting v* tag deploy to pilot), and
-// Slice 7c-3 landed on dev (awaiting dev -> main promotion); live public CA credentials (#62), Decree 337/2025 VNeID/C06
-// (Slice 6e) and dynamic NAPAS bank registry (#2535) stay under "soon".
+// Vietnamese copy of the Ludy eSign page (/esign). esign-en.ts mirrors this shape. Covers v0.3.20 (Slices 1-12a live
+// on pilot) and Slices 12b-13 on dev / Batch 10 (awaiting promotion and v* tag deploy to pilot); live public CA
+// credentials (#62), Decree 337/2025 VNeID/C06 (Slice 6e) and dynamic NAPAS bank registry (#2535) stay under "soon".
 // Company names, amounts and document numbers are example data and stay the same in both languages where they are names.
 import type { EsignComparisonCopy } from '../components/apps/esign-comparison';
 import type { AppPageCopy } from './app-page';
@@ -20,37 +19,37 @@ export const esignVi = {
   ogTitle: 'Ký PDF, .docx tự điền 2 chiều, công thức VAT, VietQR động, Hỏi Đáp điều khoản và xuất ZIP kiểm toán qua Zalo hoặc QR.',
   crumbLabel: 'Đường dẫn',
   hero: {
-    title: 'Ký PDF và mẫu Word (.docx) 2 chiều qua Zalo, QR, với công thức VAT, VietQR động và ZIP kiểm toán.',
-    lead: `Tải PDF hay Word (.docx), tiếp nhận biểu mẫu tự điền 2 chiều trên cổng công khai kèm tối đa 1 người ký đối ứng nội bộ cố định, dùng bộ mẫu 1-5 tài liệu điền biến từ Ludy CRM, ô điều kiện và công thức decimal.js hoặc chuyển từ Engage, Cuộc họp, Dự án, Nhân sự, với 16 gợi ý tuỳ chọn từ ${N.gm}. Gửi link Zalo OA, quét mã QR, thu VietQR theo công thức sau ký, xuất gói ZIP kiểm toán theo quý và tra cứu toàn văn từng trang.`,
+    title: 'Ký PDF, Word (.docx) bảng báo giá đa dòng, gửi hàng loạt và thương hiệu riêng qua Zalo/QR.',
+    lead: `Bắt đầu từ 6 mẫu hợp đồng SME Việt Nam (gồm Hợp đồng thuê văn phòng - nhà ở) cài 1 chạm sẵn vai trò và ô ký, tải PDF hay Word (.docx) có bảng báo giá đa dòng items.* và biến trộn từ Ludy CRM, gửi hàng loạt CSV/TSV/XLSX & CRM (<= 200 người nhận/lô), duyệt nội bộ trước khi gửi, tùy chỉnh thương hiệu tổ chức, tự động nhắc ký và gia hạn không cần hủy hồ sơ, với 19 gợi ý tùy chọn từ ${N.gm}. Ký mượt trên điện thoại 375px qua Zalo OA 3 chế độ hoặc QR, thu VietQR theo công thức sau ký, so sánh redline từng từ và xuất ZIP kiểm toán theo quý.`,
     primary: 'Dùng thử miễn phí',
     secondary: 'Tự host miễn phí',
     note: 'Chạy sẵn trên Ludy Cloud hoặc tự host AGPL-3.0 với cấu hình SME không cần AI (tổ chức một thành viên chỉ cần bật eSign một lần trong Cài đặt).',
   },
   how: {
-    title: 'Bốn bước từ mẫu điền biến 2 chiều đến niêm phong, tiền về và gói kiểm toán',
+    title: 'Bốn bước từ 6 mẫu SME, bảng .docx đa dòng đến duyệt nội bộ, ký 375px và gói kiểm toán',
     lead: 'Dùng bộ mặc định cho SME không cần cấu hình AI trên Ludy Cloud hoặc Docker Compose (tổ chức một mình chỉ cần bật ứng dụng eSign một lần), không cần khoá trả phí từ bên thứ ba.',
     steps: [
       {
-        name: 'Chuẩn bị & tiếp nhận 2 chiều',
-        body: `Tải PDF hay .docx (tối đa 10 MB, chuyển sang PDF A4 dùng phông Be Vietnam Pro và chặn Track Changes), tạo bộ mẫu 1-5 tệp, điền biến {{var_key}} từng hồ sơ từ Ludy CRM/đơn hàng hoặc mở tiếp nhận công khai 2 chiều (/-/sign/d#, /-/sign/p/<orgSlug>) cho đối tác tự điền biến và nối tối đa 1 người ký đối ứng nội bộ cố định (${N.gm} hỗ trợ gợi ý khi bật AI).`,
+        name: 'Chuẩn bị, 6 mẫu SME & bảng .docx',
+        body: `Chọn 1 trong 6 mẫu SME Việt Nam cài 1 chạm sẵn vai trò/ô ký (hoặc điền trước từ 1 câu mô tả cùng ${N.gm}), tải PDF hay .docx (tối đa 10 MB, chuyển sang PDF A4 dùng phông Be Vietnam Pro và chặn Track Changes) hỗ trợ biến {{var_key}} và bảng báo giá lặp dòng items.* tới 100 dòng từ Ludy CRM/đơn hàng, tạo bộ mẫu 1-5 tệp hoặc mở tiếp nhận công khai 2 chiều (/-/sign/d#, /-/sign/p/<orgSlug>) kèm tối đa 1 người ký đối ứng nội bộ cố định.`,
         outcome: 'Hồ sơ sẵn sàng',
         tone: 'neutral',
       },
       {
-        name: 'Đặt ô, điều kiện & rà sổ tay',
-        body: `Đặt 11 loại ô (gồm Số tiền và Công thức tự tính), cài điều kiện hiển thị và công thức decimal.js từ mẫu nhanh SME hay nhờ ${N.gm} gợi ý quy tắc (sign.logic_suggest), rà chéo bộ 2-5 PDF và rà 6 quy tắc sổ tay SME.`,
-        outcome: 'Đề xuất, người tự duyệt',
+        name: 'Đặt ô, duyệt nội bộ & rà sổ tay',
+        body: `Đặt 11 loại ô (gồm Số tiền và Công thức tự tính), cài điều kiện hiển thị và công thức decimal.js từ mẫu nhanh SME hay nhờ ${N.gm} gợi ý quy tắc (sign.logic_suggest), rà chéo bộ 2-5 PDF, rà 6 quy tắc sổ tay SME và chạy quy trình duyệt nội bộ tuần tự/song song trước khi gửi (sign.approval_brief).`,
+        outcome: 'Duyệt nội bộ & sẵn gửi',
         tone: 'accent',
       },
       {
-        name: 'Gửi ký, hỏi đáp & ký đối ứng',
-        body: 'Ký song song hoặc tuần tự qua link Zalo sau dấu #, Hộp thư Zalo OA 48h, quét mã QR sang điện thoại hay tại quầy, hoặc tự phục vụ qua link trực tiếp; khi bật xác thực OTP email (hồ sơ từ xa không mật), đối tác xác thực OTP rồi gửi Hỏi & Đáp theo điều khoản (sign.negotiation_assist) hoặc đội ngũ mở bản sửa đổi từ hồ sơ đang chạy, và người ký đối ứng bấm ký ngay từ màn hình Hôm nay.',
-        outcome: 'Đã gửi & đối ứng',
+        name: 'Gửi lô, thương hiệu riêng & nhắc ký',
+        body: `Gửi đơn lẻ hoặc gửi hàng loạt CSV/TSV/XLSX & CRM (<= 200 người nhận/lô, > 25 buộc MFA aal2, sign.bulk_list_check) kèm logo, màu nhấn, chân trang thương hiệu riêng và lời mời soạn sẵn (sign.invite_draft); chạy lịch tự động nhắc ký, gia hạn thời hạn ký 1 chạm không cần hủy hồ sơ, nhắn Zalo OA 3 chế độ (mời ký, nhắc ký, báo hoàn tất), quét mã QR, Hỏi & Đáp điều khoản khi xác thực OTP email (sign.negotiation_assist) và ký mượt trên điện thoại 375px.`,
+        outcome: 'Đã gửi & ký 375px',
         tone: 'ok',
       },
       {
-        name: 'Niêm phong, VietQR động & ZIP kiểm toán',
-        body: 'Đóng phẳng chữ ký, con dấu và chứng nhận; mở thẻ VietQR tính theo tỷ lệ % trên ô công thức sau ký từ xa và cầu nối 1 chạm sang nháp hoá đơn Tài chính hay CRM (trừ hồ sơ mật); lập chỉ mục toàn văn từng trang, nối chuỗi gia hạn/phụ lục/thanh lý 1 chạm từ hợp đồng đã ký (tự gỡ nhắc hạn cũ) và xuất gói ZIP kiểm toán theo quý.',
+        name: 'Niêm phong, redline, VietQR & ZIP',
+        body: 'Đóng phẳng chữ ký, con dấu và chứng nhận; mở thẻ VietQR tính theo tỷ lệ % trên ô công thức sau ký từ xa và cầu nối 1 chạm sang nháp hoá đơn Tài chính hay CRM (trừ hồ sơ mật); so sánh redline từng từ song song/gộp dòng với bản trước, lập chỉ mục toàn văn từng trang, nối chuỗi gia hạn/phụ lục/thanh lý 1 chạm và xuất gói ZIP kiểm toán theo quý.',
         outcome: 'Niêm phong & kiểm toán',
         tone: 'ok',
       },
@@ -62,15 +61,16 @@ export const esignVi = {
     items: [
       {
         id: 'mau-tai-lieu-va-soan-thao',
-        title: 'Biến Word (.docx) 1 chiều CRM & 2 chiều công khai, bộ mẫu 1-5 tệp và ô điều kiện',
-        lead: 'Bắt đầu từ PDF, mẫu Word (.docx) điền biến từ Ludy CRM hoặc cho đối tác tự điền trên cổng công khai kèm người ký đối ứng nội bộ, bộ mẫu 1-5 tệp hay 5 mẫu hợp đồng Việt Nam, luôn qua hộp cát không ra mạng.',
+        title: '6 mẫu SME, bảng .docx đa dòng items.*, gửi hàng loạt, duyệt nội bộ & ô công thức',
+        lead: 'Bắt đầu từ 6 mẫu hợp đồng SME Việt Nam cài 1 chạm sẵn vai trò và ô ký, mẫu Word (.docx) hỗ trợ biến trộn CRM, bảng báo giá đa dòng items.* và tiếp nhận 2 chiều công khai, gửi hàng loạt CSV/XLSX & CRM, duyệt nội bộ trước khi gửi và bộ mẫu 1-5 tệp trong hộp cát không ra mạng.',
         points: [
           'Hộp cát thuần JS không ra mạng chuyển tệp Word (.docx tối đa 10 MB) thành PDF A4 chuẩn dấu tiếng Việt với bộ phông Be Vietnam Pro nhúng sẵn để xem trước và ký (không dùng LibreOffice hay phần mềm ngoài; bản niêm phong luôn là PDF, nên kiểm tra bản xem trước PDF trước khi gửi nếu tệp gốc có ảnh, đầu trang hoặc bảng phức tạp), từ chối tệp còn Track Changes chưa chấp nhận, văn bản ẩn, tệp .doc cũ hay PDF mã hoá/script, đồng thời tách lưu trữ khỏi luồng OCR hoá đơn Ludy Tài chính',
-          `Biến trộn trên mẫu Word (.docx) 1-by-1 từ Ludy CRM & tiếp nhận công khai 2 chiều: tự tách tối đa 40 biến {{var_key}} ngay cả khi Word chia thẻ qua nhiều đoạn XML, điền sẵn từng hồ sơ từ khách hàng, công ty hoặc đơn bán hàng trong Ludy CRM (hoặc nhập tay hoàn toàn khi tắt CRM/AI), tuỳ chọn nhờ ${N.gm} gợi ý (sign.template_prefill), vô hiệu hoá ký tự {{ / }} chống chèn thẻ giả; đồng thời hỗ trợ mẫu .docx 1 tài liệu nhận biến trực tiếp trên /-/sign/d# hoặc /-/sign/p/<orgSlug> kèm chọn trước tối đa 1 người ký đối ứng nội bộ cố định theo lượt tuần tự và nút Ký đối ứng ngay trên Hôm nay (không dùng để gửi trộn CSV hàng loạt)`,
+          `Biến trộn trên mẫu Word (.docx), bảng báo giá đa dòng items.* & tiếp nhận công khai 2 chiều: tự tách tối đa 40 biến {{var_key}} ngay cả khi Word chia thẻ qua nhiều đoạn XML, hỗ trợ bảng báo giá lặp dòng động items.* (tối đa 100 dòng) tự tính tổng tiền và VAT bằng decimal.js chuẩn máy chủ điền tự động từ Báo giá hoặc Đơn bán hàng Ludy CRM (hoặc nhập tay hoàn toàn khi tắt CRM/AI), tuỳ chọn nhờ ${N.gm} gợi ý (sign.template_prefill), vô hiệu hoá ký tự {{ / }} chống chèn thẻ giả; đồng thời hỗ trợ mẫu .docx 1 tài liệu nhận biến trực tiếp trên /-/sign/d# hoặc /-/sign/p/<orgSlug> kèm chọn trước tối đa 1 người ký đối ứng nội bộ cố định và nút Ký đối ứng ngay trên Hôm nay`,
+          `Gửi hàng loạt từ 1 mẫu (CSV/TSV/XLSX & CRM) và duyệt nội bộ trước khi gửi: tải danh sách CSV/TSV/XLSX (chặn macro/công thức) hoặc chọn khách hàng CRM gửi tối đa <= 200 người nhận/lô và <= 1.000 người nhận/24 giờ (> 25 người nhận yêu cầu xác thực MFA aal2 gần nhất), theo dõi tiến độ trực tiếp, xuất bảng kê CSV an toàn công thức (csvCell) kèm gợi ý ghép cột từ ${N.gm} (sign.bulk_list_check); hỗ trợ luồng duyệt nội bộ tuần tự hoặc song song (all/any) ngay trên thẻ Phê duyệt (Approvals) trước khi phát hành kèm tóm tắt sẵn sàng từ ${N.gm} (sign.approval_brief)`,
           'Bộ mẫu và hồ sơ ký nhiều tài liệu (1-5 PDF hoặc .docx trong giới hạn tổng 25 MiB và 200 trang): lưu sẵn bộ tài liệu dùng lại (ví dụ Hợp đồng chính + Phụ lục báo giá + NDA), thêm, gỡ, sắp xếp thứ tự và đặt ô theo từng tệp một lần rồi khởi tạo đồng bộ thành hồ sơ ký; người ký chỉ xác nhận đồng ý 1 lần cho cả bộ; với bộ từ 2-5 PDF, hệ thống xuất một PDF niêm phong kèm mục lục, chứng chỉ SHA-256 liệt kê phạm vi trang từng tệp và kiểm tra phụ lục thiếu ô ký, còn đồng nghiệp AI đề xuất rà lệch tổng tiền, ngày hay tên pháp nhân kèm trích dẫn trang (sign.packet_consistency) để người gửi tự đối chiếu',
-          'Soạn hợp đồng mẫu tiếng Việt và song ngữ ngoại tuyến (NDA 2 chiều, Hợp đồng dịch vụ, Biên bản nghiệm thu, Biên bản thanh lý, Hợp đồng cộng tác viên) xuất PDF khổ A4 kèm sẵn thẻ {{signature, r1}}, {{date, r1}}, tuỳ chọn nhờ đồng nghiệp AI soạn thêm điều khoản ở dạng Đề xuất',
+          `Bộ 6 mẫu hợp đồng SME Việt Nam cài 1 chạm (Hợp đồng dịch vụ, Hợp đồng thuê văn phòng - nhà ở theo Bộ luật Dân sự 2015, NDA 2 chiều, Biên bản nghiệm thu, Biên bản thanh lý, Hợp đồng cộng tác viên) xuất PDF khổ A4 kèm sẵn vai trò và 6 ô ký đặt sẵn ({{signature, r1}}, {{date, r1}}), hỗ trợ ${N.gm} điền sẵn nội dung từ 1 câu mô tả ngắn hoặc soạn thêm điều khoản ở dạng Đề xuất (chạy hoàn toàn ngoại tuyến khi tắt AI)`,
           'Thư viện mẫu tài liệu dùng lại (gộp cùng Hồ sơ ký trong 1 màn hình theo tab, đưa Xác minh tệp lên thanh tác vụ và Cài đặt vào Cài đặt > Kết nối) với ba vai trò Người ký, Người duyệt và Nhận bản sao (CC), tự động nhận diện thẻ văn bản {{signature, r1}}, {{date, r1}}, {{text, r1}}, {{dropdown, r1, ...}} trong hộp cát ngay cả khi tắt AI (liên kết trực tiếp 1 người và luồng 2 chiều kèm người ký đối ứng cố định cho mẫu 1 tài liệu)',
-          'Trình xem PDF thuần JavaScript (không dùng tệp .wasm) hỗ trợ 11 loại ô (Chữ ký, Ký nháy, Con dấu công ty hoặc chức danh, Ngày ký, Họ tên / Chức danh, Số tiền / Số lượng, Công thức tự tính, Ô tích, Danh sách chọn, Lựa chọn đơn tối đa 50 phương án, Tệp đính kèm), chữ ký và con dấu lưu sẵn cùng nút Ký nháy tất cả các trang một chạm, kèm so sánh bản sửa đổi v1 và v2 theo từng trang ngoại tuyến hoặc qua gợi ý rủi ro tuỳ chọn từ đồng nghiệp AI',
+          'Trình xem PDF thuần JavaScript (không dùng tệp .wasm) hỗ trợ 11 loại ô (Chữ ký, Ký nháy, Con dấu công ty hoặc chức danh, Ngày ký, Họ tên / Chức danh, Số tiền / Số lượng, Công thức tự tính, Ô tích, Danh sách chọn, Lựa chọn đơn tối đa 50 phương án, Tệp đính kèm), chữ ký và con dấu lưu sẵn cùng nút Ký nháy tất cả các trang một chạm, kèm so sánh redline trực quan từng từ (gộp dòng và 2 cột song song) với bộ lọc thay đổi trọng yếu về tiền, ngày, điều khoản và nút So sánh với bản trước 1 chạm trên các bản sửa đổi, gia hạn hay phụ lục',
           `Ô hiển thị theo điều kiện & công thức decimal.js kiểm tra tại máy chủ: gán fieldKey cho ô và cài tối đa 10 điều kiện all/any theo ô tích, danh sách hay số tiền (cấm ẩn Chữ ký, Con dấu và Ký nháy; ô đang ẩn được bỏ qua khi kiểm tra bắt buộc, không đóng dấu lên PDF và bị xoá sạch kể cả tệp đính kèm khi nộp); ô Công thức tự tính chạy bộ phân tích đệ quy thuần tuý không dùng eval với ROUND, MIN, MAX, SUM, IF, VAT, +, -, *, / (tối đa 16 tầng, 64 nút AST, chuỗi số tối đa 64 ký tự và trần tràn số 1e21), tự tính lại tại máy chủ bỏ qua giá trị trình duyệt gửi lên, đối chiếu concurrency dependencyHash, giữ kín phụ thuộc trước khi xác thực OTP email, có sẵn mẫu nhanh SME khi tắt AI và gợi ý tuỳ chọn ${N.gm} (sign.logic_suggest) chờ người duyệt mới lưu`,
         ],
       },
@@ -80,7 +80,7 @@ export const esignVi = {
         lead: 'Hợp đồng phát sinh ở đâu thì khởi tạo, gửi tin nhắn Zalo OA, thu đặt cọc VietQR theo công thức và chuyển bước sang nháp hoá đơn hay CRM ngay trên luồng đó, giữ nguyên ranh giới phân quyền của từng phân hệ.',
         points: [
           'Chuyển một chạm từ báo giá hoặc đơn bán hàng Ludy Engage (bản nháp, đã gửi hoặc đã chấp nhận còn hạn): xuất PDF kèm biến, điền sẵn người mua, hiện trạng thái đã ký tại báo giá/đơn hàng và mở thẻ Cầu nối Sau niêm phong (PostSealBridgeCard, sign.post_seal_draft) cho người dùng tự bấm xác nhận sang nháp hoá đơn Ludy Tài chính (trừ hồ sơ nhân sự và biên bản họp) hoặc cập nhật báo giá/đơn hàng Ludy CRM',
-          'Chèn link ký vào Hộp thư Zalo OA của Ludy Engage: với các hồ sơ không mật, chọn người nhận đang chờ ký và hội thoại Zalo OA trực tiếp trong cửa sổ trả lời 48 giờ để tạo sẵn lời nhắn tiếng Việt (không dùng AI, không bắt buộc gửi tin mẫu ZNS); nhân viên đọc lại và tự bấm Gửi (khi đã gửi qua Zalo OA, nội dung tin nhắn kèm link được lưu trong lịch sử hội thoại Engage)',
+          `Hộp thư Zalo OA 3 chế độ trong Ludy Engage (invite, remind, completed): với hồ sơ không mật, chọn người nhận và hội thoại Zalo OA trực tiếp trong cửa sổ 48 giờ để soạn sẵn lời mời ký (invite), lời nhắc ký có gợi ý ${N.gm} Smart Remind (remind) hoặc thông báo hoàn tất đã niêm phong (completed, không kèm đường dẫn tải PDF riêng tư và tự động ẩn trên hợp đồng lao động cũng như biên bản họp); nhân viên đọc lại và tự bấm Gửi mà không bắt buộc trả phí tin mẫu ZNS`,
           'Đặt cọc VietQR cố định hoặc theo công thức động sau ký và khớp sao kê Ludy Tài chính: cấu hình tài khoản ngân hàng nhận tiền mặc định (có thể tải ảnh VietQR PNG <= 256 KB, hoặc chọn riêng 1 ô công thức decimal.js cùng tỷ lệ % đặt cọc từ 1 đến 100 trước khi gửi để máy chủ tự tính số tiền cọc = giá trị ô x tỷ lệ / 100 đúng lúc người ký cuối hoàn tất; nếu không tải ảnh và ngân hàng chưa có mã NAPAS BIN xác thực trong danh mục, khách thấy thẻ sao chép số tài khoản, số tiền và mã nội dung CK-... để chuyển khoản thủ công), đóng băng bất biến tài khoản thụ hưởng ngay lúc gửi; sau khi ký từ xa xong (không hiện khi ký tại quầy hay ?in_person=1), thẻ đặt cọc hiển thị không chặn việc ký (không giữ hộ hay trung gian thanh toán, zero escrow) và Ludy Tài chính gợi ý dòng khớp trên sao kê để kế toán xác nhận',
           'Chuyển từ biên bản cuộc họp đã chia sẻ trong Ludy Cộng tác (Ký xác nhận qua eSign): dựng PDF biên bản A4, điền sẵn người dự họp và giữ chặt quyền đọc riêng của cuộc họp (người không được chia sẻ luôn nhận mã 404, kể cả chủ sở hữu hay quản trị viên nếu cuộc họp chỉ chia sẻ cho người dự)',
           'Chuyển từ dự án không riêng tư trong Ludy Dự án (Lập biên bản nghiệm thu): điền bảng đầu việc đã xong ngay cả khi tắt AI hoặc nhờ đồng nghiệp AI tóm tắt bàn giao; khi nghiệm thu đã niêm phong, bấm một chạm để mở sẵn bản nháp hoá đơn bán ra bên Ludy Tài chính cho người duyệt số tiền',
@@ -89,14 +89,15 @@ export const esignVi = {
       },
       {
         id: 'ky-qua-zalo-truc-tiep-va-tai-quay',
-        title: 'Link Zalo sau #, QR ký điện thoại, tiếp nhận 2 chiều & Hỏi Đáp điều khoản',
-        lead: 'Người nhận mở trên điện thoại từ 360px trở lên để tự điền biến mẫu, đặt câu hỏi ngay trên điều khoản, ký, đóng dấu, tải tệp đính kèm hoặc bấm phê duyệt, không cần tài khoản hay vượt CAPTCHA.',
+        title: 'Thương hiệu riêng, thanh ký di động 375px, QR, tiếp nhận 2 chiều & Hỏi Đáp',
+        lead: 'Trang ký công khai mang logo, màu nhấn và chân trang riêng của tổ chức; người nhận mở trên điện thoại từ 375px với thanh tiến độ dính đáy (Trường tiếp theo -> Hoàn tất ký) và khung ký ngón tay bottom-sheet, không cần tài khoản hay vượt CAPTCHA.',
         points: [
+          `Thương hiệu tổ chức riêng & soạn lời mời ký: cấu hình logo tổ chức, màu nhấn đạt chuẩn tương phản, lời chào và chân trang email riêng kèm khung xem trước trực tiếp cho toàn bộ trang ký công khai (/-/sign, /-/sign/d, /-/sign/p/<orgSlug>) và email giao dịch, kết hợp ${N.gm} gợi ý nội dung lời mời (sign.invite_draft) chờ người gửi bấm Áp dụng`,
           'Mã mở liên kết ký 32 byte đặt sau dấu # (/-/sign#<token>): bảng mã ký eSign chỉ lưu mã băm SHA-256 (riêng tin nhắn đã gửi qua Hộp thư Zalo OA được lưu trong lịch sử hội thoại Engage), trình duyệt xoá dấu # khỏi thanh địa chỉ khi tải xong, luôn gắn header Referrer-Policy: no-referrer, không gắn CAPTCHA và giữ kín tệp PDF với lượt sau trong chế độ ký tuần tự',
           'Quét mã QR chuyển sang điện thoại hoặc ký tại quầy: tạo mã QR SVG trực tiếp trong bộ nhớ trình duyệt (không gửi liên kết ra máy chủ ngoài); người ký trên máy tính bấm lấy mã QR để ký bằng ngón tay trên điện thoại và trang máy tính tự đồng bộ mỗi 4 giây; nhân viên tại quầy đưa khách quét QR phiên tách biệt (/-/sign?in_person=1#<token>) ngay trên điện thoại riêng của khách mà không chạm thiết bị nội bộ',
           'Hỗ trợ cả link Zalo và email kèm OTP 6 chữ số tuỳ chọn (hiệu lực 10 phút, tối đa 5 lần nhập sai và 3 lần gửi mỗi giờ), liên kết ký trực tiếp cố định (/-/sign/d#<token>) và cổng biểu mẫu công khai theo tổ chức (/-/sign/p/<orgSlug>) cho phép đối tác tự điền biến .docx 2 chiều rồi chuyển lượt tuần tự cho tối đa 1 người ký đối ứng nội bộ cố định bấm Ký đối ứng ngay trên Hôm nay',
-          'Trên màn hình ký di động, người ký vẽ tay, gõ tên hoặc dùng chữ ký đã lưu (chỉ nhận PNG, chặn SVG/XML), đóng dấu đỏ công ty hoặc chức danh, chọn danh sách hoặc lựa chọn đơn, nhập số tiền/số lượng xem trước ngay các ô ẩn hiện theo điều kiện và công thức VAT tự tính (máy chủ luôn tính lại theo decimal.js với kiểm tra dependencyHash và bảo vệ thông tin phụ thuộc trước khi xác thực OTP); riêng với hồ sơ từ xa không phải nhân sự hay biên bản họp đã bật và xác thực OTP email, người ký có thể mở ngăn kéo Hỏi & Đáp trực tiếp theo điều khoản để đội ngũ nội bộ trả lời (có gợi ý sign.negotiation_assist bám sổ tay SME và mở hồ sơ phiên bản sửa đổi 1 chạm từ hồ sơ đang chạy nếu cần sửa nội dung trước khi ký), tải tệp đính kèm xác minh (CCCD, Giấy ĐKKD, Giấy uỷ quyền tối đa 10 MB PDF/PNG/JPEG) và xem bản tóm tắt điều khoản chính do người gửi tự duyệt mà không gọi AI công khai; người duyệt có giao diện phê duyệt riêng gọn nhẹ',
-          'Hỗ trợ sửa thông tin người nhận chưa ký ngay khi hồ sơ đang chạy mà không huỷ chữ ký của người đã ký xong (tự thu hồi mã cũ), cho phép bật uỷ quyền ký có ghi nhật ký kiểm toán (tối đa 2 lần) và chế độ Ký trực tiếp tại quầy độc lập 30 phút ghi rõ nhân viên phụ trách',
+          'Trên màn hình ký di động 375px với thanh tiến độ dính đáy (Trường tiếp theo -> Hoàn tất ký) và khung vẽ chữ ký ngón tay dạng bottom-sheet, người ký vẽ tay, gõ tên hoặc dùng chữ ký đã lưu (chỉ nhận PNG, chặn SVG/XML), đóng dấu đỏ công ty hoặc chức danh, chọn danh sách hoặc lựa chọn đơn, nhập số tiền/số lượng xem trước ngay các ô ẩn hiện theo điều kiện và công thức VAT tự tính (máy chủ luôn tính lại theo decimal.js với kiểm tra dependencyHash và bảo vệ thông tin phụ thuộc trước khi xác thực OTP); riêng với hồ sơ từ xa không phải nhân sự hay biên bản họp đã bật và xác thực OTP email, người ký có thể mở ngăn kéo Hỏi & Đáp trực tiếp theo điều khoản để đội ngũ nội bộ trả lời (có gợi ý sign.negotiation_assist bám sổ tay SME và mở hồ sơ phiên bản sửa đổi 1 chạm từ hồ sơ đang chạy nếu cần sửa nội dung trước khi ký), tải tệp đính kèm xác minh (CCCD, Giấy ĐKKD, Giấy uỷ quyền tối đa 10 MB PDF/PNG/JPEG) và xem bản tóm tắt điều khoản chính do người gửi tự duyệt mà không gọi AI công khai; người duyệt có giao diện phê duyệt riêng gọn nhẹ',
+          'Hỗ trợ sửa thông tin người nhận chưa ký ngay khi hồ sơ đang chạy mà không huỷ chữ ký của người đã ký xong (tự thu hồi mã cũ), gia hạn thời hạn ký (Extend Deadline) 1 chạm trên hồ sơ đang chờ mà không cần hủy tạo lại, cho phép bật uỷ quyền ký có ghi nhật ký kiểm toán (tối đa 2 lần) và chế độ Ký trực tiếp tại quầy độc lập 30 phút ghi rõ nhân viên phụ trách',
         ],
       },
       {
@@ -118,7 +119,7 @@ export const esignVi = {
           'Sổ tay rà soát hợp đồng SME có sẵn 6 quy tắc mặc định Việt Nam (bao gồm giới hạn phạt vi phạm 8% theo Điều 301 Luật Thương mại 2005, thanh toán tối đa 30 ngày, báo trước chấm dứt, gia hạn tự động, tài phán Việt Nam và tiêu chí nghiệm thu): kiểm tra theo từ khoá tất định khi tắt AI hoặc nhờ đồng nghiệp AI chấm kèm trích dẫn từng trang và mẫu câu đề xuất sửa đổi chép một chạm',
           'Theo dõi nghĩa vụ sau ký và ngày hết hạn ở thẻ Sắp gia hạn / Nghĩa vụ (giá trị hợp đồng lưu dạng chuỗi thập phân chính xác, thời hạn báo trước gia hạn và các mốc bàn giao thanh toán), cho phép nhập tay hoặc nhờ đồng nghiệp AI trích xuất kèm trích dẫn trang và gợi ý khoản đặt cọc để người dùng xác nhận',
           `Gia hạn, Phụ lục & Thanh lý 1 chạm (từ hợp đồng đã ký) và Bản sửa đổi có vết (từ hồ sơ đang chạy): từ hợp đồng đã ký hoàn tất (trừ biên bản họp), tạo nhanh bản nháp gia hạn, phụ lục sửa đổi hoặc thanh lý nối chuỗi gốc và con cháu có lọc bảo mật quyền đọc; tạo sẵn PDF tiếng Việt/song ngữ khổ A4 ngoại tuyến kể cả khi tắt AI cùng tuỳ chọn nhờ ${N.gm} gợi ý điều khoản dạng Đề xuất (sign.addendum_draft), chép sẵn người ký và tự động gỡ cảnh báo hết hạn của hợp đồng cũ trên Sắp gia hạn, Hôm nay và MCP ngay khi bản gia hạn hoặc thanh lý niêm phong xong; còn trên hồ sơ đang thương lượng chưa hoàn tất có Hỏi & Đáp điều khoản, mở ngay bản sửa đổi có vết 1 chạm (không áp dụng cho hồ sơ đã ký xong và không gỡ cảnh báo gia hạn)`,
-          'Tự động đưa hồ sơ sắp hết hạn ký trong 48 giờ, hồ sơ bị từ chối chưa xác nhận, hợp đồng vào cửa sổ báo trước gia hạn 30 ngày, nghĩa vụ quá hạn và hồ sơ 2 chiều sẵn sàng để nhân viên bấm Ký đối ứng ngay lên màn hình Hôm nay (hoàn toàn bằng quy tắc cố định, không tốn AI), kèm tối đa 1 email nhắc tự động trước 24 giờ cho người nhận qua email',
+          `Tự động nhắc ký theo lịch tùy chỉnh, hạn mặc định 1..30 ngày & cảnh báo trên Hôm nay: cấu hình hạn ký mặc định theo tổ chức (1..30 ngày), lịch tự động nhắc ký tùy chỉnh, hộp thoại ${N.gm} Smart Remind và cảnh báo hồ sơ bị chững trên màn hình Hôm nay; đồng thời đưa hồ sơ sắp hết hạn ký trong 48 giờ, hồ sơ bị từ chối chưa xác nhận, hợp đồng vào cửa sổ báo trước gia hạn 30 ngày, nghĩa vụ quá hạn và hồ sơ 2 chiều sẵn sàng để nhân viên bấm Ký đối ứng ngay lên Hôm nay (hoàn toàn bằng quy tắc cố định, không tốn AI), kèm nút gia hạn thời hạn ký (Extend Deadline) 1 chạm mà không cần hủy hồ sơ`,
           'Tra cứu toàn văn từng trang và tổng hợp danh mục kho hợp đồng đúng theo quyền đọc của từng người: lập chỉ mục GIN từng trang cho tối đa 200 trang trên bộ 1-5 PDF/.docx (tắt AI vẫn tìm theo từ khoá và xem tổng hợp số lượng, tổng giá trị đa tiền tệ bằng decimal.js chính xác) hoặc hỏi bằng ngôn ngữ tự nhiên (sign.vault_qa) để nhận câu trả lời có trích dẫn trang và số tài liệu; mọi kết quả và số liệu tổng hợp đều lọc chặt theo quyền đọc (chủ doanh nghiệp xem được HR của công ty, người được chia sẻ xem được biên bản họp, thành viên khác không thấy)',
         ],
       },
@@ -137,7 +138,7 @@ export const esignVi = {
   },
   soon: {
     title: 'Sắp ra mắt',
-    lead: 'Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, danh mục ngân hàng mở rộng hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi; đồng thời về tiến độ phát hành, bản v0.3.18 (Slices 1-7b-2 + điều hướng F7) đang chạy trên pilot, các lát cắt 7c-1, 7c-2, 7c-4, 7c-5 đã lên main chờ đợt gắn thẻ v* kế tiếp, và 7c-3 đã hợp nhất trên dev chờ đưa lên main.',
+    lead: 'Các hạng mục dưới đây còn phụ thuộc thông số đối tác thực tế, danh mục ngân hàng mở rộng hoặc thẩm định pháp lý trước khi bật cho doanh nghiệp dùng rộng rãi; đồng thời về tiến độ phát hành, bản v0.3.20 (Slices 1-12a) đang chạy trên pilot, còn các lát cắt 12b-13 (Batch 10) đã hoàn thiện trên dev chờ đợt nâng lên main và gắn thẻ v* lên pilot.',
     label: 'Sắp ra mắt',
     items: [
       {
@@ -152,10 +153,11 @@ export const esignVi = {
   },
   coworker: {
     title: `${N.gm} làm gì trong Ludy eSign`,
-    lead: `${N.gm} là tổng quản AI điều phối xuyên suốt mọi ứng dụng của Ludy. Trong Ludy eSign, ${N.gm} có 16 tính năng đo qua đồng hồ ngân sách AI của Ludy AI khi bạn bấm yêu cầu; mọi chức năng chuyển .docx, điền biến từ CRM hay tiếp nhận công khai 2 chiều kèm ký đối ứng, bộ mẫu 1-5 tài liệu, ô điều kiện và công thức decimal.js kèm mẫu nhanh SME, tạo PDF gia hạn/phụ lục/thanh lý 1 chạm, Hỏi & Đáp điều khoản, QR, Zalo OA 48h, VietQR theo công thức, tra cứu từng trang kho hợp đồng, xuất ZIP kiểm toán theo quý và API đều hoạt động đầy đủ khi tắt AI.`,
+    lead: `${N.gm} là tổng quản AI điều phối xuyên suốt mọi ứng dụng của Ludy. Trong Ludy eSign, ${N.gm} có 19 tính năng đo qua đồng hồ ngân sách AI của Ludy AI khi bạn bấm yêu cầu (gồm cả sign.bulk_list_check, sign.approval_brief, sign.invite_draft và điền sẵn 6 mẫu SME từ 1 câu mô tả); mọi chức năng chuyển .docx, bảng báo giá đa dòng items.*, gửi hàng loạt CSV/XLSX & CRM, duyệt nội bộ, thương hiệu riêng, lịch nhắc tự động và gia hạn không hủy hồ sơ, 6 mẫu SME cài 1 chạm, ký di động 375px, redline từng từ, điền biến từ CRM hay tiếp nhận công khai 2 chiều kèm ký đối ứng, bộ mẫu 1-5 tài liệu, ô điều kiện và công thức decimal.js, Zalo OA 3 chế độ, VietQR theo công thức, tra cứu từng trang kho hợp đồng, xuất ZIP kiểm toán theo quý và API đều hoạt động đầy đủ khi tắt AI.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Đọc văn bản PDF đã tách để đề xuất vị trí ô chữ ký, ký nháy, ngày ký và họ tên cho từng người nhận, và đề xuất điền sẵn biến mẫu Word (.docx) (sign.template_prefill) từ thông tin khách hàng/đơn hàng CRM và ghi chú ngữ cảnh',
+      'Đọc văn bản PDF đã tách để đề xuất vị trí ô chữ ký, ký nháy, ngày ký và họ tên cho từng người nhận, đề xuất điền sẵn biến mẫu Word (.docx) (sign.template_prefill) từ thông tin khách hàng/đơn hàng CRM và điền sẵn 6 mẫu SME từ 1 câu mô tả ngắn',
+      'Kiểm tra danh sách CSV/TSV/XLSX và gợi ý ghép cột trước khi gửi hàng loạt (sign.bulk_list_check), tóm tắt điểm sẵn sàng cho người duyệt nội bộ trước khi gửi (sign.approval_brief) và soạn sẵn lời mời ký hoặc lời nhắc Smart Remind (sign.invite_draft) chờ con người bấm Áp dụng',
       'Đề xuất điều kiện hiển thị và công thức tính tiền/VAT decimal.js (sign.logic_suggest, không dùng tool ngoài) cho các ô đã đặt trên bản nháp để người dùng xem lại và tự bấm áp dụng trước khi lưu',
       'Tóm tắt điều khoản chính, gắn cờ điều khoản rủi ro, so sánh biến động rủi ro giữa bản v1 và v2, gợi ý điều khoản khi soạn hợp đồng mẫu, gợi ý trả lời Hỏi & Đáp điều khoản bám sổ tay SME (sign.negotiation_assist) và gợi ý điều khoản nối tiếp khi lập gia hạn, phụ lục hay thanh lý (sign.addendum_draft)',
       'Với bộ 2-5 PDF (sign.packet_consistency), đề xuất cảnh báo lệch tổng tiền, ngày hiệu lực hay tên pháp nhân kèm tài liệu, số trang và trích dẫn nguyên văn (cùng kiểm tra hệ thống phát hiện phụ lục thiếu ô ký)',
@@ -202,7 +204,7 @@ export const esignVi = {
       },
       {
         q: 'Nếu tắt AI hoặc hết ngân sách tháng thì toàn bộ tính năng cốt lõi có hoạt động không?',
-        a: `Có. Toàn bộ luồng chuyển Word (.docx tối đa 10 MB) sang PDF A4, điền biến mẫu {{var_key}} từ danh bạ hoặc đơn bán hàng Ludy CRM, tiếp nhận công khai 2 chiều kèm ký đối ứng trên Hôm nay, lưu bộ mẫu dùng lại 1-5 tệp và kiểm tra phụ lục thiếu ô ký, 11 loại ô gồm ô điều kiện hiển thị và công thức decimal.js tính tiền/VAT kèm mẫu nhanh SME, tạo PDF gia hạn/phụ lục/thanh lý ngoại tuyến và tạo bản sửa đổi từ hồ sơ đang chạy, Hỏi & Đáp điều khoản (khi bật OTP email), quét mã QR, chèn link Zalo OA 48h, đặt cọc VietQR cố định hoặc tính % theo ô công thức và cầu nối sang nháp hoá đơn Tài chính, tra cứu toàn văn từng trang kho hợp đồng cùng tổng hợp danh mục decimal.js theo quyền đọc, xuất gói ZIP kiểm toán theo quý và kiểm tra sẵn sàng, 5 mẫu hợp đồng A4, kiểm tra từ khoá Sổ tay SME, tách MST/CCCD, Webhook HMAC, REST API và xác minh ngoại tuyến đều chạy đầy đủ không cần AI. 16 tính năng của ${N.gm} chỉ là lớp đề xuất tuỳ chọn.`,
+        a: `Có. Toàn bộ luồng chuyển Word (.docx tối đa 10 MB) sang PDF A4, bảng báo giá lặp dòng items.* tính tổng decimal.js, điền biến mẫu {{var_key}} từ danh bạ hoặc đơn bán hàng Ludy CRM, gửi hàng loạt CSV/TSV/XLSX & CRM (<= 200 người nhận/lô), duyệt nội bộ trước khi gửi, thương hiệu tổ chức riêng, lịch tự động nhắc ký và gia hạn thời hạn ký 1 chạm, 6 mẫu hợp đồng SME cài 1 chạm (gồm Hợp đồng thuê văn phòng - nhà ở), ký di động 375px, so sánh redline từng từ, tiếp nhận công khai 2 chiều kèm ký đối ứng trên Hôm nay, lưu bộ mẫu dùng lại 1-5 tệp và kiểm tra phụ lục thiếu ô ký, 11 loại ô gồm ô điều kiện hiển thị và công thức decimal.js tính tiền/VAT kèm mẫu nhanh SME, tạo PDF gia hạn/phụ lục/thanh lý ngoại tuyến và tạo bản sửa đổi từ hồ sơ đang chạy, Hỏi & Đáp điều khoản (khi bật OTP email), quét mã QR, Zalo OA 3 chế độ, đặt cọc VietQR cố định hoặc tính % theo ô công thức và cầu nối sang nháp hoá đơn Tài chính, tra cứu toàn văn từng trang kho hợp đồng cùng tổng hợp danh mục decimal.js theo quyền đọc, xuất gói ZIP kiểm toán theo quý và kiểm tra sẵn sàng, kiểm tra từ khoá Sổ tay SME, tách MST/CCCD, Webhook HMAC, REST API và xác minh ngoại tuyến đều chạy đầy đủ không cần AI. 19 tính năng của ${N.gm} chỉ là lớp đề xuất tuỳ chọn.`,
       },
       {
         q: 'Hợp đồng lao động và biên bản cuộc họp mật được bảo vệ như thế nào?',
@@ -274,8 +276,15 @@ export const esignVi = {
       packetCheckCode: 'sign.packet_consistency',
       packetCheckBadge: `Đề xuất (${N.gm} · cần bật AI)`,
       packetCheckNote: 'Khi bật AI: đề xuất chưa thấy chênh lệch tổng tiền hay MST giữa 2 PDF (người gửi tự đối chiếu). Khi tắt AI: vẫn chạy kiểm tra hệ thống phát hiện phụ lục #2 thiếu ô ký.',
-      starterTitle: '5 mẫu hợp đồng doanh nghiệp Việt Nam',
-      starterKinds: ['NDA 2 chiều', 'Hợp đồng dịch vụ', 'Biên bản nghiệm thu', 'Biên bản thanh lý', 'Hợp đồng CTV'],
+      starterTitle: '6 mẫu hợp đồng doanh nghiệp Việt Nam (cài 1 chạm)',
+      starterKinds: [
+        'NDA 2 chiều',
+        'Hợp đồng dịch vụ',
+        'Hợp đồng thuê văn phòng - nhà ở',
+        'Biên bản nghiệm thu',
+        'Biên bản thanh lý',
+        'Hợp đồng CTV',
+      ],
       tagsTitle: 'Nhận diện thẻ văn bản & đặt ô nhanh',
       tagsDetected: ['{{signature, r1}}', '{{date, r1}}', '{{dropdown, r1, ...}}'],
       initialAllBadge: 'Ký nháy tất cả trang 1..3 (1 chạm)',
@@ -297,9 +306,9 @@ export const esignVi = {
       logicCode: 'sign.logic_suggest',
       logicBadge: 'Máy chủ tự tính · Mẫu nhanh SME',
       logicNote: 'Nếu tích "Xuất hoá đơn VAT" -> hiện MST; vat = VAT(subtotal, 8). Ô ẩn bỏ qua khi nộp & xoá sạch; máy chủ tính lại và kiểm tra dependencyHash.',
-      diffTitle: 'So sánh bản sửa đổi (v1 -> v2)',
-      diffBadge: '1 sửa đổi · Điều 7.1',
-      diffNote: 'Thời hạn thanh toán đổi từ 15 ngày sang 30 ngày (Trang 2)',
+      diffTitle: 'So sánh redline từng từ (So sánh với bản trước)',
+      diffBadge: 'Gộp dòng & 2 cột · Lọc tiền/ngày/điều khoản',
+      diffNote: 'Thời hạn thanh toán đổi từ 15 ngày sang 30 ngày (Trang 2) · Bảng báo giá .docx lặp dòng items.* tới 100 dòng',
     },
     handoffs: {
       title: 'Nối Engage, Zalo OA, VietQR Tài chính, Họp, Dự án và Nhân sự',
@@ -350,9 +359,9 @@ export const esignVi = {
       ],
     },
     ceremony: {
-      title: 'Link Zalo, quét mã QR ký điện thoại & tại quầy (360px)',
+      title: 'Thương hiệu riêng, Zalo OA 3 chế độ & thanh ký di động 375px',
       urls: ['/-/sign#<token>', '/-/sign?in_person=1#<token>', '/-/sign/d#<token>', '/-/sign/p/gao-sach-mekong'],
-      otpBadge: 'OTP email 6 số · Không CAPTCHA',
+      otpBadge: 'OTP email 6 số · Không CAPTCHA · Logo & màu riêng',
       qrTitle: 'Quét mã QR để ký bằng ngón tay trên điện thoại',
       qrBadge: 'SVG tạo tại máy · Đồng bộ 4s',
       qrNote: 'Từ máy tính mở mã QR ký trên điện thoại (tự cập nhật khi xong); tại quầy đưa khách quét phiên riêng (?in_person=1) không chạm thiết bị nhân viên.',
@@ -429,8 +438,8 @@ export const esignVi = {
   },
   comparison: {
     title: 'So sánh Ludy eSign với Documenso, DocuSign và MISA',
-    lead: 'Đối chiếu thực tế cho hộ kinh doanh và SME Việt Nam: tự cài đặt AGPL không thu phí theo người dùng, gửi qua Zalo OA và QR, tiếp nhận .docx 2 chiều kèm ký đối ứng, bộ mẫu 1-5 tài liệu, đặt cọc VietQR công thức động, kho toàn văn từng trang, xuất ZIP kiểm toán theo quý và tách rõ phần chứng thực CA chờ rà soát pháp lý (#62).',
-    caption: 'Bảng so sánh năng lực ký tài liệu điện tử giữa Ludy eSign, Documenso, DocuSign và MISA AMIS WeSign + MISA eSign trên 11 tiêu chí cho doanh nghiệp nhỏ Việt Nam.',
+    lead: 'Đối chiếu thực tế v11 cho hộ kinh doanh và SME Việt Nam: tự cài đặt AGPL không thu phí theo người dùng, gửi hàng loạt CSV/XLSX & CRM (<= 200/lô), duyệt nội bộ trước khi gửi, thương hiệu riêng, lịch nhắc tự động và Zalo OA 3 chế độ, 6 mẫu SME cài 1 chạm kèm ký di động 375px, bảng báo giá .docx đa dòng items.*, so sánh redline từng từ, VietQR động, kho toàn văn, ZIP kiểm toán theo quý và tách rõ phần chứng thực CA chờ rà soát pháp lý (#62).',
+    caption: 'Bảng so sánh năng lực ký tài liệu điện tử v11 giữa Ludy eSign, Documenso, DocuSign và MISA AMIS WeSign + MISA eSign trên 11 tiêu chí cho doanh nghiệp nhỏ Việt Nam.',
     capabilityLabel: 'Tiêu chí',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL tự cài đặt' },
@@ -441,32 +450,32 @@ export const esignVi = {
     rows: [
       {
         id: 'self-host-licensing',
-        label: 'Tự cài đặt & mô hình bản quyền',
+        label: 'Tự cài đặt, thương hiệu riêng & bản quyền',
         values: [
-          'AGPL-3.0 tự cài đặt đầy đủ qua docker compose up, không thu phí theo người dùng hay số lượt ký (tổ chức một thành viên chỉ cần bật ứng dụng eSign một lần).',
-          'AGPL-3.0 bản Cộng đồng để đánh giá, kết hợp bản thương mại trả phí hoặc thuê bao Cloud theo người dùng.',
+          'AGPL-3.0 tự cài đặt đầy đủ qua docker compose up, không thu phí theo người dùng hay số lượt ký, kèm thương hiệu tổ chức riêng (logo, màu nhấn, chân trang email) và 6 mẫu SME Việt Nam cài 1 chạm.',
+          'AGPL-3.0 bản Cộng đồng để đánh giá; thương hiệu riêng ở gói Platform Cloud trả phí hoặc bản thương mại tự cài trả phí.',
           'Chỉ có SaaS đóng, thu phí thuê bao hằng năm theo người dùng, giới hạn số hồ sơ và mức IAM.',
           'SaaS Việt Nam đóng, thu phí phần mềm hằng năm cộng lượt tài liệu và chứng thư số MISA eSign CA.',
         ],
       },
       {
         id: 'zalo-qr-handoff',
-        label: 'Link Zalo & quét QR chuyển máy',
+        label: 'Zalo OA 3 chế độ, nhắc tự động, QR & di động 375px',
         values: [
-          'Link ký sau dấu # cho Zalo hoặc chat không cần CAPTCHA, quét QR chuyển từ máy tính sang điện thoại hoặc tại quầy, và chèn tin vào Hộp thư Zalo OA 48h Engage.',
-          'Gửi qua email kèm liên kết ký trực tiếp hoặc trang hồ sơ công khai, không có luồng Zalo OA hay QR quầy.',
+          'Link ký sau dấu # không CAPTCHA, thanh tiến độ dính đáy và khung ký ngón tay bottom-sheet cho điện thoại 375px, quét QR chuyển máy/tại quầy, lịch tự động nhắc ký + gia hạn thời hạn 1 chạm không cần hủy và Hộp thư Zalo OA 3 chế độ (mời ký, nhắc ký, báo hoàn tất không lộ link PDF).',
+          'Gửi qua email kèm liên kết ký trực tiếp hoặc trang hồ sơ công khai, không có luồng Zalo OA 3 chế độ hay QR quầy.',
           'Ưu tiên email, tuỳ chọn SMS hoặc mã xác thực cổng ký, không có luồng Zalo OA tích hợp.',
           'Gửi qua email, SMS và thông báo Zalo ZNS trả phí theo tin mẫu.',
         ],
       },
       {
         id: 'docx-multi-doc',
-        label: 'Word (.docx) 2 chiều, biến CRM, bộ mẫu & công thức',
+        label: 'Word (.docx) bảng đa dòng, gửi lô CSV/CRM & công thức',
         values: [
-          'Hộp cát thuần JS (không LibreOffice) chuyển .docx sang PDF A4, điền biến {{var_key}} từ CRM hoặc cho 1 vai trò bên ngoài tự điền 2 chiều trên /-/sign/d# và /-/sign/p/<orgSlug> kèm tối đa 1 người ký đối ứng nội bộ cố định, bộ mẫu 1-5 PDF/.docx, tối đa 10 điều kiện và công thức decimal.js kiểm tra tại máy chủ.',
-          'Chuyển .docx phía máy chủ qua LibreOffice, hỗ trợ liên kết trực tiếp và hồ sơ nhiều tài liệu (chưa có tiếp nhận biến .docx 2 chiều hay công thức VAT decimal.js phía máy chủ).',
-          'Hỗ trợ Word .docx, Document Generation, bộ tài liệu và ô điều kiện/công thức trên các gói Business Pro hoặc IAM cao.',
-          'Chuyển Word .docx sang PDF, hỗ trợ mẫu nhiều tài liệu và ký theo lô (chưa kèm bộ tính công thức VAT decimal.js độc lập).',
+          'Hộp cát thuần JS (không LibreOffice) chuyển .docx sang PDF A4, điền biến {{var_key}} và bảng báo giá lặp dòng items.* tới 100 dòng từ CRM, gửi hàng loạt CSV/TSV/XLSX & CRM (<= 200/lô, > 25 buộc MFA aal2), tiếp nhận 2 chiều trên /-/sign/d# và /-/sign/p/<orgSlug> kèm ký đối ứng, bộ mẫu 1-5 tệp, tối đa 10 điều kiện và công thức decimal.js kiểm tra tại máy chủ.',
+          'Chuyển .docx phía máy chủ qua LibreOffice, hỗ trợ liên kết trực tiếp và hồ sơ nhiều tài liệu (chưa có bảng lặp .docx items.*, gửi lô CSV hay công thức VAT decimal.js phía máy chủ).',
+          'Hỗ trợ Word .docx, Document Generation, gửi lô, bộ tài liệu và ô điều kiện/công thức trên các gói Business Pro hoặc IAM cao.',
+          'Chuyển Word .docx sang PDF, hỗ trợ mẫu nhiều tài liệu và ký theo lô (chưa kèm bảng báo giá lặp dòng items.* hay bộ tính công thức VAT decimal.js độc lập).',
         ],
       },
       {
@@ -481,12 +490,12 @@ export const esignVi = {
       },
       {
         id: 'vn-signatures-kyc',
-        label: 'Ký nháy, con dấu đỏ & KYC Việt Nam',
+        label: 'Ký nháy, con dấu đỏ, duyệt nội bộ & KYC Việt Nam',
         values: [
-          'Ký nháy tất cả các trang một chạm, con dấu đỏ công ty hoặc chức danh, tải CCCD, ĐKKD hoặc giấy uỷ quyền kèm tách MST/CCCD để đối chiếu KYC.',
-          'Đặt ô ký tắt thủ công từng trang, không có sẵn con dấu đỏ hay kiểm tra KYC Việt Nam.',
-          'Hỗ trợ đính kèm và con dấu, nhưng đặt ô ký tắt thủ công và không tách MST/CCCD Việt Nam.',
-          'Hỗ trợ đầy đủ ký nháy, con dấu doanh nghiệp và eKYC qua CCCD hoặc khuôn mặt.',
+          'Ký nháy tất cả các trang một chạm, con dấu đỏ công ty/chức danh, quy trình duyệt nội bộ tuần tự/song song trước khi gửi (thẻ Phê duyệt) và tải CCCD, ĐKKD hoặc giấy uỷ quyền kèm tách MST/CCCD đối chiếu KYC.',
+          'Đặt ô ký tắt thủ công từng trang, chưa có cổng duyệt nội bộ trước khi gửi, con dấu đỏ hay kiểm tra KYC Việt Nam.',
+          'Hỗ trợ đính kèm, con dấu và duyệt nội bộ ở gói cao, nhưng đặt ô ký tắt thủ công và không tách MST/CCCD Việt Nam.',
+          'Hỗ trợ đầy đủ ký nháy, con dấu doanh nghiệp, trình ký nhiều cấp và eKYC qua CCCD hoặc khuôn mặt.',
         ],
       },
       {
@@ -503,7 +512,7 @@ export const esignVi = {
         id: 'ai-coworker-parity',
         label: 'Đồng nghiệp AI theo hạn mức & chế độ tắt AI',
         values: [
-          `16 tính năng từ ${N.gm} đo theo ngân sách AI (ô ký, gợi ý điều kiện/công thức sign.logic_suggest, điền biến, Hỏi & Đáp điều khoản sign.negotiation_assist, cầu nối sau niêm phong sign.post_seal_draft, rà sẵn sàng kiểm toán sign.audit_readiness, sổ tay 6 quy tắc SME, hỏi đáp kho và rà chéo 2-5 PDF); khi tắt AI vẫn chạy đầy đủ 100% quy trình cốt lõi.`,
+          `19 tính năng từ ${N.gm} đo theo ngân sách AI (gồm sign.bulk_list_check, sign.approval_brief, sign.invite_draft, điền 6 mẫu SME từ 1 câu mô tả, ô ký, điều kiện/công thức sign.logic_suggest, Hỏi & Đáp sign.negotiation_assist, cầu nối sign.post_seal_draft, rà kiểm toán sign.audit_readiness, sổ tay 6 quy tắc SME, hỏi đáp kho và rà chéo 2-5 PDF); khi tắt AI vẫn chạy đầy đủ 100% quy trình cốt lõi.`,
           'Có công cụ hỏi đáp tài liệu AI giới hạn lượt và máy chủ MCP, chưa có sổ tay hợp đồng Việt Nam.',
           'Bán kèm phần mở rộng Iris AI và Agent Studio trên các mức IAM cao, không có chế độ tắt AI vẫn đủ công cụ nội bộ.',
           'Tập trung định tuyến phê duyệt và mẫu sẵn, chưa kèm đồng nghiệp AI rà điều khoản hay gợi ý công thức VAT.',
@@ -511,12 +520,12 @@ export const esignVi = {
       },
       {
         id: 'renewal-addendum-chain',
-        label: 'Hỏi Đáp điều khoản, chuỗi sửa đổi & gia hạn 1 chạm',
+        label: 'Redline từng từ, Hỏi Đáp điều khoản & gia hạn 1 chạm',
         values: [
-          'Hỏi & Đáp theo điều khoản (cho hồ sơ từ xa không mật đã xác thực OTP email), tạo bản sửa đổi từ hồ sơ đang chạy hoặc gia hạn/phụ lục/thanh lý 1 chạm từ hợp đồng đã ký và tự gỡ cảnh báo hết hạn cũ khi bản gia hạn niêm phong.',
-          'Tạo từng hồ sơ độc lập, chưa có Hỏi & Đáp theo điều khoản, chuỗi nối gia hạn/sửa đổi hay tự gỡ nhắc hạn cũ.',
+          'So sánh redline trực quan từng từ (gộp dòng và 2 cột song song, lọc tiền/ngày/điều khoản, 1 chạm So sánh với bản trước), Hỏi & Đáp theo điều khoản (xác thực OTP email), tạo bản sửa đổi từ hồ sơ đang chạy hoặc gia hạn/phụ lục/thanh lý 1 chạm từ hợp đồng đã ký và tự gỡ cảnh báo hết hạn cũ khi niêm phong.',
+          'Tạo từng hồ sơ độc lập, chưa có redline từng từ, Hỏi & Đáp theo điều khoản, chuỗi nối gia hạn/sửa đổi hay tự gỡ nhắc hạn cũ.',
           'Agreement Manager theo dõi gia hạn và thương lượng ở các mức IAM cao, chưa có tạo PDF phụ lục tiếng Việt ngoại tuyến 1 chạm.',
-          'Hỗ trợ mẫu phụ lục và luồng duyệt nội bộ, chưa tự động khép cảnh báo nghĩa vụ hợp đồng gốc theo chuỗi ký.',
+          'Hỗ trợ mẫu phụ lục và luồng duyệt nội bộ, chưa có so sánh redline từng từ công khai hay tự động khép cảnh báo hợp đồng gốc.',
         ],
       },
       {
@@ -550,7 +559,7 @@ export const esignVi = {
         ],
       },
     ],
-    note: 'Ghi chú đối chiếu: bản v0.3.18 (Slices 1-7b-2 + điều hướng F7) đang chạy trên pilot; Slices 7c-1, 7c-2, 7c-4, 7c-5 và E2E #6139 đã lên nhánh main chờ đợt phát hành thẻ v* lên pilot, còn Slice 7c-3 đã hợp nhất trên nhánh dev chờ đưa lên main. Phạm vi của Documenso, DocuSign và MISA AMIS WeSign + MISA eSign được tổng hợp theo tài liệu công khai tại thời điểm tháng 12/2026; bật CA công cộng (#62), VNeID/Bộ Nội vụ (Slice 6e) và đồng bộ ngân hàng NAPAS (#2535) vẫn giữ ở mục Sắp ra mắt.',
+    note: 'Ghi chú đối chiếu v11 (06/12/2026): bản v0.3.20 (Slices 1-12a) đang chạy thực tế trên pilot; các lát cắt 12b-13 (Batch 10: #6668, #6721, #6722) đã hoàn thiện trên nhánh dev chờ đợt nâng lên main và gắn thẻ v* lên pilot. Phạm vi của Documenso, DocuSign và MISA AMIS WeSign + MISA eSign được tổng hợp theo tài liệu công khai tại thời điểm tháng 12/2026; bật CA công cộng (#62), VNeID/Bộ Nội vụ (Slice 6e) và đồng bộ ngân hàng NAPAS (#2535) vẫn giữ ở mục Sắp ra mắt.',
   },
 } satisfies AppPageCopy & { fragments: object; comparison: EsignComparisonCopy };
 

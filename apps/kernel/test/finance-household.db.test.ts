@@ -128,12 +128,20 @@ suite('household business profile and rules (#2517)', () => {
     expect(await profileAt(o, '2035-01-02')).toMatchObject({ commentary: true, books: [expect.objectContaining({ book: 'S1a', version: '2035.1', status: 'commentary' })] });
   });
 
-  it('takes the digital content trade in a profile, five trades at most, and refuses one the list does not have', async () => {
+  it('takes the digital content, asset rental/agents and property rental trades in a profile, seven trades at most, and refuses one the list does not have', async () => {
     const o = await org();
-    const view = await setProfile(o, { trades: ['goods', 'digital_content'] });
-    expect(view.profile?.trades).toEqual(['goods', 'digital_content']);
+    const view = await setProfile(o, { trades: ['goods', 'digital_content', 'asset_rental_agents', 'property_rental'] });
+    expect(view.profile?.trades).toEqual(['goods', 'digital_content', 'asset_rental_agents', 'property_rental']);
     const all = await org();
-    expect((await setProfile(all, { trades: ['goods', 'services', 'catering', 'digital_content', 'other'] })).profile?.trades).toEqual(['goods', 'services', 'catering', 'digital_content', 'other']);
+    expect((await setProfile(all, { trades: ['goods', 'services', 'catering', 'digital_content', 'asset_rental_agents', 'property_rental', 'other'] })).profile?.trades).toEqual([
+      'goods',
+      'services',
+      'catering',
+      'digital_content',
+      'asset_rental_agents',
+      'property_rental',
+      'other',
+    ]);
     const bad = await org();
     await expect(setProfile(bad, { trades: ['goods', 'crypto'] })).rejects.toBeTruthy();
   });
@@ -299,8 +307,18 @@ suite('household business profile and rules (#2517)', () => {
     // What the research confirmed is `confirmed` and says whose confirmation it is; what it left open stays `commentary`.
     expect(rules.thresholds.every((t) => t.status === 'confirmed' && t.source.includes('accountant delegated'))).toBe(true);
     expect(rules.forms.every((f) => f.status === 'confirmed' && f.source.includes('accountant delegated'))).toBe(true);
-    expect(Object.fromEntries(rules.tradeRates.map((r) => [r.trade, r.status]))).toEqual({ goods: 'confirmed', services: 'confirmed', other: 'confirmed', catering: 'commentary', digital_content: 'commentary' });
+    expect(Object.fromEntries(rules.tradeRates.map((r) => [r.trade, r.status]))).toEqual({
+      goods: 'confirmed',
+      services: 'confirmed',
+      other: 'confirmed',
+      asset_rental_agents: 'confirmed',
+      property_rental: 'confirmed',
+      catering: 'commentary',
+      digital_content: 'commentary',
+    });
     expect(rules.tradeRates.find((r) => r.trade === 'digital_content')).toMatchObject({ vatPercent: '5.0000', pitPercent: '5.0000' });
+    expect(rules.tradeRates.find((r) => r.trade === 'asset_rental_agents')).toMatchObject({ vatPercent: '5.0000', pitPercent: '5.0000', status: 'confirmed' });
+    expect(rules.tradeRates.find((r) => r.trade === 'property_rental')).toMatchObject({ vatPercent: '5.0000', pitPercent: '5.0000', status: 'confirmed' });
     expect(rules.expenseGroups.every((g) => g.status === 'commentary' && g.source.length > 0)).toBe(true);
     // Before the first row there is nothing in force.
     const early = await query<HouseholdRules>(o, 'finance.household.rules', { date: '2025-12-31' });
