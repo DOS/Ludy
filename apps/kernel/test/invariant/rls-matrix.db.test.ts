@@ -153,8 +153,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // Stage 13 HR (#6740, #6741, #6742, Step 0): monthly BHXH C12 reconcile, annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed).
-  'ludy_hr.bhxh_c12_reconcile',
+  // Stage 13 HR (#6740, #6742, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed); #6741 (bhxh_c12_reconcile) graduated to active RLS checks.
   'ludy_hr.pit_finalization_item',
   'ludy_hr.review_cycle',
   'ludy_hr.review_participant',
@@ -3335,7 +3334,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #6741 (Stage 13B, Step 0): monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  // #6741 (Stage 13B, S13-2): monthly BHXH C12 Excel/CSV reconciliation against Ludy payroll (owners and admins only in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none).
   'ludy_hr.bhxh_c12_reconcile': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {

@@ -1669,6 +1669,16 @@ export type HrAttendanceQrConfigTable = Refine<
   { legal_entity_id: LegalEntityColumn },
   'legal_entity_id'
 >;
+export const HR_BHXH_C12_STATUSES = ['previewed', 'confirmed', 'archived'] as const;
+export type HrBhxhC12Status = (typeof HR_BHXH_C12_STATUSES)[number];
+export type HrBhxhC12ReconcileTable = Refine<
+  G.HrBhxhC12ReconcileTable,
+  {
+    status: Generated<HrBhxhC12Status>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrWorkplaceGeofenceTable = Refine<
   G.HrWorkplaceGeofenceTable,
   {
@@ -2853,6 +2863,7 @@ type Refined = Tables<{
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
   'ludy_hr.attendance_qr_config': HrAttendanceQrConfigTable;
+  'ludy_hr.bhxh_c12_reconcile': HrBhxhC12ReconcileTable;
   'ludy_hr.business_trip_expense': HrBusinessTripExpenseTable;
   'ludy_hr.business_trip_request': HrBusinessTripRequestTable;
   'ludy_hr.candidate': HrCandidateTable;
