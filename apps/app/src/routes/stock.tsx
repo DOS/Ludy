@@ -20,6 +20,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { MarketplaceOrders, MarketplaceUnassigned } from '../components/marketplace-orders.tsx';
 import { LowStock, SuggestBar, SuggestionChip, lineKey, useLineSuggestions, type Suggestion } from '../components/stock-ai.tsx';
 import { StockCounts } from '../components/stock-counts.tsx';
+import { StockOpeningPanel } from '../components/stock-opening-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -151,7 +152,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
             <TableRow key={m.id} data-testid="stock-move">
               <TableCell className="tabular-nums">{f.date(m.date)}</TableCell>
               <TableCell className={NUM}>{m.quantity}</TableCell>
-              <TableCell>{t(`sources.${m.source}`)}</TableCell>
+              <TableCell>{m.isOpening ? t('openingSource') : t(`sources.${m.source}`)}</TableCell>
               <TableCell className="text-right">
                 {canWrite && !m.reversed && m.returnable !== '0' && (
                   returning?.id === m.id ? (
@@ -189,6 +190,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                   <Badge variant="secondary">{t('reversed')}</Badge>
                 ) : (
                   canWrite &&
+                  !m.isOpening &&
                   m.source !== 'reversal' &&
                   m.source !== 'order_line' &&
                   m.source !== 'count' &&
@@ -294,7 +296,7 @@ function CardPanel({ item, month, legalEntityId, onClose }: { item: { id: string
               {card.data.moves.map((m) => (
                 <TableRow key={m.id}>
                   <TableCell className="tabular-nums">{f.date(m.date)}</TableCell>
-                  <TableCell>{t(`sources.${m.source}`)}</TableCell>
+                  <TableCell>{m.isOpening ? t('openingSource') : t(`sources.${m.source}`)}</TableCell>
                   <TableCell className={NUM}>{m.quantity}</TableCell>
                   <TableCell className={NUM}>{m.value === null ? '' : f.money(m.value, 'VND')}</TableCell>
                   <TableCell className={NUM}>{m.balance}</TableCell>
@@ -569,6 +571,7 @@ export function StockPage() {
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
   const canWrite = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const canRecordOpening = org.data?.role === 'owner' || org.data?.role === 'admin';
   const [showInactive, setShowInactive] = useState(false);
   const items = useQuery({ ...orpc.stock.items.list.queryOptions({ input: { legalEntityId: entity.legalEntityId, includeInactive: showInactive } }), enabled: entity.ready });
   const unassigned = useQuery({ ...orpc.stock.unassigned.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
@@ -699,6 +702,7 @@ export function StockPage() {
         </DataTable>
       )}
       {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
+      <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} canRecord={canRecordOpening} />
       {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
       <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />
       <StockCounts key={`counts-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} />

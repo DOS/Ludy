@@ -71,7 +71,8 @@ describe('buildMonthClose', () => {
     const view = buildMonthClose(ENTITY, b, COUNTS);
     expect(view.month).toBe('2026-10');
     expect(view.legalEntityId).toBe(ENTITY);
-    expect(view.items.map((i) => i.key)).toEqual([...MONTH_CLOSE_ITEMS]);
+    // Every item but the cash one, which has a row only when cash on hand went below zero (#6769, below).
+    expect(view.items.map((i) => i.key)).toEqual(MONTH_CLOSE_ITEMS.filter((key) => key !== 'cash'));
     expect(view.items).toEqual([
       { key: 'proposals', count: 3, period: null },
       { key: 'invoices', count: 2, period: '2026-10' },
@@ -82,6 +83,14 @@ describe('buildMonthClose', () => {
       { key: 'depreciation', count: 1, period: null },
       { key: 'lock', count: 1, period: null },
     ]);
+  });
+
+  it('adds the cash row, after the bank one, only when cash on hand was below zero on some day (#6769)', () => {
+    const withCash = buildMonthClose(ENTITY, b, { ...COUNTS, cash: 3 });
+    expect(withCash.items.map((i) => i.key)).toEqual(['proposals', 'invoices', 'bank', 'cash', 'marketplace', 'stock', 'vat', 'depreciation', 'lock']);
+    expect(withCash.items.find((i) => i.key === 'cash')).toEqual({ key: 'cash', count: 3, period: null });
+    expect(openKeys(withCash)).toContain('cash');
+    for (const none of [{ ...COUNTS, cash: 0 }, { ...COUNTS }]) expect(buildMonthClose(ENTITY, b, none).items.some((i) => i.key === 'cash')).toBe(false);
   });
 
   it('leaves out the items that do not apply, and counts the done yes or no items as 0', () => {

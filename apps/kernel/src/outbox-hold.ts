@@ -47,6 +47,7 @@ const KERNEL_EVENT_APPS: Readonly<Record<string, string>> = {
   'kernel.file.ingested': 'finance',
   'kernel.file.reextract_requested': 'finance',
   'kernel.task.github_transitioned': 'projects',
+  'kernel.task.status_changed': 'projects',
 };
 
 // An app's own events carry its id as their prefix (the module that emits them). Meetings is not here: its events are bound to a time (a transcription or live notes
@@ -59,8 +60,12 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   'hr.': 'hr',
   // Only the attachment extraction requests of Notes (#3561); its other events keep flowing as before.
   'notes.attachment.': 'notes',
-  // Projects GitHub link hydration (#5158): parks while Projects is off and hydrates once Projects switches back on.
+  // Projects GitHub link hydration (#5158) and automation engine (#6621): park while Projects is off.
   'projects.github.': 'projects',
+  'projects.automation.': 'projects',
+  'projects.task.': 'projects',
+  'projects.triage.': 'projects',
+  'projects.cycle.': 'projects',
   // Signer KYC attachment PDF inspection (#4443), docx variable merge rendering (#5436), vault page text indexing (#6023), and bulk-send fan-out (#6296).
   'sign.bulk.': 'sign',
   'sign.approval.': 'sign',

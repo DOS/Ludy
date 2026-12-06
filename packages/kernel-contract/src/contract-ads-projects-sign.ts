@@ -240,6 +240,26 @@ import {
   zProjectTaskSetCustomFieldResult,
 } from './projects-custom-fields.ts';
 import {
+  zProjectAutomationDraftRuleInput,
+  zProjectAutomationDraftRuleResult,
+  zProjectAutomationProposal,
+  zProjectAutomationProposalApproveResult,
+  zProjectAutomationProposalCreateInput,
+  zProjectAutomationProposalDecideInput,
+  zProjectAutomationProposalsListInput,
+  zProjectAutomationProposalsListResult,
+  zProjectAutomationRule,
+  zProjectAutomationRuleCreateInput,
+  zProjectAutomationRuleDeleteInput,
+  zProjectAutomationRulesListInput,
+  zProjectAutomationRulesListResult,
+  zProjectAutomationRuleUpdateInput,
+  zProjectAutomationRunsListInput,
+  zProjectAutomationRunsListResult,
+  zProjectAutomationVySuggestInput,
+  zProjectAutomationVySuggestResult,
+} from './projects-automations.ts';
+import {
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
   zProjectPortalFeedbackReplyInput,
@@ -1257,6 +1277,23 @@ export const projectsContract = {
   deliveryAnalytics: oc.input(zProjectDeliveryAnalyticsInput).output(zProjectDeliveryAnalytics),
   delivery: {
     insights: oc.input(zProjectDeliveryInsightsInput).output(zProjectDeliveryInsightsResult),
+  },
+  automations: {
+    rulesList: oc.input(zProjectAutomationRulesListInput).output(zProjectAutomationRulesListResult),
+    ruleCreate: oc.input(zProjectAutomationRuleCreateInput).output(z.strictObject({ rule: zProjectAutomationRule })),
+    ruleUpdate: oc.input(zProjectAutomationRuleUpdateInput).output(z.strictObject({ rule: zProjectAutomationRule })),
+    ruleDelete: oc.input(zProjectAutomationRuleDeleteInput).output(z.strictObject({ deleted: z.boolean() })),
+    runsList: oc.input(zProjectAutomationRunsListInput).output(zProjectAutomationRunsListResult),
+    proposalsList: oc.input(zProjectAutomationProposalsListInput).output(zProjectAutomationProposalsListResult),
+    proposalCreate: oc
+      .input(zProjectAutomationProposalCreateInput)
+      .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    proposalApprove: oc.input(zProjectAutomationProposalDecideInput).output(zProjectAutomationProposalApproveResult),
+    proposalReject: oc
+      .input(zProjectAutomationProposalDecideInput)
+      .output(z.strictObject({ proposal: zProjectAutomationProposal })),
+    draftRule: oc.input(zProjectAutomationDraftRuleInput).output(zProjectAutomationDraftRuleResult),
+    vySuggest: oc.input(zProjectAutomationVySuggestInput).output(zProjectAutomationVySuggestResult),
   },
 };
 

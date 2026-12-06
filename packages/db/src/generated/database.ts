@@ -342,6 +342,9 @@ export interface LudyProjectsSchema {
   'ludy_projects.portal_task': ProjectsPortalTaskTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
   'ludy_projects.project': ProjectsProjectTable;
+  'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
+  'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
+  'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_custom_field': ProjectsProjectCustomFieldTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
@@ -1472,6 +1475,7 @@ export interface FinanceCashVoucherTable {
   payroll_payment_kind: ColumnType<string | null, string | null, NotGranted>;
   supplier_payment_id: ColumnType<string | null, string | null, NotGranted>;
   fx_settlements: ColumnType<unknown, string | null | undefined, NotGranted>;
+  counter_bank_line_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.categorization_rule */
@@ -1764,6 +1768,8 @@ export interface FinanceFixedAssetTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
   regime: ColumnType<string, string | undefined, NotGranted>;
   chart_version: ColumnType<string, string | undefined, NotGranted>;
+  brought_forward_amount: ColumnType<string, string | undefined, NotGranted>;
+  brought_forward_months: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_finance.household_expense_group_map */
@@ -2365,6 +2371,7 @@ export interface FinanceStockMoveTable {
   crm_order_id: ColumnType<string | null, string | null, NotGranted>;
   crm_order_line_no: ColumnType<number | null, number | null, NotGranted>;
   return_of_move_id: ColumnType<string | null, string | null, NotGranted>;
+  is_opening: ColumnType<boolean, boolean | undefined, NotGranted>;
 }
 
 /** ludy_finance.stock_period_item */
@@ -5579,6 +5586,8 @@ export interface NotesTodoTable {
   tags: Generated<string[]>;
   list_id: string | null;
   section_id: string | null;
+  source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
+  source_action_item_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_projects.github_project_binding */
@@ -5728,6 +5737,64 @@ export interface ProjectsPortalUpdateTable {
   published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   published_by: string | null;
   created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_automation_proposal */
+export interface ProjectsProjectAutomationProposalTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  rule_id: string | null;
+  run_id: string | null;
+  task_id: string | null;
+  action_type: string;
+  title: string | null;
+  reason: string | null;
+  payload: ColumnType<unknown, string | undefined, string>;
+  status: Generated<string>;
+  tainted: Generated<boolean>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decision_note: string | null;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_automation_rule */
+export interface ProjectsProjectAutomationRuleTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  name: string;
+  description: string | null;
+  trigger_event: string;
+  conditions: ColumnType<unknown, string | undefined, string>;
+  actions: ColumnType<unknown, string | undefined, string>;
+  enabled: Generated<boolean>;
+  ai_drafted: Generated<boolean>;
+  position: Generated<number>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_automation_run */
+export interface ProjectsProjectAutomationRunTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  rule_id: string;
+  task_id: string | null;
+  trigger_event_id: string;
+  trigger_event: string;
+  depth: Generated<number>;
+  status: string;
+  detail: ColumnType<unknown, string | undefined, string>;
+  error_code: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

@@ -563,6 +563,50 @@ describe('eSign Slice 6d deposit UI components (#4723)', () => {
     expect(uploadBtnTag).toContain('aria-describedby=');
   });
 
+  it('omits sign-deposit-no-bin-notice for sourced VN_BANK_BINS banks (VCB) and still shows it for excluded banks (CIMB) (#6757)', () => {
+    const vcbQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vcbQc.setQueryData(['sign', 'deposit-profile', 'demo'], {
+      canEdit: true,
+      profile: {
+        id: '01900000-0000-7000-8000-000000000051',
+        orgId: '01900000-0000-7000-8000-000000000001',
+        bankCode: 'VCB',
+        bankName: 'Vietcombank',
+        accountNumber: '0123456789',
+        accountHolder: 'CONG TY TNHH TEST',
+        financeBankAccount: '1121.VCB',
+        vietqrFileId: null,
+        hasQrPng: false,
+        isDefault: true,
+        createdAt: '2026-11-24T09:00:00.000Z',
+        updatedAt: '2026-11-24T09:00:00.000Z',
+      },
+    });
+    const vcbHtml = wrap(<SignDepositProfileSettingsCard slug="demo" />, 'vi', vcbQc);
+    expect(vcbHtml).not.toContain('sign-deposit-no-bin-notice');
+
+    const cimbQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    cimbQc.setQueryData(['sign', 'deposit-profile', 'demo'], {
+      canEdit: true,
+      profile: {
+        id: '01900000-0000-7000-8000-000000000052',
+        orgId: '01900000-0000-7000-8000-000000000001',
+        bankCode: 'CIMB',
+        bankName: 'CIMB',
+        accountNumber: '0123456789',
+        accountHolder: 'CONG TY TNHH TEST',
+        financeBankAccount: '1121',
+        vietqrFileId: null,
+        hasQrPng: false,
+        isDefault: true,
+        createdAt: '2026-11-24T09:00:00.000Z',
+        updatedAt: '2026-11-24T09:00:00.000Z',
+      },
+    });
+    const cimbHtml = wrap(<SignDepositProfileSettingsCard slug="demo" />, 'vi', cimbQc);
+    expect(cimbHtml).toContain('sign-deposit-no-bin-notice');
+  });
+
   it('handles HTTP 413 plain-text multipart responses as proofTooLarge without shared-core http changes (#4837 item 12)', async () => {
     const viMsgs = catalog('vi').sign.ceremonyDeposit;
     const enMsgs = catalog('en').sign.ceremonyDeposit;

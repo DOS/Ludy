@@ -15,11 +15,14 @@ export interface FixedAssetForm {
   expenseAccount: string;
   startMonth: string;
   months: string;
+  // An asset carried in with the opening balances (#6763): what the opening entry carries as accumulated depreciation and the months of use that covers. Both empty for an asset bought after the books began.
+  broughtAmount?: string;
+  broughtMonths?: string;
   // The approved purchase line the entry comes from (#6641), when it comes from one; the kernel then checks the account and the cost against the line.
   source?: { documentId: string; lineNo: number } | null;
 }
 
-export type FixedAssetFormProblem = 'name' | 'cost' | 'accounts' | 'startMonth' | 'months';
+export type FixedAssetFormProblem = 'name' | 'cost' | 'accounts' | 'startMonth' | 'months' | 'broughtForward';
 
 // The usual accounts of each kind under TT133: a machine on 2111 depreciated through 2141, a prepaid cost on 242;
 // both to general and administrative expenses (6422) until the user picks another.
@@ -41,7 +44,7 @@ function accountsFit(form: FixedAssetForm): boolean {
 
 // The form's checks in the order it shows the fields; each problem sits under its field (DESIGN.md §4.2, #2004), the
 // accounts' under the last account field.
-export const FIXED_ASSET_FORM_FIELDS: readonly FixedAssetFormProblem[] = ['name', 'cost', 'accounts', 'startMonth', 'months'];
+export const FIXED_ASSET_FORM_FIELDS: readonly FixedAssetFormProblem[] = ['name', 'cost', 'accounts', 'startMonth', 'months', 'broughtForward'];
 
 export function fixedAssetFieldProblem(form: FixedAssetForm, field: FixedAssetFormProblem): boolean {
   switch (field) {
@@ -59,7 +62,29 @@ export function fixedAssetFieldProblem(form: FixedAssetForm, field: FixedAssetFo
       const months = Number(form.months);
       return !/^\d{1,3}$/.test(form.months.trim()) || months < 1 || months > 600;
     }
+    case 'broughtForward':
+      return broughtForwardProblem(form);
   }
+}
+
+// What the opening entry carries for the asset, as typed: both or neither, and (for a fixed asset only) an amount above 0 and not above the cost, with months of use from 1 to the months of use; the whole cost exactly
+// when every month is used. The kernel checks the rest against the books' start (the months must run exactly to it).
+function broughtForwardProblem(form: FixedAssetForm): boolean {
+  const amountText = normalizeAmount(form.broughtAmount ?? '');
+  const monthsText = (form.broughtMonths ?? '').trim();
+  // A prepaid cost carries nothing in this way (its panel is not shown, and the input leaves the fields out).
+  if (form.kind !== 'fixed_asset' || (amountText === '' && monthsText === '')) return false;
+  const amount = amountUnits(amountText);
+  const months = Number(monthsText);
+  const cost = amountUnits(normalizeAmount(form.cost));
+  const total = Number(form.months);
+  if (amount === null || amount <= 0n || !/^\d{1,3}$/.test(monthsText) || months < 1) return true;
+  if (cost !== null && amount > cost) return true;
+  if (Number.isInteger(total) && total >= 1) {
+    if (months > total) return true;
+    if (cost !== null && (months === total) !== (amount === cost)) return true;
+  }
+  return false;
 }
 
 // The first problem of the form, or null when it can be sent.
@@ -78,6 +103,7 @@ export function fixedAssetInput(form: FixedAssetForm): FixedAssetCreate {
     expenseAccount: form.expenseAccount.trim(),
     startMonth: form.startMonth,
     months: Number(form.months),
+    ...(form.kind === 'fixed_asset' && (form.broughtMonths ?? '').trim() !== '' ? { broughtForward: { amount: normalizeAmount(form.broughtAmount ?? ''), months: Number(form.broughtMonths) } } : {}),
     ...(form.source ? { source: { documentId: form.source.documentId, lineNo: form.source.lineNo } } : {}),
   };
 }

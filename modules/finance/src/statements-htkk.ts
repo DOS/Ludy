@@ -2,7 +2,7 @@
 // the ledger, in the layout of domain/statements-htkk-xml.ts. GET /api/export/statements-htkk.xml?year= reads
 // finance.statements.htkk and records its download with finance.statements.export (format htkk_bctc_xml), like the
 // 01/GTGT export. finance.statements.htkk_check says, before the download, what the file would get wrong or leave out:
-// the year's closing entries (#889) not posted, B01 not balancing, balances no line reads, accounts outside HTKK's
+// the year's closing entries (#889) not posted or out of date (#6761: an entry dated in the year posted after them), B01 not balancing, balances no line reads, accounts outside HTKK's
 // trial balance list. They are warnings: the accountant decides, the file is still written.
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
@@ -14,7 +14,7 @@ import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { yearTrialBalance } from './ledger-reports.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { financialStatements } from './statements.ts';
-import { isClosed } from './year-closing.ts';
+import { closingIsStale, isClosed } from './year-closing.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -59,6 +59,8 @@ async function loadFiling(ctx: QueryContext, year: number, legalEntityId: string
   const { uncovered } = f01Values(tb);
   const warnings: StatementsHtkkWarning[] = [];
   if (!(await isClosed(ctx, year, legalEntityId, fiscalYearEndMonth))) warnings.push('YEAR_NOT_CLOSED');
+  // A closing is in force but an entry was posted into the year after it (#6761): the result in 4212 is not the year's. A warning only, as the others: the accountant decides, the file is still written.
+  else if (await closingIsStale(ctx, year, legalEntityId, fiscalYearEndMonth)) warnings.push('YEAR_CLOSING_STALE');
   if (!current.b01.balanced || !previous.b01.balanced) warnings.push('B01_UNBALANCED');
   if ([current, previous].some((s) => s.b01.unmapped.length > 0 || s.b02.unmapped.length > 0)) warnings.push('UNMAPPED_BALANCES');
   if (uncovered.length > 0) warnings.push('F01_UNCOVERED');

@@ -611,7 +611,7 @@ export type EInvoiceDraftTable = Refine<
 // Stock (#2512, ADR-0045 point 1): the kind of an item, the trade it is sold in, and where a move of stock comes from.
 export const STOCK_ITEM_KINDS = ['goods'] as const;
 export type StockItemKind = (typeof STOCK_ITEM_KINDS)[number];
-export const STOCK_TRADES = ['goods', 'services', 'catering', 'digital_content', 'other'] as const;
+export const STOCK_TRADES = ['goods', 'services', 'catering', 'digital_content', 'asset_rental_agents', 'property_rental', 'other'] as const;
 export type StockTrade = (typeof STOCK_TRADES)[number];
 // The household business kind (#2517): the fixed sets its CHECK constraints keep.
 export const HOUSEHOLD_PIT_METHODS = ['percentage', 'income'] as const;
@@ -2217,6 +2217,59 @@ export type ProjectsProjectTable = Refine<
   }
 >;
 
+export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
+  'task.created',
+  'task.status_changed',
+  'task.priority_changed',
+  'task.subtasks_all_done',
+  'github.pr_merged',
+  'triage.received',
+  'cycle.completed',
+  'task.overdue',
+] as const;
+export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
+
+export const PROJECT_AUTOMATION_RUN_STATUSES = ['applied', 'deferred_locked', 'skipped', 'failed'] as const;
+export type ProjectAutomationRunStatus = (typeof PROJECT_AUTOMATION_RUN_STATUSES)[number];
+
+export const PROJECT_AUTOMATION_PROPOSAL_STATUSES = ['pending', 'approved', 'rejected', 'expired'] as const;
+export type ProjectAutomationProposalStatus = (typeof PROJECT_AUTOMATION_PROPOSAL_STATUSES)[number];
+
+export const PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES = [
+  'send_portal_reply',
+  'bulk_edit',
+  'change_committed_due_date',
+  'triage_suggest',
+  'summarize_thread',
+  'draft_subtasks',
+  'draft_release_notes',
+  'draft_portal_reply',
+] as const;
+export type ProjectAutomationProposalActionType = (typeof PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES)[number];
+
+export type ProjectsProjectAutomationProposalTable = Refine<
+  G.ProjectsProjectAutomationProposalTable,
+  {
+    action_type: ProjectAutomationProposalActionType;
+    status: Generated<ProjectAutomationProposalStatus>;
+  }
+>;
+
+export type ProjectsProjectAutomationRuleTable = Refine<
+  G.ProjectsProjectAutomationRuleTable,
+  {
+    trigger_event: ProjectAutomationTriggerEvent;
+  }
+>;
+
+export type ProjectsProjectAutomationRunTable = Refine<
+  G.ProjectsProjectAutomationRunTable,
+  {
+    trigger_event: ProjectAutomationTriggerEvent;
+    status: ProjectAutomationRunStatus;
+  }
+>;
+
 export type ProjectsProjectColumnTable = Refine<
   G.ProjectsProjectColumnTable,
   {
@@ -2864,6 +2917,9 @@ type Refined = Tables<{
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
   'ludy_projects.project': ProjectsProjectTable;
+  'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
+  'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
+  'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_custom_field': ProjectsProjectCustomFieldTable;
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;

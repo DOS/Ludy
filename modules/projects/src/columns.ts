@@ -757,6 +757,13 @@ export const projectTaskMoveColumn = defineCommand({
       status: targetColumn.task_status,
       ...(input.anchorId !== undefined ? { anchorId: input.anchorId, place: input.place } : {}),
     });
+    await ctx.emit('projects.task.column_moved', {
+      projectId: project.id,
+      taskId: input.taskId,
+      columnId: targetColumn.id,
+      status: targetColumn.task_status,
+      statusChanged: task.status !== targetColumn.task_status,
+    });
     return {
       projectId: project.id,
       taskId: input.taskId,

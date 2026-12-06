@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 13 Slice 3 (#6621, Refs #6617; plan §2.3, ADR-0066 D-3): Projects 2-Tier AI-Friendly Automation contracts.
+import { z } from 'zod';
+import { BOARD_TASK_STATUSES, zProjectColumnStatus, zProjectTaskIssueType, zProjectTaskPriority } from './projects.ts';
+import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
+
+export const PROJECT_AUTOMATION_RULES_ENABLED_MAX = 25;
+export const PROJECT_AUTOMATION_RULE_NAME_MAX = 120;
+export const PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX = 500;
+export const PROJECT_AUTOMATION_CONDITIONS_MAX = 10;
+export const PROJECT_AUTOMATION_CONDITIONS_MAX_BYTES = 4096;
+export const PROJECT_AUTOMATION_ACTIONS_MAX = 5;
+export const PROJECT_AUTOMATION_ACTIONS_MAX_BYTES = 4096;
+export const PROJECT_AUTOMATION_RECURSION_DEPTH_MAX = 2;
+export const PROJECT_AUTOMATION_SUBTASKS_MAX = 10;
+export const PROJECT_AUTOMATION_OVERDUE_SWEEP_BATCH = 200;
+export const PROJECT_AUTOMATION_RUNS_LIST_DEFAULT = 50;
+export const PROJECT_AUTOMATION_RUNS_LIST_MAX = 200;
+export const PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT = 50;
+export const PROJECT_AUTOMATION_PROPOSALS_LIST_MAX = 200;
+export const PROJECT_AUTOMATION_PROMPT_MAX = 1000;
+export const PROJECT_AUTOMATION_REASON_MAX = 1000;
+export const PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX = 200;
+export const PROJECT_AUTOMATION_DECISION_NOTE_MAX = 500;
+export const PROJECT_AUTOMATION_PORTAL_REPLY_MAX = 2000;
+export const PROJECT_AUTOMATION_RELEASE_NOTES_MAX = 4000;
+export const PROJECT_AUTOMATION_THREAD_SUMMARY_MAX = 1500;
+export const PROJECT_AUTOMATION_WEBHOOK_URL_MAX = 500;
+
+export const PROJECT_AUTOMATION_WAKE_EVENT = 'projects.automation.wake_requested';
+export const PROJECTS_AUTOMATION_WAKE_TYPE = 'projects.automation_wake';
+export const PROJECT_AUTOMATION_WEBHOOK_EVENT = 'projects.automation.webhook_requested';
+
+export const PROJECT_AUTOMATION_TASK_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done', 'cancelled'] as const;
+export type ProjectAutomationTaskStatus = (typeof PROJECT_AUTOMATION_TASK_STATUSES)[number];
+
+export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
+  'task.created',
+  'task.status_changed',
+  'task.priority_changed',
+  'task.subtasks_all_done',
+  'github.pr_merged',
+  'triage.received',
+  'cycle.completed',
+  'task.overdue',
+] as const;
+export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
+export const zProjectAutomationTriggerEvent = z.enum(PROJECT_AUTOMATION_TRIGGER_EVENTS);
+
+export const PROJECT_AUTOMATION_RUN_STATUSES = ['applied', 'deferred_locked', 'skipped', 'failed'] as const;
+export type ProjectAutomationRunStatus = (typeof PROJECT_AUTOMATION_RUN_STATUSES)[number];
+export const zProjectAutomationRunStatus = z.enum(PROJECT_AUTOMATION_RUN_STATUSES);
+
+export const PROJECT_AUTOMATION_PROPOSAL_STATUSES = ['pending', 'approved', 'rejected', 'expired'] as const;
+export type ProjectAutomationProposalStatus = (typeof PROJECT_AUTOMATION_PROPOSAL_STATUSES)[number];
+export const zProjectAutomationProposalStatus = z.enum(PROJECT_AUTOMATION_PROPOSAL_STATUSES);
+
+export const PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES = [
+  'send_portal_reply',
+  'bulk_edit',
+  'change_committed_due_date',
+  'triage_suggest',
+  'summarize_thread',
+  'draft_subtasks',
+  'draft_release_notes',
+  'draft_portal_reply',
+] as const;
+export type ProjectAutomationProposalActionType = (typeof PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES)[number];
+export const zProjectAutomationProposalActionType = z.enum(PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES);
+
+export const PROJECT_AUTOMATION_VY_ACTION_TYPES = [
+  'triage_suggest',
+  'summarize_thread',
+  'draft_subtasks',
+  'draft_release_notes',
+  'draft_portal_reply',
+] as const;
+export type ProjectAutomationVyActionType = (typeof PROJECT_AUTOMATION_VY_ACTION_TYPES)[number];
+export const zProjectAutomationVyActionType = z.enum(PROJECT_AUTOMATION_VY_ACTION_TYPES);
+
+export const PROJECT_AUTOMATION_CONDITION_FIELDS = [
+  'status',
+  'priority',
+  'column_id',
+  'assignee_user_id',
+  'label_id',
+  'cycle_id',
+  'milestone_id',
+  'issue_type',
+  'overdue_days',
+  'custom_field',
+] as const;
+export type ProjectAutomationConditionField = (typeof PROJECT_AUTOMATION_CONDITION_FIELDS)[number];
+export const zProjectAutomationConditionField = z.enum(PROJECT_AUTOMATION_CONDITION_FIELDS);
+
+export const PROJECT_AUTOMATION_CONDITION_OPS = [
+  'eq',
+  'neq',
+  'in',
+  'not_in',
+  'is_set',
+  'is_empty',
+  'gte',
+  'lte',
+] as const;
+export type ProjectAutomationConditionOp = (typeof PROJECT_AUTOMATION_CONDITION_OPS)[number];
+export const zProjectAutomationConditionOp = z.enum(PROJECT_AUTOMATION_CONDITION_OPS);
+
+export const PROJECT_AUTOMATION_NOTIFY_TARGETS = [
+  'assignee',
+  'creator',
+  'project_owner',
+  'specific_member',
+] as const;
+export type ProjectAutomationNotifyTarget = (typeof PROJECT_AUTOMATION_NOTIFY_TARGETS)[number];
+export const zProjectAutomationNotifyTarget = z.enum(PROJECT_AUTOMATION_NOTIFY_TARGETS);
+
+export const PROJECT_AUTOMATION_AI_STATES = ['used', 'off', 'paused', 'budget', 'busy', 'empty', 'refused', 'failed'] as const;
+export type ProjectAutomationAiState = (typeof PROJECT_AUTOMATION_AI_STATES)[number];
+export const zProjectAutomationAiState = z.enum(PROJECT_AUTOMATION_AI_STATES);
+
+export function automationUtf8Bytes(raw: string): number {
+  return new TextEncoder().encode(raw).length;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Strict HTTPS-only webhook URL validator. Rejects non-HTTPS, credentials, and control characters;
+ * runtime egress guard additionally blocks private/loopback DNS/IP targets.
+ */
+export function normalizeSafeHttpsAutomationUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > PROJECT_AUTOMATION_WEBHOOK_URL_MAX) return null;
+  if (hasControlChar(trimmed)) return null;
+  if (!/^https:\/\//i.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username !== '' || parsed.password !== '') {
+    return null;
+  }
+  return trimmed;
+}
+
+export const zProjectAutomationCondition = z
+  .strictObject({
+    field: zProjectAutomationConditionField,
+    op: zProjectAutomationConditionOp,
+    customFieldId: zId.optional(),
+    value: z.union([z.string().max(500), z.number().finite(), z.boolean(), z.array(z.string().max(120)).max(30)]).nullable().optional(),
+  })
+  .superRefine((cond, ctx) => {
+    if (cond.field === 'custom_field' && !cond.customFieldId) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'customFieldId required for custom_field condition' });
+    }
+    if (cond.field !== 'custom_field' && cond.customFieldId !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'customFieldId allowed only on custom_field condition' });
+    }
+    if ((cond.op === 'in' || cond.op === 'not_in') && !Array.isArray(cond.value)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'array value required for in/not_in operator' });
+    }
+  });
+export type ProjectAutomationCondition = z.infer<typeof zProjectAutomationCondition>;
+
+export const zProjectAutomationAction = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('set_status'), status: zTaskStatus }),
+  z.strictObject({ type: z.literal('set_column'), columnId: zId }),
+  z.strictObject({ type: z.literal('set_priority'), priority: zProjectTaskPriority }),
+  z.strictObject({ type: z.literal('assign_member'), userId: zId.nullable() }),
+  z.strictObject({ type: z.literal('add_label'), labelId: zId }),
+  z.strictObject({ type: z.literal('remove_label'), labelId: zId }),
+  z.strictObject({
+    type: z.literal('set_custom_field'),
+    fieldId: zId,
+    textValue: z.string().max(500).nullable().optional(),
+    numericValue: z.string().regex(/^-?\d{1,14}(\.\d{1,4})?$/).nullable().optional(),
+    currencyCode: z.string().regex(/^[A-Z]{3}$/).nullable().optional(),
+    dateValue: zLocalDate.nullable().optional(),
+    boolValue: z.boolean().nullable().optional(),
+    optionKeys: z.array(z.string().trim().min(1).max(40)).max(30).nullable().optional(),
+  }),
+  z.strictObject({
+    type: z.literal('create_subtasks_from_template'),
+    templateId: zId.nullable().optional(),
+    titles: z.array(z.string().trim().min(1).max(200)).max(PROJECT_AUTOMATION_SUBTASKS_MAX).optional(),
+  }),
+  z.strictObject({ type: z.literal('move_to_next_cycle') }),
+  z.strictObject({
+    type: z.literal('notify_member'),
+    target: zProjectAutomationNotifyTarget,
+    userId: zId.nullable().optional(),
+  }),
+  z.strictObject({
+    type: z.literal('emit_webhook'),
+    url: z.string().trim().min(1).max(PROJECT_AUTOMATION_WEBHOOK_URL_MAX).refine((u) => normalizeSafeHttpsAutomationUrl(u) !== null, {
+      message: 'HTTPS URL required',
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('wake_mcp_agent'),
+    grantId: zId.nullable().optional(),
+  }),
+  z.strictObject({ type: z.literal('vy_triage_suggest') }),
+  z.strictObject({ type: z.literal('vy_summarize_thread') }),
+  z.strictObject({ type: z.literal('vy_draft_subtasks') }),
+  z.strictObject({ type: z.literal('vy_draft_release_notes') }),
+  z.strictObject({ type: z.literal('vy_draft_portal_reply'), feedbackId: zId.nullable().optional() }),
+]);
+export type ProjectAutomationAction = z.infer<typeof zProjectAutomationAction>;
+
+export const zProjectAutomationConditionsList = z
+  .array(zProjectAutomationCondition)
+  .max(PROJECT_AUTOMATION_CONDITIONS_MAX)
+  .refine((items) => automationUtf8Bytes(JSON.stringify(items)) <= PROJECT_AUTOMATION_CONDITIONS_MAX_BYTES, {
+    message: 'Conditions JSON exceeds byte limit',
+  });
+
+export const zProjectAutomationActionsList = z
+  .array(zProjectAutomationAction)
+  .min(1)
+  .max(PROJECT_AUTOMATION_ACTIONS_MAX)
+  .refine((items) => automationUtf8Bytes(JSON.stringify(items)) <= PROJECT_AUTOMATION_ACTIONS_MAX_BYTES, {
+    message: 'Actions JSON exceeds byte limit',
+  });
+
+export const zProjectAutomationRule = z.object({
+  id: zId,
+  projectId: zId,
+  name: z.string(),
+  description: z.string().nullable(),
+  triggerEvent: zProjectAutomationTriggerEvent,
+  conditions: z.array(zProjectAutomationCondition),
+  actions: z.array(zProjectAutomationAction),
+  enabled: z.boolean(),
+  aiDrafted: z.boolean(),
+  position: z.number().int(),
+  createdBy: zId.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectAutomationRuleView = z.infer<typeof zProjectAutomationRule>;
+
+export const zProjectAutomationRuleCreateFields = z.strictObject({
+  projectId: zId,
+  name: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_NAME_MAX),
+  description: z.string().trim().max(PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX).nullable().optional(),
+  triggerEvent: zProjectAutomationTriggerEvent,
+  conditions: zProjectAutomationConditionsList.default([]),
+  actions: zProjectAutomationActionsList,
+  enabled: z.boolean().default(true),
+  aiDrafted: z.boolean().default(false),
+  position: z.number().int().min(0).max(10000).optional(),
+});
+export const zProjectAutomationRuleCreateInput = zProjectAutomationRuleCreateFields.extend({ idempotencyKey: zId });
+export type ProjectAutomationRuleCreateInput = z.input<typeof zProjectAutomationRuleCreateFields>;
+
+export const zProjectAutomationRuleUpdateFields = z.strictObject({
+  projectId: zId,
+  ruleId: zId,
+  name: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_NAME_MAX).optional(),
+  description: z.string().trim().max(PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX).nullable().optional(),
+  triggerEvent: zProjectAutomationTriggerEvent.optional(),
+  conditions: zProjectAutomationConditionsList.optional(),
+  actions: zProjectAutomationActionsList.optional(),
+  enabled: z.boolean().optional(),
+  position: z.number().int().min(0).max(10000).optional(),
+});
+export const zProjectAutomationRuleUpdateInput = zProjectAutomationRuleUpdateFields.extend({ idempotencyKey: zId });
+export type ProjectAutomationRuleUpdateInput = z.input<typeof zProjectAutomationRuleUpdateFields>;
+
+export const zProjectAutomationRuleDeleteFields = z.strictObject({
+  projectId: zId,
+  ruleId: zId,
+});
+export const zProjectAutomationRuleDeleteInput = zProjectAutomationRuleDeleteFields.extend({ idempotencyKey: zId });
+export type ProjectAutomationRuleDeleteInput = z.input<typeof zProjectAutomationRuleDeleteFields>;
+
+export const zProjectAutomationRulesListInput = z.strictObject({
+  projectId: zId,
+});
+export const zProjectAutomationRulesListResult = z.object({
+  projectId: zId,
+  enabledCount: z.number().int(),
+  maxRules: z.number().int(),
+  rules: z.array(zProjectAutomationRule),
+});
+export type ProjectAutomationRulesListResult = z.infer<typeof zProjectAutomationRulesListResult>;
+
+export const zProjectAutomationRun = z.object({
+  id: zId,
+  projectId: zId,
+  ruleId: zId,
+  taskId: zId.nullable(),
+  triggerEventId: zId,
+  triggerEvent: zProjectAutomationTriggerEvent,
+  depth: z.number().int(),
+  status: zProjectAutomationRunStatus,
+  detail: z.record(z.string(), z.unknown()),
+  errorCode: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectAutomationRunView = z.infer<typeof zProjectAutomationRun>;
+
+export const zProjectAutomationRunsListInput = z.strictObject({
+  projectId: zId,
+  ruleId: zId.optional(),
+  limit: z.number().int().min(1).max(PROJECT_AUTOMATION_RUNS_LIST_MAX).default(PROJECT_AUTOMATION_RUNS_LIST_DEFAULT),
+});
+export const zProjectAutomationRunsListResult = z.object({
+  projectId: zId,
+  runs: z.array(zProjectAutomationRun),
+});
+export type ProjectAutomationRunsListResult = z.infer<typeof zProjectAutomationRunsListResult>;
+
+export const zProjectAutomationProposal = z.object({
+  id: zId,
+  projectId: zId,
+  ruleId: zId.nullable(),
+  runId: zId.nullable(),
+  taskId: zId.nullable(),
+  actionType: zProjectAutomationProposalActionType,
+  title: z.string().nullable(),
+  reason: z.string().nullable(),
+  payload: z.record(z.string(), z.unknown()),
+  status: zProjectAutomationProposalStatus,
+  tainted: z.literal(true),
+  decidedBy: zId.nullable(),
+  decidedAt: z.string().nullable(),
+  decisionNote: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  createdBy: zId.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectAutomationProposalView = z.infer<typeof zProjectAutomationProposal>;
+
+export const zProjectAutomationProposalsListInput = z.strictObject({
+  projectId: zId,
+  status: zProjectAutomationProposalStatus.optional(),
+  taskId: zId.optional(),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(PROJECT_AUTOMATION_PROPOSALS_LIST_MAX)
+    .default(PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT),
+});
+export const zProjectAutomationProposalsListResult = z.object({
+  projectId: zId,
+  proposals: z.array(zProjectAutomationProposal),
+});
+export type ProjectAutomationProposalsListResult = z.infer<typeof zProjectAutomationProposalsListResult>;
+
+export const zProjectAutomationProposalCreateFields = z.strictObject({
+  projectId: zId,
+  ruleId: zId.nullable().optional(),
+  runId: zId.nullable().optional(),
+  taskId: zId.nullable().optional(),
+  actionType: zProjectAutomationProposalActionType,
+  title: z.string().trim().max(PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX).nullable().optional(),
+  reason: z.string().trim().max(PROJECT_AUTOMATION_REASON_MAX).nullable().optional(),
+  payload: z
+    .record(z.string(), z.unknown())
+    .refine((p) => automationUtf8Bytes(JSON.stringify(p)) <= 16384, { message: 'Proposal payload exceeds byte limit' }),
+  expiresAt: z.string().datetime().nullable().optional(),
+});
+export const zProjectAutomationProposalCreateInput = zProjectAutomationProposalCreateFields.extend({ idempotencyKey: zId });
+export type ProjectAutomationProposalCreateInput = z.input<typeof zProjectAutomationProposalCreateFields>;
+
+export const zProjectAutomationProposalDecideFields = z.strictObject({
+  projectId: zId,
+  proposalId: zId,
+  decisionNote: z.string().trim().max(PROJECT_AUTOMATION_DECISION_NOTE_MAX).nullable().optional(),
+});
+export const zProjectAutomationProposalDecideInput = zProjectAutomationProposalDecideFields.extend({ idempotencyKey: zId });
+export type ProjectAutomationProposalDecideInput = z.input<typeof zProjectAutomationProposalDecideFields>;
+
+export const zProjectAutomationProposalApproveResult = z.object({
+  proposal: zProjectAutomationProposal,
+  appliedCount: z.number().int(),
+});
+export type ProjectAutomationProposalApproveResult = z.infer<typeof zProjectAutomationProposalApproveResult>;
+
+export const zProjectAutomationRuleDraft = z.strictObject({
+  name: z.string().trim().min(1).max(PROJECT_AUTOMATION_RULE_NAME_MAX),
+  description: z.string().trim().max(PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX).nullable(),
+  triggerEvent: zProjectAutomationTriggerEvent,
+  conditions: z.array(zProjectAutomationCondition).max(PROJECT_AUTOMATION_CONDITIONS_MAX),
+  actions: z.array(zProjectAutomationAction).min(1).max(PROJECT_AUTOMATION_ACTIONS_MAX),
+  reason: z.string().trim().max(PROJECT_AUTOMATION_REASON_MAX).nullable(),
+  tainted: z.literal(true),
+});
+export type ProjectAutomationRuleDraft = z.infer<typeof zProjectAutomationRuleDraft>;
+
+export const zProjectAutomationDraftRuleInput = z.strictObject({
+  projectId: zId,
+  prompt: z.string().trim().min(1).max(PROJECT_AUTOMATION_PROMPT_MAX),
+  language: z.enum(['vi', 'en']).default('vi'),
+});
+export type ProjectAutomationDraftRuleInput = z.input<typeof zProjectAutomationDraftRuleInput>;
+
+export const zProjectAutomationDraftRuleResult = z.object({
+  ai: zProjectAutomationAiState,
+  draft: zProjectAutomationRuleDraft.nullable(),
+});
+export type ProjectAutomationDraftRuleResult = z.infer<typeof zProjectAutomationDraftRuleResult>;
+
+export const zProjectAutomationVySuggestion = z.strictObject({
+  actionType: zProjectAutomationVyActionType,
+  title: z.string().trim().max(PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX).nullable(),
+  reason: z.string().trim().max(PROJECT_AUTOMATION_REASON_MAX).nullable(),
+  triage: z
+    .strictObject({
+      issueType: zProjectTaskIssueType.nullable(),
+      priority: zProjectTaskPriority.nullable(),
+      labelIds: z.array(zId).max(10),
+    })
+    .nullable()
+    .optional(),
+  summaryText: z.string().trim().max(PROJECT_AUTOMATION_THREAD_SUMMARY_MAX).nullable().optional(),
+  subtaskTitles: z.array(z.string().trim().min(1).max(200)).max(PROJECT_AUTOMATION_SUBTASKS_MAX).nullable().optional(),
+  releaseNotesMd: z.string().trim().max(PROJECT_AUTOMATION_RELEASE_NOTES_MAX).nullable().optional(),
+  portalReplyBody: z.string().trim().max(PROJECT_AUTOMATION_PORTAL_REPLY_MAX).nullable().optional(),
+  tainted: z.literal(true),
+});
+export type ProjectAutomationVySuggestion = z.infer<typeof zProjectAutomationVySuggestion>;
+
+export const zProjectAutomationVySuggestInput = z.strictObject({
+  projectId: zId,
+  taskId: zId.optional(),
+  feedbackId: zId.optional(),
+  cycleId: zId.optional(),
+  actionType: zProjectAutomationVyActionType,
+  language: z.enum(['vi', 'en']).default('vi'),
+  saveProposal: z.boolean().default(false),
+  idempotencyKey: zId.optional(),
+});
+export type ProjectAutomationVySuggestInput = z.input<typeof zProjectAutomationVySuggestInput>;
+
+export const zProjectAutomationVySuggestResult = z.object({
+  ai: zProjectAutomationAiState,
+  suggestion: zProjectAutomationVySuggestion.nullable(),
+  savedProposal: zProjectAutomationProposal.nullable(),
+});
+export type ProjectAutomationVySuggestResult = z.infer<typeof zProjectAutomationVySuggestResult>;
+
+export const zProjectAutomationDispatchInput = z.strictObject({
+  projectId: zId.optional(),
+  taskId: zId.optional(),
+  cycleId: zId.optional(),
+  triageItemId: zId.optional(),
+  triggerEventId: zId,
+  triggerEvent: zProjectAutomationTriggerEvent,
+  depth: z.number().int().min(0).max(PROJECT_AUTOMATION_RECURSION_DEPTH_MAX).default(0),
+  triggeredAt: z.string().datetime().optional(),
+  overdueDays: z.number().int().min(0).max(3650).optional(),
+  changedFields: z.array(z.string().max(64)).max(32).optional(),
+  prMergedTitle: z.string().max(300).optional(),
+});
+export type ProjectAutomationDispatchInput = z.input<typeof zProjectAutomationDispatchInput>;
+
+export const zProjectAutomationPendingWebhook = z.strictObject({
+  runId: zId,
+  projectId: zId,
+  ruleId: zId,
+  taskId: zId.nullable(),
+  url: z.string(),
+  triggerEvent: zProjectAutomationTriggerEvent,
+  triggeredAt: z.string(),
+});
+export type ProjectAutomationPendingWebhook = z.infer<typeof zProjectAutomationPendingWebhook>;
+
+export const zProjectAutomationPendingWake = z.strictObject({
+  runId: zId,
+  projectId: zId,
+  ruleId: zId,
+  taskId: zId.nullable(),
+  grantId: zId.nullable(),
+  triggerEvent: zProjectAutomationTriggerEvent,
+  priority: zProjectTaskPriority.nullable(),
+  status: zTaskStatus.nullable(),
+  triggeredAt: z.string(),
+});
+export type ProjectAutomationPendingWake = z.infer<typeof zProjectAutomationPendingWake>;
+
+export const zProjectAutomationDispatchResult = z.object({
+  evaluated: z.number().int(),
+  applied: z.number().int(),
+  deferredLocked: z.number().int(),
+  skipped: z.number().int(),
+  pendingWebhooks: z.array(zProjectAutomationPendingWebhook),
+  pendingWakes: z.array(zProjectAutomationPendingWake),
+  pendingVyActions: z.array(
+    z.strictObject({
+      runId: zId,
+      projectId: zId,
+      ruleId: zId,
+      taskId: zId.nullable(),
+      actionType: zProjectAutomationVyActionType,
+      feedbackId: zId.nullable(),
+    }),
+  ),
+});
+export type ProjectAutomationDispatchResult = z.infer<typeof zProjectAutomationDispatchResult>;
+
+export const zProjectsAutomationWakeData = z.strictObject({
+  project_id: zId,
+  task_id: zId.optional(),
+  rule_id: zId,
+  trigger_event: zProjectAutomationTriggerEvent,
+  priority: zProjectTaskPriority.optional(),
+  status: z.enum(PROJECT_AUTOMATION_TASK_STATUSES).optional(),
+  triggered_at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/),
+});
+export type ProjectsAutomationWakeData = z.infer<typeof zProjectsAutomationWakeData>;
+
+export const zProjectAutomationWakeQueueInput = z.strictObject({
+  runId: zId,
+  projectId: zId,
+  ruleId: zId,
+  taskId: zId.nullable().optional(),
+  grantId: zId.nullable().optional(),
+  triggerEvent: zProjectAutomationTriggerEvent,
+  priority: zProjectTaskPriority.nullable().optional(),
+  status: zTaskStatus.nullable().optional(),
+  triggeredAt: z.string(),
+});
+
+export const zProjectAutomationWebhookQueueInput = z.strictObject({
+  runId: zId,
+  projectId: zId,
+  ruleId: zId,
+  taskId: zId.nullable().optional(),
+  url: z.string().trim().min(1).max(PROJECT_AUTOMATION_WEBHOOK_URL_MAX),
+  triggerEvent: zProjectAutomationTriggerEvent,
+  triggeredAt: z.string(),
+});
+
+export const zProjectAutomationBoardStatus = zProjectColumnStatus;
+export const BOARD_AUTOMATION_STATUSES = BOARD_TASK_STATUSES;

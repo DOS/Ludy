@@ -8,11 +8,11 @@
 // - checkCitVoucher: at approval, a voucher with the key must be exactly what the books say now (CIT_STALE otherwise): the amount is worked out again, so a stale or a hand-made one is refused.
 // A description with no key is none of this module's business. Facts only, no model: Ly explains the estimate (finance.cit.estimate), it does not decide this amount.
 import { sql } from 'kysely';
-import { JOURNAL_VOUCHER_KIND, type CitProposalRequest, type JournalVoucherProposal, type JournalVoucherRequest } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_KIND, type CitProposalRequest, type CitTrueUpRequest, type JournalVoucherProposal, type JournalVoucherRequest } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { booksOn } from './books.ts';
-import { financeCitEstimate } from './cit-estimate.ts';
-import { CIT_PAYABLE_ACCOUNT, citDescription, citExpenseAccount, citKey, citVoucherLines, isCitVoucher, parseCitKey, type CitExpected } from './domain/cit-proposal.ts';
+import { citNotForCompany, financeCitEstimate } from './cit-estimate.ts';
+import { CIT_PAYABLE_ACCOUNT, citDescription, citExpenseAccount, citKey, citTrueUpDescription, citVoucherLines, isCitTrueUpVoucher, isCitVoucher, parseCitKey, parseCitPriorYear, type CitExpected } from './domain/cit-proposal.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -127,4 +127,39 @@ export async function checkCitVoucher(ctx: QueryContext, payload: JournalVoucher
   if (!payload.legalEntityId) throw stale();
   const expected = await citExpected(ctx, payload.legalEntityId, year);
   if (!isCitVoucher(payload, expected)) throw stale();
+}
+
+export const citTrueUpYear = (year: number) =>
+  new DomainError('CIT_TRUE_UP_YEAR', 422, `Bút toán điều chỉnh thuế TNDN của năm ${year} phải ghi vào một năm sau năm ${year}; thuế của chính năm đó nằm trong bút toán cuối năm`);
+export const citPriorTagReserved = () =>
+  new DomainError('CIT_PRIOR_TAG_RESERVED', 422, 'Nhãn [cit-prior:năm] chỉ do biểu mẫu điều chỉnh thuế TNDN của năm trước tạo ra; hãy dùng biểu mẫu đó thay vì tự gõ nhãn');
+
+// The voucher a person asked for with {citTrueUp: {year, amount}}: Dr the CIT expense account of the books on its date / Cr 3334 for the amount they named (the tax found when the prior year's return is filed, above
+// what was accrued). The tag in its description makes the estimate leave it out of the current year's accrual. A household pays no CIT. The voucher's own checks (the chart, a locked period, the books' regime) run on it after.
+export async function citTrueUpVoucherRequest(ctx: QueryContext, request: CitTrueUpRequest): Promise<JournalVoucherRequest> {
+  const { year, amount } = request.citTrueUp;
+  const legalEntityId = await resolveLegalEntity(ctx, request.citTrueUp.legalEntityId);
+  const entity = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('kind').where('org_id', '=', ctx.orgId).where('id', '=', legalEntityId).executeTakeFirstOrThrow();
+  if (entity.kind === 'household') throw citNotForCompany();
+  const date = request.citTrueUp.date ?? (await databaseToday(ctx.trx));
+  if (Number(date.slice(0, 4)) <= year) throw citTrueUpYear(year);
+  // An entry dated in a year already closed to 911 would never reach the closing (as for the year-end entry).
+  if (await isClosed(ctx, Number(date.slice(0, 4)), legalEntityId)) throw citYearClosed(Number(date.slice(0, 4)));
+  const books = await booksOn(ctx, legalEntityId, date);
+  return {
+    date,
+    description: citTrueUpDescription(year),
+    legalEntityId,
+    lines: citVoucherLines(citExpenseAccount(books.regime), amount).map((l) => ({ account: l.account, partyId: null, debit: l.debit, credit: l.credit })),
+  };
+}
+
+// The tag is reserved for the form: a voucher whose description carries `[cit-prior:<year>]` must be exactly what citTrueUpVoucherRequest builds, in its own entity and on the account of the books on its date, at the request
+// and again at the approval. Without this a tag typed on any voucher would take its 3334 credit out of the year's accrual. A description with no tag is none of this function's business.
+export async function checkCitPriorVoucher(ctx: QueryContext, payload: JournalVoucherProposal): Promise<void> {
+  const year = parseCitPriorYear(payload.description);
+  if (year === null) return;
+  if (!payload.legalEntityId) throw citPriorTagReserved();
+  const books = await booksOn(ctx, payload.legalEntityId, payload.date);
+  if (!isCitTrueUpVoucher(payload, { year, account: citExpenseAccount(books.regime) })) throw citPriorTagReserved();
 }
