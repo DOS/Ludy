@@ -23,6 +23,7 @@ import { ledgerAccountQuery, ledgerBookQuery, ledgerExport, ledgerPeriodQuery } 
 import { portalListImport, portalListReconcile, portalListRecord, portalListRemove, portalListSource } from './portal-list.ts';
 import { portalSyncCommands, portalSyncQueries } from './portal-sync.ts';
 import { bankImport, bankIngest, bankLines, bankPlatformLines, bankPreview } from './bank.ts';
+import { bankBalanceCheck } from './bank-balance-check.ts';
 import { bankAccountNumberCommands, bankAccountNumberQueries } from './bank-account-number.ts';
 import { bankFeedCommands, bankFeedQueries } from './bank-feed.ts';
 import { bankStatementConfirm, bankStatementLines, bankStatementReject, bankStatementStage } from './bank-statement-file.ts';
@@ -116,6 +117,7 @@ import { stockExportCommands } from './stock-export.ts';
 import { householdCommands, householdQueries } from './household.ts';
 import { householdBookCommands, householdBookQueries } from './household-books.ts';
 import { householdReturnQueries } from './household-return.ts';
+import { householdCalendarQueries } from './household-calendar.ts';
 import { householdQttQueries } from './household-qtt.ts';
 import { householdS2aQueries } from './household-s2a.ts';
 import { householdS2bQueries } from './household-s2b.ts';
@@ -356,6 +358,7 @@ export const financeQueries = [
   ...householdBookQueries,
   ...householdReturnQueries,
   ...householdQttQueries,
+  ...householdCalendarQueries,
   ...householdS2aQueries,
   ...householdS2bQueries,
   ...householdS2cQueries,
@@ -425,6 +428,7 @@ export const financeQueries = [
   bankSignDepositMatch,
   bankSignDepositMatches,
   bankInternalTransferMatches,
+  bankBalanceCheck,
   bankOpenLines,
   ...bankGroupQueries,
   ...bankAccountRuleQueries,

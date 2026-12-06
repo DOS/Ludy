@@ -2500,7 +2500,7 @@ suite('bank statement import (#326)', () => {
       const NO_FEED = '0123456789';
       const numbers = async (who: Account = owner, org = slug) => rpc('bankAccountNumbers/list', await tokenFor(who), undefined, org);
       const setNumber = async (bankAccount: string, accountNumber: string, who: Account = owner, org = slug) =>
-        rpc('bankAccountNumbers/set', await tokenFor(who), { bankAccount, accountNumber, idempotencyKey: randomUUID() }, org);
+        rpc('bankAccountNumbers/set', await tokenFor(who, { mfa: true }), { bankAccount, accountNumber, idempotencyKey: randomUUID() }, org);
       const clearNumber = async (id: string, who: Account = owner, org = slug) => rpc('bankAccountNumbers/clear', await tokenFor(who), { id, idempotencyKey: randomUUID() }, org);
       // A second org of the owner's, made once: its numbers are its own.
       let second = '';
@@ -2550,7 +2550,7 @@ suite('bank statement import (#326)', () => {
 
       it('records the bank of a number from the bank list, and replaces the record when the same number is recorded with another bank (#6709)', async () => {
         const setBank = async (accountNumber: string, bankCode: string | undefined, bankAccount = '1121', who: Account = owner) =>
-          rpc('bankAccountNumbers/set', await tokenFor(who), { bankAccount, accountNumber, ...(bankCode === undefined ? {} : { bankCode }), idempotencyKey: randomUUID() }, slug);
+          rpc('bankAccountNumbers/set', await tokenFor(who, { mfa: true }), { bankAccount, accountNumber, ...(bankCode === undefined ? {} : { bankCode }), idempotencyKey: randomUUID() }, slug);
         const first = await setBank('6660001111', 'VCB');
         expect(first.status).toBe(200);
         const listed = async () => ((await numbers()).body as Array<{ id: string; accountNumber: string; bankCode: string | null; createdAt: string }>).filter((n) => n.accountNumber === '6660001111');
@@ -2694,6 +2694,107 @@ suite('bank statement import (#326)', () => {
         // The number is in no audit row.
         expect(JSON.stringify(audits)).not.toContain('5550004444');
       });
+
+      // #6816: a receiving number is where a customer is told to pay in (the reminder's text and its VietQR, #6709), so recording one is R3, as a supplier's bank account is, and the owners are told. Clearing stays R1: the
+      // clear tests above use a plain (aal1) token and succeed.
+      describe('with a fresh second factor asked for and the owners told (#6816)', () => {
+        const DIGITS = '7770001234';
+        const input = (accountNumber = DIGITS, extra: Record<string, unknown> = {}) => ({ bankAccount: '1121', accountNumber, ...extra });
+        const events = () =>
+          admin(
+            async (c) =>
+              (await c.query<{ id: string; actor_id: string | null; payload: Record<string, unknown> }>(`SELECT id, actor_id, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.bank_account_number.changed' ORDER BY created_at, id`, [orgId])).rows,
+          );
+        const notices = () =>
+          admin(
+            async (c) =>
+              (await c.query<{ user_id: string; detail: Record<string, string> }>(`SELECT user_id, detail FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'finance.bank_number_changed' ORDER BY created_at, user_id`, [orgId])).rows,
+          );
+        // The events the earlier tests of this file wrote are set aside, so only this block's are dispatched (the worker does this from the outbox).
+        const handled = new Set<string>();
+        beforeAll(async () => {
+          for (const e of await events()) handled.add(e.id);
+        });
+        const dispatchAll = async () => {
+          let sent = 0;
+          for (const e of await events()) {
+            if (handled.has(e.id)) continue;
+            handled.add(e.id);
+            sent += (await worker.execute<{ sent: number }>('finance.notification.dispatch', { eventId: e.id }, { actor: SYSTEM, orgId })).sent;
+          }
+          return sent;
+        };
+        const ownerIds = async () => (await admin(async (c) => (await c.query<{ user_id: string }>(`SELECT user_id FROM ludy_kernel.tenant_member WHERE org_id = $1 AND role = 'owner'`, [orgId])).rows)).map((r) => r.user_id).sort();
+        const setAs = async (who: Account, body: Record<string, unknown>, mfa = true) => rpc('bankAccountNumbers/set', await tokenFor(who, { mfa }), { ...body, idempotencyKey: randomUUID() }, slug);
+
+        it('refuses a number without a second factor in the last 5 minutes, and records nothing and tells nobody', async () => {
+          const before = { numbers: ((await numbers()).body as unknown[]).length, events: (await events()).length, notices: (await notices()).length };
+          // A session without the second factor (aal1): the kernel's answer, as for a supplier's account.
+          expect(await setAs(owner, input(), false)).toMatchObject({ status: 403, body: { code: 'STEP_UP_REQUIRED' } });
+          // A second factor that passed an hour ago is as good as none.
+          await expect(
+            api.execute('finance.bank_account_number.set', input(), { actor: { type: 'user', userId: owner.userId, aal: 'aal2', sessionId: owner.session, mfaAt: Math.floor(Date.now() / 1000) - 3600 }, orgId, idempotencyKey: randomUUID() }),
+          ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
+          expect(((await numbers()).body as unknown[]).length).toBe(before.numbers);
+          expect((await events()).length).toBe(before.events);
+          expect(await dispatchAll()).toBe(0);
+          expect((await notices()).length).toBe(before.notices);
+          // Who may do it is unchanged: a member or a viewer is refused as before, with or without the second factor.
+          expect((await setAs(member, input())).status).toBe(403);
+          expect(await setAs(viewer, input())).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
+        });
+
+        it('records it with a fresh second factor and tells the owners who did it, with the number masked, and tells them once', async () => {
+          const before = { events: (await events()).length, notices: (await notices()).length };
+          const done = await setAs(owner, input());
+          expect(done.status).toBe(200);
+          const written = (await events()).slice(before.events);
+          expect(written).toHaveLength(1);
+          // The event names the record, the chart account and the last four digits: never the number.
+          expect(written[0]).toMatchObject({ actor_id: owner.userId, payload: { numberId: done.body.id, bankAccount: '1121', last4: '1234', change: 'new' } });
+          expect(JSON.stringify(written[0]?.payload)).not.toContain(DIGITS);
+          expect(await dispatchAll()).toBe((await ownerIds()).length);
+          const told = (await notices()).slice(before.notices);
+          // The owners are told, the one who did it too (a sole owner has nobody else); no admin, no member, no viewer.
+          expect(told.map((n) => n.user_id).sort()).toEqual(await ownerIds());
+          expect(await ownerIds()).toContain(owner.userId);
+          for (const n of told) expect(n.detail).toEqual({ bankAccount: '1121', last4: '1234', change: 'new', by: owner.userId });
+          expect(JSON.stringify(told)).not.toContain(DIGITS);
+          // The same number and bank again is a no-op: no new event, nothing more to tell.
+          expect((await setAs(owner, input())).body.id).toBe(done.body.id);
+          expect((await events()).length).toBe(before.events + 1);
+          expect(await dispatchAll()).toBe(0);
+        });
+
+        it('tells the owners when only the bank of a number is replaced, and tells no admin, even the one who did it, and not a muted owner less', async () => {
+          // The bank replaced on the same number: one more event, `change` bank.
+          const before = { events: (await events()).length, notices: (await notices()).length };
+          expect((await setAs(owner, input(DIGITS, { bankCode: 'VCB' }))).status).toBe(200);
+          expect((await events()).slice(before.events)).toMatchObject([{ payload: { last4: '1234', change: 'bank' } }]);
+          expect(await dispatchAll()).toBe((await ownerIds()).length);
+          expect((await notices()).slice(before.notices)[0]?.detail).toMatchObject({ change: 'bank', last4: '1234', by: owner.userId });
+          // An admin may record a number as before; the owners are told which member did it, and the admin is not a recipient.
+          await admin((c) => c.query(`UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [orgId, member.userId]));
+          try {
+            // The owner turned the kind off: it is a security notice, so they are told all the same.
+            await admin((c) => c.query(`INSERT INTO ludy_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, 'finance.bank_number_changed') ON CONFLICT DO NOTHING`, [orgId, owner.userId]));
+            const mark = (await notices()).length;
+            expect((await setAs(member, input('7770005678'))).status).toBe(200);
+            expect(await dispatchAll()).toBe((await ownerIds()).length);
+            const fresh = (await notices()).slice(mark);
+            expect(fresh.map((n) => n.user_id).sort()).toEqual(await ownerIds());
+            expect(fresh.map((n) => n.user_id)).not.toContain(member.userId);
+            for (const n of fresh) expect(n.detail).toEqual({ bankAccount: '1121', last4: '5678', change: 'new', by: member.userId });
+          } finally {
+            await admin((c) => c.query(`DELETE FROM ludy_kernel.notification_mute WHERE org_id = $1 AND user_id = $2 AND kind = 'finance.bank_number_changed'`, [orgId, owner.userId]));
+            await admin((c) => c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgId, member.userId]));
+          }
+          // No audit row holds a digit of it, as for every recorded number.
+          const audits = await admin(async (c) => (await c.query<{ detail: unknown }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_account_number.set'`, [orgId])).rows);
+          expect(JSON.stringify(audits)).not.toContain('7770005678');
+          expect(JSON.stringify(audits)).not.toContain(DIGITS);
+        });
+      });
     });
 
     it('is decided by users alone: the worker cannot import or skip a statement', async () => {
@@ -2817,7 +2918,7 @@ suite('bank statement import (#326)', () => {
       const connected = await connect(owner, { apiToken: SEPAY_TOKEN_OPAQUE }, newSepayApp());
       const connectionId = String(connected.body.connectionId);
       expect(await sepaySync(connectionId)).toMatchObject({ accounts: 1 });
-      const setNumber = async (bankAccount: string, accountNumber: string) => rpc('bankAccountNumbers/set', await tokenFor(owner), { bankAccount, accountNumber, idempotencyKey: randomUUID() }, slug);
+      const setNumber = async (bankAccount: string, accountNumber: string) => rpc('bankAccountNumbers/set', await tokenFor(owner, { mfa: true }), { bankAccount, accountNumber, idempotencyKey: randomUUID() }, slug);
       // Mapped to 1121.VCB (the mapping of the test above may exist: a remap to the same bank account is the same answer), its number may not be recorded on 1121.
       const mapped = await feed('map', owner, { connectionId, externalAccountId: SEPAY_OPAQUE_ACCOUNT, bankAccount: '1121.VCB', idempotencyKey: randomUUID() });
       expect(mapped.status).toBe(200);
@@ -2834,7 +2935,7 @@ suite('bank statement import (#326)', () => {
       const connectionId = String(connected.body.connectionId);
       expect(await sepaySync(connectionId)).toMatchObject({ accounts: 1 });
       // The digits of the id are recorded as the number of ANOTHER bank account: a map that read them would be refused (BANK_ACCOUNT_NUMBER_TAKEN); this one is not, because the rule does not run for it.
-      const recorded = await rpc('bankAccountNumbers/set', await tokenFor(owner), { bankAccount: '1121', accountNumber: SEPAY_NONUM_ID_DIGITS, idempotencyKey: randomUUID() }, slug);
+      const recorded = await rpc('bankAccountNumbers/set', await tokenFor(owner, { mfa: true }), { bankAccount: '1121', accountNumber: SEPAY_NONUM_ID_DIGITS, idempotencyKey: randomUUID() }, slug);
       expect(recorded.status).toBe(200);
       const mapped = await feed('map', owner, { connectionId, externalAccountId: SEPAY_NONUM_ACCOUNT, bankAccount: '1121.VCB', idempotencyKey: randomUUID() });
       expect(mapped.status).toBe(200);
@@ -2853,7 +2954,7 @@ suite('bank statement import (#326)', () => {
       const held = (await rpc('bankAccountNumbers/list', await tokenFor(owner), undefined, slug)).body as Array<{ id: string; accountNumber: string }>;
       for (const h of held.filter((n) => n.accountNumber === SEPAY_NONUM_ID_DIGITS)) expect((await rpc('bankAccountNumbers/clear', await tokenFor(owner), { id: h.id, idempotencyKey: randomUUID() }, slug)).status).toBe(200);
       // The digits of the id on bank account 1121, which is not the mapped 1121.VCB: no clash, because the mapping has no number.
-      const recorded = await rpc('bankAccountNumbers/set', await tokenFor(owner), { bankAccount: '1121', accountNumber: SEPAY_NONUM_ID_DIGITS, idempotencyKey: randomUUID() }, slug);
+      const recorded = await rpc('bankAccountNumbers/set', await tokenFor(owner, { mfa: true }), { bankAccount: '1121', accountNumber: SEPAY_NONUM_ID_DIGITS, idempotencyKey: randomUUID() }, slug);
       expect(recorded.status).toBe(200);
     });
 
@@ -2872,7 +2973,7 @@ suite('bank statement import (#326)', () => {
       // Recording the digits of the id on another bank account: the mapping (1121.VCB) is not said to hold them.
       const held = (await rpc('bankAccountNumbers/list', await tokenFor(owner), undefined, slug)).body as Array<{ id: string; accountNumber: string }>;
       for (const h of held.filter((n) => n.accountNumber === SEPAY_OPAQUE_ID_DIGITS)) expect((await rpc('bankAccountNumbers/clear', await tokenFor(owner), { id: h.id, idempotencyKey: randomUUID() }, slug)).status).toBe(200);
-      const recorded = await rpc('bankAccountNumbers/set', await tokenFor(owner), { bankAccount: '1121', accountNumber: SEPAY_OPAQUE_ID_DIGITS, idempotencyKey: randomUUID() }, slug);
+      const recorded = await rpc('bankAccountNumbers/set', await tokenFor(owner, { mfa: true }), { bankAccount: '1121', accountNumber: SEPAY_OPAQUE_ID_DIGITS, idempotencyKey: randomUUID() }, slug);
       expect(recorded.status).toBe(200);
       // Routing: the statement for those digits reaches the bank account that records them, and is not ambiguous with the mapping.
       expect(await stageNumber(SEPAY_OPAQUE_ID_DIGITS)).toMatchObject({ outcome: 'staged', summary: { bankAccount: '1121' } });
