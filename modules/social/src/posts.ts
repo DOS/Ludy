@@ -421,7 +421,7 @@ export const mcpDraftCreate = defineCommand({
 // and refuse media-required channels when no media remains (`MEDIA_REQUIRED`). It touches no schedule, channel list, link,
 // setting, label or approval, and it does not send the draft back to review (a person does: `social.post.submit` is R2 and alerts the team) or publish anything. It works only on a post this very grant made
 // through MCP (origin ai, from MCP, tainted, authored by the grantor, recorded against this grant) while every live channel of it is sent back; any other post, a draft in any other state or a mixed post is refused here and, as the
-// last line, by the database (the sealed write context may update exactly that: `agent_write_guard`, migrations 20270429110000 and 20270505210000). The post is written before its media and channels, while they are still sent back, because
+// last line, by the database (the sealed write context may update exactly that: `agent_write_guard`, migrations 20270429110000 and 20270505220000). The post is written before its media and channels, while they are still sent back, because
 // the database reads the post's same-transaction stamp and the channels' states. The endpoint takes the drafts budget and the daily draft charge before it runs, as for a new draft. A revision appends no saved version (the sealed context may not
 // write the versions table); the review panel's diff reads the last decision's snapshot, which is what the reviewer saw.
 const zMcpReviseText = z.string().max(100_000).refine((v) => v.trim().length > 0, 'text must not be blank');
