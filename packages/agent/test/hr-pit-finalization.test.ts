@@ -206,7 +206,7 @@ describe('HR Stage 13C PIT finalization summary assistant (hr.pit_finalization_s
 
     const budgetOut = await summarizePitFinalization(SAMPLE_INPUT, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('hr', 'monthly');
+        throw new AiBudgetExhaustedError('module', 'monthly');
       },
     });
     expect(budgetOut.ai).toEqual({ ok: false, reason: 'budget' });

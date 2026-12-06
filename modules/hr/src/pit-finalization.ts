@@ -100,6 +100,19 @@ async function assertLegalEntityInScope(trx: QueryContext['trx'], entityId: stri
   }
 }
 
+async function isSignEnabledForOrg(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed' | 'appEnabled'>,
+): Promise<boolean> {
+  if (!ctx.installed('sign')) return false;
+  if (ctx.appEnabled) return ctx.appEnabled('sign');
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('apps_off')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return !(tenant?.apps_off ?? []).includes('sign');
+}
+
 async function syncEmployeeFinalizationYear(
   trx: CommandContext['trx'],
   orgId: string,
@@ -442,7 +455,7 @@ export const pitFinalizationList = defineQuery({
 
     return {
       taxYear: input.taxYear,
-      signEnabled: ctx.installed('sign'),
+      signEnabled: await isSignEnabledForOrg(ctx),
       items,
       counts,
     };
@@ -814,7 +827,7 @@ export const pitAuthorizationAttachEnvelope = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrPitFinalizationActionResult> => {
     userOf(ctx.actor);
-    if (!ctx.installed('sign')) {
+    if (!(await isSignEnabledForOrg(ctx))) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Tổ chức chưa bật ứng dụng Ludy Ký kết');
     }
 
@@ -869,10 +882,14 @@ export const pitAuthorizationAttachEnvelope = defineCommand({
       throw invalidPitItemState('Trạng thái ủy quyền hiện tại không thể gửi ký lại');
     }
 
-    const envRes = (await ctx.query('sign.envelope.get', {
-      envelopeId: input.signEnvelopeId,
-    })) as { envelope: { id: string; sourceKind: string | null } };
-    if (envRes.envelope.sourceKind !== 'hr_contract') {
+    const envLookup = await ctx.query<{ envelope: { id: string; sourceKind: string | null } }>(
+      'sign.envelope.get',
+      { envelopeId: input.signEnvelopeId },
+    );
+    if (envLookup.status !== 'ok') {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Tổ chức chưa bật ứng dụng Ludy Ký kết');
+    }
+    if (envLookup.value.envelope.sourceKind !== 'hr_contract') {
       throw invalidPitItemState('Hồ sơ ký số ủy quyền phải sử dụng sourceKind = hr_contract');
     }
 
@@ -950,7 +967,7 @@ export const pitFinalizationSyncSign = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrPitFinalizationSyncSignResult> => {
     const callerUserId = userOf(ctx.actor);
-    if (!ctx.installed('sign')) {
+    if (!(await isSignEnabledForOrg(ctx))) {
       return { checkedCount: 0, authorizedCount: 0, declinedCount: 0 };
     }
     if (input.legalEntityId !== undefined) {
@@ -989,22 +1006,25 @@ export const pitFinalizationSyncSign = defineCommand({
 
     for (const item of pendingItems) {
       if (!item.sign_envelope_id) continue;
-      let envRes: { envelope: { status: string; sealedFileId: string | null } };
+      let envLookup;
       try {
-        envRes = (await ctx.query('sign.envelope.get', {
-          envelopeId: item.sign_envelope_id,
-        })) as { envelope: { status: string; sealedFileId: string | null } };
+        envLookup = await ctx.query<{ envelope: { status: string; sealedFileId: string | null } }>(
+          'sign.envelope.get',
+          { envelopeId: item.sign_envelope_id },
+        );
       } catch (err) {
         if (err instanceof DomainError && err.code === 'SIGN_ENVELOPE_NOT_FOUND') continue;
         throw err;
       }
+      if (envLookup.status !== 'ok') continue;
+      const env = envLookup.value.envelope;
 
-      if (envRes.envelope.status === 'completed') {
+      if (env.status === 'completed') {
         await ctx.trx
           .updateTable('ludy_hr.pit_finalization_item')
           .set({
             authorization_status: 'authorized',
-            signed_pdf_file_id: envRes.envelope.sealedFileId ?? item.signed_pdf_file_id,
+            signed_pdf_file_id: env.sealedFileId ?? item.signed_pdf_file_id,
             decided_by: callerUserId,
             decided_at: ctx.now,
             updated_at: ctx.now,
@@ -1014,11 +1034,7 @@ export const pitFinalizationSyncSign = defineCommand({
           .execute();
         await syncEmployeeFinalizationYear(ctx.trx, ctx.orgId, item.employee_id, item.tax_year, true, ctx.now);
         authorizedCount += 1;
-      } else if (
-        envRes.envelope.status === 'declined' ||
-        envRes.envelope.status === 'voided' ||
-        envRes.envelope.status === 'expired'
-      ) {
+      } else if (env.status === 'declined' || env.status === 'voided' || env.status === 'expired') {
         await ctx.trx
           .updateTable('ludy_hr.pit_finalization_item')
           .set({
@@ -1245,7 +1261,7 @@ export const selfPitAuthorizationGet = defineQuery({
       employeeId: emp.id,
       employeeName: emp.display_name,
       taxYear,
-      signEnabled: ctx.installed('sign'),
+      signEnabled: await isSignEnabledForOrg(ctx),
       item: itemsForYear[0] ?? null,
       availableYears: [...years].sort((a, b) => b - a),
     };

@@ -129,7 +129,11 @@ suite('HR Stage 13C PIT finalization checklist & 08/UQ-QTT-TNCN (#6742 S13-3)', 
       [orgId, admin, staffA, staffB, viewer],
     );
     if (!enableSign) {
-      await rt.execute('kernel.org.app.toggle', { app: 'sign', enabled: false }, { actor: asUser(owner), orgId });
+      await rt.execute(
+        'kernel.org.set_app',
+        { module: 'sign', enabled: false },
+        { actor: asMfa(owner), orgId },
+      );
     }
 
     const exec = <T>(

@@ -485,7 +485,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
           </section>
         </article>
       )}
-      <HrPitFinalizationPanel orgSlug={orgSlug} initialYear={Number(year) || undefined} />
+      <HrPitFinalizationPanel orgSlug={orgSlug} {...(Number(year) ? { initialYear: Number(year) } : {})} />
     </>
   );
 }

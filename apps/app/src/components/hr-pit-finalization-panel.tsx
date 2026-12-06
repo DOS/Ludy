@@ -204,7 +204,7 @@ export function HrPitFinalizationPanel({
         const safeFilename = pdf.filename.replace(/[^A-Za-z0-9_.-]+/g, '-');
         const uploaded = await uploadSignPdf(
           new File([pdfBuffer], safeFilename, { type: 'application/pdf' }),
-          activeOrg,
+          activeOrg ?? null,
         );
 
         const created = await rpc.sign.envelope.create({

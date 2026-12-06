@@ -181,5 +181,7 @@ export async function summarizeHrPitFinalizationWithLy(
       throw error;
     }
     return finish('failed', null, null);
+  } finally {
+    ticket.release();
   }
 }
