@@ -16887,6 +16887,10 @@ export const en = {
     proposalNoteAi: '{finance} wrote this in words, with no figures. Compare it with the figures and entry lines shown.',
     proposalUncertainTitle: 'Points not yet settled',
     proposalUncertainHint: 'These points are chosen by the system from the account map, not by AI. The accountant settles them.',
+    depreciationHeldBackTitle: 'Reversed months held back for ended assets',
+    depreciationHeldBackHint:
+      'These ended assets had their depreciation entry reversed for the listed month, so they are left out of this proposal. If the asset has a disposal voucher, the month is already in it; otherwise post the depreciation by hand or ask an administrator.',
+    depreciationHeldBackItem: '{name} (month {month})',
     viewVouchers: 'View cash and bank vouchers',
     viewJournal: 'View the journal',
     reversalDate: 'Reversal date',
