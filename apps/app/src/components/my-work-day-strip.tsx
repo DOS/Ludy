@@ -74,7 +74,7 @@ export function MyWorkDayStrip({
       <div
         role="group"
         aria-label={t('dayStrip.label')}
-        className="grid min-w-0 flex-1 grid-cols-7 gap-1 overflow-x-auto"
+        className="grid w-full min-w-0 basis-full grid-cols-7 gap-1 overflow-x-auto sm:w-auto sm:basis-0 sm:flex-1"
       >
         {days.map((day) => {
           const dayNum = Number(day.slice(8, 10));

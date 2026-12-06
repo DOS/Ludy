@@ -13,13 +13,16 @@ import { installedApps } from '../src/lib/apps.ts';
 import { browserTimeZone, weekDaysStartingMonday } from '../src/lib/my-work.ts';
 import {
   buildMyWorkHref,
+  clearPendingMyWorkNav,
   getMyWorkLayoutMode,
   getMyWorkSidebarExpanded,
   getMyWorkSplitCalendar,
   parseMyWorkSearch,
+  peekPendingMyWorkNav,
   setMyWorkLayoutMode,
   setMyWorkSidebarExpanded,
   setMyWorkSplitCalendar,
+  setPendingMyWorkNav,
 } from '../src/lib/my-work-prefs.ts';
 import { isFullBleedWorkspacePath } from '../src/lib/project-nav-prefs.ts';
 
@@ -208,6 +211,13 @@ describe('Wave 14C Slice 2 (#6950): full-bleed, prefs, nested sidebar, and Todoi
     expect(parseMyWorkSearch('?list=list-99')).toEqual({ bucket: 'list', listId: 'list-99' });
     expect(buildMyWorkHref('demo', { bucket: 'today' })).toBe('/o/demo/my-work?bucket=today');
     expect(buildMyWorkHref('demo', { bucket: 'list', listId: 'list-99' })).toBe('/o/demo/my-work?list=list-99');
+
+    // peekPendingMyWorkNav must remain pure/idempotent across StrictMode double-renders until cleared.
+    setPendingMyWorkNav({ bucket: 'upcoming' });
+    expect(peekPendingMyWorkNav()).toEqual({ bucket: 'upcoming' });
+    expect(peekPendingMyWorkNav()).toEqual({ bucket: 'upcoming' });
+    clearPendingMyWorkNav();
+    expect(peekPendingMyWorkNav()).toBeNull();
 
     expect(weekDaysStartingMonday('2026-12-06')).toEqual([
       '2026-11-30',

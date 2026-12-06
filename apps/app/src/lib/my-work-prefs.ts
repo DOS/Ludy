@@ -152,10 +152,8 @@ export function setPendingMyWorkNav(selection: MyWorkNavSelection): void {
   pendingMyWorkNav = selection;
 }
 
-export function consumePendingMyWorkNav(): MyWorkNavSelection | null {
-  const current = pendingMyWorkNav;
+export function clearPendingMyWorkNav(): void {
   pendingMyWorkNav = null;
-  return current;
 }
 
 export function peekPendingMyWorkNav(): MyWorkNavSelection | null {

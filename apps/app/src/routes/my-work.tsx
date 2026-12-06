@@ -97,8 +97,11 @@ import {
 } from '../lib/my-work.ts';
 import {
   MY_WORK_NAV_SELECT_EVENT,
-  consumePendingMyWorkNav,
+  buildMyWorkHref,
+  clearPendingMyWorkNav,
+  notifyMyWorkNavSelect,
   parseMyWorkSearch,
+  peekPendingMyWorkNav,
   useMyWorkLayoutMode,
   useMyWorkSplitCalendar,
   type MyWorkNavSelection,
@@ -1513,7 +1516,7 @@ export function MyWorkPage() {
   const freshNextMonday = () => nextMondayFrom(zonedDate(viewerTz, Date.now()));
   const [layoutMode, setLayoutMode] = useMyWorkLayoutMode();
   const [splitCalendarOpen, setSplitCalendarOpen] = useMyWorkSplitCalendar();
-  const initialNav = useMemo<MyWorkNavSelection | null>(() => consumePendingMyWorkNav() ?? parseMyWorkSearch(undefined), []);
+  const initialNav = useMemo<MyWorkNavSelection | null>(() => peekPendingMyWorkNav() ?? parseMyWorkSearch(undefined), []);
   const [view, setView] = useState<MyWorkTab>(() => (initialNav?.bucket === 'upcoming' ? 'upcoming' : 'open'));
   const [horizon, setHorizon] = useState<UpcomingHorizon>(7);
   const [listFilter, setListFilter] = useState<'all' | 'inbox' | string>(() => {
@@ -1667,6 +1670,14 @@ export function MyWorkPage() {
     }
     return counts;
   }, [filtered.todos, filtered.tasks, viewerTz]);
+  const visibleSectionGroups = useMemo(() => {
+    if (view !== 'open' || !activeList) return [];
+    if (!selectedDayFilter) return sectionGroups;
+    return sectionGroups.map((sec) => ({
+      ...sec,
+      items: sec.items.filter((item) => item.dueOn === selectedDayFilter || (selectedDayFilter === today && item.group === 'today')),
+    }));
+  }, [view, activeList, selectedDayFilter, sectionGroups, today]);
   const visibleGroups = useMemo(() => {
     if (view !== 'open' || activeList) return [];
     if (!selectedDayFilter) return groups;
@@ -1707,7 +1718,7 @@ export function MyWorkPage() {
   // The order J and K walk: as the screen shows the rows.
   const order = useMemo(() => {
     if (view === 'open') {
-      return activeList ? sectionGroups.flatMap((s) => s.items.map((i) => i.id)) : visibleGroups.flatMap((g) => g.items.map((i) => i.id));
+      return activeList ? visibleSectionGroups.flatMap((s) => s.items.map((i) => i.id)) : visibleGroups.flatMap((g) => g.items.map((i) => i.id));
     }
     if (view === 'upcoming' && upcoming) return [...upcoming.overdueTodos, ...upcoming.days.flatMap((d) => d.todos)].map((i) => i.id);
     if (view === 'calendar') {
@@ -1717,7 +1728,7 @@ export function MyWorkPage() {
       return [...new Set([...scheduledIds, ...unscheduledTodos.map((i) => i.id)])];
     }
     return todos.map((i) => i.id);
-  }, [view, activeList, sectionGroups, visibleGroups, upcoming, calendarRange.days, calendarItemsByDay, unscheduledTodos, todos]);
+  }, [view, activeList, visibleSectionGroups, visibleGroups, upcoming, calendarRange.days, calendarItemsByDay, unscheduledTodos, todos]);
   const visibleSelected = selected && order.includes(selected) ? selected : null;
 
   const act = useMutation({
@@ -1868,6 +1879,15 @@ export function MyWorkPage() {
         setSelectedDayFilter(null);
       }
     };
+    const pending = peekPendingMyWorkNav();
+    if (pending) {
+      clearPendingMyWorkNav();
+      if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+        window.history.replaceState(window.history.state, '', buildMyWorkHref(slug, pending));
+      }
+      notifyMyWorkNavSelect(pending);
+      applySelection(pending);
+    }
     if (
       typeof window === 'undefined' ||
       typeof window.addEventListener !== 'function' ||
@@ -1879,7 +1899,7 @@ export function MyWorkPage() {
       applySelection((event as CustomEvent<MyWorkNavSelection>).detail ?? null);
     };
     const onPopState = () => {
-      applySelection(parseMyWorkSearch(typeof window.location?.search === 'string' ? window.location.search : ''));
+      applySelection(parseMyWorkSearch(typeof window.location?.search === 'string' ? window.location.search : '') ?? { bucket: 'all' });
     };
     window.addEventListener(MY_WORK_NAV_SELECT_EVENT, onSelect);
     window.addEventListener('popstate', onPopState);
@@ -1889,7 +1909,7 @@ export function MyWorkPage() {
         window.removeEventListener('popstate', onPopState);
       }
     };
-  }, [today]);
+  }, [slug, today]);
 
   const shortcuts = useRef<Partial<Record<MyWorkAction, () => void>>>({});
   // The handlers of this render, set after it commits; the key listener reads them through the ref.
@@ -2485,7 +2505,14 @@ export function MyWorkPage() {
                 aria-label={t('dueOnFor', { title: todo.title })}
                 className="w-32"
               />
-              <Button type="button" variant="ghost" size="icon-xs" aria-label={common('close')} onClick={() => setInlineDueId(null)}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={common('close')}
+                onClick={() => setInlineDueId(null)}
+                className="max-md:min-h-11 max-md:min-w-11"
+              >
                 <ProjectIcon name="remove" className="size-3" />
               </Button>
             </div>
@@ -2503,7 +2530,7 @@ export function MyWorkPage() {
                     setInlineDeadlineId(null);
                     setInlineDueId(todo.id);
                   }}
-                  className="text-muted-foreground opacity-70 hover:opacity-100"
+                  className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
                 >
                   <ProjectIcon name="calendar" className="size-3.5" />
                 </Button>
@@ -2529,10 +2556,21 @@ export function MyWorkPage() {
                   size="icon-xs"
                   aria-label={t('deadlineClear')}
                   onClick={() => quickUpdate.mutate({ todoId: todo.id, deadlineDate: null })}
+                  className="max-md:min-h-11 max-md:min-w-11"
                 >
-                  <ProjectIcon name="remove" className="size-3" />
+                  <ProjectIcon name="trash" className="size-3" />
                 </Button>
               )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={common('close')}
+                onClick={() => setInlineDeadlineId(null)}
+                className="max-md:min-h-11 max-md:min-w-11"
+              >
+                <ProjectIcon name="remove" className="size-3" />
+              </Button>
             </div>
           ) : (
             <div className="flex items-center gap-1">
@@ -2552,7 +2590,7 @@ export function MyWorkPage() {
                     setInlineDueId(null);
                     setInlineDeadlineId(todo.id);
                   }}
-                  className="text-muted-foreground opacity-70 hover:opacity-100"
+                  className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
                 >
                   <ProjectIcon name="flag" className="size-3.5" />
                 </Button>
@@ -2740,7 +2778,7 @@ export function MyWorkPage() {
         data-testid="my-work-header"
         className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3"
       >
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
           <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">{t('title')}</h1>
           <div
             role="group"
@@ -3519,20 +3557,28 @@ export function MyWorkPage() {
               </div>
             )
           ) : activeList && view === 'open' ? (
-            sectionGroups.every((s) => s.items.length === 0) && activeList.sections.length === 0 ? (
+            visibleSectionGroups.every((s) => s.items.length === 0) && (activeList.sections.length === 0 || selectedDayFilter !== null) ? (
               <Empty
-                title={hasFilters ? t('emptyFiltered') : t('emptyList')}
-                hint={hasFilters ? t('emptyFilteredHint') : t('emptyListHint')}
+                title={hasFilters || selectedDayFilter ? t('emptyFiltered') : t('emptyList')}
+                hint={hasFilters || selectedDayFilter ? t('emptyFilteredHint') : t('emptyListHint')}
                 action={
-                  hasFilters ? (
-                    <Button type="button" size="sm" variant="outline" onClick={clearFilters}>
+                  hasFilters || selectedDayFilter ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        clearFilters();
+                        setSelectedDayFilter(null);
+                      }}
+                    >
                       {t('clearFilters')}
                     </Button>
                   ) : undefined
                 }
               />
             ) : (
-              sectionGroups.map((sec) => (
+              visibleSectionGroups.map((sec) => (
                 <section
                   key={sec.id ?? 'unsectioned'}
                   aria-labelledby={sec.id ? `todo-section-${sec.id}` : undefined}
