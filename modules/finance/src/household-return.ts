@@ -4,7 +4,7 @@
 // - finance.household.cnkd (every role that reads the ledger): one quarter of one household entity. Revenue is the ledger's own movement of account 511 over the quarter (the same source as S1a, so
 //   the two cannot disagree), split by the trades of the profile. A household with one trade has it all on that trade; with several, the ask carries the split the household entered (nothing is
 //   stored) and what is not given a trade yet is `unassigned`, which holds the totals back: the code never guesses a split. VAT and PIT are revenue times the percentage in force on the quarter's last
-//   day, each rounded to a whole dong, and the exempt band of the year is not deducted because that rule is unconfirmed (#2520). The tax the platforms already withheld is the sum of the stored
+//   day, each rounded to a whole dong; the yearly revenue threshold (1 billion VND from 2026, household_threshold) is deducted from the PIT base in the year-to-date calculation (household-annual.ts, #3710 slice 3). The tax the platforms already withheld is the sum of the stored
 //   settlements whose period ends in the quarter, reversed ones and reversals left out: it is not posted to the ledger yet (#2516), so it comes from the settlement record.
 // - The worksheet is `commentary` while any row behind it (the form, a percentage) is not confirmed by the accountant (owner's direction of 2026-11-17: build on the working answers while the accountant
 //   reviews, #2520). It is still given, with `commentary` and the list of unconfirmed rows, so the screen and the Excel file label every figure "Số liệu tạm, kế toán chưa xác nhận tỷ lệ"; the label goes
@@ -136,18 +136,28 @@ export const householdCnkd = defineQuery({
     // A reversal is for the same platform and period as the settlement it undoes, so both fall in the quarter together.
     const standing = settlements.filter((s) => s.reversal_of === null && !reversed.has(s.id)).sort((a, b) => a.period_end.localeCompare(b.period_end) || a.id.localeCompare(b.id));
     const taxBySettlement = new Map<string, string[]>();
+    const revenueBySettlement = new Map<string, string[]>();
     if (standing.length > 0) {
       const taxLines = await ctx.trx
         .selectFrom('ludy_finance.channel_settlement_line')
-        .select(['settlement_id', 'tax_withheld'])
+        .select(['settlement_id', 'sales', 'seller_discount', 'refund', 'tax_withheld'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', entity)
         .where('settlement_id', 'in', standing.map((s) => s.id))
         .execute();
-      for (const l of taxLines) taxBySettlement.set(l.settlement_id, [...(taxBySettlement.get(l.settlement_id) ?? []), l.tax_withheld]);
+      for (const l of taxLines) {
+        taxBySettlement.set(l.settlement_id, [...(taxBySettlement.get(l.settlement_id) ?? []), l.tax_withheld]);
+        const lineNet = toMoney(money(l.sales).minus(money(l.seller_discount)).minus(money(l.refund)));
+        revenueBySettlement.set(l.settlement_id, [...(revenueBySettlement.get(l.settlement_id) ?? []), lineNet]);
+      }
     }
     const withheldRows = standing.map((s) => ({ id: s.id, platform: s.platform, periodStart: s.period_start, periodEnd: s.period_end, taxWithheld: toMoney(sum(taxBySettlement.get(s.id) ?? [])) }));
     const withheldTotal = sum(withheldRows.map((r) => r.taxWithheld));
+    // Form 01/CNKD has no dedicated row for platform-withheld revenue (#6785): compute net revenue of standing settlements with tax withheld and surface it as a separate memo line rather than dropping it.
+    const platformWithheldSum = sum(
+      standing.filter((s) => money(sum(taxBySettlement.get(s.id) ?? [])).gt(0)).map((s) => toMoney(sum(revenueBySettlement.get(s.id) ?? []))),
+    );
+    const platformWithheldRevenue = toMoney(platformWithheldSum.gt(0) ? platformWithheldSum : money(0));
     // The Decree 174 VAT cut on the quarter's last day, applied only as the profile's answer says (#3710): the VAT payable is the VAT less the cut, and what is owed follows it.
     const cutRow = await vatCutInForce(ctx, to);
     const vatCut = vatCutBlock({ answer: profile.vatCutEligible, cut: cutRow, lines, complete });
@@ -229,6 +239,7 @@ export const householdCnkd = defineQuery({
       vatCut,
       yearToDate: year.block,
       withheld: { total: toMoney(withheldTotal), settlements: withheldRows },
+      platformWithheldRevenue,
       exempt: settled ? settled.exempt : null,
       due: settled ? settled.due : null,
       overpaid: settled ? settled.overpaid : null,
