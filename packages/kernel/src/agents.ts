@@ -1341,6 +1341,13 @@ export const setTaskStatus = defineCommand({
         }
       }
     }
+    if (existingTask.status !== input.status) {
+      await ctx.emit('kernel.task.status_changed', {
+        taskId: input.id,
+        from: existingTask.status,
+        to: input.status,
+      });
+    }
     return { taskId: input.id, status: input.status };
   },
 });

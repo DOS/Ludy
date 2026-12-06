@@ -77,7 +77,7 @@ export function canWriteProject(role: MemberRole | null, status: ProjectStatus):
   return role !== null && role !== 'viewer' && status !== 'archived';
 }
 
-export function assertCanManage(ctx: CommandContext, row: ProjectRow, userId: string): void {
+export function assertCanManage(ctx: { role: MemberRole | null }, row: ProjectRow, userId: string): void {
   if (!canManageProject(ctx.role, userId, row.owner_user_id)) {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới thực hiện được việc này');
   }

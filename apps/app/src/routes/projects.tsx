@@ -44,6 +44,7 @@ import { ProjectTimelineView } from '../components/project-timeline.tsx';
 import { ProjectAcceptanceSignHandoff } from '../components/project-acceptance-sign-handoff.tsx';
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
 import { ProjectCustomFieldsDialog, ProjectCustomFieldsFilterPopover } from '../components/project-custom-fields-dialog.tsx';
+import { ProjectAutomationsDialog } from '../components/project-automations-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
 import { ProjectDeliveryAnalyticsPanel } from '../components/project-delivery-analytics-panel.tsx';
 import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
@@ -644,6 +645,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
   const [createFromTemplateOpen, setCreateFromTemplateOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customFieldsOpen, setCustomFieldsOpen] = useState(false);
+  const [automationsOpen, setAutomationsOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<ProjectTaskCard | null>(null);
   const [moveError, setMoveError] = useState<unknown>(null);
@@ -740,6 +742,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     setIssueTemplatesOpen(false);
     setCreateFromTemplateOpen(false);
     setCustomFieldsOpen(false);
+    setAutomationsOpen(false);
     setGithubOpen(false);
     setCycleFilter({ mode: 'all' });
     setPriorityFilters([]);
@@ -767,6 +770,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
       createFromTemplateOpen ||
       settingsOpen ||
       customFieldsOpen ||
+      automationsOpen ||
       githubOpen ||
       editingTask !== null;
     if (dialogOpen) return;
@@ -790,6 +794,7 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     createFromTemplateOpen,
     settingsOpen,
     customFieldsOpen,
+    automationsOpen,
     githubOpen,
     editingTask,
   ]);
@@ -916,6 +921,13 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
     enabled: cyclesEnabled,
   });
   const me = useQuery(orpc.me.get.queryOptions());
+  const automationsPendingQuery = useQuery({
+    ...orpc.projects.automations.proposalsList.queryOptions({
+      input: { projectId: id, status: 'pending', limit: 50 },
+    }),
+    enabled: Boolean(boardQuery.data),
+  });
+  const pendingAutomationProposalsCount = automationsPendingQuery.data?.proposals.length ?? 0;
 
   const enqueueBoardMutation = (
     optimisticUpdate: (items: readonly ProjectTaskCard[]) => ProjectTaskCard[],
@@ -1167,6 +1179,20 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
                   {t('softwareMeta.newFromTemplateButton')}
                 </Button>
               )}
+              <Button
+                variant="outline"
+                className="min-h-11 sm:min-h-9"
+                onClick={() => setAutomationsOpen(true)}
+                data-testid="project-automations-button"
+              >
+                <ProjectIcon name="repeat" />
+                <span>{t('automations.toolbarButton')}</span>
+                {pendingAutomationProposalsCount > 0 && (
+                  <Badge variant="proposal" className="tabular-nums" data-testid="project-automations-pending-count">
+                    {String(pendingAutomationProposalsCount)}
+                  </Badge>
+                )}
+              </Button>
               <Button variant="outline" onClick={() => setSettingsOpen(true)} data-testid="project-settings-button">
                 <NavIcon name="settings" />
                 {t('detail.settingsTeam')}
@@ -1846,12 +1872,29 @@ export function ProjectDetailView({ initialView }: { initialView?: ProjectViewMo
           setSettingsOpen(false);
           setCustomFieldsOpen(true);
         }}
+        onOpenAutomations={() => {
+          setSettingsOpen(false);
+          setAutomationsOpen(true);
+        }}
       />
       <ProjectCustomFieldsDialog
         open={customFieldsOpen}
         onOpenChange={setCustomFieldsOpen}
         projectId={project.id}
         canManage={project.canManage && project.status !== 'archived'}
+      />
+      <ProjectAutomationsDialog
+        open={automationsOpen}
+        onOpenChange={setAutomationsOpen}
+        projectId={project.id}
+        canManage={project.canManage && project.status !== 'archived'}
+        canWrite={project.canWrite && project.status !== 'archived'}
+        columns={board.columns ?? []}
+        labels={board.labels ?? []}
+        members={members}
+        cycles={cyclesQuery.data?.cycles ?? []}
+        customFields={board.customFields ?? []}
+        milestones={board.milestones ?? []}
       />
       <ProjectGithubSettingsDialog
         open={githubOpen}

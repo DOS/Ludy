@@ -54,6 +54,13 @@ import {
 } from './saved-views.ts';
 import { projectBulkCommands, projectTaskBulkUpdate } from './bulk.ts';
 import {
+  projectAutomationCommands,
+  projectAutomationQueries,
+  type ProjectAutomationDraftSource,
+  type ProjectAutomationVySuggestSource,
+} from './automations.ts';
+export type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource };
+import {
   projectGoalCommands,
   projectGoalCreate,
   projectGoalDelete,
@@ -546,6 +553,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTimeDelete,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
+  ...projectAutomationCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -587,4 +595,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
   ...projectDeliveryAnalyticsQueries,
+  ...projectAutomationQueries,
 ] as unknown as QueryDef<unknown, unknown>[];
