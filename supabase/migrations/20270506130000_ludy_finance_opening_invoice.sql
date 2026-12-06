@@ -71,7 +71,7 @@ CREATE POLICY opening_invoice_delete ON ludy_finance.opening_invoice AS RESTRICT
   USING ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = opening_invoice.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin')));
 
--- Rules 1 to 4, at insert and when an editable column changes. Runs as the writer (SECURITY INVOKER): the line and its entry are read through the writer's own row security, so a writer who cannot see the
+-- Rules 1 to 5, at insert and when an editable column changes. Runs as the writer (SECURITY INVOKER): the line and its entry are read through the writer's own row security, so a writer who cannot see the
 -- opening entry (another org's, or an entity outside its scope) gets the same refusal as for a line that does not exist.
 CREATE OR REPLACE FUNCTION ludy_finance.opening_invoice_check() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -90,7 +90,12 @@ BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('finance.opening_invoice:' || NEW.org_id::text || ':' || NEW.entry_id::text || ':' || NEW.line_no::text, 0));
   SELECT e.source_type, e.entry_date, e.legal_entity_id INTO v_source, v_opening, v_entity
   FROM ludy_finance.journal_entry e WHERE e.org_id = NEW.org_id AND e.id = NEW.entry_id;
-  IF NOT FOUND OR v_source <> 'finance.opening_balance' THEN
+  -- An entry the writer cannot see (another org's, or an entity outside its scope) or that does not exist is refused as row security refuses it (42501, the code and message the RLS matrix expects of
+  -- a row for another org); an entry that is there but is not an opening entry is a plain rule failure.
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'OPENING_INVOICE_NO_OPENING_LINE: new row violates row-level security policy for table "opening_invoice" (no visible opening entry)' USING ERRCODE = '42501';
+  END IF;
+  IF v_source <> 'finance.opening_balance' THEN
     RAISE EXCEPTION 'OPENING_INVOICE_NO_OPENING_LINE' USING ERRCODE = '23514';
   END IF;
   -- An opening entry that has been reversed no longer counts: the readers ignore its rows, so none is added to it or changed on it.
@@ -100,7 +105,7 @@ BEGIN
   SELECT l.account_code, l.debit, l.credit, l.party_id INTO v_account, v_debit, v_credit, v_party
   FROM ludy_finance.journal_line l WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND l.line_no = NEW.line_no;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'OPENING_INVOICE_NO_OPENING_LINE' USING ERRCODE = '23514';
+    RAISE EXCEPTION 'OPENING_INVOICE_NO_OPENING_LINE: new row violates row-level security policy for table "opening_invoice" (no visible opening line)' USING ERRCODE = '42501';
   END IF;
   IF v_party IS NULL THEN
     RAISE EXCEPTION 'OPENING_INVOICE_NO_PARTY' USING ERRCODE = '23514';
