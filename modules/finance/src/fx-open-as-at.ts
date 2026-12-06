@@ -34,6 +34,8 @@ export interface OpenAsAt {
   documentId: string;
   series: string;
   number: string;
+  // The party the invoice is booked on (a merged duplicate resolves to its main party), for the 131/331 line of an entry.
+  partyId: string;
   partyName: string;
   currency: string;
   remainingForeign: string;
@@ -44,6 +46,7 @@ interface Row {
   id: string;
   invoice_series: string;
   invoice_number: string;
+  party_id: string;
   party_name: string;
   currency: string;
   foreign_total: string;
@@ -88,6 +91,7 @@ export async function loadOpenForeignInvoicesAsAt(
     SELECT d.id,
            d.invoice_series,
            d.invoice_number,
+           kp.id AS party_id,
            kp.name AS party_name,
            d.currency,
            d.foreign_total::text AS foreign_total,
@@ -152,6 +156,7 @@ export async function loadOpenForeignInvoicesAsAt(
     documentId: r.id,
     series: r.invoice_series,
     number: r.invoice_number,
+    partyId: r.party_id,
     partyName: r.party_name,
     currency: r.currency.trim().toUpperCase(),
     remainingForeign: canonical(money(r.foreign_total).minus(money(r.settled_foreign))),

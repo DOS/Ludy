@@ -304,7 +304,7 @@ export function AccountingOverviewPage() {
               <MonthCloseCard slug={slug} />
               <YearEndCard slug={slug} />
               {/* A household keeps no foreign-currency balances to revalue (#6896); a company's worksheet follows the year end. */}
-              {chosenKind !== 'household' && <FxRevaluationCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+              {chosenKind !== 'household' && <FxRevaluationCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
               <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
