@@ -20,7 +20,7 @@
 // The line's suggestion is the party of the strongest reason when no other party shares that reason; otherwise the
 // candidates are listed and none is chosen.
 import { BANK_MATCH_REASONS, type BankMatchReason } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { foldVietnamese } from './portal-status.ts';
 
 export interface MatchParty {
@@ -241,4 +241,116 @@ export function matchLine(
   const candidates = BANK_MATCH_REASONS.flatMap((r) => byReason.get(r) ?? []).slice(0, MAX_CANDIDATES);
   const strongest = BANK_MATCH_REASONS.map((r) => byReason.get(r) ?? []).find((list) => list.length > 0) ?? [];
   return { suggested: strongest.length === 1 ? (strongest[0] as MatchCandidate) : null, candidates };
+}
+
+// Maximum calendar days between the two sides of an internal bank-to-bank transfer (#6764).
+export const INTERNAL_TRANSFER_MAX_DAYS = 2;
+
+export interface InternalTransferLine {
+  id: string;
+  bankAccount: string;
+  legalEntityId: string;
+  date: string;
+  description: string;
+  amount: string;
+}
+
+export interface InternalTransferPairCandidate {
+  counterLineId: string;
+  counterBankAccount: string;
+  counterDate: string;
+  counterDescription: string;
+  amount: string;
+  daysApart: number;
+}
+
+export interface CashBankTransferHint {
+  kind: 'cash_deposit' | 'cash_withdrawal';
+  counterAccountRoot: '111';
+}
+
+const MS_PER_DAY = 86_400_000;
+
+// Signed calendar day difference (b - a) between two YYYY-MM-DD dates, timezone-free.
+export function daysBetweenIsoDates(a: string, b: string): number {
+  const [ay, am, ad] = a.split('-').map(Number) as [number, number, number];
+  const [by, bm, bd] = b.split('-').map(Number) as [number, number, number];
+  return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / MS_PER_DAY);
+}
+
+// Pure detector for internal transfers between two of the org's own bank accounts (#6764):
+// same exact decimal amount, opposite sign, two different bank accounts of the same legal entity, dates <= 2 days apart.
+export function detectInternalTransferPairs(
+  line: InternalTransferLine,
+  candidates: readonly InternalTransferLine[],
+): InternalTransferPairCandidate[] {
+  const lineAmount = money(line.amount);
+  if (lineAmount.isZero()) return [];
+  const lineAbs = lineAmount.abs();
+  const linePositive = lineAmount.isPositive();
+  const lineIdLower = line.id.toLowerCase();
+
+  const matches: InternalTransferPairCandidate[] = [];
+  for (const cand of candidates) {
+    if (cand.id.toLowerCase() === lineIdLower) continue;
+    if (cand.legalEntityId !== line.legalEntityId) continue;
+    if (cand.bankAccount === line.bankAccount) continue;
+    const candAmount = money(cand.amount);
+    if (candAmount.isZero()) continue;
+    if (candAmount.isPositive() === linePositive) continue;
+    if (!candAmount.abs().equals(lineAbs)) continue;
+    const daysApart = Math.abs(daysBetweenIsoDates(line.date, cand.date));
+    if (daysApart > INTERNAL_TRANSFER_MAX_DAYS) continue;
+    matches.push({
+      counterLineId: cand.id,
+      counterBankAccount: cand.bankAccount,
+      counterDate: cand.date,
+      counterDescription: cand.description,
+      amount: lineAbs.toFixed(),
+      daysApart,
+    });
+  }
+  matches.sort(
+    (a, b) =>
+      a.daysApart - b.daysApart ||
+      a.counterDate.localeCompare(b.counterDate) ||
+      a.counterBankAccount.localeCompare(b.counterBankAccount) ||
+      a.counterLineId.localeCompare(b.counterLineId),
+  );
+  return matches;
+}
+
+const CASH_DEPOSIT_PHRASES: readonly string[] = [
+  'nop tien mat',
+  'gui tien mat',
+  'nop tm',
+  'nap tien mat',
+  'nop quy vao ngan hang',
+  'chuyen quy vao ngan hang',
+  'cash deposit',
+];
+
+const CASH_WITHDRAWAL_PHRASES: readonly string[] = [
+  'rut tien mat',
+  'rut tm',
+  'rut tien atm',
+  'rut atm',
+  'rut quy',
+  'rut tien tai quay',
+  'cash withdrawal',
+];
+
+// Pure detector for cash deposits (111 -> 112, money in) and cash withdrawals (112 -> 111, money out) on a single bank line (#6764).
+export function detectCashBankTransfer(line: { description: string; amount: string }): CashBankTransferHint | null {
+  const lineAmount = money(line.amount);
+  if (lineAmount.isZero()) return null;
+  const text = ` ${words(line.description).join(' ')} `;
+  if (lineAmount.isPositive()) {
+    return CASH_DEPOSIT_PHRASES.some((phrase) => text.includes(` ${phrase} `))
+      ? { kind: 'cash_deposit', counterAccountRoot: '111' }
+      : null;
+  }
+  return CASH_WITHDRAWAL_PHRASES.some((phrase) => text.includes(` ${phrase} `))
+    ? { kind: 'cash_withdrawal', counterAccountRoot: '111' }
+    : null;
 }

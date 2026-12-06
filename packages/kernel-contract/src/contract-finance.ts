@@ -374,6 +374,8 @@ import {
   zBankSignDepositExplainAsk,
   zBankSignDepositExplanation,
   zBankSignDepositMatch,
+  zBankInternalTransferMatches,
+  zBankInternalTransferMatchesInput,
   zBankSignDepositMatches,
   zBankSignDepositMatchesInput,
   zBankStatementImport,
@@ -1093,6 +1095,8 @@ export const financeContractParts = {
     signDepositMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSignDepositMatch),
     // Batched lookup of post-sign VietQR deposit matches across up to 50 open money-in bank lines (#4837).
     signDepositMatches: oc.input(zBankSignDepositMatchesInput).output(zBankSignDepositMatches),
+    // Batched lookup of internal bank-to-bank transfer pairs and cash deposit/withdrawal hints across up to 50 open bank lines (#6764).
+    internalTransferMatches: oc.input(zBankInternalTransferMatchesInput).output(zBankInternalTransferMatches),
     // The coworker's one line on why a line may be one of those payments (#2532): code decided, the model only words it; no text when AI is off, busy, over budget or refused.
     payrollExplain: oc.input(zBankPayrollExplainAsk).output(zBankPayrollExplanation),
     // The coworker's one sentence on why a money-in bank line matches a signed envelope deposit (#4723), from non-PII facts only.
