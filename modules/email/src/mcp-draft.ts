@@ -81,7 +81,7 @@ export const mcpEmailCampaignDraftSave = defineCommand({
   target: (input) =>
     input.audienceId
       ? { type: 'email.audience', id: input.audienceId }
-      : { type: 'email.segment_preset', id: input.behaviourPreset ?? 'unknown' },
+      : { type: 'email.topic', id: input.topicId },
   handler: async (ctx, input): Promise<EmailCampaign> => {
     const activeTopic = await ctx.trx
       .selectFrom('ludy_email.topic')

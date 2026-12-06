@@ -25553,6 +25553,7 @@ export const en = {
         campaign_revise: 'Let a connected AI app rewrite the subject and content of its own email campaign draft that a person sent back, for a person to review again',
         campaigns: 'Let an AI app read the email campaigns, their status and whether sending is paused',
         change_requests: 'Let an AI app read what a person asked to change on its email campaign drafts',
+        segment_presets: 'Let an AI app read counts only for built-in CRM behaviour segment presets',
         senders: 'Let an AI app read the email sender domains and their check results',
         template_draft_save: 'Let a connected AI app save a new unpublished email marketing template for a person to review and publish',
         templates: 'Let an AI app read the names and subjects of the email templates',
@@ -25897,6 +25898,9 @@ export const en = {
         attention: 'Read the contacts needing attention in CRM (IDs and timestamps only)',
         open_deals: 'Read the open deals, to check them against overdue receivables',
         won_deals: 'Read the won deals, to check them against sales invoices',
+      },
+      segment: {
+        behaviour_parties: 'Read org-scoped CRM party IDs matching behaviour presets for email segments',
       },
       today: 'Read the CRM items that need you today',
       wake: { facts: 'Read the quote follow-ups and bookings tomorrow that call an AI coworker in' },

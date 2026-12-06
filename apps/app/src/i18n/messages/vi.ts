@@ -25557,6 +25557,7 @@ export const vi = {
         campaign_revise: 'Cho ứng dụng AI viết lại tiêu đề và nội dung bản nháp chiến dịch email của chính nó khi người duyệt gửi lại, để người xem lại lần nữa',
         campaigns: 'Cho ứng dụng AI xem các chiến dịch email, trạng thái và việc gửi có đang tạm dừng không',
         change_requests: 'Cho ứng dụng AI xem người duyệt đã yêu cầu sửa gì ở các bản nháp chiến dịch email của nó',
+        segment_presets: 'Cho ứng dụng AI xem số lượng liên hệ theo các phân khúc hành vi CRM mẫu sẵn',
         senders: 'Cho ứng dụng AI xem các tên miền gửi email và kết quả kiểm tra',
         template_draft_save: 'Cho ứng dụng AI lưu một mẫu email tiếp thị mới, chưa xuất bản, để người xem lại và xuất bản',
         templates: 'Cho ứng dụng AI xem tên và tiêu đề của các mẫu email',
@@ -25901,6 +25902,9 @@ export const vi = {
         attention: 'Xem các liên hệ đang cần chú ý trong CRM theo mã và thời điểm',
         open_deals: 'Xem các deal đang mở, để đối chiếu với công nợ quá hạn',
         won_deals: 'Xem các deal đã thắng, để đối chiếu với hóa đơn bán hàng',
+      },
+      segment: {
+        behaviour_parties: 'Đọc mã liên hệ CRM theo hành vi mua hàng, báo giá hoặc đặt lịch cho phân khúc email',
       },
       today: 'Xem việc CRM cần bạn trong hôm nay',
       wake: { facts: 'Xem các việc theo dõi báo giá và lịch hẹn ngày mai để gọi đồng nghiệp AI vào việc' },
