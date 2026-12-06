@@ -210,6 +210,51 @@ suite('customer payment reminders (#2488)', () => {
     await expect(draft(o, p)).rejects.toMatchObject({ code: 'NOTHING_OVERDUE' });
   });
 
+  it('takes the invoice a receipt names as paid before the oldest-first rule, and lists it again when the receipt is reversed (#6770)', async () => {
+    const o = await org();
+    const p = await customer(o, 'Công ty Hòa Bình', 'hb@hoabinh.test');
+    await sale(o, p, '700001', dated(40), '10000000');
+    await sale(o, p, '700002', dated(5), '5000000');
+    const owed = async () => (await draft(o, p)).invoices.map((i) => [i.number, i.amountDue]);
+    // Nothing paid: both are owed.
+    expect(await owed()).toEqual([['700001', '10000000'], ['700002', '5000000']]);
+
+    // The customer pays the newer invoice and writes its number in the transfer note; the matcher finds it and the voucher keeps it.
+    const day = TODAY.split('-').reverse().join('/');
+    await execute(
+      o,
+      'finance.bank.import',
+      { bankAccount: '1121', filename: 'sao-ke-hoa-binh.xlsx', rows: [{ rowNo: 1, date: day, description: 'CK TT HD 700002 HOA BINH', moneyIn: normalizeStatementAmount('5.000.000'), moneyOut: '', balance: '', reference: 'HB1' }] },
+      o.member,
+    );
+    const bankLineId = (await admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref = $2', [o.orgId, 'HB1'])).rows))[0]?.id as string;
+    const suggestion = (await query<BankLineVoucher>(o, 'finance.bank.line_voucher', { bankLineId }, o.member)).suggested;
+    expect(suggestion).toMatchObject({ reason: 'invoice', party: { id: p }, invoice: { series: 'C26TAA', number: '700002' } });
+    const asked = await execute<{ proposalId: string }>(
+      o,
+      'kernel.proposal.request',
+      {
+        command: 'finance.voucher.record',
+        input: { type: 'bank_credit', date: TODAY, cashAccount: '1121', partyId: p, description: 'Thu tiền HĐ 700002', lines: [{ account: '131', amount: '5000000' }], bankLineId, matchedBy: { kind: 'suggested', reason: 'invoice', invoice: { series: 'C26TAA', number: '700002' } } },
+      },
+      o.member,
+    );
+    const kept = await admin(async (c) => (await c.query<{ matched: unknown }>(`SELECT payload -> 'matchedBy' AS matched FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [o.orgId, asked.proposalId])).rows[0]?.matched);
+    expect(kept).toEqual({ kind: 'suggested', reason: 'invoice', invoice: { series: 'C26TAA', number: '700002' } });
+    const detail = await query<{ revision: number }>(o, 'kernel.inbox.get', { id: asked.proposalId });
+    const posted = await execute<{ journalEntryId: string }>(o, 'kernel.proposal.approve', { id: asked.proposalId, revision: detail.revision });
+
+    // The 131 balance is 10 000 000 and the receipt named the newer invoice: only the older one is owed, in full (the plain rule alone would have said 5 000 000 on each).
+    expect(await owed()).toEqual([['700001', '10000000']]);
+    expect((await list(o)).customers.map((x) => [x.name, x.invoiceCount, x.total])).toEqual([['Công ty Hòa Bình', 1, '10000000']]);
+
+    // Reversed, the receipt names nothing any more: the balance is back to 15 000 000 and both invoices are owed.
+    const undo = await execute<{ proposalId: string }>(o, 'kernel.proposal.request', { command: 'finance.journal.reverse', input: { entryId: posted.journalEntryId, entryDate: TODAY, reason: 'Thu nhầm khách' } }, o.member);
+    const undoDetail = await query<{ revision: number }>(o, 'kernel.inbox.get', { id: undo.proposalId });
+    await execute(o, 'kernel.proposal.approve', { id: undo.proposalId, revision: undoDetail.revision });
+    expect(await owed()).toEqual([['700001', '10000000'], ['700002', '5000000']]);
+  });
+
   it('bills an adjustment invoice that raises an invoice as an invoice of its own amount', async () => {
     const o = await org();
     const p = await customer(o, 'Công ty Thiên Long', 'tl@thienlong.test');

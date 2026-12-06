@@ -11,7 +11,7 @@
 // The facts of a mail (invoice numbers, dates, amounts, the total, the bank account) are rebuilt here from the books at the moment of the
 // send. The caller supplies only the words around them (subject, greeting, lead, closing), which a person approved, and the total and
 // notice level they saw: when the books moved since, the send is refused (STALE_REMINDER) so nobody sends a figure they did not read.
-// No due date is stored on a sale and no receipt is linked to an invoice, so both are derived (domain/payment-reminder.ts).
+// No due date is stored on a sale, so it is derived; a receipt is linked to an invoice only where its bank line's voucher names one (named-receipts.ts, #6770), and the rest is laid oldest first (domain/payment-reminder.ts).
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { checkReminderField } from '@ludy/agent';
@@ -51,6 +51,7 @@ import {
   type Receivable,
 } from './domain/payment-reminder.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
+import { namedReceiptsByDocument } from './named-receipts.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { mergeGroupRows, readCollectionSetting } from './collection-settings.ts';
@@ -169,6 +170,8 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     shownInvoiceRows.map((r) => r.id),
     bounds?.entriesTo,
   );
+  // A Vietnamese dong invoice that a receipt in force names (the bank line's voucher keeps the invoice the matcher found, #6770) is taken as paid by it before the oldest-first rule runs on what is left.
+  const named = await namedReceiptsByDocument(ctx, shownInvoiceRows.map((r) => r.id), bounds?.entriesTo);
   // Grouped once by customer (not filtered per customer), and cut to the bound.
   const invoices = new Map<string, typeof invoiceRows>();
   for (const row of shownInvoiceRows) {
@@ -210,6 +213,7 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     const receivable = allocateReceivable(
       (invoices.get(o.party_id) ?? []).map((i) => {
         const settled = fxSettled.get(i.id.toLowerCase());
+        const paidByName = named.get(i.id.toLowerCase());
         return {
           id: i.id,
           series: i.invoice_series,
@@ -218,7 +222,11 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
           total: i.total,
           currency: i.currency,
           foreignTotal: i.foreign_total === null ? null : canonical(money(i.foreign_total)),
-          ...(settled ? { settledBookVnd: settled.settledBookVnd.toFixed(), settledForeign: canonical(settled.settledForeign) } : {}),
+          ...(settled
+            ? { settledBookVnd: settled.settledBookVnd.toFixed(), settledForeign: canonical(settled.settledForeign) }
+            : paidByName
+              ? { settledBookVnd: paidByName.toFixed() }
+              : {}),
         };
       }),
       o.balance,
