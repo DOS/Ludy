@@ -195,12 +195,12 @@ describe('the household books screen (#2517)', () => {
         vi.setSystemTime(new Date('2026-11-15T05:00:00Z'));
         const mid = page('owner', { profile: percentage() });
         expect(mid).toMatch(/id="cnkd-year"[^>]*value="2026"/);
-        expect(mid).toMatch(/<option value="3"[^>]*selected/);
+        expect(mid).toMatch(/<option[^>]*value="3"[^>]*selected/);
         // 10 January 2027: the last that has ended is Q4 of the year before.
         vi.setSystemTime(new Date('2027-01-10T05:00:00Z'));
         const next = page('owner', { profile: percentage() });
         expect(next).toMatch(/id="cnkd-year"[^>]*value="2026"/);
-        expect(next).toMatch(/<option value="4"[^>]*selected/);
+        expect(next).toMatch(/<option[^>]*value="4"[^>]*selected/);
       } finally {
         vi.useRealTimers();
       }
