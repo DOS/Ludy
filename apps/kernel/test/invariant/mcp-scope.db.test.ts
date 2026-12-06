@@ -96,6 +96,10 @@ const REACHABLE = [
   // with currency, decimal budgets, `hasProposal`, and `{ code, severity, field }` validation issues, `tainted: true`; omits `created_by`, `targeting`, `variants`, `link_url`, `media_file_id`, `proposal_id`,
   // `ad_campaign_request` prompts, credentials, platform account IDs, and discarded drafts. Pinned in test/invariant/mcp-ads-drafts.db.test.ts.
   'ads.mcp.drafts:ludy.read',
+  // The Meta ad attribution read for Uy (#6825, owner decision 2026-12-06; graduated from ADS_READS in step 1): for a company grant's owner or admin only, joins org Meta ad spend/campaigns with inbound
+  // Click-to-Message conversations (`referral_ad_id`) and won deals (`crm.signals.won_deals`) under RLS, returning decimal-string costs (`costPerConversation`, `costPerWonDeal`, null when zero), `tainted: true`;
+  // inbound only (nothing sent to Meta), omits all customer PII, messages, deal titles, credentials, and platform account numbers. Pinned in test/invariant/mcp-ads-attribution.db.test.ts.
+  'ads.mcp.attribution:ludy.read',
   // The kernel read of the org chart's active seats (#4369, follow-up of #4148; step 3 of the three-step landing, #4412 and #4413 before it): the ids a proposed follow-up task names as `assigneePositionId`, for a
   // company grant's owner or admin only. Its projection pins (an id and a plain-line title per seat; no holder, role, module, job description or reporting line; paused and archived seats and other orgs' never) are
   // in the DB test engage-mcp-results.db.test.ts. Named `kernel.mcp.*` like the conversation reads, so the check below that keeps the screens' own `kernel.*` queries out of a grant's reach still holds.
@@ -201,11 +205,8 @@ const SOCIAL_READS: readonly string[] = [
 // Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
 const EMAIL_READS: readonly string[] = [];
 
-// Step 0 of #6825 (owner decision 2026-12-06, Engage PO popup): pre-register `ads.mcp.attribution` so step 1 can register the
-// Meta ad attribution report read (cost per conversation and per won deal by campaign, decimal strings, company grant of an owner
-// or admin only, no data sent to Meta, org-scoped RLS) without the base copy of this test rejecting it. Graduates into REACHABLE
-// in step 1 with its projection invariant test under test/invariant/.
-const ADS_READS: readonly string[] = ['ads.mcp.attribution:ludy.read'];
+// Graduated into REACHABLE in #6825 step 1; pinned in test/invariant/mcp-ads-attribution.db.test.ts.
+const ADS_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6625 step 1.
 

@@ -11,7 +11,9 @@ import {
   isCalendarDate,
   isInflow,
   levelOneAccount,
+  vietnamToday,
   type BankLineVoucher,
+  type CashVoucherView,
   type OpenForeignInvoice,
   type VoucherCursor,
   type VoucherFxSettlement,
@@ -36,7 +38,6 @@ import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
-import { localToday } from '../lib/reversal.ts';
 import { isPrintableVoucherType } from '../lib/voucher-print.ts';
 import { withSearch } from '../lib/search.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
@@ -53,6 +54,7 @@ import {
   previewVoucherJournal,
   voucherFieldError,
   voucherFormError,
+  voucherCopyOf,
   voucherProblem,
   voucherTotal,
   type VoucherForm,
@@ -85,6 +87,67 @@ const newLine = (account: string): Line => ({
 // The fields of the voucher form an error sits under; a line by its key, so its error stays with it when one above is removed.
 type FormField = 'date' | 'cashAccount' | 'description' | 'party' | `line:${string}`;
 
+// What a new voucher starts from when it is copied from a posted one (#6882).
+interface VoucherCopyStart {
+  type: VoucherType;
+  cashAccount: string;
+  partyId: string;
+  personName: string;
+  description: string;
+  lines: Array<{ account: string; amount: string }>;
+}
+
+// Opens the voucher form with a posted voucher's content (#6882): the counter lines come from the voucher's own entry, read once; a voucher that cannot be copied says why instead. The copy is a new proposal like any other.
+function VoucherCopyPanel({ slug, voucher, onClose }: { slug: string; voucher: CashVoucherView; onClose: () => void }) {
+  const root = useTranslations();
+  const t = useTranslations('vouchers');
+  const entry = useQuery({ ...orpc.journal.get.queryOptions({ input: { id: voucher.journalEntryId ?? '' } }), enabled: Boolean(voucher.journalEntryId) });
+  const refuse = (message: string) => (
+    <FormPanel
+      title={t('copy.title')}
+      onClose={onClose}
+      footer={
+        <Button type="button" onClick={onClose}>
+          {t('form.close')}
+        </Button>
+      }
+    >
+      <p className="text-sm text-foreground" role="status" data-testid="voucher-copy-refused">
+        {message}
+      </p>
+    </FormPanel>
+  );
+  if (!voucher.journalEntryId) return refuse(t('copy.complex'));
+  if (entry.isError) return refuse(errorMessage(entry.error));
+  if (entry.isPending) {
+    return (
+      <FormPanel
+        title={t('copy.title')}
+        onClose={onClose}
+        footer={
+          <Button type="button" variant="ghost" onClick={onClose}>
+            {t('form.close')}
+          </Button>
+        }
+      >
+        <p className="text-sm text-foreground" role="status" aria-busy="true">
+          {root('common.loading')}
+        </p>
+      </FormPanel>
+    );
+  }
+  if (!entry.data) return refuse(t('copy.complex'));
+  const result = voucherCopyOf(voucher, entry.data);
+  if (!result.ok) return refuse(t(result.reason === 'foreign' ? 'copy.foreign' : 'copy.complex'));
+  return (
+    <VoucherFormPanel
+      slug={slug}
+      onClose={onClose}
+      copy={{ type: voucher.type, cashAccount: voucher.cashAccount, partyId: voucher.party?.id ?? '', personName: voucher.personName ?? '', description: voucher.description, lines: result.lines }}
+    />
+  );
+}
+
 // Enters a phiếu thu, phiếu chi, báo Có or báo Nợ (#327) as a proposal; an owner or admin approves it in the Inbox (R3,
 // four-eyes, fresh MFA), which numbers it and posts its entry. From a bank statement line (#326, fromLine: what
 // finance.bank.line_voucher answered), the form is a báo Có or báo Nợ whose type, date, bank account and total follow the
@@ -94,11 +157,14 @@ export function VoucherFormPanel({
   onClose,
   fromLine,
   initialCounterBankLine,
+  copy,
 }: {
   slug: string;
   onClose: () => void;
   fromLine?: BankLineVoucher | undefined;
   initialCounterBankLine?: { id: string; bankAccount: string; date: string } | undefined;
+  // A new voucher started from a posted one (#6882): what the form opens with. The date is today's, and nothing of a bank line or a foreign-currency settlement comes along.
+  copy?: VoucherCopyStart | undefined;
 }) {
   const root = useTranslations();
   const t = useTranslations('vouchers');
@@ -106,14 +172,18 @@ export function VoucherFormPanel({
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const parties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
   const prefill = fromLine?.voucher ?? null;
-  const [type, setType] = useState<VoucherType>(prefill?.type ?? 'cash_payment');
-  const [date, setDate] = useState(() => prefill?.date ?? localToday());
-  const [cashAccount, setCashAccount] = useState(prefill ? (fromLine?.bankAccount ?? '') : '');
-  const [partyId, setPartyId] = useState(fromLine?.suggested?.party.id ?? '');
-  const [personName, setPersonName] = useState('');
-  const [description, setDescription] = useState(prefill?.description ?? '');
+  const [type, setType] = useState<VoucherType>(prefill?.type ?? copy?.type ?? 'cash_payment');
+  const [date, setDate] = useState(() => prefill?.date ?? vietnamToday());
+  const [cashAccount, setCashAccount] = useState(prefill ? (fromLine?.bankAccount ?? '') : (copy?.cashAccount ?? ''));
+  const [partyId, setPartyId] = useState(fromLine?.suggested?.party.id ?? copy?.partyId ?? '');
+  const [personName, setPersonName] = useState(copy?.personName ?? '');
+  const [description, setDescription] = useState(prefill?.description ?? copy?.description ?? '');
   const [lines, setLines] = useState<Line[]>(() =>
-    prefill ? [{ ...newLine(prefill.counterAccount), amount: prefill.amount }] : [newLine(defaultCounterAccount('cash_payment'))],
+    prefill
+      ? [{ ...newLine(prefill.counterAccount), amount: prefill.amount }]
+      : copy
+        ? copy.lines.map((l) => ({ ...newLine(l.account), amount: l.amount }))
+        : [newLine(defaultCounterAccount('cash_payment'))],
   );
   const [counterBankLine, setCounterBankLine] = useState<{ id: string; bankAccount: string; date: string } | null>(
     () => initialCounterBankLine ?? null,
@@ -150,7 +220,7 @@ export function VoucherFormPanel({
     enabled: entity.ready && Boolean(partyId),
   });
   // Details (the name typed for a person, a note on each line) open on request: a bookkeeper rarely needs them.
-  const [details, setDetails] = useState(false);
+  const [details, setDetails] = useState(Boolean(copy?.personName));
 
   const fxInvoiceMap = new Map<string, OpenForeignInvoice>();
   for (const inv of Object.values(selectedFxById)) {
@@ -321,7 +391,7 @@ export function VoucherFormPanel({
   return (
     <FormPanel
       title={t('new')}
-      description={t('form.intro')}
+      description={copy ? `${t('copy.hint')} ${t('form.intro')}` : t('form.intro')}
       wide
       busy={request.isPending}
       onClose={onClose}
@@ -853,6 +923,8 @@ export function VouchersPage() {
   const setTo = (value: string) => setSearch({ to: value || undefined });
   const setType = (value: VoucherType | '') => setSearch({ type: value || undefined });
   const [entering, setEntering] = useState(false);
+  // The posted voucher a new one is being copied from (#6882).
+  const [copying, setCopying] = useState<CashVoucherView | null>(null);
   const org = useQuery(orpc.org.get.queryOptions());
   // The vouchers of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
@@ -918,6 +990,7 @@ export function VouchersPage() {
         </div>
       )}
       {entering && <VoucherFormPanel slug={slug} onClose={() => setEntering(false)} />}
+      {copying && <VoucherCopyPanel key={copying.id} slug={slug} voucher={copying} onClose={() => setCopying(null)} />}
       <MisaCheckPanel formats={['misa_sme_cash_receipts', 'misa_sme_cash_payments', 'misa_sme_bank_credits', 'misa_sme_bank_debits']} from={from} to={to} legalEntityId={entity.legalEntityId} />
       {/* The accounts a voucher is entered against are the chart of accounts of Settings (#3589). */}
       <p className="mb-3 text-sm">
@@ -995,6 +1068,15 @@ export function VouchersPage() {
                     <Link to="/o/$slug/journal" params={{ slug }} hash={`entry-${v.journalEntryId}`} className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
                       {t('viewEntry')}
                     </Link>
+                  )}
+                  {/* A new voucher from this one (#6882): the same form, pre-filled and dated today; it is a proposal like any other. */}
+                  {allowed && v.journalEntryId && (
+                    <button type="button" className="mt-1 block min-h-11 text-xs text-link hover:underline md:min-h-0" onClick={() => {
+                        setEntering(false);
+                        setCopying(v);
+                      }} data-testid="voucher-copy">
+                      {t('copy.action')}
+                    </button>
                   )}
                   {/* A paper for the cash vouchers (#6814): the print view opens in its own tab, so the list keeps its filters. */}
                   {isPrintableVoucherType(v.type) && v.journalEntryId && (

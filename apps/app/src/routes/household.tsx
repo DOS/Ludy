@@ -30,7 +30,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { worksheetRequest } from '../lib/household-worksheet.ts';
+import { cnkdAvailableFrom, cnkdDefaultPeriod, cnkdQuarterOpen, worksheetRequest } from '../lib/household-worksheet.ts';
 import { HouseholdCalendar } from './household-calendar-card.tsx';
 
 type Kind = 'month' | 'quarter' | 'year';
@@ -1232,8 +1232,9 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
   const t = useTranslations('household');
   const f = useFormat();
   const today = vietnamToday();
-  const [year, setYear] = useState(today.slice(0, 4));
-  const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>((Math.floor((Number(today.slice(5, 7)) - 1) / 3) + 1) as 1 | 2 | 3 | 4);
+  // Opens on the last quarter that has ended (#6872): the file of a quarter still running is refused (#3217), and the running one is a tap away as a preview.
+  const [year, setYear] = useState(() => String(cnkdDefaultPeriod(today).year));
+  const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>(() => cnkdDefaultPeriod(today).quarter);
   const [split, setSplit] = useState<Record<string, string>>({});
   const [splitBefore, setSplitBefore] = useState<Record<string, string>>({});
   const [deductionDraft, setDeductionDraft] = useState<Record<string, string> | null>(null);
@@ -1298,6 +1299,8 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
     if (liveData !== undefined) setLastSheet({ key: periodKey, data: liveData });
   }, [liveData, periodKey]);
   const data = liveData ?? (deductionDraft !== null && lastSheet?.key === periodKey ? lastSheet.data : undefined);
+  // A quarter that has not ended shows running figures as a preview: the file is refused for it by the server (#3217), so the button waits too and the note says from which day.
+  const quarterOpen = data !== undefined && cnkdQuarterOpen(data.period.to, today);
   const dataBefore = data?.yearToDate.revenueBefore;
   useEffect(() => {
     if (dataBefore !== undefined) setSeenBefore({ key: periodKey, amount: dataBefore });
@@ -1328,7 +1331,7 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
             ))}
           </NativeSelect>
         </div>
-        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction} onClick={() => download.mutate()} data-testid="household-cnkd-download">
+        <Button variant="outline" loading={download.isPending} disabled={!liveData || liveData.totals === null || badDeduction || quarterOpen} aria-describedby={quarterOpen ? 'household-cnkd-open-note' : undefined} onClick={() => download.mutate()} data-testid="household-cnkd-download">
           {t('download')}
         </Button>
       </div>
@@ -1375,6 +1378,11 @@ function CnkdReturn({ entityId, trades }: { entityId: string; trades: readonly s
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {data && (
         <>
+          {quarterOpen && (
+            <Alert role="note" className="mb-3" id="household-cnkd-open-note" data-testid="household-cnkd-open">
+              <AlertDescription>{t('cnkdQuarterOpen', { date: f.date(cnkdAvailableFrom(data.period.to)) })}</AlertDescription>
+            </Alert>
+          )}
           <Alert className="mb-3" data-testid="household-cnkd-notice">
             <AlertDescription>{t('cnkdNotice')}</AlertDescription>
           </Alert>

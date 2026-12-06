@@ -138,6 +138,9 @@ const zConversationEventImageRef = z.strictObject({
 });
 export const zConversationEventImage = z.union([zConversationEventImageUrl, zConversationEventImageRef]);
 
+// Opaque Meta Click-to-Message referral ad id (#6825): trimmed ASCII alphanumeric, underscore, or hyphen, capped at 64 chars.
+export const REFERRAL_AD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
 // One thing a notice told us, in the core's own words. `contact` is the customer of the thread (the commenter, or the
 // person writing to the page, also when the event is the page's own message seen as an echo); `direction` out is the
 // org's own message, written from the platform's own inbox.
@@ -178,6 +181,8 @@ export const zConversationEvent = z.strictObject({
   mailImages: z.number().int().min(1).max(CONVERSATION_ATTACHMENTS_MAX).optional(),
   // Email only: the total bytes of those images, counted in the org's day of attachment bytes (the same metric as the invoice reader's, checked at a quarter of its limit).
   mailImageBytes: z.number().int().min(1).max(CONVERSATION_ATTACHMENTS_MAX * CONVERSATION_IMAGE_MAX_BYTES).optional(),
+  // Meta Click-to-Message referral ad id (#6825): opaque validated id, inbound-only, never sent back to Meta.
+  referralAdId: z.string().regex(REFERRAL_AD_ID).optional(),
 });
 export type ConversationEvent = z.infer<typeof zConversationEvent>;
 
