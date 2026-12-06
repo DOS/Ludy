@@ -76,6 +76,7 @@ import {
   HrAppraisalCyclesPanel,
   HrEmployeeAppraisalPanel,
 } from '../components/hr-appraisal-panels.tsx';
+import { HrActionFeedPanel } from '../components/hr-action-feed-panel.tsx';
 import { HrOnboardingReviewQueue, HrOvertimeReviewQueue } from '../components/hr-stage5b-queues.tsx';
 import { DependentRequestQueue, childAge18Status } from '../components/hr-dependents-cards.tsx';
 import { HrStage6bApprovalQueues } from '../components/hr-stage6b-cards.tsx';
@@ -85,7 +86,7 @@ import { signEnvelopePollMs, useSignAppEnabled } from '../components/quote-sign-
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
@@ -2909,13 +2910,16 @@ function matchesFocusFilter(row: HrEmployeeSummary, focus: HrEmployeesFocus): bo
   if (focus === '') return true;
   if (row.status !== 'active' || row.current === null) return false;
   if (focus === 'probation') {
-    return row.contractAlerts.some(
+    const today = vietnamToday();
+    const hasUpcoming = row.contractAlerts.some(
       (a) =>
         a.code === 'probation_ending_soon' &&
         a.daysRemaining !== null &&
         a.daysRemaining >= 0 &&
-        a.daysRemaining <= 7,
+        a.daysRemaining <= 30,
     );
+    const hasOverdue = row.current.probationEndOn !== null && row.current.probationEndOn < today;
+    return hasUpcoming || hasOverdue;
   }
   if (row.current.contractType !== 'fixed_term') return false;
   return row.contractAlerts.some(
@@ -2991,6 +2995,13 @@ export function HrEmployeesPage() {
           entities={entities}
           onClose={() => setBulkOpen(false)}
           onImported={() => refresh()}
+        />
+      )}
+      {manager && (
+        <HrActionFeedPanel
+          entities={entities}
+          orgSlug={typeof getCurrentOrg === 'function' ? (getCurrentOrg() ?? undefined) : undefined}
+          onFocusSelect={(focus) => setFocusFilter(focus)}
         />
       )}
       <DepartmentsSection
