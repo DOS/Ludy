@@ -5424,6 +5424,10 @@ export function createRpcHandler(
       list: os.vouchers.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.list', input, { actor, orgId })),
       ),
+      // One posted voucher for its print view (#6814).
+      get: os.vouchers.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.voucher.get', input, { actor, orgId })),
+      ),
       openForeignInvoices: os.vouchers.openForeignInvoices.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.open_foreign_invoices', input, { actor, orgId })),
       ),

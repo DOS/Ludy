@@ -153,6 +153,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #6782 (step 1 of 2): per-line human confirm/override on flagged non-deductible expenses in 02/CNKD-TNCN-QTT. Lands before its table.
+  'ludy_finance.household_qtt_expense_override',
   // Stage 13 HR (#6740, #6742, Step 0): annual PIT finalization checklist & 08/UQ-QTT-TNCN, and 3-step SME performance appraisal cycles/participants (org_id, le_scope, apply_tenant_rls, mcp_sealed_closed, member_vy_sealed_closed); #6741 (bhxh_c12_reconcile) graduated to active RLS checks.
   'ludy_hr.pit_finalization_item',
   'ludy_hr.review_cycle',
@@ -2658,6 +2660,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), legal_entity_id: entity, effective_from: '2026-01-01', tax_group: 3, created_by: o.owner },
       };
     },
+  },
+  // #6782 (step 1 of 2): per-line human confirm/override on flagged non-deductible expenses in 02/CNKD-TNCN-QTT.
+  // One row per (org, entity, tax_year, entry_id, line_no). Tenant roles read, insert and update editable columns
+  // (decision, note, decided_by, decided_at); nothing deletes a row. Entity is filled by b_legal_entity trigger.
+  'ludy_finance.household_qtt_expense_override': {
+    update: { set: 'decision = decision' },
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), tax_year: 2026, entry_id: randomUUID(), line_no: 1, decision: 'confirm_exclude' } }),
   },
   // The accountant's marks on input invoices that need proof of non-cash payment (#917): append-only, the latest mark of
   // a document wins (paid by bank, optionally with its bank voucher, not deductible, or cleared). Tenant roles read and
